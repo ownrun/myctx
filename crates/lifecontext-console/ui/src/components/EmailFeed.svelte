@@ -175,6 +175,10 @@
       : null,
   );
 
+  const mailSearchPlaceholder = $derived(
+    selectedSource ? `Search ${selectedSource.name}...` : 'Search live mailboxes...',
+  );
+
   const selectedSourceFolders = $derived.by(() => {
     if (!selectedSource) return [];
     const seen = new Set<string>();
@@ -1204,8 +1208,8 @@
                 class="feed-flush-search-input"
                 maxlength="200"
                 bind:value={searchInputValue}
-                placeholder="Filter live mail..."
-                aria-label="Filter live mail"
+                placeholder={mailSearchPlaceholder}
+                aria-label={mailSearchPlaceholder}
               />
               {#if searchInputValue.length > 0}
                 <button
@@ -1785,7 +1789,6 @@
                           sections={previewSections}
                           collapsible={false}
                           collapsedSections={new Set()}
-                          activeFindIndex={-1}
                           onToggleSection={() => {}}
                           {onNavigatePermalink}
                           {onCopyError}

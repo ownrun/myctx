@@ -435,9 +435,9 @@
           oninput={handleInput}
           onkeydown={handleKeydown}
           placeholder={canImport
-            ? 'Search documents, live email, or jump to...'
-            : 'Search documents, spaces, or jump to...'}
-          aria-label="Search documents or jump to view"
+            ? 'Search all spaces, emails, or jump...'
+            : 'Search all spaces, documents, or jump...'}
+          aria-label="Search all spaces or jump to view"
           autocomplete="off"
           spellcheck="false"
         />

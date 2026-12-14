@@ -22,6 +22,7 @@
     | 'arrow-up'
     | 'arrow-down'
     | 'search'
+    | 'filter'
     | 'mail'
     | 'paperclip'
     | 'download'
@@ -147,6 +148,10 @@
   <svg class={sizeClass} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <circle cx="7.25" cy="7.25" r="4.5"></circle>
     <path d="m10.75 10.75 3 3"></path>
+  </svg>
+{:else if name === 'filter'}
+  <svg class={sizeClass} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M2.5 4.25h11M4.5 8h7M6.5 11.75h3"></path>
   </svg>
 {:else if name === 'mail'}
   <svg class={sizeClass} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

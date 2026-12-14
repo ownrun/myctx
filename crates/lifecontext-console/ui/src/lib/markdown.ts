@@ -1,13 +1,8 @@
 import { buildPermalink, parsePermalink } from './permalink';
 
-export interface FindSegment {
-  text: string;
-  matchIdx: number | null;
-}
-
 export type InlineNode =
-  | { kind: 'text'; value: string; segments?: FindSegment[] }
-  | { kind: 'code'; value: string; segments?: FindSegment[] }
+  | { kind: 'text'; value: string }
+  | { kind: 'code'; value: string }
   | { kind: 'strong'; children: InlineNode[] }
   | { kind: 'em'; children: InlineNode[] }
   | { kind: 'strike'; children: InlineNode[] }
@@ -30,7 +25,7 @@ export type BlockNode =
   | { kind: 'paragraph'; inlines: InlineNode[] }
   | { kind: 'blockquote'; blocks: BlockNode[] }
   | { kind: 'list'; ordered: boolean; items: ListItemNode[] }
-  | { kind: 'code'; lang: string; code: string; segments?: FindSegment[] }
+  | { kind: 'code'; lang: string; code: string }
   | { kind: 'hr' }
   | { kind: 'table'; headers: InlineNode[][]; rows: InlineNode[][][] };
 
@@ -53,18 +48,9 @@ export interface MarkdownSection {
   subsections: MarkdownSection[];
 }
 
-export interface AnnotatedSectionsResult {
-  sections: MarkdownSection[];
-  totalMatches: number;
-  matchesCapped: boolean;
-  matchSectionIds: string[][];
-}
-
 const MAX_NESTING_DEPTH = 8;
 const MAX_PARSE_CHARS = 150_000;
 const MAX_INLINE_SCAN = 2048;
-export const MAX_FIND_QUERY_LEN = 200;
-export const MAX_FIND_MATCHES = 500;
 const ALLOWED_PROTOCOLS = new Set(['https:', 'http:', 'mailto:']);
 
 interface InlineScanState {
@@ -903,166 +889,4 @@ export function buildHeadingAncestors(sections: MarkdownSection[]): Map<string, 
     }
   }
   return map;
-}
-
-interface FindAnnotatorState {
-  needle: string;
-  count: number;
-  capped: boolean;
-  matchSectionIds: string[][];
-}
-
-function splitLinearMatches(
-  text: string,
-  sectionPath: string[],
-  state: FindAnnotatorState,
-): FindSegment[] | undefined {
-  if (!text || state.capped) return undefined;
-  const lower = text.toLowerCase();
-  const nLen = state.needle.length;
-  let pos = 0;
-  let firstIdx = lower.indexOf(state.needle, 0);
-  if (firstIdx === -1) return undefined;
-
-  const segments: FindSegment[] = [];
-  while (firstIdx !== -1) {
-    if (state.count >= MAX_FIND_MATCHES) {
-      state.capped = true;
-      break;
-    }
-    if (firstIdx > pos) {
-      segments.push({ text: text.slice(pos, firstIdx), matchIdx: null });
-    }
-    const idx = state.count++;
-    state.matchSectionIds.push(sectionPath);
-    segments.push({ text: text.slice(firstIdx, firstIdx + nLen), matchIdx: idx });
-    pos = firstIdx + nLen;
-    firstIdx = lower.indexOf(state.needle, pos);
-  }
-  if (pos < text.length) {
-    segments.push({ text: text.slice(pos), matchIdx: null });
-  }
-  return segments;
-}
-
-function annotateInlines(
-  nodes: InlineNode[],
-  sectionPath: string[],
-  state: FindAnnotatorState,
-): InlineNode[] {
-  return nodes.map((node) => {
-    if (node.kind === 'text' || node.kind === 'code') {
-      const segments = splitLinearMatches(node.value, sectionPath, state);
-      return segments ? { ...node, segments } : node;
-    }
-    return {
-      ...node,
-      children: annotateInlines(node.children, sectionPath, state),
-    };
-  });
-}
-
-function annotateBlocks(
-  blocks: BlockNode[],
-  sectionPath: string[],
-  state: FindAnnotatorState,
-): BlockNode[] {
-  return blocks.map((block) => {
-    switch (block.kind) {
-      case 'heading':
-        return {
-          ...block,
-          inlines: annotateInlines(block.inlines, sectionPath, state),
-        };
-      case 'paragraph':
-        return {
-          ...block,
-          inlines: annotateInlines(block.inlines, sectionPath, state),
-        };
-      case 'blockquote':
-        return {
-          ...block,
-          blocks: annotateBlocks(block.blocks, sectionPath, state),
-        };
-      case 'list':
-        return {
-          ...block,
-          items: block.items.map((item) => ({
-            inlines: annotateInlines(item.inlines, sectionPath, state),
-            children: annotateBlocks(item.children, sectionPath, state),
-          })),
-        };
-      case 'code': {
-        const segments = splitLinearMatches(block.code, sectionPath, state);
-        return segments ? { ...block, segments } : block;
-      }
-      case 'table':
-        return {
-          ...block,
-          headers: block.headers.map((cell) =>
-            annotateInlines(cell, sectionPath, state),
-          ),
-          rows: block.rows.map((row) =>
-            row.map((cell) => annotateInlines(cell, sectionPath, state)),
-          ),
-        };
-      case 'hr':
-        return block;
-    }
-  });
-}
-
-export function annotateFindMatches(
-  sections: MarkdownSection[],
-  rawQuery: string,
-): AnnotatedSectionsResult {
-  const trimmed = rawQuery.trim().slice(0, MAX_FIND_QUERY_LEN);
-  if (!trimmed) {
-    return {
-      sections,
-      totalMatches: 0,
-      matchesCapped: false,
-      matchSectionIds: [],
-    };
-  }
-
-  const state: FindAnnotatorState = {
-    needle: trimmed.toLowerCase(),
-    count: 0,
-    capped: false,
-    matchSectionIds: [],
-  };
-
-  const annotated = sections.map((sec) => {
-    const secPath = sec.heading ? [sec.id] : [];
-    const heading = sec.heading
-      ? {
-          ...sec.heading,
-          inlines: annotateInlines(sec.heading.inlines, secPath, state),
-        }
-      : null;
-    const blocks = annotateBlocks(sec.blocks, secPath, state);
-    const subsections = sec.subsections.map((sub) => {
-      const subPath = sub.parentId ? [sub.parentId, sub.id] : [sub.id];
-      const subHeading = sub.heading
-        ? {
-            ...sub.heading,
-            inlines: annotateInlines(sub.heading.inlines, subPath, state),
-          }
-        : null;
-      return {
-        ...sub,
-        heading: subHeading,
-        blocks: annotateBlocks(sub.blocks, subPath, state),
-      };
-    });
-    return { ...sec, heading, blocks, subsections };
-  });
-
-  return {
-    sections: annotated,
-    totalMatches: state.count,
-    matchesCapped: state.capped,
-    matchSectionIds: state.matchSectionIds,
-  };
 }

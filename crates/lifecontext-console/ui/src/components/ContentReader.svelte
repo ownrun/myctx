@@ -10,11 +10,9 @@
   import SecretPanel from './SecretPanel.svelte';
   import { extractEmailEnvelope, formatEmailDate } from '../lib/email';
   import {
-    annotateFindMatches,
     buildHeadingAncestors,
     collectCollapsibleSectionIds,
     groupBlocksIntoSections,
-    MAX_FIND_QUERY_LEN,
     parseMarkdown,
   } from '../lib/markdown';
   import {
@@ -53,7 +51,6 @@
     showRailExpand: boolean;
     traversalStack: TraversalCrumb[];
     subTab: ReaderSubTab;
-    findQuery: string;
     historyMode: HistoryViewMode;
     historyVersion: number | null;
     historyCompareFrom: number | null;
@@ -73,7 +70,6 @@
     onOpenMobileMenu: () => void;
     onBack: () => void;
     onSubTabChange: (tab: ReaderSubTab) => void;
-    onFindQueryChange: (query: string) => void;
     onHistoryStateChange: (
       next: {
         mode: HistoryViewMode;
@@ -117,7 +113,6 @@
     showRailExpand,
     traversalStack,
     subTab,
-    findQuery,
     historyMode,
     historyVersion,
     historyCompareFrom,
@@ -134,7 +129,6 @@
     onOpenMobileMenu,
     onBack,
     onSubTabChange,
-    onFindQueryChange,
     onHistoryStateChange,
     onPopTraversal,
     onOpenRelated,
@@ -163,9 +157,6 @@
   let relationsFetchSeq = 0;
 
   let collapsedSections = $state<Set<string>>(new Set());
-  let findOpen = $state(false);
-  let activeFindIndex = $state(0);
-  let findInputEl = $state<HTMLInputElement | null>(null);
   let activeHeadingId = $state<string | null>(null);
   let copiedFeedback = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -318,8 +309,6 @@
       lastItemId = id;
       clearRevealedSecret();
       collapsedSections = new Set();
-      findOpen = findQuery.trim().length > 0;
-      activeFindIndex = 0;
       activeHeadingId = null;
       void loadRelations(id);
       window.scrollTo({ top: 0 });
@@ -341,12 +330,6 @@
     ) {
       lastRelationsReloadNonce = relationsReloadNonce;
       void loadRelations(item.id);
-    }
-  });
-
-  $effect(() => {
-    if (findQuery.trim().length > 0 && subTab === 'read' && !findOpen) {
-      findOpen = true;
     }
   });
 
@@ -416,17 +399,6 @@
   const collapsibleIds = $derived(collectCollapsibleSectionIds(baseSections));
   const headingAncestors = $derived(buildHeadingAncestors(baseSections));
 
-  const annotated = $derived(
-    findOpen && findQuery.trim().length > 0
-      ? annotateFindMatches(baseSections, findQuery)
-      : {
-          sections: baseSections,
-          totalMatches: 0,
-          matchesCapped: false,
-          matchSectionIds: [] as string[][],
-        },
-  );
-
   const allCollapsed = $derived(
     collapsibleIds.length > 0 &&
       collapsibleIds.every((id) => collapsedSections.has(id)),
@@ -487,14 +459,6 @@
     return () => observer.disconnect();
   });
 
-  $effect(() => {
-    if (annotated.totalMatches === 0) {
-      activeFindIndex = 0;
-    } else if (activeFindIndex >= annotated.totalMatches) {
-      activeFindIndex = 0;
-    }
-  });
-
   function expandSections(ids: string[]) {
     if (ids.length === 0) return;
     let changed = false;
@@ -527,69 +491,6 @@
     await tick();
     const el = document.getElementById(id);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
-
-  async function jumpToFindMatch(index: number) {
-    if (annotated.totalMatches === 0) return;
-    const wrapped =
-      ((index % annotated.totalMatches) + annotated.totalMatches) %
-      annotated.totalMatches;
-    activeFindIndex = wrapped;
-    const secIds = annotated.matchSectionIds[wrapped] ?? [];
-    expandSections(secIds);
-    await tick();
-    const el = document.getElementById(`find-m-${wrapped}`);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
-
-  async function openFind() {
-    if (subTab !== 'read') {
-      onSubTabChange('read');
-    }
-    findOpen = true;
-    await tick();
-    findInputEl?.focus();
-    findInputEl?.select();
-  }
-
-  function closeFind() {
-    findOpen = false;
-    activeFindIndex = 0;
-    if (findQuery.length > 0) {
-      onFindQueryChange('');
-    }
-  }
-
-  function handleFindInput(event: Event) {
-    const val = (event.currentTarget as HTMLInputElement).value.slice(
-      0,
-      MAX_FIND_QUERY_LEN,
-    );
-    activeFindIndex = 0;
-    onFindQueryChange(val);
-    if (val.trim().length > 0) {
-      void tick().then(() => {
-        if (annotated.totalMatches > 0) {
-          const secIds = annotated.matchSectionIds[0] ?? [];
-          expandSections(secIds);
-        }
-      });
-    }
-  }
-
-  function handleFindKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      closeFind();
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
-      if (event.shiftKey) {
-        void jumpToFindMatch(activeFindIndex - 1);
-      } else {
-        void jumpToFindMatch(activeFindIndex + 1);
-      }
-    }
   }
 
   function flashCopied() {
@@ -708,17 +609,6 @@
 
       {#if item}
         <div class="canvas-topbar-right">
-          <button
-            type="button"
-            class="btn btn-sm {findOpen && subTab === 'read' ? 'btn-active-subtle' : ''}"
-            aria-pressed={findOpen && subTab === 'read'}
-            onclick={() => (findOpen && subTab === 'read' ? closeFind() : openFind())}
-            title="Find in document"
-          >
-            <Icon name="search" size="sm" />
-            <span>Find</span>
-          </button>
-
           <DropdownMenu
             label={copiedFeedback ? 'Copied' : 'Copy'}
             ariaLabel="Copy options"
@@ -838,64 +728,6 @@
             </div>
           </div>
         {/if}
-      </div>
-    </div>
-  {/if}
-
-  {#if findOpen && item && subTab === 'read'}
-    <div class="doc-find-bar" role="search" aria-label="Find in document">
-      <div class="doc-find-input-wrap">
-        <span class="search-icon"><Icon name="search" size="sm" /></span>
-        <input
-          bind:this={findInputEl}
-          type="text"
-          class="doc-find-input"
-          maxlength={MAX_FIND_QUERY_LEN}
-          value={findQuery}
-          oninput={handleFindInput}
-          onkeydown={handleFindKeydown}
-          placeholder="Find in document..."
-          aria-label="Find text in document"
-        />
-      </div>
-
-      <span class="doc-find-count tabular">
-        {#if !findQuery.trim()}
-          Type to find
-        {:else if annotated.totalMatches === 0}
-          0 matches
-        {:else}
-          {activeFindIndex + 1} / {annotated.totalMatches}{annotated.matchesCapped ? '+' : ''}
-        {/if}
-      </span>
-
-      <div class="doc-find-nav">
-        <button
-          type="button"
-          class="icon-btn"
-          disabled={annotated.totalMatches === 0}
-          aria-label="Previous match"
-          onclick={() => jumpToFindMatch(activeFindIndex - 1)}
-        >
-          <Icon name="arrow-up" size="sm" />
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          disabled={annotated.totalMatches === 0}
-          aria-label="Next match"
-          onclick={() => jumpToFindMatch(activeFindIndex + 1)}
-        >
-          <Icon name="arrow-down" size="sm" />
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          aria-label="Close find bar"
-          onclick={closeFind}
-        >
-          <Icon name="close" size="sm" />
-        </button>
       </div>
     </div>
   {/if}
@@ -1318,10 +1150,9 @@
             <article class="reader-prose">
               {#if renderBodyText.trim().length > 0}
                 <MarkdownBody
-                  sections={annotated.sections}
+                  sections={baseSections}
                   collapsible={true}
                   {collapsedSections}
-                  activeFindIndex={findOpen && annotated.totalMatches > 0 ? activeFindIndex : -1}
                   onToggleSection={toggleSection}
                   {onNavigatePermalink}
                   {onCopyError}

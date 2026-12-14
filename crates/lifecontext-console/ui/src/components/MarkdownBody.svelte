@@ -17,7 +17,6 @@
     nested?: boolean;
     collapsible?: boolean;
     collapsedSections?: Set<string>;
-    activeFindIndex?: number;
     onToggleSection?: (id: string) => void;
     onNavigatePermalink?: (href: string) => void;
     onCopyError?: () => void;
@@ -30,7 +29,6 @@
     nested = false,
     collapsible = false,
     collapsedSections = new Set<string>(),
-    activeFindIndex = -1,
     onToggleSection,
     onNavigatePermalink,
     onCopyError,
@@ -64,37 +62,36 @@
     {#if block.kind === 'heading'}
       {#if block.level === 1}
         <h1 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {activeFindIndex} {onNavigatePermalink} />
+          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
         </h1>
       {:else if block.level === 2}
         <h2 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {activeFindIndex} {onNavigatePermalink} />
+          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
         </h2>
       {:else if block.level === 3}
         <h3 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {activeFindIndex} {onNavigatePermalink} />
+          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
         </h3>
       {:else if block.level === 4}
         <h4 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {activeFindIndex} {onNavigatePermalink} />
+          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
         </h4>
       {:else if block.level === 5}
         <h5 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {activeFindIndex} {onNavigatePermalink} />
+          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
         </h5>
       {:else}
         <h6 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {activeFindIndex} {onNavigatePermalink} />
+          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
         </h6>
       {/if}
     {:else if block.kind === 'paragraph'}
-      <p><MarkdownInlines nodes={block.inlines} {activeFindIndex} {onNavigatePermalink} /></p>
+      <p><MarkdownInlines nodes={block.inlines} {onNavigatePermalink} /></p>
     {:else if block.kind === 'blockquote'}
       <blockquote>
         <MarkdownBody
           blocks={block.blocks}
           nested={true}
-          {activeFindIndex}
           {onNavigatePermalink}
           {onCopyError}
         />
@@ -104,12 +101,11 @@
         <ol>
           {#each block.items as item, itemIdx (itemIdx)}
             <li>
-              <MarkdownInlines nodes={item.inlines} {activeFindIndex} {onNavigatePermalink} />
+              <MarkdownInlines nodes={item.inlines} {onNavigatePermalink} />
               {#if item.children.length > 0}
                 <MarkdownBody
                   blocks={item.children}
                   nested={true}
-                  {activeFindIndex}
                   {onNavigatePermalink}
                   {onCopyError}
                 />
@@ -121,12 +117,11 @@
         <ul>
           {#each block.items as item, itemIdx (itemIdx)}
             <li>
-              <MarkdownInlines nodes={item.inlines} {activeFindIndex} {onNavigatePermalink} />
+              <MarkdownInlines nodes={item.inlines} {onNavigatePermalink} />
               {#if item.children.length > 0}
                 <MarkdownBody
                   blocks={item.children}
                   nested={true}
-                  {activeFindIndex}
                   {onNavigatePermalink}
                   {onCopyError}
                 />
@@ -149,7 +144,7 @@
             <span>{copiedCodeKey === codeKey ? 'Copied' : 'Copy'}</span>
           </button>
         </div>
-        <pre><code>{#if block.segments}{#each block.segments as seg, sIdx (sIdx)}{#if seg.matchIdx !== null}<mark id="find-m-{seg.matchIdx}" class="doc-find-hit {seg.matchIdx === activeFindIndex ? 'doc-find-hit-active' : ''}">{seg.text}</mark>{:else}{seg.text}{/if}{/each}{:else}{block.code}{/if}</code></pre>
+        <pre><code>{block.code}</code></pre>
       </div>
     {:else if block.kind === 'hr'}
       <hr />
@@ -159,7 +154,7 @@
           <thead>
             <tr>
               {#each block.headers as cell, cIdx (cIdx)}
-                <th><MarkdownInlines nodes={cell} {activeFindIndex} {onNavigatePermalink} /></th>
+                <th><MarkdownInlines nodes={cell} {onNavigatePermalink} /></th>
               {/each}
             </tr>
           </thead>
@@ -167,7 +162,7 @@
             {#each block.rows as row, rIdx (rIdx)}
               <tr>
                 {#each row as cell, cIdx (cIdx)}
-                  <td><MarkdownInlines nodes={cell} {activeFindIndex} {onNavigatePermalink} /></td>
+                  <td><MarkdownInlines nodes={cell} {onNavigatePermalink} /></td>
                 {/each}
               </tr>
             {/each}
@@ -197,7 +192,7 @@
               </span>
             </button>
           {/if}
-          <span><MarkdownInlines nodes={sec.heading.inlines} {activeFindIndex} {onNavigatePermalink} /></span>
+          <span><MarkdownInlines nodes={sec.heading.inlines} {onNavigatePermalink} /></span>
         </h2>
       {:else}
         <h3 id={sec.heading.id} class="md-heading-collapsible">
@@ -214,7 +209,7 @@
               </span>
             </button>
           {/if}
-          <span><MarkdownInlines nodes={sec.heading.inlines} {activeFindIndex} {onNavigatePermalink} /></span>
+          <span><MarkdownInlines nodes={sec.heading.inlines} {onNavigatePermalink} /></span>
         </h3>
       {/if}
 

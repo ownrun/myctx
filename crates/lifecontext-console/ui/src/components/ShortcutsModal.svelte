@@ -9,14 +9,14 @@
   let { open, onClose }: Props = $props();
 
   const shortcuts = [
-    { keys: ['\u2318K'], desc: 'Quick Jump (search documents & live email)' },
-    { keys: ['/'], desc: 'Focus inline filter (or Quick Jump)' },
+    { keys: ['\u2318K'], desc: 'Global search & jump' },
+    { keys: ['/'], desc: 'Filter current table by keyword' },
     { keys: ['['], desc: 'Toggle navigation sidebar' },
     { keys: ['1', '2', '3'], desc: 'Switch Read / History / Links' },
     { keys: ['j', 'k'], desc: 'Next / previous email in Email Feed' },
     { keys: ['i', 's', 'u'], desc: 'Import / Skip / Restore in Email Feed' },
     { keys: ['c', 'r'], desc: 'Customize & link / Refresh Email Feed' },
-    { keys: ['Esc'], desc: 'Close modal, Find, or return' },
+    { keys: ['Esc'], desc: 'Close modal or return' },
     { keys: ['?'], desc: 'Toggle keyboard shortcuts' },
   ];
 </script>

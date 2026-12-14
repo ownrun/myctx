@@ -137,6 +137,7 @@
   let feedNewCount = $state<number | null>(null);
   let feedNewBySource = $state<Record<string, number>>({});
   let relationsReloadNonce = $state(0);
+  let tableFilterFocusNonce = $state(0);
 
   // Sidebar expandable Spaces tree state
   let expandedSpaces = $state<Set<string>>(new Set());
@@ -183,7 +184,6 @@
   let activeItemMutationError = $state<string | null>(null);
   let bulkArchiving = $state(false);
   let readerSubTab = $state<ReaderSubTab>('read');
-  let readerFindQuery = $state('');
   let historyMode = $state<HistoryViewMode>('compare');
   let historyVersion = $state<number | null>(null);
   let historyCompareFrom = $state<number | null>(null);
@@ -307,7 +307,6 @@
       v: historyVersion,
       cmp: historyCompareFrom,
       hmode: historyMode,
-      find: readerFindQuery,
       source:
         activeTab === 'feed'
           ? feedSourceId
@@ -402,7 +401,6 @@
       historyMode = st.hmode;
       historyVersion = st.v;
       historyCompareFrom = st.cmp;
-      readerFindQuery = st.find;
       authAuditFilter = st.audit;
 
       if (!options.preserveTraversal) {
@@ -912,7 +910,6 @@
 
   function resetReaderLocalForNewItem() {
     readerSubTab = 'read';
-    readerFindQuery = '';
     historyMode = 'compare';
     historyVersion = null;
     historyCompareFrom = null;
@@ -1539,11 +1536,6 @@
     if (tab === readerSubTab) return;
     readerSubTab = tab;
     syncUrl('push');
-  }
-
-  function handleReaderFindQueryChange(query: string) {
-    readerFindQuery = query;
-    syncUrl('replace');
   }
 
   function handleHistoryStateChange(
@@ -2330,6 +2322,10 @@
 
     if (event.key === '/') {
       event.preventDefault();
+      if (activeTab === 'items' && activeItemId === null) {
+        tableFilterFocusNonce += 1;
+        return;
+      }
       const inlineFilter = document.querySelector<HTMLInputElement>(
         'input[data-inline-filter="true"]',
       );
@@ -2598,8 +2594,8 @@
             <button
               type="button"
               class="rail-icon-btn"
-              aria-label="Search and quick jump"
-              title="Search & jump (&#x2318;K)"
+              aria-label="Search everything and jump"
+              title="Search everything & jump (&#x2318;K)"
               onclick={openCommandPalette}
             >
               <Icon name="search" size="sm" />
@@ -2679,7 +2675,6 @@
                 showRailExpand={isDesktopRail && railCollapsed}
                 {traversalStack}
                 subTab={readerSubTab}
-                findQuery={readerFindQuery}
                 {historyMode}
                 {historyVersion}
                 {historyCompareFrom}
@@ -2696,7 +2691,6 @@
                 onOpenMobileMenu={() => (mobileDrawerOpen = true)}
                 onBack={() => closeContentReader(true)}
                 onSubTabChange={handleReaderSubTabChange}
-                onFindQueryChange={handleReaderFindQueryChange}
                 onHistoryStateChange={handleHistoryStateChange}
                 onPopTraversal={handlePopTraversal}
                 onOpenRelated={handleOpenRelatedItem}
@@ -2766,6 +2760,7 @@
                 onRetry={loadContentInitial}
                 onNavigateTab={selectUtilityTab}
                 {bulkArchiving}
+                focusKeywordNonce={tableFilterFocusNonce}
                 onBulkArchive={handleBulkArchive}
               />
             </main>

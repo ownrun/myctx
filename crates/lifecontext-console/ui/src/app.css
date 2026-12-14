@@ -775,14 +775,14 @@ code {
 
 .topbar-search-wrap {
   position: relative;
-  width: 160px;
+  width: 210px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   transition: width 0.16s ease;
 }
 
-.topbar-search-wrap:focus-within { width: 220px; }
+.topbar-search-wrap:focus-within { width: 244px; }
 
 .topbar-search-icon {
   position: absolute;
@@ -1603,6 +1603,22 @@ textarea { height: auto; min-height: 76px; padding: 8px 10px; resize: vertical; 
   flex-shrink: 0;
 }
 
+.collection-menus-mobile {
+  display: flex;
+  width: 100%;
+  flex-wrap: nowrap;
+}
+
+.collection-select-btn {
+  margin-left: auto;
+}
+
+.collection-keyword-row {
+  flex: 1 0 100%;
+  max-width: none;
+  width: 100%;
+}
+
 .collection-active-chips {
   display: flex;
   align-items: center;
@@ -2298,29 +2314,6 @@ textarea { height: auto; min-height: 76px; padding: 8px 10px; resize: vertical; 
 }
 
 .reader-confirm-error { margin: 0; }
-
-/* Flush In-Doc Find Bar Directly Under 48px Toolbar */
-.doc-find-bar {
-  position: sticky;
-  top: 48px;
-  z-index: 19;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 48px;
-  border-bottom: 1px solid var(--border);
-  background: var(--list-bg);
-}
-
-.doc-find-input-wrap { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
-.search-icon { position: absolute; left: 8px; display: inline-flex; color: var(--subtle); pointer-events: none; }
-.doc-find-input-wrap .doc-find-input { height: 28px; padding-left: 28px; padding-right: 10px; border: 1px solid var(--border-input); background: var(--surface); font-size: 13px; }
-.doc-find-count { font-size: 12px; color: var(--muted); white-space: nowrap; padding: 0 4px; }
-.doc-find-nav { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.doc-find-nav .icon-btn { width: 26px; height: 26px; }
-
-.doc-find-hit { background: var(--hit-bg); color: var(--fg); border-radius: 2px; padding: 0 1px; }
-.doc-find-hit-active { background: var(--fg); color: var(--bg); }
 
 /* Seamless Editorial Document Canvas (Unified 1040px Frame) */
 .reader-paper {
@@ -3925,7 +3918,6 @@ textarea { height: auto; min-height: 76px; padding: 8px 10px; resize: vertical; 
   .collection-canvas { padding: 20px 24px 56px; }
   .importer-canvas { padding: 20px 24px 56px; }
   .reader-paper { padding: 20px 24px 56px; }
-  .doc-find-bar { padding: 6px 24px; }
 }
 
 @media (max-width: 640px) {
@@ -3989,8 +3981,6 @@ textarea { height: auto; min-height: 76px; padding: 8px 10px; resize: vertical; 
   .item-row-head { flex-wrap: wrap; gap: 4px 10px; }
   .reader-paper { padding: 18px 16px 56px; }
   .reader-header h1 { font-size: 22px; }
-  .doc-find-bar { padding: 6px 12px; flex-wrap: wrap; }
-  .doc-find-input-wrap .doc-find-input { height: 34px; }
   .attachment-row { flex-wrap: wrap; }
   .attachment-end { width: 100%; justify-content: flex-start; }
   .attachment-download { height: 36px; }

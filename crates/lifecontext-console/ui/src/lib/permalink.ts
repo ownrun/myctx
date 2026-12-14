@@ -24,7 +24,6 @@ export interface PermalinkState {
   v: number | null;
   cmp: number | null;
   hmode: HistoryViewMode;
-  find: string;
   source: string | null;
   circle: string | null;
   feedStatus: FeedStatusFilter;
@@ -99,7 +98,6 @@ export function defaultPermalinkState(): PermalinkState {
     v: null,
     cmp: null,
     hmode: 'compare',
-    find: '',
     source: null,
     circle: null,
     feedStatus: 'new',
@@ -202,11 +200,6 @@ export function parsePermalink(search: string): PermalinkState {
   const rawHmode = (params.get('hmode') ?? '').trim().toLowerCase();
   if (rawHmode === 'snapshot') {
     state.hmode = 'snapshot';
-  }
-
-  const rawFind = (params.get('find') ?? '').trim();
-  if (rawFind) {
-    state.find = rawFind.slice(0, MAX_QUERY_LEN);
   }
 
   const rawSource = (params.get('source') ?? '').trim().toLowerCase();
@@ -328,9 +321,6 @@ export function buildPermalink(state: PermalinkState): string {
       if (state.hmode === 'compare' && state.cmp !== null) {
         params.set('cmp', String(state.cmp));
       }
-    } else if (state.view === 'read') {
-      const find = state.find.trim().slice(0, MAX_QUERY_LEN);
-      if (find) params.set('find', find);
     }
   }
 

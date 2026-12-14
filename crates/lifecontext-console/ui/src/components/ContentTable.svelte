@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
   import {
@@ -57,6 +58,7 @@
     onRetry: () => void;
     onNavigateTab: (tab: 'sources' | 'ai' | 'auth') => void;
     bulkArchiving: boolean;
+    focusKeywordNonce?: number;
     onBulkArchive: (ids: string[], reason?: string) => Promise<ContentBulkArchiveResponse | null>;
   }
 
@@ -103,12 +105,16 @@
     onRetry,
     onNavigateTab,
     bulkArchiving,
+    focusKeywordNonce = 0,
     onBulkArchive,
   }: Props = $props();
 
   let inputValue = $state('');
+  let keywordFilterOpen = $state(false);
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastSearchQueryProp = '';
+  let lastFocusKeywordNonce = 0;
 
   let selectMode = $state(false);
   let selectedIds = $state<Set<string>>(new Set());
@@ -196,7 +202,30 @@
 
   $effect(() => {
     inputValue = searchQuery;
+    if (
+      lastSearchQueryProp &&
+      !searchQuery &&
+      (typeof document === 'undefined' || document.activeElement !== searchInputEl)
+    ) {
+      keywordFilterOpen = false;
+    }
+    lastSearchQueryProp = searchQuery;
   });
+
+  $effect(() => {
+    if (focusKeywordNonce > lastFocusKeywordNonce) {
+      lastFocusKeywordNonce = focusKeywordNonce;
+      openKeywordFilter();
+    }
+  });
+
+  const showKeywordInput = $derived(
+    keywordFilterOpen || searchQuery.trim().length > 0 || inputValue.length > 0,
+  );
+
+  const filterPlaceholder = $derived(
+    selectedSpace ? `Filter in ${selectedSpace}...` : 'Filter in all spaces...',
+  );
 
   const hasScopeFilters = $derived(
     selectedSpace.length > 0 ||
@@ -296,6 +325,12 @@
   const filterMenuOptions = $derived.by<DropdownOption[]>(() => {
     const opts: DropdownOption[] = [
       {
+        value: 'action:keyword',
+        label: 'Filter by keyword...',
+        icon: 'filter',
+        detail: '/',
+      },
+      {
         value: 'status:active',
         label: 'Active',
         group: 'Status',
@@ -329,8 +364,18 @@
     return opts;
   });
 
+  function openKeywordFilter() {
+    keywordFilterOpen = true;
+    void tick().then(() => {
+      searchInputEl?.focus();
+      searchInputEl?.select();
+    });
+  }
+
   function handleFilterMenuSelect(val: string) {
-    if (val === 'status:active') {
+    if (val === 'action:keyword') {
+      openKeywordFilter();
+    } else if (val === 'status:active') {
       onSelectStatus('active');
     } else if (val === 'status:expiring') {
       onSelectStatus('expiring');
@@ -485,9 +530,28 @@
       clearTimeout(debounceTimer);
       debounceTimer = null;
     }
+    const hadQuery = searchQuery.trim().length > 0;
     inputValue = '';
-    onSearchChange('');
-    searchInputEl?.focus();
+    keywordFilterOpen = false;
+    if (hadQuery) {
+      onSearchChange('');
+    }
+  }
+
+  function handleClearAll() {
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    inputValue = '';
+    keywordFilterOpen = false;
+    onClearFilters();
+  }
+
+  function handleSearchBlur() {
+    if (inputValue.trim().length === 0 && searchQuery.trim().length === 0) {
+      keywordFilterOpen = false;
+    }
   }
 
   function handleSearchKeydown(event: KeyboardEvent) {
@@ -495,8 +559,16 @@
       event.preventDefault();
       event.stopPropagation();
       if (inputValue.length > 0) {
-        clearSearch();
+        if (debounceTimer !== null) {
+          clearTimeout(debounceTimer);
+          debounceTimer = null;
+        }
+        inputValue = '';
+        if (searchQuery.trim().length > 0) {
+          onSearchChange('');
+        }
       } else {
+        keywordFilterOpen = false;
         searchInputEl?.blur();
       }
     }
@@ -546,36 +618,41 @@
         </div>
 
         <div class="canvas-topbar-right">
-          <div class="topbar-search-wrap">
-            <span class="topbar-search-icon" aria-hidden="true">
-              <Icon name="search" size="sm" />
-            </span>
-            <input
-              bind:this={searchInputEl}
-              type="text"
-              data-inline-filter="true"
-              class="topbar-search-input"
-              value={inputValue}
-              oninput={handleSearchInput}
-              onkeydown={handleSearchKeydown}
-              placeholder="Filter..."
-              aria-label="Filter documents in this view"
-            />
-            {#if inputValue.length > 0}
+          {#if showKeywordInput}
+            <div class="topbar-search-wrap topbar-filter-wrap">
+              <span class="topbar-search-icon" aria-hidden="true">
+                <Icon name="filter" size="sm" />
+              </span>
+              <input
+                bind:this={searchInputEl}
+                type="text"
+                data-inline-filter="true"
+                class="topbar-search-input"
+                value={inputValue}
+                onfocus={() => (keywordFilterOpen = true)}
+                oninput={handleSearchInput}
+                onkeydown={handleSearchKeydown}
+                onblur={handleSearchBlur}
+                placeholder={filterPlaceholder}
+                aria-label={filterPlaceholder}
+              />
               <button
                 type="button"
                 class="search-clear"
-                aria-label="Clear filter"
+                aria-label={inputValue.length > 0 ? 'Clear keyword filter' : 'Close keyword filter'}
+                onmousedown={(e) => e.preventDefault()}
                 onclick={clearSearch}
               >
                 <Icon name="close" size="sm" />
               </button>
-            {/if}
-          </div>
+            </div>
+          {/if}
 
           <DropdownMenu
             label="Filter"
-            ariaLabel="Filter documents by status, origin, or tag"
+            icon="filter"
+            ariaLabel="Filter documents by keyword, status, origin, or tag"
+            sheetTitle="Filter"
             options={filterMenuOptions}
             variant="secondary"
             align="right"
@@ -602,40 +679,15 @@
   <div class="collection-canvas">
     {#if !isDesktopRail}
       <div class="collection-filterbar">
-        <div class="collection-search-wrap">
-          <span class="collection-search-icon" aria-hidden="true">
-            <Icon name="search" size="sm" />
-          </span>
-          <input
-            bind:this={searchInputEl}
-            type="text"
-            data-inline-filter="true"
-            class="collection-search-input"
-            value={inputValue}
-            oninput={handleSearchInput}
-            onkeydown={handleSearchKeydown}
-            placeholder="Filter..."
-            aria-label="Filter documents in this view"
-          />
-          {#if inputValue.length > 0}
-            <button
-              type="button"
-              class="search-clear"
-              aria-label="Clear filter"
-              onclick={clearSearch}
-            >
-              <Icon name="close" size="sm" />
-            </button>
-          {/if}
-        </div>
-
-        <div class="collection-menus">
+        <div class="collection-menus collection-menus-mobile">
           <DropdownMenu
             label="Filter"
-            ariaLabel="Filter documents by status, origin, or tag"
+            icon="filter"
+            ariaLabel="Filter documents by keyword, status, origin, or tag"
+            sheetTitle="Filter"
             options={filterMenuOptions}
             variant="secondary"
-            align="right"
+            align="left"
             active={activeFilterCount > 0}
             onSelect={handleFilterMenuSelect}
           />
@@ -643,16 +695,17 @@
           <DropdownMenu
             label={sortLabelMap[effectiveSortKey] ?? 'Updated'}
             ariaLabel="Sort documents"
+            sheetTitle="Sort"
             options={sortMenuOptions}
             variant="secondary"
-            align="right"
+            align="left"
             onSelect={(val) => onSortChange(val as ContentSort)}
           />
 
           {#if hasSelectableItems || selectMode}
             <button
               type="button"
-              class="btn btn-sm {selectMode ? 'btn-active-subtle' : ''}"
+              class="btn btn-sm collection-select-btn {selectMode ? 'btn-active-subtle' : ''}"
               aria-pressed={selectMode}
               disabled={bulkArchiving}
               onclick={enterOrExitSelectMode}
@@ -661,6 +714,35 @@
             </button>
           {/if}
         </div>
+
+        {#if showKeywordInput}
+          <div class="collection-search-wrap collection-keyword-row">
+            <span class="collection-search-icon" aria-hidden="true">
+              <Icon name="filter" size="sm" />
+            </span>
+            <input
+              bind:this={searchInputEl}
+              type="text"
+              data-inline-filter="true"
+              class="collection-search-input"
+              value={inputValue}
+              oninput={handleSearchInput}
+              onkeydown={handleSearchKeydown}
+              onblur={handleSearchBlur}
+              placeholder={filterPlaceholder}
+              aria-label={filterPlaceholder}
+            />
+            <button
+              type="button"
+              class="search-clear"
+              aria-label={inputValue.length > 0 ? 'Clear keyword filter' : 'Close keyword filter'}
+              onmousedown={(e) => e.preventDefault()}
+              onclick={clearSearch}
+            >
+              <Icon name="close" size="sm" />
+            </button>
+          </div>
+        {/if}
       </div>
     {/if}
 
@@ -804,9 +886,9 @@
         <button
           type="button"
           class="inline-link collection-reset-link"
-          onclick={onClearFilters}
+          onclick={handleClearAll}
         >
-          Clear
+          Clear all
         </button>
       </div>
     {/if}
@@ -852,8 +934,8 @@
           <p>
             No documents matched your current search or filter criteria.
           </p>
-          <button type="button" class="btn" onclick={onClearFilters}>
-            Clear filters
+          <button type="button" class="btn" onclick={handleClearAll}>
+            Clear all
           </button>
         </section>
       {:else}
