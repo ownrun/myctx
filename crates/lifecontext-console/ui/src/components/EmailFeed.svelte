@@ -19,10 +19,12 @@
     type EmailFeedResponse,
     type EmailFeedSourceStatus,
     type EmailImportStatus,
+    type EmailThreadMember,
     type FeedStats,
     type FeedStatusFilter,
     type GetEmailOutcome,
     type ImportEmailOutcome,
+    type ImportEmailThreadOutcome,
     type ImporterLinkTarget,
     type PaperlessPreviewOutcome,
     type Source,
@@ -97,7 +99,7 @@
     { value: 'supersedes', label: 'Supersedes' },
   ];
 
-  const MAX_PREVIEW_CACHE = 16;
+  const MAX_PREVIEW_CACHE = 48;
   const MAX_BATCH_SELECT = 50;
   const previewCache = new Map<string, GetEmailOutcome>();
   const paperlessPreviewCache = new Map<string, PaperlessPreviewOutcome>();
@@ -152,6 +154,13 @@
   // Per-attachment selection (0-based indices matching preview.attachments)
   let selectedAttachmentIndices = $state<Set<number>>(new Set());
 
+  // Thread stack state (for multi-message email chains)
+  let expandedThreadKeys = $state<Set<string>>(new Set());
+  let threadPreviews = $state<Record<string, GetEmailOutcome>>({});
+  let threadLoadingKeys = $state<Set<string>>(new Set());
+  let threadErrors = $state<Record<string, string>>({});
+  let importingMemberKey = $state<string | null>(null);
+
   // Triage & customize panel state
   let mutating = $state<'import' | 'skip' | 'restore' | null>(null);
   let rowBusyKey = $state<string | null>(null);
@@ -176,6 +185,7 @@
     source_id: string;
     external_key?: string;
     doc_id?: number;
+    member_key?: string;
   }
   interface FeedToast {
     text: string;
@@ -197,6 +207,40 @@
     return hit?.kind === 'paperless';
   }
 
+  function isEmailChain(hit: EmailFeedHit | null | undefined): boolean {
+    return Boolean(
+      hit &&
+        !isPaperlessHit(hit) &&
+        ((hit.thread_count ?? 1) >= 2 || (hit.thread_messages?.length ?? 0) >= 2),
+    );
+  }
+
+  function getChainCount(hit: EmailFeedHit | null | undefined): number {
+    if (!hit || !isEmailChain(hit)) return 1;
+    return Math.max(hit.thread_count ?? 1, hit.thread_messages?.length ?? 1);
+  }
+
+  function getChainMembers(hit: EmailFeedHit | null | undefined): EmailThreadMember[] {
+    if (!hit || !isEmailChain(hit)) return [];
+    return hit.thread_messages ?? [];
+  }
+
+  function memberPreviewKey(
+    sourceId: string,
+    member: Pick<EmailThreadMember, 'uid' | 'uidvalidity'>,
+  ): string {
+    return `${sourceId}:${member.uidvalidity}:${member.uid}`;
+  }
+
+  function computeThreadStatus(members: EmailThreadMember[]): EmailImportStatus {
+    if (members.some((m) => m.import_status === 'new')) return 'new';
+    if (members.some((m) => m.import_status === 'imported')) return 'imported';
+    if (members.length > 0 && members.every((m) => m.import_status === 'dismissed')) {
+      return 'dismissed';
+    }
+    return 'archived';
+  }
+
   function hitDocId(hit: { doc_id?: number | null; uid?: number }): number {
     return hit.doc_id ?? hit.uid ?? 0;
   }
@@ -214,11 +258,66 @@
     return `${hit.source_id}:${hit.uidvalidity ?? 0}:${hit.uid ?? 0}`;
   }
 
+  function formatThreadParticipants(hit: EmailFeedHit): string {
+    const raw =
+      hit.thread_participants && hit.thread_participants.length > 0
+        ? hit.thread_participants
+        : (hit.thread_messages ?? []).map((m) => extractSenderDisplay(m.from));
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const p of raw) {
+      const clean = p.trim();
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        names.push(clean);
+      }
+    }
+    if (names.length === 0) return extractSenderDisplay(hit.from);
+    if (names.length <= 3) return names.join(', ');
+    return `${names.slice(0, 2).join(', ')}, +${names.length - 2}`;
+  }
+
   function hitSenderLabel(hit: EmailFeedHit): string {
     if (isPaperlessHit(hit)) {
       return hit.correspondent?.trim() || 'Paperless';
     }
+    if (isEmailChain(hit)) {
+      return formatThreadParticipants(hit);
+    }
     return extractSenderDisplay(hit.from);
+  }
+
+  function chainMatchCue(hit: EmailFeedHit): string | null {
+    if (searchQuery.trim().length === 0 || !isEmailChain(hit)) return null;
+    const members = hit.thread_messages ?? [];
+    if (members.length < 2) return null;
+    const matchedCount = members.filter((m) => m.matched).length;
+    if (matchedCount === 0) return null;
+    if (matchedCount === members.length) {
+      return `Matched in all ${matchedCount} messages`;
+    }
+    return `Matched in ${matchedCount} of ${members.length} messages`;
+  }
+
+  function formatThreadMemberDate(iso: string | null): string {
+    if (!iso) return 'Unknown';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    try {
+      const datePart = new Intl.DateTimeFormat(undefined, {
+        month: 'short',
+        day: 'numeric',
+      }).format(d);
+      const timePart = new Intl.DateTimeFormat(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+      }).format(d);
+      return `${datePart} \u00B7 ${timePart}`;
+    } catch {
+      return formatEmailDate(iso) ?? iso;
+    }
   }
 
   function extractSenderDisplay(from: string): string {
@@ -566,10 +665,19 @@
       null,
   );
 
-  const activeCanSkip = $derived(
-    selectedHit !== null &&
-      (isPaperlessHit(selectedHit) || Boolean(activeExternalKey)),
-  );
+  const activeCanSkip = $derived.by(() => {
+    if (!selectedHit) return false;
+    if (isPaperlessHit(selectedHit)) return true;
+    if (isEmailChain(selectedHit)) {
+      const members = getChainMembers(selectedHit);
+      if (members.some((m) => Boolean(m.external_key))) return true;
+    }
+    return Boolean(activeExternalKey);
+  });
+
+  const activeIsChain = $derived(isEmailChain(selectedHit));
+  const activeChainMembers = $derived(getChainMembers(selectedHit));
+  const activeChainCount = $derived(getChainCount(selectedHit));
 
   const activeExistingItemId = $derived(
     lastImportOutcome?.item_id ??
@@ -980,10 +1088,90 @@
     previewLoading = false;
     previewSwitching = false;
     previewError = null;
+    expandedThreadKeys = new Set();
+    threadPreviews = {};
+    threadLoadingKeys = new Set();
+    threadErrors = {};
+    importingMemberKey = null;
     actionError = null;
     lastImportOutcome = null;
     customizeOpen = false;
     openDestMenu = null;
+  }
+
+  async function loadThreadMemberPreview(
+    sourceId: string,
+    member: EmailThreadMember,
+    expectedSeq: number,
+  ) {
+    const mKey = memberPreviewKey(sourceId, member);
+    const cached = previewCache.get(mKey);
+    if (cached) {
+      const merged: GetEmailOutcome = {
+        ...cached,
+        import_status: member.import_status,
+        existing_item_id: member.existing_item_id,
+        existing_space: member.existing_space,
+      };
+      threadPreviews = { ...threadPreviews, [mKey]: merged };
+      return;
+    }
+
+    if (threadLoadingKeys.has(mKey)) return;
+    const nextLoading = new Set(threadLoadingKeys);
+    nextLoading.add(mKey);
+    threadLoadingKeys = nextLoading;
+
+    if (threadErrors[mKey]) {
+      const nextErrs = { ...threadErrors };
+      delete nextErrs[mKey];
+      threadErrors = nextErrs;
+    }
+
+    try {
+      const res = await request<GetEmailOutcome>(
+        `/api/sources/${encodeURIComponent(sourceId)}/emails/preview`,
+        {
+          method: 'POST',
+          body: {
+            folder: member.folder,
+            uid: member.uid,
+            uidvalidity: member.uidvalidity,
+            max_body_chars: 20000,
+          },
+        },
+      );
+      if (expectedSeq !== previewSeq) return;
+      cachePreview(mKey, res);
+      threadPreviews = { ...threadPreviews, [mKey]: res };
+    } catch (err) {
+      if (expectedSeq !== previewSeq) return;
+      threadErrors = {
+        ...threadErrors,
+        [mKey]: err instanceof Error ? err.message : 'Failed to load message preview.',
+      };
+    } finally {
+      if (expectedSeq === previewSeq) {
+        const cleaned = new Set(threadLoadingKeys);
+        cleaned.delete(mKey);
+        threadLoadingKeys = cleaned;
+      }
+    }
+  }
+
+  function toggleThreadMember(hit: EmailFeedHit, member: EmailThreadMember) {
+    const mKey = memberPreviewKey(hit.source_id, member);
+    const next = new Set(expandedThreadKeys);
+    if (next.has(mKey)) {
+      next.delete(mKey);
+      expandedThreadKeys = next;
+    } else {
+      next.add(mKey);
+      expandedThreadKeys = next;
+      if (!threadPreviews[mKey]) {
+        void loadThreadMemberPreview(hit.source_id, member, previewSeq);
+      }
+    }
   }
 
   async function selectFeedHit(hit: EmailFeedHit) {
@@ -994,6 +1182,7 @@
     actionError = null;
     lastImportOutcome = null;
     openDestMenu = null;
+    importingMemberKey = null;
     if (previewSlowTimer !== null) {
       clearTimeout(previewSlowTimer);
       previewSlowTimer = null;
@@ -1002,6 +1191,10 @@
 
     if (isPaperlessHit(hit)) {
       preview = null;
+      expandedThreadKeys = new Set();
+      threadPreviews = {};
+      threadLoadingKeys = new Set();
+      threadErrors = {};
       const plCached = paperlessPreviewCache.get(key);
       if (plCached) {
         const merged: PaperlessPreviewOutcome = {
@@ -1064,6 +1257,63 @@
     }
 
     paperlessPreview = null;
+
+    if (isEmailChain(hit) && (hit.thread_messages?.length ?? 0) >= 2) {
+      const members = hit.thread_messages ?? [];
+      preview = null;
+      previewLoading = false;
+      threadLoadingKeys = new Set();
+      threadErrors = {};
+
+      const initialExpanded = new Set<string>();
+      const latest = members[members.length - 1];
+      if (latest) {
+        initialExpanded.add(memberPreviewKey(hit.source_id, latest));
+      }
+      if (searchQuery.trim().length > 0) {
+        for (const m of members) {
+          if (m.matched) {
+            initialExpanded.add(memberPreviewKey(hit.source_id, m));
+          }
+        }
+      }
+      expandedThreadKeys = initialExpanded;
+
+      const seeded: Record<string, GetEmailOutcome> = {};
+      for (const m of members) {
+        const mKey = memberPreviewKey(hit.source_id, m);
+        const cached = previewCache.get(mKey);
+        if (cached) {
+          seeded[mKey] = {
+            ...cached,
+            import_status: m.import_status,
+            existing_item_id: m.existing_item_id,
+            existing_space: m.existing_space,
+          };
+        }
+      }
+      threadPreviews = seeded;
+      resetCustomizeDefaults(null, hit, null);
+
+      if (isSplitActive) {
+        splitPreviewScrollEl?.scrollTo({ top: 0 });
+      } else {
+        window.scrollTo({ top: 0 });
+      }
+
+      for (const m of members) {
+        const mKey = memberPreviewKey(hit.source_id, m);
+        if (initialExpanded.has(mKey) && !seeded[mKey]) {
+          void loadThreadMemberPreview(hit.source_id, m, seq);
+        }
+      }
+      return;
+    }
+
+    expandedThreadKeys = new Set();
+    threadPreviews = {};
+    threadLoadingKeys = new Set();
+    threadErrors = {};
     const cached = previewCache.get(key);
     if (cached) {
       const merged: GetEmailOutcome = {
@@ -1140,18 +1390,28 @@
     status: EmailImportStatus,
     existingId: string | null = null,
     existingSpace: string | null = null,
+    updateAllThreadMembers = false,
   ) {
     const prevHit = allMessages.find((m) => hitKey(m) === key) ?? null;
-    allMessages = allMessages.map((m) =>
-      hitKey(m) === key
-        ? {
-            ...m,
-            import_status: status,
-            existing_item_id: existingId ?? m.existing_item_id,
-            existing_space: existingSpace ?? m.existing_space,
-          }
-        : m,
-    );
+    allMessages = allMessages.map((m) => {
+      if (hitKey(m) !== key) return m;
+      const nextMembers =
+        updateAllThreadMembers && m.thread_messages && m.thread_messages.length > 0
+          ? m.thread_messages.map((tm) => ({
+              ...tm,
+              import_status: status,
+              existing_item_id: existingId ?? tm.existing_item_id,
+              existing_space: existingSpace ?? tm.existing_space,
+            }))
+          : m.thread_messages;
+      return {
+        ...m,
+        import_status: status,
+        existing_item_id: existingId ?? m.existing_item_id,
+        existing_space: existingSpace ?? m.existing_space,
+        thread_messages: nextMembers,
+      };
+    });
     const cached = previewCache.get(key);
     if (cached) {
       previewCache.set(key, {
@@ -1168,6 +1428,32 @@
         existing_item_id: existingId ?? preview.existing_item_id,
         existing_space: existingSpace ?? preview.existing_space,
       };
+    }
+    if (updateAllThreadMembers && prevHit?.thread_messages) {
+      const nextThreadPreviews = { ...threadPreviews };
+      let changedPreviews = false;
+      for (const tm of prevHit.thread_messages) {
+        const mKey = memberPreviewKey(prevHit.source_id, tm);
+        const mCached = previewCache.get(mKey);
+        if (mCached) {
+          previewCache.set(mKey, {
+            ...mCached,
+            import_status: status,
+            existing_item_id: existingId ?? mCached.existing_item_id,
+            existing_space: existingSpace ?? mCached.existing_space,
+          });
+        }
+        if (nextThreadPreviews[mKey]) {
+          nextThreadPreviews[mKey] = {
+            ...nextThreadPreviews[mKey],
+            import_status: status,
+            existing_item_id: existingId ?? nextThreadPreviews[mKey].existing_item_id,
+            existing_space: existingSpace ?? nextThreadPreviews[mKey].existing_space,
+          };
+          changedPreviews = true;
+        }
+      }
+      if (changedPreviews) threadPreviews = nextThreadPreviews;
     }
     const plCached = paperlessPreviewCache.get(key);
     if (plCached) {
@@ -1199,6 +1485,85 @@
     }
   }
 
+  function updateThreadMembersStatus(
+    leadKey: string,
+    updates: Map<
+      string,
+      {
+        status: EmailImportStatus;
+        existingId?: string | null;
+        existingSpace?: string | null;
+      }
+    >,
+  ) {
+    const prevHit = allMessages.find((m) => hitKey(m) === leadKey) ?? null;
+    if (!prevHit || !prevHit.thread_messages || prevHit.thread_messages.length === 0) {
+      return;
+    }
+
+    const nextMembers = prevHit.thread_messages.map((tm) => {
+      const mKey = memberPreviewKey(prevHit.source_id, tm);
+      const upd = updates.get(mKey);
+      if (!upd) return tm;
+      return {
+        ...tm,
+        import_status: upd.status,
+        existing_item_id: upd.existingId ?? tm.existing_item_id,
+        existing_space: upd.existingSpace ?? tm.existing_space,
+      };
+    });
+    const nextLeadStatus = computeThreadStatus(nextMembers);
+    const importedMember = nextMembers.find((tm) => tm.existing_item_id);
+
+    allMessages = allMessages.map((m) =>
+      hitKey(m) === leadKey
+        ? {
+            ...m,
+            import_status: nextLeadStatus,
+            existing_item_id: importedMember?.existing_item_id ?? m.existing_item_id,
+            existing_space: importedMember?.existing_space ?? m.existing_space,
+            thread_messages: nextMembers,
+          }
+        : m,
+    );
+
+    const nextThreadPreviews = { ...threadPreviews };
+    let changedPreviews = false;
+    for (const [mKey, upd] of updates.entries()) {
+      const mCached = previewCache.get(mKey);
+      if (mCached) {
+        previewCache.set(mKey, {
+          ...mCached,
+          import_status: upd.status,
+          existing_item_id: upd.existingId ?? mCached.existing_item_id,
+          existing_space: upd.existingSpace ?? mCached.existing_space,
+        });
+      }
+      if (nextThreadPreviews[mKey]) {
+        nextThreadPreviews[mKey] = {
+          ...nextThreadPreviews[mKey],
+          import_status: upd.status,
+          existing_item_id: upd.existingId ?? nextThreadPreviews[mKey].existing_item_id,
+          existing_space: upd.existingSpace ?? nextThreadPreviews[mKey].existing_space,
+        };
+        changedPreviews = true;
+      }
+    }
+    if (changedPreviews) threadPreviews = nextThreadPreviews;
+
+    if (prevHit.import_status !== nextLeadStatus) {
+      const delta =
+        prevHit.import_status === 'new' && nextLeadStatus !== 'new'
+          ? -1
+          : prevHit.import_status !== 'new' && nextLeadStatus === 'new'
+            ? 1
+            : 0;
+      if (delta !== 0) {
+        emitStatsDelta(prevHit.source_id, delta);
+      }
+    }
+  }
+
   function findNextAfterTriage(currentKey: string): EmailFeedHit | null {
     const idx = visibleMessages.findIndex((m) => hitKey(m) === currentKey);
     if (idx < 0) return null;
@@ -1214,12 +1579,13 @@
   async function importHit(
     hit: EmailFeedHit,
     options: { useCustomFields: boolean; usePreviewAttachments: boolean; advanceInReader: boolean },
-  ): Promise<ImportEmailOutcome> {
+  ): Promise<ImportEmailThreadOutcome> {
     const key = hitKey(hit);
     const effectiveLink = options.useCustomFields ? chosenLinkTarget : linkTarget;
     const nextCandidate = options.advanceInReader ? findNextAfterTriage(key) : null;
     const targetSp = effectiveImportSpace.trim();
-    let res: ImportEmailOutcome;
+    const isChain = isEmailChain(hit) && (hit.thread_messages?.length ?? 0) >= 2;
+    let res: ImportEmailThreadOutcome;
 
     if (isPaperlessHit(hit)) {
       const rawReason = effectiveLink
@@ -1252,6 +1618,42 @@
       }
       res = await request<ImportEmailOutcome>(
         `/api/sources/${encodeURIComponent(hit.source_id)}/paperless/import`,
+        { method: 'POST', body },
+      );
+    } else if (isChain) {
+      const members = (hit.thread_messages ?? []).slice(0, 25);
+      const rawReason = effectiveLink
+        ? `Email chain import linked to ${effectiveLink.title}`
+        : 'Email chain import via web console';
+      const body: Record<string, unknown> = {
+        messages: members.map((m) => ({
+          folder: m.folder,
+          uid: m.uid,
+          uidvalidity: m.uidvalidity,
+        })),
+        save_attachments: true,
+        reason: rawReason.slice(0, 200),
+      };
+      if (targetSp) body.space = targetSp;
+      if (options.useCustomFields) {
+        const customTitle = importTitle.trim();
+        const baseSubject = (hit.subject ?? '').trim();
+        if (customTitle && customTitle !== baseSubject) {
+          body.title = customTitle;
+        }
+        const parsedTags = parseCsvList(importTags, true);
+        if (parsedTags.length > 0) body.tags = parsedTags;
+      }
+      if (effectiveLink) {
+        body.link_to_id = effectiveLink.id;
+        body.link_relation = options.useCustomFields ? importLinkRelation : 'evidence_for';
+        if (options.useCustomFields) {
+          const note = importLinkNote.trim();
+          if (note) body.link_note = note;
+        }
+      }
+      res = await request<ImportEmailThreadOutcome>(
+        `/api/sources/${encodeURIComponent(hit.source_id)}/emails/import-thread`,
         { method: 'POST', body },
       );
     } else {
@@ -1302,7 +1704,7 @@
 
     const nextStatus: EmailImportStatus =
       res.outcome === 'archived_skip' ? 'archived' : 'imported';
-    updateHitStatus(key, nextStatus, res.item_id, res.space);
+    updateHitStatus(key, nextStatus, res.item_id, res.space, isChain);
     onImported(res, effectiveLink);
 
     if (options.advanceInReader) {
@@ -1320,9 +1722,56 @@
     return res;
   }
 
+  async function executeImportSingleMember(hit: EmailFeedHit, member: EmailThreadMember) {
+    const mKey = memberPreviewKey(hit.source_id, member);
+    if (mutating !== null || importingMemberKey !== null) return;
+    importingMemberKey = mKey;
+    actionError = null;
+    try {
+      const targetSp = effectiveImportSpace.trim();
+      const body: Record<string, unknown> = {
+        folder: member.folder,
+        uid: member.uid,
+        uidvalidity: member.uidvalidity,
+        save_attachments: true,
+        reason: 'Single message import from email chain via web console',
+      };
+      if (targetSp) body.space = targetSp;
+      const res = await request<ImportEmailOutcome>(
+        `/api/sources/${encodeURIComponent(hit.source_id)}/emails/import`,
+        { method: 'POST', body },
+      );
+      const nextStatus: EmailImportStatus =
+        res.outcome === 'archived_skip' ? 'archived' : 'imported';
+      const upd = new Map<
+        string,
+        { status: EmailImportStatus; existingId?: string | null; existingSpace?: string | null }
+      >();
+      upd.set(mKey, { status: nextStatus, existingId: res.item_id, existingSpace: res.space });
+      updateThreadMembersStatus(hitKey(hit), upd);
+      onImported(res, null);
+      showToast({
+        text:
+          res.outcome === 'created'
+            ? `Imported message into ${res.space}`
+            : res.outcome === 'existing'
+              ? `Message already in ${res.space}`
+              : `Message previously archived in ${res.space}`,
+        openItemId: res.item_id,
+      });
+    } catch (err) {
+      actionError =
+        err instanceof Error ? err.message : 'Failed to import message.';
+    } finally {
+      importingMemberKey = null;
+    }
+  }
+
   async function executeReaderImport(useCustomFields: boolean) {
     const hit = selectedHit;
     if (!hit || mutating !== null) return;
+    const isChain = isEmailChain(hit);
+    const chainCount = getChainCount(hit);
     mutating = 'import';
     actionError = null;
     openDestMenu = null;
@@ -1332,9 +1781,12 @@
         usePreviewAttachments: true,
         advanceInReader: true,
       });
+      const count = res.messages_imported ?? chainCount;
       const label =
         res.outcome === 'created'
-          ? `Imported into ${res.space}`
+          ? isChain
+            ? `Imported chain (${count} messages) into ${res.space}`
+            : `Imported into ${res.space}`
           : res.outcome === 'existing'
             ? `Already in ${res.space}`
             : `Previously archived in ${res.space}`;
@@ -1350,6 +1802,8 @@
   async function executeQuickRowImport(hit: EmailFeedHit) {
     const key = hitKey(hit);
     if (rowBusyKey !== null || batchBusy !== null) return;
+    const isChain = isEmailChain(hit);
+    const chainCount = getChainCount(hit);
     rowBusyKey = key;
     feedError = null;
     try {
@@ -1358,8 +1812,11 @@
         usePreviewAttachments: false,
         advanceInReader: false,
       });
+      const count = res.messages_imported ?? chainCount;
       showToast({
-        text: `Imported into ${res.space}`,
+        text: isChain
+          ? `Imported chain (${count} messages) into ${res.space}`
+          : `Imported into ${res.space}`,
         openItemId: res.item_id,
       });
     } catch (err) {
@@ -1370,11 +1827,8 @@
     }
   }
 
-  async function executeSkipHit(hit: EmailFeedHit, advanceInReader: boolean) {
+  async function dismissHitEntries(hit: EmailFeedHit): Promise<FeedUndoEntry[]> {
     const key = hitKey(hit);
-    const nextCandidate = advanceInReader ? findNextAfterTriage(key) : null;
-    let undoEntry: FeedUndoEntry;
-
     if (isPaperlessHit(hit)) {
       const docId = hitDocId(hit);
       const res = await request<EmailDismissResponse>(
@@ -1382,18 +1836,60 @@
         { method: 'POST', body: { doc_id: docId } },
       );
       updateHitStatus(key, res.import_status ?? 'dismissed');
-      undoEntry = { kind: 'paperless', key, source_id: hit.source_id, doc_id: docId };
-    } else {
-      const extKey =
-        hit.external_key ?? (preview && hitKey(preview) === key ? preview.external_key : null);
-      if (!extKey) return;
-      const res = await request<EmailDismissResponse>(
-        `/api/sources/${encodeURIComponent(hit.source_id)}/emails/dismiss`,
-        { method: 'POST', body: { external_key: extKey } },
-      );
-      updateHitStatus(key, res.import_status ?? 'dismissed');
-      undoEntry = { kind: 'imap', key, source_id: hit.source_id, external_key: extKey };
+      return [{ kind: 'paperless', key, source_id: hit.source_id, doc_id: docId }];
     }
+
+    if (isEmailChain(hit) && (hit.thread_messages?.length ?? 0) >= 2) {
+      const members = hit.thread_messages ?? [];
+      const toDismiss = members.filter(
+        (m) => m.import_status === 'new' && Boolean(m.external_key),
+      );
+      if (toDismiss.length > 0) {
+        const entries: FeedUndoEntry[] = [];
+        const updates = new Map<
+          string,
+          { status: EmailImportStatus; existingId?: string | null; existingSpace?: string | null }
+        >();
+        for (const m of toDismiss) {
+          if (!m.external_key) continue;
+          const res = await request<EmailDismissResponse>(
+            `/api/sources/${encodeURIComponent(hit.source_id)}/emails/dismiss`,
+            { method: 'POST', body: { external_key: m.external_key } },
+          );
+          const mKey = memberPreviewKey(hit.source_id, m);
+          updates.set(mKey, { status: res.import_status ?? 'dismissed' });
+          entries.push({
+            kind: 'imap',
+            key,
+            member_key: mKey,
+            source_id: hit.source_id,
+            external_key: m.external_key,
+          });
+        }
+        if (updates.size > 0) {
+          updateThreadMembersStatus(key, updates);
+        }
+        return entries;
+      }
+    }
+
+    const extKey =
+      hit.external_key ?? (preview && hitKey(preview) === key ? preview.external_key : null);
+    if (!extKey) return [];
+    const res = await request<EmailDismissResponse>(
+      `/api/sources/${encodeURIComponent(hit.source_id)}/emails/dismiss`,
+      { method: 'POST', body: { external_key: extKey } },
+    );
+    updateHitStatus(key, res.import_status ?? 'dismissed');
+    return [{ kind: 'imap', key, source_id: hit.source_id, external_key: extKey }];
+  }
+
+  async function executeSkipHit(hit: EmailFeedHit, advanceInReader: boolean) {
+    const key = hitKey(hit);
+    const nextCandidate = advanceInReader ? findNextAfterTriage(key) : null;
+    const isChain = isEmailChain(hit);
+    const undoEntries = await dismissHitEntries(hit);
+    if (undoEntries.length === 0) return;
 
     if (advanceInReader) {
       lastImportOutcome = null;
@@ -1407,9 +1903,14 @@
       }
     }
 
+    const toastText = isPaperlessHit(hit)
+      ? 'Skipped document'
+      : isChain
+        ? `Skipped chain (${undoEntries.length} ${undoEntries.length === 1 ? 'message' : 'messages'})`
+        : 'Skipped message';
     showToast({
-      text: isPaperlessHit(hit) ? 'Skipped document' : 'Skipped message',
-      undoItems: [undoEntry],
+      text: toastText,
+      undoItems: undoEntries,
     });
   }
 
@@ -1447,23 +1948,54 @@
   async function executeReaderRestore() {
     const hit = selectedHit;
     if (!hit || mutating !== null) return;
-    if (!isPaperlessHit(hit) && !activeExternalKey) return;
+    const isChain = isEmailChain(hit) && (hit.thread_messages?.length ?? 0) >= 2;
+    if (!isPaperlessHit(hit) && !isChain && !activeExternalKey) return;
     const key = hitKey(hit);
     const nextCandidate = findNextAfterTriage(key);
     mutating = 'restore';
     actionError = null;
     try {
-      const res = isPaperlessHit(hit)
-        ? await request<EmailDismissResponse>(
-            `/api/sources/${encodeURIComponent(hit.source_id)}/paperless/undismiss`,
-            { method: 'POST', body: { doc_id: hitDocId(hit) } },
-          )
-        : await request<EmailDismissResponse>(
+      if (isPaperlessHit(hit)) {
+        const res = await request<EmailDismissResponse>(
+          `/api/sources/${encodeURIComponent(hit.source_id)}/paperless/undismiss`,
+          { method: 'POST', body: { doc_id: hitDocId(hit) } },
+        );
+        updateHitStatus(key, res.import_status ?? 'new');
+      } else if (isChain) {
+        const members = (hit.thread_messages ?? []).filter(
+          (m) => m.import_status === 'dismissed' && Boolean(m.external_key),
+        );
+        const updates = new Map<
+          string,
+          { status: EmailImportStatus; existingId?: string | null; existingSpace?: string | null }
+        >();
+        for (const m of members) {
+          if (!m.external_key) continue;
+          const res = await request<EmailDismissResponse>(
+            `/api/sources/${encodeURIComponent(hit.source_id)}/emails/undismiss`,
+            { method: 'POST', body: { external_key: m.external_key } },
+          );
+          updates.set(memberPreviewKey(hit.source_id, m), {
+            status: res.import_status ?? 'new',
+          });
+        }
+        if (updates.size > 0) {
+          updateThreadMembersStatus(key, updates);
+        } else if (activeExternalKey) {
+          const res = await request<EmailDismissResponse>(
             `/api/sources/${encodeURIComponent(hit.source_id)}/emails/undismiss`,
             { method: 'POST', body: { external_key: activeExternalKey } },
           );
+          updateHitStatus(key, res.import_status ?? 'new');
+        }
+      } else {
+        const res = await request<EmailDismissResponse>(
+          `/api/sources/${encodeURIComponent(hit.source_id)}/emails/undismiss`,
+          { method: 'POST', body: { external_key: activeExternalKey } },
+        );
+        updateHitStatus(key, res.import_status ?? 'new');
+      }
       lastImportOutcome = null;
-      updateHitStatus(key, res.import_status ?? 'new');
       if (statusFilter === 'dismissed') {
         if (nextCandidate && hitKey(nextCandidate) !== key) {
           void selectFeedHit(nextCandidate);
@@ -1471,7 +2003,7 @@
           clearPreviewSelection();
         }
       }
-      showToast({ text: 'Restored to New' });
+      showToast({ text: isChain ? 'Restored chain to New' : 'Restored to New' });
     } catch (err) {
       actionError =
         err instanceof Error ? err.message : 'Failed to restore item.';
@@ -1485,6 +2017,13 @@
     const itemsToRestore = [...toast.undoItems];
     toastUndoing = true;
     try {
+      const chainUpdatesByLead = new Map<
+        string,
+        Map<
+          string,
+          { status: EmailImportStatus; existingId?: string | null; existingSpace?: string | null }
+        >
+      >();
       for (const entry of itemsToRestore) {
         const res =
           entry.kind === 'paperless'
@@ -1496,7 +2035,20 @@
                 `/api/sources/${encodeURIComponent(entry.source_id)}/emails/undismiss`,
                 { method: 'POST', body: { external_key: entry.external_key } },
               );
-        updateHitStatus(entry.key, res.import_status ?? 'new');
+        const restoredStatus = res.import_status ?? 'new';
+        if (entry.member_key) {
+          let map = chainUpdatesByLead.get(entry.key);
+          if (!map) {
+            map = new Map();
+            chainUpdatesByLead.set(entry.key, map);
+          }
+          map.set(entry.member_key, { status: restoredStatus });
+        } else {
+          updateHitStatus(entry.key, restoredStatus);
+        }
+      }
+      for (const [leadKey, updMap] of chainUpdatesByLead.entries()) {
+        updateThreadMembersStatus(leadKey, updMap);
       }
       dismissToast();
     } catch (err) {
@@ -1575,10 +2127,10 @@
       if (importedCount > 0) {
         const suffix = failedCount > 0 ? ` (${failedCount} failed)` : '';
         showToast({
-          text: `Imported ${importedCount} ${importedCount === 1 ? 'email' : 'emails'} into ${lastSpace}${suffix}`,
+          text: `Imported ${importedCount} ${importedCount === 1 ? 'item' : 'items'} into ${lastSpace}${suffix}`,
         });
       } else if (failedCount > 0) {
-        feedError = `Failed to import ${failedCount} selected ${failedCount === 1 ? 'email' : 'emails'}.`;
+        feedError = `Failed to import ${failedCount} selected ${failedCount === 1 ? 'item' : 'items'}.`;
       }
     } finally {
       batchBusy = null;
@@ -1588,40 +2140,27 @@
 
   async function executeBatchSkip() {
     const hits = selectedBatchHits.filter(
-      (h) => isPaperlessHit(h) || Boolean(h.external_key),
+      (h) =>
+        isPaperlessHit(h) ||
+        Boolean(h.external_key) ||
+        (h.thread_messages ?? []).some((m) => Boolean(m.external_key)),
     );
     if (hits.length === 0 || batchBusy !== null) return;
     batchBusy = 'skip';
     openDestMenu = null;
     feedError = null;
     const skipped: FeedUndoEntry[] = [];
+    let skippedRows = 0;
     let failedCount = 0;
     try {
       for (let i = 0; i < hits.length; i++) {
         batchProgress = `Skipping ${i + 1} of ${hits.length}...`;
         const hit = hits[i];
         try {
-          const k = hitKey(hit);
-          if (isPaperlessHit(hit)) {
-            const docId = hitDocId(hit);
-            const res = await request<EmailDismissResponse>(
-              `/api/sources/${encodeURIComponent(hit.source_id)}/paperless/dismiss`,
-              { method: 'POST', body: { doc_id: docId } },
-            );
-            updateHitStatus(k, res.import_status ?? 'dismissed');
-            skipped.push({ kind: 'paperless', key: k, source_id: hit.source_id, doc_id: docId });
-          } else if (hit.external_key) {
-            const res = await request<EmailDismissResponse>(
-              `/api/sources/${encodeURIComponent(hit.source_id)}/emails/dismiss`,
-              { method: 'POST', body: { external_key: hit.external_key } },
-            );
-            updateHitStatus(k, res.import_status ?? 'dismissed');
-            skipped.push({
-              kind: 'imap',
-              key: k,
-              source_id: hit.source_id,
-              external_key: hit.external_key,
-            });
+          const entries = await dismissHitEntries(hit);
+          if (entries.length > 0) {
+            skipped.push(...entries);
+            skippedRows++;
           }
         } catch {
           failedCount++;
@@ -1629,10 +2168,10 @@
       }
       selectMode = false;
       selectedBatchKeys = new Set();
-      if (skipped.length > 0) {
+      if (skippedRows > 0) {
         const suffix = failedCount > 0 ? ` (${failedCount} failed)` : '';
         showToast({
-          text: `Skipped ${skipped.length} ${skipped.length === 1 ? 'item' : 'items'}${suffix}`,
+          text: `Skipped ${skippedRows} ${skippedRows === 1 ? 'item' : 'items'}${suffix}`,
           undoItems: skipped,
         });
       } else if (failedCount > 0) {
@@ -1863,6 +2402,10 @@
           ? 'All statuses'
           : '',
   );
+
+  function parseThreadBodySections(body: string) {
+    return groupBlocksIntoSections(parseMarkdown(body).blocks);
+  }
 </script>
 
 <svelte:window onkeydown={handleFeedKeydown} />
@@ -1993,7 +2536,11 @@
       </button>
       {@render renderDestSplitButton(
         'reader',
-        mutating === 'import' ? 'Importing...' : 'Import',
+        mutating === 'import'
+          ? 'Importing...'
+          : activeIsChain
+            ? 'Import chain'
+            : 'Import',
         mutating !== null,
         false,
         () => void executeReaderImport(customizeOpen),
@@ -2021,7 +2568,11 @@
       </button>
       {@render renderDestSplitButton(
         'reader',
-        mutating === 'import' ? 'Importing...' : 'Import',
+        mutating === 'import'
+          ? 'Importing...'
+          : activeIsChain
+            ? 'Import chain'
+            : 'Import',
         mutating !== null,
         false,
         () => void executeReaderImport(customizeOpen),
@@ -2211,6 +2762,21 @@
         : (preview?.subject ?? selectedHit.subject ?? '(No subject)')}
     </h1>
 
+    {#if activeIsChain && activeChainMembers.length >= 2}
+      {@const matchCue = chainMatchCue(selectedHit)}
+      <div class="feed-thread-summary">
+        <span class="tabular">{activeChainCount} messages</span>
+        <span aria-hidden="true">&middot;</span>
+        <span>{formatThreadParticipants(selectedHit)}</span>
+        <span aria-hidden="true">&middot;</span>
+        <span>{selectedHit.source_name}</span>
+        {#if matchCue}
+          <span aria-hidden="true">&middot;</span>
+          <span class="feed-thread-match-cue">{matchCue}</span>
+        {/if}
+      </div>
+    {/if}
+
     {#if customizeOpen && (activeStatus === 'new' || activeStatus === 'dismissed')}
       <form
         class="flush-form feed-customize-form"
@@ -2346,8 +2912,12 @@
             {mutating === 'import'
               ? 'Importing...'
               : chosenLinkTarget
-                ? `Import & link (${effectiveImportSpace})`
-                : `Import to ${effectiveImportSpace}`}
+                ? activeIsChain
+                  ? `Import chain & link (${effectiveImportSpace})`
+                  : `Import & link (${effectiveImportSpace})`
+                : activeIsChain
+                  ? `Import chain to ${effectiveImportSpace}`
+                  : `Import to ${effectiveImportSpace}`}
           </button>
         </div>
       </form>
@@ -2470,6 +3040,177 @@
           </div>
         </section>
       {/if}
+    {:else if activeIsChain && activeChainMembers.length >= 2}
+      <!-- Flush Chronological Email Chain Stack (ZERO .surface-box cages!) -->
+      <div class="feed-thread-stack" aria-label="Email thread messages">
+        {#each activeChainMembers as member, idx (memberPreviewKey(selectedHit.source_id, member))}
+          {@const mKey = memberPreviewKey(selectedHit.source_id, member)}
+          {@const isExpanded = expandedThreadKeys.has(mKey)}
+          {@const mPreview = threadPreviews[mKey] ?? null}
+          {@const mLoading = threadLoadingKeys.has(mKey)}
+          {@const mError = threadErrors[mKey] ?? null}
+          {@const isMatched = searchQuery.trim().length > 0 && Boolean(member.matched)}
+          {@const isImportingThis = importingMemberKey === mKey}
+          <section
+            class="feed-thread-item {isExpanded ? 'feed-thread-item-open' : ''} {isMatched ? 'feed-thread-item-matched' : ''}"
+            aria-label="Message {idx + 1} of {activeChainMembers.length}"
+          >
+            <button
+              type="button"
+              class="feed-thread-header"
+              aria-expanded={isExpanded}
+              onclick={() => selectedHit && toggleThreadMember(selectedHit, member)}
+            >
+              <span class="feed-thread-header-left">
+                <span class="feed-thread-chevron" aria-hidden="true">
+                  <Icon name={isExpanded ? 'chevron-down' : 'chevron'} size="sm" />
+                </span>
+                <span class="feed-thread-sender">{extractSenderDisplay(member.from)}</span>
+                {#if member.import_status === 'imported'}
+                  <span class="feed-thread-cue">Imported</span>
+                {:else if member.import_status === 'dismissed'}
+                  <span class="feed-thread-cue">Skipped</span>
+                {:else if member.import_status === 'archived'}
+                  <span class="feed-thread-cue">Archived</span>
+                {/if}
+                {#if isMatched}
+                  <span class="feed-thread-cue feed-thread-cue-match">Matched</span>
+                {/if}
+              </span>
+              <span class="feed-thread-header-right">
+                {#if member.has_attachments}
+                  <span class="feed-attach-inline" aria-label="Has attachments">
+                    <Icon name="paperclip" size="sm" />
+                  </span>
+                {/if}
+                <span class="feed-thread-date tabular" title={member.date ?? ''}>
+                  {formatThreadMemberDate(member.date)}
+                </span>
+              </span>
+            </button>
+
+            {#if isExpanded}
+              <div class="feed-thread-body">
+                {#if mLoading && !mPreview}
+                  <p class="hint feed-thread-loading" role="status">Loading message...</p>
+                {:else if mError && !mPreview}
+                  <div class="flush-error-block feed-thread-error">
+                    <div class="flash flash-err" role="alert">
+                      <span class="flash-content">
+                        <span class="flash-icon"><Icon name="alert" size="sm" /></span>
+                        <span>{mError}</span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onclick={() =>
+                        selectedHit && void loadThreadMemberPreview(selectedHit.source_id, member, previewSeq)}
+                    >
+                      <Icon name="refresh" size="sm" />
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                {:else}
+                  <div class="feed-thread-envelope" aria-label="Message headers">
+                    <div class="feed-kv-row">
+                      <span class="feed-kv-label">From</span>
+                      <span class="feed-kv-val">{mPreview?.from ?? member.from}</span>
+                    </div>
+                    {#if mPreview?.to}
+                      <div class="feed-kv-row">
+                        <span class="feed-kv-label">To</span>
+                        <span class="feed-kv-val feed-kv-muted">{mPreview.to}</span>
+                      </div>
+                    {/if}
+                    {#if mPreview?.cc}
+                      <div class="feed-kv-row">
+                        <span class="feed-kv-label">Cc</span>
+                        <span class="feed-kv-val feed-kv-muted">{mPreview.cc}</span>
+                      </div>
+                    {/if}
+                    <div class="feed-kv-row">
+                      <span class="feed-kv-label">Date</span>
+                      <span class="feed-kv-val feed-kv-muted tabular">
+                        {formatEmailDate(mPreview?.date ?? member.date) ?? 'Unknown'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <article class="reader-prose feed-thread-prose">
+                    {#if mPreview}
+                      {#if mPreview.body.trim().length > 0}
+                        <MarkdownBody
+                          sections={parseThreadBodySections(mPreview.body)}
+                          collapsible={false}
+                          collapsedSections={new Set()}
+                          onToggleSection={() => {}}
+                          {onNavigatePermalink}
+                          {onCopyError}
+                        />
+                      {:else}
+                        <p class="hint">This message has no text body.</p>
+                      {/if}
+                      {#if mPreview.body_truncated}
+                        <p class="hint tabular">
+                          Showing {mPreview.body.length.toLocaleString()} of
+                          {mPreview.body_total_chars.toLocaleString()} characters in preview.
+                        </p>
+                      {/if}
+                    {:else}
+                      <p class="hint">Loading message body...</p>
+                    {/if}
+                  </article>
+
+                  {#if mPreview && mPreview.attachments.length > 0}
+                    <div class="feed-thread-attachments" aria-label="Message attachments">
+                      {#each mPreview.attachments as att, aIdx (aIdx)}
+                        <div class="feed-thread-attach-row">
+                          <span class="feed-thread-attach-left">
+                            <span class="row-cue" aria-hidden="true">
+                              <Icon name="paperclip" size="sm" />
+                            </span>
+                            <span class="feed-attach-name">{att.filename}</span>
+                            <span class="feed-kv-muted">{att.mime_type}</span>
+                          </span>
+                          <span class="feed-attach-size tabular">{formatBytes(att.size_bytes)}</span>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+
+                  <div class="feed-thread-msg-footer">
+                    {#if member.import_status === 'new' || member.import_status === 'dismissed'}
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-compact"
+                        disabled={mutating !== null || importingMemberKey !== null}
+                        onclick={() => selectedHit && void executeImportSingleMember(selectedHit, member)}
+                      >
+                        {isImportingThis ? 'Importing...' : 'Import this message'}
+                      </button>
+                    {:else if member.existing_item_id}
+                      <span class="feed-thread-msg-status">
+                        {member.import_status === 'archived' ? 'Archived' : 'Imported'}
+                        {#if member.existing_space}
+                          in <code>{member.existing_space}</code>
+                        {/if}
+                      </span>
+                      <button
+                        type="button"
+                        class="inline-link"
+                        onclick={() => member.existing_item_id && onOpenItem(member.existing_item_id)}
+                      >
+                        Open document
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          </section>
+        {/each}
+      </div>
     {:else}
       <!-- Flush Hairline Email Envelope (ZERO .surface-box cage!) -->
       <div class="feed-flush-envelope" aria-label="Email headers">
@@ -2779,6 +3520,8 @@
                 {@const key = hitKey(hit)}
                 {@const isActive = selectedKey === key}
                 {@const isTriaged = hit.import_status !== 'new'}
+                {@const chainCount = getChainCount(hit)}
+                {@const matchCue = chainMatchCue(hit)}
                 <button
                   type="button"
                   class="feed-split-row {isActive ? 'feed-split-row-active' : ''} {isTriaged ? 'feed-split-row-muted' : ''}"
@@ -2786,7 +3529,12 @@
                   onclick={() => void selectFeedHit(hit)}
                 >
                   <span class="feed-split-row-top">
-                    <span class="feed-split-sender">{hitSenderLabel(hit)}</span>
+                    <span class="feed-split-sender-wrap">
+                      <span class="feed-split-sender">{hitSenderLabel(hit)}</span>
+                      {#if chainCount >= 2}
+                        <span class="feed-thread-count tabular">({chainCount})</span>
+                      {/if}
+                    </span>
                     <span class="feed-split-time tabular" title={hit.date ?? ''}>
                       {#if hit.import_status === 'imported'}
                         Imported
@@ -2819,6 +3567,10 @@
                         <span class="feed-attach-inline" aria-label="Has attachments">
                           <Icon name="paperclip" size="sm" />
                         </span>
+                      {/if}
+                      {#if matchCue}
+                        <span aria-hidden="true">&middot;</span>
+                        <span class="feed-thread-match-cue">{matchCue}</span>
                       {/if}
                     {/if}
                   </span>
@@ -3185,6 +3937,12 @@
               {@const checked = selectedBatchKeys.has(key)}
               {@const isRowBusy = rowBusyKey === key}
               {@const isTriaged = hit.import_status !== 'new'}
+              {@const chainCount = getChainCount(hit)}
+              {@const matchCue = chainMatchCue(hit)}
+              {@const canQuickSkip =
+                isPaperlessHit(hit) ||
+                Boolean(hit.external_key) ||
+                (hit.thread_messages ?? []).some((m) => Boolean(m.external_key))}
               <div
                 class="feed-table-row {isTriaged ? 'feed-table-row-muted' : ''} {checked ? 'feed-table-row-checked' : ''}"
                 role="row"
@@ -3219,9 +3977,17 @@
                 >
                   <span class="feed-cell-main">
                     <span class="feed-main-top">
-                      <span class="feed-sender-text">{hitSenderLabel(hit)}</span>
+                      <span class="feed-sender-wrap">
+                        <span class="feed-sender-text">{hitSenderLabel(hit)}</span>
+                        {#if chainCount >= 2}
+                          <span class="feed-thread-count tabular">({chainCount})</span>
+                        {/if}
+                      </span>
                       <span class="feed-subject-text">{hit.subject || '(No subject)'}</span>
                     </span>
+                    {#if matchCue}
+                      <span class="feed-table-match-cue">{matchCue}</span>
+                    {/if}
                     <span class="feed-mobile-meta">
                       {#if isPaperlessHit(hit)}
                         <span class="feed-attach-inline" aria-hidden="true">
@@ -3293,7 +4059,7 @@
                       >
                         {isRowBusy ? '...' : 'Import'}
                       </button>
-                      {#if isPaperlessHit(hit) || hit.external_key}
+                      {#if canQuickSkip}
                         <button
                           type="button"
                           class="btn btn-ghost btn-compact"
@@ -3396,7 +4162,11 @@
           <div class="mobile-triage-dock-right">
             {@render renderDestSplitButton(
               'dock',
-              mutating === 'import' ? 'Importing...' : 'Import',
+              mutating === 'import'
+                ? 'Importing...'
+                : activeIsChain
+                  ? 'Import chain'
+                  : 'Import',
               mutating !== null,
               true,
               () => void executeReaderImport(customizeOpen),
@@ -3426,7 +4196,11 @@
           <div class="mobile-triage-dock-right">
             {@render renderDestSplitButton(
               'dock',
-              mutating === 'import' ? 'Importing...' : 'Import',
+              mutating === 'import'
+                ? 'Importing...'
+                : activeIsChain
+                  ? 'Import chain'
+                  : 'Import',
               mutating !== null,
               true,
               () => void executeReaderImport(customizeOpen),

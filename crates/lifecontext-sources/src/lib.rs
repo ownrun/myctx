@@ -12,15 +12,19 @@ pub use crypto::{
 };
 pub use draft::{SourceDraft, SourceDraftStore};
 pub use email::{
-    AttachmentSelection, EmailAttachment, EmailAttachmentMeta, ParseEmailWithSelectionError,
-    compute_external_key, compute_external_key_from_message_id, parse_rfc5322,
-    parse_rfc5322_with_selection, parse_rfc5322_with_summary, prepare_email_item,
-    prepare_email_item_for_import,
+    AttachmentSelection, EmailAttachment, EmailAttachmentMeta, EmailHeaderPreview,
+    MAX_ATTACHMENTS_PER_THREAD, ParseEmailWithSelectionError, PreparedEmailThreadItem,
+    ThreadIdMember, compute_external_key, compute_external_key_from_message_id,
+    compute_thread_external_key, compute_thread_id_for_sorted_members, normalize_message_id_token,
+    normalize_thread_subject, parse_rfc5322, parse_rfc5322_header_preview,
+    parse_rfc5322_with_selection, parse_rfc5322_with_summary,
+    parse_thread_message_keys_from_header, prepare_email_item, prepare_email_item_for_import,
+    prepare_email_thread_item_for_import, short_sender_name, subject_has_reply_or_forward_prefix,
 };
 pub use imap::{
-    FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapSearchHit, ImapSearchRequest,
-    ImapSearchResult, ImapTransport, LiveImapTransport, build_imap_search_query, format_imap_date,
-    normalize_imap_folder,
+    FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapMessageFetchRef, ImapSearchHit,
+    ImapSearchRequest, ImapSearchResult, ImapTransport, LiveImapTransport, build_imap_search_query,
+    format_imap_date, normalize_imap_folder,
 };
 pub use paperless::{
     LivePaperlessTransport, MAX_PAPERLESS_JSON_BYTES, MAX_PAPERLESS_PDF_BYTES,
@@ -42,9 +46,11 @@ pub use store::{
 };
 pub use sync::{
     EmailAttachmentInfo, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest,
-    EmailFeedSourceStatus, EmailImportStatus, GetEmailOutcome, ImportEmailOutcome,
-    ImportEmailRequest, ImportEmailStatus, ImportPaperlessOutcome, ImportPaperlessRequest,
-    PaperlessPreviewOutcome, PaperlessTriageOutcome, SearchEmailHit, SearchEmailsOutcome,
-    SourceImportStats, SourceImportedEmailSummary, SourceSyncEngine, SyncAuditContext, SyncOutcome,
+    EmailFeedSourceStatus, EmailImportStatus, EmailThreadMember, GetEmailOutcome,
+    ImportEmailOutcome, ImportEmailRequest, ImportEmailStatus, ImportEmailThreadOutcome,
+    ImportEmailThreadRequest, ImportPaperlessOutcome, ImportPaperlessRequest,
+    ImportThreadMessageRef, MAX_THREAD_IMPORT_MESSAGES, PaperlessPreviewOutcome,
+    PaperlessTriageOutcome, SearchEmailHit, SearchEmailsOutcome, SourceImportStats,
+    SourceImportedEmailSummary, SourceSyncEngine, SyncAuditContext, SyncOutcome,
     query_source_import_stats,
 };

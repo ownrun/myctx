@@ -1058,6 +1058,26 @@ pub struct SearchEmailsInput {
 }
 
 #[derive(Debug, Serialize)]
+pub struct EmailSearchThreadMember {
+    pub uid: u32,
+    pub uidvalidity: u32,
+    pub folder: String,
+    pub from: String,
+    pub subject: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    pub has_attachments: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_key: Option<String>,
+    pub import_status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_item_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_space: Option<String>,
+    pub matched: bool,
+}
+
+#[derive(Debug, Serialize)]
 pub struct EmailSearchHit {
     pub source_id: Uuid,
     pub source_name: String,
@@ -1078,6 +1098,13 @@ pub struct EmailSearchHit {
     pub existing_item_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_space: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    pub thread_count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub thread_participants: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub thread_messages: Vec<EmailSearchThreadMember>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2070,6 +2097,96 @@ mod tests {
             }))
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn email_search_hit_serializes_standalone_and_threaded_chains() -> anyhow::Result<()> {
+        let src_id = Uuid::now_v7();
+        let standalone = EmailSearchHit {
+            source_id: src_id,
+            source_name: "Gmail".to_string(),
+            folder: "INBOX".to_string(),
+            uidvalidity: 9001,
+            uid: 10,
+            from: "Alice <alice@example.com>".to_string(),
+            subject: "Standalone".to_string(),
+            date: Some("2026-12-12T10:00:00Z".to_string()),
+            message_id: Some("m1@example.com".to_string()),
+            size_bytes: 512,
+            unseen: true,
+            has_attachments: false,
+            import_status: "new",
+            existing_item_id: None,
+            existing_space: None,
+            thread_id: None,
+            thread_count: 1,
+            thread_participants: Vec::new(),
+            thread_messages: Vec::new(),
+        };
+        let standalone_json = serde_json::to_value(&standalone)?;
+        assert_eq!(standalone_json["thread_count"], 1);
+        assert!(standalone_json.get("thread_id").is_none());
+        assert!(standalone_json.get("thread_participants").is_none());
+        assert!(standalone_json.get("thread_messages").is_none());
+
+        let chain = EmailSearchHit {
+            thread_id: Some(format!(
+                "thread:{}:0123456789abcdef01234567",
+                src_id.simple()
+            )),
+            thread_count: 2,
+            thread_participants: vec!["Dr. Elena Rossi".to_string(), "Yuri".to_string()],
+            thread_messages: vec![
+                EmailSearchThreadMember {
+                    uid: 9,
+                    uidvalidity: 9001,
+                    folder: "INBOX".to_string(),
+                    from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
+                    subject: "Well-Visit".to_string(),
+                    date: Some("2026-12-10T09:00:00Z".to_string()),
+                    has_attachments: true,
+                    external_key: Some(format!(
+                        "email:{}:000000000000000000000001",
+                        src_id.simple()
+                    )),
+                    import_status: "imported",
+                    existing_item_id: Some(Uuid::now_v7()),
+                    existing_space: Some("family".to_string()),
+                    matched: false,
+                },
+                EmailSearchThreadMember {
+                    uid: 10,
+                    uidvalidity: 9001,
+                    folder: "INBOX".to_string(),
+                    from: "Yuri <yuri@example.com>".to_string(),
+                    subject: "Re: Well-Visit".to_string(),
+                    date: Some("2026-12-12T10:00:00Z".to_string()),
+                    has_attachments: false,
+                    external_key: Some(format!(
+                        "email:{}:000000000000000000000002",
+                        src_id.simple()
+                    )),
+                    import_status: "new",
+                    existing_item_id: None,
+                    existing_space: None,
+                    matched: true,
+                },
+            ],
+            ..standalone
+        };
+        let chain_json = serde_json::to_value(&chain)?;
+        assert_eq!(chain_json["thread_count"], 2);
+        assert_eq!(
+            chain_json["thread_participants"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            chain_json["thread_messages"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(chain_json["thread_messages"][0]["matched"], false);
+        assert_eq!(chain_json["thread_messages"][1]["matched"], true);
         Ok(())
     }
 }

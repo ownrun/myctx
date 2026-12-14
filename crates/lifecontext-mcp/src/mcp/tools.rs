@@ -19,24 +19,25 @@ use crate::mcp::schema::{
     CatalogEntry, CircleLinkAccess, CircleMemberSummary, CircleSummary, ClearableField,
     CreateSourceSetupLinkInput, CreateSourceSetupLinkOutput, CreateUploadLinkInput,
     CreateUploadLinkOutput, DEFAULT_GET_BODY_CHARS, EmailAttachmentSummary, EmailSearchHit,
-    ExpiringItemSummary, GetEmailInput, GetEmailOutput, GetFileInput, GetFileOutput, GetItemInput,
-    GetItemOutput, GetSecretInput, GetSecretOutput, INLINE_IMAGE_MIME_TYPES, ImportEmailInput,
-    ImportEmailOutput, ImportedEmailSummary, ItemCircleInfo, ItemLinkEntry, ItemLinks,
-    ItemMemberInfo, ListSourcesInput, ListSourcesOutput, MAX_BODY_CHARS, MAX_BULK_ARCHIVE_IDS,
-    MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, MAX_DESCRIPTION_CHARS, MAX_GET_BODY_CHARS,
-    MAX_LINK_NOTE_CHARS, MAX_QUERY_CHARS, MAX_SEARCH_TAGS_COUNT, MAX_SECRET_BYTES, MAX_TAGS_COUNT,
-    MAX_TITLE_CHARS, MIN_GET_BODY_CHARS, ManageCircleAction, ManageCircleInput,
-    ManageCircleListOutput, ManageCircleOutput, ManageItemAccessAction, ManageItemAccessInput,
-    ManageItemAccessOutput, ManageItemLinksAction, ManageItemLinksInput, ManageItemLinksOutput,
-    MoveItemSpaceInput, MoveItemSpaceOutput, OrientInput, OrientOutput, RecentItemSummary,
-    ReplacingFileInfo, RestoreItemInput, RestoreItemOutput, SaveItemInput, SaveItemOutput,
-    SearchEmailSourceStatus, SearchEmailsInput, SearchEmailsOutput, SearchHit, SearchItemsInput,
-    SearchItemsOutput, SetSecretInput, SetSecretOutput, SourceSummaryOutput, SyncSourceInput,
-    SyncSourceOutput, UploadFileInput, UploadFileOutput, decode_upload_content,
-    normalize_link_relation, normalize_member_role, normalize_opt_space, normalize_space,
-    normalize_tags, parse_email_status_filter, parse_opt_imap_date_filter, parse_opt_timestamp,
-    parse_opt_uuid, parse_uuid, validate_body_offset, validate_external_key, validate_imap_folder,
-    validate_imap_search_term, validate_opt_reason, validate_reason, validate_upload_filename,
+    EmailSearchThreadMember, ExpiringItemSummary, GetEmailInput, GetEmailOutput, GetFileInput,
+    GetFileOutput, GetItemInput, GetItemOutput, GetSecretInput, GetSecretOutput,
+    INLINE_IMAGE_MIME_TYPES, ImportEmailInput, ImportEmailOutput, ImportedEmailSummary,
+    ItemCircleInfo, ItemLinkEntry, ItemLinks, ItemMemberInfo, ListSourcesInput, ListSourcesOutput,
+    MAX_BODY_CHARS, MAX_BULK_ARCHIVE_IDS, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS,
+    MAX_DESCRIPTION_CHARS, MAX_GET_BODY_CHARS, MAX_LINK_NOTE_CHARS, MAX_QUERY_CHARS,
+    MAX_SEARCH_TAGS_COUNT, MAX_SECRET_BYTES, MAX_TAGS_COUNT, MAX_TITLE_CHARS, MIN_GET_BODY_CHARS,
+    ManageCircleAction, ManageCircleInput, ManageCircleListOutput, ManageCircleOutput,
+    ManageItemAccessAction, ManageItemAccessInput, ManageItemAccessOutput, ManageItemLinksAction,
+    ManageItemLinksInput, ManageItemLinksOutput, MoveItemSpaceInput, MoveItemSpaceOutput,
+    OrientInput, OrientOutput, RecentItemSummary, ReplacingFileInfo, RestoreItemInput,
+    RestoreItemOutput, SaveItemInput, SaveItemOutput, SearchEmailSourceStatus, SearchEmailsInput,
+    SearchEmailsOutput, SearchHit, SearchItemsInput, SearchItemsOutput, SetSecretInput,
+    SetSecretOutput, SourceSummaryOutput, SyncSourceInput, SyncSourceOutput, UploadFileInput,
+    UploadFileOutput, decode_upload_content, normalize_link_relation, normalize_member_role,
+    normalize_opt_space, normalize_space, normalize_tags, parse_email_status_filter,
+    parse_opt_imap_date_filter, parse_opt_timestamp, parse_opt_uuid, parse_uuid,
+    validate_body_offset, validate_external_key, validate_imap_folder, validate_imap_search_term,
+    validate_opt_reason, validate_reason, validate_upload_filename,
 };
 use crate::sources::store::{
     AuditEvent, ImapTlsMode, SourceAuditAction, SourceAuditActor, SourceConfig, SourceKind,
@@ -3789,6 +3790,29 @@ pub async fn search_emails(
                 import_status: h.import_status.as_str(),
                 existing_item_id: h.existing_item_id,
                 existing_space: h.existing_space,
+                thread_id: h.thread_id,
+                thread_count: h.thread_count,
+                thread_participants: h.thread_participants,
+                thread_messages: h
+                    .thread_messages
+                    .into_iter()
+                    .map(|m| EmailSearchThreadMember {
+                        uid: m.uid,
+                        uidvalidity: m.uidvalidity,
+                        folder: m.folder,
+                        from: m.from,
+                        subject: m.subject,
+                        date: m
+                            .date
+                            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                        has_attachments: m.has_attachments,
+                        external_key: m.external_key,
+                        import_status: m.import_status.as_str(),
+                        existing_item_id: m.existing_item_id,
+                        existing_space: m.existing_space,
+                        matched: m.matched,
+                    })
+                    .collect(),
             })
             .collect();
         let returned = messages.len();
@@ -3865,6 +3889,29 @@ pub async fn search_emails(
                 import_status: h.import_status.as_str(),
                 existing_item_id: h.existing_item_id,
                 existing_space: h.existing_space,
+                thread_id: h.thread_id,
+                thread_count: h.thread_count,
+                thread_participants: h.thread_participants,
+                thread_messages: h
+                    .thread_messages
+                    .into_iter()
+                    .map(|m| EmailSearchThreadMember {
+                        uid: m.uid,
+                        uidvalidity: m.uidvalidity,
+                        folder: m.folder,
+                        from: m.from,
+                        subject: m.subject,
+                        date: m
+                            .date
+                            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                        has_attachments: m.has_attachments,
+                        external_key: m.external_key,
+                        import_status: m.import_status.as_str(),
+                        existing_item_id: m.existing_item_id,
+                        existing_space: m.existing_space,
+                        matched: m.matched,
+                    })
+                    .collect(),
             })
             .collect();
         let returned = messages.len();

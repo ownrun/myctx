@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use lifecontext_files::security::{enforce_mime_extension, sanitize_filename, sniff_mime};
 use mail_parser::{AddressList, MessageParser, PartRole};
 use sha2::{Digest as _, Sha256};
@@ -10,9 +10,12 @@ use crate::store::ImapSourceConfig;
 
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_BODY_CHARS: usize = 80_000;
+const MAX_THREAD_BODY_CHARS: usize = 150_000;
 const MAX_PARSE_PART_BYTES: usize = 1024 * 1024;
 const MAX_ADDRESSES_PER_HEADER: usize = 50;
 const MAX_ATTACHMENTS_PER_EMAIL: usize = 10;
+const MAX_HEADER_REFERENCES: usize = 32;
+pub const MAX_ATTACHMENTS_PER_THREAD: usize = 20;
 
 /// Safe attachment extracted from a MIME email (already magic-byte sniffed against the 6-type allowlist).
 #[derive(Debug, Clone)]
@@ -81,6 +84,26 @@ pub struct PreparedEmailItem {
     pub tags: Vec<String>,
     pub starts_on: Option<DateTime<Utc>>,
     pub attachments: Vec<EmailAttachment>,
+}
+
+/// Ready-to-upsert item composed from a chronological thread of `ParsedEmail` messages.
+#[derive(Debug, Clone)]
+pub struct PreparedEmailThreadItem {
+    pub item: PreparedEmailItem,
+    pub member_external_keys: Vec<String>,
+    pub message_count: usize,
+}
+
+/// Minimal threading metadata needed to derive a deterministic source-bound `thread_id`
+/// identically from either IMAP header previews or full parsed RFC 5322 messages.
+#[derive(Debug, Clone, Copy)]
+pub struct ThreadIdMember<'a> {
+    pub message_id: Option<&'a str>,
+    pub in_reply_to: Option<&'a str>,
+    pub references: &'a [String],
+    pub external_key: Option<&'a str>,
+    pub subject: &'a str,
+    pub uid: u32,
 }
 
 /// Parse raw RFC 5322 email bytes into a clean `ParsedEmail`.
@@ -485,24 +508,556 @@ pub fn compute_external_key(source_id: Uuid, parsed: &ParsedEmail) -> String {
     format!("email:{src_hex}:{hash_hex}")
 }
 
+/// Normalize an RFC 5322 `Message-ID` / `In-Reply-To` / `References` token:
+/// remove control chars, trim whitespace & angle brackets, and lowercase.
+pub fn normalize_message_id_token(raw: &str) -> Option<String> {
+    let cleaned = clean_single_line(raw, 256);
+    let stripped = cleaned.trim().trim_matches(|c| c == '<' || c == '>').trim();
+    if stripped.is_empty() {
+        None
+    } else {
+        Some(stripped.to_lowercase())
+    }
+}
+
+fn collect_normalized_message_ids<I, S>(iter: I, cap: usize) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in iter {
+        for token in raw.as_ref().split_whitespace() {
+            if let Some(norm) = normalize_message_id_token(token)
+                && seen.insert(norm.clone())
+            {
+                out.push(norm);
+                if out.len() >= cap {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Strip leading reply/forward prefixes (`Re:`, `Fwd:`, `Fw:`, `Aw:`, `Sv:`, with optional
+/// `[N]`/`(N)` counters) and `[tag]` list prefixes while preserving original casing.
+/// Returns `(stripped_subject, had_reply_or_forward_prefix)`.
+fn strip_subject_prefixes_preserve_case(subject: &str) -> (String, bool) {
+    let cleaned = clean_single_line(subject, MAX_TITLE_CHARS);
+    let mut rest = cleaned.as_str();
+    let mut had_reply_or_fwd = false;
+
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+
+        // Strip leading `[list-tag]` prefix when followed by a closing `]`.
+        if let Some(after_open) = rest.strip_prefix('[')
+            && let Some(close_idx) = after_open.find(']')
+            && close_idx > 0
+            && !after_open[..close_idx].contains('[')
+        {
+            rest = &after_open[close_idx + 1..];
+            continue;
+        }
+
+        // Strip leading `Re:`, `Fwd:`, `Fw:`, `Aw:`, `Sv:` (case-insensitive, optional `[2]`/`(2)`).
+        let mut stripped_prefix = false;
+        for prefix in ["fwd", "fw", "re", "aw", "sv"] {
+            if rest.len() > prefix.len()
+                && rest.is_char_boundary(prefix.len())
+                && rest[..prefix.len()].eq_ignore_ascii_case(prefix)
+            {
+                let mut after = &rest[prefix.len()..];
+                if let Some(after_br) = after.strip_prefix('[')
+                    && let Some(close_idx) = after_br.find(']')
+                    && close_idx > 0
+                    && after_br[..close_idx].bytes().all(|b| b.is_ascii_digit())
+                {
+                    after = &after_br[close_idx + 1..];
+                } else if let Some(after_par) = after.strip_prefix('(')
+                    && let Some(close_idx) = after_par.find(')')
+                    && close_idx > 0
+                    && after_par[..close_idx].bytes().all(|b| b.is_ascii_digit())
+                {
+                    after = &after_par[close_idx + 1..];
+                }
+                let after_ws = after.trim_start();
+                if let Some(after_colon) = after_ws.strip_prefix(':') {
+                    had_reply_or_fwd = true;
+                    rest = after_colon;
+                    stripped_prefix = true;
+                    break;
+                }
+            }
+        }
+        if !stripped_prefix {
+            break;
+        }
+    }
+
+    (rest.trim().to_string(), had_reply_or_fwd)
+}
+
+/// Iteratively strip leading `Re:`, `Fwd:`, `Fw:`, `Aw:`, `Sv:`, and `[tag]` list prefixes,
+/// collapse internal whitespace, trim, and lowercase for deterministic thread fallback matching.
+pub fn normalize_thread_subject(subject: &str) -> String {
+    strip_subject_prefixes_preserve_case(subject)
+        .0
+        .to_lowercase()
+}
+
+/// Returns `true` if `subject` contains a leading reply/forward prefix (`Re:`, `Fwd:`, `Fw:`,
+/// `Aw:`, `Sv:`, optionally preceded by `[tag]` prefixes).
+pub fn subject_has_reply_or_forward_prefix(subject: &str) -> bool {
+    strip_subject_prefixes_preserve_case(subject).1
+}
+
+/// Extract a concise sender display label from an RFC 5322 `From` string
+/// (e.g. `"Dr. Elena Rossi <elena@clinic.example>"` -> `"Dr. Elena Rossi"`).
+pub fn short_sender_name(from: &str) -> String {
+    let cleaned = clean_single_line(from, 160);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return "Unknown".to_string();
+    }
+    if let Some(lt_idx) = trimmed.find('<') {
+        let before = trimmed[..lt_idx]
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim();
+        if !before.is_empty() {
+            return before.to_string();
+        }
+        let after = &trimmed[lt_idx + 1..];
+        if let Some(gt_idx) = after.find('>') {
+            let addr = after[..gt_idx].trim();
+            if !addr.is_empty() {
+                return addr.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Compute a deterministic, source-bound thread identifier (`thread:<src32>:<hash24>`).
+pub fn compute_thread_external_key(source_id: Uuid, root_seed: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"src:");
+    hasher.update(source_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(b"thread:");
+    hasher.update(root_seed.trim().to_lowercase().as_bytes());
+    let digest = hasher.finalize();
+    let hash_hex = encode_hex(&digest[..12]);
+    let src_hex = source_id.simple();
+    format!("thread:{src_hex}:{hash_hex}")
+}
+
+/// Derive a deterministic source-bound `thread_id` (`thread:<src32>:<hash24>`) for a
+/// chronologically sorted (`oldest -> newest`) slice of thread members.
+pub fn compute_thread_id_for_sorted_members(
+    source_id: Uuid,
+    members_oldest_first: &[ThreadIdMember<'_>],
+) -> String {
+    let seed = members_oldest_first
+        .first()
+        .and_then(|first| {
+            first
+                .references
+                .iter()
+                .find_map(|r| normalize_message_id_token(r))
+                .or_else(|| first.in_reply_to.and_then(normalize_message_id_token))
+                .or_else(|| first.message_id.and_then(normalize_message_id_token))
+        })
+        .or_else(|| {
+            members_oldest_first.iter().find_map(|m| {
+                m.references
+                    .iter()
+                    .find_map(|r| normalize_message_id_token(r))
+            })
+        })
+        .or_else(|| {
+            members_oldest_first
+                .iter()
+                .find_map(|m| m.message_id.and_then(normalize_message_id_token))
+        })
+        .or_else(|| {
+            members_oldest_first
+                .first()
+                .and_then(|m| m.external_key.map(str::to_string))
+        })
+        .unwrap_or_else(|| {
+            let first = members_oldest_first.first();
+            let subj = first
+                .map(|m| normalize_thread_subject(m.subject))
+                .unwrap_or_default();
+            let uid = first.map(|m| m.uid).unwrap_or(0);
+            format!("fallback:{subj}:{uid}")
+        });
+    compute_thread_external_key(source_id, &seed)
+}
+
+/// Extract the covered individual member `external_key`s recorded in an imported thread
+/// item's Markdown header (`- **Message-Keys:** ...`).
+pub fn parse_thread_message_keys_from_header(header_snippet: &str) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    for line in header_snippet.lines() {
+        let Some(rest) = line.trim().strip_prefix("- **Message-Keys:**") else {
+            continue;
+        };
+        for raw_token in rest.split([',', ' ', '\t']) {
+            let token = raw_token.trim().trim_matches('`').trim();
+            if token.starts_with("email:") && token.len() == 63 {
+                keys.insert(token.to_string());
+                if keys.len() >= 64 {
+                    return keys;
+                }
+            }
+        }
+        break;
+    }
+    keys
+}
+
+/// Build a single `PreparedEmailThreadItem` composing a chronological (`oldest -> newest`) email
+/// chain into one clean Markdown document with deduplicated attachments (capped `<= 20`).
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_email_thread_item_for_import(
+    source_id: Uuid,
+    source_name: &str,
+    account_username: &str,
+    config: &ImapSourceConfig,
+    messages_oldest_first: Vec<(String, u32, ParsedEmail)>,
+    title_override: Option<&str>,
+    extra_tags: &[String],
+) -> PreparedEmailThreadItem {
+    let mut tags: BTreeSet<String> = config
+        .default_tags
+        .iter()
+        .map(|t| t.to_lowercase())
+        .collect();
+    tags.insert("email".to_string());
+
+    let member_external_keys: Vec<String> = messages_oldest_first
+        .iter()
+        .map(|(_, _, parsed)| compute_external_key(source_id, parsed))
+        .collect();
+
+    let id_members: Vec<ThreadIdMember<'_>> = messages_oldest_first
+        .iter()
+        .zip(member_external_keys.iter())
+        .map(|((_, uid, parsed), ek)| ThreadIdMember {
+            message_id: parsed.message_id.as_deref(),
+            in_reply_to: parsed.in_reply_to.first().map(String::as_str),
+            references: &parsed.references,
+            external_key: Some(ek.as_str()),
+            subject: &parsed.subject,
+            uid: *uid,
+        })
+        .collect();
+    let thread_external_key = compute_thread_id_for_sorted_members(source_id, &id_members);
+
+    let mut participants = Vec::new();
+    let mut seen_participants = HashSet::new();
+    let mut folders = Vec::new();
+    let mut seen_folders = HashSet::new();
+
+    for (folder, _, parsed) in &messages_oldest_first {
+        let sender = short_sender_name(&parsed.from_display);
+        if seen_participants.insert(sender.to_lowercase()) && participants.len() < 25 {
+            participants.push(sender);
+        }
+        if seen_folders.insert(folder.clone()) {
+            folders.push(folder.clone());
+        }
+
+        let subject_lower = parsed.subject.to_lowercase();
+        for rule in &config.sender_rules {
+            let from_pattern = rule.from_contains.to_lowercase();
+            let from_ok = if from_pattern.is_empty() {
+                true
+            } else if from_pattern.contains('@') || from_pattern.contains('.') {
+                parsed.from_address_haystack.contains(&from_pattern)
+            } else {
+                parsed.from_address_haystack.contains(&from_pattern)
+                    || parsed.from_display_haystack.contains(&from_pattern)
+            };
+            let subj_ok = match &rule.subject_contains {
+                Some(s) => subject_lower.contains(&s.to_lowercase()),
+                None => true,
+            };
+            if from_ok && subj_ok {
+                for tag in &rule.tags {
+                    if tags.len() < 50 {
+                        tags.insert(tag.to_lowercase());
+                    }
+                }
+            }
+        }
+    }
+
+    for tag in extra_tags {
+        let cleaned = tag.trim().to_lowercase();
+        if !cleaned.is_empty() && tags.len() < 50 {
+            tags.insert(cleaned);
+        }
+    }
+
+    let default_title = messages_oldest_first
+        .last()
+        .or_else(|| messages_oldest_first.first())
+        .map(|(_, _, p)| {
+            let stripped = strip_subject_prefixes_preserve_case(&p.subject).0;
+            if stripped.is_empty() {
+                p.subject.clone()
+            } else {
+                stripped
+            }
+        })
+        .unwrap_or_else(|| "(No subject)".to_string());
+
+    let title = title_override
+        .map(|t| clean_single_line(t, 300))
+        .filter(|t| !t.is_empty())
+        .unwrap_or(default_title);
+
+    // Deduplicate safe attachments across replies by SHA-256 checksum, capped at <= 20 total.
+    let mut deduped_attachments = Vec::new();
+    let mut seen_checksums = HashSet::new();
+    for (_, _, parsed) in &messages_oldest_first {
+        for att in &parsed.attachments {
+            if deduped_attachments.len() >= MAX_ATTACHMENTS_PER_THREAD {
+                break;
+            }
+            let checksum = encode_hex(&Sha256::digest(&att.bytes));
+            if seen_checksums.insert(checksum) {
+                deduped_attachments.push(att.clone());
+            }
+        }
+        if deduped_attachments.len() >= MAX_ATTACHMENTS_PER_THREAD {
+            break;
+        }
+    }
+
+    let starts_on = messages_oldest_first
+        .iter()
+        .rev()
+        .find_map(|(_, _, p)| p.date);
+    let message_count = messages_oldest_first.len();
+    let body = format_email_thread_markdown(
+        source_id,
+        source_name,
+        account_username,
+        &folders,
+        &title,
+        &thread_external_key,
+        &participants,
+        &member_external_keys,
+        &deduped_attachments,
+        &messages_oldest_first,
+    );
+
+    PreparedEmailThreadItem {
+        item: PreparedEmailItem {
+            external_key: thread_external_key,
+            title,
+            body,
+            tags: tags.into_iter().collect(),
+            starts_on,
+            attachments: deduped_attachments,
+        },
+        member_external_keys,
+        message_count,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_email_thread_markdown(
+    source_id: Uuid,
+    source_name: &str,
+    account_username: &str,
+    folders: &[String],
+    title: &str,
+    thread_external_key: &str,
+    participants: &[String],
+    member_external_keys: &[String],
+    deduped_attachments: &[EmailAttachment],
+    messages_oldest_first: &[(String, u32, ParsedEmail)],
+) -> String {
+    let mut out = String::new();
+    let count = messages_oldest_first.len();
+    let participants_line = if participants.is_empty() {
+        "Unknown".to_string()
+    } else {
+        participants.join(", ")
+    };
+    let msg_word = if count == 1 { "message" } else { "messages" };
+    out.push_str(&format!(
+        "Email thread ({count} {msg_word}) between {participants_line} - {title}\n\n"
+    ));
+
+    let folders_str = if folders.is_empty() {
+        "INBOX".to_string()
+    } else {
+        folders.join(", ")
+    };
+    out.push_str(&format!("- **Source:** {source_name} (`{folders_str}`)\n"));
+    out.push_str(&format!("- **Source-ID:** `{source_id}`\n"));
+    out.push_str(&format!(
+        "- **Account:** `{}`\n",
+        clean_single_line(account_username, 180)
+    ));
+    let earliest_date = messages_oldest_first.iter().find_map(|(_, _, p)| p.date);
+    let latest_date = messages_oldest_first
+        .iter()
+        .rev()
+        .find_map(|(_, _, p)| p.date);
+    match (earliest_date, latest_date) {
+        (Some(e), Some(l)) if e != l => {
+            out.push_str(&format!(
+                "- **Messages:** {count} ({} to {})\n",
+                e.to_rfc3339_opts(SecondsFormat::Secs, true),
+                l.to_rfc3339_opts(SecondsFormat::Secs, true)
+            ));
+        }
+        (Some(d), _) | (_, Some(d)) => {
+            out.push_str(&format!(
+                "- **Messages:** {count} ({})\n",
+                d.to_rfc3339_opts(SecondsFormat::Secs, true)
+            ));
+        }
+        (None, None) => {
+            out.push_str(&format!("- **Messages:** {count}\n"));
+        }
+    }
+    out.push_str(&format!("- **Participants:** {participants_line}\n"));
+    out.push_str(&format!("- **Thread-ID:** `{thread_external_key}`\n"));
+    if !member_external_keys.is_empty() {
+        let formatted_keys: Vec<String> = member_external_keys
+            .iter()
+            .map(|k| format!("`{k}`"))
+            .collect();
+        out.push_str(&format!(
+            "- **Message-Keys:** {}\n",
+            formatted_keys.join(", ")
+        ));
+    }
+    if !deduped_attachments.is_empty() {
+        let names: Vec<&str> = deduped_attachments
+            .iter()
+            .map(|a| a.filename.as_str())
+            .collect();
+        out.push_str(&format!("- **Attachments:** {}\n", names.join(", ")));
+    }
+
+    let mut used_chars = out.chars().count();
+    for (idx, (_, _, parsed)) in messages_oldest_first.iter().enumerate() {
+        let sender = short_sender_name(&parsed.from_display);
+        let date_label = parsed
+            .date
+            .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_else(|| "Unknown date".to_string());
+
+        let mut section = String::new();
+        section.push_str("\n---\n\n");
+        section.push_str(&format!("## {sender} ({date_label})\n\n"));
+        section.push_str(&format!("- **From:** {}\n", parsed.from_display));
+        if let Some(ref reply_to) = parsed.reply_to_display {
+            section.push_str(&format!("- **Reply-To:** {reply_to}\n"));
+        }
+        if !parsed.to_display.is_empty() {
+            section.push_str(&format!("- **To:** {}\n", parsed.to_display));
+        }
+        if let Some(ref cc) = parsed.cc_display {
+            section.push_str(&format!("- **Cc:** {cc}\n"));
+        }
+        if let Some(dt) = parsed.date {
+            section.push_str(&format!(
+                "- **Date:** {}\n",
+                dt.to_rfc3339_opts(SecondsFormat::Secs, true)
+            ));
+        }
+        section.push_str(&format!("- **Subject:** {}\n", parsed.subject));
+        if let Some(ref mid) = parsed.message_id {
+            section.push_str(&format!(
+                "- **Message-ID:** `<{}>`\n",
+                clean_single_line(mid, 180)
+            ));
+        }
+        if !parsed.attachments.is_empty() {
+            let names: Vec<&str> = parsed
+                .attachments
+                .iter()
+                .map(|a| a.filename.as_str())
+                .collect();
+            section.push_str(&format!("- **Attachments:** {}\n", names.join(", ")));
+        }
+
+        let section_header_chars = section.chars().count();
+        if used_chars.saturating_add(section_header_chars) >= MAX_THREAD_BODY_CHARS {
+            out.push_str("\n\n[... remaining thread messages truncated ...]");
+            break;
+        }
+        out.push_str(&section);
+        used_chars = used_chars.saturating_add(section_header_chars);
+
+        let trimmed_body = parsed.body_text.trim();
+        if !trimmed_body.is_empty() {
+            let remaining_messages = count.saturating_sub(idx);
+            let remaining_budget = MAX_THREAD_BODY_CHARS.saturating_sub(used_chars);
+            // Reserve space so earlier huge messages cannot crowd out later replies.
+            let per_msg_budget = (remaining_budget / remaining_messages.max(1)).max(2_000);
+            let allowed = remaining_budget.min(per_msg_budget);
+            out.push('\n');
+            used_chars = used_chars.saturating_add(1);
+            let body_chars = trimmed_body.chars().count();
+            if body_chars > allowed {
+                let take = allowed.saturating_sub(32);
+                let truncated: String = trimmed_body.chars().take(take).collect();
+                out.push_str(&truncated);
+                out.push_str("\n\n[... truncated ...]");
+                used_chars = used_chars.saturating_add(take + 21);
+            } else {
+                out.push_str(trimmed_body);
+                used_chars = used_chars.saturating_add(body_chars);
+            }
+            out.push('\n');
+            used_chars = used_chars.saturating_add(1);
+        }
+    }
+
+    out
+}
+
 /// Parse RFC 5322 header bytes (e.g. from IMAP `BODY.PEEK[HEADER]`) into compact preview metadata.
-pub(crate) struct HeaderPreview {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailHeaderPreview {
     pub from: String,
     pub to: String,
     pub subject: String,
     pub date: Option<DateTime<Utc>>,
     pub message_id: Option<String>,
+    pub in_reply_to: Option<String>,
+    pub references: Vec<String>,
     pub has_attachments: bool,
 }
 
-pub(crate) fn parse_rfc5322_header_preview(raw_headers: &[u8]) -> HeaderPreview {
+pub fn parse_rfc5322_header_preview(raw_headers: &[u8]) -> EmailHeaderPreview {
     let Some(msg) = MessageParser::default().parse_headers(raw_headers) else {
-        return HeaderPreview {
+        return EmailHeaderPreview {
             from: "Unknown".to_string(),
             to: String::new(),
             subject: "(No subject)".to_string(),
             date: None,
             message_id: None,
+            in_reply_to: None,
+            references: Vec::new(),
             has_attachments: false,
         };
     };
@@ -521,18 +1076,29 @@ pub(crate) fn parse_rfc5322_header_preview(raw_headers: &[u8]) -> HeaderPreview 
         .message_id()
         .map(|s| s.trim().trim_matches(|c| c == '<' || c == '>').to_string())
         .filter(|s| !s.is_empty());
+    let in_reply_to = msg.in_reply_to().and_then(|list| {
+        collect_normalized_message_ids(list.iter(), 1)
+            .into_iter()
+            .next()
+    });
+    let references = msg
+        .references()
+        .map(|list| collect_normalized_message_ids(list.iter(), MAX_HEADER_REFERENCES))
+        .unwrap_or_default();
     let has_attachments = msg.content_type().is_some_and(|ct| {
         ct.ctype().eq_ignore_ascii_case("multipart")
             && ct
                 .subtype()
                 .is_some_and(|sub| sub.eq_ignore_ascii_case("mixed"))
     });
-    HeaderPreview {
+    EmailHeaderPreview {
         from,
         to,
         subject,
         date,
         message_id,
+        in_reply_to,
+        references,
         has_attachments,
     }
 }
@@ -1664,6 +2230,287 @@ mod tests {
             err,
             ParseEmailWithSelectionError::InvalidAttachmentIndex { index: 7, count: 7 }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn header_preview_extracts_in_reply_to_and_capped_normalized_references() {
+        let mut refs_header = String::new();
+        for i in 0..40 {
+            if i > 0 {
+                refs_header.push(' ');
+            }
+            refs_header.push_str(&format!("<Ref-{i:02}@Clinic.Example>"));
+        }
+        // Duplicate an earlier reference to verify dedup before capping.
+        refs_header.push_str(" <ref-00@clinic.example>");
+
+        let raw_headers = format!(
+            "From: Dr. Elena Rossi <elena@clinic.example>\r\n\
+             To: Alice <alice@example.com>\r\n\
+             Subject: Re: Annual Well-Visit\r\n\
+             Date: Sat, 12 Dec 2026 14:15:00 +0000\r\n\
+             Message-ID: <Reply-03@Clinic.Example>\r\n\
+             In-Reply-To: <Reply-02@Clinic.Example>\r\n\
+             References: {refs_header}\r\n\
+             Content-Type: multipart/mixed; boundary=\"B\"\r\n\r\n"
+        );
+
+        let preview = parse_rfc5322_header_preview(raw_headers.as_bytes());
+        assert_eq!(preview.from, "Dr. Elena Rossi <elena@clinic.example>");
+        assert_eq!(preview.subject, "Re: Annual Well-Visit");
+        assert_eq!(
+            preview.message_id.as_deref(),
+            Some("Reply-03@Clinic.Example")
+        );
+        assert_eq!(
+            preview.in_reply_to.as_deref(),
+            Some("reply-02@clinic.example")
+        );
+        assert_eq!(preview.references.len(), 32, "references must cap at <= 32");
+        assert_eq!(preview.references[0], "ref-00@clinic.example");
+        assert_eq!(preview.references[31], "ref-31@clinic.example");
+        assert!(preview.has_attachments);
+
+        // Missing threading headers parse cleanly to None / empty Vec.
+        let minimal = b"From: a@example.com\r\nSubject: Standalone\r\n\r\n";
+        let min_preview = parse_rfc5322_header_preview(minimal);
+        assert!(min_preview.in_reply_to.is_none());
+        assert!(min_preview.references.is_empty());
+    }
+
+    #[test]
+    fn normalize_thread_subject_strips_reply_forward_and_list_prefixes() {
+        assert_eq!(
+            normalize_thread_subject("Re: Annual Pediatric Well-Visit"),
+            "annual pediatric well-visit"
+        );
+        assert_eq!(
+            normalize_thread_subject("RE: Fwd: [School-List] Re:  Field   Trip  "),
+            "field trip"
+        );
+        assert_eq!(
+            normalize_thread_subject("AW: SV: Fw: Re[2]: Tax Return 2025"),
+            "tax return 2025"
+        );
+        assert_eq!(
+            normalize_thread_subject("[Family] [2026] Summer Trip"),
+            "summer trip"
+        );
+        // Must NOT strip regular words starting with re/fw/aw/sv when not followed by ':'.
+        assert_eq!(
+            normalize_thread_subject("Receipt for your order"),
+            "receipt for your order"
+        );
+        assert_eq!(
+            normalize_thread_subject("Awning quote estimate"),
+            "awning quote estimate"
+        );
+        assert!(subject_has_reply_or_forward_prefix(
+            "[School] Re: Permission Slip"
+        ));
+        assert!(subject_has_reply_or_forward_prefix("Fwd: Flight details"));
+        assert!(!subject_has_reply_or_forward_prefix(
+            "[School] Permission Slip"
+        ));
+        assert!(!subject_has_reply_or_forward_prefix(
+            "Receipt for your order"
+        ));
+
+        assert_eq!(
+            short_sender_name("Dr. Elena Rossi <elena@clinic.example>"),
+            "Dr. Elena Rossi"
+        );
+        assert_eq!(
+            short_sender_name("\"Yuri K.\" <yuri@example.com>"),
+            "Yuri K."
+        );
+        assert_eq!(
+            short_sender_name("<alice@example.com>"),
+            "alice@example.com"
+        );
+        assert_eq!(short_sender_name("alice@example.com"), "alice@example.com");
+    }
+
+    #[test]
+    fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachments()
+    -> anyhow::Result<()> {
+        let src_id = Uuid::now_v7();
+        let cfg = ImapSourceConfig {
+            host: "imap.gmail.com".to_string(),
+            port: 993,
+            tls_mode: ImapTlsMode::Implicit,
+            folders: vec!["INBOX".to_string()],
+            default_tags: vec!["personal".to_string()],
+            sender_rules: vec![SenderRule {
+                from_contains: "clinic.example".to_string(),
+                subject_contains: None,
+                tags: vec!["medical".to_string()],
+            }],
+            only_matching_rules: false,
+            save_attachments: true,
+            max_initial_messages: 50,
+            poll_interval_secs: 300,
+            sync_mode: crate::store::SyncMode::Manual,
+        };
+
+        let make_msg = |from: &str,
+                        subj: &str,
+                        date: &str,
+                        mid: &str,
+                        irt: Option<&str>,
+                        body: &str,
+                        pdf_b64: Option<&str>,
+                        fname: &str|
+         -> anyhow::Result<ParsedEmail> {
+            let irt_hdr = irt
+                .map(|r| format!("In-Reply-To: <{r}>\r\nReferences: <root@clinic.example>\r\n"))
+                .unwrap_or_default();
+            let raw = if let Some(b64) = pdf_b64 {
+                format!(
+                    "From: {from}\r\nTo: Alice <alice@example.com>\r\nSubject: {subj}\r\nDate: {date}\r\nMessage-ID: <{mid}>\r\n{irt_hdr}MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"B\"\r\n\r\n--B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n--B\r\nContent-Type: application/pdf; name=\"{fname}\"\r\nContent-Disposition: attachment; filename=\"{fname}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{b64}\r\n--B--\r\n"
+                )
+            } else {
+                format!(
+                    "From: {from}\r\nTo: Alice <alice@example.com>\r\nSubject: {subj}\r\nDate: {date}\r\nMessage-ID: <{mid}>\r\n{irt_hdr}Content-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
+                )
+            };
+            parse_rfc5322(raw.as_bytes(), true, 10_000_000).context("expected parsed email")
+        };
+
+        // Two replies carry the EXACT same PDF bytes -> must deduplicate by SHA-256!
+        let pdf_a = "JVBERi0xLjQKJSB0ZXN0IHBkZgo=";
+        let pdf_b = "JVBERi0xLjQKJSBzZWNvbmQgcGRmCg==";
+        let m1 = make_msg(
+            "Dr. Elena Rossi <elena@clinic.example>",
+            "Annual Pediatric Well-Visit",
+            "Thu, 10 Dec 2026 09:00:00 +0000",
+            "root@clinic.example",
+            None,
+            "Visit summary attached.",
+            Some(pdf_a),
+            "summary.pdf",
+        )?;
+        let m2 = make_msg(
+            "Yuri <yuri@example.com>",
+            "Re: Annual Pediatric Well-Visit",
+            "Fri, 11 Dec 2026 11:30:00 +0000",
+            "reply-1@example.com",
+            Some("root@clinic.example"),
+            "Could you also share the allergy chart?",
+            Some(pdf_a),
+            "summary-copy.pdf",
+        )?;
+        let m3 = make_msg(
+            "Dr. Elena Rossi <elena@clinic.example>",
+            "Re: Annual Pediatric Well-Visit",
+            "Sat, 12 Dec 2026 14:15:00 +0000",
+            "reply-2@clinic.example",
+            Some("reply-1@example.com"),
+            "Here is the immunization record.",
+            Some(pdf_b),
+            "immunizations.pdf",
+        )?;
+
+        let prepared = prepare_email_thread_item_for_import(
+            src_id,
+            "Personal Gmail",
+            "yuri@example.com",
+            &cfg,
+            vec![
+                ("INBOX".to_string(), 101, m1),
+                ("INBOX".to_string(), 102, m2),
+                ("INBOX".to_string(), 103, m3),
+            ],
+            None,
+            &["pediatrics".to_string()],
+        );
+
+        assert_eq!(prepared.message_count, 3);
+        assert_eq!(prepared.member_external_keys.len(), 3);
+        assert!(prepared.item.external_key.starts_with("thread:"));
+        assert_eq!(prepared.item.title, "Annual Pediatric Well-Visit");
+        assert!(prepared.item.tags.contains(&"email".to_string()));
+        assert!(prepared.item.tags.contains(&"medical".to_string()));
+        assert!(prepared.item.tags.contains(&"pediatrics".to_string()));
+
+        // Deduplicated attachments: summary.pdf + immunizations.pdf (summary-copy.pdf deduped!)
+        let att_names: Vec<&str> = prepared
+            .item
+            .attachments
+            .iter()
+            .map(|a| a.filename.as_str())
+            .collect();
+        assert_eq!(att_names, vec!["summary.pdf", "immunizations.pdf"]);
+
+        // Chronological sections + crisp summary header + roundtrip Message-Keys parsing
+        assert!(prepared.item.body.starts_with(
+            "Email thread (3 messages) between Dr. Elena Rossi, Yuri - Annual Pediatric Well-Visit"
+        ));
+        let idx_m1 = prepared
+            .item
+            .body
+            .find("## Dr. Elena Rossi (2026-12-10 09:00 UTC)")
+            .context("missing m1 section")?;
+        let idx_m2 = prepared
+            .item
+            .body
+            .find("## Yuri (2026-12-11 11:30 UTC)")
+            .context("missing m2 section")?;
+        let idx_m3 = prepared
+            .item
+            .body
+            .find("## Dr. Elena Rossi (2026-12-12 14:15 UTC)")
+            .context("missing m3 section")?;
+        assert!(idx_m1 < idx_m2 && idx_m2 < idx_m3);
+
+        let parsed_keys = parse_thread_message_keys_from_header(&prepared.item.body);
+        assert_eq!(parsed_keys.len(), 3);
+        for key in &prepared.member_external_keys {
+            assert!(parsed_keys.contains(key));
+        }
+
+        // Attachment cap across replies: > 20 distinct attachments cap cleanly at <= 20.
+        let mut many_msgs = Vec::new();
+        for i in 0u8..25 {
+            let raw_pdf = format!("%PDF-1.4\n% unique doc {i}\n");
+            let att = EmailAttachment {
+                filename: format!("doc-{i:02}.pdf"),
+                mime_type: "application/pdf",
+                bytes: raw_pdf.into_bytes(),
+                is_inline: false,
+            };
+            many_msgs.push((
+                "INBOX".to_string(),
+                u32::from(i) + 1,
+                ParsedEmail {
+                    message_id: Some(format!("cap-{i}@example.com")),
+                    in_reply_to: vec![],
+                    references: vec![],
+                    subject: "Many files".to_string(),
+                    from_display: "Alice <alice@example.com>".to_string(),
+                    from_address_haystack: "alice@example.com".to_string(),
+                    from_display_haystack: "alice".to_string(),
+                    reply_to_display: None,
+                    to_display: "bob@example.com".to_string(),
+                    cc_display: None,
+                    list_id: None,
+                    date: None,
+                    body_text: format!("Part {i}"),
+                    attachments: vec![att],
+                },
+            ));
+        }
+        let capped = prepare_email_thread_item_for_import(
+            src_id,
+            "Personal Gmail",
+            "yuri@example.com",
+            &cfg,
+            many_msgs,
+            None,
+            &[],
+        );
+        assert_eq!(capped.item.attachments.len(), MAX_ATTACHMENTS_PER_THREAD);
         Ok(())
     }
 }

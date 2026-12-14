@@ -180,6 +180,8 @@ impl ImapTransport for MockImapTransport {
                         .ok()
                         .map(|d| d.with_timezone(&chrono::Utc)),
                     message_id: Some("<uscis-receipt-202@uscis.dhs.gov>".to_string()),
+                    in_reply_to: None,
+                    references: Vec::new(),
                     size_bytes: 640,
                     unseen: true,
                     has_attachments: true,

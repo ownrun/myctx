@@ -34,8 +34,9 @@ use lifecontext_sources::store::{
     validate_paperless_doc_id, validate_source_name,
 };
 use lifecontext_sources::sync::{
-    EmailFeedRequest, EmailImportStatus, ImportEmailRequest, ImportPaperlessRequest,
-    SourceSyncEngine, SyncAuditContext, SyncOutcome,
+    EmailFeedRequest, EmailImportStatus, ImportEmailRequest, ImportEmailThreadRequest,
+    ImportPaperlessRequest, ImportThreadMessageRef, MAX_THREAD_IMPORT_MESSAGES, SourceSyncEngine,
+    SyncAuditContext, SyncOutcome,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use subtle::ConstantTimeEq as _;
@@ -95,6 +96,10 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         .route(
             "/api/sources/{id}/emails/import",
             post(post_api_import_source_email),
+        )
+        .route(
+            "/api/sources/{id}/emails/import-thread",
+            post(post_api_import_source_email_thread),
         )
         .route(
             "/api/sources/{id}/paperless/preview",
@@ -465,6 +470,7 @@ const MAX_EMAIL_IMPORT_LINK_RELATION_CHARS: usize = 32;
 const MAX_EMAIL_IMPORT_LINK_NOTE_CHARS: usize = 500;
 const MAX_EMAIL_IMPORT_REASON_CHARS: usize = 200;
 const DEFAULT_EMAIL_IMPORT_REASON: &str = "Selective email import via web console";
+const DEFAULT_EMAIL_THREAD_IMPORT_REASON: &str = "Email thread import via web console";
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -528,6 +534,36 @@ struct EmailImportPayload {
     save_attachments: Option<bool>,
     #[serde(default)]
     attachment_indices: Option<Vec<usize>>,
+    #[serde(default)]
+    link_to_id: Option<Uuid>,
+    #[serde(default)]
+    link_relation: Option<String>,
+    #[serde(default)]
+    link_note: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmailThreadMessageRefPayload {
+    folder: String,
+    uid: u32,
+    uidvalidity: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmailThreadImportPayload {
+    messages: Vec<EmailThreadMessageRefPayload>,
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    tags: Vec<String>,
+    #[serde(default)]
+    save_attachments: Option<bool>,
     #[serde(default)]
     link_to_id: Option<Uuid>,
     #[serde(default)]
@@ -1978,6 +2014,56 @@ async fn post_api_import_source_email(
     }
 }
 
+async fn post_api_import_source_email_thread(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<EmailThreadImportPayload>, JsonRejection>,
+) -> Response {
+    let Some(sync) = state.sync.as_ref() else {
+        return sources_disabled_response();
+    };
+    let Some(session) = current_session(&state, &headers).await else {
+        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
+    };
+    if let Err(resp) = check_api_guards(&state, &headers, &session) {
+        return resp;
+    }
+
+    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
+        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
+    };
+    let Json(payload) = match payload {
+        Ok(p) => p,
+        Err(err) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid JSON request body: {}", err.body_text()),
+            );
+        }
+    };
+
+    let req = match parse_email_thread_import_payload(source_id, &payload) {
+        Ok(req) => req,
+        Err(err) => return app_error_response(err),
+    };
+
+    let auth = web_session_auth_user(&session);
+    let audit_ctx = SyncAuditContext {
+        actor: SourceAuditActor::Ui,
+        auth_key_id: Some(session.jwt_kid.as_str()),
+        session_jti: Some(session.jti.as_str()),
+    };
+
+    match sync
+        .import_source_email_thread_with_audit(&auth, req, audit_ctx)
+        .await
+    {
+        Ok(outcome) => api_json(StatusCode::OK, &outcome),
+        Err(err) => email_api_error_response(err),
+    }
+}
+
 async fn post_api_sources_feed(
     State(state): State<Arc<SourcesState>>,
     headers: HeaderMap,
@@ -2667,6 +2753,148 @@ fn parse_email_import_payload(
         tags,
         save_attachments: payload.save_attachments,
         attachment_indices,
+        link_to_id: payload.link_to_id,
+        link_relation,
+        link_note,
+        reason,
+    })
+}
+
+fn parse_email_thread_import_payload(
+    source_id: Uuid,
+    payload: &EmailThreadImportPayload,
+) -> Result<ImportEmailThreadRequest, AppError> {
+    if payload.messages.is_empty() || payload.messages.len() > MAX_THREAD_IMPORT_MESSAGES {
+        return Err(AppError::BadRequest(format!(
+            "`messages` must contain between 1 and {MAX_THREAD_IMPORT_MESSAGES} email references."
+        )));
+    }
+
+    let mut seen_pair: std::collections::HashMap<(String, u32), u32> =
+        std::collections::HashMap::with_capacity(payload.messages.len());
+    let mut messages = Vec::with_capacity(payload.messages.len());
+    for item in &payload.messages {
+        let folder = validate_email_folder(&item.folder)?;
+        let folder = if folder.eq_ignore_ascii_case("INBOX") {
+            "INBOX".to_string()
+        } else {
+            folder
+        };
+        if item.uid == 0 {
+            return Err(AppError::BadRequest(
+                "Each message `uid` must be >= 1.".to_string(),
+            ));
+        }
+        if item.uidvalidity == 0 {
+            return Err(AppError::BadRequest(
+                "Each message `uidvalidity` must be >= 1.".to_string(),
+            ));
+        }
+        let key = (folder.clone(), item.uid);
+        if let Some(&prev_uv) = seen_pair.get(&key) {
+            if prev_uv != item.uidvalidity {
+                return Err(AppError::BadRequest(format!(
+                    "Conflicting `uidvalidity` for folder {folder:?} UID {}.",
+                    item.uid
+                )));
+            }
+            continue;
+        }
+        seen_pair.insert(key, item.uidvalidity);
+        messages.push(ImportThreadMessageRef {
+            folder,
+            uid: item.uid,
+            uidvalidity: item.uidvalidity,
+        });
+    }
+
+    let space = match payload.space.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_email_import_space(raw)?),
+        _ => None,
+    };
+    let title = match payload.title.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.chars().any(char::is_control) {
+                return Err(AppError::BadRequest(
+                    "Invalid `title`: control characters are not allowed.".to_string(),
+                ));
+            } else if trimmed.chars().count() > MAX_EMAIL_IMPORT_TITLE_CHARS {
+                return Err(AppError::BadRequest(format!(
+                    "`title` exceeds maximum length of {MAX_EMAIL_IMPORT_TITLE_CHARS} characters."
+                )));
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+    let tags = normalize_email_import_tags(&payload.tags)?;
+
+    let raw_rel = payload
+        .link_relation
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_note = payload
+        .link_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (link_relation, link_note) = if payload.link_to_id.is_some() {
+        let rel = match raw_rel {
+            Some(r) => Some(validate_email_import_link_relation(r)?),
+            None => None,
+        };
+        let note = match raw_note {
+            Some(n) => {
+                if n.chars().count() > MAX_EMAIL_IMPORT_LINK_NOTE_CHARS {
+                    return Err(AppError::BadRequest(format!(
+                        "`link_note` exceeds maximum length of {MAX_EMAIL_IMPORT_LINK_NOTE_CHARS} characters."
+                    )));
+                }
+                Some(n.to_string())
+            }
+            None => None,
+        };
+        (rel, note)
+    } else {
+        if raw_rel.is_some() || raw_note.is_some() {
+            return Err(AppError::BadRequest(
+                "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
+                    .to_string(),
+            ));
+        }
+        (None, None)
+    };
+
+    let reason = match payload
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => DEFAULT_EMAIL_THREAD_IMPORT_REASON.to_string(),
+        Some(r) => {
+            if r.chars().count() > MAX_EMAIL_IMPORT_REASON_CHARS {
+                return Err(AppError::BadRequest(format!(
+                    "`reason` exceeds maximum length of {MAX_EMAIL_IMPORT_REASON_CHARS} characters."
+                )));
+            }
+            r.to_string()
+        }
+    };
+
+    Ok(ImportEmailThreadRequest {
+        source_id,
+        messages,
+        space,
+        title,
+        tags,
+        save_attachments: payload.save_attachments,
         link_to_id: payload.link_to_id,
         link_relation,
         link_note,
@@ -3938,6 +4166,7 @@ enabled = true
             format!("/api/sources/{source_id}/emails/search"),
             format!("/api/sources/{source_id}/emails/preview"),
             format!("/api/sources/{source_id}/emails/import"),
+            format!("/api/sources/{source_id}/emails/import-thread"),
             format!("/api/sources/{source_id}/emails/dismiss"),
             format!("/api/sources/{source_id}/emails/undismiss"),
             format!("/api/sources/{source_id}/paperless/preview"),
@@ -4191,6 +4420,100 @@ enabled = true
             "Paperless-ngx rejected the API token (HTTP 401).".to_string(),
         ));
         assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyhow::Result<()> {
+        let source_id = Uuid::now_v7();
+        let target_id = Uuid::now_v7();
+
+        // 0 messages rejected with 400
+        let empty: EmailThreadImportPayload = serde_json::from_str(r#"{"messages":[]}"#)?;
+        let Err(err) = parse_email_thread_import_payload(source_id, &empty) else {
+            anyhow::bail!("expected 400 for empty messages");
+        };
+        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+
+        // > 25 messages rejected with 400
+        let over = EmailThreadImportPayload {
+            messages: (1..=26)
+                .map(|uid| EmailThreadMessageRefPayload {
+                    folder: "INBOX".to_string(),
+                    uid,
+                    uidvalidity: 9001,
+                })
+                .collect(),
+            space: None,
+            title: None,
+            tags: vec![],
+            save_attachments: None,
+            link_to_id: None,
+            link_relation: None,
+            link_note: None,
+            reason: None,
+        };
+        let Err(err) = parse_email_thread_import_payload(source_id, &over) else {
+            anyhow::bail!("expected 400 for > 25 messages");
+        };
+        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+
+        // Unknown fields rejected by deny_unknown_fields
+        assert!(
+            serde_json::from_str::<EmailThreadImportPayload>(
+                r#"{"messages":[{"folder":"INBOX","uid":1,"uidvalidity":9}],"extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<EmailThreadImportPayload>(
+                r#"{"messages":[{"folder":"INBOX","uid":1,"uidvalidity":9,"bad":1}]}"#
+            )
+            .is_err()
+        );
+
+        // Valid payload with deduplication, space/tag normalization, and link
+        let valid: EmailThreadImportPayload = serde_json::from_value(serde_json::json!({
+            "messages": [
+                {"folder": "inbox", "uid": 10, "uidvalidity": 9001},
+                {"folder": "INBOX", "uid": 10, "uidvalidity": 9001},
+                {"folder": "INBOX", "uid": 11, "uidvalidity": 9001}
+            ],
+            "space": " Family ",
+            "title": " Pediatric Well-Visit ",
+            "tags": ["Medical", "kids", "medical"],
+            "save_attachments": true,
+            "link_to_id": target_id,
+            "link_relation": "Evidence_For",
+            "link_note": "Clinic chain",
+            "reason": "Import doctor thread"
+        }))?;
+        let parsed = parse_email_thread_import_payload(source_id, &valid)?;
+        assert_eq!(parsed.source_id, source_id);
+        assert_eq!(parsed.messages.len(), 2);
+        assert_eq!(parsed.messages[0].folder, "INBOX");
+        assert_eq!(parsed.messages[0].uid, 10);
+        assert_eq!(parsed.messages[1].uid, 11);
+        assert_eq!(parsed.space.as_deref(), Some("family"));
+        assert_eq!(parsed.title.as_deref(), Some("Pediatric Well-Visit"));
+        assert_eq!(parsed.tags, vec!["kids", "medical"]);
+        assert_eq!(parsed.save_attachments, Some(true));
+        assert_eq!(parsed.link_to_id, Some(target_id));
+        assert_eq!(parsed.link_relation.as_deref(), Some("evidence_for"));
+        assert_eq!(parsed.link_note.as_deref(), Some("Clinic chain"));
+        assert_eq!(parsed.reason, "Import doctor thread");
+
+        // Conflicting uidvalidity for same (folder, uid) rejected with 400
+        let conflict: EmailThreadImportPayload = serde_json::from_value(serde_json::json!({
+            "messages": [
+                {"folder": "INBOX", "uid": 10, "uidvalidity": 9001},
+                {"folder": "INBOX", "uid": 10, "uidvalidity": 9002}
+            ]
+        }))?;
+        let Err(err) = parse_email_thread_import_payload(source_id, &conflict) else {
+            anyhow::bail!("expected 400 for conflicting uidvalidity");
+        };
+        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
         Ok(())
     }
 }

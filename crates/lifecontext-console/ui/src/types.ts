@@ -318,6 +318,21 @@ export interface EmailDismissResponse {
   import_status: EmailImportStatus;
 }
 
+export interface EmailThreadMember {
+  uid: number;
+  uidvalidity: number;
+  folder: string;
+  from: string;
+  subject: string;
+  date: string | null;
+  has_attachments: boolean;
+  external_key: string | null;
+  import_status: EmailImportStatus;
+  existing_item_id: string | null;
+  existing_space: string | null;
+  matched?: boolean;
+}
+
 export interface SearchEmailHit {
   uid: number;
   from: string;
@@ -332,6 +347,10 @@ export interface SearchEmailHit {
   import_status: EmailImportStatus;
   existing_item_id: string | null;
   existing_space: string | null;
+  thread_id?: string | null;
+  thread_count?: number;
+  thread_participants?: string[];
+  thread_messages?: EmailThreadMember[];
 }
 
 export interface SearchEmailsOutcome {
@@ -382,6 +401,10 @@ export interface ImportEmailOutcome {
   external_key: string;
   attachments_saved: number;
   link_added: boolean;
+}
+
+export interface ImportEmailThreadOutcome extends ImportEmailOutcome {
+  messages_imported?: number;
 }
 
 export interface ImporterLinkTarget {
