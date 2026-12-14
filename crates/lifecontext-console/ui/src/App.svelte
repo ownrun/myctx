@@ -7,6 +7,7 @@
   import ContentReader from './components/ContentReader.svelte';
   import ContentTable from './components/ContentTable.svelte';
   import EmailFeed from './components/EmailFeed.svelte';
+  import PaperlessEditor from './components/PaperlessEditor.svelte';
   import ShortcutsModal from './components/ShortcutsModal.svelte';
   import Icon from './Icon.svelte';
   import SourceEditor from './SourceEditor.svelte';
@@ -22,6 +23,7 @@
     apiRequest,
     copyValue,
     formatSourceSubtitle,
+    getSourceKind,
     type AuditFilter,
     type AuthInfoResponse,
     type BusyKind,
@@ -58,6 +60,7 @@
     type SourceDefaults,
     type SourceDraft,
     type SourcePayload,
+    type SourceTestResponse,
     type SyncOutcome,
     type TraversalCrumb,
   } from './types';
@@ -201,9 +204,10 @@
   // Per-source operational state
   let busyBySource = $state<Record<string, BusyKind>>({});
   let discoveredBySource = $state<Record<string, string[]>>({});
+  let discoveredTagsBySource = $state<Record<string, string[]>>({});
 
-  // Inline source editor state
-  let drawerMode = $state<'add' | 'edit' | null>(null);
+  // Inline source editor state ('pick' => Level-3 Add connector catalog)
+  let drawerMode = $state<'pick' | 'add' | 'add-paperless' | 'edit' | null>(null);
   let drawerSourceId = $state<string | null>(null);
   let editorInitialPreset = $state<PresetId>('gmail');
   let editorFocusPassword = $state(false);
@@ -307,7 +311,7 @@
       source:
         activeTab === 'feed'
           ? feedSourceId
-          : drawerMode === 'add'
+          : drawerMode === 'pick' || drawerMode === 'add' || drawerMode === 'add-paperless'
             ? 'new'
             : drawerMode === 'edit'
               ? drawerSourceId
@@ -474,7 +478,7 @@
         clearActiveItemState();
         if (!contentOverview) void loadContentOverview('', []);
         if (st.source === 'new') {
-          drawerMode = 'add';
+          drawerMode = 'pick';
           drawerSourceId = null;
           editorInitialPreset = 'gmail';
           editorFocusPassword = false;
@@ -1715,6 +1719,34 @@
     if (!circlesLoaded && !circlesLoading) void loadCircles(circlesIncludeArchived);
   }
 
+  function openConnectorPicker() {
+    captureSettingsReturnIfNeeded();
+    mobileSettingsRoot = false;
+    clearActiveItemState();
+    activeTab = 'sources';
+    drawerMode = 'pick';
+    drawerSourceId = null;
+    editorFocusPassword = false;
+    drawerDraft = null;
+    drawerDraftNotice = null;
+    drawerError = null;
+    syncUrl('push');
+  }
+
+  function openAddPaperlessDrawer() {
+    captureSettingsReturnIfNeeded();
+    mobileSettingsRoot = false;
+    clearActiveItemState();
+    activeTab = 'sources';
+    drawerMode = 'add-paperless';
+    drawerSourceId = null;
+    editorFocusPassword = false;
+    drawerDraft = null;
+    drawerDraftNotice = null;
+    drawerError = null;
+    syncUrl('push');
+  }
+
   function openAddDrawer(preset: PresetId = 'gmail') {
     captureSettingsReturnIfNeeded();
     mobileSettingsRoot = false;
@@ -1784,25 +1816,37 @@
         drawerError = null;
         syncUrl('replace');
         setBusy(created.id, 'test');
+        const createdIsPaperless = getSourceKind(created) === 'paperless';
         try {
-          const testRes = await request<{ folders: string[] }>(
+          const testRes = await request<SourceTestResponse>(
             `/api/sources/${encodeURIComponent(created.id)}/test`,
             { method: 'POST' },
           );
-          discoveredBySource = {
-            ...discoveredBySource,
-            [created.id]: testRes.folders,
-          };
-          showFlash(
-            'ok',
-            `Connected "${created.name}" - login verified (${testRes.folders.length} ${testRes.folders.length === 1 ? 'folder' : 'folders'} found). Tap folders below to customize.`,
-          );
+          if (createdIsPaperless) {
+            const tags = testRes.tags ?? [];
+            const docCount = testRes.document_count ?? 0;
+            discoveredTagsBySource = { ...discoveredTagsBySource, [created.id]: tags };
+            showFlash(
+              'ok',
+              `Connected "${created.name}" - ${docCount} ${docCount === 1 ? 'document' : 'documents'} accessible (${tags.length} ${tags.length === 1 ? 'tag' : 'tags'}).`,
+            );
+          } else {
+            const folders = testRes.folders ?? [];
+            discoveredBySource = {
+              ...discoveredBySource,
+              [created.id]: folders,
+            };
+            showFlash(
+              'ok',
+              `Connected "${created.name}" - login verified (${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} found). Tap folders below to customize.`,
+            );
+          }
         } catch (testErr) {
           const reason =
-            testErr instanceof Error ? testErr.message : 'IMAP login failed.';
+            testErr instanceof Error ? testErr.message : 'Connection test failed.';
           showFlash(
             'err',
-            `Saved "${created.name}", but connection test failed: ${reason} Update your password below and re-test.`,
+            `Saved "${created.name}", but connection test failed: ${reason}`,
           );
         } finally {
           setBusy(created.id, null);
@@ -1863,16 +1907,28 @@
 
   async function handleTest(src: Source) {
     setBusy(src.id, 'test');
+    const isPaperless = getSourceKind(src) === 'paperless';
     try {
-      const res = await request<{ folders: string[] }>(
+      const res = await request<SourceTestResponse>(
         `/api/sources/${encodeURIComponent(src.id)}/test`,
         { method: 'POST' },
       );
-      discoveredBySource = { ...discoveredBySource, [src.id]: res.folders };
-      showFlash(
-        'ok',
-        `Connected to "${src.name}" - found ${res.folders.length} ${res.folders.length === 1 ? 'folder' : 'folders'}.`,
-      );
+      if (isPaperless) {
+        const tags = res.tags ?? [];
+        const docCount = res.document_count ?? 0;
+        discoveredTagsBySource = { ...discoveredTagsBySource, [src.id]: tags };
+        showFlash(
+          'ok',
+          `Connected to "${src.name}" - ${docCount} ${docCount === 1 ? 'document' : 'documents'} accessible (${tags.length} ${tags.length === 1 ? 'tag' : 'tags'}).`,
+        );
+      } else {
+        const folders = res.folders ?? [];
+        discoveredBySource = { ...discoveredBySource, [src.id]: folders };
+        showFlash(
+          'ok',
+          `Connected to "${src.name}" - found ${folders.length} ${folders.length === 1 ? 'folder' : 'folders'}.`,
+        );
+      }
     } catch (err) {
       showFlash(
         'err',
@@ -2777,11 +2833,15 @@
                       </button>
                       <span class="topbar-crumb-sep" aria-hidden="true">/</span>
                       <span class="topbar-crumb-title">
-                        {drawerMode === 'add'
-                          ? 'Add source'
-                          : drawerSource
-                            ? drawerSource.name
-                            : 'Edit source'}
+                        {drawerMode === 'pick'
+                          ? 'Add connector'
+                          : drawerMode === 'add'
+                            ? 'Add email connector'
+                            : drawerMode === 'add-paperless'
+                              ? 'Add Paperless-ngx'
+                              : drawerSource
+                                ? drawerSource.name
+                                : 'Edit connector'}
                       </span>
                     {:else if activeTab === 'circles' && selectedCircleSlug !== null}
                       <button
@@ -3024,41 +3084,122 @@
                       </button>
                       <span class="topbar-crumb-sep" aria-hidden="true">/</span>
                       <span class="topbar-crumb-title">
-                        {drawerMode === 'add'
-                          ? 'Add source'
-                          : drawerSource
-                            ? drawerSource.name
-                            : 'Edit source'}
+                        {drawerMode === 'pick'
+                          ? 'Add connector'
+                          : drawerMode === 'add'
+                            ? 'Add email connector'
+                            : drawerMode === 'add-paperless'
+                              ? 'Add Paperless-ngx'
+                              : drawerSource
+                                ? drawerSource.name
+                                : 'Edit connector'}
                       </span>
                     </div>
                   {/if}
-                  <SourceEditor
-                    mode={drawerMode}
-                    source={drawerSource}
-                    initialPreset={editorInitialPreset}
-                    focusPassword={editorFocusPassword}
-                    draft={drawerDraft}
-                    draftNotice={drawerDraftNotice}
-                    {defaults}
-                    {targetSpace}
-                    saving={drawerSaving}
-                    serverError={drawerError}
-                    sourceBusy={drawerSourceId ? (busyBySource[drawerSourceId] ?? null) : null}
-                    discoveredFolders={drawerSourceId
-                      ? (discoveredBySource[drawerSourceId] ?? null)
-                      : null}
-                    onBack={() => closeDrawer(true)}
-                    onSubmit={handleDrawerSubmit}
-                    onSync={handleSync}
-                    onTest={handleTest}
-                    onToggle={handleToggle}
-                    onRequestDelete={(source) => {
-                      confirmModal = { kind: 'delete-source', source };
-                    }}
-                    onDismissDraftNotice={() => {
-                      drawerDraftNotice = null;
-                    }}
-                  />
+
+                  {#if drawerMode === 'pick'}
+                    <section class="section-block" aria-label="Choose connector type">
+                      <div class="settings-d2-pane-head">
+                        <div class="settings-d2-pane-copy">
+                          <h1>Add connector</h1>
+                          <p class="settings-d2-pane-sub">
+                            Choose a recurring external source for selective import into your spaces.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div class="flush-list">
+                        <button
+                          type="button"
+                          class="flush-row connector-catalog-row"
+                          onclick={() => openAddDrawer('gmail')}
+                        >
+                          <span class="connector-catalog-left">
+                            <span class="connector-row-icon" aria-hidden="true">
+                              <Icon name="mail" size="sm" />
+                            </span>
+                            <span class="row-main">
+                              <span class="row-title">Email (IMAP)</span>
+                              <span class="row-sub">
+                                Triage mailboxes and import selected messages + attachments
+                              </span>
+                            </span>
+                          </span>
+                          <span class="row-cue" aria-hidden="true">
+                            <Icon name="chevron" size="sm" />
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          class="flush-row connector-catalog-row"
+                          onclick={openAddPaperlessDrawer}
+                        >
+                          <span class="connector-catalog-left">
+                            <span class="connector-row-icon" aria-hidden="true">
+                              <Icon name="file-text" size="sm" />
+                            </span>
+                            <span class="row-main">
+                              <span class="row-title">Paperless-ngx</span>
+                              <span class="row-sub">
+                                Browse OCR documents and import with zero-copy <code>paperless:doc/&lt;id&gt;</code> references
+                              </span>
+                            </span>
+                          </span>
+                          <span class="row-cue" aria-hidden="true">
+                            <Icon name="chevron" size="sm" />
+                          </span>
+                        </button>
+                      </div>
+                    </section>
+                  {:else if drawerMode === 'add-paperless' || (drawerMode === 'edit' && drawerSource && getSourceKind(drawerSource) === 'paperless')}
+                    <PaperlessEditor
+                      mode={drawerMode === 'add-paperless' ? 'add' : 'edit'}
+                      source={drawerMode === 'edit' ? drawerSource : null}
+                      focusToken={editorFocusPassword}
+                      saving={drawerSaving}
+                      serverError={drawerError}
+                      sourceBusy={drawerSourceId ? (busyBySource[drawerSourceId] ?? null) : null}
+                      discoveredTags={drawerSourceId
+                        ? (discoveredTagsBySource[drawerSourceId] ?? null)
+                        : null}
+                      onBack={() => closeDrawer(true)}
+                      onSubmit={handleDrawerSubmit}
+                      onTest={handleTest}
+                      onToggle={handleToggle}
+                      onRequestDelete={(source) => {
+                        confirmModal = { kind: 'delete-source', source };
+                      }}
+                    />
+                  {:else}
+                    <SourceEditor
+                      mode={drawerMode === 'edit' ? 'edit' : 'add'}
+                      source={drawerSource}
+                      initialPreset={editorInitialPreset}
+                      focusPassword={editorFocusPassword}
+                      draft={drawerDraft}
+                      draftNotice={drawerDraftNotice}
+                      {defaults}
+                      {targetSpace}
+                      saving={drawerSaving}
+                      serverError={drawerError}
+                      sourceBusy={drawerSourceId ? (busyBySource[drawerSourceId] ?? null) : null}
+                      discoveredFolders={drawerSourceId
+                        ? (discoveredBySource[drawerSourceId] ?? null)
+                        : null}
+                      onBack={() => closeDrawer(true)}
+                      onSubmit={handleDrawerSubmit}
+                      onSync={handleSync}
+                      onTest={handleTest}
+                      onToggle={handleToggle}
+                      onRequestDelete={(source) => {
+                        confirmModal = { kind: 'delete-source', source };
+                      }}
+                      onDismissDraftNotice={() => {
+                        drawerDraftNotice = null;
+                      }}
+                    />
+                  {/if}
                 {:else if activeTab === 'circles'}
                   <CirclesView
                     circles={circlesList}
@@ -3078,74 +3219,58 @@
                     onMutated={handleCirclesMutated}
                   />
                 {:else if activeTab === 'sources'}
-                  <section class="section-block" aria-label="Email connectors">
+                  <section class="section-block" aria-label="Recurring connectors">
                     <div class="settings-d2-pane-head connectors-pane-head">
                       <div class="settings-d2-pane-copy">
                         <h1>Connectors</h1>
                         <p class="settings-d2-pane-sub">
-                          Read-only IMAP mailboxes for on-demand search and selective import.
+                          Recurring external sources for selective import into your spaces.
                         </p>
                       </div>
                       <div class="section-head-actions">
                         <button
                           type="button"
                           class="btn btn-primary btn-sm"
-                          onclick={() => openAddDrawer('gmail')}
+                          onclick={openConnectorPicker}
                         >
                           <Icon name="plus" size="sm" />
-                          <span>Add source</span>
+                          <span>Add connector</span>
                         </button>
                       </div>
                     </div>
 
                     {#if sources.length === 0}
-                      <div class="surface-box empty-state">
-                        <h2>No sources connected yet</h2>
-                        <p>
-                          Connect an email account to search and selectively import messages into
-                          your private <code>{targetSpace}</code> space.
-                        </p>
-                        <div class="quick-starts">
-                          <button
-                            type="button"
-                            class="btn btn-primary"
-                            onclick={() => openAddDrawer('gmail')}
-                          >
-                            Connect Gmail
-                          </button>
-                          <button
-                            type="button"
-                            class="btn"
-                            onclick={() => openAddDrawer('fastmail')}
-                          >
-                            Connect Fastmail
-                          </button>
-                          <button
-                            type="button"
-                            class="btn"
-                            onclick={() => openAddDrawer('icloud')}
-                          >
-                            Connect iCloud
-                          </button>
-                          <button
-                            type="button"
-                            class="btn"
-                            onclick={() => openAddDrawer('custom')}
-                          >
-                            Custom IMAP
-                          </button>
+                      <div class="flush-empty-action">
+                        <div class="flush-empty-copy">
+                          <strong>No connectors configured yet</strong>
+                          <p>
+                            Connect an email mailbox or Paperless-ngx server to browse and
+                            selectively import items into your spaces.
+                          </p>
                         </div>
+                        <button
+                          type="button"
+                          class="btn btn-primary btn-sm"
+                          onclick={openConnectorPicker}
+                        >
+                          <Icon name="plus" size="sm" />
+                          <span>Add connector</span>
+                        </button>
                       </div>
                     {:else}
                       <div class="flush-list connectors-flush-list" aria-label="Connected sources">
                         {#each sources as src (src.id)}
                           {@const busy = busyBySource[src.id] ?? null}
+                          {@const isPaperless = getSourceKind(src) === 'paperless'}
                           <div class="flush-row source-row connectors-flush-row">
                             <button
                               type="button"
                               class="source-row-trigger"
                               onclick={() => openEditDrawer(src)}
                             >
+                              <span class="connector-row-icon" aria-hidden="true">
+                                <Icon name={isPaperless ? 'file-text' : 'mail'} size="sm" />
+                              </span>
                               {#if !src.enabled}
                                 <span
                                   class="status-dot status-dot-paused"
@@ -3160,7 +3285,13 @@
                               <span class="row-main">
                                 <span class="row-title-line">
                                   <span class="row-title">{src.name}</span>
-                                  <span class="micro-label">{src.sync_mode === 'auto' ? 'Auto-sync' : 'On-demand'}</span>
+                                  <span class="micro-label">
+                                    {isPaperless
+                                      ? 'Paperless-ngx'
+                                      : src.sync_mode === 'auto'
+                                        ? 'Auto-sync'
+                                        : 'On-demand'}
+                                  </span>
                                 </span>
                                 {#if src.last_error}
                                   <span class="row-sub row-sub-err">{src.last_error}</span>

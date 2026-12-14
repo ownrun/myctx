@@ -8,8 +8,10 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::crypto::{
-    CredentialKeyVersion, EncryptedCredentials, EndpointBinding, ImapCredentials, SourceCipher,
+    CredentialKeyVersion, EncryptedCredentials, EndpointBinding, ImapCredentials,
+    PaperlessCredentials, PaperlessEndpointBinding, SourceCipher,
 };
+use crate::paperless::validate_and_normalize_base_url;
 
 pub use lifecontext_core::audit::{
     AUDIT_ACTOR_CLI, AUDIT_ACTOR_SCHEDULER, AUDIT_ACTOR_UI, AuditEvent, AuditLogRow,
@@ -18,6 +20,8 @@ pub use lifecontext_core::audit::{
 };
 
 pub const SOURCE_KIND_IMAP: &str = "imap";
+pub const SOURCE_KIND_PAPERLESS: &str = "paperless";
+pub const MAX_PAPERLESS_DOC_ID: u64 = 999_999_999_999;
 pub const MAX_ERROR_BACKOFF_SECS: u64 = 21_600;
 const MAX_FOLDERS: usize = 20;
 const MAX_TAGS: usize = 20;
@@ -27,25 +31,38 @@ const MAX_SOURCE_NAME_CHARS: usize = 120;
 const SOURCE_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
 
 /// Supported ingestion source connector kinds persisted in `ingest.sources.kind`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceKind {
     #[default]
     Imap,
+    Paperless,
 }
 
 impl SourceKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Imap => SOURCE_KIND_IMAP,
+            Self::Paperless => SOURCE_KIND_PAPERLESS,
         }
     }
 
     pub fn parse(raw: &str) -> Result<Self, AppError> {
         match raw {
             SOURCE_KIND_IMAP => Ok(Self::Imap),
+            SOURCE_KIND_PAPERLESS => Ok(Self::Paperless),
             other => Err(AppError::Internal(anyhow::anyhow!(
                 "unsupported ingest source kind {other:?}"
+            ))),
+        }
+    }
+
+    pub fn parse_user_input(raw: &str) -> Result<Self, AppError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | SOURCE_KIND_IMAP => Ok(Self::Imap),
+            SOURCE_KIND_PAPERLESS => Ok(Self::Paperless),
+            other => Err(AppError::BadRequest(format!(
+                "Unsupported connector kind {other:?}; expected 'imap' or 'paperless'."
             ))),
         }
     }
@@ -54,10 +71,14 @@ impl SourceKind {
 /// Credential mutation intent passed into transactional `update_source_tx`.
 #[derive(Debug, Clone)]
 pub enum CredentialUpdate {
-    /// Keep the existing password (updating username if changed). Rejected if IMAP endpoint changes.
+    /// Keep the existing IMAP password (updating username if changed). Rejected if IMAP endpoint changes.
     KeepExisting { username: String },
-    /// Replace credentials with a newly entered username and password.
+    /// Replace IMAP credentials with a newly entered username and password.
     Replace(ImapCredentials),
+    /// Keep the existing Paperless-ngx API token. Rejected if Paperless `base_url` changes.
+    KeepExistingPaperless,
+    /// Replace Paperless-ngx credentials with a newly entered API token.
+    ReplacePaperless(PaperlessCredentials),
 }
 
 /// Supported TLS transport modes for IMAP (plaintext IMAP is intentionally disallowed).
@@ -386,6 +407,141 @@ pub fn validate_source_name(raw: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
+/// Non-secret configuration persisted in `ingest.sources.config` for a Paperless-ngx source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperlessSourceConfig {
+    pub base_url: String,
+    #[serde(default = "default_paperless_tags")]
+    pub default_tags: Vec<String>,
+    #[serde(default)]
+    pub include_tags: Vec<String>,
+    #[serde(default)]
+    pub save_pdf: bool,
+    #[serde(default = "default_paperless_sync_mode")]
+    pub sync_mode: SyncMode,
+}
+
+fn default_paperless_tags() -> Vec<String> {
+    vec!["paperless".to_string()]
+}
+
+fn default_paperless_sync_mode() -> SyncMode {
+    SyncMode::Manual
+}
+
+impl PaperlessSourceConfig {
+    /// Returns true if the Paperless-ngx server URL differs.
+    pub fn endpoint_changed(&self, other: &Self) -> bool {
+        self.base_url != other.base_url
+    }
+
+    pub fn validate_and_normalize(&mut self) -> Result<(), AppError> {
+        self.base_url = validate_and_normalize_base_url(&self.base_url)?;
+
+        let mut default_tags_with_paperless = self.default_tags.clone();
+        default_tags_with_paperless.push("paperless".to_string());
+        self.default_tags = normalize_tag_list(&default_tags_with_paperless, MAX_TAGS)?;
+        self.include_tags = normalize_tag_list(&self.include_tags, MAX_TAGS)?;
+        Ok(())
+    }
+}
+
+/// Typed connector configuration stored inside `ingest.sources.config` alongside `ingest.sources.kind`.
+/// Serializes as the inner connector object directly so existing IMAP JSONB rows stay 100% compatible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceConfig {
+    Imap(ImapSourceConfig),
+    Paperless(PaperlessSourceConfig),
+}
+
+impl SourceConfig {
+    pub const fn kind(&self) -> SourceKind {
+        match self {
+            Self::Imap(_) => SourceKind::Imap,
+            Self::Paperless(_) => SourceKind::Paperless,
+        }
+    }
+
+    pub fn as_imap(&self) -> Option<&ImapSourceConfig> {
+        match self {
+            Self::Imap(cfg) => Some(cfg),
+            Self::Paperless(_) => None,
+        }
+    }
+
+    pub fn as_paperless(&self) -> Option<&PaperlessSourceConfig> {
+        match self {
+            Self::Paperless(cfg) => Some(cfg),
+            Self::Imap(_) => None,
+        }
+    }
+
+    pub const fn sync_mode(&self) -> SyncMode {
+        match self {
+            Self::Imap(cfg) => cfg.sync_mode,
+            Self::Paperless(cfg) => cfg.sync_mode,
+        }
+    }
+
+    pub fn set_sync_mode(&mut self, mode: SyncMode) {
+        match self {
+            Self::Imap(cfg) => cfg.sync_mode = mode,
+            Self::Paperless(cfg) => cfg.sync_mode = mode,
+        }
+    }
+
+    pub const fn poll_interval_secs(&self) -> u64 {
+        match self {
+            Self::Imap(cfg) => cfg.poll_interval_secs,
+            Self::Paperless(_) => 300,
+        }
+    }
+
+    pub fn default_tags(&self) -> &[String] {
+        match self {
+            Self::Imap(cfg) => &cfg.default_tags,
+            Self::Paperless(cfg) => &cfg.default_tags,
+        }
+    }
+
+    pub fn endpoint_changed(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Imap(a), Self::Imap(b)) => a.endpoint_changed(b),
+            (Self::Paperless(a), Self::Paperless(b)) => a.endpoint_changed(b),
+            _ => true,
+        }
+    }
+
+    pub fn to_json_value(&self) -> Result<serde_json::Value, AppError> {
+        match self {
+            Self::Imap(cfg) => serde_json::to_value(cfg),
+            Self::Paperless(cfg) => serde_json::to_value(cfg),
+        }
+        .map_err(|e| AppError::Internal(e.into()))
+    }
+
+    pub fn from_kind_and_json(kind: SourceKind, val: serde_json::Value) -> Result<Self, AppError> {
+        match kind {
+            SourceKind::Imap => {
+                let cfg: ImapSourceConfig = serde_json::from_value(val).map_err(|e| {
+                    AppError::Internal(anyhow::anyhow!(
+                        "invalid ingest.sources.config IMAP JSON: {e}"
+                    ))
+                })?;
+                Ok(Self::Imap(cfg))
+            }
+            SourceKind::Paperless => {
+                let cfg: PaperlessSourceConfig = serde_json::from_value(val).map_err(|e| {
+                    AppError::Internal(anyhow::anyhow!(
+                        "invalid ingest.sources.config Paperless JSON: {e}"
+                    ))
+                })?;
+                Ok(Self::Paperless(cfg))
+            }
+        }
+    }
+}
+
 /// Full row from `ingest.sources` (includes encrypted credential bytes for internal sync/edit use).
 #[derive(Debug, Clone)]
 pub struct SourceRecord {
@@ -393,7 +549,7 @@ pub struct SourceRecord {
     pub owner_role: DbRole,
     pub name: String,
     pub kind: SourceKind,
-    pub config: ImapSourceConfig,
+    pub config: SourceConfig,
     pub credentials_enc: Vec<u8>,
     pub credentials_nonce: Vec<u8>,
     pub key_version: CredentialKeyVersion,
@@ -409,15 +565,34 @@ pub struct SourceRecord {
 }
 
 impl SourceRecord {
-    /// Typed endpoint binding used for v2 AES-256-GCM AAD verification.
-    pub fn endpoint_binding(&self) -> EndpointBinding<'_> {
-        EndpointBinding {
+    pub fn imap_config(&self) -> Option<&ImapSourceConfig> {
+        self.config.as_imap()
+    }
+
+    pub fn paperless_config(&self) -> Option<&PaperlessSourceConfig> {
+        self.config.as_paperless()
+    }
+
+    /// Typed IMAP endpoint binding used for v2 AES-256-GCM AAD verification.
+    pub fn endpoint_binding(&self) -> Option<EndpointBinding<'_>> {
+        self.config.as_imap().map(|cfg| EndpointBinding {
             owner_role: self.owner_role.as_str(),
             source_id: self.id,
-            host: &self.config.host,
-            port: self.config.port,
-            tls_mode: self.config.tls_mode,
-        }
+            host: &cfg.host,
+            port: cfg.port,
+            tls_mode: cfg.tls_mode,
+        })
+    }
+
+    /// Typed Paperless endpoint binding used for v2 AES-256-GCM AAD verification.
+    pub fn paperless_endpoint_binding(&self) -> Option<PaperlessEndpointBinding<'_>> {
+        self.config
+            .as_paperless()
+            .map(|cfg| PaperlessEndpointBinding {
+                owner_role: self.owner_role.as_str(),
+                source_id: self.id,
+                base_url: &cfg.base_url,
+            })
     }
 }
 
@@ -439,9 +614,7 @@ fn parse_source_row(row: sqlx::postgres::PgRow) -> Result<SourceRecord, AppError
     let key_version =
         CredentialKeyVersion::try_from(raw_key_version).map_err(AppError::Internal)?;
     let config_val: serde_json::Value = row.get("config");
-    let config: ImapSourceConfig = serde_json::from_value(config_val).map_err(|e| {
-        AppError::Internal(anyhow::anyhow!("invalid ingest.sources.config JSON: {e}"))
-    })?;
+    let config = SourceConfig::from_kind_and_json(kind, config_val)?;
 
     Ok(SourceRecord {
         id: row.get("id"),
@@ -544,13 +717,14 @@ fn collect_valid_source_rows(rows: Vec<sqlx::postgres::PgRow>) -> Vec<SourceReco
     out
 }
 
-/// List all enabled `auto` sources owned by enabled `mcp.users` that are due for background sync.
-/// Sources with `config->>'sync_mode' = 'manual'` are intentionally excluded from background polling.
+/// List all enabled `auto` IMAP sources owned by enabled `mcp.users` that are due for background sync.
+/// Sources with `config->>'sync_mode' = 'manual'` and non-IMAP sources are excluded from background polling.
 pub async fn list_due_sources(pool: &PgPool) -> Result<Vec<SourceRecord>, AppError> {
     let rows = sqlx::query(source_select_sql!(
         "FROM ingest.sources s
          JOIN mcp.users u ON u.db_role = s.owner_role AND u.enabled = TRUE
          WHERE s.enabled = TRUE
+           AND s.kind = 'imap'
            AND COALESCE(s.config->>'sync_mode', 'auto') <> 'manual'
            AND (s.next_sync_at IS NULL OR s.next_sync_at <= now())
          ORDER BY s.next_sync_at ASC NULLS FIRST, s.created_at ASC"
@@ -590,7 +764,7 @@ pub async fn count_user_sources(pool: &PgPool, owner_role: &str) -> Result<i64, 
     Ok(count)
 }
 
-/// Atomically enforce `max_sources_per_user`, insert a new IMAP source, and append `source.created`
+/// Atomically enforce `max_sources_per_user`, insert a new connector source, and append `source.created`
 /// to `ingest.audit_log` inside one transaction serialized per `owner_role` via advisory xact lock.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_source_with_limit(
@@ -599,12 +773,12 @@ pub async fn create_source_with_limit(
     owner_role: &str,
     max_sources_per_user: usize,
     name: &str,
-    config: &ImapSourceConfig,
+    config: &SourceConfig,
     creds: &EncryptedCredentials,
     enabled: bool,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<SourceRecord, AppError> {
-    let config_json = serde_json::to_value(config).map_err(|e| AppError::Internal(e.into()))?;
+    let config_json = config.to_json_value()?;
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
 
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, $2::bigint))")
@@ -640,7 +814,7 @@ pub async fn create_source_with_limit(
         .bind(id)
         .bind(owner_role)
         .bind(name)
-        .bind(SourceKind::Imap.as_str())
+        .bind(config.kind().as_str())
         .bind(config_json)
         .bind(&creds.ciphertext)
         .bind(creds.nonce.as_slice())
@@ -660,6 +834,26 @@ pub async fn create_source_with_limit(
         })?;
     let created = parse_source_row(row)?;
 
+    let details = match &created.config {
+        SourceConfig::Imap(cfg) => serde_json::json!({
+            "name": created.name,
+            "kind": created.kind.as_str(),
+            "host": cfg.host,
+            "port": cfg.port,
+            "tls_mode": cfg.tls_mode.as_str(),
+            "sync_mode": cfg.sync_mode.as_str(),
+            "enabled": created.enabled,
+        }),
+        SourceConfig::Paperless(cfg) => serde_json::json!({
+            "name": created.name,
+            "kind": created.kind.as_str(),
+            "base_url": cfg.base_url,
+            "save_pdf": cfg.save_pdf,
+            "sync_mode": cfg.sync_mode.as_str(),
+            "enabled": created.enabled,
+        }),
+    };
+
     insert_audit_event_in_tx(
         &mut tx,
         &AuditEvent {
@@ -670,15 +864,7 @@ pub async fn create_source_with_limit(
             auth_key_id: audit_meta.auth_key_id,
             session_jti: audit_meta.session_jti,
             enc_key_id: audit_meta.enc_key_id,
-            details: serde_json::json!({
-                "name": created.name,
-                "kind": created.kind.as_str(),
-                "host": created.config.host,
-                "port": created.config.port,
-                "tls_mode": created.config.tls_mode.as_str(),
-                "sync_mode": created.config.sync_mode.as_str(),
-                "enabled": created.enabled,
-            }),
+            details,
         },
     )
     .await?;
@@ -687,9 +873,9 @@ pub async fn create_source_with_limit(
     Ok(created)
 }
 
-/// Atomically lock the source row (`FOR UPDATE`), verify endpoint-swap password rules against the
-/// locked state, re-encrypt credentials when needed, update the row, reset cursors if endpoint or
-/// credentials changed, and record `source.updated` in `ingest.audit_log`.
+/// Atomically lock the source row (`FOR UPDATE`), verify endpoint-swap credential rules against the
+/// locked state, re-encrypt credentials when needed, update the row, reset cursors if IMAP endpoint
+/// or credentials changed, and record `source.updated` in `ingest.audit_log`.
 #[allow(clippy::too_many_arguments)]
 pub async fn update_source_tx(
     pool: &PgPool,
@@ -697,7 +883,7 @@ pub async fn update_source_tx(
     owner_role: &str,
     source_id: Uuid,
     name: &str,
-    config: &ImapSourceConfig,
+    config: &SourceConfig,
     cred_update: CredentialUpdate,
     enabled: bool,
     audit_meta: SourceAuditMeta<'_>,
@@ -727,7 +913,7 @@ pub async fn update_source_tx_with_options(
     owner_role: &str,
     source_id: Uuid,
     name: &str,
-    config: &ImapSourceConfig,
+    config: &SourceConfig,
     cred_update: CredentialUpdate,
     enabled: bool,
     audit_meta: SourceAuditMeta<'_>,
@@ -736,7 +922,7 @@ pub async fn update_source_tx_with_options(
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
 
     let existing = sqlx::query(
-        "SELECT config, credentials_enc, credentials_nonce, key_version
+        "SELECT kind, config, credentials_enc, credentials_nonce, key_version
          FROM ingest.sources
          WHERE id = $1 AND owner_role = $2
          FOR UPDATE",
@@ -751,36 +937,42 @@ pub async fn update_source_tx_with_options(
         return Ok(None);
     };
 
+    let existing_kind_raw: String = existing_row.get("kind");
+    let existing_kind = SourceKind::parse(&existing_kind_raw)?;
+    if existing_kind != config.kind() {
+        return Err(AppError::BadRequest(
+            "Cannot change a source's connector kind.".to_string(),
+        ));
+    }
+
     let existing_config_val: serde_json::Value = existing_row.get("config");
     let existing_creds_enc: Vec<u8> = existing_row.get("credentials_enc");
     let existing_creds_nonce: Vec<u8> = existing_row.get("credentials_nonce");
     let existing_key_version_raw: i16 = existing_row.get("key_version");
     let existing_key_version =
         CredentialKeyVersion::try_from(existing_key_version_raw).map_err(AppError::Internal)?;
-    let prev_config: Option<ImapSourceConfig> = serde_json::from_value(existing_config_val).ok();
+    let prev_config = SourceConfig::from_kind_and_json(existing_kind, existing_config_val).ok();
 
     let mut effective_config = config.clone();
     if preserve_existing_sync_mode && let Some(prev) = &prev_config {
-        effective_config.sync_mode = prev.sync_mode;
+        effective_config.set_sync_mode(prev.sync_mode());
     }
-    let config_json =
-        serde_json::to_value(&effective_config).map_err(|e| AppError::Internal(e.into()))?;
+    let config_json = effective_config.to_json_value()?;
 
     let endpoint_changed = match &prev_config {
         Some(prev) => prev.endpoint_changed(&effective_config),
         None => true,
     };
 
-    let new_binding = EndpointBinding {
-        owner_role,
-        source_id,
-        host: &config.host,
-        port: config.port,
-        tls_mode: config.tls_mode,
-    };
-
-    let (new_creds, final_username, password_rotated) = match cred_update {
-        CredentialUpdate::Replace(creds) => {
+    let (new_creds, final_username, secret_rotated) = match (&effective_config, cred_update) {
+        (SourceConfig::Imap(imap_cfg), CredentialUpdate::Replace(creds)) => {
+            let new_binding = EndpointBinding {
+                owner_role,
+                source_id,
+                host: &imap_cfg.host,
+                port: imap_cfg.port,
+                tls_mode: imap_cfg.tls_mode,
+            };
             let username = creds.username.clone();
             let enc = cipher
                 .encrypt_for_endpoint(&new_binding, &creds)
@@ -790,7 +982,7 @@ pub async fn update_source_tx_with_options(
                 })?;
             (Some(enc), username, true)
         }
-        CredentialUpdate::KeepExisting { username } => {
+        (SourceConfig::Imap(imap_cfg), CredentialUpdate::KeepExisting { username }) => {
             // Prevent write-only password exfiltration via host/port/TLS swap against locked row.
             if endpoint_changed {
                 return Err(AppError::BadRequest(
@@ -804,12 +996,15 @@ pub async fn update_source_tx_with_options(
                     "Username must not be empty.".to_string(),
                 ));
             }
-            let prev_cfg = prev_config.as_ref().ok_or_else(|| {
-                AppError::BadRequest(
-                    "Unable to read existing source configuration; please enter a new password."
-                        .to_string(),
-                )
-            })?;
+            let prev_cfg = prev_config
+                .as_ref()
+                .and_then(SourceConfig::as_imap)
+                .ok_or_else(|| {
+                    AppError::BadRequest(
+                        "Unable to read existing source configuration; please enter a new password."
+                            .to_string(),
+                    )
+                })?;
             let prev_binding = EndpointBinding {
                 owner_role,
                 source_id,
@@ -835,6 +1030,13 @@ pub async fn update_source_tx_with_options(
             if prev_creds.username != trimmed_user
                 || existing_key_version == CredentialKeyVersion::V1Legacy
             {
+                let new_binding = EndpointBinding {
+                    owner_role,
+                    source_id,
+                    host: &imap_cfg.host,
+                    port: imap_cfg.port,
+                    tls_mode: imap_cfg.tls_mode,
+                };
                 prev_creds.username = trimmed_user.to_string();
                 prev_creds
                     .validate()
@@ -849,12 +1051,67 @@ pub async fn update_source_tx_with_options(
                 (None, trimmed_user.to_string(), false)
             }
         }
+        (SourceConfig::Paperless(pl_cfg), CredentialUpdate::ReplacePaperless(creds)) => {
+            let new_binding = PaperlessEndpointBinding {
+                owner_role,
+                source_id,
+                base_url: &pl_cfg.base_url,
+            };
+            let enc = cipher
+                .encrypt_paperless_for_endpoint(&new_binding, &creds)
+                .map_err(|e| {
+                    tracing::error!(error = %e, "failed encrypting updated Paperless credentials");
+                    AppError::Internal(anyhow::anyhow!("Failed encrypting updated credentials."))
+                })?;
+            (Some(enc), String::new(), true)
+        }
+        (SourceConfig::Paperless(_), CredentialUpdate::KeepExistingPaperless) => {
+            // Prevent write-only API token exfiltration via server URL swap against locked row.
+            if endpoint_changed {
+                return Err(AppError::BadRequest(
+                    "API token must be re-entered when changing Paperless server URL.".to_string(),
+                ));
+            }
+            let prev_cfg = prev_config
+                .as_ref()
+                .and_then(SourceConfig::as_paperless)
+                .ok_or_else(|| {
+                    AppError::BadRequest(
+                        "Unable to read existing Paperless configuration; please enter a new API token."
+                            .to_string(),
+                    )
+                })?;
+            let prev_binding = PaperlessEndpointBinding {
+                owner_role,
+                source_id,
+                base_url: &prev_cfg.base_url,
+            };
+            let _ = cipher
+                .decrypt_paperless_for_endpoint(
+                    &prev_binding,
+                    existing_key_version,
+                    &existing_creds_enc,
+                    &existing_creds_nonce,
+                )
+                .map_err(|_| {
+                    AppError::BadRequest(
+                        "Unable to decrypt existing Paperless credentials; please enter a new API token."
+                            .to_string(),
+                    )
+                })?;
+            (None, String::new(), false)
+        }
+        _ => {
+            return Err(AppError::BadRequest(
+                "Credential update does not match source connector kind.".to_string(),
+            ));
+        }
     };
 
     let creds_changed = new_creds
         .as_ref()
         .is_some_and(|c| c.ciphertext != existing_creds_enc);
-    let reset_cursors = endpoint_changed || creds_changed;
+    let reset_cursors = existing_kind == SourceKind::Imap && (endpoint_changed || creds_changed);
 
     let row = if let Some(ref creds) = new_creds {
         sqlx::query(
@@ -923,6 +1180,30 @@ pub async fn update_source_tx_with_options(
             .map_err(AppError::from_sqlx)?;
     }
 
+    let details = match &updated.config {
+        SourceConfig::Imap(cfg) => serde_json::json!({
+            "name": updated.name,
+            "kind": updated.kind.as_str(),
+            "host": cfg.host,
+            "port": cfg.port,
+            "tls_mode": cfg.tls_mode.as_str(),
+            "sync_mode": cfg.sync_mode.as_str(),
+            "enabled": updated.enabled,
+            "password_rotated": secret_rotated,
+            "endpoint_changed": endpoint_changed,
+        }),
+        SourceConfig::Paperless(cfg) => serde_json::json!({
+            "name": updated.name,
+            "kind": updated.kind.as_str(),
+            "base_url": cfg.base_url,
+            "save_pdf": cfg.save_pdf,
+            "sync_mode": cfg.sync_mode.as_str(),
+            "enabled": updated.enabled,
+            "token_rotated": secret_rotated,
+            "endpoint_changed": endpoint_changed,
+        }),
+    };
+
     insert_audit_event_in_tx(
         &mut tx,
         &AuditEvent {
@@ -933,16 +1214,7 @@ pub async fn update_source_tx_with_options(
             auth_key_id: audit_meta.auth_key_id,
             session_jti: audit_meta.session_jti,
             enc_key_id: audit_meta.enc_key_id,
-            details: serde_json::json!({
-                "name": updated.name,
-                "host": updated.config.host,
-                "port": updated.config.port,
-                "tls_mode": updated.config.tls_mode.as_str(),
-                "sync_mode": updated.config.sync_mode.as_str(),
-                "enabled": updated.enabled,
-                "password_rotated": password_rotated,
-                "endpoint_changed": endpoint_changed,
-            }),
+            details,
         },
     )
     .await?;
@@ -1182,6 +1454,69 @@ pub fn validate_email_external_key(source_id: Uuid, external_key: &str) -> Resul
     Ok(())
 }
 
+/// Validate a Paperless-ngx document ID (`1..=999_999_999_999`, matching SQL `[0-9]{1,12}`).
+pub fn validate_paperless_doc_id(doc_id: u64) -> Result<(), AppError> {
+    if doc_id == 0 || doc_id > MAX_PAPERLESS_DOC_ID {
+        return Err(AppError::BadRequest(
+            "Invalid `doc_id`: must be between 1 and 999999999999.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Format the canonical source-bound Paperless `external_key`: `paperless:<source32>:<doc_id>`.
+pub fn format_paperless_external_key(source_id: Uuid, doc_id: u64) -> String {
+    format!("paperless:{}:{doc_id}", source_id.simple())
+}
+
+/// Format the canonical Paperless `vault.files.external_uri`: `paperless:doc/<doc_id>`.
+pub fn format_paperless_external_uri(doc_id: u64) -> String {
+    format!("paperless:doc/{doc_id}")
+}
+
+/// Validate that `external_key` strictly matches `paperless:<source32>:<doc_id>` (`1..=12` ASCII digits,
+/// bound to `source_id`, no leading zeros or control characters).
+pub fn validate_paperless_external_key(
+    source_id: Uuid,
+    external_key: &str,
+) -> Result<u64, AppError> {
+    let expected_prefix = format!("paperless:{}:", source_id.simple());
+    let Some(suffix) = external_key.strip_prefix(&expected_prefix) else {
+        return Err(AppError::BadRequest(
+            "Invalid `external_key`: expected source-bound `paperless:<source32>:<doc_id>` key."
+                .to_string(),
+        ));
+    };
+    if suffix.is_empty()
+        || suffix.len() > 12
+        || suffix.starts_with('0')
+        || !suffix.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(AppError::BadRequest(
+            "Invalid `external_key`: expected source-bound `paperless:<source32>:<doc_id>` key."
+                .to_string(),
+        ));
+    }
+    let doc_id: u64 = suffix.parse().map_err(|_| {
+        AppError::BadRequest(
+            "Invalid `external_key`: expected source-bound `paperless:<source32>:<doc_id>` key."
+                .to_string(),
+        )
+    })?;
+    validate_paperless_doc_id(doc_id)?;
+    Ok(doc_id)
+}
+
+/// Validate that `external_key` matches EITHER `email:<source32>:<hash24>` OR `paperless:<source32>:<doc_id>`.
+pub fn validate_triage_external_key(source_id: Uuid, external_key: &str) -> Result<(), AppError> {
+    if external_key.starts_with("paperless:") {
+        validate_paperless_external_key(source_id, external_key)?;
+        Ok(())
+    } else {
+        validate_email_external_key(source_id, external_key)
+    }
+}
+
 /// Idempotently mark an email as `dismissed` in `ingest.email_triage` (`ON CONFLICT DO NOTHING`,
 /// requiring only `INSERT` privilege - zero `UPDATE`).
 pub async fn dismiss_email(
@@ -1191,6 +1526,17 @@ pub async fn dismiss_email(
     external_key: &str,
 ) -> Result<(), AppError> {
     validate_email_external_key(source_id, external_key)?;
+    dismiss_triage_key(pool, owner_role, source_id, external_key).await
+}
+
+/// Idempotently mark any supported feed item (`email:` or `paperless:`) as `dismissed` in `ingest.email_triage`.
+pub async fn dismiss_triage_key(
+    pool: &PgPool,
+    owner_role: &str,
+    source_id: Uuid,
+    external_key: &str,
+) -> Result<(), AppError> {
+    validate_triage_external_key(source_id, external_key)?;
     sqlx::query(
         "INSERT INTO ingest.email_triage (owner_role, source_id, external_key, status)
          VALUES ($1, $2, $3, 'dismissed')
@@ -1215,6 +1561,19 @@ pub async fn dismiss_email_with_audit(
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<(), AppError> {
     validate_email_external_key(source_id, external_key)?;
+    dismiss_triage_key_with_audit(pool, owner_role, source_id, external_key, audit_meta).await
+}
+
+/// Atomically dismiss a supported feed item (`email:` or `paperless:`) in `ingest.email_triage`
+/// and append an audit event with `{ "external_key": ... }` ONLY.
+pub async fn dismiss_triage_key_with_audit(
+    pool: &PgPool,
+    owner_role: &str,
+    source_id: Uuid,
+    external_key: &str,
+    audit_meta: SourceAuditMeta<'_>,
+) -> Result<(), AppError> {
+    validate_triage_external_key(source_id, external_key)?;
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
     sqlx::query(
         "INSERT INTO ingest.email_triage (owner_role, source_id, external_key, status)
@@ -1247,7 +1606,7 @@ pub async fn dismiss_email_with_audit(
     Ok(())
 }
 
-/// Remove a dismissed triage entry from `ingest.email_triage` (idempotent; returns whether a row was deleted).
+/// Remove a dismissed email triage entry from `ingest.email_triage` (idempotent; returns whether a row was deleted).
 pub async fn undismiss_email(
     pool: &PgPool,
     owner_role: &str,
@@ -1255,6 +1614,17 @@ pub async fn undismiss_email(
     external_key: &str,
 ) -> Result<bool, AppError> {
     validate_email_external_key(source_id, external_key)?;
+    undismiss_triage_key(pool, owner_role, source_id, external_key).await
+}
+
+/// Remove any supported dismissed triage entry (`email:` or `paperless:`) from `ingest.email_triage`.
+pub async fn undismiss_triage_key(
+    pool: &PgPool,
+    owner_role: &str,
+    source_id: Uuid,
+    external_key: &str,
+) -> Result<bool, AppError> {
+    validate_triage_external_key(source_id, external_key)?;
     let res = sqlx::query(
         "DELETE FROM ingest.email_triage
          WHERE owner_role = $1 AND source_id = $2 AND external_key = $3",
@@ -1268,7 +1638,7 @@ pub async fn undismiss_email(
     Ok(res.rows_affected() > 0)
 }
 
-/// Atomically remove a dismissed triage entry and record `email.undismissed` in `ingest.audit_log`
+/// Atomically remove a dismissed email triage entry and record `email.undismissed` in `ingest.audit_log`
 /// with `{ "external_key": ... }` ONLY (zero subject/sender/body).
 pub async fn undismiss_email_with_audit(
     pool: &PgPool,
@@ -1278,6 +1648,18 @@ pub async fn undismiss_email_with_audit(
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<bool, AppError> {
     validate_email_external_key(source_id, external_key)?;
+    undismiss_triage_key_with_audit(pool, owner_role, source_id, external_key, audit_meta).await
+}
+
+/// Atomically remove a supported dismissed triage entry (`email:` or `paperless:`) and record audit.
+pub async fn undismiss_triage_key_with_audit(
+    pool: &PgPool,
+    owner_role: &str,
+    source_id: Uuid,
+    external_key: &str,
+    audit_meta: SourceAuditMeta<'_>,
+) -> Result<bool, AppError> {
+    validate_triage_external_key(source_id, external_key)?;
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
     let res = sqlx::query(
         "DELETE FROM ingest.email_triage
@@ -1556,5 +1938,63 @@ teacher@school.edu
                 "expected invalid key {bad:?} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn validate_paperless_external_key_and_config_roundtrip() -> anyhow::Result<()> {
+        let src_a = Uuid::now_v7();
+        let src_b = Uuid::now_v7();
+        let valid = format_paperless_external_key(src_a, 418);
+        assert_eq!(valid, format!("paperless:{}:418", src_a.simple()));
+        assert_eq!(validate_paperless_external_key(src_a, &valid)?, 418);
+        assert!(validate_triage_external_key(src_a, &valid).is_ok());
+
+        // Cross-source UUID rejected
+        assert!(validate_paperless_external_key(src_b, &valid).is_err());
+
+        // Leading zero, doc_id 0, >12 digits, non-digits rejected
+        for bad in [
+            format!("paperless:{}:0", src_a.simple()),
+            format!("paperless:{}:0418", src_a.simple()),
+            format!("paperless:{}:1234567890123", src_a.simple()),
+            format!("paperless:{}:418abc", src_a.simple()),
+            format!("paperless:{}:", src_a.simple()),
+        ] {
+            assert!(
+                validate_paperless_external_key(src_a, &bad).is_err(),
+                "expected invalid paperless key {bad:?} to be rejected"
+            );
+        }
+
+        // PaperlessSourceConfig validation & JSON roundtrip
+        let mut cfg = PaperlessSourceConfig {
+            base_url: "https://paperless.example.com///".to_string(),
+            default_tags: vec!["Taxes".to_string()],
+            include_tags: vec!["Important".to_string(), "important".to_string()],
+            save_pdf: true,
+            sync_mode: SyncMode::Manual,
+        };
+        cfg.validate_and_normalize()?;
+        assert_eq!(cfg.base_url, "https://paperless.example.com");
+        assert_eq!(cfg.default_tags, vec!["paperless", "taxes"]);
+        assert_eq!(cfg.include_tags, vec!["important"]);
+
+        let wrapped = SourceConfig::Paperless(cfg.clone());
+        let val = wrapped.to_json_value()?;
+        assert_eq!(val["base_url"], "https://paperless.example.com");
+        let parsed = SourceConfig::from_kind_and_json(SourceKind::Paperless, val)?;
+        assert_eq!(parsed, wrapped);
+        Ok(())
+    }
+
+    #[test]
+    fn paperless_triage_migration_sql_defines_both_source_bound_check_patterns() {
+        let sql = include_str!("../../../migrations/20261214000002_paperless_triage.sql");
+        assert!(sql.contains("chk_ingest_sources_kind"));
+        assert!(sql.contains("CHECK (kind IN ('imap', 'paperless'))"));
+        assert!(sql.contains("chk_ingest_triage_external_key"));
+        assert!(sql.contains("^email:[0-9a-f]{32}:[0-9a-f]{24}$"));
+        assert!(sql.contains("^paperless:[0-9a-f]{32}:[0-9]{1,12}$"));
+        assert!(sql.contains("replace(source_id::text, '-', '')"));
     }
 }

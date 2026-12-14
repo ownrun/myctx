@@ -54,6 +54,7 @@ const MIGRATION_08: &str =
     include_str!("../../../migrations/20261213000008_security_hardening.sql");
 const MIGRATION_09: &str = include_str!("../../../migrations/20261213000009_item_links.sql");
 const MIGRATION_10: &str = include_str!("../../../migrations/20261214000001_email_triage.sql");
+const MIGRATION_11: &str = include_str!("../../../migrations/20261214000002_paperless_triage.sql");
 
 struct MockImapTransport;
 
@@ -557,6 +558,9 @@ impl E2eEnv {
             conn.execute(MIGRATION_10)
                 .await
                 .context("failed applying 20261214000001_email_triage.sql")?;
+            conn.execute(MIGRATION_11)
+                .await
+                .context("failed applying 20261214000002_paperless_triage.sql")?;
             conn.execute("RESET ROLE").await?;
         }
 
@@ -12399,6 +12403,86 @@ async fn verify_content_preview_api(
                 "disabled sources must return 404 for /emails/{email_subpath}"
             );
         }
+
+        for pl_subpath in ["preview", "import", "dismiss", "undismiss"] {
+            let disabled_pl_resp = disabled_app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(axum::http::Method::POST)
+                        .uri(format!(
+                            "/api/sources/{dummy_source_id}/paperless/{pl_subpath}"
+                        ))
+                        .header(header::COOKIE, alice_cookie)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from("{}"))?,
+                )
+                .await?;
+            assert_eq!(
+                disabled_pl_resp.status(),
+                StatusCode::NOT_FOUND,
+                "disabled sources must return 404 for /paperless/{pl_subpath}"
+            );
+        }
+
+        // Verify Paperless triage CHECK constraint (MIGRATION_11) accepts valid source-bound
+        // `paperless:<src32>:<doc_id>` keys and rejects cross-source / malformed keys.
+        let pl_source_id = Uuid::now_v7();
+        let other_source_id = Uuid::now_v7();
+        let valid_pl_key = format!("paperless:{}:418", pl_source_id.simple());
+        let cross_pl_key = format!("paperless:{}:418", other_source_id.simple());
+        let bad_pl_key = format!("paperless:{}:notanumber", pl_source_id.simple());
+        sqlx::query(
+            "INSERT INTO ingest.sources (id, owner_role, name, kind, config, credentials_enc, credentials_nonce, key_version)
+             VALUES ($1, $2, 'E2E Paperless Triage Check', 'paperless', '{\"base_url\":\"https://paperless.example.com\"}'::jsonb, $3, $4, 2)",
+        )
+        .bind(pl_source_id)
+        .bind(&env.alice_role)
+        .bind(b"cipher".as_slice())
+        .bind([1u8; 12].as_slice())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO ingest.email_triage (owner_role, source_id, external_key)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(&env.alice_role)
+        .bind(pl_source_id)
+        .bind(&valid_pl_key)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+
+        assert!(
+            sqlx::query(
+                "INSERT INTO ingest.email_triage (owner_role, source_id, external_key)
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(&env.alice_role)
+            .bind(pl_source_id)
+            .bind(&cross_pl_key)
+            .execute(&env.ephemeral_admin_pool)
+            .await
+            .is_err(),
+            "cross-source paperless key must be rejected by chk_ingest_triage_external_key"
+        );
+        assert!(
+            sqlx::query(
+                "INSERT INTO ingest.email_triage (owner_role, source_id, external_key)
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(&env.alice_role)
+            .bind(pl_source_id)
+            .bind(&bad_pl_key)
+            .execute(&env.ephemeral_admin_pool)
+            .await
+            .is_err(),
+            "malformed paperless key must be rejected by chk_ingest_triage_external_key"
+        );
+        sqlx::query("DELETE FROM ingest.sources WHERE id = $1")
+            .bind(pl_source_id)
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
     }
 
     Ok(())

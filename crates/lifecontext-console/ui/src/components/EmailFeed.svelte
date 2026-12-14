@@ -9,6 +9,7 @@
     formatBytes,
     formatRelationLabel,
     formatRelativePast,
+    getSourceKind,
     parseCsvList,
     type ContentItemSummary,
     type ContentItemsResponse,
@@ -23,7 +24,9 @@
     type GetEmailOutcome,
     type ImportEmailOutcome,
     type ImporterLinkTarget,
+    type PaperlessPreviewOutcome,
     type Source,
+    type SourceKind,
   } from '../types';
 
   interface Props {
@@ -97,8 +100,10 @@
   const MAX_PREVIEW_CACHE = 16;
   const MAX_BATCH_SELECT = 50;
   const previewCache = new Map<string, GetEmailOutcome>();
+  const paperlessPreviewCache = new Map<string, PaperlessPreviewOutcome>();
 
   // Feed list state
+  let selectedKind = $state<SourceKind | null>(null);
   let selectedFolder = $state<string>('');
   let hasAttachmentsOnly = $state(false);
   let searchInputValue = $state('');
@@ -136,6 +141,8 @@
   // Focused reader state (null => M2 Table List view; string => Focused Reader)
   let selectedKey = $state<string | null>(null);
   let preview = $state<GetEmailOutcome | null>(null);
+  let paperlessPreview = $state<PaperlessPreviewOutcome | null>(null);
+  let paperlessSavePdf = $state(false);
   let previewLoading = $state(false);
   let previewSwitching = $state(false);
   let previewError = $state<string | null>(null);
@@ -163,9 +170,16 @@
   let openDestMenu = $state<'batch' | 'reader' | 'dock' | null>(null);
 
   // Interactive feedback toast (Undo skip / Open imported document)
+  interface FeedUndoEntry {
+    kind: SourceKind;
+    key: string;
+    source_id: string;
+    external_key?: string;
+    doc_id?: number;
+  }
   interface FeedToast {
     text: string;
-    undoItems?: Array<{ key: string; source_id: string; external_key: string }>;
+    undoItems?: FeedUndoEntry[];
     openItemId?: string;
   }
   let toast = $state<FeedToast | null>(null);
@@ -179,8 +193,32 @@
   let docSearchTimer: ReturnType<typeof setTimeout> | null = null;
   let docSearchSeq = 0;
 
-  function hitKey(hit: { source_id: string; uidvalidity: number; uid: number }): string {
-    return `${hit.source_id}:${hit.uidvalidity}:${hit.uid}`;
+  function isPaperlessHit(hit: { kind?: string | null } | null | undefined): boolean {
+    return hit?.kind === 'paperless';
+  }
+
+  function hitDocId(hit: { doc_id?: number | null; uid?: number }): number {
+    return hit.doc_id ?? hit.uid ?? 0;
+  }
+
+  function hitKey(hit: {
+    kind?: string | null;
+    source_id: string;
+    uidvalidity?: number;
+    uid?: number;
+    doc_id?: number | null;
+  }): string {
+    if (hit.kind === 'paperless') {
+      return `paperless:${hit.source_id}:${hit.doc_id ?? hit.uid ?? 0}`;
+    }
+    return `${hit.source_id}:${hit.uidvalidity ?? 0}:${hit.uid ?? 0}`;
+  }
+
+  function hitSenderLabel(hit: EmailFeedHit): string {
+    if (isPaperlessHit(hit)) {
+      return hit.correspondent?.trim() || 'Paperless';
+    }
+    return extractSenderDisplay(hit.from);
   }
 
   function extractSenderDisplay(from: string): string {
@@ -229,23 +267,40 @@
     toast = null;
   }
 
+  const hasPaperlessSource = $derived(
+    sources.some((s) => getSourceKind(s) === 'paperless'),
+  );
+  const hasImapSource = $derived(
+    sources.some((s) => getSourceKind(s) === 'imap'),
+  );
+  const hasMultipleKinds = $derived(hasPaperlessSource && hasImapSource);
+  const feedHeadingLabel = $derived(hasPaperlessSource ? 'Feed' : 'Email Feed');
+
   const selectedSource = $derived(
     selectedSourceId
       ? sources.find((s) => s.id === selectedSourceId) ?? null
       : null,
   );
 
-  const filterPlaceholder = $derived(
-    selectedSource
-      ? `Filter in ${selectedSource.name}...`
-      : 'Filter in all mailboxes...',
-  );
+  const scopeButtonLabel = $derived.by(() => {
+    if (selectedSource) return selectedSource.name;
+    if (selectedKind === 'imap') return 'Email';
+    if (selectedKind === 'paperless') return 'Paperless-ngx';
+    return hasPaperlessSource ? 'All sources' : 'All mailboxes';
+  });
+
+  const filterPlaceholder = $derived.by(() => {
+    if (selectedSource) return `Filter in ${selectedSource.name}...`;
+    if (selectedKind === 'imap') return 'Filter in Email...';
+    if (selectedKind === 'paperless') return 'Filter in Paperless-ngx...';
+    return hasPaperlessSource ? 'Filter in all sources...' : 'Filter in all mailboxes...';
+  });
 
   const selectedSourceFolders = $derived.by(() => {
-    if (!selectedSource) return [];
+    if (!selectedSource || getSourceKind(selectedSource) !== 'imap') return [];
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const f of selectedSource.folders) {
+    for (const f of selectedSource.folders ?? []) {
       const clean = f.trim();
       if (clean && !seen.has(clean)) {
         seen.add(clean);
@@ -257,29 +312,69 @@
   });
 
   const showFolderOptions = $derived(
-    selectedSource !== null && selectedSourceFolders.length > 1,
+    selectedSource !== null &&
+      getSourceKind(selectedSource) === 'imap' &&
+      selectedSourceFolders.length > 1,
   );
 
   const defaultFolder = $derived(selectedSourceFolders[0] ?? 'INBOX');
 
-  const mailboxMenuOptions = $derived.by<DropdownOption[]>(() => {
+  const scopeMenuOptions = $derived.by<DropdownOption[]>(() => {
     const opts: DropdownOption[] = [
       {
-        value: '',
-        label: 'All mailboxes',
-        checked: selectedSourceId === null,
+        value: 'all',
+        label: hasPaperlessSource ? 'All sources' : 'All mailboxes',
+        icon: hasPaperlessSource ? 'layers' : 'mail',
+        checked: selectedSourceId === null && selectedKind === null,
       },
     ];
+    if (hasMultipleKinds) {
+      opts.push(
+        {
+          value: 'kind:imap',
+          label: 'Email',
+          icon: 'mail',
+          group: 'By type',
+          checked: selectedSourceId === null && selectedKind === 'imap',
+        },
+        {
+          value: 'kind:paperless',
+          label: 'Paperless-ngx',
+          icon: 'file-text',
+          group: 'By type',
+          checked: selectedSourceId === null && selectedKind === 'paperless',
+        },
+      );
+    }
     for (const src of sources) {
+      const isPl = getSourceKind(src) === 'paperless';
       opts.push({
-        value: src.id,
+        value: `src:${src.id}`,
         label: src.name,
+        icon: isPl ? 'file-text' : 'mail',
+        group: hasMultipleKinds ? 'Connectors' : undefined,
         detail: !src.enabled ? 'Paused' : undefined,
         checked: selectedSourceId === src.id,
       });
     }
     return opts;
   });
+
+  function handleScopeSelect(val: string) {
+    if (val === 'all') {
+      selectedKind = null;
+      if (selectedSourceId !== null) onSourceChange(null);
+    } else if (val === 'kind:imap') {
+      selectedKind = 'imap';
+      if (selectedSourceId !== null) onSourceChange(null);
+    } else if (val === 'kind:paperless') {
+      selectedKind = 'paperless';
+      if (selectedSourceId !== null) onSourceChange(null);
+    } else if (val.startsWith('src:')) {
+      selectedKind = null;
+      onSourceChange(val.slice('src:'.length));
+    }
+  }
 
   const filterMenuOptions = $derived.by<DropdownOption[]>(() => {
     const opts: DropdownOption[] = [
@@ -458,16 +553,28 @@
   );
 
   const activeStatus = $derived<EmailImportStatus>(
-    selectedHit?.import_status ?? preview?.import_status ?? 'new',
+    selectedHit?.import_status ??
+      paperlessPreview?.import_status ??
+      preview?.import_status ??
+      'new',
   );
 
   const activeExternalKey = $derived(
-    selectedHit?.external_key ?? preview?.external_key ?? null,
+    selectedHit?.external_key ??
+      paperlessPreview?.external_key ??
+      preview?.external_key ??
+      null,
+  );
+
+  const activeCanSkip = $derived(
+    selectedHit !== null &&
+      (isPaperlessHit(selectedHit) || Boolean(activeExternalKey)),
   );
 
   const activeExistingItemId = $derived(
     lastImportOutcome?.item_id ??
       selectedHit?.existing_item_id ??
+      paperlessPreview?.existing_item_id ??
       preview?.existing_item_id ??
       null,
   );
@@ -475,8 +582,13 @@
   const activeExistingSpace = $derived(
     lastImportOutcome?.space ??
       selectedHit?.existing_space ??
+      paperlessPreview?.existing_space ??
       preview?.existing_space ??
       null,
+  );
+
+  const paperlessFormattedDate = $derived(
+    paperlessPreview ? formatEmailDate(paperlessPreview.created) : null,
   );
 
   const previewParsed = $derived(
@@ -501,6 +613,7 @@
       if (docSearchTimer !== null) clearTimeout(docSearchTimer);
       if (toastTimer !== null) clearTimeout(toastTimer);
       previewCache.clear();
+      paperlessPreviewCache.clear();
     };
   });
 
@@ -562,6 +675,13 @@
         clearPreviewSelection();
       }
       openKeywordFilter();
+    }
+  });
+
+  // Reset kind filter when user picks a specific source from sidebar
+  $effect(() => {
+    if (selectedSourceId !== null && selectedKind !== null) {
+      selectedKind = null;
     }
   });
 
@@ -726,11 +846,24 @@
     }
   }
 
-  function resetCustomizeDefaults(data: GetEmailOutcome | null, hit: EmailFeedHit | null) {
+  function cachePaperlessPreview(key: string, data: PaperlessPreviewOutcome) {
+    if (paperlessPreviewCache.has(key)) paperlessPreviewCache.delete(key);
+    paperlessPreviewCache.set(key, data);
+    if (paperlessPreviewCache.size > MAX_PREVIEW_CACHE) {
+      const oldest = paperlessPreviewCache.keys().next().value;
+      if (oldest !== undefined) paperlessPreviewCache.delete(oldest);
+    }
+  }
+
+  function resetCustomizeDefaults(
+    data: GetEmailOutcome | null,
+    hit: EmailFeedHit | null,
+    plData: PaperlessPreviewOutcome | null = null,
+  ) {
     if (!userPickedSpace) {
       importSpace = linkTarget?.space || targetSpace || availableSpaces[0] || '';
     }
-    importTitle = data?.subject ?? hit?.subject ?? '';
+    importTitle = plData?.title ?? data?.subject ?? hit?.subject ?? '';
     importTags = '';
     chosenLinkTarget = linkTarget;
     importLinkRelation = 'evidence_for';
@@ -739,6 +872,10 @@
     docSearchResults = [];
     customizeOpen = linkTarget !== null;
     initAttachmentSelection(data);
+    if (plData) {
+      const src = sources.find((s) => s.id === plData.source_id);
+      paperlessSavePdf = Boolean(plData.default_save_pdf ?? src?.save_pdf ?? false);
+    }
   }
 
   async function fetchFeed(options: { refresh?: boolean; append?: boolean } = {}) {
@@ -749,6 +886,7 @@
     } else if (options.refresh) {
       feedRefreshing = true;
       previewCache.clear();
+      paperlessPreviewCache.clear();
     } else {
       feedLoading = true;
     }
@@ -759,6 +897,8 @@
       if (selectedSourceId) {
         body.source_id = selectedSourceId;
         if (selectedFolder) body.folder = selectedFolder;
+      } else if (selectedKind) {
+        body.kind = selectedKind;
       }
       const trimmedQ = searchQuery.trim();
       if (trimmedQ) body.query = trimmedQ;
@@ -798,6 +938,15 @@
             existing_space: m.existing_space,
           });
         }
+        const plCached = paperlessPreviewCache.get(k);
+        if (plCached) {
+          paperlessPreviewCache.set(k, {
+            ...plCached,
+            import_status: m.import_status,
+            existing_item_id: m.existing_item_id,
+            existing_space: m.existing_space,
+          });
+        }
       }
 
       if (!options.append && selectedKey !== null) {
@@ -827,6 +976,7 @@
     }
     selectedKey = null;
     preview = null;
+    paperlessPreview = null;
     previewLoading = false;
     previewSwitching = false;
     previewError = null;
@@ -850,6 +1000,70 @@
     }
     previewSwitching = false;
 
+    if (isPaperlessHit(hit)) {
+      preview = null;
+      const plCached = paperlessPreviewCache.get(key);
+      if (plCached) {
+        const merged: PaperlessPreviewOutcome = {
+          ...plCached,
+          import_status: hit.import_status,
+          existing_item_id: hit.existing_item_id,
+          existing_space: hit.existing_space,
+        };
+        paperlessPreview = merged;
+        previewLoading = false;
+        resetCustomizeDefaults(null, hit, merged);
+        if (isSplitActive) {
+          splitPreviewScrollEl?.scrollTo({ top: 0 });
+        } else {
+          window.scrollTo({ top: 0 });
+        }
+        return;
+      }
+
+      previewLoading = true;
+      previewSlowTimer = setTimeout(() => {
+        if (seq === previewSeq) previewSwitching = true;
+      }, 120);
+
+      try {
+        const res = await request<PaperlessPreviewOutcome>(
+          `/api/sources/${encodeURIComponent(hit.source_id)}/paperless/preview`,
+          {
+            method: 'POST',
+            body: {
+              doc_id: hitDocId(hit),
+              max_body_chars: 20000,
+            },
+          },
+        );
+        if (seq !== previewSeq) return;
+        cachePaperlessPreview(key, res);
+        paperlessPreview = res;
+        resetCustomizeDefaults(null, hit, res);
+        if (isSplitActive) {
+          splitPreviewScrollEl?.scrollTo({ top: 0 });
+        } else {
+          window.scrollTo({ top: 0 });
+        }
+      } catch (err) {
+        if (seq !== previewSeq) return;
+        previewError =
+          err instanceof Error ? err.message : 'Failed to load Paperless document preview.';
+      } finally {
+        if (seq === previewSeq) {
+          if (previewSlowTimer !== null) {
+            clearTimeout(previewSlowTimer);
+            previewSlowTimer = null;
+          }
+          previewLoading = false;
+          previewSwitching = false;
+        }
+      }
+      return;
+    }
+
+    paperlessPreview = null;
     const cached = previewCache.get(key);
     if (cached) {
       const merged: GetEmailOutcome = {
@@ -914,7 +1128,7 @@
 
   // Trigger initial & filter-driven feed fetches
   $effect(() => {
-    const key = `${selectedSourceId ?? 'all'}:${selectedFolder}:${searchQuery.trim()}:${sources.length}`;
+    const key = `${selectedSourceId ?? 'all'}:${selectedKind ?? 'all'}:${selectedFolder}:${searchQuery.trim()}:${sources.length}`;
     if (sources.length > 0 && key !== lastFetchParamsKey) {
       lastFetchParamsKey = key;
       void fetchFeed({ refresh: false, append: false });
@@ -955,6 +1169,23 @@
         existing_space: existingSpace ?? preview.existing_space,
       };
     }
+    const plCached = paperlessPreviewCache.get(key);
+    if (plCached) {
+      paperlessPreviewCache.set(key, {
+        ...plCached,
+        import_status: status,
+        existing_item_id: existingId ?? plCached.existing_item_id,
+        existing_space: existingSpace ?? plCached.existing_space,
+      });
+    }
+    if (paperlessPreview && hitKey({ kind: 'paperless', source_id: paperlessPreview.source_id, doc_id: paperlessPreview.doc_id }) === key) {
+      paperlessPreview = {
+        ...paperlessPreview,
+        import_status: status,
+        existing_item_id: existingId ?? paperlessPreview.existing_item_id,
+        existing_space: existingSpace ?? paperlessPreview.existing_space,
+      };
+    }
     if (prevHit && prevHit.import_status !== status) {
       const delta =
         prevHit.import_status === 'new' && status !== 'new'
@@ -986,53 +1217,88 @@
   ): Promise<ImportEmailOutcome> {
     const key = hitKey(hit);
     const effectiveLink = options.useCustomFields ? chosenLinkTarget : linkTarget;
-    const rawReason = effectiveLink
-      ? `Selective email import linked to ${effectiveLink.title}`
-      : 'Selective email import via web console';
-
-    const body: Record<string, unknown> = {
-      folder: hit.folder,
-      uid: hit.uid,
-      uidvalidity: hit.uidvalidity,
-      reason: rawReason.slice(0, 200),
-    };
-
-    if (options.usePreviewAttachments && preview && hitKey(preview) === key) {
-      const indices = Array.from(selectedAttachmentIndices).sort((a, b) => a - b);
-      body.attachment_indices = indices;
-      body.save_attachments = indices.length > 0;
-    } else {
-      body.save_attachments = true;
-    }
-
-    const targetSp = effectiveImportSpace.trim();
-    if (targetSp) body.space = targetSp;
-
-    if (options.useCustomFields) {
-      const customTitle = importTitle.trim();
-      const baseSubject = (preview?.subject ?? hit.subject).trim();
-      if (customTitle && customTitle !== baseSubject) {
-        body.title = customTitle;
-      }
-      const parsedTags = parseCsvList(importTags, true);
-      if (parsedTags.length > 0) body.tags = parsedTags;
-    }
-
-    if (effectiveLink) {
-      body.link_to_id = effectiveLink.id;
-      body.link_relation = options.useCustomFields ? importLinkRelation : 'evidence_for';
-      if (options.useCustomFields) {
-        const note = importLinkNote.trim();
-        if (note) body.link_note = note;
-      }
-    }
-
     const nextCandidate = options.advanceInReader ? findNextAfterTriage(key) : null;
+    const targetSp = effectiveImportSpace.trim();
+    let res: ImportEmailOutcome;
 
-    const res = await request<ImportEmailOutcome>(
-      `/api/sources/${encodeURIComponent(hit.source_id)}/emails/import`,
-      { method: 'POST', body },
-    );
+    if (isPaperlessHit(hit)) {
+      const rawReason = effectiveLink
+        ? `Paperless import linked to ${effectiveLink.title}`
+        : 'Selective Paperless import via web console';
+      const body: Record<string, unknown> = {
+        doc_id: hitDocId(hit),
+        reason: rawReason.slice(0, 200),
+      };
+      if (options.usePreviewAttachments && paperlessPreview && paperlessPreview.doc_id === hitDocId(hit)) {
+        body.save_pdf = paperlessSavePdf;
+      }
+      if (targetSp) body.space = targetSp;
+      if (options.useCustomFields) {
+        const customTitle = importTitle.trim();
+        const baseTitle = (paperlessPreview?.title ?? hit.subject).trim();
+        if (customTitle && customTitle !== baseTitle) {
+          body.title = customTitle;
+        }
+        const parsedTags = parseCsvList(importTags, true);
+        if (parsedTags.length > 0) body.tags = parsedTags;
+      }
+      if (effectiveLink) {
+        body.link_to_id = effectiveLink.id;
+        body.link_relation = options.useCustomFields ? importLinkRelation : 'evidence_for';
+        if (options.useCustomFields) {
+          const note = importLinkNote.trim();
+          if (note) body.link_note = note;
+        }
+      }
+      res = await request<ImportEmailOutcome>(
+        `/api/sources/${encodeURIComponent(hit.source_id)}/paperless/import`,
+        { method: 'POST', body },
+      );
+    } else {
+      const rawReason = effectiveLink
+        ? `Selective email import linked to ${effectiveLink.title}`
+        : 'Selective email import via web console';
+      const body: Record<string, unknown> = {
+        folder: hit.folder,
+        uid: hit.uid,
+        uidvalidity: hit.uidvalidity,
+        reason: rawReason.slice(0, 200),
+      };
+
+      if (options.usePreviewAttachments && preview && hitKey(preview) === key) {
+        const indices = Array.from(selectedAttachmentIndices).sort((a, b) => a - b);
+        body.attachment_indices = indices;
+        body.save_attachments = indices.length > 0;
+      } else {
+        body.save_attachments = true;
+      }
+
+      if (targetSp) body.space = targetSp;
+
+      if (options.useCustomFields) {
+        const customTitle = importTitle.trim();
+        const baseSubject = (preview?.subject ?? hit.subject).trim();
+        if (customTitle && customTitle !== baseSubject) {
+          body.title = customTitle;
+        }
+        const parsedTags = parseCsvList(importTags, true);
+        if (parsedTags.length > 0) body.tags = parsedTags;
+      }
+
+      if (effectiveLink) {
+        body.link_to_id = effectiveLink.id;
+        body.link_relation = options.useCustomFields ? importLinkRelation : 'evidence_for';
+        if (options.useCustomFields) {
+          const note = importLinkNote.trim();
+          if (note) body.link_note = note;
+        }
+      }
+
+      res = await request<ImportEmailOutcome>(
+        `/api/sources/${encodeURIComponent(hit.source_id)}/emails/import`,
+        { method: 'POST', body },
+      );
+    }
 
     const nextStatus: EmailImportStatus =
       res.outcome === 'archived_skip' ? 'archived' : 'imported';
@@ -1106,16 +1372,28 @@
 
   async function executeSkipHit(hit: EmailFeedHit, advanceInReader: boolean) {
     const key = hitKey(hit);
-    const extKey =
-      hit.external_key ?? (preview && hitKey(preview) === key ? preview.external_key : null);
-    if (!extKey) return;
-
     const nextCandidate = advanceInReader ? findNextAfterTriage(key) : null;
-    const res = await request<EmailDismissResponse>(
-      `/api/sources/${encodeURIComponent(hit.source_id)}/emails/dismiss`,
-      { method: 'POST', body: { external_key: extKey } },
-    );
-    updateHitStatus(key, res.import_status ?? 'dismissed');
+    let undoEntry: FeedUndoEntry;
+
+    if (isPaperlessHit(hit)) {
+      const docId = hitDocId(hit);
+      const res = await request<EmailDismissResponse>(
+        `/api/sources/${encodeURIComponent(hit.source_id)}/paperless/dismiss`,
+        { method: 'POST', body: { doc_id: docId } },
+      );
+      updateHitStatus(key, res.import_status ?? 'dismissed');
+      undoEntry = { kind: 'paperless', key, source_id: hit.source_id, doc_id: docId };
+    } else {
+      const extKey =
+        hit.external_key ?? (preview && hitKey(preview) === key ? preview.external_key : null);
+      if (!extKey) return;
+      const res = await request<EmailDismissResponse>(
+        `/api/sources/${encodeURIComponent(hit.source_id)}/emails/dismiss`,
+        { method: 'POST', body: { external_key: extKey } },
+      );
+      updateHitStatus(key, res.import_status ?? 'dismissed');
+      undoEntry = { kind: 'imap', key, source_id: hit.source_id, external_key: extKey };
+    }
 
     if (advanceInReader) {
       lastImportOutcome = null;
@@ -1130,8 +1408,8 @@
     }
 
     showToast({
-      text: 'Skipped message',
-      undoItems: [{ key, source_id: hit.source_id, external_key: extKey }],
+      text: isPaperlessHit(hit) ? 'Skipped document' : 'Skipped message',
+      undoItems: [undoEntry],
     });
   }
 
@@ -1168,17 +1446,22 @@
 
   async function executeReaderRestore() {
     const hit = selectedHit;
-    const extKey = activeExternalKey;
-    if (!hit || !extKey || mutating !== null) return;
+    if (!hit || mutating !== null) return;
+    if (!isPaperlessHit(hit) && !activeExternalKey) return;
     const key = hitKey(hit);
     const nextCandidate = findNextAfterTriage(key);
     mutating = 'restore';
     actionError = null;
     try {
-      const res = await request<EmailDismissResponse>(
-        `/api/sources/${encodeURIComponent(hit.source_id)}/emails/undismiss`,
-        { method: 'POST', body: { external_key: extKey } },
-      );
+      const res = isPaperlessHit(hit)
+        ? await request<EmailDismissResponse>(
+            `/api/sources/${encodeURIComponent(hit.source_id)}/paperless/undismiss`,
+            { method: 'POST', body: { doc_id: hitDocId(hit) } },
+          )
+        : await request<EmailDismissResponse>(
+            `/api/sources/${encodeURIComponent(hit.source_id)}/emails/undismiss`,
+            { method: 'POST', body: { external_key: activeExternalKey } },
+          );
       lastImportOutcome = null;
       updateHitStatus(key, res.import_status ?? 'new');
       if (statusFilter === 'dismissed') {
@@ -1191,7 +1474,7 @@
       showToast({ text: 'Restored to New' });
     } catch (err) {
       actionError =
-        err instanceof Error ? err.message : 'Failed to restore message.';
+        err instanceof Error ? err.message : 'Failed to restore item.';
     } finally {
       mutating = null;
     }
@@ -1203,10 +1486,16 @@
     toastUndoing = true;
     try {
       for (const entry of itemsToRestore) {
-        const res = await request<EmailDismissResponse>(
-          `/api/sources/${encodeURIComponent(entry.source_id)}/emails/undismiss`,
-          { method: 'POST', body: { external_key: entry.external_key } },
-        );
+        const res =
+          entry.kind === 'paperless'
+            ? await request<EmailDismissResponse>(
+                `/api/sources/${encodeURIComponent(entry.source_id)}/paperless/undismiss`,
+                { method: 'POST', body: { doc_id: entry.doc_id } },
+              )
+            : await request<EmailDismissResponse>(
+                `/api/sources/${encodeURIComponent(entry.source_id)}/emails/undismiss`,
+                { method: 'POST', body: { external_key: entry.external_key } },
+              );
         updateHitStatus(entry.key, res.import_status ?? 'new');
       }
       dismissToast();
@@ -1298,26 +1587,42 @@
   }
 
   async function executeBatchSkip() {
-    const hits = selectedBatchHits.filter((h) => Boolean(h.external_key));
+    const hits = selectedBatchHits.filter(
+      (h) => isPaperlessHit(h) || Boolean(h.external_key),
+    );
     if (hits.length === 0 || batchBusy !== null) return;
     batchBusy = 'skip';
     openDestMenu = null;
     feedError = null;
-    const skipped: Array<{ key: string; source_id: string; external_key: string }> = [];
+    const skipped: FeedUndoEntry[] = [];
     let failedCount = 0;
     try {
       for (let i = 0; i < hits.length; i++) {
         batchProgress = `Skipping ${i + 1} of ${hits.length}...`;
         const hit = hits[i];
-        if (!hit.external_key) continue;
         try {
-          const res = await request<EmailDismissResponse>(
-            `/api/sources/${encodeURIComponent(hit.source_id)}/emails/dismiss`,
-            { method: 'POST', body: { external_key: hit.external_key } },
-          );
           const k = hitKey(hit);
-          updateHitStatus(k, res.import_status ?? 'dismissed');
-          skipped.push({ key: k, source_id: hit.source_id, external_key: hit.external_key });
+          if (isPaperlessHit(hit)) {
+            const docId = hitDocId(hit);
+            const res = await request<EmailDismissResponse>(
+              `/api/sources/${encodeURIComponent(hit.source_id)}/paperless/dismiss`,
+              { method: 'POST', body: { doc_id: docId } },
+            );
+            updateHitStatus(k, res.import_status ?? 'dismissed');
+            skipped.push({ kind: 'paperless', key: k, source_id: hit.source_id, doc_id: docId });
+          } else if (hit.external_key) {
+            const res = await request<EmailDismissResponse>(
+              `/api/sources/${encodeURIComponent(hit.source_id)}/emails/dismiss`,
+              { method: 'POST', body: { external_key: hit.external_key } },
+            );
+            updateHitStatus(k, res.import_status ?? 'dismissed');
+            skipped.push({
+              kind: 'imap',
+              key: k,
+              source_id: hit.source_id,
+              external_key: hit.external_key,
+            });
+          }
         } catch {
           failedCount++;
         }
@@ -1327,11 +1632,11 @@
       if (skipped.length > 0) {
         const suffix = failedCount > 0 ? ` (${failedCount} failed)` : '';
         showToast({
-          text: `Skipped ${skipped.length} ${skipped.length === 1 ? 'email' : 'emails'}${suffix}`,
+          text: `Skipped ${skipped.length} ${skipped.length === 1 ? 'item' : 'items'}${suffix}`,
           undoItems: skipped,
         });
       } else if (failedCount > 0) {
-        feedError = `Failed to skip ${failedCount} selected ${failedCount === 1 ? 'email' : 'emails'}.`;
+        feedError = `Failed to skip ${failedCount} selected ${failedCount === 1 ? 'item' : 'items'}.`;
       }
     } finally {
       batchBusy = null;
@@ -1531,13 +1836,13 @@
       return;
     }
 
-    if (event.key === 's' && activeStatus === 'new' && activeExternalKey) {
+    if (event.key === 's' && activeStatus === 'new' && activeCanSkip) {
       event.preventDefault();
       void executeReaderSkip();
       return;
     }
 
-    if (event.key === 'u' && activeStatus === 'dismissed' && activeExternalKey) {
+    if (event.key === 'u' && activeStatus === 'dismissed' && activeCanSkip) {
       event.preventDefault();
       void executeReaderRestore();
       return;
@@ -1665,12 +1970,12 @@
 {#snippet renderDesktopTriageActions()}
   {#if selectedHit}
     {#if activeStatus === 'new'}
-      {#if activeExternalKey}
+      {#if activeCanSkip}
         <button
           type="button"
           class="btn btn-ghost btn-sm"
           disabled={mutating !== null}
-          title="Skip message (s)"
+          title="Skip item (s)"
           onclick={executeReaderSkip}
         >
           {mutating === 'skip' ? 'Skipping...' : 'Skip'}
@@ -1694,7 +1999,7 @@
         () => void executeReaderImport(customizeOpen),
       )}
     {:else if activeStatus === 'dismissed'}
-      {#if activeExternalKey}
+      {#if activeCanSkip}
         <button
           type="button"
           class="btn btn-sm"
@@ -1772,13 +2077,13 @@
 
         <div class="topbar-scope-menu">
           <DropdownMenu
-            label={selectedSource?.name ?? 'All mailboxes'}
-            ariaLabel="Select mailbox"
-            sheetTitle="Mailbox"
-            options={mailboxMenuOptions}
+            label={scopeButtonLabel}
+            ariaLabel={hasPaperlessSource ? 'Select source' : 'Select mailbox'}
+            sheetTitle={hasPaperlessSource ? 'Sources' : 'Mailbox'}
+            options={scopeMenuOptions}
             variant="ghost"
             align="left"
-            onSelect={(val) => onSourceChange(val || null)}
+            onSelect={handleScopeSelect}
           />
         </div>
       </div>
@@ -1876,9 +2181,11 @@
     </div>
   {/if}
 
-  {#if previewLoading && !preview}
-    <div class="loading-box" role="status">Loading email preview...</div>
-  {:else if previewError && !preview}
+  {#if previewLoading && !preview && !paperlessPreview}
+    <div class="loading-box" role="status">
+      {selectedHit && isPaperlessHit(selectedHit) ? 'Loading document preview...' : 'Loading email preview...'}
+    </div>
+  {:else if previewError && !preview && !paperlessPreview}
     <div class="flush-error-block">
       <div class="flash flash-err" role="alert">
         <span class="flash-content">
@@ -1899,7 +2206,9 @@
     </div>
   {:else if selectedHit}
     <h1 class="feed-reader-title">
-      {preview?.subject ?? selectedHit.subject ?? '(No subject)'}
+      {isPaperlessHit(selectedHit)
+        ? (paperlessPreview?.title ?? selectedHit.subject ?? '(Untitled document)')
+        : (preview?.subject ?? selectedHit.subject ?? '(No subject)')}
     </h1>
 
     {#if customizeOpen && (activeStatus === 'new' || activeStatus === 'dismissed')}
@@ -2044,152 +2353,271 @@
       </form>
     {/if}
 
-    <!-- Flush Hairline Email Envelope (ZERO .surface-box cage!) -->
-    <div class="feed-flush-envelope" aria-label="Email headers">
-      <div class="feed-kv-row">
-        <span class="feed-kv-label">From</span>
-        <span class="feed-kv-val">{preview?.from ?? selectedHit.from}</span>
-      </div>
-      {#if preview?.to ?? selectedHit.to}
+    {#if isPaperlessHit(selectedHit)}
+      {@const plUri = paperlessPreview?.external_uri ?? selectedHit.external_uri ?? `paperless:doc/${hitDocId(selectedHit)}`}
+      {@const plTags = paperlessPreview?.tags ?? selectedHit.paperless_tags ?? []}
+      <!-- Flush Hairline Paperless Metadata (ZERO .surface-box cage!) -->
+      <div class="feed-flush-envelope" aria-label="Document metadata">
         <div class="feed-kv-row">
-          <span class="feed-kv-label">To</span>
-          <span class="feed-kv-val feed-kv-muted">{preview?.to ?? selectedHit.to}</span>
+          <span class="feed-kv-label">Correspondent</span>
+          <span class="feed-kv-val">
+            {paperlessPreview?.correspondent ?? selectedHit.correspondent ?? 'Unassigned'}
+          </span>
         </div>
-      {/if}
-      {#if preview?.cc}
+        {#if paperlessPreview?.document_type ?? selectedHit.document_type}
+          <div class="feed-kv-row">
+            <span class="feed-kv-label">Type</span>
+            <span class="feed-kv-val feed-kv-muted">
+              {paperlessPreview?.document_type ?? selectedHit.document_type}
+            </span>
+          </div>
+        {/if}
+        {#if paperlessPreview?.original_file_name ?? selectedHit.original_file_name}
+          <div class="feed-kv-row">
+            <span class="feed-kv-label">File</span>
+            <span class="feed-kv-val feed-kv-muted">
+              {paperlessPreview?.original_file_name ?? selectedHit.original_file_name}
+            </span>
+          </div>
+        {/if}
+        {#if plTags.length > 0}
+          <div class="feed-kv-row">
+            <span class="feed-kv-label">Tags</span>
+            <span class="feed-kv-val feed-kv-muted">
+              {#each plTags as tag (tag)}
+                <span class="feed-pl-tag">#{tag}</span>{' '}
+              {/each}
+            </span>
+          </div>
+        {/if}
         <div class="feed-kv-row">
-          <span class="feed-kv-label">Cc</span>
-          <span class="feed-kv-val feed-kv-muted">{preview.cc}</span>
+          <span class="feed-kv-label">Created</span>
+          <span class="feed-kv-val feed-kv-muted tabular">
+            {paperlessFormattedDate ??
+              (selectedHit.date ? formatRelativePast(selectedHit.date) : 'Unknown')}
+            &middot; {paperlessPreview?.source_name ?? selectedHit.source_name}
+          </span>
         </div>
-      {/if}
-      <div class="feed-kv-row">
-        <span class="feed-kv-label">Date</span>
-        <span class="feed-kv-val feed-kv-muted tabular">
-          {previewFormattedDate ??
-            (selectedHit.date ? formatRelativePast(selectedHit.date) : 'Unknown')}
-          &middot; {preview?.source_name ?? selectedHit.source_name}
-        </span>
+        <div class="feed-kv-row">
+          <span class="feed-kv-label">Reference</span>
+          <span class="feed-kv-val"><code>{plUri}</code></span>
+        </div>
       </div>
 
-      {#if hasEnvelopeDetails && preview}
-        <details class="feed-envelope-details">
-          <summary>Details</summary>
-          <div class="feed-envelope-extra">
-            {#if preview.folder}
-              <div class="feed-kv-row">
-                <span class="feed-kv-label">Folder</span>
-                <span class="feed-kv-val feed-kv-muted">{preview.folder}</span>
-              </div>
-            {/if}
-            {#if preview.reply_to}
-              <div class="feed-kv-row">
-                <span class="feed-kv-label">Reply-To</span>
-                <span class="feed-kv-val feed-kv-muted">{preview.reply_to}</span>
-              </div>
-            {/if}
-            {#if preview.message_id}
-              <div class="feed-kv-row">
-                <span class="feed-kv-label">Message-ID</span>
-                <span class="feed-kv-val feed-kv-muted"><code>{preview.message_id}</code></span>
-              </div>
+      <!-- Paperless OCR Content Excerpt -->
+      <article class="reader-prose feed-reader-prose">
+        {#if paperlessPreview}
+          {#if paperlessPreview.content.trim().length > 0}
+            <div class="feed-paperless-ocr">{paperlessPreview.content}</div>
+          {:else}
+            <p class="hint">No OCR text extracted for this document.</p>
+          {/if}
+          {#if paperlessPreview.content_truncated}
+            <p class="hint tabular">
+              Showing {paperlessPreview.content.length.toLocaleString()} of
+              {paperlessPreview.content_total_chars.toLocaleString()} characters in preview.
+            </p>
+          {/if}
+        {:else}
+          <p class="hint">Loading OCR content...</p>
+        {/if}
+      </article>
+
+      <!-- Flush Attachment Mode (Zero-Copy Reference vs Save PDF Copy) -->
+      {#if activeStatus === 'new' || activeStatus === 'dismissed'}
+        <section class="section-block" aria-label="Attachment mode">
+          <div class="section-head">
+            <h2>Attachment mode</h2>
+          </div>
+          <div class="flush-list" role="radiogroup" aria-label="Paperless PDF storage">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!paperlessSavePdf}
+              class="flush-row flush-radio-row"
+              disabled={mutating !== null}
+              onclick={() => (paperlessSavePdf = false)}
+            >
+              <span class="flush-radio-left">
+                <span class="quiet-radio {!paperlessSavePdf ? 'quiet-radio-checked' : ''}" aria-hidden="true"></span>
+                <span class="row-main">
+                  <span class="row-title">Reference only (<code>{plUri}</code>)</span>
+                  <span class="row-sub">
+                    Zero-copy link to Paperless-ngx without duplicating PDF bytes.
+                  </span>
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="radio"
+              aria-checked={paperlessSavePdf}
+              class="flush-row flush-radio-row"
+              disabled={mutating !== null}
+              onclick={() => (paperlessSavePdf = true)}
+            >
+              <span class="flush-radio-left">
+                <span class="quiet-radio {paperlessSavePdf ? 'quiet-radio-checked' : ''}" aria-hidden="true"></span>
+                <span class="row-main">
+                  <span class="row-title">Also save PDF copy to vault</span>
+                  <span class="row-sub">
+                    Downloads and stores an inline copy of the PDF inside lifecontext vault.
+                  </span>
+                </span>
+              </span>
+            </button>
+          </div>
+        </section>
+      {/if}
+    {:else}
+      <!-- Flush Hairline Email Envelope (ZERO .surface-box cage!) -->
+      <div class="feed-flush-envelope" aria-label="Email headers">
+        <div class="feed-kv-row">
+          <span class="feed-kv-label">From</span>
+          <span class="feed-kv-val">{preview?.from ?? selectedHit.from}</span>
+        </div>
+        {#if preview?.to ?? selectedHit.to}
+          <div class="feed-kv-row">
+            <span class="feed-kv-label">To</span>
+            <span class="feed-kv-val feed-kv-muted">{preview?.to ?? selectedHit.to}</span>
+          </div>
+        {/if}
+        {#if preview?.cc}
+          <div class="feed-kv-row">
+            <span class="feed-kv-label">Cc</span>
+            <span class="feed-kv-val feed-kv-muted">{preview.cc}</span>
+          </div>
+        {/if}
+        <div class="feed-kv-row">
+          <span class="feed-kv-label">Date</span>
+          <span class="feed-kv-val feed-kv-muted tabular">
+            {previewFormattedDate ??
+              (selectedHit.date ? formatRelativePast(selectedHit.date) : 'Unknown')}
+            &middot; {preview?.source_name ?? selectedHit.source_name}
+          </span>
+        </div>
+
+        {#if hasEnvelopeDetails && preview}
+          <details class="feed-envelope-details">
+            <summary>Details</summary>
+            <div class="feed-envelope-extra">
+              {#if preview.folder}
+                <div class="feed-kv-row">
+                  <span class="feed-kv-label">Folder</span>
+                  <span class="feed-kv-val feed-kv-muted">{preview.folder}</span>
+                </div>
+              {/if}
+              {#if preview.reply_to}
+                <div class="feed-kv-row">
+                  <span class="feed-kv-label">Reply-To</span>
+                  <span class="feed-kv-val feed-kv-muted">{preview.reply_to}</span>
+                </div>
+              {/if}
+              {#if preview.message_id}
+                <div class="feed-kv-row">
+                  <span class="feed-kv-label">Message-ID</span>
+                  <span class="feed-kv-val feed-kv-muted"><code>{preview.message_id}</code></span>
+                </div>
+              {/if}
+            </div>
+          </details>
+        {/if}
+      </div>
+
+      <!-- Email Body Prose -->
+      <article class="reader-prose feed-reader-prose">
+        {#if preview}
+          {#if preview.body.trim().length > 0}
+            <MarkdownBody
+              sections={previewSections}
+              collapsible={false}
+              collapsedSections={new Set()}
+              onToggleSection={() => {}}
+              {onNavigatePermalink}
+              {onCopyError}
+            />
+          {:else}
+            <p class="hint">This message has no text body.</p>
+          {/if}
+          {#if preview.body_truncated}
+            <p class="hint tabular">
+              Showing {preview.body.length.toLocaleString()} of
+              {preview.body_total_chars.toLocaleString()} characters in preview.
+              Full body is saved on import.
+            </p>
+          {/if}
+        {:else}
+          <p class="hint">Loading message body...</p>
+        {/if}
+      </article>
+
+      <!-- Flush Hairline Attachments with Per-Attachment Selective Checkboxes -->
+      {#if preview && preview.attachments.length > 0}
+        <section class="section-block" aria-label="Email attachments">
+          <div class="section-head">
+            <h2>Attachments</h2>
+            {#if activeStatus === 'new' || activeStatus === 'dismissed'}
+              <span class="section-head-state tabular">
+                {selectedAttachmentCount} of {preview.attachments.length} selected
+              </span>
             {/if}
           </div>
-        </details>
-      {/if}
-    </div>
 
-    <!-- Email Body Prose -->
-    <article class="reader-prose feed-reader-prose">
-      {#if preview}
-        {#if preview.body.trim().length > 0}
-          <MarkdownBody
-            sections={previewSections}
-            collapsible={false}
-            collapsedSections={new Set()}
-            onToggleSection={() => {}}
-            {onNavigatePermalink}
-            {onCopyError}
-          />
-        {:else}
-          <p class="hint">This message has no text body.</p>
-        {/if}
-        {#if preview.body_truncated}
-          <p class="hint tabular">
-            Showing {preview.body.length.toLocaleString()} of
-            {preview.body_total_chars.toLocaleString()} characters in preview.
-            Full body is saved on import.
-          </p>
-        {/if}
-      {:else}
-        <p class="hint">Loading message body...</p>
-      {/if}
-    </article>
+          <div class="flush-list">
+            {#each preview.attachments as att, idx (idx)}
+              {@const isChecked = selectedAttachmentIndices.has(idx)}
+              {@const canToggle =
+                att.importable &&
+                (activeStatus === 'new' || activeStatus === 'dismissed')}
+              <div
+                class="flush-row feed-attach-row {!isChecked && canToggle ? 'feed-attach-row-unchecked' : ''}"
+              >
+                <div class="feed-attach-left">
+                  {#if activeStatus === 'new' || activeStatus === 'dismissed'}
+                    <button
+                      type="button"
+                      role="checkbox"
+                      class="quiet-checkbox {isChecked ? 'quiet-checkbox-checked' : ''}"
+                      aria-checked={isChecked}
+                      aria-label="Include {att.filename}"
+                      disabled={!att.importable || mutating !== null}
+                      onclick={() => toggleAttachmentIndex(idx)}
+                    >
+                      {#if isChecked}
+                        <Icon name="check" size="sm" />
+                      {/if}
+                    </button>
+                  {:else}
+                    <span class="row-cue" aria-hidden="true">
+                      <Icon name="paperclip" size="sm" />
+                    </span>
+                  {/if}
 
-    <!-- Flush Hairline Attachments with Per-Attachment Selective Checkboxes -->
-    {#if preview && preview.attachments.length > 0}
-      <section class="section-block" aria-label="Email attachments">
-        <div class="section-head">
-          <h2>Attachments</h2>
-          {#if activeStatus === 'new' || activeStatus === 'dismissed'}
-            <span class="section-head-state tabular">
-              {selectedAttachmentCount} of {preview.attachments.length} selected
-            </span>
-          {/if}
-        </div>
-
-        <div class="flush-list">
-          {#each preview.attachments as att, idx (idx)}
-            {@const isChecked = selectedAttachmentIndices.has(idx)}
-            {@const canToggle =
-              att.importable &&
-              (activeStatus === 'new' || activeStatus === 'dismissed')}
-            <div
-              class="flush-row feed-attach-row {!isChecked && canToggle ? 'feed-attach-row-unchecked' : ''}"
-            >
-              <div class="feed-attach-left">
-                {#if activeStatus === 'new' || activeStatus === 'dismissed'}
-                  <button
-                    type="button"
-                    role="checkbox"
-                    class="quiet-checkbox {isChecked ? 'quiet-checkbox-checked' : ''}"
-                    aria-checked={isChecked}
-                    aria-label="Include {att.filename}"
-                    disabled={!att.importable || mutating !== null}
-                    onclick={() => toggleAttachmentIndex(idx)}
-                  >
-                    {#if isChecked}
-                      <Icon name="check" size="sm" />
-                    {/if}
-                  </button>
-                {:else}
-                  <span class="row-cue" aria-hidden="true">
-                    <Icon name="paperclip" size="sm" />
-                  </span>
-                {/if}
-
-                <div class="row-main">
-                  <span class="row-title feed-attach-name">{att.filename}</span>
-                  <span class="row-sub">
-                    {#if !att.importable}
-                      Skipped (unsupported type or exceeds size limit)
-                    {:else if att.is_inline}
-                      {isChecked
-                        ? `${att.mime_type} (inline image)`
-                        : 'Inline image - skipped by default'}
-                    {:else}
-                      {att.mime_type}
-                    {/if}
-                  </span>
+                  <div class="row-main">
+                    <span class="row-title feed-attach-name">{att.filename}</span>
+                    <span class="row-sub">
+                      {#if !att.importable}
+                        Skipped (unsupported type or exceeds size limit)
+                      {:else if att.is_inline}
+                        {isChecked
+                          ? `${att.mime_type} (inline image)`
+                          : 'Inline image - skipped by default'}
+                      {:else}
+                        {att.mime_type}
+                      {/if}
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              <span class="feed-attach-size tabular">
-                {formatBytes(att.size_bytes)}
-              </span>
-            </div>
-          {/each}
-        </div>
-      </section>
+                <span class="feed-attach-size tabular">
+                  {formatBytes(att.size_bytes)}
+                </span>
+              </div>
+            {/each}
+          </div>
+        </section>
+      {/if}
     {/if}
   {/if}
 {/snippet}
@@ -2358,7 +2786,7 @@
                   onclick={() => void selectFeedHit(hit)}
                 >
                   <span class="feed-split-row-top">
-                    <span class="feed-split-sender">{extractSenderDisplay(hit.from)}</span>
+                    <span class="feed-split-sender">{hitSenderLabel(hit)}</span>
                     <span class="feed-split-time tabular" title={hit.date ?? ''}>
                       {#if hit.import_status === 'imported'}
                         Imported
@@ -2377,12 +2805,21 @@
                   <span class="feed-split-subject">{hit.subject || '(No subject)'}</span>
 
                   <span class="feed-split-meta">
-                    <span>{hit.source_name}</span>
-                    {#if hit.has_attachments}
-                      <span aria-hidden="true">&middot;</span>
-                      <span class="feed-attach-inline" aria-label="Has attachments">
-                        <Icon name="paperclip" size="sm" />
+                    {#if isPaperlessHit(hit)}
+                      <span class="feed-attach-inline" aria-hidden="true">
+                        <Icon name="file-text" size="sm" />
                       </span>
+                      <span>{hit.source_name}</span>
+                      <span aria-hidden="true">&middot;</span>
+                      <span>PDF</span>
+                    {:else}
+                      <span>{hit.source_name}</span>
+                      {#if hit.has_attachments}
+                        <span aria-hidden="true">&middot;</span>
+                        <span class="feed-attach-inline" aria-label="Has attachments">
+                          <Icon name="paperclip" size="sm" />
+                        </span>
+                      {/if}
                     {/if}
                   </span>
                 </button>
@@ -2453,7 +2890,7 @@
             >
               <Icon name="menu" size="sm" />
             </button>
-            <span class="mobile-topbar-title">Email Feed</span>
+            <span class="mobile-topbar-title">{feedHeadingLabel}</span>
           {/if}
         </div>
         <button
@@ -2475,13 +2912,13 @@
         <div class="collection-filterbar">
           <div class="collection-menus collection-menus-mobile">
             <DropdownMenu
-              label={selectedSource?.name ?? 'All mailboxes'}
-              ariaLabel="Select mailbox"
-              sheetTitle="Mailbox"
-              options={mailboxMenuOptions}
+              label={scopeButtonLabel}
+              ariaLabel={hasPaperlessSource ? 'Select source' : 'Select mailbox'}
+              sheetTitle={hasPaperlessSource ? 'Sources' : 'Mailbox'}
+              options={scopeMenuOptions}
               variant="secondary"
               align="left"
-              onSelect={(val) => onSourceChange(val || null)}
+              onSelect={handleScopeSelect}
             />
 
             <DropdownMenu
@@ -2733,8 +3170,8 @@
             {#if selectMode}
               <span role="columnheader" aria-label="Select"></span>
             {/if}
-            <span role="columnheader">Sender / Subject</span>
-            <span role="columnheader">Mailbox</span>
+            <span role="columnheader">{hasPaperlessSource ? 'Source / Title' : 'Sender / Subject'}</span>
+            <span role="columnheader">{hasPaperlessSource ? 'Connector' : 'Mailbox'}</span>
             <span role="columnheader">Attach</span>
             <span class="feed-col-right" role="columnheader">Date</span>
           </div>
@@ -2782,12 +3219,20 @@
                 >
                   <span class="feed-cell-main">
                     <span class="feed-main-top">
-                      <span class="feed-sender-text">{extractSenderDisplay(hit.from)}</span>
+                      <span class="feed-sender-text">{hitSenderLabel(hit)}</span>
                       <span class="feed-subject-text">{hit.subject || '(No subject)'}</span>
                     </span>
                     <span class="feed-mobile-meta">
+                      {#if isPaperlessHit(hit)}
+                        <span class="feed-attach-inline" aria-hidden="true">
+                          <Icon name="file-text" size="sm" />
+                        </span>
+                      {/if}
                       <span>{hit.source_name}</span>
-                      {#if hit.has_attachments}
+                      {#if isPaperlessHit(hit)}
+                        <span aria-hidden="true">&middot;</span>
+                        <span>PDF</span>
+                      {:else if hit.has_attachments}
                         <span aria-hidden="true">&middot;</span>
                         <span class="feed-attach-inline">
                           <Icon name="paperclip" size="sm" />
@@ -2809,7 +3254,12 @@
                   <span class="feed-cell-mailbox">{hit.source_name}</span>
 
                   <span class="feed-cell-attach">
-                    {#if hit.has_attachments}
+                    {#if isPaperlessHit(hit)}
+                      <span class="feed-attach-inline" title="Paperless-ngx PDF">
+                        <Icon name="file-text" size="sm" />
+                        <span>PDF</span>
+                      </span>
+                    {:else if hit.has_attachments}
                       <span class="feed-attach-inline" title="Has attachments">
                         <Icon name="paperclip" size="sm" />
                         <span>Files</span>
@@ -2843,7 +3293,7 @@
                       >
                         {isRowBusy ? '...' : 'Import'}
                       </button>
-                      {#if hit.external_key}
+                      {#if isPaperlessHit(hit) || hit.external_key}
                         <button
                           type="button"
                           class="btn btn-ghost btn-compact"
@@ -2898,7 +3348,7 @@
             onclick={clearPreviewSelection}
           >
             <Icon name="arrow-left" size="sm" />
-            <span>Email Feed</span>
+            <span>{feedHeadingLabel}</span>
           </button>
 
           {#if visibleMessages.length > 0 && selectedVisibleIndex >= 0}
@@ -2924,7 +3374,7 @@
       <div class="mobile-triage-dock" role="region" aria-label="Email actions">
         {#if activeStatus === 'new'}
           <div class="mobile-triage-dock-left">
-            {#if activeExternalKey}
+            {#if activeCanSkip}
               <button
                 type="button"
                 class="btn btn-sm"
@@ -2954,7 +3404,7 @@
           </div>
         {:else if activeStatus === 'dismissed'}
           <div class="mobile-triage-dock-left">
-            {#if activeExternalKey}
+            {#if activeCanSkip}
               <button
                 type="button"
                 class="btn btn-sm"

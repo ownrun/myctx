@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
-use crate::store::{ImapTlsMode, SyncMode};
+use crate::store::{ImapTlsMode, SourceKind, SyncMode};
 
 /// Lifetime of a single-use agent-assisted source setup draft link (`15` minutes).
 pub const DRAFT_TTL: Duration = Duration::from_secs(15 * 60);
@@ -20,13 +20,21 @@ const MAX_DRAFTS: usize = 200;
 const MAX_DRAFTS_PER_USER: usize = 20;
 
 /// Non-secret pre-filled source configuration created by an AI agent via `create_source_setup_link`.
-/// Passwords are NEVER accepted or stored here - the user enters their password in `/sources`.
+/// Passwords and API tokens are NEVER accepted or stored here - the user enters secrets in `/sources`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SourceDraft {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SourceKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save_pdf: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

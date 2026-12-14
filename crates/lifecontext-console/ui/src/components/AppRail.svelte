@@ -1,11 +1,12 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
-  import type {
-    ConsoleTab,
-    ContentCircleSummary,
-    ContentOverviewResponse,
-    ContentTagStat,
-    Source,
+  import {
+    getSourceKind,
+    type ConsoleTab,
+    type ContentCircleSummary,
+    type ContentOverviewResponse,
+    type ContentTagStat,
+    type Source,
   } from '../types';
 
   interface Props {
@@ -76,6 +77,10 @@
       activeTab === 'ai' ||
       activeTab === 'circles' ||
       activeTab === 'activity',
+  );
+
+  const hasNonImapSource = $derived(
+    sources.some((s) => getSourceKind(s) !== 'imap'),
   );
 
   const circleByName = $derived.by(() => {
@@ -217,7 +222,7 @@
               type="button"
               class="rail-space-chevron {feedExpanded ? 'rail-space-chevron-open' : ''}"
               aria-expanded={feedExpanded}
-              aria-label="{feedExpanded ? 'Collapse' : 'Expand'} connected mailboxes"
+              aria-label="{feedExpanded ? 'Collapse' : 'Expand'} connected sources"
               onclick={onToggleFeedExpand}
             >
               <Icon name="chevron" size="sm" />
@@ -229,24 +234,28 @@
               onclick={onSelectFeed}
             >
               <span class="rail-nav-left">
-                <Icon name="mail" size="sm" />
-                <span class="rail-nav-label">Email Feed</span>
+                <Icon name={hasNonImapSource ? 'layers' : 'mail'} size="sm" />
+                <span class="rail-nav-label">{hasNonImapSource ? 'Feed' : 'Email Feed'}</span>
               </span>
             </button>
           </div>
 
           {#if feedExpanded}
-            <div class="rail-space-children" role="group" aria-label="Connected mailboxes">
+            <div class="rail-space-children" role="group" aria-label="Connected sources">
               {#each sources as src (src.id)}
                 {@const srcActive = activeTab === 'feed' && feedSourceId === src.id}
+                {@const isPaperless = getSourceKind(src) === 'paperless'}
                 <button
                   type="button"
                   class="rail-child-item {srcActive ? 'rail-nav-item-active' : ''}"
                   aria-current={srcActive ? 'page' : undefined}
-                  title="{src.name} ({src.username}){src.enabled ? '' : ' \u00B7 Paused'}"
+                  title="{src.name} ({isPaperless ? (src.base_url || 'Paperless-ngx') : src.username}){src.enabled ? '' : ' \u00B7 Paused'}"
                   onclick={() => onSelectFeedSource(src.id)}
                 >
-                  <span class="rail-child-label">{src.name}</span>
+                  <span class="rail-child-left">
+                    <Icon name={isPaperless ? 'file-text' : 'mail'} size="sm" />
+                    <span class="rail-child-label">{src.name}</span>
+                  </span>
                   {#if src.last_error}
                     <span
                       class="status-dot status-dot-err"

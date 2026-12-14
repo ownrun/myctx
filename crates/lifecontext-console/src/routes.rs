@@ -19,20 +19,23 @@ use lifecontext_oauth::{
     OAuthState, WebSessionUser, list_user_active_sessions, revoke_all_user_session_families,
     revoke_user_session_family,
 };
-use lifecontext_sources::crypto::{EndpointBinding, ImapCredentials};
+use lifecontext_sources::crypto::{
+    EndpointBinding, ImapCredentials, PaperlessCredentials, PaperlessEndpointBinding,
+};
 use lifecontext_sources::draft::{SourceDraft, SourceDraftStore};
 use lifecontext_sources::imap::ImapSearchRequest;
 use lifecontext_sources::store::{
     AUDIT_ACTOR_UI, AuditEvent, AuditLogRow, CredentialUpdate, ImapSourceConfig, ImapTlsMode,
-    SourceAuditAction, SourceAuditActor, SourceAuditMeta, SourceKind, SourceRecord, SyncMode,
-    create_source_with_limit, delete_source_with_audit, dismiss_email_with_audit, get_user_source,
-    insert_audit_event, list_user_audit_log, list_user_sources, parse_sender_rules_lines,
-    toggle_source_enabled_with_audit, undismiss_email_with_audit, update_source_tx_with_options,
-    validate_email_external_key, validate_source_name,
+    PaperlessSourceConfig, SourceAuditAction, SourceAuditActor, SourceAuditMeta, SourceConfig,
+    SourceKind, SourceRecord, SyncMode, create_source_with_limit, delete_source_with_audit,
+    dismiss_email_with_audit, get_user_source, insert_audit_event, list_user_audit_log,
+    list_user_sources, parse_sender_rules_lines, toggle_source_enabled_with_audit,
+    undismiss_email_with_audit, update_source_tx_with_options, validate_email_external_key,
+    validate_paperless_doc_id, validate_source_name,
 };
 use lifecontext_sources::sync::{
-    EmailFeedRequest, EmailImportStatus, ImportEmailRequest, SourceSyncEngine, SyncAuditContext,
-    SyncOutcome,
+    EmailFeedRequest, EmailImportStatus, ImportEmailRequest, ImportPaperlessRequest,
+    SourceSyncEngine, SyncAuditContext, SyncOutcome,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use subtle::ConstantTimeEq as _;
@@ -93,6 +96,14 @@ pub fn router(state: Arc<SourcesState>) -> Router {
             "/api/sources/{id}/emails/import",
             post(post_api_import_source_email),
         )
+        .route(
+            "/api/sources/{id}/paperless/preview",
+            post(post_api_preview_paperless),
+        )
+        .route(
+            "/api/sources/{id}/paperless/import",
+            post(post_api_import_paperless),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_sources_enabled_and_session_middleware,
@@ -105,11 +116,14 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         ))
         .with_state(state.clone());
 
-    // Source management, email triage, & draft routes fail fast (404 if sources disabled, 401 if
+    // Source management, email/paperless triage, & draft routes fail fast (404 if sources disabled, 401 if
     // signed out) BEFORE Axum reads JSON payloads.
     let sources_api = Router::new()
         .route("/api/draft/{tok}", get(get_api_draft))
-        .route("/api/sources", post(post_api_create_source))
+        .route(
+            "/api/sources",
+            get(get_api_sources).post(post_api_create_source),
+        )
         .route(
             "/api/sources/{id}",
             put(put_api_update_source).delete(delete_api_source),
@@ -122,6 +136,14 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         .route(
             "/api/sources/{id}/emails/undismiss",
             post(post_api_undismiss_source_email),
+        )
+        .route(
+            "/api/sources/{id}/paperless/dismiss",
+            post(post_api_dismiss_paperless),
+        )
+        .route(
+            "/api/sources/{id}/paperless/undismiss",
+            post(post_api_undismiss_paperless),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -341,12 +363,16 @@ struct LegacySourcesQuery {
 
 #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
 struct SourcePayload {
+    #[serde(default)]
+    kind: Option<String>,
     name: String,
+    #[serde(default)]
     host: String,
     #[serde(default = "default_imap_port")]
     port: u16,
     #[serde(default)]
     tls_mode: String,
+    #[serde(default)]
     username: String,
     #[serde(default)]
     password: String,
@@ -368,17 +394,30 @@ struct SourcePayload {
     sync_mode: Option<String>,
     #[serde(default = "default_true")]
     enabled: bool,
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    api_token: String,
+    #[serde(default)]
+    include_tags: Vec<String>,
+    #[serde(default)]
+    save_pdf: bool,
 }
 
 impl fmt::Debug for SourcePayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SourcePayload")
+            .field("kind", &self.kind)
             .field("name", &self.name)
             .field("host", &self.host)
             .field("port", &self.port)
             .field("tls_mode", &self.tls_mode)
             .field("username", &self.username)
             .field("password", &"[REDACTED]")
+            .field("base_url", &self.base_url)
+            .field("api_token", &"[REDACTED]")
+            .field("include_tags", &self.include_tags)
+            .field("save_pdf", &self.save_pdf)
             .field("folders", &self.folders)
             .field("default_tags", &self.default_tags)
             .field("sender_rules_text", &self.sender_rules_text)
@@ -505,6 +544,8 @@ struct EmailFeedPayload {
     #[serde(default)]
     source_id: Option<Uuid>,
     #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
     folder: Option<String>,
     #[serde(default)]
     query: Option<String>,
@@ -520,6 +561,7 @@ impl fmt::Debug for EmailFeedPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EmailFeedPayload")
             .field("source_id", &self.source_id)
+            .field("kind", &self.kind)
             .field("folder", &self.folder)
             .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
             .field("before", &self.before)
@@ -527,6 +569,42 @@ impl fmt::Debug for EmailFeedPayload {
             .field("refresh", &self.refresh)
             .finish()
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaperlessPreviewPayload {
+    doc_id: u64,
+    #[serde(default)]
+    max_body_chars: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaperlessImportPayload {
+    doc_id: u64,
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    tags: Vec<String>,
+    #[serde(default)]
+    save_pdf: Option<bool>,
+    #[serde(default)]
+    link_to_id: Option<Uuid>,
+    #[serde(default)]
+    link_relation: Option<String>,
+    #[serde(default)]
+    link_note: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaperlessTriagePayload {
+    doc_id: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -565,6 +643,12 @@ struct SourceView {
     max_initial_messages: u32,
     poll_interval_secs: u64,
     sync_mode: SyncMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    save_pdf: Option<bool>,
     enabled: bool,
     last_sync_at: Option<String>,
     last_success_at: Option<String>,
@@ -576,37 +660,78 @@ struct SourceView {
 
 impl SourceView {
     fn from_record(src: &SourceRecord, username: String) -> Self {
-        Self {
-            id: src.id,
-            kind: src.kind.as_str().to_string(),
-            name: src.name.clone(),
-            host: src.config.host.clone(),
-            port: src.config.port,
-            tls_mode: src.config.tls_mode,
-            username,
-            folders: src.config.folders.clone(),
-            default_tags: src.config.default_tags.clone(),
-            sender_rules_text: src.config.format_rules_lines(),
-            only_matching_rules: src.config.only_matching_rules,
-            save_attachments: src.config.save_attachments,
-            max_initial_messages: src.config.max_initial_messages,
-            poll_interval_secs: src.config.poll_interval_secs,
-            sync_mode: src.config.sync_mode,
-            enabled: src.enabled,
-            last_sync_at: src
-                .last_sync_at
-                .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-            last_success_at: src
-                .last_success_at
-                .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-            next_sync_at: src
-                .next_sync_at
-                .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-            last_sync_count: src.last_sync_count,
-            consecutive_errors: src.consecutive_errors,
-            last_error: src.last_error.clone(),
+        let last_sync_at = src
+            .last_sync_at
+            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
+        let last_success_at = src
+            .last_success_at
+            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
+        let next_sync_at = src
+            .next_sync_at
+            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
+
+        match &src.config {
+            SourceConfig::Imap(cfg) => Self {
+                id: src.id,
+                kind: src.kind.as_str().to_string(),
+                name: src.name.clone(),
+                host: cfg.host.clone(),
+                port: cfg.port,
+                tls_mode: cfg.tls_mode,
+                username,
+                folders: cfg.folders.clone(),
+                default_tags: cfg.default_tags.clone(),
+                sender_rules_text: cfg.format_rules_lines(),
+                only_matching_rules: cfg.only_matching_rules,
+                save_attachments: cfg.save_attachments,
+                max_initial_messages: cfg.max_initial_messages,
+                poll_interval_secs: cfg.poll_interval_secs,
+                sync_mode: cfg.sync_mode,
+                base_url: None,
+                include_tags: None,
+                save_pdf: None,
+                enabled: src.enabled,
+                last_sync_at,
+                last_success_at,
+                next_sync_at,
+                last_sync_count: src.last_sync_count,
+                consecutive_errors: src.consecutive_errors,
+                last_error: src.last_error.clone(),
+            },
+            SourceConfig::Paperless(cfg) => Self {
+                id: src.id,
+                kind: src.kind.as_str().to_string(),
+                name: src.name.clone(),
+                host: String::new(),
+                port: 0,
+                tls_mode: ImapTlsMode::Implicit,
+                username: String::new(),
+                folders: Vec::new(),
+                default_tags: cfg.default_tags.clone(),
+                sender_rules_text: String::new(),
+                only_matching_rules: false,
+                save_attachments: cfg.save_pdf,
+                max_initial_messages: 0,
+                poll_interval_secs: 0,
+                sync_mode: cfg.sync_mode,
+                base_url: Some(cfg.base_url.clone()),
+                include_tags: Some(cfg.include_tags.clone()),
+                save_pdf: Some(cfg.save_pdf),
+                enabled: src.enabled,
+                last_sync_at,
+                last_success_at,
+                next_sync_at,
+                last_sync_count: src.last_sync_count,
+                consecutive_errors: src.consecutive_errors,
+                last_error: src.last_error.clone(),
+            },
         }
     }
+}
+
+#[derive(Debug, Serialize)]
+struct SourcesListEnvelope {
+    sources: Vec<SourceView>,
 }
 
 #[derive(Debug, Serialize)]
@@ -790,7 +915,9 @@ pub(crate) fn check_api_guards(
 }
 
 fn decrypt_source_username(sync: &SourceSyncEngine, src: &SourceRecord) -> String {
-    let binding = src.endpoint_binding();
+    let Some(binding) = src.endpoint_binding() else {
+        return String::new();
+    };
     sync.cipher()
         .decrypt_for_endpoint(
             &binding,
@@ -1199,6 +1326,36 @@ async fn post_api_logout(State(state): State<Arc<SourcesState>>, headers: Header
     resp
 }
 
+async fn get_api_sources(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> Response {
+    let Some(sync) = state.sync.as_ref() else {
+        return sources_disabled_response();
+    };
+    let Some(session) = current_session(&state, &headers).await else {
+        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
+    };
+
+    let records = match list_user_sources(state.pools.main_pool(), session.db_role.as_str()).await {
+        Ok(list) => list,
+        Err(err) => {
+            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user sources");
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed loading your sources from the database.",
+            );
+        }
+    };
+
+    let sources: Vec<SourceView> = records
+        .iter()
+        .map(|src| {
+            let username = decrypt_source_username(sync, src);
+            SourceView::from_record(src, username)
+        })
+        .collect();
+
+    api_json(StatusCode::OK, &SourcesListEnvelope { sources })
+}
+
 async fn post_api_create_source(
     State(state): State<Arc<SourcesState>>,
     headers: HeaderMap,
@@ -1223,34 +1380,68 @@ async fn post_api_create_source(
         }
     };
 
-    let (name, cfg, creds, enabled) =
-        match parse_source_payload(&payload, &state.config, true, SyncMode::Manual) {
-            Ok(parsed) => parsed,
-            Err(err) => return app_error_response(err),
-        };
-
-    let Some(creds) = creds else {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "Password is required when creating a new source.",
-        );
+    let parsed = match parse_source_payload(&payload, &state.config, true, SyncMode::Manual) {
+        Ok(parsed) => parsed,
+        Err(err) => return app_error_response(err),
     };
 
     let source_id = Uuid::now_v7();
-    let binding = EndpointBinding {
-        owner_role: session.db_role.as_str(),
-        source_id,
-        host: &cfg.host,
-        port: cfg.port,
-        tls_mode: cfg.tls_mode,
-    };
-    let enc = match sync.cipher().encrypt_for_endpoint(&binding, &creds) {
-        Ok(e) => e,
-        Err(err) => {
-            tracing::error!(error = %err, "failed encrypting new source credentials");
+    let (enc, username_for_view) = match (&parsed.config, &parsed.credentials) {
+        (SourceConfig::Imap(imap_cfg), Some(ParsedSourceCredentials::Imap(creds))) => {
+            let binding = EndpointBinding {
+                owner_role: session.db_role.as_str(),
+                source_id,
+                host: &imap_cfg.host,
+                port: imap_cfg.port,
+                tls_mode: imap_cfg.tls_mode,
+            };
+            match sync.cipher().encrypt_for_endpoint(&binding, creds) {
+                Ok(e) => (e, creds.username.clone()),
+                Err(err) => {
+                    tracing::error!(error = %err, "failed encrypting new source credentials");
+                    return api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed encrypting source credentials.",
+                    );
+                }
+            }
+        }
+        (SourceConfig::Paperless(pl_cfg), Some(ParsedSourceCredentials::Paperless(creds))) => {
+            let binding = PaperlessEndpointBinding {
+                owner_role: session.db_role.as_str(),
+                source_id,
+                base_url: &pl_cfg.base_url,
+            };
+            match sync
+                .cipher()
+                .encrypt_paperless_for_endpoint(&binding, creds)
+            {
+                Ok(e) => (e, String::new()),
+                Err(err) => {
+                    tracing::error!(error = %err, "failed encrypting new Paperless credentials");
+                    return api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed encrypting source credentials.",
+                    );
+                }
+            }
+        }
+        (SourceConfig::Imap(_), None) => {
             return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed encrypting source credentials.",
+                StatusCode::BAD_REQUEST,
+                "Password is required when creating a new source.",
+            );
+        }
+        (SourceConfig::Paperless(_), None) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "API token is required when creating a new Paperless-ngx connector.",
+            );
+        }
+        _ => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "Credentials do not match connector kind.",
             );
         }
     };
@@ -1267,20 +1458,20 @@ async fn post_api_create_source(
         source_id,
         session.db_role.as_str(),
         state.config.sources.max_sources_per_user,
-        &name,
-        &cfg,
+        &parsed.name,
+        &parsed.config,
         &enc,
-        enabled,
+        parsed.enabled,
         audit_meta,
     )
     .await
     {
         Ok(created) => {
             sync.invalidate_feed_cache(session.db_role.as_str());
-            if created.config.sync_mode == SyncMode::Auto {
+            if created.kind == SourceKind::Imap && created.config.sync_mode() == SyncMode::Auto {
                 sync.wake_scheduler();
             }
-            let view = SourceView::from_record(&created, creds.username.clone());
+            let view = SourceView::from_record(&created, username_for_view);
             api_json(StatusCode::CREATED, &SourceEnvelope { source: view })
         }
         Err(err) => app_error_response(err),
@@ -1317,17 +1508,28 @@ async fn put_api_update_source(
     };
 
     let preserve_existing_sync_mode = payload.sync_mode.is_none();
-    let (name, cfg, maybe_creds, enabled) =
-        match parse_source_payload(&payload, &state.config, false, SyncMode::Manual) {
-            Ok(parsed) => parsed,
-            Err(err) => return app_error_response(err),
-        };
+    let parsed = match parse_source_payload(&payload, &state.config, false, SyncMode::Manual) {
+        Ok(parsed) => parsed,
+        Err(err) => return app_error_response(err),
+    };
 
-    let cred_update = match maybe_creds {
-        Some(creds) => CredentialUpdate::Replace(creds),
-        None => CredentialUpdate::KeepExisting {
+    let cred_update = match (&parsed.config, parsed.credentials) {
+        (SourceConfig::Imap(_), Some(ParsedSourceCredentials::Imap(creds))) => {
+            CredentialUpdate::Replace(creds)
+        }
+        (SourceConfig::Imap(_), None) => CredentialUpdate::KeepExisting {
             username: payload.username.clone(),
         },
+        (SourceConfig::Paperless(_), Some(ParsedSourceCredentials::Paperless(creds))) => {
+            CredentialUpdate::ReplacePaperless(creds)
+        }
+        (SourceConfig::Paperless(_), None) => CredentialUpdate::KeepExistingPaperless,
+        _ => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "Credentials do not match connector kind.",
+            );
+        }
     };
 
     let audit_meta = SourceAuditMeta {
@@ -1342,10 +1544,10 @@ async fn put_api_update_source(
         sync.cipher(),
         session.db_role.as_str(),
         source_id,
-        &name,
-        &cfg,
+        &parsed.name,
+        &parsed.config,
         cred_update,
-        enabled,
+        parsed.enabled,
         audit_meta,
         preserve_existing_sync_mode,
     )
@@ -1353,7 +1555,7 @@ async fn put_api_update_source(
     {
         Ok(Some((updated, final_username))) => {
             sync.invalidate_feed_cache(session.db_role.as_str());
-            if updated.config.sync_mode == SyncMode::Auto {
+            if updated.kind == SourceKind::Imap && updated.config.sync_mode() == SyncMode::Auto {
                 sync.wake_scheduler();
             }
             let view = SourceView::from_record(&updated, final_username);
@@ -1436,64 +1638,145 @@ async fn post_api_test_source(
             Err(err) => return app_error_response(err),
         };
 
-    match src.kind {
-        SourceKind::Imap => {}
-    }
+    match &src.config {
+        SourceConfig::Imap(imap_cfg) => {
+            let Some(binding) = src.endpoint_binding() else {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Credential decryption failed.",
+                );
+            };
+            let creds = match sync.cipher().decrypt_for_endpoint(
+                &binding,
+                src.key_version,
+                &src.credentials_enc,
+                &src.credentials_nonce,
+            ) {
+                Ok(c) => c,
+                Err(err) => {
+                    tracing::error!(error = %err, source_id = %src.id, "failed decrypting source credentials for test");
+                    return api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Credential decryption failed.",
+                    );
+                }
+            };
 
-    let binding = src.endpoint_binding();
-    let creds = match sync.cipher().decrypt_for_endpoint(
-        &binding,
-        src.key_version,
-        &src.credentials_enc,
-        &src.credentials_nonce,
-    ) {
-        Ok(c) => c,
-        Err(err) => {
-            tracing::error!(error = %err, source_id = %src.id, "failed decrypting source credentials for test");
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Credential decryption failed.",
-            );
+            match sync.test_connection(imap_cfg, &creds).await {
+                Ok(folders) => {
+                    insert_audit_event(
+                        state.pools.main_pool(),
+                        &AuditEvent {
+                            owner_role: session.db_role.as_str(),
+                            source_id: Some(src.id),
+                            action: SourceAuditAction::SourceTested,
+                            actor: SourceAuditActor::Ui,
+                            auth_key_id: Some(session.jwt_kid.as_str()),
+                            session_jti: Some(session.jti.as_str()),
+                            enc_key_id: Some(sync.cipher().key_id()),
+                            details: serde_json::json!({
+                                "ok": true,
+                                "kind": "imap",
+                                "folder_count": folders.len(),
+                            }),
+                        },
+                    )
+                    .await;
+                    api_json(StatusCode::OK, &serde_json::json!({ "folders": folders }))
+                }
+                Err(err) => {
+                    insert_audit_event(
+                        state.pools.main_pool(),
+                        &AuditEvent {
+                            owner_role: session.db_role.as_str(),
+                            source_id: Some(src.id),
+                            action: SourceAuditAction::SourceTested,
+                            actor: SourceAuditActor::Ui,
+                            auth_key_id: Some(session.jwt_kid.as_str()),
+                            session_jti: Some(session.jti.as_str()),
+                            enc_key_id: Some(sync.cipher().key_id()),
+                            details: serde_json::json!({ "ok": false, "kind": "imap" }),
+                        },
+                    )
+                    .await;
+                    api_error(
+                        StatusCode::BAD_GATEWAY,
+                        format!("IMAP test failed for {:?}: {err}", src.name),
+                    )
+                }
+            }
         }
-    };
+        SourceConfig::Paperless(pl_cfg) => {
+            let Some(binding) = src.paperless_endpoint_binding() else {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Credential decryption failed.",
+                );
+            };
+            let creds = match sync.cipher().decrypt_paperless_for_endpoint(
+                &binding,
+                src.key_version,
+                &src.credentials_enc,
+                &src.credentials_nonce,
+            ) {
+                Ok(c) => c,
+                Err(err) => {
+                    tracing::error!(error = %err, source_id = %src.id, "failed decrypting Paperless credentials for test");
+                    return api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Credential decryption failed.",
+                    );
+                }
+            };
 
-    match sync.test_connection(&src.config, &creds).await {
-        Ok(folders) => {
-            insert_audit_event(
-                state.pools.main_pool(),
-                &AuditEvent {
-                    owner_role: session.db_role.as_str(),
-                    source_id: Some(src.id),
-                    action: SourceAuditAction::SourceTested,
-                    actor: SourceAuditActor::Ui,
-                    auth_key_id: Some(session.jwt_kid.as_str()),
-                    session_jti: Some(session.jti.as_str()),
-                    enc_key_id: Some(sync.cipher().key_id()),
-                    details: serde_json::json!({ "ok": true, "folder_count": folders.len() }),
-                },
-            )
-            .await;
-            api_json(StatusCode::OK, &serde_json::json!({ "folders": folders }))
-        }
-        Err(err) => {
-            insert_audit_event(
-                state.pools.main_pool(),
-                &AuditEvent {
-                    owner_role: session.db_role.as_str(),
-                    source_id: Some(src.id),
-                    action: SourceAuditAction::SourceTested,
-                    actor: SourceAuditActor::Ui,
-                    auth_key_id: Some(session.jwt_kid.as_str()),
-                    session_jti: Some(session.jti.as_str()),
-                    enc_key_id: Some(sync.cipher().key_id()),
-                    details: serde_json::json!({ "ok": false }),
-                },
-            )
-            .await;
-            api_error(
-                StatusCode::BAD_GATEWAY,
-                format!("IMAP test failed for {:?}: {err}", src.name),
-            )
+            match sync.test_paperless_connection(pl_cfg, &creds).await {
+                Ok(res) => {
+                    insert_audit_event(
+                        state.pools.main_pool(),
+                        &AuditEvent {
+                            owner_role: session.db_role.as_str(),
+                            source_id: Some(src.id),
+                            action: SourceAuditAction::SourceTested,
+                            actor: SourceAuditActor::Ui,
+                            auth_key_id: Some(session.jwt_kid.as_str()),
+                            session_jti: Some(session.jti.as_str()),
+                            enc_key_id: Some(sync.cipher().key_id()),
+                            details: serde_json::json!({
+                                "ok": true,
+                                "kind": "paperless",
+                                "document_count": res.document_count,
+                                "tag_count": res.tags.len(),
+                            }),
+                        },
+                    )
+                    .await;
+                    api_json(
+                        StatusCode::OK,
+                        &serde_json::json!({
+                            "ok": true,
+                            "document_count": res.document_count,
+                            "tags": res.tags,
+                        }),
+                    )
+                }
+                Err(err) => {
+                    insert_audit_event(
+                        state.pools.main_pool(),
+                        &AuditEvent {
+                            owner_role: session.db_role.as_str(),
+                            source_id: Some(src.id),
+                            action: SourceAuditAction::SourceTested,
+                            actor: SourceAuditActor::Ui,
+                            auth_key_id: Some(session.jwt_kid.as_str()),
+                            session_jti: Some(session.jti.as_str()),
+                            enc_key_id: Some(sync.cipher().key_id()),
+                            details: serde_json::json!({ "ok": false, "kind": "paperless" }),
+                        },
+                    )
+                    .await;
+                    email_api_error_response(err)
+                }
+            }
         }
     }
 }
@@ -1726,9 +2009,173 @@ async fn post_api_sources_feed(
     };
 
     let auth = web_session_auth_user(&session);
-    match sync.fetch_email_feed(&auth, &req).await {
+    match sync.fetch_sources_feed(&auth, &req).await {
         Ok(outcome) => api_json(StatusCode::OK, &outcome),
         Err(err) => email_api_error_response(err),
+    }
+}
+
+async fn post_api_preview_paperless(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<PaperlessPreviewPayload>, JsonRejection>,
+) -> Response {
+    let Some(sync) = state.sync.as_ref() else {
+        return sources_disabled_response();
+    };
+    let Some(session) = current_session(&state, &headers).await else {
+        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
+    };
+    if let Err(resp) = check_api_guards(&state, &headers, &session) {
+        return resp;
+    }
+
+    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
+        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
+    };
+    let Json(payload) = match payload {
+        Ok(p) => p,
+        Err(err) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid JSON request body: {}", err.body_text()),
+            );
+        }
+    };
+
+    if let Err(err) = validate_paperless_doc_id(payload.doc_id) {
+        return app_error_response(err);
+    }
+    let max_body_chars = payload
+        .max_body_chars
+        .unwrap_or(DEFAULT_EMAIL_PREVIEW_BODY_CHARS)
+        .clamp(MIN_EMAIL_PREVIEW_BODY_CHARS, MAX_EMAIL_PREVIEW_BODY_CHARS);
+
+    let auth = web_session_auth_user(&session);
+    match sync
+        .preview_paperless_document(&auth, source_id, payload.doc_id, max_body_chars)
+        .await
+    {
+        Ok(outcome) => api_json(StatusCode::OK, &outcome),
+        Err(err) => email_api_error_response(err),
+    }
+}
+
+async fn post_api_import_paperless(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<PaperlessImportPayload>, JsonRejection>,
+) -> Response {
+    let Some(sync) = state.sync.as_ref() else {
+        return sources_disabled_response();
+    };
+    let Some(session) = current_session(&state, &headers).await else {
+        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
+    };
+    if let Err(resp) = check_api_guards(&state, &headers, &session) {
+        return resp;
+    }
+
+    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
+        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
+    };
+    let Json(payload) = match payload {
+        Ok(p) => p,
+        Err(err) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid JSON request body: {}", err.body_text()),
+            );
+        }
+    };
+
+    let req = match parse_paperless_import_payload(source_id, &payload) {
+        Ok(req) => req,
+        Err(err) => return app_error_response(err),
+    };
+
+    let auth = web_session_auth_user(&session);
+    let audit_ctx = SyncAuditContext {
+        actor: SourceAuditActor::Ui,
+        auth_key_id: Some(session.jwt_kid.as_str()),
+        session_jti: Some(session.jti.as_str()),
+    };
+
+    match sync.import_paperless_document(&auth, req, audit_ctx).await {
+        Ok(outcome) => api_json(StatusCode::OK, &outcome),
+        Err(err) => email_api_error_response(err),
+    }
+}
+
+async fn post_api_dismiss_paperless(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
+) -> Response {
+    handle_paperless_triage_mutation(state, raw_id, headers, payload, true).await
+}
+
+async fn post_api_undismiss_paperless(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
+) -> Response {
+    handle_paperless_triage_mutation(state, raw_id, headers, payload, false).await
+}
+
+async fn handle_paperless_triage_mutation(
+    state: Arc<SourcesState>,
+    raw_id: String,
+    headers: HeaderMap,
+    payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
+    dismiss: bool,
+) -> Response {
+    let Some(sync) = state.sync.as_ref() else {
+        return sources_disabled_response();
+    };
+    let Some(session) = current_session(&state, &headers).await else {
+        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
+    };
+    if let Err(resp) = check_api_guards(&state, &headers, &session) {
+        return resp;
+    }
+
+    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
+        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
+    };
+    let Json(payload) = match payload {
+        Ok(p) => p,
+        Err(err) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid JSON request body: {}", err.body_text()),
+            );
+        }
+    };
+
+    let auth = web_session_auth_user(&session);
+    let audit_meta = SourceAuditMeta {
+        actor: SourceAuditActor::Ui,
+        auth_key_id: Some(session.jwt_kid.as_str()),
+        session_jti: Some(session.jti.as_str()),
+        enc_key_id: None,
+    };
+
+    let res = if dismiss {
+        sync.dismiss_paperless_document(&auth, source_id, payload.doc_id, audit_meta)
+            .await
+    } else {
+        sync.undismiss_paperless_document(&auth, source_id, payload.doc_id, audit_meta)
+            .await
+    };
+
+    match res {
+        Ok(outcome) => api_json(StatusCode::OK, &outcome),
+        Err(err) => app_error_response(err),
     }
 }
 
@@ -1985,6 +2432,15 @@ fn parse_email_search_payload(payload: &EmailSearchPayload) -> Result<ImapSearch
 }
 
 fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedRequest, AppError> {
+    let kind = match payload
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(SourceKind::parse_user_input(raw)?),
+        None => None,
+    };
     let folder = match payload.folder.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(validate_email_folder(raw)?),
         _ => None,
@@ -1998,6 +2454,7 @@ fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedReque
 
     Ok(EmailFeedRequest {
         source_id: payload.source_id,
+        kind,
         folder,
         query,
         from: None,
@@ -2217,10 +2674,111 @@ fn parse_email_import_payload(
     })
 }
 
+fn parse_paperless_import_payload(
+    source_id: Uuid,
+    payload: &PaperlessImportPayload,
+) -> Result<ImportPaperlessRequest, AppError> {
+    validate_paperless_doc_id(payload.doc_id)?;
+    let space = match payload.space.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_email_import_space(raw)?),
+        _ => None,
+    };
+    let title = match payload.title.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.chars().any(char::is_control) {
+                return Err(AppError::BadRequest(
+                    "Invalid `title`: control characters are not allowed.".to_string(),
+                ));
+            } else if trimmed.chars().count() > MAX_EMAIL_IMPORT_TITLE_CHARS {
+                return Err(AppError::BadRequest(format!(
+                    "`title` exceeds maximum length of {MAX_EMAIL_IMPORT_TITLE_CHARS} characters."
+                )));
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+    let tags = normalize_email_import_tags(&payload.tags)?;
+
+    let raw_rel = payload
+        .link_relation
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_note = payload
+        .link_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (link_relation, link_note) = if payload.link_to_id.is_some() {
+        let rel = match raw_rel {
+            Some(r) => Some(validate_email_import_link_relation(r)?),
+            None => None,
+        };
+        let note = match raw_note {
+            Some(n) => {
+                if n.chars().count() > MAX_EMAIL_IMPORT_LINK_NOTE_CHARS {
+                    return Err(AppError::BadRequest(format!(
+                        "`link_note` exceeds maximum length of {MAX_EMAIL_IMPORT_LINK_NOTE_CHARS} characters."
+                    )));
+                }
+                Some(n.to_string())
+            }
+            None => None,
+        };
+        (rel, note)
+    } else {
+        if raw_rel.is_some() || raw_note.is_some() {
+            return Err(AppError::BadRequest(
+                "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
+                    .to_string(),
+            ));
+        }
+        (None, None)
+    };
+
+    let reason = match payload
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => "Selective Paperless import via web console".to_string(),
+        Some(r) => {
+            if r.chars().count() > MAX_EMAIL_IMPORT_REASON_CHARS {
+                return Err(AppError::BadRequest(format!(
+                    "`reason` exceeds maximum length of {MAX_EMAIL_IMPORT_REASON_CHARS} characters."
+                )));
+            }
+            r.to_string()
+        }
+    };
+
+    Ok(ImportPaperlessRequest {
+        source_id,
+        doc_id: payload.doc_id,
+        space,
+        title,
+        tags,
+        save_pdf: payload.save_pdf,
+        link_to_id: payload.link_to_id,
+        link_relation,
+        link_note,
+        reason,
+    })
+}
+
 fn email_api_error_response(err: AppError) -> Response {
     match err {
-        AppError::ServiceUnavailable(msg) if msg.starts_with("IMAP ") => {
-            tracing::warn!(error = %msg, "upstream IMAP email request failed");
+        AppError::ServiceUnavailable(msg)
+            if msg.starts_with("IMAP ") || msg.starts_with("Paperless") =>
+        {
+            tracing::warn!(error = %msg, "upstream connector request failed");
             api_error(StatusCode::BAD_GATEWAY, msg)
         }
         other => app_error_response(other),
@@ -2231,56 +2789,110 @@ fn email_api_error_response(err: AppError) -> Response {
 // Payload parsing & validation
 // ============================================================================
 
+enum ParsedSourceCredentials {
+    Imap(ImapCredentials),
+    Paperless(PaperlessCredentials),
+}
+
+struct ParsedSourcePayload {
+    name: String,
+    config: SourceConfig,
+    credentials: Option<ParsedSourceCredentials>,
+    enabled: bool,
+}
+
 fn parse_source_payload(
     payload: &SourcePayload,
     config: &Config,
-    require_password: bool,
+    require_secret: bool,
     default_sync_mode: SyncMode,
-) -> Result<(String, ImapSourceConfig, Option<ImapCredentials>, bool), AppError> {
+) -> Result<ParsedSourcePayload, AppError> {
     let name = validate_source_name(&payload.name)?;
-    let tls_mode = ImapTlsMode::parse(&payload.tls_mode)?;
-    let sender_rules = parse_sender_rules_lines(&payload.sender_rules_text)?;
-
-    let max_initial_messages = payload
-        .max_initial_messages
-        .unwrap_or(config.sources.max_initial_messages);
-    let poll_interval_secs = payload
-        .poll_interval_secs
-        .unwrap_or(config.sources.default_poll_interval_secs);
+    let kind = match payload.kind.as_deref() {
+        Some(raw) => SourceKind::parse_user_input(raw)?,
+        None => SourceKind::Imap,
+    };
 
     let sync_mode = match payload.sync_mode.as_deref() {
         Some(raw) => SyncMode::parse(raw)?,
         None => default_sync_mode,
     };
 
-    let mut cfg = ImapSourceConfig {
-        host: payload.host.clone(),
-        port: payload.port,
-        tls_mode,
-        folders: payload.folders.clone(),
-        default_tags: payload.default_tags.clone(),
-        sender_rules,
-        only_matching_rules: payload.only_matching_rules,
-        save_attachments: payload.save_attachments,
-        max_initial_messages,
-        poll_interval_secs,
-        sync_mode,
-    };
-    cfg.validate_and_normalize(config.sources.max_initial_messages)?;
+    match kind {
+        SourceKind::Imap => {
+            let tls_mode = ImapTlsMode::parse(&payload.tls_mode)?;
+            let sender_rules = parse_sender_rules_lines(&payload.sender_rules_text)?;
 
-    let creds = if !payload.password.is_empty() || require_password {
-        let c = ImapCredentials {
-            username: payload.username.trim().to_string(),
-            password: payload.password.clone(),
-        };
-        c.validate()
-            .map_err(|e| AppError::BadRequest(e.to_string()))?;
-        Some(c)
-    } else {
-        None
-    };
+            let max_initial_messages = payload
+                .max_initial_messages
+                .unwrap_or(config.sources.max_initial_messages);
+            let poll_interval_secs = payload
+                .poll_interval_secs
+                .unwrap_or(config.sources.default_poll_interval_secs);
 
-    Ok((name, cfg, creds, payload.enabled))
+            let mut cfg = ImapSourceConfig {
+                host: payload.host.clone(),
+                port: payload.port,
+                tls_mode,
+                folders: payload.folders.clone(),
+                default_tags: payload.default_tags.clone(),
+                sender_rules,
+                only_matching_rules: payload.only_matching_rules,
+                save_attachments: payload.save_attachments,
+                max_initial_messages,
+                poll_interval_secs,
+                sync_mode,
+            };
+            cfg.validate_and_normalize(config.sources.max_initial_messages)?;
+
+            let creds = if !payload.password.is_empty() || require_secret {
+                let c = ImapCredentials {
+                    username: payload.username.trim().to_string(),
+                    password: payload.password.clone(),
+                };
+                c.validate()
+                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+                Some(ParsedSourceCredentials::Imap(c))
+            } else {
+                None
+            };
+
+            Ok(ParsedSourcePayload {
+                name,
+                config: SourceConfig::Imap(cfg),
+                credentials: creds,
+                enabled: payload.enabled,
+            })
+        }
+        SourceKind::Paperless => {
+            let mut cfg = PaperlessSourceConfig {
+                base_url: payload.base_url.clone(),
+                default_tags: payload.default_tags.clone(),
+                include_tags: payload.include_tags.clone(),
+                save_pdf: payload.save_pdf,
+                sync_mode,
+            };
+            cfg.validate_and_normalize()?;
+
+            let creds = if !payload.api_token.trim().is_empty() || require_secret {
+                let c = PaperlessCredentials {
+                    api_token: payload.api_token.trim().to_string(),
+                };
+                c.validate()
+                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+                Some(ParsedSourceCredentials::Paperless(c))
+            } else {
+                None
+            };
+
+            Ok(ParsedSourcePayload {
+                name,
+                config: SourceConfig::Paperless(cfg),
+                credentials: creds,
+                enabled: payload.enabled,
+            })
+        }
+    }
 }
 
 // ============================================================================
@@ -2479,6 +3091,7 @@ enabled = true
 
     fn sample_payload() -> SourcePayload {
         SourcePayload {
+            kind: None,
             name: "Alice Private Inbox".to_string(),
             host: "IMAP.GMAIL.COM".to_string(),
             port: 993,
@@ -2495,14 +3108,20 @@ enabled = true
             poll_interval_secs: Some(600),
             sync_mode: None,
             enabled: true,
+            base_url: String::new(),
+            api_token: String::new(),
+            include_tags: Vec::new(),
+            save_pdf: false,
         }
     }
 
     #[test]
-    fn source_payload_debug_redacts_password() {
-        let payload = sample_payload();
+    fn source_payload_debug_redacts_password_and_api_token() {
+        let mut payload = sample_payload();
+        payload.api_token = "plx-super-secret-token".to_string();
         let dbg = format!("{payload:?}");
         assert!(!dbg.contains("super-secret-password"));
+        assert!(!dbg.contains("plx-super-secret-token"));
         assert!(dbg.contains("[REDACTED]"));
         assert!(dbg.contains("Alice Private Inbox"));
     }
@@ -2513,9 +3132,9 @@ enabled = true
 
         // Valid create payload (omitted sync_mode uses supplied default, e.g. SyncMode::Manual)
         let payload = sample_payload();
-        let (name, parsed_cfg, creds, enabled) =
-            parse_source_payload(&payload, &cfg, true, SyncMode::Manual)?;
-        assert_eq!(name, "Alice Private Inbox");
+        let parsed = parse_source_payload(&payload, &cfg, true, SyncMode::Manual)?;
+        assert_eq!(parsed.name, "Alice Private Inbox");
+        let parsed_cfg = parsed.config.as_imap().context("expected IMAP config")?;
         assert_eq!(parsed_cfg.host, "imap.gmail.com");
         assert_eq!(parsed_cfg.port, 993);
         assert_eq!(parsed_cfg.tls_mode, ImapTlsMode::Implicit);
@@ -2526,28 +3145,29 @@ enabled = true
         assert_eq!(parsed_cfg.sync_mode, SyncMode::Manual);
         assert!(parsed_cfg.save_attachments);
         assert!(!parsed_cfg.only_matching_rules);
-        assert!(enabled);
-        let creds = creds.context("expected credentials")?;
+        assert!(parsed.enabled);
+        let Some(ParsedSourceCredentials::Imap(creds)) = parsed.credentials else {
+            anyhow::bail!("expected IMAP credentials");
+        };
         assert_eq!(creds.username, "alice@gmail.com");
         assert_eq!(creds.password, "super-secret-password");
 
         // Explicit sync_mode overrides default; invalid value is rejected
         let mut auto_payload = sample_payload();
         auto_payload.sync_mode = Some("auto".to_string());
-        let (_, auto_cfg, _, _) =
-            parse_source_payload(&auto_payload, &cfg, true, SyncMode::Manual)?;
-        assert_eq!(auto_cfg.sync_mode, SyncMode::Auto);
+        let auto_parsed = parse_source_payload(&auto_payload, &cfg, true, SyncMode::Manual)?;
+        assert_eq!(auto_parsed.config.sync_mode(), SyncMode::Auto);
 
         let mut bad_mode = sample_payload();
         bad_mode.sync_mode = Some("realtime".to_string());
         assert!(parse_source_payload(&bad_mode, &cfg, true, SyncMode::Manual).is_err());
 
-        // Blank password rejected on create (require_password = true), allowed on edit (require_password = false)
+        // Blank password rejected on create (require_secret = true), allowed on edit (require_secret = false)
         let mut blank_pw = sample_payload();
         blank_pw.password.clear();
         assert!(parse_source_payload(&blank_pw, &cfg, true, SyncMode::Manual).is_err());
-        let (_, _, edit_creds, _) = parse_source_payload(&blank_pw, &cfg, false, SyncMode::Manual)?;
-        assert!(edit_creds.is_none());
+        let edit_parsed = parse_source_payload(&blank_pw, &cfg, false, SyncMode::Manual)?;
+        assert!(edit_parsed.credentials.is_none());
 
         // Port 0 rejected
         let mut bad_port = sample_payload();
@@ -2558,6 +3178,37 @@ enabled = true
         let mut bad_tls = sample_payload();
         bad_tls.tls_mode = "plaintext".to_string();
         assert!(parse_source_payload(&bad_tls, &cfg, true, SyncMode::Manual).is_err());
+
+        // Paperless payload create/edit validation
+        let pl_json = serde_json::json!({
+            "kind": "paperless",
+            "name": "Home Paperless",
+            "base_url": "https://paperless.example.com/",
+            "api_token": "tok-12345",
+            "default_tags": ["Taxes"],
+            "include_tags": ["Important"],
+            "save_pdf": true
+        });
+        let pl_payload: SourcePayload = serde_json::from_value(pl_json)?;
+        let pl_parsed = parse_source_payload(&pl_payload, &cfg, true, SyncMode::Manual)?;
+        let pl_cfg = pl_parsed
+            .config
+            .as_paperless()
+            .context("expected Paperless config")?;
+        assert_eq!(pl_cfg.base_url, "https://paperless.example.com");
+        assert_eq!(pl_cfg.default_tags, vec!["paperless", "taxes"]);
+        assert_eq!(pl_cfg.include_tags, vec!["important"]);
+        assert!(pl_cfg.save_pdf);
+        let Some(ParsedSourceCredentials::Paperless(pl_creds)) = pl_parsed.credentials else {
+            anyhow::bail!("expected Paperless credentials");
+        };
+        assert_eq!(pl_creds.api_token, "tok-12345");
+
+        let mut pl_no_tok = pl_payload;
+        pl_no_tok.api_token.clear();
+        assert!(parse_source_payload(&pl_no_tok, &cfg, true, SyncMode::Manual).is_err());
+        let pl_edit = parse_source_payload(&pl_no_tok, &cfg, false, SyncMode::Manual)?;
+        assert!(pl_edit.credentials.is_none());
         Ok(())
     }
 
@@ -2631,7 +3282,7 @@ enabled = true
             owner_role: DbRole::parse("alice")?,
             kind: SourceKind::Imap,
             name: "Personal Gmail".to_string(),
-            config: ImapSourceConfig {
+            config: SourceConfig::Imap(ImapSourceConfig {
                 host: "imap.gmail.com".to_string(),
                 port: 993,
                 tls_mode: ImapTlsMode::Implicit,
@@ -2643,7 +3294,7 @@ enabled = true
                 max_initial_messages: 50,
                 poll_interval_secs: 300,
                 sync_mode: SyncMode::Manual,
-            },
+            }),
             credentials_enc: b"ciphertext".to_vec(),
             credentials_nonce: b"123456789012".to_vec(),
             key_version: lifecontext_sources::crypto::CredentialKeyVersion::V1Legacy,
@@ -2825,6 +3476,7 @@ enabled = true
             "{:?}",
             EmailFeedPayload {
                 source_id: None,
+                kind: None,
                 folder: Some("INBOX".to_string()),
                 query: Some("super-secret-tax-id".to_string()),
                 before: Some("2026-12-10".to_string()),
@@ -3288,6 +3940,10 @@ enabled = true
             format!("/api/sources/{source_id}/emails/import"),
             format!("/api/sources/{source_id}/emails/dismiss"),
             format!("/api/sources/{source_id}/emails/undismiss"),
+            format!("/api/sources/{source_id}/paperless/preview"),
+            format!("/api/sources/{source_id}/paperless/import"),
+            format!("/api/sources/{source_id}/paperless/dismiss"),
+            format!("/api/sources/{source_id}/paperless/undismiss"),
         ];
 
         // 1. Disabled sources -> fail-fast 404 before auth or body parsing
@@ -3458,6 +4114,83 @@ enabled = true
         assert_eq!(c_json["code"], "version_conflict");
         assert!(c_json["error"].get("details").is_none());
 
+        Ok(())
+    }
+
+    #[test]
+    fn paperless_source_view_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
+        let src_id = Uuid::now_v7();
+        let target_id = Uuid::now_v7();
+        let pl_src = SourceRecord {
+            id: src_id,
+            owner_role: DbRole::parse("alice")?,
+            kind: SourceKind::Paperless,
+            name: "Home Paperless".to_string(),
+            config: SourceConfig::Paperless(PaperlessSourceConfig {
+                base_url: "https://paperless.example.com".to_string(),
+                default_tags: vec!["paperless".to_string(), "docs".to_string()],
+                include_tags: vec!["taxes".to_string()],
+                save_pdf: true,
+                sync_mode: SyncMode::Manual,
+            }),
+            credentials_enc: b"ciphertext".to_vec(),
+            credentials_nonce: b"123456789012".to_vec(),
+            key_version: lifecontext_sources::crypto::CredentialKeyVersion::V2EndpointBound,
+            enabled: true,
+            last_sync_at: None,
+            last_success_at: None,
+            next_sync_at: None,
+            last_sync_count: 0,
+            consecutive_errors: 0,
+            last_error: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let view = SourceView::from_record(&pl_src, String::new());
+        let view_json = serde_json::to_value(&view)?;
+        assert_eq!(view_json["kind"], "paperless");
+        assert_eq!(view_json["base_url"], "https://paperless.example.com");
+        assert_eq!(view_json["include_tags"], serde_json::json!(["taxes"]));
+        assert_eq!(view_json["save_pdf"], true);
+        assert!(view_json.get("api_token").is_none());
+
+        // Feed payload accepts optional `kind` ("imap", "paperless", omitted) and rejects unknown kinds
+        let pl_feed: EmailFeedPayload = serde_json::from_str(r#"{"kind":"paperless","limit":15}"#)?;
+        let req = parse_email_feed_payload(&pl_feed)?;
+        assert_eq!(req.kind, Some(SourceKind::Paperless));
+        assert_eq!(req.limit, 15);
+
+        let bad_feed: EmailFeedPayload = serde_json::from_str(r#"{"kind":"dropbox"}"#)?;
+        assert!(parse_email_feed_payload(&bad_feed).is_err());
+
+        // Paperless import payload validation
+        let imp: PaperlessImportPayload = serde_json::from_value(serde_json::json!({
+            "doc_id": 418,
+            "space": "family",
+            "title": " 2025 Tax Return ",
+            "tags": ["Taxes", "2025"],
+            "save_pdf": true,
+            "link_to_id": target_id,
+            "link_relation": "evidence_for",
+            "link_note": "Primary return"
+        }))?;
+        let parsed = parse_paperless_import_payload(src_id, &imp)?;
+        assert_eq!(parsed.doc_id, 418);
+        assert_eq!(parsed.space.as_deref(), Some("family"));
+        assert_eq!(parsed.title.as_deref(), Some("2025 Tax Return"));
+        assert_eq!(parsed.tags, vec!["2025", "taxes"]);
+        assert_eq!(parsed.save_pdf, Some(true));
+        assert_eq!(parsed.link_to_id, Some(target_id));
+        assert_eq!(parsed.link_relation.as_deref(), Some("evidence_for"));
+
+        let bad_imp: PaperlessImportPayload = serde_json::from_str(r#"{"doc_id":0}"#)?;
+        assert!(parse_paperless_import_payload(src_id, &bad_imp).is_err());
+
+        // Upstream Paperless errors map to 502 Bad Gateway
+        let resp = email_api_error_response(AppError::ServiceUnavailable(
+            "Paperless-ngx rejected the API token (HTTP 401).".to_string(),
+        ));
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
         Ok(())
     }
 }

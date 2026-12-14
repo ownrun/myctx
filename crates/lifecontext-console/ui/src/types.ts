@@ -1,3 +1,4 @@
+export type SourceKind = 'imap' | 'paperless';
 export type TlsMode = 'implicit' | 'starttls';
 export type SyncMode = 'manual' | 'auto';
 export type ItemAccessLevel = 'owner' | 'write' | 'read';
@@ -237,10 +238,45 @@ export type EmailImportStatus = 'new' | 'imported' | 'archived' | 'dismissed';
 export type ImportEmailOutcomeKind = 'created' | 'existing' | 'archived_skip';
 
 export interface EmailFeedHit extends SearchEmailHit {
+  kind?: SourceKind;
   source_id: string;
   source_name: string;
   folder: string;
   uidvalidity: number;
+  doc_id?: number | null;
+  correspondent?: string | null;
+  document_type?: string | null;
+  paperless_tags?: string[];
+  original_file_name?: string | null;
+  external_uri?: string | null;
+}
+
+export interface PaperlessPreviewOutcome {
+  source_id: string;
+  source_name: string;
+  doc_id: number;
+  title: string;
+  correspondent: string | null;
+  document_type: string | null;
+  tags: string[];
+  created: string | null;
+  archive_serial_number: number | null;
+  original_file_name: string | null;
+  external_key: string;
+  external_uri: string;
+  import_status: EmailImportStatus;
+  existing_item_id: string | null;
+  existing_space: string | null;
+  content: string;
+  content_total_chars: number;
+  content_truncated: boolean;
+  default_save_pdf?: boolean;
+}
+
+export interface SourceTestResponse {
+  folders?: string[];
+  document_count?: number;
+  tags?: string[];
 }
 
 export interface EmailFeedSourceStatus {
@@ -459,7 +495,7 @@ export interface SourceDefaults {
 
 export interface Source {
   id: string;
-  kind?: string;
+  kind?: SourceKind | string;
   name: string;
   host: string;
   port: number;
@@ -473,6 +509,10 @@ export interface Source {
   max_initial_messages: number;
   poll_interval_secs: number;
   sync_mode?: SyncMode;
+  // Paperless-ngx fields
+  base_url?: string;
+  include_tags?: string[];
+  save_pdf?: boolean;
   enabled: boolean;
   last_sync_at: string | null;
   last_sync_count: number;
@@ -505,7 +545,8 @@ export interface SyncOutcome {
   skipped_oversized: number;
 }
 
-export interface SourcePayload {
+export interface ImapSourcePayload {
+  kind?: 'imap';
   name: string;
   host: string;
   port: number;
@@ -521,6 +562,24 @@ export interface SourcePayload {
   poll_interval_secs: number;
   sync_mode?: SyncMode;
   enabled: boolean;
+}
+
+export interface PaperlessSourcePayload {
+  kind: 'paperless';
+  name: string;
+  base_url: string;
+  api_token: string;
+  default_tags: string[];
+  include_tags: string[];
+  save_pdf: boolean;
+  sync_mode?: SyncMode;
+  enabled: boolean;
+}
+
+export type SourcePayload = ImapSourcePayload | PaperlessSourcePayload;
+
+export function getSourceKind(src: { kind?: string | null }): SourceKind {
+  return src.kind === 'paperless' ? 'paperless' : 'imap';
 }
 
 export interface SourceDraft {
@@ -878,6 +937,22 @@ export function formatRelativeFuture(iso: string): string {
 }
 
 export function formatSourceSubtitle(src: Source): string {
+  if (getSourceKind(src) === 'paperless') {
+    let hostLabel = src.base_url || '';
+    try {
+      if (hostLabel) hostLabel = new URL(hostLabel).host || hostLabel;
+    } catch {
+      // keep raw label
+    }
+    if (!src.enabled) {
+      return hostLabel ? `${hostLabel} \u00B7 Paused` : 'Paperless-ngx \u00B7 Paused';
+    }
+    const storage = src.save_pdf ? 'PDF copy' : 'Reference only';
+    const syncPart = src.last_sync_at
+      ? `Synced ${formatRelativePast(src.last_sync_at)}`
+      : storage;
+    return hostLabel ? `${hostLabel} \u00B7 ${syncPart}` : syncPart;
+  }
   const folders =
     src.folders.length <= 2
       ? src.folders.join(', ')
@@ -886,7 +961,7 @@ export function formatSourceSubtitle(src: Source): string {
     return `${src.username} \u00B7 ${folders} \u00B7 Paused`;
   }
   if (src.sync_mode !== 'auto') {
-    return `${src.username} \u00B7 Agent searches & selectively imports via MCP`;
+    return `${src.username} \u00B7 On-demand search & selective import`;
   }
   const syncPart = src.last_sync_at
     ? `Synced ${formatRelativePast(src.last_sync_at)}`

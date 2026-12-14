@@ -1,0 +1,1153 @@
+use std::collections::{BTreeSet, HashMap};
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use lifecontext_core::error::AppError;
+use lifecontext_core::types::BoxFuture;
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
+use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
+use url::Url;
+use uuid::Uuid;
+
+use crate::crypto::PaperlessCredentials;
+use crate::imap::{install_default_crypto_provider, is_disallowed_ip};
+use crate::store::{
+    PaperlessSourceConfig, format_paperless_external_key, format_paperless_external_uri,
+    normalize_tag_list, validate_paperless_doc_id,
+};
+
+const PAPERLESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const PAPERLESS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Hard cap on Paperless JSON API responses (`4 MiB`).
+pub const MAX_PAPERLESS_JSON_BYTES: usize = 4 * 1024 * 1024;
+/// Hard cap on downloaded Paperless PDF bytes (`25 MiB`, matching `vault.files` inline cap).
+pub const MAX_PAPERLESS_PDF_BYTES: usize = 25 * 1024 * 1024;
+const MAX_PAPERLESS_URL_CHARS: usize = 512;
+const MAX_PAPERLESS_LIST_LIMIT: usize = 50;
+const MAX_PAPERLESS_OCR_IMPORT_CHARS: usize = 200_000;
+const MAX_PAPERLESS_TITLE_CHARS: usize = 300;
+const MAX_PAPERLESS_ITEM_TAGS: usize = 50;
+
+/// Result of `PaperlessTransport::test_connection`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperlessTestResult {
+    pub document_count: u64,
+    pub tags: Vec<String>,
+}
+
+/// Summary of one Paperless-ngx document returned by `list_documents`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperlessDocumentSummary {
+    pub doc_id: u64,
+    pub title: String,
+    pub correspondent: Option<String>,
+    pub document_type: Option<String>,
+    pub tags: Vec<String>,
+    pub created: Option<DateTime<Utc>>,
+    pub archive_serial_number: Option<i64>,
+    pub original_file_name: Option<String>,
+}
+
+/// Paginated list result returned by `PaperlessTransport::list_documents`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperlessListResult {
+    pub total_count: u64,
+    pub has_more: bool,
+    pub documents: Vec<PaperlessDocumentSummary>,
+}
+
+/// Full Paperless-ngx document returned by `PaperlessTransport::get_document`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperlessDocumentDetail {
+    pub doc_id: u64,
+    pub title: String,
+    pub correspondent: Option<String>,
+    pub document_type: Option<String>,
+    pub tags: Vec<String>,
+    pub created: Option<DateTime<Utc>>,
+    pub archive_serial_number: Option<i64>,
+    pub original_file_name: Option<String>,
+    pub content: String,
+}
+
+/// Verified PDF binary downloaded from Paperless-ngx `/api/documents/{id}/download/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaperlessDownloadedPdf {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Prepared `context.items` + `vault.files` payload for importing a Paperless-ngx document.
+#[derive(Debug, Clone)]
+pub struct PreparedPaperlessItem {
+    pub title: String,
+    pub body: String,
+    pub tags: Vec<String>,
+    pub starts_on: Option<DateTime<Utc>>,
+    pub external_key: String,
+    pub external_uri: String,
+    pub filename: String,
+}
+
+/// Abstraction over Paperless-ngx REST API operations for deterministic offline tests.
+pub trait PaperlessTransport: Send + Sync {
+    fn test_connection<'a>(
+        &'a self,
+        cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessTestResult, AppError>>;
+
+    fn list_documents<'a>(
+        &'a self,
+        cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        query: Option<&'a str>,
+        limit: usize,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessListResult, AppError>>;
+
+    fn get_document<'a>(
+        &'a self,
+        cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        doc_id: u64,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, AppError>>;
+
+    fn download_document_pdf<'a>(
+        &'a self,
+        cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        doc_id: u64,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, AppError>>;
+}
+
+/// Production Paperless-ngx HTTP/REST client with SSRF IP pinning, no redirects, and strict caps.
+#[derive(Debug, Default)]
+pub struct LivePaperlessTransport;
+
+impl PaperlessTransport for LivePaperlessTransport {
+    fn test_connection<'a>(
+        &'a self,
+        cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessTestResult, AppError>> {
+        Box::pin(async move {
+            let base = validate_and_normalize_base_url(&cfg.base_url)?;
+            let client = build_pinned_client(&base, allowed_private_hosts).await?;
+            let auth = build_auth_header(creds)?;
+
+            let docs_url = format!("{base}/api/documents/?page_size=1");
+            let docs_bytes = fetch_json_bytes(&client, &docs_url, &auth).await?;
+            let docs_page: PaperlessPage<RawPaperlessDoc> = serde_json::from_slice(&docs_bytes)
+                .map_err(|_| {
+                    AppError::ServiceUnavailable(
+                        "Paperless-ngx returned an unexpected documents response.".to_string(),
+                    )
+                })?;
+
+            let tags_map = fetch_named_map(&client, &base, "tags", &auth)
+                .await
+                .unwrap_or_default();
+            let mut tags: Vec<String> = tags_map.into_values().collect();
+            tags.sort();
+            tags.dedup();
+
+            Ok(PaperlessTestResult {
+                document_count: docs_page.count,
+                tags,
+            })
+        })
+    }
+
+    fn list_documents<'a>(
+        &'a self,
+        cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        query: Option<&'a str>,
+        limit: usize,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessListResult, AppError>> {
+        Box::pin(async move {
+            let base = validate_and_normalize_base_url(&cfg.base_url)?;
+            let client = build_pinned_client(&base, allowed_private_hosts).await?;
+            let auth = build_auth_header(creds)?;
+            let bounded_limit = limit.clamp(1, MAX_PAPERLESS_LIST_LIMIT);
+
+            let (tags_res, corr_res, types_res) = tokio::join!(
+                fetch_named_map(&client, &base, "tags", &auth),
+                fetch_named_map(&client, &base, "correspondents", &auth),
+                fetch_named_map(&client, &base, "document_types", &auth),
+            );
+
+            let tags_map = match tags_res {
+                Ok(m) => m,
+                Err(err) if !cfg.include_tags.is_empty() => {
+                    return Err(err);
+                }
+                Err(_) => HashMap::new(),
+            };
+            let corr_map = corr_res.unwrap_or_default();
+            let types_map = types_res.unwrap_or_default();
+
+            let mut url = Url::parse(&format!("{base}/api/documents/")).map_err(|_| {
+                AppError::BadRequest("Invalid Paperless-ngx server URL.".to_string())
+            })?;
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("ordering", "-created");
+                pairs.append_pair("page_size", &bounded_limit.to_string());
+                if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
+                    pairs.append_pair("query", q);
+                }
+                if !cfg.include_tags.is_empty() {
+                    let wanted: BTreeSet<String> = cfg
+                        .include_tags
+                        .iter()
+                        .map(|t| t.trim().to_lowercase())
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    let mut matching_ids: Vec<u64> = tags_map
+                        .iter()
+                        .filter(|(_, name)| wanted.contains(&name.trim().to_lowercase()))
+                        .map(|(&id, _)| id)
+                        .collect();
+                    matching_ids.sort_unstable();
+                    if matching_ids.is_empty() {
+                        return Ok(PaperlessListResult {
+                            total_count: 0,
+                            has_more: false,
+                            documents: Vec::new(),
+                        });
+                    }
+                    let ids_param = matching_ids
+                        .iter()
+                        .map(u64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    pairs.append_pair("tags__id__in", &ids_param);
+                }
+            }
+
+            let raw_bytes = fetch_json_bytes(&client, url.as_str(), &auth).await?;
+            let page: PaperlessPage<RawPaperlessDoc> =
+                serde_json::from_slice(&raw_bytes).map_err(|_| {
+                    AppError::ServiceUnavailable(
+                        "Paperless-ngx returned an unexpected documents list response.".to_string(),
+                    )
+                })?;
+
+            let wanted_tags: BTreeSet<String> = cfg
+                .include_tags
+                .iter()
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect();
+
+            let mut documents = Vec::with_capacity(page.results.len());
+            for raw in page.results {
+                let summary = map_raw_summary(raw, &corr_map, &types_map, &tags_map);
+                if !wanted_tags.is_empty()
+                    && !summary
+                        .tags
+                        .iter()
+                        .any(|t| wanted_tags.contains(&t.trim().to_lowercase()))
+                {
+                    continue;
+                }
+                documents.push(summary);
+            }
+
+            let has_more = page.next.is_some() || page.count > documents.len() as u64;
+            Ok(PaperlessListResult {
+                total_count: page.count,
+                has_more,
+                documents,
+            })
+        })
+    }
+
+    fn get_document<'a>(
+        &'a self,
+        cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        doc_id: u64,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, AppError>> {
+        Box::pin(async move {
+            validate_paperless_doc_id(doc_id)?;
+            let base = validate_and_normalize_base_url(&cfg.base_url)?;
+            let client = build_pinned_client(&base, allowed_private_hosts).await?;
+            let auth = build_auth_header(creds)?;
+
+            let doc_url = format!("{base}/api/documents/{doc_id}/");
+            let (doc_bytes_res, tags_res, corr_res, types_res) = tokio::join!(
+                fetch_json_bytes(&client, &doc_url, &auth),
+                fetch_named_map(&client, &base, "tags", &auth),
+                fetch_named_map(&client, &base, "correspondents", &auth),
+                fetch_named_map(&client, &base, "document_types", &auth),
+            );
+
+            let doc_bytes = doc_bytes_res?;
+            let raw: RawPaperlessDoc = serde_json::from_slice(&doc_bytes).map_err(|_| {
+                AppError::ServiceUnavailable(
+                    "Paperless-ngx returned an unexpected document detail response.".to_string(),
+                )
+            })?;
+
+            let tags_map = tags_res.unwrap_or_default();
+            let corr_map = corr_res.unwrap_or_default();
+            let types_map = types_res.unwrap_or_default();
+
+            Ok(map_raw_detail(raw, &corr_map, &types_map, &tags_map))
+        })
+    }
+
+    fn download_document_pdf<'a>(
+        &'a self,
+        cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        doc_id: u64,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, AppError>> {
+        Box::pin(async move {
+            validate_paperless_doc_id(doc_id)?;
+            let base = validate_and_normalize_base_url(&cfg.base_url)?;
+            let client = build_pinned_client(&base, allowed_private_hosts).await?;
+            let auth = build_auth_header(creds)?;
+
+            let url = format!("{base}/api/documents/{doc_id}/download/");
+            let resp = client
+                .get(&url)
+                .header(AUTHORIZATION, auth)
+                .header(ACCEPT, HeaderValue::from_static("application/pdf, */*"))
+                .send()
+                .await
+                .map_err(map_reqwest_error)?;
+
+            check_response_status(resp.status())?;
+
+            let header_filename = resp
+                .headers()
+                .get(CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(extract_content_disposition_filename);
+
+            let bytes =
+                read_bounded_body(resp, MAX_PAPERLESS_PDF_BYTES, "Paperless PDF download").await?;
+
+            if !bytes.starts_with(b"%PDF-") {
+                return Err(AppError::UnprocessableEntity(
+                    "Downloaded Paperless file is not a valid PDF document (missing %PDF- header)."
+                        .to_string(),
+                ));
+            }
+
+            let filename = sanitize_pdf_filename(header_filename.as_deref(), doc_id);
+            Ok(PaperlessDownloadedPdf { filename, bytes })
+        })
+    }
+}
+
+/// Validate and normalize a Paperless-ngx base URL:
+/// - `http://` or `https://` scheme only
+/// - non-empty host
+/// - no username/password userinfo, query string, or fragment
+/// - trimmed trailing `/`
+pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_PAPERLESS_URL_CHARS
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(AppError::BadRequest(
+            "Paperless server URL must be a valid http:// or https:// URL without whitespace or control characters."
+                .to_string(),
+        ));
+    }
+
+    let parsed = Url::parse(trimmed).map_err(|_| {
+        AppError::BadRequest(
+            "Paperless server URL must be a valid http:// or https:// URL.".to_string(),
+        )
+    })?;
+
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(AppError::BadRequest(
+            "Paperless server URL must use http:// or https://.".to_string(),
+        ));
+    }
+
+    let Some(host) = parsed.host_str() else {
+        return Err(AppError::BadRequest(
+            "Paperless server URL must include a hostname.".to_string(),
+        ));
+    };
+    if host.is_empty() {
+        return Err(AppError::BadRequest(
+            "Paperless server URL must include a hostname.".to_string(),
+        ));
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::BadRequest(
+            "Paperless server URL must not contain embedded credentials.".to_string(),
+        ));
+    }
+
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(AppError::BadRequest(
+            "Paperless server URL must not contain query parameters or fragments.".to_string(),
+        ));
+    }
+
+    let normalized = parsed.as_str().trim_end_matches('/').to_string();
+    Ok(normalized)
+}
+
+/// Resolve `base_url`'s host and verify that every resolved IP passes the same SSRF / private-IP
+/// guard as IMAP, unless explicitly allowlisted in `allowed_private_hosts`.
+pub async fn resolve_and_validate_paperless_addr(
+    base_url: &str,
+    allowed_private_hosts: &[String],
+) -> Result<(String, Vec<SocketAddr>), AppError> {
+    let normalized = validate_and_normalize_base_url(base_url)?;
+    let parsed = Url::parse(&normalized).map_err(|_| {
+        AppError::BadRequest("Paperless server URL must be a valid URL.".to_string())
+    })?;
+    let raw_host = parsed
+        .host_str()
+        .ok_or_else(|| AppError::BadRequest("Paperless server URL must include a host.".into()))?;
+    let host = raw_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| AppError::BadRequest("Paperless server URL has no valid port.".into()))?;
+
+    let allow_private = allowed_private_hosts.iter().any(|h| {
+        let candidate = h.trim().trim_start_matches('[').trim_end_matches(']');
+        candidate.eq_ignore_ascii_case(&host)
+    });
+
+    let addrs: Vec<SocketAddr> = timeout(
+        PAPERLESS_CONNECT_TIMEOUT,
+        tokio::net::lookup_host((host.as_str(), port)),
+    )
+    .await
+    .map_err(|_| {
+        AppError::ServiceUnavailable(format!("Paperless DNS resolution for {host} timed out."))
+    })?
+    .map_err(|_| {
+        AppError::ServiceUnavailable(format!("Paperless DNS resolution for {host} failed."))
+    })?
+    .collect();
+
+    if addrs.is_empty() {
+        return Err(AppError::ServiceUnavailable(format!(
+            "Paperless DNS resolution for {host} returned no addresses."
+        )));
+    }
+
+    for addr in &addrs {
+        if !allow_private && is_disallowed_ip(addr.ip()) {
+            tracing::warn!(
+                host = %host,
+                resolved_ip = %addr.ip(),
+                "refusing Paperless connection to disallowed private/reserved IP"
+            );
+            return Err(AppError::ServiceUnavailable(format!(
+                "Paperless connection refused for private/reserved address {host:?} (add to sources.allowed_private_hosts if this is an intentional local Paperless instance)."
+            )));
+        }
+    }
+
+    Ok((host, addrs))
+}
+
+async fn build_pinned_client(
+    base_url: &str,
+    allowed_private_hosts: &[String],
+) -> Result<reqwest::Client, AppError> {
+    install_default_crypto_provider();
+    let (host, addrs) =
+        resolve_and_validate_paperless_addr(base_url, allowed_private_hosts).await?;
+
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(PAPERLESS_CONNECT_TIMEOUT)
+        .timeout(PAPERLESS_TOTAL_TIMEOUT)
+        .no_proxy();
+
+    if host.parse::<IpAddr>().is_err() {
+        builder = builder.resolve_to_addrs(&host, &addrs);
+    }
+
+    builder.build().map_err(|e| {
+        tracing::error!(error = %e, "failed constructing Paperless HTTP client");
+        AppError::Internal(anyhow::anyhow!(
+            "Failed initializing Paperless HTTP client."
+        ))
+    })
+}
+
+fn build_auth_header(creds: &PaperlessCredentials) -> Result<HeaderValue, AppError> {
+    creds
+        .validate()
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    let mut val =
+        HeaderValue::from_str(&format!("Token {}", creds.api_token.trim())).map_err(|_| {
+            AppError::BadRequest("Paperless API token contains invalid HTTP header bytes.".into())
+        })?;
+    val.set_sensitive(true);
+    Ok(val)
+}
+
+fn map_reqwest_error(err: reqwest::Error) -> AppError {
+    if err.is_timeout() {
+        AppError::ServiceUnavailable("Paperless-ngx request timed out.".to_string())
+    } else if err.is_connect() {
+        AppError::ServiceUnavailable("Paperless-ngx connection failed.".to_string())
+    } else {
+        AppError::ServiceUnavailable("Paperless-ngx HTTP request failed.".to_string())
+    }
+}
+
+fn check_response_status(status: reqwest::StatusCode) -> Result<(), AppError> {
+    if status.is_success() {
+        return Ok(());
+    }
+    if status.is_redirection() {
+        return Err(AppError::ServiceUnavailable(
+            "Paperless-ngx server returned an HTTP redirect; configure the final canonical server URL directly."
+                .to_string(),
+        ));
+    }
+    if matches!(
+        status,
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+    ) {
+        return Err(AppError::ServiceUnavailable(format!(
+            "Paperless-ngx rejected the API token (HTTP {}).",
+            status.as_u16()
+        )));
+    }
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err(AppError::NotFound(
+            "Paperless-ngx document not found.".to_string(),
+        ));
+    }
+    Err(AppError::ServiceUnavailable(format!(
+        "Paperless-ngx request failed (HTTP {}).",
+        status.as_u16()
+    )))
+}
+
+async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, AppError> {
+    if let Some(declared) = resp.content_length()
+        && declared > max_bytes as u64
+    {
+        return Err(AppError::PayloadTooLarge(format!(
+            "{label} ({declared} bytes) exceeds maximum allowed size ({max_bytes} bytes)."
+        )));
+    }
+
+    let initial_cap = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(0, |n| n.min(max_bytes).min(1024 * 1024));
+    let mut out = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(map_reqwest_error)? {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AppError::PayloadTooLarge(format!(
+                "{label} exceeds maximum allowed size ({max_bytes} bytes)."
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+async fn fetch_json_bytes(
+    client: &reqwest::Client,
+    url: &str,
+    auth: &HeaderValue,
+) -> Result<Vec<u8>, AppError> {
+    let resp = client
+        .get(url)
+        .header(AUTHORIZATION, auth.clone())
+        .header(ACCEPT, HeaderValue::from_static("application/json"))
+        .send()
+        .await
+        .map_err(map_reqwest_error)?;
+
+    check_response_status(resp.status())?;
+    read_bounded_body(resp, MAX_PAPERLESS_JSON_BYTES, "Paperless JSON response").await
+}
+
+async fn fetch_named_map(
+    client: &reqwest::Client,
+    base_url: &str,
+    resource: &str,
+    auth: &HeaderValue,
+) -> Result<HashMap<u64, String>, AppError> {
+    let url = format!("{base_url}/api/{resource}/?page_size=100");
+    let bytes = fetch_json_bytes(client, &url, auth).await?;
+    let page: PaperlessPage<RawNamedObject> = serde_json::from_slice(&bytes).map_err(|_| {
+        AppError::ServiceUnavailable(format!(
+            "Paperless-ngx returned an unexpected {resource} response."
+        ))
+    })?;
+    let mut map = HashMap::with_capacity(page.results.len());
+    for obj in page.results {
+        let name = obj.name.trim();
+        if !name.is_empty() {
+            map.insert(obj.id, name.to_string());
+        }
+    }
+    Ok(map)
+}
+
+#[derive(Debug, Deserialize)]
+struct PaperlessPage<T> {
+    #[serde(default)]
+    count: u64,
+    #[serde(default)]
+    next: Option<String>,
+    #[serde(default = "Vec::new")]
+    results: Vec<T>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawNamedObject {
+    id: u64,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawPaperlessDoc {
+    id: u64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    correspondent: Option<u64>,
+    #[serde(default)]
+    document_type: Option<u64>,
+    #[serde(default)]
+    tags: Vec<u64>,
+    #[serde(default)]
+    created: Option<String>,
+    #[serde(default)]
+    created_date: Option<String>,
+    #[serde(default)]
+    archive_serial_number: Option<i64>,
+    #[serde(default)]
+    original_file_name: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
+}
+
+/// Parse Paperless-ngx `created` / `created_date` timestamps (RFC 3339, naive datetime, or YYYY-MM-DD).
+pub fn parse_paperless_datetime(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return Some(ndt.and_utc());
+        }
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        return d.and_hms_opt(0, 0, 0).map(|ndt| ndt.and_utc());
+    }
+    None
+}
+
+fn resolve_tag_names(tag_ids: &[u64], tags_map: &HashMap<u64, String>) -> Vec<String> {
+    let mut names: Vec<String> = tag_ids
+        .iter()
+        .filter_map(|id| tags_map.get(id).cloned())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn clean_opt_string(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn map_raw_summary(
+    raw: RawPaperlessDoc,
+    corr_map: &HashMap<u64, String>,
+    types_map: &HashMap<u64, String>,
+    tags_map: &HashMap<u64, String>,
+) -> PaperlessDocumentSummary {
+    let title = {
+        let t = raw.title.trim();
+        if t.is_empty() {
+            format!("Paperless document #{}", raw.id)
+        } else {
+            t.to_string()
+        }
+    };
+    let created = raw
+        .created
+        .as_deref()
+        .and_then(parse_paperless_datetime)
+        .or_else(|| {
+            raw.created_date
+                .as_deref()
+                .and_then(parse_paperless_datetime)
+        });
+    PaperlessDocumentSummary {
+        doc_id: raw.id,
+        title,
+        correspondent: raw.correspondent.and_then(|id| corr_map.get(&id).cloned()),
+        document_type: raw.document_type.and_then(|id| types_map.get(&id).cloned()),
+        tags: resolve_tag_names(&raw.tags, tags_map),
+        created,
+        archive_serial_number: raw.archive_serial_number,
+        original_file_name: clean_opt_string(raw.original_file_name),
+    }
+}
+
+fn map_raw_detail(
+    raw: RawPaperlessDoc,
+    corr_map: &HashMap<u64, String>,
+    types_map: &HashMap<u64, String>,
+    tags_map: &HashMap<u64, String>,
+) -> PaperlessDocumentDetail {
+    let content = raw.content.clone().unwrap_or_default();
+    let summary = map_raw_summary(raw, corr_map, types_map, tags_map);
+    PaperlessDocumentDetail {
+        doc_id: summary.doc_id,
+        title: summary.title,
+        correspondent: summary.correspondent,
+        document_type: summary.document_type,
+        tags: summary.tags,
+        created: summary.created,
+        archive_serial_number: summary.archive_serial_number,
+        original_file_name: summary.original_file_name,
+        content,
+    }
+}
+
+fn extract_content_disposition_filename(header_val: &str) -> Option<String> {
+    for part in header_val.split(';') {
+        let trimmed = part.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("filename=")
+            .or_else(|| trimmed.strip_prefix("FILENAME="))
+        {
+            let unquoted = rest.trim().trim_matches('"').trim_matches('\'');
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Sanitize a Paperless document filename to a safe basename (no path traversal or control chars).
+pub fn sanitize_pdf_filename(raw: Option<&str>, doc_id: u64) -> String {
+    let fallback = format!("paperless-doc-{doc_id}.pdf");
+    let Some(candidate) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback;
+    };
+    let basename = candidate.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let cleaned: String = basename
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | '\0'))
+        .take(180)
+        .collect();
+    let trimmed = cleaned.trim().trim_start_matches('.');
+    if trimmed.is_empty() {
+        fallback
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Build clean Markdown body, normalized tags, title, and metadata for importing a Paperless document.
+pub fn prepare_paperless_item_for_import(
+    source_id: Uuid,
+    source_name: &str,
+    cfg: &PaperlessSourceConfig,
+    doc: &PaperlessDocumentDetail,
+    title_override: Option<&str>,
+    extra_tags: &[String],
+) -> PreparedPaperlessItem {
+    let external_key = format_paperless_external_key(source_id, doc.doc_id);
+    let external_uri = format_paperless_external_uri(doc.doc_id);
+
+    let raw_title = title_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(doc.title.as_str());
+    let title: String = raw_title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_PAPERLESS_TITLE_CHARS)
+        .collect();
+    let title = if title.trim().is_empty() {
+        format!("Paperless document #{}", doc.doc_id)
+    } else {
+        title.trim().to_string()
+    };
+
+    // Merge source default tags + "paperless" + document tags + caller-supplied tags.
+    let mut all_tags = Vec::new();
+    all_tags.push("paperless".to_string());
+    all_tags.extend(cfg.default_tags.iter().cloned());
+    all_tags.extend(doc.tags.iter().cloned());
+    all_tags.extend(extra_tags.iter().cloned());
+    let tags = normalize_tag_list(&all_tags, MAX_PAPERLESS_ITEM_TAGS).unwrap_or_else(|_| {
+        let mut fallback: Vec<String> = all_tags
+            .into_iter()
+            .map(|t| t.trim().to_lowercase())
+            .filter(|t| {
+                !t.is_empty() && t.chars().count() <= 64 && !t.chars().any(char::is_control)
+            })
+            .collect();
+        fallback.sort();
+        fallback.dedup();
+        fallback.truncate(MAX_PAPERLESS_ITEM_TAGS);
+        fallback
+    });
+
+    // Build crisp 1-2 line summary + structured metadata + bounded OCR content.
+    let mut summary_parts = vec![format!("Paperless-ngx document ({external_uri})")];
+    if let Some(ref corr) = doc.correspondent {
+        summary_parts.push(format!("from {corr}"));
+    }
+    if let Some(ref dtype) = doc.document_type {
+        summary_parts.push(format!("type {dtype}"));
+    }
+    if let Some(created) = doc.created {
+        summary_parts.push(format!("dated {}", created.format("%Y-%m-%d")));
+    }
+
+    let mut body = String::new();
+    body.push_str(&summary_parts.join(", "));
+    body.push_str(".\n\n");
+    body.push_str(&format!("- **Source:** {source_name}\n"));
+    body.push_str(&format!("- **Reference:** `{external_uri}`\n"));
+    if let Some(ref corr) = doc.correspondent {
+        body.push_str(&format!("- **Correspondent:** {corr}\n"));
+    }
+    if let Some(ref dtype) = doc.document_type {
+        body.push_str(&format!("- **Document Type:** {dtype}\n"));
+    }
+    if let Some(created) = doc.created {
+        body.push_str(&format!("- **Created:** {}\n", created.format("%Y-%m-%d")));
+    }
+    if let Some(asn) = doc.archive_serial_number {
+        body.push_str(&format!("- **Archive Serial Number:** {asn}\n"));
+    }
+    if let Some(ref orig) = doc.original_file_name {
+        body.push_str(&format!("- **Original File:** {orig}\n"));
+    }
+    if !doc.tags.is_empty() {
+        body.push_str(&format!("- **Paperless Tags:** {}\n", doc.tags.join(", ")));
+    }
+
+    let ocr_trimmed = doc.content.trim();
+    if !ocr_trimmed.is_empty() {
+        body.push_str("\n---\n\n");
+        let total_chars = ocr_trimmed.chars().count();
+        if total_chars > MAX_PAPERLESS_OCR_IMPORT_CHARS {
+            let excerpt: String = ocr_trimmed
+                .chars()
+                .take(MAX_PAPERLESS_OCR_IMPORT_CHARS)
+                .collect();
+            body.push_str(&excerpt);
+            body.push_str("\n\n[OCR text truncated]\n");
+        } else {
+            body.push_str(ocr_trimmed);
+            body.push('\n');
+        }
+    }
+
+    let filename = sanitize_pdf_filename(doc.original_file_name.as_deref(), doc.doc_id);
+
+    PreparedPaperlessItem {
+        title,
+        body,
+        tags,
+        starts_on: doc.created,
+        external_key,
+        external_uri,
+        filename,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context as _;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::store::SyncMode;
+
+    #[test]
+    fn validate_and_normalize_base_url_enforces_strict_rules() -> anyhow::Result<()> {
+        assert_eq!(
+            validate_and_normalize_base_url("https://paperless.example.com/")?,
+            "https://paperless.example.com"
+        );
+        assert_eq!(
+            validate_and_normalize_base_url("  https://docs.example.com:8443/paperless///  ")?,
+            "https://docs.example.com:8443/paperless"
+        );
+        assert_eq!(
+            validate_and_normalize_base_url("http://127.0.0.1:8000")?,
+            "http://127.0.0.1:8000"
+        );
+
+        let bad_urls = [
+            "",
+            "   ",
+            "ftp://paperless.example.com",
+            "file:///etc/passwd",
+            "https://user:pass@paperless.example.com",
+            "https://user@paperless.example.com",
+            "https://paperless.example.com?foo=bar",
+            "https://paperless.example.com#section",
+            "https://paperless.example.com/\r\nX-Injected: 1",
+            "https://paperless.example.com/with space",
+            "paperless.example.com",
+        ];
+        for bad in bad_urls {
+            assert!(
+                validate_and_normalize_base_url(bad).is_err(),
+                "expected invalid base_url to be rejected: {bad:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resolve_and_validate_paperless_addr_enforces_ssrf_and_hides_ip() -> anyhow::Result<()>
+    {
+        let Err(err) = resolve_and_validate_paperless_addr("http://127.0.0.1:8000", &[]).await
+        else {
+            anyhow::bail!("loopback must be blocked when not allowlisted");
+        };
+        assert!(
+            err.to_string().contains("private/reserved address"),
+            "unexpected error: {err}"
+        );
+
+        let Err(localhost_err) =
+            resolve_and_validate_paperless_addr("http://localhost:8000", &[]).await
+        else {
+            anyhow::bail!("localhost must be blocked when not allowlisted");
+        };
+        let msg = localhost_err.to_string();
+        assert!(!msg.contains("127.0.0.1"), "leaked IPv4: {msg}");
+        assert!(!msg.contains("::1"), "leaked IPv6: {msg}");
+
+        let (host, addrs) = resolve_and_validate_paperless_addr(
+            "http://127.0.0.1:8000",
+            &["127.0.0.1".to_string()],
+        )
+        .await
+        .context("allowlisted loopback should succeed")?;
+        assert_eq!(host, "127.0.0.1");
+        assert_eq!(addrs, vec![SocketAddr::from(([127, 0, 0, 1], 8000))]);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_paperless_datetime_handles_rfc3339_and_date_only() -> anyhow::Result<()> {
+        let dt1 = parse_paperless_datetime("2026-03-15T14:30:00Z").context("rfc3339")?;
+        assert_eq!(dt1.format("%Y-%m-%d %H:%M").to_string(), "2026-03-15 14:30");
+
+        let dt2 = parse_paperless_datetime("2026-03-15").context("date-only")?;
+        assert_eq!(dt2.format("%Y-%m-%d").to_string(), "2026-03-15");
+
+        let dt3 = parse_paperless_datetime("2026-03-15T08:15:22").context("naive")?;
+        assert_eq!(dt3.format("%Y-%m-%d %H:%M").to_string(), "2026-03-15 08:15");
+
+        assert!(parse_paperless_datetime("").is_none());
+        assert!(parse_paperless_datetime("not-a-date").is_none());
+        Ok(())
+    }
+
+    async fn spawn_mock_paperless_server(
+        handler: impl Fn(&str, &str) -> (u16, &'static str, Vec<u8>) + Send + Sync + 'static,
+    ) -> anyhow::Result<String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let handler = std::sync::Arc::new(handler);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let h = handler.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let auth = req
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                        .and_then(|l| l.split_once(':'))
+                        .map(|(_, v)| v.trim())
+                        .unwrap_or("");
+
+                    let (status, content_type, body) = h(path, auth);
+                    let reason = match status {
+                        200 => "OK",
+                        302 => "Found",
+                        401 => "Unauthorized",
+                        404 => "Not Found",
+                        _ => "Error",
+                    };
+                    let extra = if status == 302 {
+                        "Location: http://169.254.169.254/latest/meta-data/\r\n"
+                    } else {
+                        ""
+                    };
+                    let header = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                });
+            }
+        });
+        Ok(format!("http://127.0.0.1:{}", addr.port()))
+    }
+
+    #[tokio::test]
+    async fn live_transport_tests_lists_previews_and_downloads_pdf() -> anyhow::Result<()> {
+        let base_url = spawn_mock_paperless_server(|path, auth| {
+            if auth != "Token secret-paperless-tok" {
+                return (401, "application/json", b"{\"detail\":\"Invalid token\"}".to_vec());
+            }
+            if path.starts_with("/api/tags/") {
+                let body = r#"{"count":2,"next":null,"results":[{"id":1,"name":"Taxes"},{"id":2,"name":"Insurance"}]}"#;
+                (200, "application/json", body.as_bytes().to_vec())
+            } else if path.starts_with("/api/correspondents/") {
+                let body = r#"{"count":1,"next":null,"results":[{"id":7,"name":"IRS"}]}"#;
+                (200, "application/json", body.as_bytes().to_vec())
+            } else if path.starts_with("/api/document_types/") {
+                let body = r#"{"count":1,"next":null,"results":[{"id":3,"name":"Tax Return"}]}"#;
+                (200, "application/json", body.as_bytes().to_vec())
+            } else if path.starts_with("/api/documents/418/download/") {
+                (200, "application/pdf", b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n".to_vec())
+            } else if path.starts_with("/api/documents/419/download/") {
+                (200, "text/html", b"<html>not a pdf</html>".to_vec())
+            } else if path.starts_with("/api/documents/420/") {
+                (302, "text/plain", Vec::new())
+            } else if path.starts_with("/api/documents/418/") {
+                let body = r#"{"id":418,"title":"2025 Federal Tax Return","correspondent":7,"document_type":3,"tags":[1],"created":"2026-04-12T10:00:00Z","archive_serial_number":1042,"original_file_name":"2025_form_1040.pdf","content":"Form 1040 OCR text body"}"#;
+                (200, "application/json", body.as_bytes().to_vec())
+            } else if path.starts_with("/api/documents/") {
+                let body = r#"{"count":2,"next":null,"results":[{"id":418,"title":"2025 Federal Tax Return","correspondent":7,"document_type":3,"tags":[1],"created":"2026-04-12T10:00:00Z","archive_serial_number":1042,"original_file_name":"2025_form_1040.pdf"}]}"#;
+                (200, "application/json", body.as_bytes().to_vec())
+            } else {
+                (404, "application/json", b"{}".to_vec())
+            }
+        })
+        .await?;
+
+        let transport = LivePaperlessTransport;
+        let cfg = PaperlessSourceConfig {
+            base_url,
+            default_tags: vec!["paperless".to_string()],
+            include_tags: vec!["taxes".to_string()],
+            save_pdf: false,
+            sync_mode: SyncMode::Manual,
+        };
+        let creds = PaperlessCredentials {
+            api_token: "secret-paperless-tok".to_string(),
+        };
+        let allow = vec!["127.0.0.1".to_string()];
+
+        // 1. test_connection
+        let test_res = transport.test_connection(&cfg, &creds, &allow).await?;
+        assert_eq!(test_res.document_count, 2);
+        assert_eq!(test_res.tags, vec!["Insurance", "Taxes"]);
+
+        // 2. list_documents resolves correspondent/type/tags and filters by include_tags
+        let list_res = transport
+            .list_documents(&cfg, &creds, Some("1040"), 10, &allow)
+            .await?;
+        assert_eq!(list_res.documents.len(), 1);
+        let doc = &list_res.documents[0];
+        assert_eq!(doc.doc_id, 418);
+        assert_eq!(doc.title, "2025 Federal Tax Return");
+        assert_eq!(doc.correspondent.as_deref(), Some("IRS"));
+        assert_eq!(doc.document_type.as_deref(), Some("Tax Return"));
+        assert_eq!(doc.tags, vec!["Taxes"]);
+        assert_eq!(doc.archive_serial_number, Some(1042));
+
+        // 3. get_document includes OCR content
+        let detail = transport.get_document(&cfg, &creds, 418, &allow).await?;
+        assert_eq!(detail.content, "Form 1040 OCR text body");
+
+        // 4. download_document_pdf accepts valid %PDF- and rejects non-PDF
+        let pdf = transport
+            .download_document_pdf(&cfg, &creds, 418, &allow)
+            .await?;
+        assert!(pdf.bytes.starts_with(b"%PDF-"));
+        assert_eq!(pdf.filename, "paperless-doc-418.pdf");
+
+        let bad_pdf = transport
+            .download_document_pdf(&cfg, &creds, 419, &allow)
+            .await;
+        assert!(matches!(bad_pdf, Err(AppError::UnprocessableEntity(_))));
+
+        // 5. Redirects are never followed
+        let redirect_err = transport.get_document(&cfg, &creds, 420, &allow).await;
+        assert!(matches!(
+            redirect_err,
+            Err(AppError::ServiceUnavailable(ref msg)) if msg.contains("redirect")
+        ));
+
+        // 6. Wrong token returns clean 401 error without leaking token
+        let bad_creds = PaperlessCredentials {
+            api_token: "wrong-token-value".to_string(),
+        };
+        let auth_err = transport.test_connection(&cfg, &bad_creds, &allow).await;
+        let Err(err) = auth_err else {
+            anyhow::bail!("expected auth failure");
+        };
+        assert!(!err.to_string().contains("wrong-token-value"));
+        assert!(err.to_string().contains("401"));
+        Ok(())
+    }
+}

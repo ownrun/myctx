@@ -5704,14 +5704,15 @@ input[type="text"].link-note-input {
 
 .feed-kv-row {
   display: grid;
-  grid-template-columns: 78px minmax(0, 1fr);
-  gap: 10px;
+  grid-template-columns: 108px minmax(0, 1fr);
+  gap: 12px;
   font-size: 12.5px;
   line-height: 1.45;
 }
 
 .feed-kv-label {
   color: var(--subtle);
+  white-space: nowrap;
 }
 
 .feed-kv-val {
@@ -6172,4 +6173,174 @@ input[type="text"].link-note-input {
   align-items: center;
   justify-content: center;
   padding: 32px;
+}
+
+/* =====================================================================
+   Paperless-ngx Connector, Unified Feed OCR, & Level-3 Add Catalog
+   ===================================================================== */
+
+.rail-child-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.connector-row-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.connector-catalog-row {
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 14px 4px 14px 0;
+  transition: background-color 0.08s ease;
+}
+
+.connector-catalog-row:hover {
+  background: var(--list-bg);
+}
+
+.connector-catalog-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.paperless-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.paperless-editor-flash {
+  margin: 0;
+}
+
+.paperless-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.paperless-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.paperless-discovered-tags {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tag-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.paperless-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+/* Flush Radio Rows (Attachment mode in Paperless Editor & Preview) */
+.flush-radio-row {
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 12px 0;
+}
+
+.flush-radio-row:hover:not(:disabled) {
+  background: var(--list-bg);
+}
+
+.flush-radio-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.quiet-radio {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  flex-shrink: 0;
+  position: relative;
+}
+
+.quiet-radio-checked {
+  border-color: var(--primary-bg);
+}
+
+.quiet-radio-checked::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 999px;
+  background: var(--primary-bg);
+}
+
+/* Paperless OCR Content Excerpt in Unified Feed Preview */
+.feed-paperless-ocr {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: var(--fg);
+  padding: 2px 0;
+}
+
+.feed-pl-tag {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-width: 639px) {
+  .paperless-field-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .paperless-form-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .paperless-form-footer .btn {
+    width: 100%;
+  }
 }

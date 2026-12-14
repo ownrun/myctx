@@ -39,12 +39,13 @@ use crate::mcp::schema::{
     validate_imap_search_term, validate_opt_reason, validate_reason, validate_upload_filename,
 };
 use crate::sources::store::{
-    AuditEvent, ImapTlsMode, SourceAuditAction, SourceAuditActor, SyncMode, get_user_source,
-    insert_audit_event, list_user_sources, parse_sender_rules_lines, validate_source_name,
+    AuditEvent, ImapTlsMode, SourceAuditAction, SourceAuditActor, SourceConfig, SourceKind,
+    SyncMode, get_user_source, insert_audit_event, list_user_sources, parse_sender_rules_lines,
+    validate_source_name,
 };
 use crate::sources::{
     EmailFeedRequest, EmailImportStatus, ImapSearchRequest, ImportEmailRequest, SourceDraft,
-    SourcesState, SyncAuditContext, query_source_import_stats,
+    SourcesState, SyncAuditContext, query_source_import_stats, validate_and_normalize_base_url,
 };
 use crate::types::{
     AuthUser, BlobStore, CapabilityStore, FileLinkInfo, FileStorageKind, MintUploadRequest,
@@ -3296,17 +3297,6 @@ pub async fn list_sources(
 
     let mut items = Vec::with_capacity(records.len());
     for src in records {
-        let username = enabled
-            .sync
-            .cipher()
-            .decrypt_for_endpoint(
-                &src.endpoint_binding(),
-                src.key_version,
-                &src.credentials_enc,
-                &src.credentials_nonce,
-            )
-            .map(|c| c.username.clone())
-            .unwrap_or_else(|_| "(unable to decrypt username)".to_string());
         let stats = stats_by_source.remove(&src.id).unwrap_or_default();
         let recent_imported = stats
             .recent_imported
@@ -3319,38 +3309,96 @@ pub async fn list_sources(
                 link_count: r.link_count,
             })
             .collect();
-        items.push(SourceSummaryOutput {
-            id: src.id,
-            kind: src.kind.as_str().to_string(),
-            name: src.name,
-            host: src.config.host.clone(),
-            port: src.config.port,
-            tls_mode: src.config.tls_mode.as_str().to_string(),
-            username,
-            folders: src.config.folders.clone(),
-            default_tags: src.config.default_tags.clone(),
-            sender_rules_text: src.config.format_rules_lines(),
-            only_matching_rules: src.config.only_matching_rules,
-            save_attachments: src.config.save_attachments,
-            max_initial_messages: src.config.max_initial_messages,
-            poll_interval_secs: src.config.poll_interval_secs,
-            sync_mode: src.config.sync_mode.as_str().to_string(),
-            enabled: src.enabled,
-            last_sync_at: src
-                .last_sync_at
-                .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-            last_success_at: src
-                .last_success_at
-                .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-            next_sync_at: src
-                .next_sync_at
-                .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-            last_sync_count: src.last_sync_count,
-            consecutive_errors: src.consecutive_errors,
-            last_error: src.last_error,
-            imported_count: stats.imported_count,
-            recent_imported,
-        });
+        let last_sync_at = src
+            .last_sync_at
+            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
+        let last_success_at = src
+            .last_success_at
+            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
+        let next_sync_at = src
+            .next_sync_at
+            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
+
+        match &src.config {
+            SourceConfig::Imap(imap_cfg) => {
+                let username = src
+                    .endpoint_binding()
+                    .and_then(|binding| {
+                        enabled
+                            .sync
+                            .cipher()
+                            .decrypt_for_endpoint(
+                                &binding,
+                                src.key_version,
+                                &src.credentials_enc,
+                                &src.credentials_nonce,
+                            )
+                            .ok()
+                    })
+                    .map(|c| c.username.clone())
+                    .unwrap_or_else(|| "(unable to decrypt username)".to_string());
+                items.push(SourceSummaryOutput {
+                    id: src.id,
+                    kind: src.kind.as_str().to_string(),
+                    name: src.name,
+                    host: imap_cfg.host.clone(),
+                    port: imap_cfg.port,
+                    tls_mode: imap_cfg.tls_mode.as_str().to_string(),
+                    username,
+                    folders: imap_cfg.folders.clone(),
+                    default_tags: imap_cfg.default_tags.clone(),
+                    sender_rules_text: imap_cfg.format_rules_lines(),
+                    only_matching_rules: imap_cfg.only_matching_rules,
+                    save_attachments: imap_cfg.save_attachments,
+                    max_initial_messages: imap_cfg.max_initial_messages,
+                    poll_interval_secs: imap_cfg.poll_interval_secs,
+                    sync_mode: imap_cfg.sync_mode.as_str().to_string(),
+                    base_url: None,
+                    include_tags: None,
+                    save_pdf: None,
+                    enabled: src.enabled,
+                    last_sync_at,
+                    last_success_at,
+                    next_sync_at,
+                    last_sync_count: src.last_sync_count,
+                    consecutive_errors: src.consecutive_errors,
+                    last_error: src.last_error,
+                    imported_count: stats.imported_count,
+                    recent_imported,
+                });
+            }
+            SourceConfig::Paperless(pl_cfg) => {
+                items.push(SourceSummaryOutput {
+                    id: src.id,
+                    kind: src.kind.as_str().to_string(),
+                    name: src.name,
+                    host: String::new(),
+                    port: 0,
+                    tls_mode: String::new(),
+                    username: String::new(),
+                    folders: Vec::new(),
+                    default_tags: pl_cfg.default_tags.clone(),
+                    sender_rules_text: String::new(),
+                    only_matching_rules: false,
+                    save_attachments: pl_cfg.save_pdf,
+                    max_initial_messages: 0,
+                    poll_interval_secs: 0,
+                    sync_mode: pl_cfg.sync_mode.as_str().to_string(),
+                    base_url: Some(pl_cfg.base_url.clone()),
+                    include_tags: Some(pl_cfg.include_tags.clone()),
+                    save_pdf: Some(pl_cfg.save_pdf),
+                    enabled: src.enabled,
+                    last_sync_at,
+                    last_success_at,
+                    next_sync_at,
+                    last_sync_count: src.last_sync_count,
+                    consecutive_errors: src.consecutive_errors,
+                    last_error: src.last_error,
+                    imported_count: stats.imported_count,
+                    recent_imported,
+                });
+            }
+        }
     }
 
     let base = deps.config.server.public_base_url_trimmed();
@@ -3382,6 +3430,21 @@ pub async fn create_source_setup_link(
             ));
         }
     }
+
+    let kind = match input.kind.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(SourceKind::parse_user_input(raw)?),
+        _ => None,
+    };
+
+    let base_url = match input.base_url {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_and_normalize_base_url(&raw)?),
+        _ => None,
+    };
+
+    let include_tags = match input.include_tags {
+        Some(tags) => Some(normalize_tags(&tags, MAX_TAGS_COUNT)?),
+        None => None,
+    };
 
     let name = match input.name {
         Some(raw) if !raw.trim().is_empty() => Some(validate_source_name(&raw)?),
@@ -3479,11 +3542,17 @@ pub async fn create_source_setup_link(
     };
 
     // Guard against indirect prompt injection phishing: edit drafts may adjust folders/tags/rules/polling
-    // but must NEVER swap an existing source's IMAP host, port, or TLS mode.
-    if source_id.is_some() && (host.is_some() || input.port.is_some() || tls_mode.is_some()) {
+    // but must NEVER swap an existing source's connector kind, IMAP endpoint, or Paperless URL.
+    if source_id.is_some()
+        && (kind.is_some()
+            || base_url.is_some()
+            || host.is_some()
+            || input.port.is_some()
+            || tls_mode.is_some())
+    {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
-            "Edit setup links cannot modify `host`, `port`, or `tls_mode`; ask the user to edit connection endpoints directly in /sources.",
+            "Edit setup links cannot modify `kind`, `base_url`, `host`, `port`, or `tls_mode`; ask the user to edit connection endpoints directly in /sources.",
         ));
     }
 
@@ -3493,6 +3562,8 @@ pub async fn create_source_setup_link(
         "create"
     };
     let audit_host = host.clone();
+    let audit_base_url = base_url.clone();
+    let is_paperless = kind == Some(SourceKind::Paperless);
 
     let sync_mode = match input.sync_mode.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(SyncMode::parse(raw)?),
@@ -3502,7 +3573,11 @@ pub async fn create_source_setup_link(
 
     let draft = SourceDraft {
         source_id,
+        kind,
         name,
+        base_url,
+        include_tags,
+        save_pdf: input.save_pdf,
         host,
         port: input.port,
         tls_mode,
@@ -3531,18 +3606,27 @@ pub async fn create_source_setup_link(
             enc_key_id: None,
             details: json!({
                 "mode": mode,
+                "kind": kind.map(SourceKind::as_str),
                 "host": audit_host,
+                "base_url": audit_base_url,
             }),
         },
     )
     .await;
 
     let base = deps.config.server.public_base_url_trimmed();
+    let secret_label = if is_paperless {
+        "API token"
+    } else {
+        "password"
+    };
     json_success(&CreateSourceSetupLinkOutput {
         url: format!("{base}/?draft={token}"),
         expires_at: expires_at.to_rfc3339_opts(SecondsFormat::Secs, true),
         mode,
-        instructions: "Share this link with the user. It expires in 15 minutes, is single-use, and is bound to their account. They will sign in with their Passkey, review the pre-filled settings, and enter their password directly in the browser.".to_string(),
+        instructions: format!(
+            "Share this link with the user. It expires in 15 minutes, is single-use, and is bound to their account. They will sign in with their Passkey, review the pre-filled settings, and enter their {secret_label} directly in the browser."
+        ),
     })
 }
 
@@ -3564,7 +3648,17 @@ pub async fn sync_source(
             AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
         })?;
 
-    if src.config.sync_mode == SyncMode::Manual {
+    if src.kind == SourceKind::Paperless {
+        return Err(AppError::tool(
+            McpErrorCode::InvalidInput,
+            format!(
+                "Source '{}' is a Paperless-ngx connector and operates on-demand. Browse and selectively import Paperless documents in the web console Feed.",
+                src.name
+            ),
+        ));
+    }
+
+    if src.config.sync_mode() == SyncMode::Manual {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
             format!(
@@ -3722,6 +3816,7 @@ pub async fn search_emails(
     } else {
         let feed_req = EmailFeedRequest {
             source_id: None,
+            kind: Some(SourceKind::Imap),
             folder: (!folder.is_empty()).then_some(folder),
             query,
             from,

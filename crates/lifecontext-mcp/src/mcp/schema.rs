@@ -909,6 +909,12 @@ pub struct SourceSummaryOutput {
     pub max_initial_messages: u32,
     pub poll_interval_secs: u64,
     pub sync_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save_pdf: Option<bool>,
     pub enabled: bool,
     pub last_sync_at: Option<String>,
     pub last_success_at: Option<String>,
@@ -933,9 +939,21 @@ pub struct CreateSourceSetupLinkInput {
     /// Optional existing source UUID to pre-fill for editing (must belong to the calling user).
     #[serde(default)]
     pub source_id: Option<String>,
-    /// Human-friendly source name (e.g. "Personal Gmail").
+    /// Connector kind: `"imap"` (default) or `"paperless"`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Human-friendly source name (e.g. "Personal Gmail" or "Home Paperless").
     #[serde(default)]
     pub name: Option<String>,
+    /// Paperless-ngx server URL (e.g. "https://paperless.example.com"). Only for `kind = "paperless"`.
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Optional Paperless-ngx tag filter (only show documents matching any of these tags).
+    #[serde(default)]
+    pub include_tags: Option<Vec<String>>,
+    /// Whether to save an inline PDF copy into `vault.files` by default for Paperless imports (default false: zero-copy `paperless:doc/<id>` reference).
+    #[serde(default)]
+    pub save_pdf: Option<bool>,
     /// IMAP hostname (e.g. "imap.gmail.com", "imap.fastmail.com", "imap.mail.me.com").
     #[serde(default)]
     pub host: Option<String>,

@@ -15,7 +15,7 @@ use sqlx::{Connection as _, Row};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
-use crate::crypto::{ImapCredentials, SourceCipher};
+use crate::crypto::{ImapCredentials, PaperlessCredentials, SourceCipher};
 use crate::email::{
     AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, PreparedEmailItem,
     compute_external_key, compute_external_key_from_message_id, parse_rfc5322,
@@ -25,11 +25,18 @@ use crate::email::{
 use crate::imap::{
     ImapSearchHit, ImapSearchRequest, ImapTransport, LiveImapTransport, normalize_imap_folder,
 };
+use crate::paperless::{
+    LivePaperlessTransport, PaperlessDocumentSummary, PaperlessTestResult, PaperlessTransport,
+    prepare_paperless_item_for_import,
+};
 use crate::store::{
-    self, AuditEvent, SourceAuditAction, SourceAuditActor, SourceKind, SourceRecord,
-    get_enabled_source_for_sync, get_imap_cursor, get_user_source, insert_audit_event,
-    list_all_enabled_sources, list_dismissed_keys, list_due_sources, list_user_sources,
-    record_sync_error, record_sync_success, undismiss_email, upsert_imap_cursor,
+    self, AuditEvent, PaperlessSourceConfig, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
+    SourceConfig, SourceKind, SourceRecord, dismiss_triage_key_with_audit,
+    format_paperless_external_key, format_paperless_external_uri, get_enabled_source_for_sync,
+    get_imap_cursor, get_user_source, insert_audit_event, list_all_enabled_sources,
+    list_dismissed_keys, list_due_sources, list_user_sources, record_sync_error,
+    record_sync_success, undismiss_email, undismiss_triage_key, undismiss_triage_key_with_audit,
+    upsert_imap_cursor, validate_paperless_doc_id,
 };
 
 const MAX_INLINE_BYTEA_BYTES: u64 = 26_214_400;
@@ -114,10 +121,11 @@ pub struct SearchEmailsOutcome {
     pub messages: Vec<SearchEmailHit>,
 }
 
-/// Request parameters for `SourceSyncEngine::fetch_email_feed`.
+/// Request parameters for `SourceSyncEngine::fetch_email_feed` / `fetch_sources_feed`.
 #[derive(Clone, Default)]
 pub struct EmailFeedRequest {
     pub source_id: Option<Uuid>,
+    pub kind: Option<SourceKind>,
     pub folder: Option<String>,
     pub query: Option<String>,
     pub from: Option<String>,
@@ -133,6 +141,7 @@ impl std::fmt::Debug for EmailFeedRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EmailFeedRequest")
             .field("source_id", &self.source_id)
+            .field("kind", &self.kind)
             .field("folder", &self.folder)
             .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
             .field("from", &self.from.as_ref().map(|_| "[REDACTED]"))
@@ -151,6 +160,7 @@ impl std::fmt::Debug for EmailFeedRequest {
 pub struct EmailFeedSourceStatus {
     pub source_id: Uuid,
     pub source_name: String,
+    pub kind: SourceKind,
     pub folder: String,
     pub uidvalidity: u32,
     pub ok: bool,
@@ -169,11 +179,12 @@ pub struct EmailFeedCounts {
     pub total: usize,
 }
 
-/// One unified email feed row (all `SearchEmailHit` fields plus source/folder context).
+/// One unified feed row across IMAP email and Paperless-ngx connectors.
 #[derive(Debug, Clone, Serialize)]
 pub struct EmailFeedHit {
     pub source_id: Uuid,
     pub source_name: String,
+    pub kind: SourceKind,
     pub folder: String,
     pub uidvalidity: u32,
     pub uid: u32,
@@ -189,6 +200,20 @@ pub struct EmailFeedHit {
     pub import_status: EmailImportStatus,
     pub existing_item_id: Option<Uuid>,
     pub existing_space: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correspondent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paperless_tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_file_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_serial_number: Option<i64>,
 }
 
 /// Unified multi-mailbox live email feed response returned by `SourceSyncEngine::fetch_email_feed`.
@@ -295,6 +320,68 @@ pub struct ImportEmailOutcome {
     pub external_key: String,
     pub attachments_saved: u32,
     pub link_added: bool,
+}
+
+/// Read-only preview returned by `SourceSyncEngine::preview_paperless_document` (zero DB writes).
+#[derive(Debug, Clone, Serialize)]
+pub struct PaperlessPreviewOutcome {
+    pub source_id: Uuid,
+    pub source_name: String,
+    pub doc_id: u64,
+    pub title: String,
+    pub correspondent: Option<String>,
+    pub document_type: Option<String>,
+    pub tags: Vec<String>,
+    pub created: Option<DateTime<Utc>>,
+    pub archive_serial_number: Option<i64>,
+    pub original_file_name: Option<String>,
+    pub external_key: String,
+    pub external_uri: String,
+    pub default_save_pdf: bool,
+    pub import_status: EmailImportStatus,
+    pub existing_item_id: Option<Uuid>,
+    pub existing_space: Option<String>,
+    pub content: String,
+    pub content_total_chars: usize,
+    pub content_truncated: bool,
+}
+
+/// Input parameters for `SourceSyncEngine::import_paperless_document`.
+#[derive(Debug, Clone)]
+pub struct ImportPaperlessRequest {
+    pub source_id: Uuid,
+    pub doc_id: u64,
+    pub space: Option<String>,
+    pub title: Option<String>,
+    pub tags: Vec<String>,
+    pub save_pdf: Option<bool>,
+    pub link_to_id: Option<Uuid>,
+    pub link_relation: Option<String>,
+    pub link_note: Option<String>,
+    pub reason: String,
+}
+
+/// Result returned by `SourceSyncEngine::import_paperless_document`.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportPaperlessOutcome {
+    pub outcome: ImportEmailStatus,
+    pub item_id: Uuid,
+    pub space: String,
+    pub title: String,
+    pub external_key: String,
+    pub external_uri: String,
+    pub pdf_saved: bool,
+    pub attachments_saved: u32,
+    pub link_added: bool,
+}
+
+/// Result returned by `SourceSyncEngine::dismiss_paperless_document` / `undismiss_paperless_document`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PaperlessTriageOutcome {
+    pub source_id: Uuid,
+    pub doc_id: u64,
+    pub external_key: String,
+    pub import_status: EmailImportStatus,
 }
 
 /// Summary of one recently imported email returned by `query_source_import_stats`.
@@ -450,6 +537,7 @@ struct UpsertEmailResult {
 struct FeedCacheKey {
     owner_role: String,
     source_id: Option<Uuid>,
+    kind: Option<SourceKind>,
     folder: Option<String>,
     query: Option<String>,
     from: Option<String>,
@@ -460,16 +548,40 @@ struct FeedCacheKey {
     limit: usize,
 }
 
-/// Raw IMAP header hit stored inside the bounded in-memory feed cache (never bodies, credentials,
+#[derive(Debug, Clone)]
+enum RawFeedHitPayload {
+    Imap {
+        folder: String,
+        uidvalidity: u32,
+        hit: ImapSearchHit,
+    },
+    Paperless(PaperlessDocumentSummary),
+}
+
+/// Raw feed header hit stored inside the bounded in-memory feed cache (never bodies, credentials,
 /// or stale `import_status` annotations).
 #[derive(Debug, Clone)]
 struct RawFeedHit {
     source_id: Uuid,
     source_name: String,
-    folder: String,
-    uidvalidity: u32,
-    hit: ImapSearchHit,
+    payload: RawFeedHitPayload,
     external_key: Option<String>,
+}
+
+impl RawFeedHit {
+    fn date(&self) -> Option<DateTime<Utc>> {
+        match &self.payload {
+            RawFeedHitPayload::Imap { hit, .. } => hit.date,
+            RawFeedHitPayload::Paperless(doc) => doc.created,
+        }
+    }
+
+    fn sort_id(&self) -> u64 {
+        match &self.payload {
+            RawFeedHitPayload::Imap { hit, .. } => u64::from(hit.uid),
+            RawFeedHitPayload::Paperless(doc) => doc.doc_id,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -597,13 +709,14 @@ impl FeedHeaderCache {
     }
 }
 
-/// Coordinates per-user IMAP email syncing into each user's private space (`space = owner_role`).
+/// Coordinates per-user connector syncing and on-demand feeds/imports (IMAP & Paperless-ngx).
 pub struct SourceSyncEngine {
     config: Arc<Config>,
     pools: DbPools,
     blobs: Arc<dyn BlobStore>,
     cipher: Arc<SourceCipher>,
     transport: Arc<dyn ImapTransport>,
+    paperless: Arc<dyn PaperlessTransport>,
     in_flight: Mutex<HashSet<Uuid>>,
     feed_cache: Mutex<FeedHeaderCache>,
     wake: Notify,
@@ -616,7 +729,14 @@ impl SourceSyncEngine {
         blobs: Arc<dyn BlobStore>,
         cipher: Arc<SourceCipher>,
     ) -> Self {
-        Self::with_transport(config, pools, blobs, cipher, Arc::new(LiveImapTransport))
+        Self::with_transports(
+            config,
+            pools,
+            blobs,
+            cipher,
+            Arc::new(LiveImapTransport),
+            Arc::new(LivePaperlessTransport),
+        )
     }
 
     pub fn with_transport(
@@ -626,12 +746,31 @@ impl SourceSyncEngine {
         cipher: Arc<SourceCipher>,
         transport: Arc<dyn ImapTransport>,
     ) -> Self {
+        Self::with_transports(
+            config,
+            pools,
+            blobs,
+            cipher,
+            transport,
+            Arc::new(LivePaperlessTransport),
+        )
+    }
+
+    pub fn with_transports(
+        config: Arc<Config>,
+        pools: DbPools,
+        blobs: Arc<dyn BlobStore>,
+        cipher: Arc<SourceCipher>,
+        transport: Arc<dyn ImapTransport>,
+        paperless: Arc<dyn PaperlessTransport>,
+    ) -> Self {
         Self {
             config,
             pools,
             blobs,
             cipher,
             transport,
+            paperless,
             in_flight: Mutex::new(HashSet::new()),
             feed_cache: Mutex::new(FeedHeaderCache::new(
                 FEED_CACHE_TTL,
@@ -642,7 +781,7 @@ impl SourceSyncEngine {
         }
     }
 
-    /// Purge all cached raw IMAP header entries for `owner_role` (called on logout and source changes).
+    /// Purge all cached raw header entries for `owner_role` (called on logout and source changes).
     pub fn invalidate_feed_cache(&self, owner_role: &str) {
         let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
         cache.invalidate_owner(owner_role);
@@ -650,6 +789,10 @@ impl SourceSyncEngine {
 
     pub fn transport(&self) -> &dyn ImapTransport {
         self.transport.as_ref()
+    }
+
+    pub fn paperless(&self) -> &dyn PaperlessTransport {
+        self.paperless.as_ref()
     }
 
     pub fn cipher(&self) -> &Arc<SourceCipher> {
@@ -838,7 +981,7 @@ impl SourceSyncEngine {
                         self.pools.main_pool(),
                         source.id,
                         outcome.imported_items,
-                        source.config.poll_interval_secs,
+                        source.config.poll_interval_secs(),
                     )
                     .await;
                 }
@@ -871,7 +1014,7 @@ impl SourceSyncEngine {
                 let _ = record_sync_error(
                     self.pools.main_pool(),
                     source.id,
-                    source.config.poll_interval_secs,
+                    source.config.poll_interval_secs(),
                     source.consecutive_errors,
                     &full_err,
                 )
@@ -904,11 +1047,17 @@ impl SourceSyncEngine {
         source: &SourceRecord,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<(SyncOutcome, bool)> {
-        match source.kind {
-            SourceKind::Imap => {}
-        }
+        let SourceConfig::Imap(imap_cfg) = &source.config else {
+            return Err(anyhow!(
+                "source {:?} ({}) operates on-demand and does not support background IMAP sync",
+                source.name,
+                source.kind.as_str()
+            ));
+        };
 
-        let binding = source.endpoint_binding();
+        let binding = source
+            .endpoint_binding()
+            .ok_or_else(|| anyhow!("missing IMAP endpoint binding for source {:?}", source.name))?;
         let creds = self.cipher.decrypt_for_endpoint(
             &binding,
             source.key_version,
@@ -934,7 +1083,7 @@ impl SourceSyncEngine {
             .min(self.config.sources.max_message_bytes as u64);
 
         let mut interrupted = false;
-        for folder in &source.config.folders {
+        for folder in &imap_cfg.folders {
             if shutdown.is_some_and(|s| *s.borrow()) {
                 tracing::info!(
                     source_id = %source.id,
@@ -952,7 +1101,7 @@ impl SourceSyncEngine {
             let fetched = self
                 .transport
                 .fetch_folder(
-                    &source.config,
+                    imap_cfg,
                     &creds,
                     folder,
                     cursor.as_ref(),
@@ -988,7 +1137,7 @@ impl SourceSyncEngine {
 
                 let raw_bytes = msg.raw_rfc822;
                 let raw_len = raw_bytes.len();
-                let save_attachments = source.config.save_attachments;
+                let save_attachments = imap_cfg.save_attachments;
                 let parsed = tokio::task::spawn_blocking(move || {
                     parse_rfc5322(&raw_bytes, save_attachments, max_attachment_bytes)
                 })
@@ -1001,7 +1150,7 @@ impl SourceSyncEngine {
                         &source.name,
                         &creds.username,
                         folder,
-                        &source.config,
+                        imap_cfg,
                         parsed,
                     ) {
                         let upsert = self
@@ -1286,11 +1435,22 @@ impl SourceSyncEngine {
             .await
     }
 
+    /// Test Paperless-ngx API connectivity and return document count + tags.
+    pub async fn test_paperless_connection(
+        &self,
+        cfg: &PaperlessSourceConfig,
+        creds: &PaperlessCredentials,
+    ) -> Result<PaperlessTestResult, AppError> {
+        self.paperless
+            .test_connection(cfg, creds, &self.config.sources.allowed_private_hosts)
+            .await
+    }
+
     async fn load_enabled_user_source(
         &self,
         auth: &AuthUser,
         source_id: Uuid,
-    ) -> Result<(SourceRecord, ImapCredentials), AppError> {
+    ) -> Result<(SourceRecord, store::ImapSourceConfig, ImapCredentials), AppError> {
         let Some(source) =
             get_user_source(self.pools.main_pool(), auth.db_role.as_str(), source_id).await?
         else {
@@ -1299,13 +1459,21 @@ impl SourceSyncEngine {
                 "Email source not found.",
             ));
         };
+        let Some(imap_cfg) = source.imap_config().cloned() else {
+            return Err(AppError::tool(
+                McpErrorCode::InvalidInput,
+                "Source is not an IMAP email connector.",
+            ));
+        };
         if !source.enabled {
             return Err(AppError::tool(
                 McpErrorCode::InvalidInput,
                 "Email source is disabled; enable it in /sources before accessing emails.",
             ));
         }
-        let binding = source.endpoint_binding();
+        let binding = source
+            .endpoint_binding()
+            .ok_or_else(|| AppError::Internal(anyhow!("missing IMAP endpoint binding")))?;
         let creds = self
             .cipher
             .decrypt_for_endpoint(
@@ -1318,7 +1486,50 @@ impl SourceSyncEngine {
                 tracing::error!(error = %e, source_id = %source.id, "failed decrypting source credentials");
                 AppError::Internal(anyhow!("Failed decrypting source credentials."))
             })?;
-        Ok((source, creds))
+        Ok((source, imap_cfg, creds))
+    }
+
+    async fn load_enabled_paperless_source(
+        &self,
+        auth: &AuthUser,
+        source_id: Uuid,
+    ) -> Result<(SourceRecord, PaperlessSourceConfig, PaperlessCredentials), AppError> {
+        let Some(source) =
+            get_user_source(self.pools.main_pool(), auth.db_role.as_str(), source_id).await?
+        else {
+            return Err(AppError::tool(
+                McpErrorCode::NotFound,
+                "Paperless source not found.",
+            ));
+        };
+        let Some(pl_cfg) = source.paperless_config().cloned() else {
+            return Err(AppError::tool(
+                McpErrorCode::InvalidInput,
+                "Source is not a Paperless-ngx connector.",
+            ));
+        };
+        if !source.enabled {
+            return Err(AppError::tool(
+                McpErrorCode::InvalidInput,
+                "Paperless source is paused; enable it in Settings before accessing documents.",
+            ));
+        }
+        let binding = source
+            .paperless_endpoint_binding()
+            .ok_or_else(|| AppError::Internal(anyhow!("missing Paperless endpoint binding")))?;
+        let creds = self
+            .cipher
+            .decrypt_paperless_for_endpoint(
+                &binding,
+                source.key_version,
+                &source.credentials_enc,
+                &source.credentials_nonce,
+            )
+            .map_err(|e| {
+                tracing::error!(error = %e, source_id = %source.id, "failed decrypting Paperless credentials");
+                AppError::Internal(anyhow!("Failed decrypting Paperless credentials."))
+            })?;
+        Ok((source, pl_cfg, creds))
     }
 
     /// Batch-lookup caller-visible `context.items` (1 `with_user_tx`) and per-user
@@ -1389,12 +1600,21 @@ impl SourceSyncEngine {
         Ok(status)
     }
 
-    /// Unified multi-source live email feed (`POST /api/sources/feed`).
+    /// Unified multi-connector live feed (`POST /api/sources/feed`).
+    pub async fn fetch_sources_feed(
+        &self,
+        auth: &AuthUser,
+        req: &EmailFeedRequest,
+    ) -> Result<EmailFeedOutcome, AppError> {
+        self.fetch_email_feed(auth, req).await
+    }
+
+    /// Unified multi-source live feed (`POST /api/sources/feed`) across IMAP and Paperless-ngx.
     ///
-    /// - Caches **raw IMAP headers only** in a bounded, tenant-isolated 45s TTL cache
+    /// - Caches **raw headers/summaries only** in a bounded, tenant-isolated 45s TTL cache
     ///   (skipped on partial source failure; bypassed when `req.refresh == true`).
     /// - Always runs fresh batch annotation from Postgres (`context.items` + `ingest.email_triage`)
-    ///   on every call (cache hit or miss) so MCP imports, archives, and dismiss/undismiss
+    ///   on every call (cache hit or miss) so imports, archives, and dismiss/undismiss
     ///   are reflected with zero staleness.
     /// - Performs ZERO database writes.
     pub async fn fetch_email_feed(
@@ -1446,26 +1666,28 @@ impl SourceSyncEngine {
             let Some(src) =
                 get_user_source(self.pools.main_pool(), auth.db_role.as_str(), source_id).await?
             else {
-                return Err(AppError::tool(
-                    McpErrorCode::NotFound,
-                    "Email source not found.",
-                ));
+                return Err(AppError::tool(McpErrorCode::NotFound, "Source not found."));
             };
-            if !src.enabled {
-                let folder = resolve_search_folder(
-                    norm_folder.as_deref().unwrap_or(""),
-                    &src.config.folders,
-                );
+            if req.kind.is_some_and(|k| k != src.kind) {
+                Vec::new()
+            } else if !src.enabled {
+                let folder = match &src.config {
+                    SourceConfig::Imap(cfg) => {
+                        resolve_search_folder(norm_folder.as_deref().unwrap_or(""), &cfg.folders)
+                    }
+                    SourceConfig::Paperless(_) => String::new(),
+                };
                 return Ok(EmailFeedOutcome {
                     cached: false,
                     sources: vec![EmailFeedSourceStatus {
                         source_id: src.id,
                         source_name: src.name,
+                        kind: src.kind,
                         folder,
                         uidvalidity: 0,
                         ok: false,
                         error: Some(
-                            "Source is paused; enable it in Settings to browse live mail."
+                            "Source is paused; enable it in Settings to browse live items."
                                 .to_string(),
                         ),
                         hit_count: 0,
@@ -1476,13 +1698,14 @@ impl SourceSyncEngine {
                     next_before: None,
                     has_more: false,
                 });
+            } else {
+                vec![src]
             }
-            vec![src]
         } else {
             list_user_sources(self.pools.main_pool(), auth.db_role.as_str())
                 .await?
                 .into_iter()
-                .filter(|s| s.enabled && s.kind == SourceKind::Imap)
+                .filter(|s| s.enabled && req.kind.is_none_or(|k| s.kind == k))
                 .collect()
         };
 
@@ -1500,6 +1723,7 @@ impl SourceSyncEngine {
         let cache_key = FeedCacheKey {
             owner_role: auth.db_role.as_str().to_string(),
             source_id: req.source_id,
+            kind: req.kind,
             folder: norm_folder.clone(),
             query: norm_query.clone(),
             from: norm_from.clone(),
@@ -1542,121 +1766,299 @@ impl SourceSyncEngine {
             let per_source_results: Vec<(EmailFeedSourceStatus, Vec<RawFeedHit>, bool)> =
                 futures_util::stream::iter(selected_sources)
                     .map(|src| async move {
-                        let folder =
-                            resolve_search_folder(folder_opt.unwrap_or(""), &src.config.folders);
-                        let binding = src.endpoint_binding();
-                        let creds = match self.cipher.decrypt_for_endpoint(
-                            &binding,
-                            src.key_version,
-                            &src.credentials_enc,
-                            &src.credentials_nonce,
-                        ) {
-                            Ok(c) => c,
-                            Err(err) => {
-                                tracing::warn!(
-                                    source_id = %src.id,
-                                    owner_role = %auth.db_role,
-                                    error = %err,
-                                    "feed skipped source due to credential decryption error"
+                        match &src.config {
+                            SourceConfig::Imap(imap_cfg) => {
+                                let folder = resolve_search_folder(
+                                    folder_opt.unwrap_or(""),
+                                    &imap_cfg.folders,
                                 );
-                                return (
-                                    EmailFeedSourceStatus {
-                                        source_id: src.id,
-                                        source_name: src.name,
-                                        folder,
-                                        uidvalidity: 0,
-                                        ok: false,
-                                        error: Some(
-                                            "Unable to unlock saved mailbox credentials."
-                                                .to_string(),
-                                        ),
-                                        hit_count: 0,
-                                        new_count: 0,
-                                    },
-                                    Vec::new(),
-                                    false,
-                                );
-                            }
-                        };
-
-                        let search_req = ImapSearchRequest {
-                            folder: folder.clone(),
-                            query: query_opt.map(str::to_string),
-                            from: from_opt.map(str::to_string),
-                            subject: subject_opt.map(str::to_string),
-                            since: since_opt,
-                            before: before_opt,
-                            unseen_only,
-                            limit: per_source_limit,
-                        };
-
-                        match self
-                            .transport
-                            .search_messages(
-                                &src.config,
-                                &creds,
-                                &search_req,
-                                &self.config.sources.allowed_private_hosts,
-                            )
-                            .await
-                        {
-                            Ok(raw) => {
-                                let source_has_more = raw.total_matches > raw.messages.len();
-                                let hit_count = raw.messages.len();
-                                let raw_hits: Vec<RawFeedHit> = raw
-                                    .messages
-                                    .into_iter()
-                                    .map(|hit| {
-                                        let external_key =
-                                            hit.message_id.as_deref().and_then(|m| {
-                                                compute_external_key_from_message_id(src.id, m)
-                                            });
-                                        RawFeedHit {
+                                let Some(binding) = src.endpoint_binding() else {
+                                    return (
+                                        EmailFeedSourceStatus {
                                             source_id: src.id,
-                                            source_name: src.name.clone(),
-                                            folder: raw.folder.clone(),
-                                            uidvalidity: raw.uidvalidity,
-                                            hit,
-                                            external_key,
-                                        }
-                                    })
-                                    .collect();
-                                (
-                                    EmailFeedSourceStatus {
-                                        source_id: src.id,
-                                        source_name: src.name,
-                                        folder: raw.folder,
-                                        uidvalidity: raw.uidvalidity,
-                                        ok: true,
-                                        error: None,
-                                        hit_count,
-                                        new_count: 0,
-                                    },
-                                    raw_hits,
-                                    source_has_more,
-                                )
+                                            source_name: src.name,
+                                            kind: SourceKind::Imap,
+                                            folder,
+                                            uidvalidity: 0,
+                                            ok: false,
+                                            error: Some(
+                                                "Unable to unlock saved mailbox credentials."
+                                                    .to_string(),
+                                            ),
+                                            hit_count: 0,
+                                            new_count: 0,
+                                        },
+                                        Vec::new(),
+                                        false,
+                                    );
+                                };
+                                let creds = match self.cipher.decrypt_for_endpoint(
+                                    &binding,
+                                    src.key_version,
+                                    &src.credentials_enc,
+                                    &src.credentials_nonce,
+                                ) {
+                                    Ok(c) => c,
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            source_id = %src.id,
+                                            owner_role = %auth.db_role,
+                                            error = %err,
+                                            "feed skipped IMAP source due to credential decryption error"
+                                        );
+                                        return (
+                                            EmailFeedSourceStatus {
+                                                source_id: src.id,
+                                                source_name: src.name,
+                                                kind: SourceKind::Imap,
+                                                folder,
+                                                uidvalidity: 0,
+                                                ok: false,
+                                                error: Some(
+                                                    "Unable to unlock saved mailbox credentials."
+                                                        .to_string(),
+                                                ),
+                                                hit_count: 0,
+                                                new_count: 0,
+                                            },
+                                            Vec::new(),
+                                            false,
+                                        );
+                                    }
+                                };
+
+                                let search_req = ImapSearchRequest {
+                                    folder: folder.clone(),
+                                    query: query_opt.map(str::to_string),
+                                    from: from_opt.map(str::to_string),
+                                    subject: subject_opt.map(str::to_string),
+                                    since: since_opt,
+                                    before: before_opt,
+                                    unseen_only,
+                                    limit: per_source_limit,
+                                };
+
+                                match self
+                                    .transport
+                                    .search_messages(
+                                        imap_cfg,
+                                        &creds,
+                                        &search_req,
+                                        &self.config.sources.allowed_private_hosts,
+                                    )
+                                    .await
+                                {
+                                    Ok(raw) => {
+                                        let source_has_more =
+                                            raw.total_matches > raw.messages.len();
+                                        let hit_count = raw.messages.len();
+                                        let raw_hits: Vec<RawFeedHit> = raw
+                                            .messages
+                                            .into_iter()
+                                            .map(|hit| {
+                                                let external_key =
+                                                    hit.message_id.as_deref().and_then(|m| {
+                                                        compute_external_key_from_message_id(
+                                                            src.id, m,
+                                                        )
+                                                    });
+                                                RawFeedHit {
+                                                    source_id: src.id,
+                                                    source_name: src.name.clone(),
+                                                    payload: RawFeedHitPayload::Imap {
+                                                        folder: raw.folder.clone(),
+                                                        uidvalidity: raw.uidvalidity,
+                                                        hit,
+                                                    },
+                                                    external_key,
+                                                }
+                                            })
+                                            .collect();
+                                        (
+                                            EmailFeedSourceStatus {
+                                                source_id: src.id,
+                                                source_name: src.name,
+                                                kind: SourceKind::Imap,
+                                                folder: raw.folder,
+                                                uidvalidity: raw.uidvalidity,
+                                                ok: true,
+                                                error: None,
+                                                hit_count,
+                                                new_count: 0,
+                                            },
+                                            raw_hits,
+                                            source_has_more,
+                                        )
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            source_id = %src.id,
+                                            owner_role = %auth.db_role,
+                                            error = %err,
+                                            "feed IMAP source fetch failed"
+                                        );
+                                        (
+                                            EmailFeedSourceStatus {
+                                                source_id: src.id,
+                                                source_name: src.name,
+                                                kind: SourceKind::Imap,
+                                                folder,
+                                                uidvalidity: 0,
+                                                ok: false,
+                                                error: Some(sanitize_feed_source_error(&err)),
+                                                hit_count: 0,
+                                                new_count: 0,
+                                            },
+                                            Vec::new(),
+                                            false,
+                                        )
+                                    }
+                                }
                             }
-                            Err(err) => {
-                                tracing::warn!(
-                                    source_id = %src.id,
-                                    owner_role = %auth.db_role,
-                                    error = %err,
-                                    "feed IMAP source fetch failed"
-                                );
-                                (
-                                    EmailFeedSourceStatus {
-                                        source_id: src.id,
-                                        source_name: src.name,
-                                        folder,
-                                        uidvalidity: 0,
-                                        ok: false,
-                                        error: Some(sanitize_feed_source_error(&err)),
-                                        hit_count: 0,
-                                        new_count: 0,
-                                    },
-                                    Vec::new(),
-                                    false,
-                                )
+                            SourceConfig::Paperless(pl_cfg) => {
+                                let Some(binding) = src.paperless_endpoint_binding() else {
+                                    return (
+                                        EmailFeedSourceStatus {
+                                            source_id: src.id,
+                                            source_name: src.name,
+                                            kind: SourceKind::Paperless,
+                                            folder: String::new(),
+                                            uidvalidity: 0,
+                                            ok: false,
+                                            error: Some(
+                                                "Unable to unlock saved Paperless credentials."
+                                                    .to_string(),
+                                            ),
+                                            hit_count: 0,
+                                            new_count: 0,
+                                        },
+                                        Vec::new(),
+                                        false,
+                                    );
+                                };
+                                let creds = match self.cipher.decrypt_paperless_for_endpoint(
+                                    &binding,
+                                    src.key_version,
+                                    &src.credentials_enc,
+                                    &src.credentials_nonce,
+                                ) {
+                                    Ok(c) => c,
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            source_id = %src.id,
+                                            owner_role = %auth.db_role,
+                                            error = %err,
+                                            "feed skipped Paperless source due to credential decryption error"
+                                        );
+                                        return (
+                                            EmailFeedSourceStatus {
+                                                source_id: src.id,
+                                                source_name: src.name,
+                                                kind: SourceKind::Paperless,
+                                                folder: String::new(),
+                                                uidvalidity: 0,
+                                                ok: false,
+                                                error: Some(
+                                                    "Unable to unlock saved Paperless credentials."
+                                                        .to_string(),
+                                                ),
+                                                hit_count: 0,
+                                                new_count: 0,
+                                            },
+                                            Vec::new(),
+                                            false,
+                                        );
+                                    }
+                                };
+
+                                match self
+                                    .paperless
+                                    .list_documents(
+                                        pl_cfg,
+                                        &creds,
+                                        query_opt,
+                                        per_source_limit,
+                                        &self.config.sources.allowed_private_hosts,
+                                    )
+                                    .await
+                                {
+                                    Ok(list) => {
+                                        let filtered: Vec<PaperlessDocumentSummary> = list
+                                            .documents
+                                            .into_iter()
+                                            .filter(|doc| {
+                                                if let Some(since) = since_opt
+                                                    && doc
+                                                        .created
+                                                        .is_some_and(|dt| dt.date_naive() < since)
+                                                {
+                                                    return false;
+                                                }
+                                                if let Some(before) = before_opt
+                                                    && doc
+                                                        .created
+                                                        .is_some_and(|dt| dt.date_naive() >= before)
+                                                {
+                                                    return false;
+                                                }
+                                                true
+                                            })
+                                            .collect();
+                                        let hit_count = filtered.len();
+                                        let raw_hits: Vec<RawFeedHit> = filtered
+                                            .into_iter()
+                                            .map(|doc| {
+                                                let external_key = format_paperless_external_key(
+                                                    src.id, doc.doc_id,
+                                                );
+                                                RawFeedHit {
+                                                    source_id: src.id,
+                                                    source_name: src.name.clone(),
+                                                    payload: RawFeedHitPayload::Paperless(doc),
+                                                    external_key: Some(external_key),
+                                                }
+                                            })
+                                            .collect();
+                                        (
+                                            EmailFeedSourceStatus {
+                                                source_id: src.id,
+                                                source_name: src.name,
+                                                kind: SourceKind::Paperless,
+                                                folder: String::new(),
+                                                uidvalidity: 0,
+                                                ok: true,
+                                                error: None,
+                                                hit_count,
+                                                new_count: 0,
+                                            },
+                                            raw_hits,
+                                            list.has_more,
+                                        )
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            source_id = %src.id,
+                                            owner_role = %auth.db_role,
+                                            error = %err,
+                                            "feed Paperless source fetch failed"
+                                        );
+                                        (
+                                            EmailFeedSourceStatus {
+                                                source_id: src.id,
+                                                source_name: src.name,
+                                                kind: SourceKind::Paperless,
+                                                folder: String::new(),
+                                                uidvalidity: 0,
+                                                ok: false,
+                                                error: Some(sanitize_paperless_feed_error(&err)),
+                                                hit_count: 0,
+                                                new_count: 0,
+                                            },
+                                            Vec::new(),
+                                            false,
+                                        )
+                                    }
+                                }
                             }
                         }
                     })
@@ -1740,13 +2142,13 @@ impl SourceSyncEngine {
         source_id: Uuid,
         req: &ImapSearchRequest,
     ) -> Result<SearchEmailsOutcome, AppError> {
-        let (source, creds) = self.load_enabled_user_source(auth, source_id).await?;
+        let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, source_id).await?;
         let mut effective_req = req.clone();
-        effective_req.folder = resolve_search_folder(&req.folder, &source.config.folders);
+        effective_req.folder = resolve_search_folder(&req.folder, &imap_cfg.folders);
         let raw_result = self
             .transport
             .search_messages(
-                &source.config,
+                &imap_cfg,
                 &creds,
                 &effective_req,
                 &self.config.sources.allowed_private_hosts,
@@ -1820,11 +2222,11 @@ impl SourceSyncEngine {
         max_body_chars: usize,
     ) -> Result<GetEmailOutcome, AppError> {
         let folder = normalize_imap_folder(folder)?;
-        let (source, creds) = self.load_enabled_user_source(auth, source_id).await?;
+        let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, source_id).await?;
         let fetched = self
             .transport
             .fetch_single_message(
-                &source.config,
+                &imap_cfg,
                 &creds,
                 &folder,
                 uid,
@@ -1977,11 +2379,11 @@ impl SourceSyncEngine {
             req.reason.trim().chars().take(200).collect()
         };
 
-        let (source, creds) = self.load_enabled_user_source(auth, req.source_id).await?;
+        let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, req.source_id).await?;
         let fetched = self
             .transport
             .fetch_single_message(
-                &source.config,
+                &imap_cfg,
                 &creds,
                 &folder,
                 req.uid,
@@ -2014,7 +2416,7 @@ impl SourceSyncEngine {
             &source.name,
             &creds.username,
             &fetched.folder,
-            &source.config,
+            &imap_cfg,
             parsed,
             req.title.as_deref(),
             &req.tags,
@@ -2329,10 +2731,507 @@ impl SourceSyncEngine {
             }
         }
     }
+
+    /// Read-only preview of a single Paperless-ngx document (zero DB writes).
+    pub async fn preview_paperless_document(
+        &self,
+        auth: &AuthUser,
+        source_id: Uuid,
+        doc_id: u64,
+        max_body_chars: usize,
+    ) -> Result<PaperlessPreviewOutcome, AppError> {
+        validate_paperless_doc_id(doc_id)?;
+        let (source, pl_cfg, creds) = self.load_enabled_paperless_source(auth, source_id).await?;
+        let doc = self
+            .paperless
+            .get_document(
+                &pl_cfg,
+                &creds,
+                doc_id,
+                &self.config.sources.allowed_private_hosts,
+            )
+            .await?;
+
+        let external_key = format_paperless_external_key(source.id, doc.doc_id);
+        let external_uri = format_paperless_external_uri(doc.doc_id);
+        let keys = [external_key.clone()];
+        let (existing_map, dismissed_set) = self.resolve_email_statuses(auth, &keys).await?;
+        let (import_status, existing_item_id, existing_space) =
+            classify_email_status(Some(&external_key), &existing_map, &dismissed_set);
+
+        let limit_chars = max_body_chars.clamp(100, 50_000);
+        let (content, content_total_chars, content_truncated) =
+            truncate_preview_body(&doc.content, limit_chars);
+
+        Ok(PaperlessPreviewOutcome {
+            source_id: source.id,
+            source_name: source.name,
+            doc_id: doc.doc_id,
+            title: doc.title,
+            correspondent: doc.correspondent,
+            document_type: doc.document_type,
+            tags: doc.tags,
+            created: doc.created,
+            archive_serial_number: doc.archive_serial_number,
+            original_file_name: doc.original_file_name,
+            external_key,
+            external_uri,
+            default_save_pdf: pl_cfg.save_pdf,
+            import_status,
+            existing_item_id,
+            existing_space,
+            content,
+            content_total_chars,
+            content_truncated,
+        })
+    }
+
+    /// Import a single Paperless-ngx document into `context.items` under `SET LOCAL ROLE <auth.db_role>`,
+    /// attaching a `vault.files` row (`external_uri = "paperless:doc/<id>"`, plus optional inline PDF
+    /// bytes when `save_pdf == true`), optional `context.item_links` link, and auto-clearing any
+    /// dismissed triage row in `ingest.email_triage`.
+    pub async fn import_paperless_document(
+        &self,
+        auth: &AuthUser,
+        req: ImportPaperlessRequest,
+        audit: SyncAuditContext<'_>,
+    ) -> Result<ImportPaperlessOutcome, AppError> {
+        validate_paperless_doc_id(req.doc_id)?;
+        let target_space = match req.space.as_deref() {
+            Some(raw) => normalize_target_space(raw)?,
+            None => auth.db_role.as_str().to_string(),
+        };
+        let link_spec = match req.link_to_id {
+            Some(to_id) => {
+                let rel = match req.link_relation.as_deref() {
+                    Some(r) => validate_link_relation(r)?,
+                    None => "related_to".to_string(),
+                };
+                let note = match req.link_note.as_deref() {
+                    Some(n) => {
+                        let trimmed = n.trim();
+                        if trimmed.chars().count() > 500 {
+                            return Err(AppError::tool(
+                                McpErrorCode::InvalidInput,
+                                "Link note must be <= 500 characters.",
+                            ));
+                        }
+                        trimmed.to_string()
+                    }
+                    None => String::new(),
+                };
+                Some(LinkSpec {
+                    to_id,
+                    relation: rel,
+                    note,
+                })
+            }
+            None => None,
+        };
+        let reason = if req.reason.trim().is_empty() {
+            "Imported Paperless document via web console".to_string()
+        } else {
+            req.reason.trim().chars().take(200).collect()
+        };
+
+        let (source, pl_cfg, creds) = self
+            .load_enabled_paperless_source(auth, req.source_id)
+            .await?;
+        let doc = self
+            .paperless
+            .get_document(
+                &pl_cfg,
+                &creds,
+                req.doc_id,
+                &self.config.sources.allowed_private_hosts,
+            )
+            .await?;
+
+        let prepared = prepare_paperless_item_for_import(
+            source.id,
+            &source.name,
+            &pl_cfg,
+            &doc,
+            req.title.as_deref(),
+            &req.tags,
+        );
+        let effective_save_pdf = req.save_pdf.unwrap_or(pl_cfg.save_pdf);
+
+        let preflight_ctx = TxContext::read_only(
+            auth.db_role.clone(),
+            auth.actor.clone(),
+            self.pools.default_statement_timeout_ms(),
+        );
+        let pf_key = prepared.external_key.clone();
+        let pf_space = target_space.clone();
+        let pf_role = auth.db_role.as_str().to_string();
+        let pf_link_to = link_spec.as_ref().map(|l| l.to_id);
+
+        enum PaperlessPreflight {
+            Archived {
+                id: Uuid,
+                space: String,
+                title: String,
+            },
+            Existing {
+                id: Uuid,
+                space: String,
+                title: String,
+            },
+            ReadyToCreate {
+                can_access_vault: bool,
+            },
+        }
+
+        let preflight = self
+            .pools
+            .with_user_tx(&preflight_ctx, move |tx| {
+                Box::pin(async move {
+                    let existing = sqlx::query(
+                        "SELECT id, space, title, (archived_at IS NOT NULL) AS archived, context.my_item_access(id) AS my_access
+                         FROM context.items
+                         WHERE external_key = $1
+                         ORDER BY archived_at NULLS FIRST, updated_at DESC
+                         LIMIT 1",
+                    )
+                    .bind(&pf_key)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+
+                    if let Some(row) = existing {
+                        let id: Uuid = row.get("id");
+                        let space: String = row.get("space");
+                        let title: String = row.get("title");
+                        let archived: bool = row.get("archived");
+                        let my_access: i16 = row.get("my_access");
+                        if archived {
+                            return Ok(PaperlessPreflight::Archived { id, space, title });
+                        }
+                        if let Some(to_id) = pf_link_to {
+                            if to_id == id {
+                                return Err(AppError::tool(
+                                    McpErrorCode::InvalidInput,
+                                    "Cannot link an item to itself.",
+                                ));
+                            }
+                            if my_access < 2 {
+                                return Err(AppError::tool(
+                                    McpErrorCode::WriteAccessDenied,
+                                    "You have read-only access to the existing imported document and cannot add links from it.",
+                                ));
+                            }
+                            let target_ok = sqlx::query("SELECT 1 FROM context.items WHERE id = $1")
+                                .bind(to_id)
+                                .fetch_optional(&mut **tx)
+                                .await
+                                .map_err(AppError::from_sqlx)?;
+                            if target_ok.is_none() {
+                                return Err(AppError::tool(
+                                    McpErrorCode::NotFound,
+                                    "Link target item not found or not accessible.",
+                                ));
+                            }
+                        }
+                        return Ok(PaperlessPreflight::Existing { id, space, title });
+                    }
+
+                    if pf_space != pf_role {
+                        let circle_access: i16 =
+                            sqlx::query_scalar("SELECT context.my_circle_access($1)")
+                                .bind(&pf_space)
+                                .fetch_one(&mut **tx)
+                                .await
+                                .map_err(AppError::from_sqlx)?;
+                        if circle_access < 2 {
+                            return Err(AppError::tool(
+                                McpErrorCode::SpaceAccessDenied,
+                                "Target space does not exist or you do not have write access to it.",
+                            ));
+                        }
+                    }
+
+                    if let Some(to_id) = pf_link_to {
+                        let target_ok = sqlx::query("SELECT 1 FROM context.items WHERE id = $1")
+                            .bind(to_id)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?;
+                        if target_ok.is_none() {
+                            return Err(AppError::tool(
+                                McpErrorCode::NotFound,
+                                "Link target item not found or not accessible.",
+                            ));
+                        }
+                    }
+
+                    let has_vault_schema: bool = sqlx::query_scalar(
+                        "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
+                    )
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                    let can_access_vault = if has_vault_schema {
+                        sqlx::query_scalar::<_, bool>(
+                            "SELECT pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT')",
+                        )
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?
+                    } else {
+                        false
+                    };
+
+                    Ok(PaperlessPreflight::ReadyToCreate { can_access_vault })
+                })
+            })
+            .await?;
+
+        match preflight {
+            PaperlessPreflight::Archived { id, space, title } => Ok(ImportPaperlessOutcome {
+                outcome: ImportEmailStatus::ArchivedSkip,
+                item_id: id,
+                space,
+                title,
+                external_key: prepared.external_key,
+                external_uri: prepared.external_uri,
+                pdf_saved: false,
+                attachments_saved: 0,
+                link_added: false,
+            }),
+            PaperlessPreflight::Existing { id, space, title } => {
+                let link_added = if let Some(link) = link_spec {
+                    let write_ctx = TxContext::read_write(
+                        auth.db_role.clone(),
+                        auth.actor.clone(),
+                        Some(reason),
+                        self.pools.default_statement_timeout_ms(),
+                    );
+                    self.pools
+                        .with_user_tx(&write_ctx, move |tx| {
+                            Box::pin(async move { upsert_item_link_in_tx(tx, id, &link).await })
+                        })
+                        .await?
+                } else {
+                    false
+                };
+                if let Err(err) = undismiss_triage_key(
+                    self.pools.main_pool(),
+                    auth.db_role.as_str(),
+                    source.id,
+                    &prepared.external_key,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        source_id = %source.id,
+                        owner_role = %auth.db_role,
+                        error = %err,
+                        "failed auto-clearing dismissed triage row on existing Paperless import"
+                    );
+                }
+                Ok(ImportPaperlessOutcome {
+                    outcome: ImportEmailStatus::Existing,
+                    item_id: id,
+                    space,
+                    title,
+                    external_key: prepared.external_key,
+                    external_uri: prepared.external_uri,
+                    pdf_saved: false,
+                    attachments_saved: 0,
+                    link_added,
+                })
+            }
+            PaperlessPreflight::ReadyToCreate { can_access_vault } => {
+                let (pdf_bytes, filename) = if can_access_vault && effective_save_pdf {
+                    let downloaded = self
+                        .paperless
+                        .download_document_pdf(
+                            &pl_cfg,
+                            &creds,
+                            doc.doc_id,
+                            &self.config.sources.allowed_private_hosts,
+                        )
+                        .await?;
+                    (Some(downloaded.bytes), downloaded.filename)
+                } else {
+                    (None, prepared.filename)
+                };
+
+                let has_inline_pdf = pdf_bytes.is_some();
+                let write_timeout_ms = if has_inline_pdf {
+                    self.pools.file_statement_timeout_ms()
+                } else {
+                    self.pools.default_statement_timeout_ms()
+                };
+                let write_ctx = TxContext::read_write(
+                    auth.db_role.clone(),
+                    auth.actor.clone(),
+                    Some(reason),
+                    write_timeout_ms,
+                );
+                let payload = OnDemandPaperlessInsert {
+                    target_space,
+                    title: prepared.title,
+                    body: prepared.body,
+                    tags: prepared.tags,
+                    starts_on: prepared.starts_on,
+                    external_key: prepared.external_key,
+                    external_uri: prepared.external_uri,
+                    filename,
+                    can_access_vault,
+                    pdf_bytes,
+                    link: link_spec,
+                };
+
+                let outcome = if has_inline_pdf {
+                    self.pools
+                        .with_file_user_tx(&write_ctx, move |tx| {
+                            Box::pin(insert_on_demand_paperless_in_tx(tx, payload))
+                        })
+                        .await?
+                } else {
+                    self.pools
+                        .with_user_tx(&write_ctx, move |tx| {
+                            Box::pin(insert_on_demand_paperless_in_tx(tx, payload))
+                        })
+                        .await?
+                };
+
+                if matches!(
+                    outcome.outcome,
+                    ImportEmailStatus::Created | ImportEmailStatus::Existing
+                ) && let Err(err) = undismiss_triage_key(
+                    self.pools.main_pool(),
+                    auth.db_role.as_str(),
+                    source.id,
+                    &outcome.external_key,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        source_id = %source.id,
+                        owner_role = %auth.db_role,
+                        error = %err,
+                        "failed auto-clearing dismissed triage row after Paperless import"
+                    );
+                }
+
+                if outcome.outcome == ImportEmailStatus::Created {
+                    insert_audit_event(
+                        self.pools.main_pool(),
+                        &AuditEvent {
+                            owner_role: auth.db_role.as_str(),
+                            source_id: Some(source.id),
+                            action: SourceAuditAction::EmailImported,
+                            actor: audit.actor,
+                            auth_key_id: audit.auth_key_id,
+                            session_jti: audit.session_jti,
+                            enc_key_id: Some(self.cipher.key_id()),
+                            details: serde_json::json!({
+                                "kind": "paperless",
+                                "item_id": outcome.item_id,
+                                "space": outcome.space,
+                                "doc_id": req.doc_id,
+                                "pdf_saved": outcome.pdf_saved,
+                                "attachments_saved": outcome.attachments_saved,
+                                "link_added": outcome.link_added,
+                            }),
+                        },
+                    )
+                    .await;
+                }
+
+                Ok(outcome)
+            }
+        }
+    }
+
+    /// Dismiss a Paperless-ngx document in `ingest.email_triage` and return its effective status.
+    pub async fn dismiss_paperless_document(
+        &self,
+        auth: &AuthUser,
+        source_id: Uuid,
+        doc_id: u64,
+        audit_meta: SourceAuditMeta<'_>,
+    ) -> Result<PaperlessTriageOutcome, AppError> {
+        self.mutate_paperless_triage(auth, source_id, doc_id, audit_meta, true)
+            .await
+    }
+
+    /// Remove a dismissed Paperless-ngx document from `ingest.email_triage` and return its effective status.
+    pub async fn undismiss_paperless_document(
+        &self,
+        auth: &AuthUser,
+        source_id: Uuid,
+        doc_id: u64,
+        audit_meta: SourceAuditMeta<'_>,
+    ) -> Result<PaperlessTriageOutcome, AppError> {
+        self.mutate_paperless_triage(auth, source_id, doc_id, audit_meta, false)
+            .await
+    }
+
+    async fn mutate_paperless_triage(
+        &self,
+        auth: &AuthUser,
+        source_id: Uuid,
+        doc_id: u64,
+        audit_meta: SourceAuditMeta<'_>,
+        dismiss: bool,
+    ) -> Result<PaperlessTriageOutcome, AppError> {
+        // Verify source ownership BEFORE validating doc_id so cross-user probes return uniform 404.
+        let Some(src) =
+            get_user_source(self.pools.main_pool(), auth.db_role.as_str(), source_id).await?
+        else {
+            return Err(AppError::tool(
+                McpErrorCode::NotFound,
+                "Paperless source not found.",
+            ));
+        };
+        if src.kind != SourceKind::Paperless {
+            return Err(AppError::tool(
+                McpErrorCode::InvalidInput,
+                "Source is not a Paperless-ngx connector.",
+            ));
+        }
+        validate_paperless_doc_id(doc_id)?;
+        let external_key = format_paperless_external_key(source_id, doc_id);
+
+        if dismiss {
+            dismiss_triage_key_with_audit(
+                self.pools.main_pool(),
+                auth.db_role.as_str(),
+                source_id,
+                &external_key,
+                audit_meta,
+            )
+            .await?;
+        } else {
+            let _ = undismiss_triage_key_with_audit(
+                self.pools.main_pool(),
+                auth.db_role.as_str(),
+                source_id,
+                &external_key,
+                audit_meta,
+            )
+            .await?;
+        }
+
+        let import_status = self
+            .resolve_single_email_status(auth, &external_key)
+            .await?;
+
+        Ok(PaperlessTriageOutcome {
+            source_id,
+            doc_id,
+            external_key,
+            import_status,
+        })
+    }
 }
 
-/// Query imported-email counts and up to 5 most recent active imported emails per source
-/// across all caller-visible spaces (`external_key LIKE 'email:<src32>:%'`), respecting full RLS.
+/// Query imported-item counts and up to 5 most recent active imported items per source
+/// across all caller-visible spaces (`email:<src32>:%` and `paperless:<src32>:%`), respecting full RLS.
 pub async fn query_source_import_stats(
     pools: &DbPools,
     auth: &AuthUser,
@@ -2343,11 +3242,12 @@ pub async fn query_source_import_stats(
     }
 
     let mut prefix_to_id: HashMap<String, Uuid> = HashMap::with_capacity(source_ids.len());
-    let mut patterns: Vec<String> = Vec::with_capacity(source_ids.len());
+    let mut patterns: Vec<String> = Vec::with_capacity(source_ids.len() * 2);
     for &id in source_ids {
         let src32 = id.simple().to_string();
         if prefix_to_id.insert(src32.clone(), id).is_none() {
             patterns.push(format!("email:{src32}:%"));
+            patterns.push(format!("paperless:{src32}:%"));
         }
     }
 
@@ -2361,7 +3261,7 @@ pub async fn query_source_import_stats(
         .with_user_tx(&tx_ctx, move |tx| {
             Box::pin(async move {
                 let count_rows = sqlx::query(
-                    "SELECT substring(external_key FROM 7 FOR 32) AS src32, COUNT(*)::BIGINT AS cnt
+                    "SELECT split_part(external_key, ':', 2) AS src32, COUNT(*)::BIGINT AS cnt
                      FROM context.active_items
                      WHERE external_key LIKE ANY($1)
                      GROUP BY 1",
@@ -2381,7 +3281,7 @@ pub async fn query_source_import_stats(
                 let recent_rows = sqlx::query(
                     "WITH ranked AS (
                        SELECT
-                         substring(i.external_key FROM 7 FOR 32) AS src32,
+                         split_part(i.external_key, ':', 2) AS src32,
                          i.id,
                          i.title,
                          i.space,
@@ -2392,7 +3292,7 @@ pub async fn query_source_import_stats(
                            WHERE l.from_id = i.id OR l.to_id = i.id
                          ) AS link_count,
                          ROW_NUMBER() OVER (
-                           PARTITION BY substring(i.external_key FROM 7 FOR 32)
+                           PARTITION BY split_part(i.external_key, ':', 2)
                            ORDER BY i.updated_at DESC
                          ) AS rn
                        FROM context.active_items i
@@ -2697,6 +3597,212 @@ async fn insert_on_demand_email_in_tx(
     })
 }
 
+struct OnDemandPaperlessInsert {
+    target_space: String,
+    title: String,
+    body: String,
+    tags: Vec<String>,
+    starts_on: Option<DateTime<Utc>>,
+    external_key: String,
+    external_uri: String,
+    filename: String,
+    can_access_vault: bool,
+    pdf_bytes: Option<Vec<u8>>,
+    link: Option<LinkSpec>,
+}
+
+async fn insert_on_demand_paperless_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    payload: OnDemandPaperlessInsert,
+) -> Result<ImportPaperlessOutcome, AppError> {
+    let existing = sqlx::query(
+        "SELECT id, space, title, (archived_at IS NOT NULL) AS archived, context.my_item_access(id) AS my_access
+         FROM context.items
+         WHERE external_key = $1
+         ORDER BY archived_at NULLS FIRST, updated_at DESC
+         LIMIT 1",
+    )
+    .bind(&payload.external_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    if let Some(row) = existing {
+        let id: Uuid = row.get("id");
+        let space: String = row.get("space");
+        let title: String = row.get("title");
+        let archived: bool = row.get("archived");
+        let my_access: i16 = row.get("my_access");
+        if archived {
+            return Ok(ImportPaperlessOutcome {
+                outcome: ImportEmailStatus::ArchivedSkip,
+                item_id: id,
+                space,
+                title,
+                external_key: payload.external_key,
+                external_uri: payload.external_uri,
+                pdf_saved: false,
+                attachments_saved: 0,
+                link_added: false,
+            });
+        }
+        let link_added = if let Some(ref link) = payload.link {
+            if my_access < 2 {
+                return Err(AppError::tool(
+                    McpErrorCode::WriteAccessDenied,
+                    "You have read-only access to the existing imported document and cannot add links from it.",
+                ));
+            }
+            upsert_item_link_in_tx(tx, id, link).await?
+        } else {
+            false
+        };
+        return Ok(ImportPaperlessOutcome {
+            outcome: ImportEmailStatus::Existing,
+            item_id: id,
+            space,
+            title,
+            external_key: payload.external_key,
+            external_uri: payload.external_uri,
+            pdf_saved: false,
+            attachments_saved: 0,
+            link_added,
+        });
+    }
+
+    let inserted_row = sqlx::query(
+        "INSERT INTO context.items (space, title, body, tags, starts_on, external_key)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (space, external_key)
+           WHERE external_key IS NOT NULL AND archived_at IS NULL
+         DO NOTHING
+         RETURNING id, space, title",
+    )
+    .bind(&payload.target_space)
+    .bind(&payload.title)
+    .bind(&payload.body)
+    .bind(&payload.tags)
+    .bind(payload.starts_on)
+    .bind(&payload.external_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    let Some(inserted_row) = inserted_row else {
+        let winner = sqlx::query(
+            "SELECT id, space, title, context.my_item_access(id) AS my_access
+             FROM context.items
+             WHERE external_key = $1 AND archived_at IS NULL
+             ORDER BY updated_at DESC
+             LIMIT 1",
+        )
+        .bind(&payload.external_key)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        let Some(row) = winner else {
+            return Err(AppError::Conflict(
+                "Paperless document was concurrently imported in this space; retry to inspect the existing item."
+                    .to_string(),
+            ));
+        };
+        let id: Uuid = row.get("id");
+        let space: String = row.get("space");
+        let title: String = row.get("title");
+        let my_access: i16 = row.get("my_access");
+        let link_added = if let Some(ref link) = payload.link {
+            if my_access < 2 {
+                return Err(AppError::tool(
+                    McpErrorCode::WriteAccessDenied,
+                    "You have read-only access to the existing imported document and cannot add links from it.",
+                ));
+            }
+            upsert_item_link_in_tx(tx, id, link).await?
+        } else {
+            false
+        };
+        return Ok(ImportPaperlessOutcome {
+            outcome: ImportEmailStatus::Existing,
+            item_id: id,
+            space,
+            title,
+            external_key: payload.external_key,
+            external_uri: payload.external_uri,
+            pdf_saved: false,
+            attachments_saved: 0,
+            link_added,
+        });
+    };
+
+    let item_id: Uuid = inserted_row.get("id");
+    let space: String = inserted_row.get("space");
+    let title: String = inserted_row.get("title");
+
+    let mut attachments_saved = 0u32;
+    let mut pdf_saved = false;
+    if payload.can_access_vault {
+        let rows_affected = if let Some(ref bytes) = payload.pdf_bytes {
+            sqlx::query(
+                "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, data)
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (item_id, external_uri)
+                   WHERE external_uri IS NOT NULL AND archived_at IS NULL
+                 DO NOTHING",
+            )
+            .bind(item_id)
+            .bind(&payload.filename)
+            .bind("Paperless-ngx PDF copy")
+            .bind("application/pdf")
+            .bind(&payload.external_uri)
+            .bind(bytes.as_slice())
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?
+            .rows_affected()
+        } else {
+            sqlx::query(
+                "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (item_id, external_uri)
+                   WHERE external_uri IS NOT NULL AND archived_at IS NULL
+                 DO NOTHING",
+            )
+            .bind(item_id)
+            .bind(&payload.filename)
+            .bind("Paperless-ngx document reference")
+            .bind("application/pdf")
+            .bind(&payload.external_uri)
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?
+            .rows_affected()
+        };
+        if rows_affected > 0 {
+            attachments_saved = 1;
+            pdf_saved = payload.pdf_bytes.is_some();
+        }
+    }
+
+    let link_added = if let Some(ref link) = payload.link {
+        upsert_item_link_in_tx(tx, item_id, link).await?
+    } else {
+        false
+    };
+
+    Ok(ImportPaperlessOutcome {
+        outcome: ImportEmailStatus::Created,
+        item_id,
+        space,
+        title,
+        external_key: payload.external_key,
+        external_uri: payload.external_uri,
+        pdf_saved,
+        attachments_saved,
+        link_added,
+    })
+}
+
 fn resolve_search_folder(requested: &str, configured_folders: &[String]) -> String {
     let trimmed = requested.trim();
     if !trimmed.is_empty() {
@@ -2731,15 +3837,15 @@ fn classify_email_status(
     (EmailImportStatus::New, None, None)
 }
 
-/// Comparator for ordering feed hits newest-first: `(date DESC NULLS LAST, uid DESC, source_id ASC)`.
+/// Comparator for ordering feed hits newest-first: `(date DESC NULLS LAST, id DESC, source_id ASC)`.
 fn cmp_raw_feed_hits(a: &RawFeedHit, b: &RawFeedHit) -> std::cmp::Ordering {
-    match (a.hit.date, b.hit.date) {
+    match (a.date(), b.date()) {
         (Some(da), Some(db)) => db.cmp(&da),
         (Some(_), None) => std::cmp::Ordering::Less,
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => std::cmp::Ordering::Equal,
     }
-    .then_with(|| b.hit.uid.cmp(&a.hit.uid))
+    .then_with(|| b.sort_id().cmp(&a.sort_id()))
     .then_with(|| a.source_id.cmp(&b.source_id))
 }
 
@@ -2843,25 +3949,70 @@ fn annotate_feed_payload(
             EmailImportStatus::Archived => counts.archived += 1,
         }
         counts.total += 1;
-        messages.push(EmailFeedHit {
-            source_id: raw.source_id,
-            source_name: raw.source_name,
-            folder: raw.folder,
-            uidvalidity: raw.uidvalidity,
-            uid: raw.hit.uid,
-            from: raw.hit.from,
-            to: raw.hit.to,
-            subject: raw.hit.subject,
-            date: raw.hit.date,
-            message_id: raw.hit.message_id,
-            size_bytes: raw.hit.size_bytes,
-            unseen: raw.hit.unseen,
-            has_attachments: raw.hit.has_attachments,
-            external_key: raw.external_key,
-            import_status,
-            existing_item_id,
-            existing_space,
-        });
+        let hit = match raw.payload {
+            RawFeedHitPayload::Imap {
+                folder,
+                uidvalidity,
+                hit,
+            } => EmailFeedHit {
+                source_id: raw.source_id,
+                source_name: raw.source_name,
+                kind: SourceKind::Imap,
+                folder,
+                uidvalidity,
+                uid: hit.uid,
+                from: hit.from,
+                to: hit.to,
+                subject: hit.subject,
+                date: hit.date,
+                message_id: hit.message_id,
+                size_bytes: hit.size_bytes,
+                unseen: hit.unseen,
+                has_attachments: hit.has_attachments,
+                external_key: raw.external_key,
+                import_status,
+                existing_item_id,
+                existing_space,
+                doc_id: None,
+                correspondent: None,
+                document_type: None,
+                paperless_tags: None,
+                original_file_name: None,
+                external_uri: None,
+                archive_serial_number: None,
+            },
+            RawFeedHitPayload::Paperless(doc) => {
+                let external_uri = format_paperless_external_uri(doc.doc_id);
+                EmailFeedHit {
+                    source_id: raw.source_id,
+                    source_name: raw.source_name,
+                    kind: SourceKind::Paperless,
+                    folder: String::new(),
+                    uidvalidity: 0,
+                    uid: 0,
+                    from: doc.correspondent.clone().unwrap_or_default(),
+                    to: String::new(),
+                    subject: doc.title,
+                    date: doc.created,
+                    message_id: None,
+                    size_bytes: 0,
+                    unseen: false,
+                    has_attachments: true,
+                    external_key: raw.external_key,
+                    import_status,
+                    existing_item_id,
+                    existing_space,
+                    doc_id: Some(doc.doc_id),
+                    correspondent: doc.correspondent,
+                    document_type: doc.document_type,
+                    paperless_tags: Some(doc.tags),
+                    original_file_name: doc.original_file_name,
+                    external_uri: Some(external_uri),
+                    archive_serial_number: doc.archive_serial_number,
+                }
+            }
+        };
+        messages.push(hit);
     }
 
     for src_status in &mut sources {
@@ -2936,6 +4087,27 @@ fn sanitize_feed_source_error(err: &AppError) -> String {
         AppError::NotFound(_) => "Mailbox folder not found.".to_string(),
         AppError::Conflict(_) => "Mailbox state changed; retry refresh.".to_string(),
         _ => "Temporarily unable to read this mailbox.".to_string(),
+    }
+}
+
+/// Map per-source Paperless-ngx errors to safe, non-leaky messages for `EmailFeedSourceStatus.error`.
+fn sanitize_paperless_feed_error(err: &AppError) -> String {
+    match err {
+        AppError::ServiceUnavailable(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("timed out") || lower.contains("timeout") {
+                "Paperless-ngx connection timed out.".to_string()
+            } else if lower.contains("401") || lower.contains("403") || lower.contains("token") {
+                "Paperless-ngx rejected the API token. Check credentials in Settings.".to_string()
+            } else if lower.contains("redirect") {
+                "Paperless-ngx returned a redirect. Use the canonical server URL in Settings."
+                    .to_string()
+            } else {
+                "Unable to connect to Paperless-ngx server.".to_string()
+            }
+        }
+        AppError::PayloadTooLarge(_) => "Paperless-ngx response exceeded size limit.".to_string(),
+        _ => "Temporarily unable to read this Paperless-ngx server.".to_string(),
     }
 }
 
@@ -3275,6 +4447,7 @@ mod tests {
             sources: vec![EmailFeedSourceStatus {
                 source_id: Uuid::now_v7(),
                 source_name: tag.to_string(),
+                kind: SourceKind::Imap,
                 folder: "INBOX".to_string(),
                 uidvalidity: 1,
                 ok: true,
@@ -3292,6 +4465,7 @@ mod tests {
         FeedCacheKey {
             owner_role: owner.to_string(),
             source_id: None,
+            kind: None,
             folder: None,
             query: query.map(str::to_string),
             from: None,
@@ -3495,6 +4669,7 @@ mod tests {
     fn email_feed_request_debug_redacts_query_from_and_subject() {
         let req = EmailFeedRequest {
             source_id: None,
+            kind: None,
             folder: Some("INBOX".to_string()),
             query: Some("secret-passport-number".to_string()),
             from: Some("doctor@clinic.example".to_string()),
@@ -3526,18 +4701,20 @@ mod tests {
         Ok(RawFeedHit {
             source_id,
             source_name: source_name.to_string(),
-            folder: "INBOX".to_string(),
-            uidvalidity: 100,
-            hit: ImapSearchHit {
-                uid,
-                from: "sender@example.com".to_string(),
-                to: "alice@example.com".to_string(),
-                subject: format!("{source_name} msg {uid}"),
-                date: Some(dt),
-                message_id: Some(format!("<{ext_key}@example.com>")),
-                size_bytes: 512,
-                unseen: true,
-                has_attachments: false,
+            payload: RawFeedHitPayload::Imap {
+                folder: "INBOX".to_string(),
+                uidvalidity: 100,
+                hit: ImapSearchHit {
+                    uid,
+                    from: "sender@example.com".to_string(),
+                    to: "alice@example.com".to_string(),
+                    subject: format!("{source_name} msg {uid}"),
+                    date: Some(dt),
+                    message_id: Some(format!("<{ext_key}@example.com>")),
+                    size_bytes: 512,
+                    unseen: true,
+                    has_attachments: false,
+                },
             },
             external_key: Some(ext_key.to_string()),
         })
@@ -3566,15 +4743,15 @@ mod tests {
         assert_eq!(selected.len(), 10);
 
         // Quiet source's 2 older hits MUST both be preserved; noisy gets 8 newest (Dec 23..30)
-        let quiet_selected: Vec<u32> = selected
+        let quiet_selected: Vec<u64> = selected
             .iter()
             .filter(|h| h.source_id == quiet_id)
-            .map(|h| h.hit.uid)
+            .map(RawFeedHit::sort_id)
             .collect();
-        let noisy_selected: Vec<u32> = selected
+        let noisy_selected: Vec<u64> = selected
             .iter()
             .filter(|h| h.source_id == noisy_id)
-            .map(|h| h.hit.uid)
+            .map(RawFeedHit::sort_id)
             .collect();
         assert_eq!(quiet_selected, vec![2, 1]);
         assert_eq!(noisy_selected, vec![130, 129, 128, 127, 126, 125, 124, 123]);
@@ -3582,7 +4759,7 @@ mod tests {
         // Final order must be strictly newest-first `(date DESC NULLS LAST, uid DESC)`
         for pair in selected.windows(2) {
             assert!(
-                pair[0].hit.date >= pair[1].hit.date,
+                pair[0].date() >= pair[1].date(),
                 "selected hits must be sorted newest-first"
             );
         }
@@ -3600,6 +4777,7 @@ mod tests {
             EmailFeedSourceStatus {
                 source_id: noisy_id,
                 source_name: "Work".to_string(),
+                kind: SourceKind::Imap,
                 folder: "INBOX".to_string(),
                 uidvalidity: 100,
                 ok: true,
@@ -3610,6 +4788,7 @@ mod tests {
             EmailFeedSourceStatus {
                 source_id: quiet_id,
                 source_name: "Family".to_string(),
+                kind: SourceKind::Imap,
                 folder: "INBOX".to_string(),
                 uidvalidity: 100,
                 ok: true,
@@ -3777,6 +4956,82 @@ mod tests {
             is_inline: true,
         })?;
         assert_eq!(info_json["is_inline"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
+        let imap_id = Uuid::now_v7();
+        let pl_id = Uuid::now_v7();
+        let dt_pl = DateTime::parse_from_rfc3339("2026-12-20T09:00:00Z")?.with_timezone(&Utc);
+        let pl_key = format_paperless_external_key(pl_id, 418);
+
+        let imap_hit = make_raw_hit(imap_id, "Personal Gmail", 5, 18, "imap-key-5")?;
+        let pl_hit = RawFeedHit {
+            source_id: pl_id,
+            source_name: "Home Paperless".to_string(),
+            payload: RawFeedHitPayload::Paperless(PaperlessDocumentSummary {
+                doc_id: 418,
+                title: "2025 Federal Tax Return".to_string(),
+                correspondent: Some("IRS".to_string()),
+                document_type: Some("Tax Return".to_string()),
+                tags: vec!["Taxes".to_string()],
+                created: Some(dt_pl),
+                archive_serial_number: Some(1042),
+                original_file_name: Some("form_1040.pdf".to_string()),
+            }),
+            external_key: Some(pl_key.clone()),
+        };
+
+        let (merged, _) =
+            merge_feed_hits_with_fair_quota(vec![vec![imap_hit], vec![pl_hit]], 10, true);
+        let sources = vec![
+            EmailFeedSourceStatus {
+                source_id: imap_id,
+                source_name: "Personal Gmail".to_string(),
+                kind: SourceKind::Imap,
+                folder: "INBOX".to_string(),
+                uidvalidity: 100,
+                ok: true,
+                error: None,
+                hit_count: 1,
+                new_count: 0,
+            },
+            EmailFeedSourceStatus {
+                source_id: pl_id,
+                source_name: "Home Paperless".to_string(),
+                kind: SourceKind::Paperless,
+                folder: String::new(),
+                uidvalidity: 0,
+                ok: true,
+                error: None,
+                hit_count: 1,
+                new_count: 0,
+            },
+        ];
+
+        let mut dismissed = HashSet::new();
+        dismissed.insert(pl_key);
+        let (out_sources, counts, messages) =
+            annotate_feed_payload(sources, merged, &HashMap::new(), &dismissed);
+
+        assert_eq!(out_sources.len(), 2);
+        assert_eq!(counts.total, 2);
+        assert_eq!(counts.new, 1);
+        assert_eq!(counts.dismissed, 1);
+        assert_eq!(messages[0].kind, SourceKind::Paperless);
+        assert_eq!(messages[0].doc_id, Some(418));
+        assert_eq!(messages[0].correspondent.as_deref(), Some("IRS"));
+        assert_eq!(
+            messages[0].external_uri.as_deref(),
+            Some("paperless:doc/418")
+        );
+        assert_eq!(messages[0].from, "IRS");
+        assert_eq!(messages[0].subject, "2025 Federal Tax Return");
+        assert!(messages[0].has_attachments);
+        assert_eq!(messages[0].import_status, EmailImportStatus::Dismissed);
+        assert_eq!(messages[1].kind, SourceKind::Imap);
+        assert_eq!(messages[1].import_status, EmailImportStatus::New);
         Ok(())
     }
 }

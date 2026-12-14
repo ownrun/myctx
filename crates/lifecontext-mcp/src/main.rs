@@ -18,7 +18,7 @@ use lifecontext_mcp::sources::store::{
 use lifecontext_mcp::sources::{
     CredentialUpdate, EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode,
     ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
-    SourceDraftStore, SourceSyncEngine, SourcesState, SyncMode,
+    SourceConfig, SourceDraftStore, SourceSyncEngine, SourcesState, SyncMode,
 };
 use lifecontext_mcp::types::{BlobStore, CapabilityStore};
 use secrecy::SecretString;
@@ -497,18 +497,27 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .find(|s| s.name.eq_ignore_ascii_case(&name));
 
     let (record, created) = if let Some(prev) = existing {
+        let Some(prev_imap) = prev.imap_config() else {
+            pools.close().await;
+            bail!(
+                "source {:?} already exists as a non-IMAP connector ({})",
+                prev.name,
+                prev.kind.as_str()
+            );
+        };
         // Preserve existing sender_rules / only_matching_rules / poll_interval when updating via CLI.
-        imap_cfg.sender_rules = prev.config.sender_rules;
-        imap_cfg.only_matching_rules = prev.config.only_matching_rules;
-        imap_cfg.max_initial_messages = prev.config.max_initial_messages;
-        imap_cfg.poll_interval_secs = prev.config.poll_interval_secs;
+        imap_cfg.sender_rules = prev_imap.sender_rules.clone();
+        imap_cfg.only_matching_rules = prev_imap.only_matching_rules;
+        imap_cfg.max_initial_messages = prev_imap.max_initial_messages;
+        imap_cfg.poll_interval_secs = prev_imap.poll_interval_secs;
+        let cfg_enum = SourceConfig::Imap(imap_cfg);
         let updated = update_source_tx(
             pools.main_pool(),
             &cipher,
             owner_role.as_str(),
             prev.id,
             &name,
-            &imap_cfg,
+            &cfg_enum,
             CredentialUpdate::Replace(creds),
             true,
             audit_meta,
@@ -528,13 +537,14 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
             tls_mode: imap_cfg.tls_mode,
         };
         let enc = cipher.encrypt_for_endpoint(&binding, &creds)?;
+        let cfg_enum = SourceConfig::Imap(imap_cfg);
         let inserted = create_source_with_limit(
             pools.main_pool(),
             new_id,
             owner_role.as_str(),
             config.sources.max_sources_per_user,
             &name,
-            &imap_cfg,
+            &cfg_enum,
             &enc,
             true,
             audit_meta,
@@ -545,15 +555,20 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     };
 
     pools.close().await;
+    let (host, port) = match &record.config {
+        SourceConfig::Imap(c) => (c.host.as_str(), c.port),
+        SourceConfig::Paperless(_) => ("", 0),
+    };
     println!(
         "{}",
         serde_json::json!({
             "id": record.id,
             "owner_role": record.owner_role.as_str(),
             "name": record.name,
-            "host": record.config.host,
-            "port": record.config.port,
-            "sync_mode": record.config.sync_mode.as_str(),
+            "kind": record.kind.as_str(),
+            "host": host,
+            "port": port,
+            "sync_mode": record.config.sync_mode().as_str(),
             "created": created,
         })
     );

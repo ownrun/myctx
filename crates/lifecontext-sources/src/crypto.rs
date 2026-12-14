@@ -4,6 +4,7 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result, anyhow};
 use rand::RngExt;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -49,6 +50,43 @@ pub struct EndpointBinding<'a> {
     pub host: &'a str,
     pub port: u16,
     pub tls_mode: ImapTlsMode,
+}
+
+/// Typed Paperless-ngx endpoint identity bound into AES-256-GCM AAD (`CredentialKeyVersion::V2EndpointBound`).
+#[derive(Debug, Clone, Copy)]
+pub struct PaperlessEndpointBinding<'a> {
+    pub owner_role: &'a str,
+    pub source_id: Uuid,
+    pub base_url: &'a str,
+}
+
+/// Decrypted Paperless-ngx API token credentials (zeroized on drop; token never logged).
+#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct PaperlessCredentials {
+    pub api_token: String,
+}
+
+impl fmt::Debug for PaperlessCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaperlessCredentials")
+            .field("api_token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl PaperlessCredentials {
+    pub fn validate(&self) -> Result<()> {
+        let trimmed = self.api_token.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("API token must not be empty"));
+        }
+        if trimmed.len() > 1024 || trimmed.chars().any(char::is_control) {
+            return Err(anyhow!(
+                "API token contains invalid control characters or is too long"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Decrypted IMAP login credentials (zeroized on drop; password never logged).
@@ -155,11 +193,22 @@ impl SourceCipher {
         self.encrypt_with_aad(CredentialKeyVersion::V2EndpointBound, &aad, creds)
     }
 
-    fn encrypt_with_aad(
+    /// Encrypt Paperless-ngx API token with AAD binding `(key_version=2, paperless, owner_role, source_id, base_url)`
+    /// so DB-level URL tampering fails AEAD decryption.
+    pub fn encrypt_paperless_for_endpoint(
+        &self,
+        binding: &PaperlessEndpointBinding<'_>,
+        creds: &PaperlessCredentials,
+    ) -> Result<EncryptedCredentials> {
+        let aad = build_paperless_aad_v2(binding);
+        self.encrypt_with_aad(CredentialKeyVersion::V2EndpointBound, &aad, creds)
+    }
+
+    fn encrypt_with_aad<T: Serialize>(
         &self,
         key_version: CredentialKeyVersion,
         aad: &str,
-        creds: &ImapCredentials,
+        creds: &T,
     ) -> Result<EncryptedCredentials> {
         let mut nonce_bytes = [0u8; 12];
         rand::rng().fill(&mut nonce_bytes);
@@ -219,13 +268,28 @@ impl SourceCipher {
         self.decrypt_with_aad(binding.source_id, &aad, ciphertext, nonce)
     }
 
-    fn decrypt_with_aad(
+    /// Decrypt Paperless-ngx credentials verifying v2 endpoint-bound AAD (`base_url`).
+    pub fn decrypt_paperless_for_endpoint(
+        &self,
+        binding: &PaperlessEndpointBinding<'_>,
+        key_version: CredentialKeyVersion,
+        ciphertext: &[u8],
+        nonce: &[u8],
+    ) -> Result<PaperlessCredentials> {
+        let aad = match key_version {
+            CredentialKeyVersion::V2EndpointBound => build_paperless_aad_v2(binding),
+            CredentialKeyVersion::V1Legacy => build_aad_v1(binding.owner_role, binding.source_id),
+        };
+        self.decrypt_with_aad(binding.source_id, &aad, ciphertext, nonce)
+    }
+
+    fn decrypt_with_aad<T: DeserializeOwned>(
         &self,
         source_id: Uuid,
         aad: &str,
         ciphertext: &[u8],
         nonce: &[u8],
-    ) -> Result<ImapCredentials> {
+    ) -> Result<T> {
         let nonce_arr: [u8; 12] = nonce
             .try_into()
             .map_err(|_| anyhow!("invalid AES-256-GCM nonce length {}", nonce.len()))?;
@@ -246,7 +310,7 @@ impl SourceCipher {
                 })?,
         );
 
-        let creds: ImapCredentials = serde_json::from_slice(plaintext.as_slice())
+        let creds: T = serde_json::from_slice(plaintext.as_slice())
             .context("decrypted source credentials JSON is malformed")?;
         Ok(creds)
     }
@@ -264,6 +328,15 @@ fn build_aad_v2(binding: &EndpointBinding<'_>) -> String {
         binding.host.trim().to_ascii_lowercase(),
         binding.port,
         binding.tls_mode.as_str(),
+    )
+}
+
+fn build_paperless_aad_v2(binding: &PaperlessEndpointBinding<'_>) -> String {
+    format!(
+        "lifecontext:ingest.sources:v2:paperless:{}:{}:{}",
+        binding.owner_role,
+        binding.source_id,
+        binding.base_url.trim().trim_end_matches('/'),
     )
 }
 
@@ -387,6 +460,80 @@ mod tests {
         assert!(dbg.contains("alice@example.org"));
         assert!(!dbg.contains("super-secret-value"));
         assert!(dbg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn paperless_credentials_debug_redacts_token_and_validates_aad_binding() -> anyhow::Result<()> {
+        let creds = PaperlessCredentials {
+            api_token: "plx-secret-token-987654".to_string(),
+        };
+        creds.validate()?;
+        let dbg = format!("{creds:?}");
+        assert!(!dbg.contains("plx-secret-token-987654"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        assert!(
+            PaperlessCredentials {
+                api_token: "   ".to_string()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PaperlessCredentials {
+                api_token: "tok\r\nX-Injected: 1".to_string()
+            }
+            .validate()
+            .is_err()
+        );
+
+        let cipher = SourceCipher::new(&[0x55u8; 32])?;
+        let id = Uuid::now_v7();
+        let binding = PaperlessEndpointBinding {
+            owner_role: "alice",
+            source_id: id,
+            base_url: "https://paperless.example.com",
+        };
+        let enc = cipher.encrypt_paperless_for_endpoint(&binding, &creds)?;
+        assert_eq!(enc.key_version, CredentialKeyVersion::V2EndpointBound);
+        assert_ne!(enc.ciphertext, b"plx-secret-token-987654");
+
+        let dec = cipher.decrypt_paperless_for_endpoint(
+            &binding,
+            enc.key_version,
+            &enc.ciphertext,
+            &enc.nonce,
+        )?;
+        assert_eq!(dec.api_token, "plx-secret-token-987654");
+
+        // Swapping base_url, owner_role, or source_id MUST fail AEAD decryption.
+        assert!(
+            cipher
+                .decrypt_paperless_for_endpoint(
+                    &PaperlessEndpointBinding {
+                        base_url: "https://evil.example.com",
+                        ..binding
+                    },
+                    enc.key_version,
+                    &enc.ciphertext,
+                    &enc.nonce,
+                )
+                .is_err()
+        );
+        assert!(
+            cipher
+                .decrypt_paperless_for_endpoint(
+                    &PaperlessEndpointBinding {
+                        owner_role: "bob",
+                        ..binding
+                    },
+                    enc.key_version,
+                    &enc.ciphertext,
+                    &enc.nonce,
+                )
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]
