@@ -1,0 +1,36 @@
+[package]
+name = "lifecontext-console"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Web Console SPA, read-only DB Content Workspace API, and Sources/Auth HTTP routes for lifecontext"
+
+[dependencies]
+axum = { workspace = true }
+chrono = { workspace = true }
+lifecontext-core = { workspace = true }
+lifecontext-files = { workspace = true }
+lifecontext-oauth = { workspace = true }
+lifecontext-sources = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }
+subtle = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "sync", "time"] }
+tokio-util = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+base64 = { workspace = true }
+ed25519-dalek = { workspace = true }
+rstest = { workspace = true }
+secrecy = { workspace = true }
+
+[lints]
+workspace = true

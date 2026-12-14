@@ -1,0 +1,55 @@
+# Public VPS Caddy snippet for https://ctx.example.com -> Tailscale -> homelab lifecontext-mcp.
+# Keep Rauthy (id.ts.example.com) and PostgreSQL (:5432) strictly private on Tailscale.
+# Replace `<homelab-ts-ip>` with your homelab's private Tailscale/Headscale IP.
+#
+# Recommended Caddy edge hardening:
+#   - If you enable access logging (`log { ... }`), ALWAYS filter/redact `request>uri`
+#     so `/f/*`, `/u/*`, `/sources/api/draft/*`, and `/oauth/callback?code=...` never hit disk logs.
+#   - If your Caddy build includes `caddy-ratelimit`, add per-IP rate limits on:
+#       /oauth/register (e.g. 5/min), /oauth/authorize & /sources/login (e.g. 20/min),
+#       /oauth/token & /oauth/revoke (e.g. 30/min), and /f/* & /u/* (e.g. 30/min).
+
+ctx.example.com {
+    header {
+        Strict-Transport-Security "max-age=63072000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+    }
+
+    # Never expose internal readiness probes on the public edge.
+    @internal path /readyz /readyz/*
+    handle @internal {
+        respond 404
+    }
+
+    # Scope 96MB upload body limit strictly to /u/* so /oauth/*, /sources/*, and /mcp stay tight.
+    handle /u/* {
+        request_body {
+            max_size 96MB
+        }
+        reverse_proxy http://<homelab-ts-ip>:8090 {
+            header_up Host {host}
+            header_up X-Forwarded-Proto https
+        }
+    }
+
+    handle /mcp {
+        request_body {
+            max_size 2MB
+        }
+        reverse_proxy http://<homelab-ts-ip>:8090 {
+            header_up Host {host}
+            header_up X-Forwarded-Proto https
+        }
+    }
+
+    handle {
+        request_body {
+            max_size 64KB
+        }
+        reverse_proxy http://<homelab-ts-ip>:8090 {
+            header_up Host {host}
+            header_up X-Forwarded-Proto https
+        }
+    }
+}

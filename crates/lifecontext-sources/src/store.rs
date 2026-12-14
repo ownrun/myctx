@@ -1,0 +1,1560 @@
+use std::collections::{BTreeSet, HashSet};
+
+use chrono::{DateTime, Utc};
+use lifecontext_core::config::DbRole;
+use lifecontext_core::error::AppError;
+use serde::{Deserialize, Serialize};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::crypto::{
+    CredentialKeyVersion, EncryptedCredentials, EndpointBinding, ImapCredentials, SourceCipher,
+};
+
+pub use lifecontext_core::audit::{
+    AUDIT_ACTOR_CLI, AUDIT_ACTOR_SCHEDULER, AUDIT_ACTOR_UI, AuditEvent, AuditLogRow,
+    SourceAuditAction, SourceAuditActor, SourceAuditMeta, insert_audit_event,
+    insert_audit_event_in_tx, list_user_audit_log,
+};
+
+pub const SOURCE_KIND_IMAP: &str = "imap";
+pub const MAX_ERROR_BACKOFF_SECS: u64 = 21_600;
+const MAX_FOLDERS: usize = 20;
+const MAX_TAGS: usize = 20;
+const MAX_SENDER_RULES: usize = 50;
+const MAX_SOURCE_NAME_CHARS: usize = 120;
+/// Advisory xact lock namespace salt for per-user source quota serialization (`"lcsq"`).
+const SOURCE_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
+
+/// Supported ingestion source connector kinds persisted in `ingest.sources.kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+    #[default]
+    Imap,
+}
+
+impl SourceKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Imap => SOURCE_KIND_IMAP,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, AppError> {
+        match raw {
+            SOURCE_KIND_IMAP => Ok(Self::Imap),
+            other => Err(AppError::Internal(anyhow::anyhow!(
+                "unsupported ingest source kind {other:?}"
+            ))),
+        }
+    }
+}
+
+/// Credential mutation intent passed into transactional `update_source_tx`.
+#[derive(Debug, Clone)]
+pub enum CredentialUpdate {
+    /// Keep the existing password (updating username if changed). Rejected if IMAP endpoint changes.
+    KeepExisting { username: String },
+    /// Replace credentials with a newly entered username and password.
+    Replace(ImapCredentials),
+}
+
+/// Supported TLS transport modes for IMAP (plaintext IMAP is intentionally disallowed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImapTlsMode {
+    /// Implicit TLS over port 993 (IMAPS).
+    #[default]
+    Implicit,
+    /// Opportunistic-forbidden mandatory STARTTLS upgrade (typically port 143).
+    StartTls,
+}
+
+impl ImapTlsMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Implicit => "implicit",
+            Self::StartTls => "starttls",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, AppError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "implicit" | "imaps" | "tls" => Ok(Self::Implicit),
+            "starttls" => Ok(Self::StartTls),
+            other => Err(AppError::BadRequest(format!(
+                "unsupported TLS mode {other:?}; expected 'implicit' or 'starttls'"
+            ))),
+        }
+    }
+}
+
+/// Background polling mode persisted inside `ingest.sources.config.sync_mode`.
+/// - `Manual`: never auto-polled in the background; active for on-demand MCP `search_emails` /
+///   `get_email` / `import_email` and explicit manual syncs.
+/// - `Auto`: polled periodically by the background scheduler according to `poll_interval_secs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncMode {
+    Manual,
+    #[default]
+    Auto,
+}
+
+impl SyncMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, AppError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(Self::Auto),
+            "manual" => Ok(Self::Manual),
+            other => Err(AppError::BadRequest(format!(
+                "unsupported sync_mode {other:?}; expected 'manual' or 'auto'"
+            ))),
+        }
+    }
+}
+
+/// Optional deterministic routing/tagging rule matched against email sender/subject.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SenderRule {
+    /// Case-insensitive substring matched against `From` address/display name or `List-Id`.
+    pub from_contains: String,
+    /// Optional case-insensitive substring matched against `Subject`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_contains: Option<String>,
+    /// Tags added to imported items matching this rule (lowercase).
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// Non-secret configuration persisted in `ingest.sources.config` for an IMAP source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImapSourceConfig {
+    pub host: String,
+    #[serde(default = "default_imap_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub tls_mode: ImapTlsMode,
+    #[serde(default = "default_folders")]
+    pub folders: Vec<String>,
+    #[serde(default = "default_tags")]
+    pub default_tags: Vec<String>,
+    #[serde(default)]
+    pub sender_rules: Vec<SenderRule>,
+    /// When true, only emails matching at least one `sender_rules` entry are imported.
+    #[serde(default)]
+    pub only_matching_rules: bool,
+    #[serde(default = "default_true")]
+    pub save_attachments: bool,
+    #[serde(default = "default_max_initial")]
+    pub max_initial_messages: u32,
+    #[serde(default = "default_poll_interval")]
+    pub poll_interval_secs: u64,
+    #[serde(default = "default_sync_mode")]
+    pub sync_mode: SyncMode,
+}
+
+fn default_imap_port() -> u16 {
+    993
+}
+fn default_folders() -> Vec<String> {
+    vec!["INBOX".to_string()]
+}
+fn default_tags() -> Vec<String> {
+    vec!["email".to_string()]
+}
+fn default_true() -> bool {
+    true
+}
+fn default_max_initial() -> u32 {
+    50
+}
+fn default_poll_interval() -> u64 {
+    300
+}
+fn default_sync_mode() -> SyncMode {
+    SyncMode::Auto
+}
+
+impl ImapSourceConfig {
+    /// Returns true if any IMAP connection endpoint field (`host`, `port`, `tls_mode`) differs.
+    pub fn endpoint_changed(&self, other: &Self) -> bool {
+        self.host != other.host || self.port != other.port || self.tls_mode != other.tls_mode
+    }
+
+    pub fn validate_and_normalize(&mut self, max_initial_cap: u32) -> Result<(), AppError> {
+        self.host = self.host.trim().to_ascii_lowercase();
+        if self.host.is_empty()
+            || self.host.len() > 253
+            || self
+                .host
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
+        {
+            return Err(AppError::BadRequest(
+                "IMAP host must be a valid hostname or IP address without scheme or path."
+                    .to_string(),
+            ));
+        }
+
+        if self.port == 0 {
+            return Err(AppError::BadRequest(
+                "IMAP port must be between 1 and 65535.".to_string(),
+            ));
+        }
+
+        let mut seen_folders = BTreeSet::new();
+        let mut clean_folders = Vec::new();
+        for raw in &self.folders {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.len() > 200 || trimmed.chars().any(char::is_control) {
+                return Err(AppError::BadRequest(format!(
+                    "Invalid IMAP folder name {trimmed:?}."
+                )));
+            }
+            // RFC 3501: INBOX is case-insensitive; canonicalize so "inbox" & "INBOX" never duplicate.
+            let canonical = if trimmed.eq_ignore_ascii_case("INBOX") {
+                "INBOX".to_string()
+            } else {
+                trimmed.to_string()
+            };
+            if seen_folders.insert(canonical.clone()) {
+                clean_folders.push(canonical);
+            }
+        }
+        if clean_folders.is_empty() {
+            clean_folders.push("INBOX".to_string());
+        }
+        if clean_folders.len() > MAX_FOLDERS {
+            return Err(AppError::BadRequest(format!(
+                "At most {MAX_FOLDERS} IMAP folders may be configured per source."
+            )));
+        }
+        self.folders = clean_folders;
+
+        // Ensure "email" is included BEFORE enforcing MAX_TAGS so default_tags never exceeds MAX_TAGS.
+        let mut default_tags_with_email = self.default_tags.clone();
+        default_tags_with_email.push("email".to_string());
+        self.default_tags = normalize_tag_list(&default_tags_with_email, MAX_TAGS)?;
+
+        if self.sender_rules.len() > MAX_SENDER_RULES {
+            return Err(AppError::BadRequest(format!(
+                "At most {MAX_SENDER_RULES} sender rules may be configured per source."
+            )));
+        }
+        let mut clean_rules = Vec::with_capacity(self.sender_rules.len());
+        for rule in &self.sender_rules {
+            let from = rule.from_contains.trim().to_lowercase();
+            let subj = rule
+                .subject_contains
+                .as_deref()
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty());
+            if from.is_empty() && subj.is_none() {
+                continue;
+            }
+            if from.chars().count() > 200 || from.chars().any(char::is_control) {
+                return Err(AppError::BadRequest(
+                    "Sender rule matcher is invalid or too long.".to_string(),
+                ));
+            }
+            if let Some(ref s) = subj
+                && (s.chars().count() > 200 || s.chars().any(char::is_control))
+            {
+                return Err(AppError::BadRequest(
+                    "Subject rule matcher is invalid or too long.".to_string(),
+                ));
+            }
+            let tags = normalize_tag_list(&rule.tags, MAX_TAGS)?;
+            clean_rules.push(SenderRule {
+                from_contains: from,
+                subject_contains: subj,
+                tags,
+            });
+        }
+        self.sender_rules = clean_rules;
+
+        if self.only_matching_rules && self.sender_rules.is_empty() {
+            return Err(AppError::BadRequest(
+                "'Only import matching rules' requires at least one sender/subject rule."
+                    .to_string(),
+            ));
+        }
+
+        let cap = max_initial_cap.clamp(1, 500);
+        self.max_initial_messages = self.max_initial_messages.clamp(1, cap);
+        self.poll_interval_secs = self.poll_interval_secs.clamp(60, 86_400);
+
+        Ok(())
+    }
+
+    /// Format sender rules into a compact human-editable line format (`from_contains=tag1,tag2`).
+    pub fn format_rules_lines(&self) -> String {
+        let mut lines = Vec::with_capacity(self.sender_rules.len());
+        for r in &self.sender_rules {
+            let matcher = match &r.subject_contains {
+                Some(subj) if !r.from_contains.is_empty() => {
+                    format!("{}|{}", r.from_contains, subj)
+                }
+                Some(subj) => format!("|{subj}"),
+                None => r.from_contains.clone(),
+            };
+            if r.tags.is_empty() {
+                lines.push(matcher);
+            } else {
+                lines.push(format!("{}={}", matcher, r.tags.join(",")));
+            }
+        }
+        lines.join("\n")
+    }
+}
+
+/// Parse user-entered multi-line sender rules (`from_contains[|subject_contains]=tag1,tag2`).
+pub fn parse_sender_rules_lines(raw: &str) -> Result<Vec<SenderRule>, AppError> {
+    let mut rules = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let (matcher_part, tags_part) = match trimmed.split_once('=') {
+            Some((m, t)) => (m.trim(), t.trim()),
+            None => (trimmed, ""),
+        };
+        let (from_part, subj_part) = match matcher_part.split_once('|') {
+            Some((f, s)) => (f.trim(), Some(s.trim())),
+            None => (matcher_part, None),
+        };
+        let tags: Vec<String> = tags_part
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        rules.push(SenderRule {
+            from_contains: from_part.to_string(),
+            subject_contains: subj_part.filter(|s| !s.is_empty()).map(str::to_string),
+            tags,
+        });
+    }
+    Ok(rules)
+}
+
+pub fn normalize_tag_list(raw: &[String], max_count: usize) -> Result<Vec<String>, AppError> {
+    let mut set = BTreeSet::new();
+    for tag in raw {
+        let cleaned = tag.trim().to_lowercase();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if cleaned.chars().count() > 64 || cleaned.chars().any(char::is_control) {
+            return Err(AppError::BadRequest(format!(
+                "Invalid tag {cleaned:?}: tags must be <= 64 printable characters."
+            )));
+        }
+        set.insert(cleaned);
+    }
+    if set.len() > max_count {
+        return Err(AppError::BadRequest(format!(
+            "At most {max_count} tags are allowed."
+        )));
+    }
+    Ok(set.into_iter().collect())
+}
+
+pub fn validate_source_name(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(
+            "Source name must not be empty.".to_string(),
+        ));
+    }
+    if trimmed.chars().count() > MAX_SOURCE_NAME_CHARS || trimmed.chars().any(char::is_control) {
+        return Err(AppError::BadRequest(format!(
+            "Source name must be <= {MAX_SOURCE_NAME_CHARS} printable characters."
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Full row from `ingest.sources` (includes encrypted credential bytes for internal sync/edit use).
+#[derive(Debug, Clone)]
+pub struct SourceRecord {
+    pub id: Uuid,
+    pub owner_role: DbRole,
+    pub name: String,
+    pub kind: SourceKind,
+    pub config: ImapSourceConfig,
+    pub credentials_enc: Vec<u8>,
+    pub credentials_nonce: Vec<u8>,
+    pub key_version: CredentialKeyVersion,
+    pub enabled: bool,
+    pub last_sync_at: Option<DateTime<Utc>>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub next_sync_at: Option<DateTime<Utc>>,
+    pub last_sync_count: i32,
+    pub consecutive_errors: i16,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl SourceRecord {
+    /// Typed endpoint binding used for v2 AES-256-GCM AAD verification.
+    pub fn endpoint_binding(&self) -> EndpointBinding<'_> {
+        EndpointBinding {
+            owner_role: self.owner_role.as_str(),
+            source_id: self.id,
+            host: &self.config.host,
+            port: self.config.port,
+            tls_mode: self.config.tls_mode,
+        }
+    }
+}
+
+/// Incremental IMAP watermark row from `ingest.imap_cursors`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImapCursor {
+    pub source_id: Uuid,
+    pub folder: String,
+    pub uidvalidity: u32,
+    pub last_uid: u32,
+}
+
+fn parse_source_row(row: sqlx::postgres::PgRow) -> Result<SourceRecord, AppError> {
+    let raw_role: String = row.get("owner_role");
+    let owner_role = DbRole::parse(&raw_role).map_err(AppError::Internal)?;
+    let raw_kind: String = row.get("kind");
+    let kind = SourceKind::parse(&raw_kind)?;
+    let raw_key_version: i16 = row.get("key_version");
+    let key_version =
+        CredentialKeyVersion::try_from(raw_key_version).map_err(AppError::Internal)?;
+    let config_val: serde_json::Value = row.get("config");
+    let config: ImapSourceConfig = serde_json::from_value(config_val).map_err(|e| {
+        AppError::Internal(anyhow::anyhow!("invalid ingest.sources.config JSON: {e}"))
+    })?;
+
+    Ok(SourceRecord {
+        id: row.get("id"),
+        owner_role,
+        name: row.get("name"),
+        kind,
+        config,
+        credentials_enc: row.get("credentials_enc"),
+        credentials_nonce: row.get("credentials_nonce"),
+        key_version,
+        enabled: row.get("enabled"),
+        last_sync_at: row.get("last_sync_at"),
+        last_success_at: row.get("last_success_at"),
+        next_sync_at: row.get("next_sync_at"),
+        last_sync_count: row.get("last_sync_count"),
+        consecutive_errors: row.get("consecutive_errors"),
+        last_error: row.get("last_error"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    })
+}
+
+macro_rules! source_select_sql {
+    ($rest:expr) => {
+        concat!(
+            "SELECT s.id, s.owner_role, s.name, s.kind, s.config, \
+             s.credentials_enc, s.credentials_nonce, s.key_version, \
+             s.enabled, s.last_sync_at, s.last_success_at, s.next_sync_at, \
+             s.last_sync_count, s.consecutive_errors, s.last_error, s.created_at, s.updated_at\n",
+            $rest
+        )
+    };
+}
+
+pub async fn list_user_sources(
+    pool: &PgPool,
+    owner_role: &str,
+) -> Result<Vec<SourceRecord>, AppError> {
+    let rows = sqlx::query(source_select_sql!(
+        "FROM ingest.sources s
+         WHERE s.owner_role = $1
+         ORDER BY s.created_at ASC"
+    ))
+    .bind(owner_role)
+    .fetch_all(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    rows.into_iter().map(parse_source_row).collect()
+}
+
+pub async fn get_user_source(
+    pool: &PgPool,
+    owner_role: &str,
+    source_id: Uuid,
+) -> Result<Option<SourceRecord>, AppError> {
+    let row = sqlx::query(source_select_sql!(
+        "FROM ingest.sources s
+         WHERE s.id = $1 AND s.owner_role = $2"
+    ))
+    .bind(source_id)
+    .bind(owner_role)
+    .fetch_optional(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    row.map(parse_source_row).transpose()
+}
+
+/// Fetch a single enabled source for syncing, verifying that both the source and its owner are enabled.
+pub async fn get_enabled_source_for_sync(
+    pool: &PgPool,
+    source_id: Uuid,
+) -> Result<Option<SourceRecord>, AppError> {
+    let row = sqlx::query(source_select_sql!(
+        "FROM ingest.sources s
+         JOIN mcp.users u ON u.db_role = s.owner_role AND u.enabled = TRUE
+         WHERE s.id = $1 AND s.enabled = TRUE"
+    ))
+    .bind(source_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    row.map(parse_source_row).transpose()
+}
+
+fn collect_valid_source_rows(rows: Vec<sqlx::postgres::PgRow>) -> Vec<SourceRecord> {
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let row_id: Option<Uuid> = row.try_get("id").ok();
+        match parse_source_row(row) {
+            Ok(src) => out.push(src),
+            Err(err) => {
+                tracing::error!(
+                    source_id = ?row_id,
+                    error = %err,
+                    "skipping malformed ingest.sources row during sweep"
+                );
+            }
+        }
+    }
+    out
+}
+
+/// List all enabled `auto` sources owned by enabled `mcp.users` that are due for background sync.
+/// Sources with `config->>'sync_mode' = 'manual'` are intentionally excluded from background polling.
+pub async fn list_due_sources(pool: &PgPool) -> Result<Vec<SourceRecord>, AppError> {
+    let rows = sqlx::query(source_select_sql!(
+        "FROM ingest.sources s
+         JOIN mcp.users u ON u.db_role = s.owner_role AND u.enabled = TRUE
+         WHERE s.enabled = TRUE
+           AND COALESCE(s.config->>'sync_mode', 'auto') <> 'manual'
+           AND (s.next_sync_at IS NULL OR s.next_sync_at <= now())
+         ORDER BY s.next_sync_at ASC NULLS FIRST, s.created_at ASC"
+    ))
+    .fetch_all(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    Ok(collect_valid_source_rows(rows))
+}
+
+/// List all enabled sources for CLI `sync-sources` (optionally filtered to a single `owner_role`).
+pub async fn list_all_enabled_sources(
+    pool: &PgPool,
+    owner_role: Option<&str>,
+) -> Result<Vec<SourceRecord>, AppError> {
+    let rows = sqlx::query(source_select_sql!(
+        "FROM ingest.sources s
+         JOIN mcp.users u ON u.db_role = s.owner_role AND u.enabled = TRUE
+         WHERE s.enabled = TRUE
+           AND ($1::text IS NULL OR s.owner_role = $1)
+         ORDER BY s.owner_role ASC, s.created_at ASC"
+    ))
+    .bind(owner_role)
+    .fetch_all(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    Ok(collect_valid_source_rows(rows))
+}
+
+pub async fn count_user_sources(pool: &PgPool, owner_role: &str) -> Result<i64, AppError> {
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ingest.sources WHERE owner_role = $1")
+            .bind(owner_role)
+            .fetch_one(pool)
+            .await
+            .map_err(AppError::from_sqlx)?;
+    Ok(count)
+}
+
+/// Atomically enforce `max_sources_per_user`, insert a new IMAP source, and append `source.created`
+/// to `ingest.audit_log` inside one transaction serialized per `owner_role` via advisory xact lock.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_source_with_limit(
+    pool: &PgPool,
+    id: Uuid,
+    owner_role: &str,
+    max_sources_per_user: usize,
+    name: &str,
+    config: &ImapSourceConfig,
+    creds: &EncryptedCredentials,
+    enabled: bool,
+    audit_meta: SourceAuditMeta<'_>,
+) -> Result<SourceRecord, AppError> {
+    let config_json = serde_json::to_value(config).map_err(|e| AppError::Internal(e.into()))?;
+    let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
+
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, $2::bigint))")
+        .bind(owner_role)
+        .bind(SOURCE_QUOTA_LOCK_SALT)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+    let current_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ingest.sources WHERE owner_role = $1")
+            .bind(owner_role)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+
+    if current_count as usize >= max_sources_per_user {
+        return Err(AppError::BadRequest(format!(
+            "Source limit reached (max {max_sources_per_user} sources per user)."
+        )));
+    }
+
+    let sql = "INSERT INTO ingest.sources (
+           id, owner_role, name, kind, config,
+           credentials_enc, credentials_nonce, key_version, enabled
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id, owner_role, name, kind, config,
+           credentials_enc, credentials_nonce, key_version,
+           enabled, last_sync_at, last_success_at, next_sync_at,
+           last_sync_count, consecutive_errors, last_error, created_at, updated_at";
+    let row = sqlx::query(sql)
+        .bind(id)
+        .bind(owner_role)
+        .bind(name)
+        .bind(SourceKind::Imap.as_str())
+        .bind(config_json)
+        .bind(&creds.ciphertext)
+        .bind(creds.nonce.as_slice())
+        .bind(creds.key_version.as_i16())
+        .bind(enabled)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| {
+            if let sqlx::Error::Database(ref db_err) = e
+                && db_err.constraint() == Some("uq_ingest_sources_owner_name")
+            {
+                return AppError::Conflict(format!(
+                    "A source named {name:?} already exists for your account."
+                ));
+            }
+            AppError::from_sqlx(e)
+        })?;
+    let created = parse_source_row(row)?;
+
+    insert_audit_event_in_tx(
+        &mut tx,
+        &AuditEvent {
+            owner_role,
+            source_id: Some(created.id),
+            action: SourceAuditAction::SourceCreated,
+            actor: audit_meta.actor,
+            auth_key_id: audit_meta.auth_key_id,
+            session_jti: audit_meta.session_jti,
+            enc_key_id: audit_meta.enc_key_id,
+            details: serde_json::json!({
+                "name": created.name,
+                "kind": created.kind.as_str(),
+                "host": created.config.host,
+                "port": created.config.port,
+                "tls_mode": created.config.tls_mode.as_str(),
+                "sync_mode": created.config.sync_mode.as_str(),
+                "enabled": created.enabled,
+            }),
+        },
+    )
+    .await?;
+
+    tx.commit().await.map_err(AppError::from_sqlx)?;
+    Ok(created)
+}
+
+/// Atomically lock the source row (`FOR UPDATE`), verify endpoint-swap password rules against the
+/// locked state, re-encrypt credentials when needed, update the row, reset cursors if endpoint or
+/// credentials changed, and record `source.updated` in `ingest.audit_log`.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_source_tx(
+    pool: &PgPool,
+    cipher: &SourceCipher,
+    owner_role: &str,
+    source_id: Uuid,
+    name: &str,
+    config: &ImapSourceConfig,
+    cred_update: CredentialUpdate,
+    enabled: bool,
+    audit_meta: SourceAuditMeta<'_>,
+) -> Result<Option<(SourceRecord, String)>, AppError> {
+    update_source_tx_with_options(
+        pool,
+        cipher,
+        owner_role,
+        source_id,
+        name,
+        config,
+        cred_update,
+        enabled,
+        audit_meta,
+        false,
+    )
+    .await
+}
+
+/// Atomically updates an existing source under `FOR UPDATE`. When `preserve_existing_sync_mode`
+/// is true (e.g. a `PUT /api/sources/{id}` payload that omitted `sync_mode`), the locked row's
+/// existing `sync_mode` is preserved so callers cannot accidentally flip `manual` -> `auto`.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_source_tx_with_options(
+    pool: &PgPool,
+    cipher: &SourceCipher,
+    owner_role: &str,
+    source_id: Uuid,
+    name: &str,
+    config: &ImapSourceConfig,
+    cred_update: CredentialUpdate,
+    enabled: bool,
+    audit_meta: SourceAuditMeta<'_>,
+    preserve_existing_sync_mode: bool,
+) -> Result<Option<(SourceRecord, String)>, AppError> {
+    let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
+
+    let existing = sqlx::query(
+        "SELECT config, credentials_enc, credentials_nonce, key_version
+         FROM ingest.sources
+         WHERE id = $1 AND owner_role = $2
+         FOR UPDATE",
+    )
+    .bind(source_id)
+    .bind(owner_role)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    let Some(existing_row) = existing else {
+        return Ok(None);
+    };
+
+    let existing_config_val: serde_json::Value = existing_row.get("config");
+    let existing_creds_enc: Vec<u8> = existing_row.get("credentials_enc");
+    let existing_creds_nonce: Vec<u8> = existing_row.get("credentials_nonce");
+    let existing_key_version_raw: i16 = existing_row.get("key_version");
+    let existing_key_version =
+        CredentialKeyVersion::try_from(existing_key_version_raw).map_err(AppError::Internal)?;
+    let prev_config: Option<ImapSourceConfig> = serde_json::from_value(existing_config_val).ok();
+
+    let mut effective_config = config.clone();
+    if preserve_existing_sync_mode && let Some(prev) = &prev_config {
+        effective_config.sync_mode = prev.sync_mode;
+    }
+    let config_json =
+        serde_json::to_value(&effective_config).map_err(|e| AppError::Internal(e.into()))?;
+
+    let endpoint_changed = match &prev_config {
+        Some(prev) => prev.endpoint_changed(&effective_config),
+        None => true,
+    };
+
+    let new_binding = EndpointBinding {
+        owner_role,
+        source_id,
+        host: &config.host,
+        port: config.port,
+        tls_mode: config.tls_mode,
+    };
+
+    let (new_creds, final_username, password_rotated) = match cred_update {
+        CredentialUpdate::Replace(creds) => {
+            let username = creds.username.clone();
+            let enc = cipher
+                .encrypt_for_endpoint(&new_binding, &creds)
+                .map_err(|e| {
+                    tracing::error!(error = %e, "failed encrypting updated credentials");
+                    AppError::Internal(anyhow::anyhow!("Failed encrypting updated credentials."))
+                })?;
+            (Some(enc), username, true)
+        }
+        CredentialUpdate::KeepExisting { username } => {
+            // Prevent write-only password exfiltration via host/port/TLS swap against locked row.
+            if endpoint_changed {
+                return Err(AppError::BadRequest(
+                    "Password must be re-entered when changing IMAP host, port, or TLS mode."
+                        .to_string(),
+                ));
+            }
+            let trimmed_user = username.trim();
+            if trimmed_user.is_empty() {
+                return Err(AppError::BadRequest(
+                    "Username must not be empty.".to_string(),
+                ));
+            }
+            let prev_cfg = prev_config.as_ref().ok_or_else(|| {
+                AppError::BadRequest(
+                    "Unable to read existing source configuration; please enter a new password."
+                        .to_string(),
+                )
+            })?;
+            let prev_binding = EndpointBinding {
+                owner_role,
+                source_id,
+                host: &prev_cfg.host,
+                port: prev_cfg.port,
+                tls_mode: prev_cfg.tls_mode,
+            };
+            let mut prev_creds = cipher
+                .decrypt_for_endpoint(
+                    &prev_binding,
+                    existing_key_version,
+                    &existing_creds_enc,
+                    &existing_creds_nonce,
+                )
+                .map_err(|_| {
+                    AppError::BadRequest(
+                        "Unable to decrypt existing credentials; please enter a new password."
+                            .to_string(),
+                    )
+                })?;
+
+            // Re-encrypt if username changed OR opportunistically upgrade legacy v1 ciphertext to v2.
+            if prev_creds.username != trimmed_user
+                || existing_key_version == CredentialKeyVersion::V1Legacy
+            {
+                prev_creds.username = trimmed_user.to_string();
+                prev_creds
+                    .validate()
+                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+                let enc = cipher
+                    .encrypt_for_endpoint(&new_binding, &prev_creds)
+                    .map_err(|_| {
+                        AppError::Internal(anyhow::anyhow!("Failed encrypting updated username."))
+                    })?;
+                (Some(enc), trimmed_user.to_string(), false)
+            } else {
+                (None, trimmed_user.to_string(), false)
+            }
+        }
+    };
+
+    let creds_changed = new_creds
+        .as_ref()
+        .is_some_and(|c| c.ciphertext != existing_creds_enc);
+    let reset_cursors = endpoint_changed || creds_changed;
+
+    let row = if let Some(ref creds) = new_creds {
+        sqlx::query(
+            "UPDATE ingest.sources
+             SET name = $3, config = $4,
+                 credentials_enc = $5, credentials_nonce = $6, key_version = $7,
+                 enabled = $8, last_error = NULL, consecutive_errors = 0,
+                 next_sync_at = NULL, updated_at = now()
+             WHERE id = $1 AND owner_role = $2
+             RETURNING id, owner_role, name, kind, config,
+               credentials_enc, credentials_nonce, key_version,
+               enabled, last_sync_at, last_success_at, next_sync_at,
+               last_sync_count, consecutive_errors, last_error, created_at, updated_at",
+        )
+        .bind(source_id)
+        .bind(owner_role)
+        .bind(name)
+        .bind(config_json)
+        .bind(&creds.ciphertext)
+        .bind(creds.nonce.as_slice())
+        .bind(creds.key_version.as_i16())
+        .bind(enabled)
+        .fetch_optional(&mut *tx)
+        .await
+    } else {
+        sqlx::query(
+            "UPDATE ingest.sources
+             SET name = $3, config = $4, enabled = $5,
+                 last_error = NULL, consecutive_errors = 0,
+                 next_sync_at = NULL, updated_at = now()
+             WHERE id = $1 AND owner_role = $2
+             RETURNING id, owner_role, name, kind, config,
+               credentials_enc, credentials_nonce, key_version,
+               enabled, last_sync_at, last_success_at, next_sync_at,
+               last_sync_count, consecutive_errors, last_error, created_at, updated_at",
+        )
+        .bind(source_id)
+        .bind(owner_role)
+        .bind(name)
+        .bind(config_json)
+        .bind(enabled)
+        .fetch_optional(&mut *tx)
+        .await
+    }
+    .map_err(|e| {
+        if let sqlx::Error::Database(ref db_err) = e
+            && db_err.constraint() == Some("uq_ingest_sources_owner_name")
+        {
+            return AppError::Conflict(format!(
+                "A source named {name:?} already exists for your account."
+            ));
+        }
+        AppError::from_sqlx(e)
+    })?;
+
+    let Some(updated_row) = row else {
+        return Ok(None);
+    };
+    let updated = parse_source_row(updated_row)?;
+
+    if reset_cursors {
+        sqlx::query("DELETE FROM ingest.imap_cursors WHERE source_id = $1")
+            .bind(source_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+    }
+
+    insert_audit_event_in_tx(
+        &mut tx,
+        &AuditEvent {
+            owner_role,
+            source_id: Some(updated.id),
+            action: SourceAuditAction::SourceUpdated,
+            actor: audit_meta.actor,
+            auth_key_id: audit_meta.auth_key_id,
+            session_jti: audit_meta.session_jti,
+            enc_key_id: audit_meta.enc_key_id,
+            details: serde_json::json!({
+                "name": updated.name,
+                "host": updated.config.host,
+                "port": updated.config.port,
+                "tls_mode": updated.config.tls_mode.as_str(),
+                "sync_mode": updated.config.sync_mode.as_str(),
+                "enabled": updated.enabled,
+                "password_rotated": password_rotated,
+                "endpoint_changed": endpoint_changed,
+            }),
+        },
+    )
+    .await?;
+
+    tx.commit().await.map_err(AppError::from_sqlx)?;
+    Ok(Some((updated, final_username)))
+}
+
+pub async fn toggle_source_enabled_with_audit(
+    pool: &PgPool,
+    owner_role: &str,
+    source_id: Uuid,
+    audit_meta: SourceAuditMeta<'_>,
+) -> Result<Option<bool>, AppError> {
+    let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
+    let enabled: Option<bool> = sqlx::query_scalar(
+        "UPDATE ingest.sources
+         SET enabled = NOT enabled,
+             next_sync_at = CASE WHEN NOT enabled THEN NULL ELSE next_sync_at END,
+             updated_at = now()
+         WHERE id = $1 AND owner_role = $2
+         RETURNING enabled",
+    )
+    .bind(source_id)
+    .bind(owner_role)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    let Some(new_enabled) = enabled else {
+        return Ok(None);
+    };
+
+    insert_audit_event_in_tx(
+        &mut tx,
+        &AuditEvent {
+            owner_role,
+            source_id: Some(source_id),
+            action: SourceAuditAction::SourceToggled,
+            actor: audit_meta.actor,
+            auth_key_id: audit_meta.auth_key_id,
+            session_jti: audit_meta.session_jti,
+            enc_key_id: None,
+            details: serde_json::json!({ "enabled": new_enabled }),
+        },
+    )
+    .await?;
+
+    tx.commit().await.map_err(AppError::from_sqlx)?;
+    Ok(Some(new_enabled))
+}
+
+pub async fn delete_source_with_audit(
+    pool: &PgPool,
+    owner_role: &str,
+    source_id: Uuid,
+    audit_meta: SourceAuditMeta<'_>,
+) -> Result<bool, AppError> {
+    let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
+    let res = sqlx::query("DELETE FROM ingest.sources WHERE id = $1 AND owner_role = $2")
+        .bind(source_id)
+        .bind(owner_role)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+    if res.rows_affected() == 0 {
+        return Ok(false);
+    }
+
+    insert_audit_event_in_tx(
+        &mut tx,
+        &AuditEvent {
+            owner_role,
+            source_id: Some(source_id),
+            action: SourceAuditAction::SourceDeleted,
+            actor: audit_meta.actor,
+            auth_key_id: audit_meta.auth_key_id,
+            session_jti: audit_meta.session_jti,
+            enc_key_id: None,
+            details: serde_json::json!({}),
+        },
+    )
+    .await?;
+
+    tx.commit().await.map_err(AppError::from_sqlx)?;
+    Ok(true)
+}
+
+/// Compute exponential retry backoff (in seconds) after a failed sync attempt:
+/// `base_poll_secs * 2^(min(consecutive_errors, 6))`, capped at 6 hours (`21_600` seconds).
+pub fn compute_error_backoff_secs(base_poll_secs: u64, consecutive_errors: i16) -> u64 {
+    let base = base_poll_secs.clamp(60, 86_400);
+    let shift = u32::try_from(consecutive_errors.max(0)).unwrap_or(0).min(6);
+    base.saturating_mul(1u64 << shift)
+        .min(MAX_ERROR_BACKOFF_SECS)
+}
+
+pub async fn record_sync_success(
+    pool: &PgPool,
+    source_id: Uuid,
+    imported_count: u32,
+    poll_interval_secs: u64,
+) -> Result<(), AppError> {
+    let interval_secs = poll_interval_secs.clamp(60, 86_400) as f64;
+    sqlx::query(
+        "UPDATE ingest.sources
+         SET last_sync_at = now(),
+             last_success_at = now(),
+             next_sync_at = now() + make_interval(secs => $3),
+             last_sync_count = $2,
+             consecutive_errors = 0,
+             last_error = NULL,
+             updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(source_id)
+    .bind(i32::try_from(imported_count).unwrap_or(i32::MAX))
+    .bind(interval_secs)
+    .execute(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    Ok(())
+}
+
+pub async fn record_sync_error(
+    pool: &PgPool,
+    source_id: Uuid,
+    base_poll_secs: u64,
+    prev_consecutive_errors: i16,
+    error_message: &str,
+) -> Result<(), AppError> {
+    let bounded: String = error_message.chars().take(500).collect();
+    let backoff_secs = compute_error_backoff_secs(base_poll_secs, prev_consecutive_errors) as f64;
+    sqlx::query(
+        "UPDATE ingest.sources
+         SET last_sync_at = now(),
+             next_sync_at = now() + make_interval(secs => $3),
+             consecutive_errors = LEAST(32767, consecutive_errors + 1)::smallint,
+             last_error = $2,
+             updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(source_id)
+    .bind(bounded)
+    .bind(backoff_secs)
+    .execute(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    Ok(())
+}
+
+pub async fn get_imap_cursor(
+    pool: &PgPool,
+    source_id: Uuid,
+    folder: &str,
+) -> Result<Option<ImapCursor>, AppError> {
+    let row = sqlx::query(
+        "SELECT source_id, folder, uidvalidity, last_uid
+         FROM ingest.imap_cursors
+         WHERE source_id = $1 AND folder = $2",
+    )
+    .bind(source_id)
+    .bind(folder)
+    .fetch_optional(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    Ok(row.map(|r| {
+        let uv: i64 = r.get("uidvalidity");
+        let lu: i64 = r.get("last_uid");
+        ImapCursor {
+            source_id: r.get("source_id"),
+            folder: r.get("folder"),
+            uidvalidity: u32::try_from(uv).unwrap_or(0),
+            last_uid: u32::try_from(lu).unwrap_or(0),
+        }
+    }))
+}
+
+pub async fn upsert_imap_cursor(
+    pool: &PgPool,
+    source_id: Uuid,
+    folder: &str,
+    uidvalidity: u32,
+    last_uid: u32,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO ingest.imap_cursors (source_id, folder, uidvalidity, last_uid, updated_at)
+         VALUES ($1, $2, $3, $4, now())
+         ON CONFLICT (source_id, folder)
+         DO UPDATE SET
+           uidvalidity = EXCLUDED.uidvalidity,
+           last_uid = CASE
+             WHEN ingest.imap_cursors.uidvalidity = EXCLUDED.uidvalidity
+               THEN GREATEST(ingest.imap_cursors.last_uid, EXCLUDED.last_uid)
+             ELSE EXCLUDED.last_uid
+           END,
+           updated_at = now()",
+    )
+    .bind(source_id)
+    .bind(folder)
+    .bind(i64::from(uidvalidity))
+    .bind(i64::from(last_uid))
+    .execute(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    Ok(())
+}
+
+/// Exact ASCII byte length of a valid email `external_key`:
+/// `"email:"` (6) + 32 lowercase hex source UUID + `":"` (1) + 24 lowercase hex SHA-256 prefix = 63 bytes.
+pub const EMAIL_EXTERNAL_KEY_LEN: usize = 63;
+
+/// Validate that `external_key` strictly matches `email:<source32>:<hash24>` (exact 63 ASCII bytes,
+/// lowercase hex, bound to `source_id`). Rejects raw subjects, cross-source keys, uppercase hex,
+/// whitespace, or control characters before any SQL touches `ingest.email_triage`.
+pub fn validate_email_external_key(source_id: Uuid, external_key: &str) -> Result<(), AppError> {
+    let expected_prefix = format!("email:{}:", source_id.simple());
+    if external_key.len() != EMAIL_EXTERNAL_KEY_LEN || !external_key.starts_with(&expected_prefix) {
+        return Err(AppError::BadRequest(
+            "Invalid `external_key`: expected source-bound `email:<source32>:<hash24>` key."
+                .to_string(),
+        ));
+    }
+    let suffix = &external_key[expected_prefix.len()..];
+    if suffix.len() != 24
+        || !suffix
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    {
+        return Err(AppError::BadRequest(
+            "Invalid `external_key`: expected source-bound `email:<source32>:<hash24>` key."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Idempotently mark an email as `dismissed` in `ingest.email_triage` (`ON CONFLICT DO NOTHING`,
+/// requiring only `INSERT` privilege - zero `UPDATE`).
+pub async fn dismiss_email(
+    pool: &PgPool,
+    owner_role: &str,
+    source_id: Uuid,
+    external_key: &str,
+) -> Result<(), AppError> {
+    validate_email_external_key(source_id, external_key)?;
+    sqlx::query(
+        "INSERT INTO ingest.email_triage (owner_role, source_id, external_key, status)
+         VALUES ($1, $2, $3, 'dismissed')
+         ON CONFLICT (source_id, external_key) DO NOTHING",
+    )
+    .bind(owner_role)
+    .bind(source_id)
+    .bind(external_key)
+    .execute(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    Ok(())
+}
+
+/// Atomically dismiss an email in `ingest.email_triage` and record `email.dismissed` in
+/// `ingest.audit_log` with `{ "external_key": ... }` ONLY (zero subject/sender/body).
+pub async fn dismiss_email_with_audit(
+    pool: &PgPool,
+    owner_role: &str,
+    source_id: Uuid,
+    external_key: &str,
+    audit_meta: SourceAuditMeta<'_>,
+) -> Result<(), AppError> {
+    validate_email_external_key(source_id, external_key)?;
+    let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
+    sqlx::query(
+        "INSERT INTO ingest.email_triage (owner_role, source_id, external_key, status)
+         VALUES ($1, $2, $3, 'dismissed')
+         ON CONFLICT (source_id, external_key) DO NOTHING",
+    )
+    .bind(owner_role)
+    .bind(source_id)
+    .bind(external_key)
+    .execute(&mut *tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    insert_audit_event_in_tx(
+        &mut tx,
+        &AuditEvent {
+            owner_role,
+            source_id: Some(source_id),
+            action: SourceAuditAction::EmailDismissed,
+            actor: audit_meta.actor,
+            auth_key_id: audit_meta.auth_key_id,
+            session_jti: audit_meta.session_jti,
+            enc_key_id: None,
+            details: serde_json::json!({ "external_key": external_key }),
+        },
+    )
+    .await?;
+
+    tx.commit().await.map_err(AppError::from_sqlx)?;
+    Ok(())
+}
+
+/// Remove a dismissed triage entry from `ingest.email_triage` (idempotent; returns whether a row was deleted).
+pub async fn undismiss_email(
+    pool: &PgPool,
+    owner_role: &str,
+    source_id: Uuid,
+    external_key: &str,
+) -> Result<bool, AppError> {
+    validate_email_external_key(source_id, external_key)?;
+    let res = sqlx::query(
+        "DELETE FROM ingest.email_triage
+         WHERE owner_role = $1 AND source_id = $2 AND external_key = $3",
+    )
+    .bind(owner_role)
+    .bind(source_id)
+    .bind(external_key)
+    .execute(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Atomically remove a dismissed triage entry and record `email.undismissed` in `ingest.audit_log`
+/// with `{ "external_key": ... }` ONLY (zero subject/sender/body).
+pub async fn undismiss_email_with_audit(
+    pool: &PgPool,
+    owner_role: &str,
+    source_id: Uuid,
+    external_key: &str,
+    audit_meta: SourceAuditMeta<'_>,
+) -> Result<bool, AppError> {
+    validate_email_external_key(source_id, external_key)?;
+    let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
+    let res = sqlx::query(
+        "DELETE FROM ingest.email_triage
+         WHERE owner_role = $1 AND source_id = $2 AND external_key = $3",
+    )
+    .bind(owner_role)
+    .bind(source_id)
+    .bind(external_key)
+    .execute(&mut *tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    insert_audit_event_in_tx(
+        &mut tx,
+        &AuditEvent {
+            owner_role,
+            source_id: Some(source_id),
+            action: SourceAuditAction::EmailUndismissed,
+            actor: audit_meta.actor,
+            auth_key_id: audit_meta.auth_key_id,
+            session_jti: audit_meta.session_jti,
+            enc_key_id: None,
+            details: serde_json::json!({ "external_key": external_key }),
+        },
+    )
+    .await?;
+
+    tx.commit().await.map_err(AppError::from_sqlx)?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Batch-lookup dismissed `external_key` values for one `owner_role` in a single indexed query.
+pub async fn list_dismissed_keys(
+    pool: &PgPool,
+    owner_role: &str,
+    keys: &[String],
+) -> Result<HashSet<String>, AppError> {
+    if keys.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let rows = sqlx::query(
+        "SELECT external_key
+         FROM ingest.email_triage
+         WHERE owner_role = $1
+           AND external_key = ANY($2)
+           AND status = 'dismissed'",
+    )
+    .bind(owner_role)
+    .bind(keys)
+    .fetch_all(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    let mut dismissed = HashSet::with_capacity(rows.len());
+    for row in rows {
+        dismissed.insert(row.get::<String, _>("external_key"));
+    }
+    Ok(dismissed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_format_sender_rules_roundtrip() -> anyhow::Result<()> {
+        let input = "\
+# School newsletters
+school-portal.example=school,kids
+@school.edu|field trip=school,trip
+teacher@school.edu
+";
+        let rules = parse_sender_rules_lines(input)?;
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].from_contains, "school-portal.example");
+        assert_eq!(rules[0].subject_contains, None);
+        assert_eq!(rules[0].tags, vec!["school", "kids"]);
+        assert_eq!(rules[1].from_contains, "@school.edu");
+        assert_eq!(rules[1].subject_contains.as_deref(), Some("field trip"));
+        assert_eq!(rules[1].tags, vec!["school", "trip"]);
+        assert_eq!(rules[2].from_contains, "teacher@school.edu");
+        assert!(rules[2].tags.is_empty());
+
+        let mut cfg = ImapSourceConfig {
+            host: "IMAP.GMAIL.COM".to_string(),
+            port: 993,
+            tls_mode: ImapTlsMode::Implicit,
+            folders: vec![" INBOX ".to_string(), "INBOX".to_string()],
+            default_tags: vec!["Personal".to_string()],
+            sender_rules: rules,
+            only_matching_rules: false,
+            save_attachments: true,
+            max_initial_messages: 999,
+            poll_interval_secs: 10,
+            sync_mode: SyncMode::Auto,
+        };
+        cfg.validate_and_normalize(100)?;
+        assert_eq!(cfg.host, "imap.gmail.com");
+        assert_eq!(cfg.folders, vec!["INBOX"]);
+        assert_eq!(cfg.default_tags, vec!["email", "personal"]);
+        assert_eq!(cfg.max_initial_messages, 100);
+        assert_eq!(cfg.poll_interval_secs, 60);
+        assert!(
+            cfg.format_rules_lines()
+                .contains("school-portal.example=kids,school")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn config_rejects_bad_host_and_empty_matching_rules() {
+        let mut bad_host = ImapSourceConfig {
+            host: "https://imap.gmail.com".to_string(),
+            port: 993,
+            tls_mode: ImapTlsMode::Implicit,
+            folders: vec![],
+            default_tags: vec![],
+            sender_rules: vec![],
+            only_matching_rules: false,
+            save_attachments: true,
+            max_initial_messages: 50,
+            poll_interval_secs: 300,
+            sync_mode: SyncMode::Auto,
+        };
+        assert!(bad_host.validate_and_normalize(50).is_err());
+
+        let mut bad_only = ImapSourceConfig {
+            host: "imap.gmail.com".to_string(),
+            port: 993,
+            tls_mode: ImapTlsMode::Implicit,
+            folders: vec![],
+            default_tags: vec![],
+            sender_rules: vec![],
+            only_matching_rules: true,
+            save_attachments: true,
+            max_initial_messages: 50,
+            poll_interval_secs: 300,
+            sync_mode: SyncMode::Auto,
+        };
+        assert!(bad_only.validate_and_normalize(50).is_err());
+    }
+
+    #[test]
+    fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unicode()
+    -> anyhow::Result<()> {
+        // 1. INBOX dedup + Cyrillic Unicode lowercasing
+        let mut cfg = ImapSourceConfig {
+            host: "imap.example.com".to_string(),
+            port: 993,
+            tls_mode: ImapTlsMode::Implicit,
+            folders: vec![
+                "inbox".to_string(),
+                "INBOX".to_string(),
+                "InBoX".to_string(),
+                "Archive".to_string(),
+            ],
+            default_tags: vec!["Школа".to_string(), "школа".to_string()],
+            sender_rules: vec![SenderRule {
+                from_contains: "Отправитель".to_string(),
+                subject_contains: Some("Расписание".to_string()),
+                tags: vec!["Учёба".to_string()],
+            }],
+            only_matching_rules: false,
+            save_attachments: true,
+            max_initial_messages: 50,
+            poll_interval_secs: 300,
+            sync_mode: SyncMode::Auto,
+        };
+        cfg.validate_and_normalize(50)?;
+        assert_eq!(cfg.folders, vec!["INBOX", "Archive"]);
+        assert_eq!(cfg.default_tags, vec!["email", "школа"]);
+        assert_eq!(cfg.sender_rules[0].from_contains, "отправитель");
+        assert_eq!(
+            cfg.sender_rules[0].subject_contains.as_deref(),
+            Some("расписание")
+        );
+        assert_eq!(cfg.sender_rules[0].tags, vec!["учёба"]);
+
+        // 2. MAX_TAGS enforced AFTER ensuring "email" is included:
+        //    20 distinct non-"email" tags + "email" = 21 -> rejected!
+        let mut too_many = cfg.clone();
+        too_many.default_tags = (0..MAX_TAGS).map(|i| format!("tag{i}")).collect();
+        assert!(too_many.validate_and_normalize(50).is_err());
+
+        //    19 distinct non-"email" tags + "email" = 20 -> accepted!
+        let mut exact_max = cfg;
+        exact_max.default_tags = (0..(MAX_TAGS - 1)).map(|i| format!("tag{i}")).collect();
+        exact_max.validate_and_normalize(50)?;
+        assert_eq!(exact_max.default_tags.len(), MAX_TAGS);
+        assert!(exact_max.default_tags.contains(&"email".to_string()));
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    // 300s base poll interval doubles up to 2^6 = 64x (19200s <= 21600s)
+    #[case::base300_err0(300, 0, 300)]
+    #[case::base300_err1(300, 1, 600)]
+    #[case::base300_err2(300, 2, 1_200)]
+    #[case::base300_err3(300, 3, 2_400)]
+    #[case::base300_err4(300, 4, 4_800)]
+    #[case::base300_err5(300, 5, 9_600)]
+    #[case::base300_err6(300, 6, 19_200)]
+    #[case::base300_err10(300, 10, 19_200)]
+    #[case::base300_err_max(300, i16::MAX, 19_200)]
+    // 600s base hits the 6h (21_600s) cap at 6 consecutive errors
+    #[case::base600_err5(600, 5, 19_200)]
+    #[case::base600_err6_capped(600, 6, MAX_ERROR_BACKOFF_SECS)]
+    #[case::base600_err50_capped(600, 50, MAX_ERROR_BACKOFF_SECS)]
+    // Clamps low base (< 60s), defensive negative counts, and high base
+    #[case::low_base_clamped(10, 0, 60)]
+    #[case::negative_errors_clamped(300, -5, 300)]
+    #[case::high_base_capped(86_400, 0, MAX_ERROR_BACKOFF_SECS)]
+    fn compute_error_backoff_cases(
+        #[case] base_secs: u64,
+        #[case] consecutive_errors: i16,
+        #[case] expected: u64,
+    ) {
+        assert_eq!(
+            compute_error_backoff_secs(base_secs, consecutive_errors),
+            expected
+        );
+    }
+
+    #[test]
+    fn sync_mode_defaults_to_auto_and_roundtrips_manual_json() -> anyhow::Result<()> {
+        // Legacy persisted JSON without `sync_mode` deserializes cleanly as `Auto`
+        let legacy: ImapSourceConfig = serde_json::from_value(serde_json::json!({
+            "host": "imap.gmail.com"
+        }))?;
+        assert_eq!(legacy.sync_mode, SyncMode::Auto);
+
+        // Explicit `manual` round-trips cleanly
+        let manual_json = serde_json::json!({
+            "host": "mail.example.net",
+            "sync_mode": "manual"
+        });
+        let manual: ImapSourceConfig = serde_json::from_value(manual_json)?;
+        assert_eq!(manual.sync_mode, SyncMode::Manual);
+        assert_eq!(
+            serde_json::to_value(&manual)?["sync_mode"],
+            serde_json::json!("manual")
+        );
+
+        assert_eq!(SyncMode::parse("manual")?, SyncMode::Manual);
+        assert_eq!(SyncMode::parse("AUTO")?, SyncMode::Auto);
+        assert_eq!(SyncMode::parse("")?, SyncMode::Auto);
+        assert!(SyncMode::parse("hourly").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn validate_email_external_key_enforces_exact_source_bound_hash_format() {
+        let src_a = Uuid::now_v7();
+        let src_b = Uuid::now_v7();
+        let valid = format!("email:{}:0123456789abcdef01234567", src_a.simple());
+        assert_eq!(valid.len(), EMAIL_EXTERNAL_KEY_LEN);
+        assert!(validate_email_external_key(src_a, &valid).is_ok());
+
+        // Cross-source UUID rejected
+        assert!(validate_email_external_key(src_b, &valid).is_err());
+
+        // Uppercase hex, wrong length, whitespace, control chars, raw subject rejected
+        let bad_cases = [
+            format!("email:{}:0123456789ABCDEF01234567", src_a.simple()),
+            format!("email:{}:0123456789abcdef0123456", src_a.simple()),
+            format!("email:{}:0123456789abcdef012345678", src_a.simple()),
+            format!(" email:{}:0123456789abcdef01234567", src_a.simple()),
+            format!("email:{}:0123456789abcdef01234567\n", src_a.simple()),
+            format!("email:{}:0123456789abcdef0123456g", src_a.simple()),
+            "Subject: Bank Statement".to_string(),
+            String::new(),
+        ];
+        for bad in bad_cases {
+            assert!(
+                validate_email_external_key(src_a, &bad).is_err(),
+                "expected invalid key {bad:?} to be rejected"
+            );
+        }
+    }
+}

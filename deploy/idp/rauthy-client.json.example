@@ -1,0 +1,32 @@
+{
+  "name": "lifecontext MCP",
+  "confidential": false,
+  "redirect_uris": [
+    "https://ctx.example.com/oauth/callback"
+  ],
+  "allowed_origins": [
+    "https://ctx.example.com"
+  ],
+  "enabled": true,
+  "flows_enabled": [
+    "authorization_code"
+  ],
+  "access_token_alg": "EdDSA",
+  "id_token_alg": "EdDSA",
+  "auth_code_lifetime": 60,
+  "access_token_lifetime": 300,
+  "scopes": [
+    "openid",
+    "profile",
+    "email"
+  ],
+  "default_scopes": [
+    "openid",
+    "profile",
+    "email"
+  ],
+  "challenges": [
+    "S256"
+  ],
+  "force_mfa": true
+}

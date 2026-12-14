@@ -1,0 +1,1429 @@
+use std::collections::HashSet;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context as TaskContext, Poll};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
+use futures_util::TryStreamExt;
+use lifecontext_core::error::AppError;
+use lifecontext_core::types::BoxFuture;
+use rustls::pki_types::ServerName;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
+
+use crate::crypto::ImapCredentials;
+use crate::email::parse_rfc5322_header_preview;
+use crate::store::{ImapCursor, ImapSourceConfig, ImapTlsMode};
+
+const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const IMAP_OP_TIMEOUT: Duration = Duration::from_secs(45);
+const IMAP_FETCH_BATCH_SIZE: usize = 10;
+const MAX_LIST_FOLDERS: usize = 500;
+const MAX_SEARCH_LIMIT: usize = 50;
+const DEFAULT_SEARCH_LIMIT: usize = 15;
+const MAX_SEARCH_TERM_CHARS: usize = 500;
+/// Hard per-session byte budget read from an IMAP socket (prevents OOM from malicious servers).
+const MAX_IMAP_SESSION_READ_BYTES: u64 = 128 * 1024 * 1024;
+/// Hard cumulative raw message byte cap buffered in one folder pass (fits cleanly under 512M MemoryMax).
+const MAX_FOLDER_PASS_BYTES: usize = 64 * 1024 * 1024;
+
+/// One raw RFC 5322 email fetched from an IMAP folder.
+#[derive(Debug, Clone)]
+pub struct FetchedMessage {
+    pub uid: u32,
+    pub raw_rfc822: Vec<u8>,
+}
+
+/// Outcome of fetching incremental messages from one IMAP folder.
+#[derive(Debug, Clone)]
+pub struct FolderFetchResult {
+    pub uidvalidity: u32,
+    pub highest_seen_uid: u32,
+    pub messages: Vec<FetchedMessage>,
+    pub skipped_oversized: u32,
+}
+
+/// Read-only on-demand IMAP search criteria (`search_emails`).
+#[derive(Debug, Clone, Default)]
+pub struct ImapSearchRequest {
+    /// Mailbox folder to open read-only via `EXAMINE` (defaults to `"INBOX"` when empty).
+    pub folder: String,
+    /// Full-text search (`IMAP TEXT`).
+    pub query: Option<String>,
+    /// Sender filter (`IMAP FROM`).
+    pub from: Option<String>,
+    /// Subject filter (`IMAP SUBJECT`).
+    pub subject: Option<String>,
+    /// Inclusive lower date bound (`IMAP SINCE DD-Mon-YYYY`).
+    pub since: Option<NaiveDate>,
+    /// Exclusive upper date bound (`IMAP BEFORE DD-Mon-YYYY`).
+    pub before: Option<NaiveDate>,
+    /// Restrict to unread messages (`IMAP UNSEEN`).
+    pub unseen_only: bool,
+    /// Maximum newest matching messages to return (`1..=30`, default `15`).
+    pub limit: usize,
+}
+
+/// Header-only preview for one message returned by `ImapTransport::search_messages`.
+#[derive(Debug, Clone)]
+pub struct ImapSearchHit {
+    pub uid: u32,
+    pub from: String,
+    pub to: String,
+    pub subject: String,
+    pub date: Option<DateTime<Utc>>,
+    pub message_id: Option<String>,
+    pub size_bytes: u32,
+    pub unseen: bool,
+    pub has_attachments: bool,
+}
+
+/// Result of an on-demand read-only IMAP search.
+#[derive(Debug, Clone)]
+pub struct ImapSearchResult {
+    pub folder: String,
+    pub uidvalidity: u32,
+    pub total_matches: usize,
+    pub messages: Vec<ImapSearchHit>,
+}
+
+/// One full RFC 5322 message fetched on-demand with `UIDVALIDITY` verification.
+#[derive(Debug, Clone)]
+pub struct FetchedSingleMessage {
+    pub folder: String,
+    pub uid: u32,
+    pub uidvalidity: u32,
+    pub size_bytes: usize,
+    pub raw_rfc822: Vec<u8>,
+}
+
+/// Abstraction over IMAP network operations so unit & E2E tests can run deterministically offline.
+pub trait ImapTransport: Send + Sync {
+    fn test_and_list_folders<'a>(
+        &'a self,
+        cfg: &'a ImapSourceConfig,
+        creds: &'a ImapCredentials,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<String>>>;
+
+    fn fetch_folder<'a>(
+        &'a self,
+        cfg: &'a ImapSourceConfig,
+        creds: &'a ImapCredentials,
+        folder: &'a str,
+        cursor: Option<&'a ImapCursor>,
+        max_message_bytes: usize,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<FolderFetchResult>>;
+
+    fn search_messages<'a>(
+        &'a self,
+        _cfg: &'a ImapSourceConfig,
+        _creds: &'a ImapCredentials,
+        _req: &'a ImapSearchRequest,
+        _allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<ImapSearchResult, AppError>> {
+        Box::pin(async {
+            Err(AppError::Internal(anyhow!(
+                "search_messages is not implemented for this ImapTransport"
+            )))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_single_message<'a>(
+        &'a self,
+        _cfg: &'a ImapSourceConfig,
+        _creds: &'a ImapCredentials,
+        _folder: &'a str,
+        _uid: u32,
+        _expected_uidvalidity: u32,
+        _max_message_bytes: usize,
+        _allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<FetchedSingleMessage, AppError>> {
+        Box::pin(async {
+            Err(AppError::Internal(anyhow!(
+                "fetch_single_message is not implemented for this ImapTransport"
+            )))
+        })
+    }
+}
+
+/// Production pure-Rust IMAPS / STARTTLS client using `async-imap` + `tokio-rustls` + `webpki-roots`.
+#[derive(Debug, Default)]
+pub struct LiveImapTransport;
+
+impl ImapTransport for LiveImapTransport {
+    fn test_and_list_folders<'a>(
+        &'a self,
+        cfg: &'a ImapSourceConfig,
+        creds: &'a ImapCredentials,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(async move {
+            let mut session = connect_and_login(cfg, creds, allowed_private_hosts).await?;
+            let names: Vec<async_imap::types::Name> = timeout(IMAP_OP_TIMEOUT, async {
+                let mut list_stream = session
+                    .list(Some(""), Some("*"))
+                    .await
+                    .context("IMAP LIST failed")?;
+                let mut collected = Vec::new();
+                while let Some(name) = list_stream
+                    .try_next()
+                    .await
+                    .context("failed reading IMAP folder list")?
+                {
+                    if collected.len() >= MAX_LIST_FOLDERS {
+                        tracing::warn!(
+                            host = %cfg.host,
+                            limit = MAX_LIST_FOLDERS,
+                            "IMAP LIST exceeded folder cap; truncating remaining folders"
+                        );
+                        break;
+                    }
+                    collected.push(name);
+                }
+                Ok::<_, anyhow::Error>(collected)
+            })
+            .await
+            .context("IMAP LIST timed out")??;
+
+            let _ = timeout(Duration::from_secs(5), session.logout()).await;
+
+            let mut folders: Vec<String> =
+                names.into_iter().map(|n| n.name().to_string()).collect();
+            folders.sort();
+            folders.dedup();
+            Ok(folders)
+        })
+    }
+
+    fn fetch_folder<'a>(
+        &'a self,
+        cfg: &'a ImapSourceConfig,
+        creds: &'a ImapCredentials,
+        folder: &'a str,
+        cursor: Option<&'a ImapCursor>,
+        max_message_bytes: usize,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<FolderFetchResult>> {
+        Box::pin(async move {
+            let mut session = connect_and_login(cfg, creds, allowed_private_hosts).await?;
+
+            // EXAMINE opens the mailbox read-only so we NEVER mutate \Seen flags in the user's inbox.
+            let mailbox = timeout(IMAP_OP_TIMEOUT, session.examine(folder))
+                .await
+                .with_context(|| format!("IMAP EXAMINE {folder:?} timed out"))?
+                .with_context(|| format!("IMAP EXAMINE {folder:?} failed"))?;
+
+            let uidvalidity = mailbox.uid_validity.unwrap_or(0);
+            let same_validity =
+                cursor.is_some_and(|c| c.uidvalidity == uidvalidity && uidvalidity > 0);
+            let prev_last_uid = if same_validity {
+                cursor.map(|c| c.last_uid).unwrap_or(0)
+            } else {
+                0
+            };
+
+            if mailbox.exists == 0 {
+                let _ = timeout(Duration::from_secs(5), session.logout()).await;
+                return Ok(FolderFetchResult {
+                    uidvalidity,
+                    highest_seen_uid: prev_last_uid,
+                    messages: Vec::new(),
+                    skipped_oversized: 0,
+                });
+            }
+
+            let search_query = if same_validity && prev_last_uid > 0 {
+                let start = prev_last_uid.saturating_add(1);
+                format!("UID {start}:*")
+            } else {
+                "ALL".to_string()
+            };
+
+            let uid_set = timeout(IMAP_OP_TIMEOUT, session.uid_search(&search_query))
+                .await
+                .with_context(|| format!("IMAP UID SEARCH in {folder:?} timed out"))?
+                .with_context(|| format!("IMAP UID SEARCH in {folder:?} failed"))?;
+
+            let uids = select_uids_for_pass(
+                uid_set,
+                same_validity,
+                prev_last_uid,
+                cfg.max_initial_messages as usize,
+            );
+
+            let mut highest_seen_uid = prev_last_uid;
+            let mut messages = Vec::new();
+            let mut skipped_oversized = 0u32;
+            let mut accumulated_bytes: usize = 0;
+
+            for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
+                if accumulated_bytes >= MAX_FOLDER_PASS_BYTES {
+                    tracing::warn!(
+                        host = %cfg.host,
+                        folder = %folder,
+                        accumulated_bytes,
+                        "IMAP folder pass reached cumulative byte cap; deferring remaining UIDs to next tick"
+                    );
+                    break;
+                }
+                let seq_set = chunk
+                    .iter()
+                    .map(|u| u.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let max_responses_per_batch = chunk.len().saturating_mul(2).saturating_add(16);
+
+                // 1. Check RFC822.SIZE first so oversized messages are skipped without buffering them.
+                let size_fetches: Vec<async_imap::types::Fetch> = timeout(IMAP_OP_TIMEOUT, async {
+                    let mut size_stream = session
+                        .uid_fetch(&seq_set, "(UID RFC822.SIZE)")
+                        .await
+                        .with_context(|| format!("IMAP size check in {folder:?} failed"))?;
+                    let mut collected = Vec::with_capacity(chunk.len());
+                    while let Some(item) = size_stream
+                        .try_next()
+                        .await
+                        .context("failed reading IMAP RFC822.SIZE response")?
+                    {
+                        if collected.len() >= max_responses_per_batch {
+                            bail!(
+                                "IMAP RFC822.SIZE returned excessive responses (>{max_responses_per_batch})"
+                            );
+                        }
+                        collected.push(item);
+                    }
+                    Ok::<_, anyhow::Error>(collected)
+                })
+                .await
+                .with_context(|| format!("IMAP size check in {folder:?} timed out"))??;
+
+                let mut seen_size_uids = HashSet::with_capacity(chunk.len());
+                let mut oversized_uids = HashSet::new();
+                let mut fetchable_uids = Vec::new();
+                for f in size_fetches {
+                    let Some(uid) = f.uid else { continue };
+                    if chunk.binary_search(&uid).is_err() {
+                        continue;
+                    }
+                    let Some(size) = f.size else { continue };
+                    if !seen_size_uids.insert(uid) {
+                        continue;
+                    }
+                    if (size as usize) > max_message_bytes {
+                        oversized_uids.insert(uid);
+                    } else {
+                        fetchable_uids.push(uid);
+                    }
+                }
+
+                if seen_size_uids.is_empty() && !chunk.is_empty() {
+                    bail!(
+                        "IMAP RFC822.SIZE in {folder:?} returned no responses for {} requested UID(s)",
+                        chunk.len()
+                    );
+                }
+
+                let mut returned_body_uids = HashSet::with_capacity(fetchable_uids.len());
+                let mut chunk_messages = Vec::with_capacity(fetchable_uids.len());
+                let mut chunk_body_oversized = 0u32;
+
+                if !fetchable_uids.is_empty() {
+                    let fetchable_set: HashSet<u32> = fetchable_uids.iter().copied().collect();
+                    let body_seq = fetchable_uids
+                        .iter()
+                        .map(|u| u.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+
+                    // 2. Fetch full RFC822 bytes with BODY.PEEK[] (non-mutating, bounded).
+                    let body_fetches: Vec<async_imap::types::Fetch> =
+                        timeout(IMAP_OP_TIMEOUT, async {
+                            let mut body_stream = session
+                                .uid_fetch(&body_seq, "(UID BODY.PEEK[])")
+                                .await
+                                .with_context(|| {
+                                    format!("IMAP BODY.PEEK[] fetch in {folder:?} failed")
+                                })?;
+                            let mut collected = Vec::with_capacity(fetchable_uids.len());
+                            while let Some(item) = body_stream
+                                .try_next()
+                                .await
+                                .context("failed reading IMAP message bodies")?
+                            {
+                                if collected.len() >= max_responses_per_batch {
+                                    bail!(
+                                        "IMAP BODY.PEEK[] returned excessive responses (>{max_responses_per_batch})"
+                                    );
+                                }
+                                collected.push(item);
+                            }
+                            Ok::<_, anyhow::Error>(collected)
+                        })
+                        .await
+                        .with_context(|| {
+                            format!("IMAP BODY.PEEK[] fetch in {folder:?} timed out")
+                        })??;
+
+                    for f in body_fetches {
+                        let Some(uid) = f.uid else { continue };
+                        if !fetchable_set.contains(&uid) {
+                            continue;
+                        }
+                        let Some(body) = f.body() else { continue };
+                        if !returned_body_uids.insert(uid) {
+                            continue;
+                        }
+                        if body.len() > max_message_bytes {
+                            chunk_body_oversized = chunk_body_oversized.saturating_add(1);
+                            continue;
+                        }
+                        accumulated_bytes = accumulated_bytes.saturating_add(body.len());
+                        chunk_messages.push(FetchedMessage {
+                            uid,
+                            raw_rfc822: body.to_vec(),
+                        });
+                    }
+
+                    if returned_body_uids.len() < fetchable_set.len() {
+                        bail!(
+                            "IMAP BODY.PEEK[] in {folder:?} returned {}/{} expected message(s)",
+                            returned_body_uids.len(),
+                            fetchable_set.len()
+                        );
+                    }
+                }
+
+                // Only advance `highest_seen_uid` after confirming every expected UID in this chunk
+                // was either confirmed oversized or returned with a body.
+                skipped_oversized = skipped_oversized
+                    .saturating_add(oversized_uids.len() as u32)
+                    .saturating_add(chunk_body_oversized);
+                for uid in oversized_uids.into_iter().chain(returned_body_uids) {
+                    highest_seen_uid = highest_seen_uid.max(uid);
+                }
+                messages.extend(chunk_messages);
+            }
+
+            messages.sort_by_key(|m| m.uid);
+            let _ = timeout(Duration::from_secs(5), session.logout()).await;
+
+            Ok(FolderFetchResult {
+                uidvalidity,
+                highest_seen_uid,
+                messages,
+                skipped_oversized,
+            })
+        })
+    }
+
+    fn search_messages<'a>(
+        &'a self,
+        cfg: &'a ImapSourceConfig,
+        creds: &'a ImapCredentials,
+        req: &'a ImapSearchRequest,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<ImapSearchResult, AppError>> {
+        Box::pin(async move {
+            let folder = normalize_imap_folder(&req.folder)?;
+            let limit = if req.limit == 0 {
+                DEFAULT_SEARCH_LIMIT
+            } else {
+                req.limit.clamp(1, MAX_SEARCH_LIMIT)
+            };
+            // Pre-validate search criteria before opening any network connection.
+            let has_non_ascii = request_has_non_ascii_term(req)?;
+            if !has_non_ascii {
+                let _ = build_imap_search_query(req, false)?;
+            }
+
+            let mut session = connect_and_login(cfg, creds, allowed_private_hosts)
+                .await
+                .map_err(|e| {
+                    AppError::ServiceUnavailable(format!("IMAP connection failed: {e}"))
+                })?;
+
+            let supports_utf8_literal = if has_non_ascii {
+                let caps = timeout(IMAP_OP_TIMEOUT, session.capabilities())
+                    .await
+                    .map_err(|_| AppError::ServiceUnavailable("IMAP CAPABILITY timed out.".into()))?
+                    .map_err(|e| {
+                        AppError::ServiceUnavailable(format!("IMAP CAPABILITY failed: {e}"))
+                    })?;
+                caps.has_str("LITERAL+") || caps.has_str("LITERAL-")
+            } else {
+                false
+            };
+
+            let search_query = build_imap_search_query(req, supports_utf8_literal)?;
+
+            // Read-only EXAMINE: never mutates \Seen flags in the user's mailbox.
+            let mailbox = timeout(IMAP_OP_TIMEOUT, session.examine(&folder))
+                .await
+                .map_err(|_| {
+                    AppError::ServiceUnavailable(format!("IMAP EXAMINE {folder:?} timed out."))
+                })?
+                .map_err(|e| {
+                    AppError::BadRequest(format!("Unable to open IMAP folder {folder:?}: {e}"))
+                })?;
+
+            let uidvalidity = mailbox.uid_validity.unwrap_or(0);
+            if mailbox.exists == 0 {
+                let _ = timeout(Duration::from_secs(5), session.logout()).await;
+                return Ok(ImapSearchResult {
+                    folder,
+                    uidvalidity,
+                    total_matches: 0,
+                    messages: Vec::new(),
+                });
+            }
+
+            let uid_set = timeout(IMAP_OP_TIMEOUT, session.uid_search(&search_query))
+                .await
+                .map_err(|_| AppError::ServiceUnavailable("IMAP UID SEARCH timed out.".into()))?
+                .map_err(|e| {
+                    AppError::ServiceUnavailable(format!("IMAP UID SEARCH failed: {e}"))
+                })?;
+
+            let mut matched_uids: Vec<u32> = uid_set.into_iter().collect();
+            matched_uids.sort_unstable();
+            matched_uids.reverse();
+            let total_matches = matched_uids.len();
+            matched_uids.truncate(limit);
+
+            if matched_uids.is_empty() {
+                let _ = timeout(Duration::from_secs(5), session.logout()).await;
+                return Ok(ImapSearchResult {
+                    folder,
+                    uidvalidity,
+                    total_matches: 0,
+                    messages: Vec::new(),
+                });
+            }
+
+            let wanted_set: HashSet<u32> = matched_uids.iter().copied().collect();
+            let seq_set = matched_uids
+                .iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let max_responses = matched_uids.len().saturating_mul(2).saturating_add(16);
+
+            let fetches: Vec<async_imap::types::Fetch> = timeout(IMAP_OP_TIMEOUT, async {
+                let mut stream = session
+                    .uid_fetch(&seq_set, "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])")
+                    .await
+                    .with_context(|| format!("IMAP header fetch in {folder:?} failed"))?;
+                let mut collected = Vec::with_capacity(matched_uids.len());
+                while let Some(item) = stream
+                    .try_next()
+                    .await
+                    .context("failed reading IMAP header fetch response")?
+                {
+                    if collected.len() >= max_responses {
+                        bail!("IMAP header fetch returned excessive responses (>{max_responses})");
+                    }
+                    collected.push(item);
+                }
+                Ok::<_, anyhow::Error>(collected)
+            })
+            .await
+            .map_err(|_| AppError::ServiceUnavailable("IMAP header fetch timed out.".into()))?
+            .map_err(|e| AppError::ServiceUnavailable(format!("IMAP header fetch failed: {e}")))?;
+
+            let _ = timeout(Duration::from_secs(5), session.logout()).await;
+
+            let mut seen_uids = HashSet::with_capacity(matched_uids.len());
+            let mut hits = Vec::with_capacity(matched_uids.len());
+            for f in fetches {
+                let Some(uid) = f.uid else { continue };
+                if !wanted_set.contains(&uid) || !seen_uids.insert(uid) {
+                    continue;
+                }
+                let is_seen = f
+                    .flags()
+                    .any(|fl| matches!(fl, async_imap::types::Flag::Seen));
+                let size_bytes = f.size.unwrap_or(0);
+                let preview = f
+                    .header()
+                    .map(parse_rfc5322_header_preview)
+                    .unwrap_or_else(|| parse_rfc5322_header_preview(b""));
+                hits.push(ImapSearchHit {
+                    uid,
+                    from: preview.from,
+                    to: preview.to,
+                    subject: preview.subject,
+                    date: preview.date,
+                    message_id: preview.message_id,
+                    size_bytes,
+                    unseen: !is_seen,
+                    has_attachments: preview.has_attachments,
+                });
+            }
+
+            // Return newest UIDs first so agents see the most recent matching mail at the top.
+            hits.sort_by_key(|a| std::cmp::Reverse(a.uid));
+
+            Ok(ImapSearchResult {
+                folder,
+                uidvalidity,
+                total_matches,
+                messages: hits,
+            })
+        })
+    }
+
+    fn fetch_single_message<'a>(
+        &'a self,
+        cfg: &'a ImapSourceConfig,
+        creds: &'a ImapCredentials,
+        folder: &'a str,
+        uid: u32,
+        expected_uidvalidity: u32,
+        max_message_bytes: usize,
+        allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<FetchedSingleMessage, AppError>> {
+        Box::pin(async move {
+            let folder = normalize_imap_folder(folder)?;
+            if uid == 0 {
+                return Err(AppError::BadRequest(
+                    "IMAP message UID must be >= 1.".into(),
+                ));
+            }
+            if expected_uidvalidity == 0 {
+                return Err(AppError::BadRequest(
+                    "IMAP uidvalidity must be >= 1 (pass the uidvalidity returned by search_emails)."
+                        .into(),
+                ));
+            }
+
+            let mut session = connect_and_login(cfg, creds, allowed_private_hosts)
+                .await
+                .map_err(|e| {
+                    AppError::ServiceUnavailable(format!("IMAP connection failed: {e}"))
+                })?;
+
+            // Read-only EXAMINE: never mutates \Seen flags.
+            let mailbox = timeout(IMAP_OP_TIMEOUT, session.examine(&folder))
+                .await
+                .map_err(|_| {
+                    AppError::ServiceUnavailable(format!("IMAP EXAMINE {folder:?} timed out."))
+                })?
+                .map_err(|e| {
+                    AppError::BadRequest(format!("Unable to open IMAP folder {folder:?}: {e}"))
+                })?;
+
+            let actual_uidvalidity = mailbox.uid_validity.unwrap_or(0);
+            if let Err(err) = verify_uidvalidity(&folder, expected_uidvalidity, actual_uidvalidity)
+            {
+                let _ = timeout(Duration::from_secs(5), session.logout()).await;
+                return Err(err);
+            }
+
+            let uid_str = uid.to_string();
+
+            // 1. Check RFC822.SIZE first so oversized messages are rejected without buffering.
+            let size_fetches: Vec<async_imap::types::Fetch> = timeout(IMAP_OP_TIMEOUT, async {
+                let mut stream = session
+                    .uid_fetch(&uid_str, "(UID RFC822.SIZE)")
+                    .await
+                    .with_context(|| format!("IMAP size check for UID {uid} failed"))?;
+                let mut collected = Vec::with_capacity(2);
+                while let Some(item) = stream
+                    .try_next()
+                    .await
+                    .context("failed reading IMAP RFC822.SIZE response")?
+                {
+                    if collected.len() >= 8 {
+                        bail!("IMAP RFC822.SIZE returned excessive responses");
+                    }
+                    collected.push(item);
+                }
+                Ok::<_, anyhow::Error>(collected)
+            })
+            .await
+            .map_err(|_| AppError::ServiceUnavailable("IMAP size check timed out.".into()))?
+            .map_err(|e| AppError::ServiceUnavailable(format!("IMAP size check failed: {e}")))?;
+
+            let Some(declared_size) = size_fetches
+                .into_iter()
+                .find(|f| f.uid == Some(uid))
+                .and_then(|f| f.size)
+            else {
+                let _ = timeout(Duration::from_secs(5), session.logout()).await;
+                return Err(AppError::NotFound(format!(
+                    "Email UID {uid} was not found in folder {folder:?}."
+                )));
+            };
+
+            if (declared_size as usize) > max_message_bytes {
+                let _ = timeout(Duration::from_secs(5), session.logout()).await;
+                return Err(AppError::PayloadTooLarge(format!(
+                    "Email UID {uid} ({declared_size} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes)."
+                )));
+            }
+
+            // 2. Fetch full RFC 5322 bytes with BODY.PEEK[] (non-mutating).
+            let body_fetches: Vec<async_imap::types::Fetch> = timeout(IMAP_OP_TIMEOUT, async {
+                let mut stream = session
+                    .uid_fetch(&uid_str, "(UID BODY.PEEK[])")
+                    .await
+                    .with_context(|| format!("IMAP BODY.PEEK[] fetch for UID {uid} failed"))?;
+                let mut collected = Vec::with_capacity(2);
+                while let Some(item) = stream
+                    .try_next()
+                    .await
+                    .context("failed reading IMAP BODY.PEEK[] response")?
+                {
+                    if collected.len() >= 8 {
+                        bail!("IMAP BODY.PEEK[] returned excessive responses");
+                    }
+                    collected.push(item);
+                }
+                Ok::<_, anyhow::Error>(collected)
+            })
+            .await
+            .map_err(|_| AppError::ServiceUnavailable("IMAP message fetch timed out.".into()))?
+            .map_err(|e| AppError::ServiceUnavailable(format!("IMAP message fetch failed: {e}")))?;
+
+            let _ = timeout(Duration::from_secs(5), session.logout()).await;
+
+            let Some(raw) = body_fetches
+                .into_iter()
+                .find(|f| f.uid == Some(uid))
+                .and_then(|f| f.body().map(|b| b.to_vec()))
+            else {
+                return Err(AppError::NotFound(format!(
+                    "Email UID {uid} body was not returned by IMAP server."
+                )));
+            };
+
+            if raw.len() > max_message_bytes {
+                return Err(AppError::PayloadTooLarge(format!(
+                    "Email UID {uid} ({} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes).",
+                    raw.len()
+                )));
+            }
+
+            let size_bytes = raw.len();
+            Ok(FetchedSingleMessage {
+                folder,
+                uid,
+                uidvalidity: actual_uidvalidity,
+                size_bytes,
+                raw_rfc822: raw,
+            })
+        })
+    }
+}
+
+/// Validate and normalize an IMAP folder name (defaults empty to `"INBOX"`, canonicalizes
+/// `"inbox"` case-insensitively per RFC 3501, rejects control chars & > 200 chars).
+pub fn normalize_imap_folder(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok("INBOX".to_string());
+    }
+    if trimmed.chars().count() > 200 || trimmed.chars().any(char::is_control) {
+        return Err(AppError::BadRequest(format!(
+            "Invalid IMAP folder name {trimmed:?}."
+        )));
+    }
+    if trimmed.eq_ignore_ascii_case("INBOX") {
+        Ok("INBOX".to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+/// Verify that a mailbox's `UIDVALIDITY` matches the expected value from `search_emails`.
+/// Returns `AppError::BadRequest` if `expected == 0` and `AppError::Conflict` on mismatch.
+pub(crate) fn verify_uidvalidity(folder: &str, expected: u32, actual: u32) -> Result<(), AppError> {
+    if expected == 0 {
+        return Err(AppError::BadRequest(
+            "IMAP uidvalidity must be >= 1 (pass the uidvalidity returned by search_emails)."
+                .into(),
+        ));
+    }
+    if actual != expected {
+        return Err(AppError::Conflict(format!(
+            "Mailbox UIDVALIDITY changed for {folder:?} (expected {expected}, got {actual}); re-run search_emails to refresh UIDs."
+        )));
+    }
+    Ok(())
+}
+
+/// Format a `NaiveDate` as RFC 3501 `date-text` (`DD-Mon-YYYY`, locale-independent English months).
+pub fn format_imap_date(date: NaiveDate) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mon = MONTHS[(date.month0() as usize).min(11)];
+    format!("{:02}-{mon}-{:04}", date.day(), date.year())
+}
+
+fn validate_search_term<'a>(label: &str, raw: &'a str) -> Result<Option<&'a str>, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_SEARCH_TERM_CHARS {
+        return Err(AppError::BadRequest(format!(
+            "IMAP search {label} exceeds maximum length of {MAX_SEARCH_TERM_CHARS} characters."
+        )));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(AppError::BadRequest(format!(
+            "IMAP search {label} must not contain CR, LF, NUL, or control characters."
+        )));
+    }
+    Ok(Some(trimmed))
+}
+
+fn request_has_non_ascii_term(req: &ImapSearchRequest) -> Result<bool, AppError> {
+    for (label, opt) in [
+        ("query", req.query.as_deref()),
+        ("from", req.from.as_deref()),
+        ("subject", req.subject.as_deref()),
+    ] {
+        if let Some(raw) = opt
+            && let Some(term) = validate_search_term(label, raw)?
+            && !term.is_ascii()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn encode_imap_search_string(term: &str, supports_utf8_literal: bool) -> Result<String, AppError> {
+    if term.is_ascii() {
+        let mut out = String::with_capacity(term.len() + 2);
+        out.push('"');
+        for ch in term.chars() {
+            if matches!(ch, '"' | '\\') {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+        Ok(out)
+    } else if supports_utf8_literal {
+        // Non-synchronizing RFC 7888 literal (`LITERAL+` / `LITERAL-`, safe because control chars
+        // including CR/LF/NUL were already rejected and byte length is bounded <= 2000 bytes).
+        Ok(format!("{{{}+}}\r\n{term}", term.len()))
+    } else {
+        Err(AppError::BadRequest(
+            "This IMAP server does not advertise UTF-8 search literals (LITERAL+); use ASCII search terms or filter by sender/date."
+                .to_string(),
+        ))
+    }
+}
+
+/// Build an injection-proof RFC 3501 IMAP `UID SEARCH` criteria string from `ImapSearchRequest`.
+/// Rejects CR, LF, NUL, and all Unicode control characters; escapes ASCII strings as quoted
+/// strings and non-ASCII UTF-8 strings via `CHARSET UTF-8` + non-synchronizing literals.
+pub fn build_imap_search_query(
+    req: &ImapSearchRequest,
+    supports_utf8_literal: bool,
+) -> Result<String, AppError> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut needs_utf8_charset = false;
+
+    for (keyword, label, opt) in [
+        ("FROM", "from", req.from.as_deref()),
+        ("SUBJECT", "subject", req.subject.as_deref()),
+        ("TEXT", "query", req.query.as_deref()),
+    ] {
+        if let Some(raw) = opt
+            && let Some(term) = validate_search_term(label, raw)?
+        {
+            if !term.is_ascii() {
+                needs_utf8_charset = true;
+            }
+            let encoded = encode_imap_search_string(term, supports_utf8_literal)?;
+            parts.push(format!("{keyword} {encoded}"));
+        }
+    }
+
+    if let Some(since) = req.since {
+        parts.push(format!("SINCE {}", format_imap_date(since)));
+    }
+    if let Some(before) = req.before {
+        parts.push(format!("BEFORE {}", format_imap_date(before)));
+    }
+    if req.unseen_only {
+        parts.push("UNSEEN".to_string());
+    }
+
+    if parts.is_empty() {
+        return Ok("ALL".to_string());
+    }
+    if needs_utf8_charset {
+        Ok(format!("CHARSET UTF-8 {}", parts.join(" ")))
+    } else {
+        Ok(parts.join(" "))
+    }
+}
+
+fn select_uids_for_pass(
+    uid_iter: impl IntoIterator<Item = u32>,
+    same_validity: bool,
+    prev_last_uid: u32,
+    per_pass_cap: usize,
+) -> Vec<u32> {
+    let cap = per_pass_cap.max(1);
+    let mut uids: Vec<u32> = uid_iter
+        .into_iter()
+        .filter(|&uid| !same_validity || uid > prev_last_uid)
+        .collect();
+    uids.sort_unstable();
+    uids.dedup();
+
+    if uids.len() > cap {
+        if !same_validity {
+            // Initial sync (or UIDVALIDITY reset): keep the newest `cap` messages.
+            let keep_from = uids.len() - cap;
+            uids = uids.split_off(keep_from);
+        } else {
+            // Incremental sync: keep the oldest `cap` messages in ascending UID order so
+            // backlogs drain safely in bounded RAM across ticks without skipping middle UIDs.
+            uids.truncate(cap);
+        }
+    }
+    uids
+}
+
+fn check_imap_greeting(
+    resp: Option<&async_imap::imap_proto::Response<'_>>,
+    context_label: &str,
+) -> Result<()> {
+    let Some(parsed) = resp else {
+        bail!("{context_label}: IMAP server closed connection before greeting");
+    };
+    if let async_imap::imap_proto::Response::Data {
+        status: async_imap::imap_proto::Status::Bye,
+        outcome,
+    } = parsed
+    {
+        let info = outcome.information.as_deref().unwrap_or("server sent BYE");
+        bail!("{context_label}: IMAP server rejected connection with BYE ({info})");
+    }
+    Ok(())
+}
+
+/// Byte-budgeted `AsyncRead` + `AsyncWrite` wrapper preventing a malicious or compromised
+/// IMAP server from causing OOM by streaming gigabytes of unsolicited data.
+#[derive(Debug)]
+struct BoundedStream<S> {
+    inner: S,
+    bytes_read: u64,
+    max_read_bytes: u64,
+}
+
+impl<S> BoundedStream<S> {
+    fn new(inner: S, max_read_bytes: u64) -> Self {
+        Self {
+            inner,
+            bytes_read: 0,
+            max_read_bytes,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for BoundedStream<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        match Pin::new(&mut this.inner).poll_read(cx, buf) {
+            Poll::Ready(Ok(())) => {
+                let delta = (buf.filled().len().saturating_sub(before)) as u64;
+                this.bytes_read = this.bytes_read.saturating_add(delta);
+                if this.bytes_read > this.max_read_bytes {
+                    return Poll::Ready(Err(io::Error::other(
+                        "IMAP session exceeded maximum allowed read byte budget",
+                    )));
+                }
+                Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for BoundedStream<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+type TlsImapStream = BoundedStream<tokio_rustls::client::TlsStream<TcpStream>>;
+
+async fn connect_and_login(
+    cfg: &ImapSourceConfig,
+    creds: &ImapCredentials,
+    allowed_private_hosts: &[String],
+) -> Result<async_imap::Session<TlsImapStream>> {
+    let addrs = resolve_and_validate_imap_addr(&cfg.host, cfg.port, allowed_private_hosts).await?;
+    let tls_connector = build_tls_connector()?;
+    let server_name = ServerName::try_from(cfg.host.clone())
+        .map_err(|_| anyhow!("invalid TLS server name {:?}", cfg.host))?;
+
+    let tcp = timeout(IMAP_CONNECT_TIMEOUT, TcpStream::connect(&addrs[..]))
+        .await
+        .with_context(|| format!("TCP connect to {}:{} timed out", cfg.host, cfg.port))?
+        .with_context(|| format!("TCP connect to {}:{} failed", cfg.host, cfg.port))?;
+
+    let client = match cfg.tls_mode {
+        ImapTlsMode::Implicit => {
+            let tls_stream = timeout(
+                IMAP_CONNECT_TIMEOUT,
+                tls_connector.connect(server_name, tcp),
+            )
+            .await
+            .with_context(|| format!("TLS handshake with {} timed out", cfg.host))?
+            .with_context(|| format!("TLS handshake with {} failed", cfg.host))?;
+
+            let mut client = async_imap::Client::new(BoundedStream::new(
+                tls_stream,
+                MAX_IMAP_SESSION_READ_BYTES,
+            ));
+            let greeting = timeout(IMAP_CONNECT_TIMEOUT, client.read_response())
+                .await
+                .context("IMAP greeting timed out")?
+                .context("IMAP greeting read failed")?;
+            check_imap_greeting(greeting.as_ref().map(|r| r.parsed()), "IMAP greeting")?;
+            client
+        }
+        ImapTlsMode::StartTls => {
+            let mut plain_client = async_imap::Client::new(BoundedStream::new(tcp, 64 * 1024));
+            let greeting = timeout(IMAP_CONNECT_TIMEOUT, plain_client.read_response())
+                .await
+                .context("IMAP STARTTLS greeting timed out")?
+                .context("IMAP STARTTLS greeting read failed")?;
+            check_imap_greeting(
+                greeting.as_ref().map(|r| r.parsed()),
+                "IMAP STARTTLS greeting",
+            )?;
+
+            timeout(
+                IMAP_CONNECT_TIMEOUT,
+                plain_client.run_command_and_check_ok("STARTTLS", None),
+            )
+            .await
+            .context("IMAP STARTTLS command timed out")?
+            .context("IMAP server rejected STARTTLS upgrade")?;
+
+            let plain_tcp = plain_client.into_inner().inner;
+            let tls_stream = timeout(
+                IMAP_CONNECT_TIMEOUT,
+                tls_connector.connect(server_name, plain_tcp),
+            )
+            .await
+            .with_context(|| format!("STARTTLS handshake with {} timed out", cfg.host))?
+            .with_context(|| format!("STARTTLS handshake with {} failed", cfg.host))?;
+
+            async_imap::Client::new(BoundedStream::new(tls_stream, MAX_IMAP_SESSION_READ_BYTES))
+        }
+    };
+
+    let session = timeout(
+        IMAP_CONNECT_TIMEOUT,
+        client.login(&creds.username, &creds.password),
+    )
+    .await
+    .context("IMAP LOGIN timed out")?
+    .map_err(|(err, _client)| anyhow!("IMAP LOGIN failed: {err}"))?;
+
+    Ok(session)
+}
+
+/// Ensure the process-wide `rustls` ring crypto provider is installed (idempotent).
+pub fn install_default_crypto_provider() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+fn build_tls_connector() -> Result<TlsConnector> {
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls_config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .context("failed to initialize rustls TLS protocol versions")?
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+
+    Ok(TlsConnector::from(Arc::new(tls_config)))
+}
+
+/// Resolve `host:port` and verify that every resolved IP is not a private/loopback/Tailscale
+/// or RFC 6890 special-purpose address (SSRF protection), unless the host is explicitly
+/// allowlisted in `allowed_private_hosts`. Returns all validated addresses for IPv4/IPv6 fallback.
+pub async fn resolve_and_validate_imap_addr(
+    host: &str,
+    port: u16,
+    allowed_private_hosts: &[String],
+) -> Result<Vec<SocketAddr>> {
+    let normalized = host.trim().to_ascii_lowercase();
+    let allow_private = allowed_private_hosts
+        .iter()
+        .any(|h| h.trim().eq_ignore_ascii_case(&normalized));
+
+    let addrs: Vec<SocketAddr> = timeout(
+        IMAP_CONNECT_TIMEOUT,
+        tokio::net::lookup_host((normalized.as_str(), port)),
+    )
+    .await
+    .with_context(|| format!("DNS resolution for {normalized} timed out"))?
+    .with_context(|| format!("DNS resolution for {normalized} failed"))?
+    .collect();
+
+    if addrs.is_empty() {
+        bail!("DNS resolution for {normalized} returned no addresses");
+    }
+
+    for addr in &addrs {
+        if !allow_private && is_disallowed_ip(addr.ip()) {
+            tracing::warn!(
+                host = %normalized,
+                resolved_ip = %addr.ip(),
+                "refusing IMAP connection to disallowed private/reserved IP"
+            );
+            bail!(
+                "refusing IMAP connection to private/reserved address for host {normalized:?} (add to sources.allowed_private_hosts if this is an intentional local mail server)",
+            );
+        }
+    }
+
+    Ok(addrs)
+}
+
+/// Check whether an IP address is loopback, private, link-local, Tailscale/CGNAT (`100.64.0.0/10`),
+/// RFC 6890 special-purpose, multicast, broadcast, or unspecified.
+pub fn is_disallowed_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_disallowed_ipv4(v4),
+        IpAddr::V6(v6) => is_disallowed_ipv6(v6),
+    }
+}
+
+fn is_disallowed_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_multicast()
+        || ip.is_unspecified()
+        // 0.0.0.0/8 ("this network")
+        || octets[0] == 0
+        // 100.64.0.0/10 (Carrier-Grade NAT & Tailscale)
+        || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+        // 192.0.0.0/24 (IETF protocol assignments, RFC 6890)
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+        // 192.88.99.0/24 (6to4 relay anycast, RFC 6890)
+        || (octets[0] == 192 && octets[1] == 88 && octets[2] == 99)
+        // 198.18.0.0/15 (benchmarking)
+        || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
+        // 240.0.0.0/4 (reserved)
+        || octets[0] >= 240
+}
+
+fn is_disallowed_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_disallowed_ipv4(v4);
+    }
+    let segs = ip.segments();
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        // ::/96 (deprecated IPv4-compatible IPv6 addresses)
+        || (segs[0] == 0
+            && segs[1] == 0
+            && segs[2] == 0
+            && segs[3] == 0
+            && segs[4] == 0
+            && segs[5] == 0)
+        // ::ffff:0:0:0/96 (IPv4-translated addresses, RFC 2765)
+        || (segs[0] == 0
+            && segs[1] == 0
+            && segs[2] == 0
+            && segs[3] == 0
+            && segs[4] == 0xffff
+            && segs[5] == 0)
+        // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
+        || (segs[0] == 0x0064
+            && segs[1] == 0xff9b
+            && segs[2] == 0
+            && segs[3] == 0
+            && segs[4] == 0
+            && segs[5] == 0)
+        // 64:ff9b:1::/48 (NAT64 local-use prefix, RFC 8215)
+        || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001)
+        // 100::/64 (discard-only prefix, RFC 6666)
+        || (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0)
+        // 2001::/32 (Teredo tunneling, RFC 4380)
+        || (segs[0] == 0x2001 && segs[1] == 0x0000)
+        // 2001:2::/48 (benchmarking, RFC 5180)
+        || (segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0)
+        // 2001:db8::/32 (documentation, RFC 3849)
+        || (segs[0] == 0x2001 && segs[1] == 0x0db8)
+        // 2002::/16 (6to4 tunneling, RFC 3056)
+        || segs[0] == 0x2002
+        // fc00::/7 Unique Local
+        || (segs[0] & 0xfe00) == 0xfc00
+        // fe80::/10 Link-Local
+        || (segs[0] & 0xffc0) == 0xfe80
+        // fec0::/10 Deprecated Site-Local
+        || (segs[0] & 0xffc0) == 0xfec0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    // Private / loopback / link-local IPv4
+    #[case::v4_loopback("127.0.0.1", true)]
+    #[case::v4_rfc1918_10("10.0.0.5", true)]
+    #[case::v4_rfc1918_172("172.16.0.1", true)]
+    #[case::v4_rfc1918_192("192.168.1.10", true)]
+    #[case::v4_link_local("169.254.169.254", true)]
+    // 100.64.0.0/10 boundaries (CGNAT / Tailscale)
+    #[case::v4_below_cgnat("100.63.255.255", false)]
+    #[case::v4_cgnat_start("100.64.0.0", true)]
+    #[case::v4_cgnat_mid("100.64.0.10", true)]
+    #[case::v4_cgnat_end("100.127.255.255", true)]
+    #[case::v4_above_cgnat("100.128.0.0", false)]
+    // RFC 6890 IPv4 special-purpose prefixes
+    #[case::v4_ietf_protocol("192.0.0.1", true)]
+    #[case::v4_6to4_relay("192.88.99.1", true)]
+    #[case::v4_benchmark("198.18.0.1", true)]
+    #[case::v4_reserved("240.0.0.1", true)]
+    // RFC 6890 IPv6 special-purpose prefixes
+    #[case::v6_loopback("::1", true)]
+    #[case::v6_ula("fc00::1", true)]
+    #[case::v6_link_local("fe80::1", true)]
+    #[case::v6_site_local("fec0::1", true)]
+    #[case::v6_mapped_loopback("::ffff:127.0.0.1", true)]
+    #[case::v6_v4compat_private("::10.0.0.1", true)]
+    #[case::v6_nat64_well_known("64:ff9b::127.0.0.1", true)]
+    #[case::v6_nat64_local("64:ff9b:1::1", true)]
+    #[case::v6_discard("100::1", true)]
+    #[case::v6_teredo("2001::1", true)]
+    #[case::v6_documentation("2001:db8::1", true)]
+    #[case::v6_6to4("2002:7f00:1::1", true)]
+    // Public IPs (e.g. Gmail / Fastmail / Google IPv6)
+    #[case::v4_public_gmail("142.250.185.109", false)]
+    #[case::v4_public_fastmail("66.111.4.130", false)]
+    #[case::v6_public_gmail("2607:f8b0:4005:80b::2005", false)]
+    #[case::v6_public_google_dns("2001:4860:4860::8888", false)]
+    fn ssrf_guard_ip_cases(#[case] ip: &str, #[case] disallowed: bool) -> anyhow::Result<()> {
+        let addr: IpAddr = ip.parse().context("valid IP literal")?;
+        assert_eq!(is_disallowed_ip(addr), disallowed);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resolve_and_validate_imap_addr_respects_allowlist_and_omits_ip_in_error()
+    -> anyhow::Result<()> {
+        let Err(err) = resolve_and_validate_imap_addr("127.0.0.1", 993, &[]).await else {
+            anyhow::bail!("loopback should be denied when not allowlisted");
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("private/reserved address"),
+            "unexpected error: {msg}"
+        );
+        // Must not disclose resolved IP via raw addr.ip() formatting beyond the user-supplied host;
+        // verify with `localhost` (hostname, not IP literal) so any resolved IP leakage is caught.
+        let Err(localhost_err) = resolve_and_validate_imap_addr("localhost", 993, &[]).await else {
+            anyhow::bail!("localhost should be denied when not allowlisted");
+        };
+        let localhost_msg = localhost_err.to_string();
+        assert!(
+            !localhost_msg.contains("127.0.0.1"),
+            "leaked IPv4: {localhost_msg}"
+        );
+        assert!(
+            !localhost_msg.contains("::1"),
+            "leaked IPv6: {localhost_msg}"
+        );
+
+        let allowed = resolve_and_validate_imap_addr("127.0.0.1", 1143, &["127.0.0.1".to_string()])
+            .await
+            .context("allowlisted private host should succeed")?;
+        assert_eq!(allowed, vec![SocketAddr::from(([127, 0, 0, 1], 1143))]);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::initial_keeps_newest_ascending(vec![10, 50, 20, 40, 30], false, 0, 3, vec![30, 40, 50])]
+    #[case::incremental_keeps_oldest_after_cursor(vec![5, 10, 11, 12, 13, 14, 15], true, 10, 3, vec![11, 12, 13])]
+    #[case::incremental_all_already_seen(vec![1, 5, 10], true, 10, 5, vec![])]
+    #[case::empty_uid_set(vec![], false, 0, 10, vec![])]
+    #[case::cap_larger_than_available(vec![9, 3, 6], false, 0, 10, vec![3, 6, 9])]
+    fn select_uids_for_pass_cases(
+        #[case] input: Vec<u32>,
+        #[case] same_validity: bool,
+        #[case] prev_last_uid: u32,
+        #[case] cap: usize,
+        #[case] expected: Vec<u32>,
+    ) {
+        assert_eq!(
+            select_uids_for_pass(input, same_validity, prev_last_uid, cap),
+            expected
+        );
+    }
+
+    #[test]
+    fn check_imap_greeting_rejects_eof_and_bye_and_accepts_ok() -> anyhow::Result<()> {
+        use async_imap::imap_proto::{Outcome, Response, Status};
+        use std::borrow::Cow;
+
+        assert!(check_imap_greeting(None, "IMAP greeting").is_err());
+
+        let bye = Response::Data {
+            status: Status::Bye,
+            outcome: Outcome {
+                code: None,
+                information: Some(Cow::Borrowed("Too many connections")),
+            },
+        };
+        let Err(err) = check_imap_greeting(Some(&bye), "IMAP greeting") else {
+            anyhow::bail!("expected error on BYE greeting");
+        };
+        assert!(err.to_string().contains("Too many connections"));
+
+        let ok = Response::Data {
+            status: Status::Ok,
+            outcome: Outcome {
+                code: None,
+                information: Some(Cow::Borrowed("Dovecot ready.")),
+            },
+        };
+        assert!(check_imap_greeting(Some(&ok), "IMAP greeting").is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn build_imap_search_query_quotes_escapes_dates_and_blocks_injection() -> anyhow::Result<()> {
+        // 1. Empty criteria -> ALL
+        assert_eq!(
+            build_imap_search_query(&ImapSearchRequest::default(), false)?,
+            "ALL"
+        );
+
+        // 2. Full ASCII query with quotes, backslashes, dates, and UNSEEN
+        let req = ImapSearchRequest {
+            folder: "INBOX".to_string(),
+            query: Some(r#"quote "here" \ slash"#.to_string()),
+            from: Some("billing@irs.gov".to_string()),
+            subject: Some("Tax Notice".to_string()),
+            since: Some(NaiveDate::from_ymd_opt(2026, 1, 5).context("valid since date")?),
+            before: Some(NaiveDate::from_ymd_opt(2026, 12, 31).context("valid before date")?),
+            unseen_only: true,
+            limit: 15,
+        };
+        assert_eq!(
+            build_imap_search_query(&req, false)?,
+            r#"FROM "billing@irs.gov" SUBJECT "Tax Notice" TEXT "quote \"here\" \\ slash" SINCE 05-Jan-2026 BEFORE 31-Dec-2026 UNSEEN"#
+        );
+
+        // 3. UTF-8 non-ASCII query uses CHARSET UTF-8 + LITERAL+ when supported, errors when not
+        let ru_req = ImapSearchRequest {
+            subject: Some("налоговая".to_string()),
+            ..Default::default()
+        };
+        let ru_query = build_imap_search_query(&ru_req, true)?;
+        assert_eq!(
+            ru_query,
+            format!(
+                "CHARSET UTF-8 SUBJECT {{{}+}}\r\nналоговая",
+                "налоговая".len()
+            )
+        );
+        assert!(build_imap_search_query(&ru_req, false).is_err());
+
+        // 4. IMAP command injection attempts (CR, LF, NUL, ESC) are strictly rejected
+        for bad in [
+            "foo\r\nA002 DELETE INBOX",
+            "foo\nLOGOUT",
+            "foo\rbar",
+            "foo\0bar",
+            "foo\x1bbar",
+        ] {
+            let inj = ImapSearchRequest {
+                query: Some(bad.to_string()),
+                ..Default::default()
+            };
+            assert!(
+                matches!(
+                    build_imap_search_query(&inj, true),
+                    Err(AppError::BadRequest(_))
+                ),
+                "injection payload must be rejected: {bad:?}"
+            );
+        }
+
+        // 5. Folder normalization & injection guard
+        assert_eq!(normalize_imap_folder("")?, "INBOX");
+        assert_eq!(normalize_imap_folder("  inbox  ")?, "INBOX");
+        assert_eq!(normalize_imap_folder("Archive/2026")?, "Archive/2026");
+        assert!(normalize_imap_folder("INBOX\r\nLOGOUT").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn verify_uidvalidity_rejects_mismatch_and_zero() -> anyhow::Result<()> {
+        assert!(verify_uidvalidity("INBOX", 42, 42).is_ok());
+
+        let Err(mismatch) = verify_uidvalidity("INBOX", 42, 99) else {
+            anyhow::bail!("expected error on UIDVALIDITY mismatch");
+        };
+        assert!(
+            matches!(mismatch, AppError::Conflict(ref msg) if msg.contains("expected 42, got 99")),
+            "expected Conflict on UIDVALIDITY mismatch, got {mismatch:?}"
+        );
+
+        let Err(zero_actual) = verify_uidvalidity("INBOX", 42, 0) else {
+            anyhow::bail!("expected error on zero actual UIDVALIDITY");
+        };
+        assert!(matches!(zero_actual, AppError::Conflict(_)));
+
+        let Err(zero_expected) = verify_uidvalidity("INBOX", 0, 42) else {
+            anyhow::bail!("expected error on zero expected UIDVALIDITY");
+        };
+        assert!(matches!(zero_expected, AppError::BadRequest(_)));
+        Ok(())
+    }
+}

@@ -1,0 +1,44 @@
+[Unit]
+Description=lifecontext Remote MCP Server, OAuth 2.1 Broker & File Gateway
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lifecontext-mcp
+Group=lifecontext-mcp
+StateDirectory=lifecontext
+StateDirectoryMode=0700
+ConfigurationDirectory=lifecontext
+# Populate /etc/lifecontext/mcp.env from deploy/config/mcp.env.example (chmod 0600, owned by lifecontext-mcp)
+# and /etc/lifecontext/mcp.toml from deploy/config/mcp.minimal.toml.example (or mcp.full.toml.example).
+EnvironmentFile=/etc/lifecontext/mcp.env
+ExecStart=/usr/local/bin/lifecontext-mcp serve
+Restart=on-failure
+RestartSec=3s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+# Hardening
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/lifecontext
+MemoryMax=512M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

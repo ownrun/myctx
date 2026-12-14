@@ -1,0 +1,5 @@
+/target
+.env
+.local-pg/
+.DS_Store
+crates/lifecontext-console/ui/node_modules/

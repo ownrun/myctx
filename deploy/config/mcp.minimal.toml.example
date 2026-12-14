@@ -1,0 +1,26 @@
+# Minimal configuration for `lifecontext-mcp` (`/etc/lifecontext/mcp.toml`).
+#
+# Built-in defaults already cover Claude, Grok, Gemini, ChatGPT, Antigravity,
+# and loopback CLI clients via OAuth 2.1 Dynamic Client Registration (DCR),
+# CORS allowed origins, OIDC client ID (`lifecontext-mcp`), and `/var/lib/lifecontext/blobs`.
+#
+# See `deploy/config/mcp.full.toml.example` for every available knob.
+# Secrets are NEVER stored here; supply them via `deploy/config/mcp.env.example`
+# (environment variables or `*_FILE` paths).
+
+[server]
+# Bind strictly to loopback or a private mesh interface (e.g. Tailscale IP); never 0.0.0.0.
+bind_addr = "127.0.0.1:8090"
+public_base_url = "https://ctx.example.com"
+
+[auth]
+# Public OIDC issuer URL (may stay private on Tailscale; never needs public exposure).
+rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
+# Backend URL used by the broker for token exchange and JWKS fetches.
+# Direct loopback avoids reverse-proxy/DNS hairpinning; the broker forwards Host + X-Forwarded-Proto.
+rauthy_internal_url = "http://127.0.0.1:8085"
+
+# User mappings (`rauthy_sub` -> `db_role`) live in PostgreSQL table `mcp.users`
+# (not in this file), so users can be added or disabled without restarting:
+#   INSERT INTO mcp.users (rauthy_sub, db_role) VALUES ('<OIDC_SUB_ALICE>', 'alice');
+#   UPDATE mcp.users SET enabled = FALSE WHERE db_role = 'alice';

@@ -1,0 +1,19 @@
+[package]
+name = "lifecontext"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Schema and sqlx migration maintenance CLI for the personal & family context PostgreSQL database"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+dotenvy = { workspace = true }
+sqlx = { workspace = true, features = ["migrate", "macros"] }
+tokio = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+
+[lints]
+workspace = true

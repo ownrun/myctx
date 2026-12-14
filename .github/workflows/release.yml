@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional explicit tag override. Leave empty for auto monthly tag vYYYY.MM.N."
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Mark release as prerelease."
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: "Create release as draft."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release-linux-x86_64:
+    runs-on: ubuntu-latest
+
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            RAW="$(printf '%s' "${INPUT_VERSION:-}" | tr -d '[:space:]')"
+            if [[ -n "$RAW" ]]; then
+              TAG="$RAW"
+              [[ "$TAG" == v* ]] || TAG="v$TAG"
+              if [[ ! "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]] || ! git check-ref-format "refs/tags/$TAG"; then
+                echo "::error::Invalid version tag '$TAG' (expected ^v[0-9A-Za-z._-]+$)"
+                exit 1
+              fi
+            else
+              MONTH="v$(date -u +%Y.%m)"
+              MAX_N="$(git tag -l "${MONTH}.*" | awk -F. 'NF == 3 && $3 ~ /^[0-9]+$/ { if ($3 + 0 > m) m = $3 + 0 } END { print m + 0 }')"
+              TAG="${MONTH}.$((MAX_N + 1))"
+            fi
+
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+              echo "::error::Tag $TAG already exists"
+              exit 1
+            fi
+          fi
+
+          echo "Resolved release tag: $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache Sources UI bundle
+        id: ui-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/lifecontext-console/ui/dist
+          key: v1-ui-dist-node24-${{ hashFiles('crates/lifecontext-console/ui/package.json', 'crates/lifecontext-console/ui/package-lock.json', 'crates/lifecontext-console/ui/index.html', 'crates/lifecontext-console/ui/vite.config.ts', 'crates/lifecontext-console/ui/tsconfig.json', 'crates/lifecontext-console/ui/src/**') }}
+
+      - name: Setup Node.js
+        if: steps.ui-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: crates/lifecontext-console/ui/package-lock.json
+
+      - name: Build Sources UI
+        if: steps.ui-cache.outputs.cache-hit != 'true'
+        working-directory: crates/lifecontext-console/ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-release
+          cache-on-failure: true
+
+      - name: Build and strip release binaries (x86_64-unknown-linux-gnu)
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --workspace --bin lifecontext-mcp --bin lifecontext
+          mkdir -p dist
+          cp target/release/lifecontext-mcp dist/lifecontext-mcp-linux-x86_64
+          cp target/release/lifecontext dist/lifecontext-linux-x86_64
+          strip dist/lifecontext-mcp-linux-x86_64 dist/lifecontext-linux-x86_64
+          (cd dist && sha256sum lifecontext-mcp-linux-x86_64 lifecontext-linux-x86_64 > SHA256SUMS)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+
+          ARGS=(
+            "$TAG"
+            dist/lifecontext-mcp-linux-x86_64
+            dist/lifecontext-linux-x86_64
+            dist/SHA256SUMS
+            --target "$GITHUB_SHA"
+            --title "$TAG"
+            --generate-notes
+          )
+          if [[ "${INPUT_PRERELEASE:-false}" == "true" ]]; then
+            ARGS+=(--prerelease)
+          fi
+          if [[ "${INPUT_DRAFT:-false}" == "true" ]]; then
+            ARGS+=(--draft)
+          fi
+
+          RELEASE_URL="$(gh release create "${ARGS[@]}")"
+          echo "Published release: $RELEASE_URL"
+
+          {
+            echo "## Release $TAG"
+            echo ""
+            echo "- **URL:** $RELEASE_URL"
+            echo "- **Commit:** \`$GITHUB_SHA\`"
+            echo ""
+            echo "### SHA256SUMS"
+            echo '```text'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

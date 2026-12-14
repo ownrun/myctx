@@ -1,0 +1,5 @@
+[alias]
+migrate = "run -p lifecontext -- migrate"
+migrate-status = "run -p lifecontext -- status"
+db-check = "run -p lifecontext -- check"
+mcp = "run -p lifecontext-mcp --"

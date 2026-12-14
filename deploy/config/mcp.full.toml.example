@@ -1,0 +1,117 @@
+# Complete annotated reference configuration for `lifecontext-mcp` (`/etc/lifecontext/mcp.toml`).
+#
+# Every field below matches the defaults and validation rules in `crates/lifecontext-core/src/config.rs`
+# and is automatically validated by `cargo test`. For a shorter starter file, see
+# `deploy/config/mcp.minimal.toml.example`.
+#
+# Secrets are NEVER stored here; supply them via environment variables or `*_FILE` paths
+# (see `deploy/config/mcp.env.example`).
+
+[server]
+# Bind strictly to loopback or a private mesh interface (e.g. "100.64.0.10:8090"); never 0.0.0.0.
+bind_addr = "127.0.0.1:8090"
+# Canonical public HTTPS URL (no trailing slash). Must use https:// unless loopback.
+public_base_url = "https://ctx.example.com"
+# Main pool + legacy BYTEA pool must total <= 20 (matching lifecontext_mcp CONNECTION LIMIT 20).
+db_max_connections = 8
+db_file_pool_connections = 2
+# Per-transaction PostgreSQL statement timeouts (milliseconds).
+db_statement_timeout_ms = 10000
+db_file_statement_timeout_ms = 30000
+# In-process concurrency & body caps for POST /mcp.
+mcp_max_concurrent = 16
+mcp_max_request_body_bytes = 2097152
+mcp_request_timeout_secs = 30
+file_request_timeout_secs = 120
+# Allow MCP tools (`get_secret`, `set_secret`) to access `vault.secrets` (still enforced by PG RLS).
+allow_secrets = true
+
+[auth]
+# Public OIDC issuer URL (keeps existing passkey RP_ID intact; may remain Tailscale-only).
+rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
+# Backend OIDC URL for token exchange & JWKS fetches (loopback avoids proxy/DNS hairpinning).
+rauthy_internal_url = "http://127.0.0.1:8085"
+rauthy_client_id = "lifecontext-mcp"
+# Broker-issued Ed25519 access token (60..=3600s) and rotating refresh token (300..=7776000s) TTLs.
+access_token_ttl_secs = 900
+refresh_token_ttl_secs = 2592000
+# Enable RFC 7591 Dynamic Client Registration (set false to restrict strictly to [[auth.clients]]).
+dcr_enabled = true
+# Optional exact HTTPS redirect URIs allowed for DCR clients beyond built-in AI client defaults.
+dcr_allowed_redirect_uris = [
+  "https://new-ai.example/oauth/callback",
+]
+# Canonical browser origins without :443 (used by CORS and rmcp Origin validation).
+# Omit this field to inherit built-in defaults, or extend defaults via `extra_allowed_origins`.
+allowed_origins = [
+  "https://claude.ai",
+  "https://claude.com",
+  "https://grok.com",
+  "https://www.grok.com",
+  "https://console.x.ai",
+  "https://chatgpt.com",
+  "https://chat.openai.com",
+  "https://gemini.google.com",
+  "https://antigravity.google",
+]
+# Additional browser origins merged with `allowed_origins`.
+extra_allowed_origins = [
+  "https://new-ai.example",
+]
+# Additional bare hostnames permitted for DCR redirect URIs.
+extra_dcr_hosts = [
+  "oauth.new-ai.example",
+]
+
+# Optional static public PKCE clients (DCR works without defining [[auth.clients]]).
+[[auth.clients]]
+client_id = "claude-lifecontext"
+actor = "claude-mcp"
+redirect_uris = [
+  "https://claude.ai/api/mcp/auth_callback",
+  "https://claude.com/api/mcp/auth_callback",
+]
+
+[[auth.clients]]
+client_id = "grok-lifecontext"
+actor = "grok-mcp"
+redirect_uris = [
+  "https://grok.com/connectors-oauth-exchange-code/",
+  "https://grok.com/connectors-oauth-exchange-code",
+  "https://www.grok.com/connectors-oauth-exchange-code/",
+  "https://www.grok.com/connectors-oauth-exchange-code",
+]
+
+[files]
+# Server-owned SHA-256 content-addressed blob directory (0700).
+blob_dir = "/var/lib/lifecontext/blobs"
+# 0 = stream all MCP uploads to blob_dir (O(1) RAM); >0 stores smaller uploads inline in BYTEA.
+inline_threshold_bytes = 0
+# Maximum single upload size (default 95 MiB). Keep aligned with reverse-proxy body limits.
+max_blob_bytes = 99614720
+# Maximum size for direct base64/text uploads via MCP `upload_file` (must be <= mcp_max_request_body_bytes).
+max_direct_upload_bytes = 1048576
+# Capability link TTLs for `/f/<tok>` downloads and `/u/<tok>` uploads.
+download_ttl_secs = 900
+upload_ttl_secs = 600
+# Inline image vision preview settings for `get_file(inline_image: true)`.
+max_inline_image_bytes = 1572864
+max_concurrent_transfers = 2
+allow_inline_images = true
+# Bounded capacity of the in-memory capability token store.
+max_capabilities = 500
+
+[sources]
+# Enable per-user self-service IMAP email sources (requires LIFECONTEXT_SOURCES_KEY_FILE).
+enabled = false
+# Background scheduler tick (>= 10s) and default per-source poll interval (60..=86400s).
+poll_tick_secs = 30
+default_poll_interval_secs = 300
+# Per-email size cap (>= 65536 bytes), initial backfill cap (1..=500), and max sources per user (1..=100).
+max_message_bytes = 26214400
+max_initial_messages = 50
+max_sources_per_user = 20
+# Web Console session TTL (60..=86400s).
+session_ttl_secs = 3600
+# Optional allowlist of private/LAN IMAP hostnames bypassing SSRF private-IP checks (empty by default).
+allowed_private_hosts = []

@@ -1,0 +1,514 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::RwLock;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
+use lifecontext_core::config::{DbRole, FilesConfig};
+use lifecontext_core::error::AppError;
+use lifecontext_core::types::{
+    CapabilityStore, DownloadCap, DownloadState, MintUploadRequest, UploadCap, UploadState,
+};
+use rand::Rng;
+use uuid::Uuid;
+
+/// Per-user upload link minting limit (RFC Sec 7.4: 10 links / 60 seconds).
+const MAX_UPLOAD_MINTS_PER_MINUTE: usize = 10;
+/// Per-user download link minting limit (60 links / 60 seconds).
+const MAX_DOWNLOAD_MINTS_PER_MINUTE: usize = 60;
+/// Maximum failed upload attempts before an upload capability token is permanently consumed.
+const MAX_UPLOAD_ATTEMPTS: u8 = 5;
+
+fn is_valid_cap_token(token: &str) -> bool {
+    token.len() == 43
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Generate a 256-bit CSPRNG opaque token encoded as 43-character base64url (no padding).
+pub fn generate_token_256() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Generate a 128-bit CSPRNG nonce encoded as 22-character base64url (no padding).
+pub fn generate_nonce_128() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+struct StoreInner {
+    downloads: HashMap<String, DownloadCap>,
+    uploads: HashMap<String, UploadCap>,
+    upload_mints_per_user: HashMap<String, VecDeque<DateTime<Utc>>>,
+    download_mints_per_user: HashMap<String, VecDeque<DateTime<Utc>>>,
+}
+
+/// Bounded in-memory CSPRNG capability store for `/f/{tok}` and `/u/{tok}`.
+pub struct InMemoryCapabilityStore {
+    download_ttl: Duration,
+    upload_ttl: Duration,
+    max_entries: usize,
+    inner: RwLock<StoreInner>,
+}
+
+impl InMemoryCapabilityStore {
+    /// Create a capability store using configured TTLs and max entry limit (`files.max_capabilities`).
+    pub fn from_config(config: &FilesConfig) -> Self {
+        Self::new(
+            Duration::from_secs(config.download_ttl_secs),
+            Duration::from_secs(config.upload_ttl_secs),
+            config.max_capabilities,
+        )
+    }
+
+    /// Create a capability store with explicit TTLs and capacity (useful in unit tests).
+    pub fn new(download_ttl: Duration, upload_ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            download_ttl,
+            upload_ttl,
+            max_entries: max_entries.max(1),
+            inner: RwLock::new(StoreInner {
+                downloads: HashMap::new(),
+                uploads: HashMap::new(),
+                upload_mints_per_user: HashMap::new(),
+                download_mints_per_user: HashMap::new(),
+            }),
+        }
+    }
+
+    fn prune_expired(inner: &mut StoreInner, now: DateTime<Utc>) {
+        inner.downloads.retain(|_, cap| cap.expires_at > now);
+        inner.uploads.retain(|_, cap| cap.expires_at > now);
+        let cutoff = now - chrono::TimeDelta::seconds(60);
+        for map in [
+            &mut inner.upload_mints_per_user,
+            &mut inner.download_mints_per_user,
+        ] {
+            map.retain(|_, times| {
+                while times.front().is_some_and(|t| *t < cutoff) {
+                    times.pop_front();
+                }
+                !times.is_empty()
+            });
+        }
+    }
+}
+
+impl CapabilityStore for InMemoryCapabilityStore {
+    fn mint_download(
+        &self,
+        file_id: Uuid,
+        db_role: DbRole,
+        actor: String,
+    ) -> Result<(String, DateTime<Utc>), AppError> {
+        let now = Utc::now();
+        let expires_at = now
+            + chrono::TimeDelta::from_std(self.download_ttl)
+                .unwrap_or_else(|_| chrono::TimeDelta::seconds(900));
+
+        let mut inner = self
+            .inner
+            .write()
+            .map_err(|_| AppError::Internal(anyhow::anyhow!("capability store lock poisoned")))?;
+        Self::prune_expired(&mut inner, now);
+
+        // Per-user download mint rate limit: max 60 download links per 60s window
+        let user_key = db_role.as_str().to_string();
+        let dl_history = inner.download_mints_per_user.entry(user_key).or_default();
+        if dl_history.len() >= MAX_DOWNLOAD_MINTS_PER_MINUTE {
+            return Err(AppError::TooManyRequests(
+                "Download link rate limit exceeded. Please wait a moment.".to_string(),
+            ));
+        }
+        dl_history.push_back(now);
+
+        if inner.downloads.len() + inner.uploads.len() >= self.max_entries {
+            // Evict only the caller's own oldest download entry before rejecting so one user
+            // cannot exhaust the shared capability store for other family members.
+            let own_oldest = inner
+                .downloads
+                .iter()
+                .filter(|(_, c)| c.db_role == db_role)
+                .min_by_key(|(_, c)| c.expires_at)
+                .map(|(k, _)| k.clone());
+            if let Some(evict_key) = own_oldest {
+                inner.downloads.remove(&evict_key);
+            } else {
+                return Err(AppError::TooManyRequests(
+                    "Too many active file links; please retry shortly.".to_string(),
+                ));
+            }
+        }
+
+        let token = generate_token_256();
+        inner.downloads.insert(
+            token.clone(),
+            DownloadCap {
+                file_id,
+                db_role,
+                actor,
+                state: DownloadState::Pending,
+                expires_at,
+            },
+        );
+        Ok((token, expires_at))
+    }
+
+    fn get_download(&self, token: &str) -> Option<DownloadCap> {
+        if !is_valid_cap_token(token) {
+            return None;
+        }
+        let now = Utc::now();
+        let inner = self.inner.read().ok()?;
+        let cap = inner.downloads.get(token)?;
+        if cap.expires_at > now {
+            Some(cap.clone())
+        } else {
+            None
+        }
+    }
+
+    fn activate_download(&self, token: &str, nonce: String) -> Result<DownloadCap, AppError> {
+        if !is_valid_cap_token(token) {
+            return Err(AppError::NotFound(
+                "Download link is invalid or expired.".to_string(),
+            ));
+        }
+        let now = Utc::now();
+        // Fast read-lock existence check so unauthenticated bogus-token floods don't take the write lock.
+        {
+            let inner = self.inner.read().map_err(|_| {
+                AppError::Internal(anyhow::anyhow!("capability store lock poisoned"))
+            })?;
+            if !inner
+                .downloads
+                .get(token)
+                .is_some_and(|cap| cap.expires_at > now)
+            {
+                return Err(AppError::NotFound(
+                    "Download link is invalid or expired.".to_string(),
+                ));
+            }
+        }
+        let mut inner = self
+            .inner
+            .write()
+            .map_err(|_| AppError::Internal(anyhow::anyhow!("capability store lock poisoned")))?;
+        let Some(cap) = inner.downloads.get_mut(token) else {
+            return Err(AppError::NotFound(
+                "Download link is invalid or expired.".to_string(),
+            ));
+        };
+        if cap.expires_at <= now {
+            inner.downloads.remove(token);
+            return Err(AppError::NotFound(
+                "Download link is invalid or expired.".to_string(),
+            ));
+        }
+        cap.state = DownloadState::Activated {
+            browser_nonce: nonce,
+        };
+        Ok(cap.clone())
+    }
+
+    fn mint_upload(&self, req: MintUploadRequest) -> Result<(String, DateTime<Utc>), AppError> {
+        let now = Utc::now();
+        let expires_at = now
+            + chrono::TimeDelta::from_std(self.upload_ttl)
+                .unwrap_or_else(|_| chrono::TimeDelta::seconds(600));
+
+        let mut inner = self
+            .inner
+            .write()
+            .map_err(|_| AppError::Internal(anyhow::anyhow!("capability store lock poisoned")))?;
+        Self::prune_expired(&mut inner, now);
+
+        if inner.downloads.len() + inner.uploads.len() >= self.max_entries {
+            return Err(AppError::TooManyRequests(
+                "Too many active file links; please retry shortly.".to_string(),
+            ));
+        }
+
+        // Per-user rate limit: max 10 upload links per 60s window
+        let user_key = req.db_role.as_str().to_string();
+        let history = inner.upload_mints_per_user.entry(user_key).or_default();
+        if history.len() >= MAX_UPLOAD_MINTS_PER_MINUTE {
+            return Err(AppError::TooManyRequests(
+                "Upload link rate limit exceeded (max 10 per minute). Please wait a moment."
+                    .to_string(),
+            ));
+        }
+        history.push_back(now);
+
+        let token = generate_token_256();
+        inner.uploads.insert(
+            token.clone(),
+            UploadCap {
+                item_id: req.item_id,
+                item_title: req.item_title,
+                space: req.space,
+                db_role: req.db_role,
+                actor: req.actor,
+                description: req.description,
+                target: req.target,
+                reason: req.reason,
+                state: UploadState::Idle { failed_attempts: 0 },
+                expires_at,
+            },
+        );
+        Ok((token, expires_at))
+    }
+
+    fn get_upload(&self, token: &str) -> Option<UploadCap> {
+        if !is_valid_cap_token(token) {
+            return None;
+        }
+        let now = Utc::now();
+        let inner = self.inner.read().ok()?;
+        let cap = inner.uploads.get(token)?;
+        if cap.expires_at > now {
+            Some(cap.clone())
+        } else {
+            None
+        }
+    }
+
+    fn try_begin_upload(&self, token: &str) -> Result<UploadCap, AppError> {
+        if !is_valid_cap_token(token) {
+            return Err(AppError::NotFound(
+                "Upload link is invalid or expired.".to_string(),
+            ));
+        }
+        let now = Utc::now();
+        // Fast read-lock existence check so unauthenticated bogus-token floods don't take the write lock.
+        {
+            let inner = self.inner.read().map_err(|_| {
+                AppError::Internal(anyhow::anyhow!("capability store lock poisoned"))
+            })?;
+            if !inner
+                .uploads
+                .get(token)
+                .is_some_and(|cap| cap.expires_at > now)
+            {
+                return Err(AppError::NotFound(
+                    "Upload link is invalid or expired.".to_string(),
+                ));
+            }
+        }
+        let mut inner = self
+            .inner
+            .write()
+            .map_err(|_| AppError::Internal(anyhow::anyhow!("capability store lock poisoned")))?;
+        let Some(cap) = inner.uploads.get_mut(token) else {
+            return Err(AppError::NotFound(
+                "Upload link is invalid or expired.".to_string(),
+            ));
+        };
+        if cap.expires_at <= now {
+            inner.uploads.remove(token);
+            return Err(AppError::NotFound(
+                "Upload link is invalid or expired.".to_string(),
+            ));
+        }
+        match cap.state {
+            UploadState::Idle { failed_attempts } => {
+                cap.state = UploadState::InFlight { failed_attempts };
+                Ok(cap.clone())
+            }
+            UploadState::InFlight { .. } => Err(AppError::Conflict(
+                "An upload is already in progress for this link.".to_string(),
+            )),
+            UploadState::Consumed => Err(AppError::Conflict(
+                "This upload link has already been used.".to_string(),
+            )),
+        }
+    }
+
+    fn revert_upload(&self, token: &str) {
+        if let Ok(mut inner) = self.inner.write()
+            && let Some(cap) = inner.uploads.get_mut(token)
+            && let UploadState::InFlight { failed_attempts } = cap.state
+        {
+            let next_attempts = failed_attempts.saturating_add(1);
+            cap.state = if next_attempts >= MAX_UPLOAD_ATTEMPTS {
+                UploadState::Consumed
+            } else {
+                UploadState::Idle {
+                    failed_attempts: next_attempts,
+                }
+            };
+        }
+    }
+
+    fn complete_upload(&self, token: &str) {
+        if let Ok(mut inner) = self.inner.write()
+            && let Some(cap) = inner.uploads.get_mut(token)
+        {
+            cap.state = UploadState::Consumed;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context as _;
+
+    use super::*;
+
+    fn sample_upload_req(role: &str) -> anyhow::Result<MintUploadRequest> {
+        Ok(MintUploadRequest {
+            item_id: Uuid::now_v7(),
+            item_title: "Alice Passport".to_string(),
+            space: "family".to_string(),
+            db_role: DbRole::parse(role)?,
+            actor: "claude-mcp".to_string(),
+            description: "Front page".to_string(),
+            target: lifecontext_core::types::UploadTarget::AttachNew,
+            reason: "Mobile scan".to_string(),
+        })
+    }
+
+    #[test]
+    fn token_is_256_bit_43_char_base64url() {
+        let tok = generate_token_256();
+        assert_eq!(tok.len(), 43);
+        assert!(
+            tok.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        );
+        let nonce = generate_nonce_128();
+        assert_eq!(nonce.len(), 22);
+    }
+
+    #[test]
+    fn download_cap_mint_activate_and_expiry() -> anyhow::Result<()> {
+        let store =
+            InMemoryCapabilityStore::new(Duration::from_secs(60), Duration::from_secs(60), 10);
+        let file_id = Uuid::now_v7();
+        let role = DbRole::parse("alice")?;
+        let (tok, _) = store.mint_download(file_id, role, "claude-mcp".to_string())?;
+
+        let cap = store.get_download(&tok).context("download cap missing")?;
+        assert_eq!(cap.file_id, file_id);
+        assert_eq!(cap.state, DownloadState::Pending);
+
+        let activated = store.activate_download(&tok, "nonce-123".to_string())?;
+        assert_eq!(
+            activated.state,
+            DownloadState::Activated {
+                browser_nonce: "nonce-123".to_string(),
+            }
+        );
+        assert_eq!(
+            store
+                .get_download(&tok)
+                .context("download cap missing")?
+                .state,
+            DownloadState::Activated {
+                browser_nonce: "nonce-123".to_string(),
+            }
+        );
+
+        // Zero TTL expires immediately
+        let expired_store =
+            InMemoryCapabilityStore::new(Duration::from_secs(0), Duration::from_secs(60), 10);
+        let (exp_tok, _) =
+            expired_store.mint_download(file_id, DbRole::parse("alice")?, "a".to_string())?;
+        assert!(expired_store.get_download(&exp_tok).is_none());
+        assert!(matches!(
+            expired_store.activate_download(&exp_tok, "n".to_string()),
+            Err(AppError::NotFound(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn upload_two_phase_lock_transitions_cleanly() -> anyhow::Result<()> {
+        let store =
+            InMemoryCapabilityStore::new(Duration::from_secs(60), Duration::from_secs(60), 10);
+        let (tok, _) = store.mint_upload(sample_upload_req("alice")?)?;
+
+        // Idle -> InFlight
+        let cap = store.try_begin_upload(&tok)?;
+        assert_eq!(cap.state, UploadState::InFlight { failed_attempts: 0 });
+
+        // Double-tap rejected while InFlight
+        assert!(matches!(
+            store.try_begin_upload(&tok),
+            Err(AppError::Conflict(_))
+        ));
+
+        // Revert on validation/network error: InFlight -> Idle (attempts incremented)
+        store.revert_upload(&tok);
+        assert_eq!(
+            store.get_upload(&tok).context("upload cap missing")?.state,
+            UploadState::Idle { failed_attempts: 1 }
+        );
+
+        // Retry succeeds -> InFlight -> Consumed
+        let _ = store.try_begin_upload(&tok)?;
+        store.complete_upload(&tok);
+        assert_eq!(
+            store.get_upload(&tok).context("upload cap missing")?.state,
+            UploadState::Consumed
+        );
+
+        // Cannot reuse after Consumed; revert does not undo Consumed
+        store.revert_upload(&tok);
+        assert!(matches!(
+            store.try_begin_upload(&tok),
+            Err(AppError::Conflict(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn capacity_cap_and_per_user_rate_limit_enforced() -> anyhow::Result<()> {
+        let store =
+            InMemoryCapabilityStore::new(Duration::from_secs(60), Duration::from_secs(60), 2);
+        let alice = DbRole::parse("alice")?;
+        let bob = DbRole::parse("bob")?;
+        let (t1, _) = store.mint_download(Uuid::now_v7(), alice.clone(), "a".into())?;
+        let _ = store.mint_download(Uuid::now_v7(), alice.clone(), "a".into())?;
+        // Minting a 3rd download for alice evicts alice's own oldest download cleanly...
+        let _ = store.mint_download(Uuid::now_v7(), alice, "a".into())?;
+        assert!(store.get_download(&t1).is_none());
+        // ...while bob cannot evict alice's entries when global cap is full.
+        assert!(matches!(
+            store.mint_download(Uuid::now_v7(), bob, "b".into()),
+            Err(AppError::TooManyRequests(_))
+        ));
+
+        // Failed upload retries exhaust after MAX_UPLOAD_ATTEMPTS
+        let retry_store =
+            InMemoryCapabilityStore::new(Duration::from_secs(60), Duration::from_secs(60), 10);
+        let (utok, _) = retry_store.mint_upload(sample_upload_req("alice")?)?;
+        for _ in 0..MAX_UPLOAD_ATTEMPTS {
+            retry_store.try_begin_upload(&utok)?;
+            retry_store.revert_upload(&utok);
+        }
+        assert!(matches!(
+            retry_store.try_begin_upload(&utok),
+            Err(AppError::Conflict(_))
+        ));
+
+        // Per-user 10/min upload rate limit
+        let rate_store =
+            InMemoryCapabilityStore::new(Duration::from_secs(60), Duration::from_secs(60), 500);
+        for _ in 0..MAX_UPLOAD_MINTS_PER_MINUTE {
+            rate_store.mint_upload(sample_upload_req("alice")?)?;
+        }
+        assert!(matches!(
+            rate_store.mint_upload(sample_upload_req("alice")?),
+            Err(AppError::TooManyRequests(_))
+        ));
+        // Another user is unaffected
+        assert!(rate_store.mint_upload(sample_upload_req("bob")?).is_ok());
+        Ok(())
+    }
+}

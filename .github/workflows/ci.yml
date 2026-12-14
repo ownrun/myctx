@@ -1,0 +1,303 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: rustfmt
+
+      - name: Check Rust formatting and alphabetical import order
+        run: cargo fmt --all -- --check
+
+      - name: Check top-level import grouping (std -> external -> crate)
+        run: |
+          python3 - <<'PY'
+          import glob, sys
+
+          errors = []
+          for path in sorted(glob.glob("crates/**/*.rs", recursive=True)):
+              lines = open(path).read().splitlines()
+              i = 0
+              while i < len(lines) and (lines[i].startswith("//!") or lines[i].startswith("#![") or lines[i].strip() == ""):
+                  i += 1
+              if i >= len(lines) or not lines[i].startswith("use "):
+                  continue
+              groups = []
+              in_use = False
+              prev_blank = False
+              while i < len(lines):
+                  line = lines[i]
+                  if in_use:
+                      if line.rstrip().endswith(";"):
+                          in_use = False
+                      i += 1
+                      continue
+                  if line.startswith("use "):
+                      if line.startswith(("use std::", "use core::", "use alloc::")):
+                          g = 0
+                      elif line.startswith(("use crate::", "use super::", "use self::")):
+                          g = 2
+                      else:
+                          g = 1
+                      if groups:
+                          prev_g, prev_line = groups[-1]
+                          if g < prev_g:
+                              errors.append(f"{path}:{i+1}: import group out of order (expected std -> external -> crate)")
+                          elif g != prev_g and not prev_blank:
+                              errors.append(f"{path}:{i+1}: missing blank line between import groups")
+                          elif g == prev_g and prev_blank:
+                              errors.append(f"{path}:{i+1}: unexpected blank line within import group")
+                      groups.append((g, i + 1))
+                      prev_blank = False
+                      if not line.rstrip().endswith(";"):
+                          in_use = True
+                      i += 1
+                  elif line.strip() == "":
+                      prev_blank = True
+                      i += 1
+                  else:
+                      break
+
+          if errors:
+              print("\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print("Top-level import grouping OK across all crates.")
+          PY
+
+      - name: Check for non-typeable characters
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys, unicodedata
+
+          SKIP_EXT = (".png", ".ico", ".lock")
+          SKIP_EXACT = {
+              "crates/lifecontext-console/ui/package-lock.json",
+              # Immutable applied sqlx migrations (editing breaks checksums on existing DBs).
+              "migrations/20261213000001_init.sql",
+              "migrations/20261214000001_email_triage.sql",
+          }
+
+          errors = []
+          for path in subprocess.check_output(["git", "ls-files"], text=True).splitlines():
+              if path.endswith(SKIP_EXT) or path in SKIP_EXACT or "/dist/" in path:
+                  continue
+              text = open(path, encoding="utf-8").read()
+              for lineno, line in enumerate(text.splitlines(), 1):
+                  for col, ch in enumerate(line, 1):
+                      code = ord(ch)
+                      if ch in "\r\t" or 0x20 <= code <= 0x7E or unicodedata.category(ch).startswith("L"):
+                          continue
+                      errors.append(
+                          f"{path}:{lineno}:{col}: U+{code:04X} ({unicodedata.name(ch, 'UNKNOWN')})"
+                      )
+
+          if errors:
+              print("\n".join(errors[:100]), file=sys.stderr)
+              if len(errors) > 100:
+                  print(f"... and {len(errors) - 100} more", file=sys.stderr)
+              sys.exit(1)
+          print("No non-typeable characters found.")
+          PY
+
+      - name: Install cargo-machete
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-machete@0.10.1
+
+      - name: Check for unused crate dependencies
+        run: cargo machete --with-metadata
+
+  sql-and-cli:
+    runs-on: ubuntu-latest
+
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=2s
+          --health-timeout=5s
+          --health-retries=15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+
+      - name: Cache Sources UI bundle
+        id: ui-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/lifecontext-console/ui/dist
+          key: v1-ui-dist-node24-${{ hashFiles('crates/lifecontext-console/ui/package.json', 'crates/lifecontext-console/ui/package-lock.json', 'crates/lifecontext-console/ui/index.html', 'crates/lifecontext-console/ui/vite.config.ts', 'crates/lifecontext-console/ui/tsconfig.json', 'crates/lifecontext-console/ui/src/**') }}
+
+      - name: Setup Node.js
+        if: steps.ui-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: crates/lifecontext-console/ui/package-lock.json
+
+      - name: Build Sources UI
+        if: steps.ui-cache.outputs.cache-hit != 'true'
+        working-directory: crates/lifecontext-console/ui
+        run: |
+          npm ci
+          npm run check
+          npm run build
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-debug
+          cache-on-failure: true
+
+      - name: Bootstrap database and built-in extensions
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE context LOGIN PASSWORD 'context';
+          CREATE DATABASE context OWNER context;
+          \c context
+          CREATE EXTENSION pg_trgm;
+          CREATE EXTENSION unaccent;
+          SQL
+
+      - name: Lint Rust workspace and apply sqlx migrations
+        env:
+          DATABASE_URL: postgresql://context:context@127.0.0.1:5432/context
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo build --locked -p lifecontext
+          ./target/debug/lifecontext migrate
+          ./target/debug/lifecontext status
+          ./target/debug/lifecontext check
+
+      - name: Verify docs/roles.sql applies cleanly
+        env:
+          PGPASSWORD: postgres
+        run: |
+          {
+            echo "BEGIN;"
+            echo "CREATE ROLE alice LOGIN PASSWORD 'test';"
+            echo "CREATE ROLE bob   LOGIN PASSWORD 'test';"
+            cat docs/roles.sql
+            echo "ROLLBACK;"
+          } | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
+
+      - name: Run SQL test suites
+        env:
+          PGPASSWORD: postgres
+        run: |
+          for f in tests/*.sql docs/smoke_test.sql; do
+            echo "=== Running $f ==="
+            psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < "$f"
+          done
+
+      - name: Run Rust workspace unit & PG18 E2E integration tests
+        env:
+          LIFECONTEXT_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/context
+        run: cargo test --workspace --locked -- --nocapture
+
+  release-binary:
+    needs: [lint, sql-and-cli]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache Sources UI bundle
+        id: ui-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/lifecontext-console/ui/dist
+          key: v1-ui-dist-node24-${{ hashFiles('crates/lifecontext-console/ui/package.json', 'crates/lifecontext-console/ui/package-lock.json', 'crates/lifecontext-console/ui/index.html', 'crates/lifecontext-console/ui/vite.config.ts', 'crates/lifecontext-console/ui/tsconfig.json', 'crates/lifecontext-console/ui/src/**') }}
+
+      - name: Setup Node.js
+        if: steps.ui-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: crates/lifecontext-console/ui/package-lock.json
+
+      - name: Build Sources UI
+        if: steps.ui-cache.outputs.cache-hit != 'true'
+        working-directory: crates/lifecontext-console/ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-release
+          cache-on-failure: true
+
+      - name: Build and strip release binaries
+        run: |
+          cargo build --release --locked --workspace --bin lifecontext-mcp --bin lifecontext
+          mkdir -p dist
+          cp target/release/lifecontext-mcp dist/lifecontext-mcp-linux-x86_64
+          cp target/release/lifecontext dist/lifecontext-linux-x86_64
+          strip dist/lifecontext-mcp-linux-x86_64 dist/lifecontext-linux-x86_64
+          (cd dist && sha256sum lifecontext-mcp-linux-x86_64 lifecontext-linux-x86_64 > SHA256SUMS)
+
+      - name: Upload release binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lifecontext-linux-x86_64
+          path: dist/*
+          retention-days: 30

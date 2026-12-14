@@ -1,0 +1,45 @@
+[package]
+name = "lifecontext-mcp"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Remote MCP server, HTTP composition, doctor CLI, and E2E test harness for lifecontext"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+dotenvy = { workspace = true }
+http = { workspace = true }
+lifecontext-console = { workspace = true }
+lifecontext-core = { workspace = true }
+lifecontext-files = { workspace = true }
+lifecontext-oauth = { workspace = true }
+lifecontext-sources = { workspace = true }
+reqwest = { workspace = true }
+rmcp = { workspace = true }
+rustls = { workspace = true }
+schemars = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }
+tokio = { workspace = true, features = ["fs", "io-util", "signal", "sync", "time"] }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+ed25519-dalek = { workspace = true }
+futures-util = { workspace = true }
+jsonwebtoken = { workspace = true }
+rstest = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true
