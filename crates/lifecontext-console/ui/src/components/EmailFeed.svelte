@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
   import MarkdownBody from './MarkdownBody.svelte';
@@ -13,7 +14,6 @@
     type ContentItemsResponse,
     type ContentOverviewResponse,
     type EmailDismissResponse,
-    type EmailFeedCounts,
     type EmailFeedHit,
     type EmailFeedResponse,
     type EmailFeedSourceStatus,
@@ -36,15 +36,16 @@
     overview: ContentOverviewResponse | null;
     targetSpace: string;
     isDesktopRail: boolean;
-    isSplitFeed: boolean;
     showRailExpand: boolean;
     keyboardBlocked: boolean;
+    focusKeywordNonce?: number;
     request: <T>(
       path: string,
       options?: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown },
     ) => Promise<T>;
     onExpandRail: () => void;
     onOpenMobileMenu: () => void;
+    onOpenCommandPalette: () => void;
     onBackFromLink: () => void;
     onSourceChange: (sourceId: string | null) => void;
     onStatusChange: (status: FeedStatusFilter) => void;
@@ -67,12 +68,13 @@
     overview,
     targetSpace,
     isDesktopRail,
-    isSplitFeed,
     showRailExpand,
     keyboardBlocked,
+    focusKeywordNonce = 0,
     request,
     onExpandRail,
     onOpenMobileMenu,
+    onOpenCommandPalette,
     onBackFromLink,
     onSourceChange,
     onStatusChange,
@@ -93,11 +95,18 @@
   ];
 
   const MAX_PREVIEW_CACHE = 16;
+  const MAX_BATCH_SELECT = 50;
   const previewCache = new Map<string, GetEmailOutcome>();
 
-  // Feed state
+  // Feed list state
   let selectedFolder = $state<string>('');
+  let hasAttachmentsOnly = $state(false);
   let searchInputValue = $state('');
+  let keywordFilterOpen = $state(false);
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+  let lastSearchQueryProp = '';
+  let lastFocusKeywordNonce = 0;
+
   let allMessages = $state<EmailFeedHit[]>([]);
   let sourceStatuses = $state<EmailFeedSourceStatus[]>([]);
   let feedLoading = $state(false);
@@ -110,7 +119,21 @@
   let feedFetchSeq = 0;
   let lastFetchParamsKey = '';
 
-  // Active selection & ephemeral preview state
+  // Adaptive wide-desktop split preview (>= 1200px, disabled during batch Select)
+  let isWideSplitViewport = $state(
+    typeof window !== 'undefined' &&
+      window.matchMedia('(min-width: 1200px)').matches,
+  );
+  let splitPreviewEnabled = $state(true);
+  let splitPreviewScrollEl = $state<HTMLDivElement | null>(null);
+
+  // Batch selection state
+  let selectMode = $state(false);
+  let selectedBatchKeys = $state<Set<string>>(new Set());
+  let batchBusy = $state<'import' | 'skip' | null>(null);
+  let batchProgress = $state('');
+
+  // Focused reader state (null => M2 Table List view; string => Focused Reader)
   let selectedKey = $state<string | null>(null);
   let preview = $state<GetEmailOutcome | null>(null);
   let previewLoading = $state(false);
@@ -119,18 +142,35 @@
   let previewSeq = 0;
   let previewSlowTimer: ReturnType<typeof setTimeout> | null = null;
 
+  // Per-attachment selection (0-based indices matching preview.attachments)
+  let selectedAttachmentIndices = $state<Set<number>>(new Set());
+
   // Triage & customize panel state
   let mutating = $state<'import' | 'skip' | 'restore' | null>(null);
+  let rowBusyKey = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   let lastImportOutcome = $state<ImportEmailOutcome | null>(null);
   let customizeOpen = $state(false);
   let importSpace = $state('');
+  let userPickedSpace = $state(false);
   let importTitle = $state('');
   let importTags = $state('');
-  let importSaveAttachments = $state(true);
   let chosenLinkTarget = $state<ImporterLinkTarget | null>(null);
   let importLinkRelation = $state('evidence_for');
   let importLinkNote = $state('');
+
+  // Custom split destination popover state ('batch' | 'reader' | 'dock' | null)
+  let openDestMenu = $state<'batch' | 'reader' | 'dock' | null>(null);
+
+  // Interactive feedback toast (Undo skip / Open imported document)
+  interface FeedToast {
+    text: string;
+    undoItems?: Array<{ key: string; source_id: string; external_key: string }>;
+    openItemId?: string;
+  }
+  let toast = $state<FeedToast | null>(null);
+  let toastUndoing = $state(false);
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Live document link picker inside Customize panel
   let docSearchQuery = $state('');
@@ -169,14 +209,36 @@
     return 'Earlier';
   }
 
+  function showToast(next: FeedToast) {
+    if (toastTimer !== null) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    toast = next;
+    toastTimer = setTimeout(() => {
+      toast = null;
+      toastTimer = null;
+    }, 6500);
+  }
+
+  function dismissToast() {
+    if (toastTimer !== null) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    toast = null;
+  }
+
   const selectedSource = $derived(
     selectedSourceId
       ? sources.find((s) => s.id === selectedSourceId) ?? null
       : null,
   );
 
-  const mailSearchPlaceholder = $derived(
-    selectedSource ? `Search ${selectedSource.name}...` : 'Search live mailboxes...',
+  const filterPlaceholder = $derived(
+    selectedSource
+      ? `Filter in ${selectedSource.name}...`
+      : 'Filter in all mailboxes...',
   );
 
   const selectedSourceFolders = $derived.by(() => {
@@ -194,9 +256,11 @@
     return out;
   });
 
-  const showFolderPicker = $derived(
+  const showFolderOptions = $derived(
     selectedSource !== null && selectedSourceFolders.length > 1,
   );
+
+  const defaultFolder = $derived(selectedSourceFolders[0] ?? 'INBOX');
 
   const mailboxMenuOptions = $derived.by<DropdownOption[]>(() => {
     const opts: DropdownOption[] = [
@@ -217,49 +281,373 @@
     return opts;
   });
 
-  const folderMenuOptions = $derived<DropdownOption[]>(
-    selectedSourceFolders.map((f) => ({
-      value: f,
-      label: f,
-      checked: (selectedFolder || selectedSourceFolders[0]) === f,
-    })),
+  const filterMenuOptions = $derived.by<DropdownOption[]>(() => {
+    const opts: DropdownOption[] = [
+      {
+        value: 'action:keyword',
+        label: 'Filter by keyword...',
+        icon: 'filter',
+        detail: '/',
+      },
+      {
+        value: 'status:new',
+        label: 'New',
+        group: 'Status',
+        checked: statusFilter === 'new',
+      },
+      {
+        value: 'status:imported',
+        label: 'Imported',
+        group: 'Status',
+        checked: statusFilter === 'imported',
+      },
+      {
+        value: 'status:dismissed',
+        label: 'Skipped',
+        group: 'Status',
+        checked: statusFilter === 'dismissed',
+      },
+      {
+        value: 'status:all',
+        label: 'All',
+        group: 'Status',
+        checked: statusFilter === 'all',
+      },
+    ];
+
+    if (showFolderOptions) {
+      for (const f of selectedSourceFolders) {
+        opts.push({
+          value: `folder:${f}`,
+          label: f,
+          group: 'Folder',
+          checked: (selectedFolder || defaultFolder) === f,
+        });
+      }
+    }
+
+    opts.push({
+      value: 'attach:toggle',
+      label: 'Has attachments',
+      group: 'Attachments',
+      checked: hasAttachmentsOnly,
+    });
+
+    return opts;
+  });
+
+  const activeFilterCount = $derived(
+    (statusFilter !== 'new' ? 1 : 0) +
+      (hasAttachmentsOnly ? 1 : 0) +
+      (showFolderOptions && selectedFolder && selectedFolder !== defaultFolder ? 1 : 0),
+  );
+
+  const showKeywordInput = $derived(
+    keywordFilterOpen || searchQuery.trim().length > 0 || searchInputValue.length > 0,
+  );
+
+  const hasRemovableChips = $derived(
+    statusFilter !== 'new' ||
+      hasAttachmentsOnly ||
+      (showFolderOptions && selectedFolder.length > 0 && selectedFolder !== defaultFolder),
   );
 
   const failedSources = $derived(sourceStatuses.filter((s) => !s.ok));
 
-  const liveCounts = $derived.by<EmailFeedCounts>(() => {
-    let cNew = 0;
-    let cImported = 0;
-    let cDismissed = 0;
-    let cArchived = 0;
-    for (const m of allMessages) {
-      if (m.import_status === 'new') cNew++;
-      else if (m.import_status === 'imported') cImported++;
-      else if (m.import_status === 'dismissed') cDismissed++;
-      else if (m.import_status === 'archived') cArchived++;
-    }
-    return {
-      new: cNew,
-      imported: cImported,
-      dismissed: cDismissed,
-      archived: cArchived,
-      total: allMessages.length,
+  const availableSpaces = $derived.by(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const push = (sp: string) => {
+      const clean = sp.trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
     };
+    if (targetSpace) push(targetSpace);
+    for (const sp of overview?.allowed_spaces ?? []) push(sp);
+    for (const sp of overview?.spaces ?? []) push(sp.space);
+    for (const c of overview?.circles ?? []) push(c.circle);
+    return out;
   });
 
+  const circleSet = $derived(
+    new Set((overview?.circles ?? []).map((c) => c.circle)),
+  );
+
+  const effectiveImportSpace = $derived(
+    importSpace || linkTarget?.space || targetSpace || availableSpaces[0] || '',
+  );
+
+  const relationMenuOptions = $derived<DropdownOption[]>(
+    RELATION_OPTIONS.map((opt) => ({
+      ...opt,
+      checked: opt.value === importLinkRelation,
+    })),
+  );
+
+  const visibleMessages = $derived.by(() => {
+    let list =
+      statusFilter === 'all'
+        ? allMessages
+        : allMessages.filter((m) => m.import_status === statusFilter);
+    if (hasAttachmentsOnly) {
+      list = list.filter((m) => m.has_attachments);
+    }
+    return list;
+  });
+
+  const batchSelectableHits = $derived(
+    visibleMessages.filter(
+      (m) => m.import_status === 'new' || m.import_status === 'dismissed',
+    ),
+  );
+
+  const batchSelectableKeySet = $derived(
+    new Set(batchSelectableHits.map((m) => hitKey(m))),
+  );
+
+  const selectedBatchHits = $derived(
+    batchSelectableHits.filter((m) => selectedBatchKeys.has(hitKey(m))),
+  );
+
+  const allBatchSelected = $derived(
+    batchSelectableHits.length > 0 &&
+      batchSelectableHits
+        .slice(0, MAX_BATCH_SELECT)
+        .every((m) => selectedBatchKeys.has(hitKey(m))),
+  );
+
+  interface FeedGroup {
+    label: string;
+    items: EmailFeedHit[];
+  }
+
+  const groupedMessages = $derived.by<FeedGroup[]>(() => {
+    if (visibleMessages.length === 0) return [];
+    const buckets = new Map<string, EmailFeedHit[]>();
+    const now = new Date();
+    for (const m of visibleMessages) {
+      const label = classifyDateGroup(m.date, now);
+      const list = buckets.get(label);
+      if (list) list.push(m);
+      else buckets.set(label, [m]);
+    }
+    const out: FeedGroup[] = [];
+    for (const label of ['Today', 'This Week', 'Earlier']) {
+      const list = buckets.get(label);
+      if (list && list.length > 0) out.push({ label, items: list });
+    }
+    return out;
+  });
+
+  const isSplitActive = $derived(
+    isWideSplitViewport && splitPreviewEnabled && !selectMode && sources.length > 0,
+  );
+
+  const selectedHit = $derived(
+    selectedKey
+      ? allMessages.find((m) => hitKey(m) === selectedKey) ?? null
+      : null,
+  );
+
+  const selectedVisibleIndex = $derived(
+    selectedKey
+      ? visibleMessages.findIndex((m) => hitKey(m) === selectedKey)
+      : -1,
+  );
+
+  const activeStatus = $derived<EmailImportStatus>(
+    selectedHit?.import_status ?? preview?.import_status ?? 'new',
+  );
+
+  const activeExternalKey = $derived(
+    selectedHit?.external_key ?? preview?.external_key ?? null,
+  );
+
+  const activeExistingItemId = $derived(
+    lastImportOutcome?.item_id ??
+      selectedHit?.existing_item_id ??
+      preview?.existing_item_id ??
+      null,
+  );
+
+  const activeExistingSpace = $derived(
+    lastImportOutcome?.space ??
+      selectedHit?.existing_space ??
+      preview?.existing_space ??
+      null,
+  );
+
+  const previewParsed = $derived(
+    preview ? parseMarkdown(preview.body) : { blocks: [], headings: [] },
+  );
+  const previewSections = $derived(groupBlocksIntoSections(previewParsed.blocks));
+  const previewFormattedDate = $derived(
+    preview ? formatEmailDate(preview.date) : null,
+  );
+  const hasEnvelopeDetails = $derived(
+    Boolean(
+      preview &&
+        (preview.reply_to || preview.message_id || preview.folder || preview.source_name),
+    ),
+  );
+  const selectedAttachmentCount = $derived(selectedAttachmentIndices.size);
+
+  // Cleanup timers on unmount
   $effect(() => {
     return () => {
-      if (previewSlowTimer !== null) {
-        clearTimeout(previewSlowTimer);
-        previewSlowTimer = null;
-      }
-      if (docSearchTimer !== null) {
-        clearTimeout(docSearchTimer);
-        docSearchTimer = null;
-      }
+      if (previewSlowTimer !== null) clearTimeout(previewSlowTimer);
+      if (docSearchTimer !== null) clearTimeout(docSearchTimer);
+      if (toastTimer !== null) clearTimeout(toastTimer);
       previewCache.clear();
     };
   });
+
+  // Initialize default import space once available
+  $effect(() => {
+    if (!userPickedSpace && !importSpace) {
+      const fallback = linkTarget?.space || targetSpace || availableSpaces[0] || '';
+      if (fallback) importSpace = fallback;
+    }
+  });
+
+  // Sync keyword input with external URL query
+  $effect(() => {
+    searchInputValue = searchQuery;
+    if (
+      lastSearchQueryProp &&
+      !searchQuery &&
+      (typeof document === 'undefined' || document.activeElement !== searchInputEl)
+    ) {
+      keywordFilterOpen = false;
+    }
+    lastSearchQueryProp = searchQuery;
+  });
+
+  // Track >= 1200px wide-desktop split viewport
+  $effect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 1200px)');
+    isWideSplitViewport = mq.matches;
+    const onChange = (e: MediaQueryListEvent) => {
+      isWideSplitViewport = e.matches;
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  });
+
+  // Auto-select first visible email when adaptive wide-desktop split preview is active
+  $effect(() => {
+    if (!isSplitActive || !feedLoadedOnce) return;
+    if (visibleMessages.length === 0) {
+      if (selectedKey !== null) {
+        clearPreviewSelection();
+      }
+      return;
+    }
+    const inVisible =
+      selectedKey !== null &&
+      visibleMessages.some((m) => hitKey(m) === selectedKey);
+    if (!inVisible) {
+      void selectFeedHit(visibleMessages[0]);
+    }
+  });
+
+  // Handle `/` shortcut focus trigger from App.svelte
+  $effect(() => {
+    if (focusKeywordNonce > lastFocusKeywordNonce) {
+      lastFocusKeywordNonce = focusKeywordNonce;
+      if (!isSplitActive && selectedKey !== null) {
+        clearPreviewSelection();
+      }
+      openKeywordFilter();
+    }
+  });
+
+  // Sync folder default whenever selectedSource changes
+  $effect(() => {
+    if (selectedSource) {
+      const folders = selectedSourceFolders;
+      if (!selectedFolder || !folders.includes(selectedFolder)) {
+        selectedFolder = folders[0] ?? 'INBOX';
+      }
+    } else {
+      selectedFolder = '';
+    }
+  });
+
+  // Keep batch selection pruned to valid visible rows
+  $effect(() => {
+    const valid = batchSelectableKeySet;
+    let changed = false;
+    const next = new Set<string>();
+    for (const k of selectedBatchKeys) {
+      if (valid.has(k)) next.add(k);
+      else changed = true;
+    }
+    if (changed) selectedBatchKeys = next;
+  });
+
+  // Auto-open customize panel when linkTarget is provided
+  $effect(() => {
+    if (linkTarget) {
+      chosenLinkTarget = linkTarget;
+      customizeOpen = true;
+      if (!userPickedSpace && linkTarget.space) {
+        importSpace = linkTarget.space;
+      }
+    }
+  });
+
+  // Close custom destination popover on outside click / Escape
+  $effect(() => {
+    if (!openDestMenu) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[data-dest-menu-wrap]')
+      ) {
+        return;
+      }
+      openDestMenu = null;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        openDestMenu = null;
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  });
+
+  function initAttachmentSelection(data: GetEmailOutcome | null) {
+    const next = new Set<number>();
+    if (data) {
+      data.attachments.forEach((att, idx) => {
+        if (att.importable && !att.is_inline) {
+          next.add(idx);
+        }
+      });
+    }
+    selectedAttachmentIndices = next;
+  }
+
+  function toggleAttachmentIndex(idx: number) {
+    if (!preview) return;
+    const att = preview.attachments[idx];
+    if (!att || !att.importable) return;
+    const next = new Set(selectedAttachmentIndices);
+    if (next.has(idx)) next.delete(idx);
+    else next.add(idx);
+    selectedAttachmentIndices = next;
+  }
 
   function emitStatsFromResponse(
     resSources: EmailFeedSourceStatus[],
@@ -329,148 +717,6 @@
     onFeedStatsChange({ totalNew, bySource: nextBySource });
   }
 
-  $effect(() => {
-    searchInputValue = searchQuery;
-  });
-
-  $effect(() => {
-    // Sync folder default whenever selectedSource changes
-    if (selectedSource) {
-      const folders = selectedSourceFolders;
-      if (!selectedFolder || !folders.includes(selectedFolder)) {
-        selectedFolder = folders[0] ?? 'INBOX';
-      }
-    } else {
-      selectedFolder = '';
-    }
-  });
-
-  const visibleMessages = $derived.by(() => {
-    if (statusFilter === 'all') return allMessages;
-    return allMessages.filter((m) => m.import_status === statusFilter);
-  });
-
-  interface FeedGroup {
-    label: string;
-    items: EmailFeedHit[];
-  }
-
-  const groupedMessages = $derived.by<FeedGroup[]>(() => {
-    if (visibleMessages.length === 0) return [];
-    const buckets = new Map<string, EmailFeedHit[]>();
-    const now = new Date();
-    for (const m of visibleMessages) {
-      const label = classifyDateGroup(m.date, now);
-      const list = buckets.get(label);
-      if (list) list.push(m);
-      else buckets.set(label, [m]);
-    }
-    const out: FeedGroup[] = [];
-    for (const label of ['Today', 'This Week', 'Earlier']) {
-      const list = buckets.get(label);
-      if (list && list.length > 0) out.push({ label, items: list });
-    }
-    return out;
-  });
-
-  const selectedHit = $derived(
-    selectedKey
-      ? allMessages.find((m) => hitKey(m) === selectedKey) ?? null
-      : null,
-  );
-
-  const activeStatus = $derived<EmailImportStatus>(
-    selectedHit?.import_status ?? preview?.import_status ?? 'new',
-  );
-
-  const activeExternalKey = $derived(
-    selectedHit?.external_key ?? preview?.external_key ?? null,
-  );
-
-  const activeExistingItemId = $derived(
-    lastImportOutcome?.item_id ??
-      selectedHit?.existing_item_id ??
-      preview?.existing_item_id ??
-      null,
-  );
-
-  const activeExistingSpace = $derived(
-    lastImportOutcome?.space ??
-      selectedHit?.existing_space ??
-      preview?.existing_space ??
-      null,
-  );
-
-  const availableSpaces = $derived.by(() => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    const push = (sp: string) => {
-      const clean = sp.trim();
-      if (clean && !seen.has(clean)) {
-        seen.add(clean);
-        out.push(clean);
-      }
-    };
-    if (targetSpace) push(targetSpace);
-    for (const sp of overview?.allowed_spaces ?? []) push(sp);
-    for (const sp of overview?.spaces ?? []) push(sp.space);
-    for (const c of overview?.circles ?? []) push(c.circle);
-    return out;
-  });
-
-  const circleSet = $derived(
-    new Set((overview?.circles ?? []).map((c) => c.circle)),
-  );
-
-  const spaceMenuOptions = $derived<DropdownOption[]>(
-    availableSpaces.map((sp) => ({
-      value: sp,
-      label: sp,
-      detail: circleSet.has(sp) ? 'Circle' : 'Personal',
-      icon: circleSet.has(sp) ? 'users' : 'user',
-      checked: sp === importSpace,
-    })),
-  );
-
-  const relationMenuOptions = $derived<DropdownOption[]>(
-    RELATION_OPTIONS.map((opt) => ({
-      ...opt,
-      checked: opt.value === importLinkRelation,
-    })),
-  );
-
-  const previewParsed = $derived(
-    preview ? parseMarkdown(preview.body) : { blocks: [], headings: [] },
-  );
-  const previewSections = $derived(groupBlocksIntoSections(previewParsed.blocks));
-  const previewFormattedDate = $derived(
-    preview ? formatEmailDate(preview.date) : null,
-  );
-  const importableAttachmentCount = $derived(
-    preview ? preview.attachments.filter((a) => a.importable).length : 0,
-  );
-  const hasEnvelopeDetails = $derived(
-    Boolean(
-      preview &&
-        (preview.reply_to || preview.message_id || preview.folder || preview.source_name),
-    ),
-  );
-
-  const statusTabs: Array<{ id: FeedStatusFilter; label: string }> = [
-    { id: 'new', label: 'New' },
-    { id: 'imported', label: 'Imported' },
-    { id: 'dismissed', label: 'Skipped' },
-    { id: 'all', label: 'All' },
-  ];
-
-  const statusMenuOptions = $derived<DropdownOption[]>(
-    statusTabs.map((t) => ({
-      value: t.id,
-      label: t.label,
-      checked: statusFilter === t.id,
-    })),
-  );
-
   function cachePreview(key: string, data: GetEmailOutcome) {
     if (previewCache.has(key)) previewCache.delete(key);
     previewCache.set(key, data);
@@ -481,16 +727,18 @@
   }
 
   function resetCustomizeDefaults(data: GetEmailOutcome | null, hit: EmailFeedHit | null) {
-    importSpace = linkTarget?.space || targetSpace || availableSpaces[0] || '';
+    if (!userPickedSpace) {
+      importSpace = linkTarget?.space || targetSpace || availableSpaces[0] || '';
+    }
     importTitle = data?.subject ?? hit?.subject ?? '';
     importTags = '';
-    importSaveAttachments = data ? data.attachments.some((a) => a.importable) : true;
     chosenLinkTarget = linkTarget;
     importLinkRelation = 'evidence_for';
     importLinkNote = '';
     docSearchQuery = '';
     docSearchResults = [];
     customizeOpen = linkTarget !== null;
+    initAttachmentSelection(data);
   }
 
   async function fetchFeed(options: { refresh?: boolean; append?: boolean } = {}) {
@@ -539,7 +787,6 @@
         }
       }
 
-      // Sync cached previews with fresh status from backend
       for (const m of res.messages) {
         const k = hitKey(m);
         const cached = previewCache.get(k);
@@ -553,22 +800,9 @@
         }
       }
 
-      // Auto-select first visible row on desktop split when nothing is selected or selection vanished
-      if (!options.append) {
-        const nextVisible =
-          statusFilter === 'all'
-            ? allMessages
-            : allMessages.filter((m) => m.import_status === statusFilter);
-        const stillExists =
-          selectedKey !== null &&
-          allMessages.some((m) => hitKey(m) === selectedKey);
-        if (isSplitFeed) {
-          if (!stillExists && nextVisible.length > 0) {
-            void selectFeedHit(nextVisible[0]);
-          } else if (nextVisible.length === 0 && !stillExists) {
-            clearPreviewSelection();
-          }
-        } else if (!stillExists) {
+      if (!options.append && selectedKey !== null) {
+        const stillExists = allMessages.some((m) => hitKey(m) === selectedKey);
+        if (!stillExists) {
           clearPreviewSelection();
         }
       }
@@ -598,6 +832,8 @@
     previewError = null;
     actionError = null;
     lastImportOutcome = null;
+    customizeOpen = false;
+    openDestMenu = null;
   }
 
   async function selectFeedHit(hit: EmailFeedHit) {
@@ -607,6 +843,7 @@
     previewError = null;
     actionError = null;
     lastImportOutcome = null;
+    openDestMenu = null;
     if (previewSlowTimer !== null) {
       clearTimeout(previewSlowTimer);
       previewSlowTimer = null;
@@ -624,6 +861,11 @@
       preview = merged;
       previewLoading = false;
       resetCustomizeDefaults(merged, hit);
+      if (isSplitActive) {
+        splitPreviewScrollEl?.scrollTo({ top: 0 });
+      } else {
+        window.scrollTo({ top: 0 });
+      }
       return;
     }
 
@@ -649,6 +891,11 @@
       cachePreview(key, res);
       preview = res;
       resetCustomizeDefaults(res, hit);
+      if (isSplitActive) {
+        splitPreviewScrollEl?.scrollTo({ top: 0 });
+      } else {
+        window.scrollTo({ top: 0 });
+      }
     } catch (err) {
       if (seq !== previewSeq) return;
       previewError =
@@ -671,35 +918,6 @@
     if (sources.length > 0 && key !== lastFetchParamsKey) {
       lastFetchParamsKey = key;
       void fetchFeed({ refresh: false, append: false });
-    }
-  });
-
-  // When switching status filter on desktop, ensure selection tracks a visible row
-  $effect(() => {
-    if (!isSplitFeed || !feedLoadedOnce) return;
-    if (visibleMessages.length === 0) {
-      // Keep an immediately-imported item visible if user just imported it; otherwise clear
-      if (!lastImportOutcome && selectedKey !== null) {
-        clearPreviewSelection();
-      }
-      return;
-    }
-    const inVisible =
-      selectedKey !== null &&
-      visibleMessages.some((m) => hitKey(m) === selectedKey);
-    if (!inVisible && !lastImportOutcome) {
-      void selectFeedHit(visibleMessages[0]);
-    }
-  });
-
-  // Auto-open customize panel when linkTarget is provided
-  $effect(() => {
-    if (linkTarget) {
-      chosenLinkTarget = linkTarget;
-      customizeOpen = true;
-      if (!importSpace) {
-        importSpace = linkTarget.space || targetSpace || availableSpaces[0] || '';
-      }
     }
   });
 
@@ -750,60 +968,111 @@
     }
   }
 
-  async function executeImport(useCustomFields: boolean) {
-    const hit = selectedHit;
-    if (!hit || mutating !== null) return;
+  function findNextAfterTriage(currentKey: string): EmailFeedHit | null {
+    const idx = visibleMessages.findIndex((m) => hitKey(m) === currentKey);
+    if (idx < 0) return null;
+    return visibleMessages[idx + 1] ?? visibleMessages[idx - 1] ?? null;
+  }
+
+  function selectDestinationSpace(space: string) {
+    importSpace = space;
+    userPickedSpace = true;
+    openDestMenu = null;
+  }
+
+  async function importHit(
+    hit: EmailFeedHit,
+    options: { useCustomFields: boolean; usePreviewAttachments: boolean; advanceInReader: boolean },
+  ): Promise<ImportEmailOutcome> {
     const key = hitKey(hit);
-    mutating = 'import';
-    actionError = null;
-    try {
-      const effectiveLink = useCustomFields ? chosenLinkTarget : linkTarget;
-      const rawReason = effectiveLink
-        ? `Selective email import linked to ${effectiveLink.title}`
-        : 'Selective email import via web console';
-      const body: Record<string, unknown> = {
-        folder: hit.folder,
-        uid: hit.uid,
-        uidvalidity: hit.uidvalidity,
-        save_attachments: useCustomFields ? importSaveAttachments : true,
-        reason: rawReason.slice(0, 200),
-      };
+    const effectiveLink = options.useCustomFields ? chosenLinkTarget : linkTarget;
+    const rawReason = effectiveLink
+      ? `Selective email import linked to ${effectiveLink.title}`
+      : 'Selective email import via web console';
 
-      const targetSp = useCustomFields
-        ? importSpace.trim()
-        : (effectiveLink?.space || targetSpace || '').trim();
-      if (targetSp) body.space = targetSp;
+    const body: Record<string, unknown> = {
+      folder: hit.folder,
+      uid: hit.uid,
+      uidvalidity: hit.uidvalidity,
+      reason: rawReason.slice(0, 200),
+    };
 
-      if (useCustomFields) {
-        const customTitle = importTitle.trim();
-        const baseSubject = (preview?.subject ?? hit.subject).trim();
-        if (customTitle && customTitle !== baseSubject) {
-          body.title = customTitle;
-        }
-        const parsedTags = parseCsvList(importTags, true);
-        if (parsedTags.length > 0) body.tags = parsedTags;
+    if (options.usePreviewAttachments && preview && hitKey(preview) === key) {
+      const indices = Array.from(selectedAttachmentIndices).sort((a, b) => a - b);
+      body.attachment_indices = indices;
+      body.save_attachments = indices.length > 0;
+    } else {
+      body.save_attachments = true;
+    }
+
+    const targetSp = effectiveImportSpace.trim();
+    if (targetSp) body.space = targetSp;
+
+    if (options.useCustomFields) {
+      const customTitle = importTitle.trim();
+      const baseSubject = (preview?.subject ?? hit.subject).trim();
+      if (customTitle && customTitle !== baseSubject) {
+        body.title = customTitle;
       }
+      const parsedTags = parseCsvList(importTags, true);
+      if (parsedTags.length > 0) body.tags = parsedTags;
+    }
 
-      if (effectiveLink) {
-        body.link_to_id = effectiveLink.id;
-        body.link_relation = useCustomFields ? importLinkRelation : 'evidence_for';
-        if (useCustomFields) {
-          const note = importLinkNote.trim();
-          if (note) body.link_note = note;
-        }
+    if (effectiveLink) {
+      body.link_to_id = effectiveLink.id;
+      body.link_relation = options.useCustomFields ? importLinkRelation : 'evidence_for';
+      if (options.useCustomFields) {
+        const note = importLinkNote.trim();
+        if (note) body.link_note = note;
       }
+    }
 
-      const res = await request<ImportEmailOutcome>(
-        `/api/sources/${encodeURIComponent(hit.source_id)}/emails/import`,
-        { method: 'POST', body },
-      );
+    const nextCandidate = options.advanceInReader ? findNextAfterTriage(key) : null;
 
+    const res = await request<ImportEmailOutcome>(
+      `/api/sources/${encodeURIComponent(hit.source_id)}/emails/import`,
+      { method: 'POST', body },
+    );
+
+    const nextStatus: EmailImportStatus =
+      res.outcome === 'archived_skip' ? 'archived' : 'imported';
+    updateHitStatus(key, nextStatus, res.item_id, res.space);
+    onImported(res, effectiveLink);
+
+    if (options.advanceInReader) {
       lastImportOutcome = res;
       customizeOpen = false;
-      const nextStatus: EmailImportStatus =
-        res.outcome === 'archived_skip' ? 'archived' : 'imported';
-      updateHitStatus(key, nextStatus, res.item_id, res.space);
-      onImported(res, effectiveLink);
+      if (statusFilter === 'new') {
+        if (nextCandidate && hitKey(nextCandidate) !== key) {
+          void selectFeedHit(nextCandidate);
+        } else {
+          clearPreviewSelection();
+        }
+      }
+    }
+
+    return res;
+  }
+
+  async function executeReaderImport(useCustomFields: boolean) {
+    const hit = selectedHit;
+    if (!hit || mutating !== null) return;
+    mutating = 'import';
+    actionError = null;
+    openDestMenu = null;
+    try {
+      const res = await importHit(hit, {
+        useCustomFields,
+        usePreviewAttachments: true,
+        advanceInReader: true,
+      });
+      const label =
+        res.outcome === 'created'
+          ? `Imported into ${res.space}`
+          : res.outcome === 'existing'
+            ? `Already in ${res.space}`
+            : `Previously archived in ${res.space}`;
+      showToast({ text: label, openItemId: res.item_id });
     } catch (err) {
       actionError =
         err instanceof Error ? err.message : 'Failed to import message.';
@@ -812,38 +1081,68 @@
     }
   }
 
-  async function executeSkip() {
-    const hit = selectedHit;
-    const extKey = activeExternalKey;
-    if (!hit || !extKey || mutating !== null) return;
+  async function executeQuickRowImport(hit: EmailFeedHit) {
     const key = hitKey(hit);
-    const curVisibleIdx = visibleMessages.findIndex((m) => hitKey(m) === key);
-    const nextCandidate =
-      curVisibleIdx >= 0
-        ? (visibleMessages[curVisibleIdx + 1] ??
-            visibleMessages[curVisibleIdx - 1] ??
-            null)
-        : null;
-
-    mutating = 'skip';
-    actionError = null;
+    if (rowBusyKey !== null || batchBusy !== null) return;
+    rowBusyKey = key;
+    feedError = null;
     try {
-      const res = await request<EmailDismissResponse>(
-        `/api/sources/${encodeURIComponent(hit.source_id)}/emails/dismiss`,
-        { method: 'POST', body: { external_key: extKey } },
-      );
+      const res = await importHit(hit, {
+        useCustomFields: false,
+        usePreviewAttachments: false,
+        advanceInReader: false,
+      });
+      showToast({
+        text: `Imported into ${res.space}`,
+        openItemId: res.item_id,
+      });
+    } catch (err) {
+      feedError =
+        err instanceof Error ? err.message : 'Failed to import message.';
+    } finally {
+      rowBusyKey = null;
+    }
+  }
+
+  async function executeSkipHit(hit: EmailFeedHit, advanceInReader: boolean) {
+    const key = hitKey(hit);
+    const extKey =
+      hit.external_key ?? (preview && hitKey(preview) === key ? preview.external_key : null);
+    if (!extKey) return;
+
+    const nextCandidate = advanceInReader ? findNextAfterTriage(key) : null;
+    const res = await request<EmailDismissResponse>(
+      `/api/sources/${encodeURIComponent(hit.source_id)}/emails/dismiss`,
+      { method: 'POST', body: { external_key: extKey } },
+    );
+    updateHitStatus(key, res.import_status ?? 'dismissed');
+
+    if (advanceInReader) {
       lastImportOutcome = null;
       customizeOpen = false;
-      updateHitStatus(key, res.import_status ?? 'dismissed');
-
-      // Auto-advance smoothly to the next visible email when triaging New
       if (statusFilter === 'new') {
-        if (isSplitFeed && nextCandidate && hitKey(nextCandidate) !== key) {
+        if (nextCandidate && hitKey(nextCandidate) !== key) {
           void selectFeedHit(nextCandidate);
-        } else if (!isSplitFeed || !nextCandidate) {
+        } else {
           clearPreviewSelection();
         }
       }
+    }
+
+    showToast({
+      text: 'Skipped message',
+      undoItems: [{ key, source_id: hit.source_id, external_key: extKey }],
+    });
+  }
+
+  async function executeReaderSkip() {
+    const hit = selectedHit;
+    if (!hit || mutating !== null) return;
+    mutating = 'skip';
+    actionError = null;
+    openDestMenu = null;
+    try {
+      await executeSkipHit(hit, true);
     } catch (err) {
       actionError =
         err instanceof Error ? err.message : 'Failed to skip message.';
@@ -852,19 +1151,27 @@
     }
   }
 
-  async function executeRestoreToNew() {
+  async function executeQuickRowSkip(hit: EmailFeedHit) {
+    const key = hitKey(hit);
+    if (rowBusyKey !== null || batchBusy !== null) return;
+    rowBusyKey = key;
+    feedError = null;
+    try {
+      await executeSkipHit(hit, false);
+    } catch (err) {
+      feedError =
+        err instanceof Error ? err.message : 'Failed to skip message.';
+    } finally {
+      rowBusyKey = null;
+    }
+  }
+
+  async function executeReaderRestore() {
     const hit = selectedHit;
     const extKey = activeExternalKey;
     if (!hit || !extKey || mutating !== null) return;
     const key = hitKey(hit);
-    const curVisibleIdx = visibleMessages.findIndex((m) => hitKey(m) === key);
-    const nextCandidate =
-      curVisibleIdx >= 0
-        ? (visibleMessages[curVisibleIdx + 1] ??
-            visibleMessages[curVisibleIdx - 1] ??
-            null)
-        : null;
-
+    const nextCandidate = findNextAfterTriage(key);
     mutating = 'restore';
     actionError = null;
     try {
@@ -875,18 +1182,225 @@
       lastImportOutcome = null;
       updateHitStatus(key, res.import_status ?? 'new');
       if (statusFilter === 'dismissed') {
-        if (isSplitFeed && nextCandidate && hitKey(nextCandidate) !== key) {
+        if (nextCandidate && hitKey(nextCandidate) !== key) {
           void selectFeedHit(nextCandidate);
-        } else if (!isSplitFeed || !nextCandidate) {
+        } else {
           clearPreviewSelection();
         }
       }
+      showToast({ text: 'Restored to New' });
     } catch (err) {
       actionError =
         err instanceof Error ? err.message : 'Failed to restore message.';
     } finally {
       mutating = null;
     }
+  }
+
+  async function handleToastUndo() {
+    if (!toast?.undoItems || toastUndoing) return;
+    const itemsToRestore = [...toast.undoItems];
+    toastUndoing = true;
+    try {
+      for (const entry of itemsToRestore) {
+        const res = await request<EmailDismissResponse>(
+          `/api/sources/${encodeURIComponent(entry.source_id)}/emails/undismiss`,
+          { method: 'POST', body: { external_key: entry.external_key } },
+        );
+        updateHitStatus(entry.key, res.import_status ?? 'new');
+      }
+      dismissToast();
+    } catch (err) {
+      actionError =
+        err instanceof Error ? err.message : 'Failed to undo skip.';
+    } finally {
+      toastUndoing = false;
+    }
+  }
+
+  // Batch Select & split preview toggle helpers
+  function toggleSelectMode() {
+    const entering = !selectMode;
+    selectMode = entering;
+    selectedBatchKeys = new Set();
+    batchProgress = '';
+    openDestMenu = null;
+    if (entering) {
+      clearPreviewSelection();
+    }
+  }
+
+  function toggleSplitPreview() {
+    const next = !splitPreviewEnabled;
+    splitPreviewEnabled = next;
+    openDestMenu = null;
+    if (!next) {
+      clearPreviewSelection();
+    }
+  }
+
+  function toggleBatchKey(key: string) {
+    if (!batchSelectableKeySet.has(key)) return;
+    const next = new Set(selectedBatchKeys);
+    if (next.has(key)) next.delete(key);
+    else if (next.size < MAX_BATCH_SELECT) next.add(key);
+    selectedBatchKeys = next;
+  }
+
+  function toggleSelectAllBatch() {
+    if (allBatchSelected) {
+      selectedBatchKeys = new Set();
+    } else {
+      selectedBatchKeys = new Set(
+        batchSelectableHits.slice(0, MAX_BATCH_SELECT).map((m) => hitKey(m)),
+      );
+    }
+  }
+
+  async function executeBatchImport() {
+    const hits = selectedBatchHits;
+    if (hits.length === 0 || batchBusy !== null) return;
+    batchBusy = 'import';
+    openDestMenu = null;
+    feedError = null;
+    let importedCount = 0;
+    let failedCount = 0;
+    let lastSpace = effectiveImportSpace || targetSpace || '';
+    try {
+      for (let i = 0; i < hits.length; i++) {
+        batchProgress = `Importing ${i + 1} of ${hits.length}...`;
+        try {
+          const res = await importHit(hits[i], {
+            useCustomFields: false,
+            usePreviewAttachments: false,
+            advanceInReader: false,
+          });
+          importedCount++;
+          lastSpace = res.space || lastSpace;
+        } catch {
+          failedCount++;
+        }
+      }
+      selectMode = false;
+      selectedBatchKeys = new Set();
+      if (importedCount > 0) {
+        const suffix = failedCount > 0 ? ` (${failedCount} failed)` : '';
+        showToast({
+          text: `Imported ${importedCount} ${importedCount === 1 ? 'email' : 'emails'} into ${lastSpace}${suffix}`,
+        });
+      } else if (failedCount > 0) {
+        feedError = `Failed to import ${failedCount} selected ${failedCount === 1 ? 'email' : 'emails'}.`;
+      }
+    } finally {
+      batchBusy = null;
+      batchProgress = '';
+    }
+  }
+
+  async function executeBatchSkip() {
+    const hits = selectedBatchHits.filter((h) => Boolean(h.external_key));
+    if (hits.length === 0 || batchBusy !== null) return;
+    batchBusy = 'skip';
+    openDestMenu = null;
+    feedError = null;
+    const skipped: Array<{ key: string; source_id: string; external_key: string }> = [];
+    let failedCount = 0;
+    try {
+      for (let i = 0; i < hits.length; i++) {
+        batchProgress = `Skipping ${i + 1} of ${hits.length}...`;
+        const hit = hits[i];
+        if (!hit.external_key) continue;
+        try {
+          const res = await request<EmailDismissResponse>(
+            `/api/sources/${encodeURIComponent(hit.source_id)}/emails/dismiss`,
+            { method: 'POST', body: { external_key: hit.external_key } },
+          );
+          const k = hitKey(hit);
+          updateHitStatus(k, res.import_status ?? 'dismissed');
+          skipped.push({ key: k, source_id: hit.source_id, external_key: hit.external_key });
+        } catch {
+          failedCount++;
+        }
+      }
+      selectMode = false;
+      selectedBatchKeys = new Set();
+      if (skipped.length > 0) {
+        const suffix = failedCount > 0 ? ` (${failedCount} failed)` : '';
+        showToast({
+          text: `Skipped ${skipped.length} ${skipped.length === 1 ? 'email' : 'emails'}${suffix}`,
+          undoItems: skipped,
+        });
+      } else if (failedCount > 0) {
+        feedError = `Failed to skip ${failedCount} selected ${failedCount === 1 ? 'email' : 'emails'}.`;
+      }
+    } finally {
+      batchBusy = null;
+      batchProgress = '';
+    }
+  }
+
+  // Keyword & Filter menu helpers
+  function openKeywordFilter() {
+    keywordFilterOpen = true;
+    void tick().then(() => {
+      searchInputEl?.focus();
+      searchInputEl?.select();
+    });
+  }
+
+  function handleFilterMenuSelect(val: string) {
+    if (val === 'action:keyword') {
+      openKeywordFilter();
+    } else if (val.startsWith('status:')) {
+      onStatusChange(val.slice('status:'.length) as FeedStatusFilter);
+    } else if (val.startsWith('folder:')) {
+      selectedFolder = val.slice('folder:'.length);
+    } else if (val === 'attach:toggle') {
+      hasAttachmentsOnly = !hasAttachmentsOnly;
+    }
+  }
+
+  function handleSearchSubmit(event: SubmitEvent) {
+    event.preventDefault();
+    onQueryChange(searchInputValue.trim());
+  }
+
+  function clearSearch() {
+    const hadQuery = searchQuery.trim().length > 0;
+    searchInputValue = '';
+    keywordFilterOpen = false;
+    if (hadQuery) {
+      onQueryChange('');
+    }
+  }
+
+  function handleSearchBlur() {
+    if (searchInputValue.trim().length === 0 && searchQuery.trim().length === 0) {
+      keywordFilterOpen = false;
+    }
+  }
+
+  function handleSearchKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (searchInputValue.length > 0) {
+        searchInputValue = '';
+        if (searchQuery.trim().length > 0) {
+          onQueryChange('');
+        }
+      } else {
+        keywordFilterOpen = false;
+        searchInputEl?.blur();
+      }
+    }
+  }
+
+  function clearAllFilters() {
+    hasAttachmentsOnly = false;
+    if (showFolderOptions) selectedFolder = defaultFolder;
+    if (statusFilter !== 'new') onStatusChange('new');
+    clearSearch();
   }
 
   function handleDocSearchInput(event: Event) {
@@ -930,15 +1444,16 @@
     docSearchResults = [];
   }
 
-  function handleSearchSubmit(event: SubmitEvent) {
-    event.preventDefault();
-    onQueryChange(searchInputValue.trim());
-  }
-
-  function clearSearch() {
-    searchInputValue = '';
-    if (searchQuery.trim().length > 0) {
-      onQueryChange('');
+  function stepReader(delta: number) {
+    if (visibleMessages.length === 0) return;
+    const cur = selectedVisibleIndex;
+    const nextIdx =
+      cur < 0
+        ? 0
+        : Math.max(0, Math.min(visibleMessages.length - 1, cur + delta));
+    const target = visibleMessages[nextIdx];
+    if (target && hitKey(target) !== selectedKey) {
+      void selectFeedHit(target);
     }
   }
 
@@ -965,60 +1480,66 @@
     }
 
     if (event.key === 'Escape') {
+      if (openDestMenu !== null) {
+        event.preventDefault();
+        openDestMenu = null;
+        return;
+      }
       if (customizeOpen) {
         event.preventDefault();
         customizeOpen = false;
         return;
       }
-      if (!isSplitFeed && selectedKey !== null) {
+      if (!isSplitActive && selectedKey !== null) {
         event.preventDefault();
         clearPreviewSelection();
+        return;
+      }
+      if (selectMode) {
+        event.preventDefault();
+        toggleSelectMode();
         return;
       }
       return;
     }
 
-    if (event.key === 'j' || event.key === 'ArrowDown') {
-      if (visibleMessages.length === 0) return;
-      event.preventDefault();
-      const idx = visibleMessages.findIndex((m) => hitKey(m) === selectedKey);
-      const next = visibleMessages[idx < 0 ? 0 : Math.min(visibleMessages.length - 1, idx + 1)];
-      if (next) void selectFeedHit(next);
-      return;
-    }
-
-    if (event.key === 'k' || event.key === 'ArrowUp') {
-      if (visibleMessages.length === 0) return;
-      event.preventDefault();
-      const idx = visibleMessages.findIndex((m) => hitKey(m) === selectedKey);
-      const prev = visibleMessages[idx <= 0 ? 0 : idx - 1];
-      if (prev) void selectFeedHit(prev);
-      return;
-    }
-
-    if (event.key === 'r') {
+    if (event.key === 'r' && (selectedKey === null || isSplitActive)) {
       event.preventDefault();
       void fetchFeed({ refresh: true, append: false });
       return;
     }
 
+    if (selectedKey === null) return;
+
+    if (event.key === 'j' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      stepReader(1);
+      return;
+    }
+
+    if (event.key === 'k' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      stepReader(-1);
+      return;
+    }
+
     if (!selectedHit || mutating !== null) return;
 
-    if (event.key === 'i' && activeStatus === 'new') {
+    if (event.key === 'i' && (activeStatus === 'new' || activeStatus === 'dismissed')) {
       event.preventDefault();
-      void executeImport(customizeOpen);
+      void executeReaderImport(customizeOpen);
       return;
     }
 
     if (event.key === 's' && activeStatus === 'new' && activeExternalKey) {
       event.preventDefault();
-      void executeSkip();
+      void executeReaderSkip();
       return;
     }
 
     if (event.key === 'u' && activeStatus === 'dismissed' && activeExternalKey) {
       event.preventDefault();
-      void executeRestoreToNew();
+      void executeReaderRestore();
       return;
     }
 
@@ -1027,35 +1548,204 @@
       customizeOpen = !customizeOpen;
     }
   }
+
+  const statusChipLabel = $derived(
+    statusFilter === 'imported'
+      ? 'Imported'
+      : statusFilter === 'dismissed'
+        ? 'Skipped'
+        : statusFilter === 'all'
+          ? 'All statuses'
+          : '',
+  );
 </script>
 
 <svelte:window onkeydown={handleFeedKeydown} />
 
-<div class="feed-shell">
-  <header class="canvas-topbar feed-topbar">
-    <div class="feed-topbar-inner">
-      <div class="canvas-topbar-left">
-        {#if !isDesktopRail}
-          {#if !isSplitFeed && selectedKey !== null}
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm importer-back-btn"
-              onclick={clearPreviewSelection}
-            >
-              <Icon name="arrow-left" size="sm" />
-              <span>Feed</span>
-            </button>
-          {:else}
-            <button
-              type="button"
-              class="rail-icon-btn"
-              aria-label="Open navigation menu"
-              onclick={onOpenMobileMenu}
-            >
-              <Icon name="menu" size="sm" />
-            </button>
+{#snippet renderDestSplitButton(
+  menuId: 'batch' | 'reader' | 'dock',
+  labelText: string,
+  disabled: boolean,
+  openUp: boolean,
+  onPrimaryClick: () => void,
+)}
+  <div class="split-dest-wrap" data-dest-menu-wrap>
+    <div class="split-btn-group">
+      <button
+        type="button"
+        class="btn btn-primary btn-sm split-btn-main"
+        {disabled}
+        onclick={onPrimaryClick}
+      >
+        <Icon name="plus" size="sm" />
+        <span>
+          {labelText}
+          {#if effectiveImportSpace}
+            <span class="split-btn-space">&middot; {effectiveImportSpace}</span>
           {/if}
-        {:else if showRailExpand}
+        </span>
+      </button>
+      <button
+        type="button"
+        class="btn btn-primary btn-sm split-btn-caret"
+        aria-label="Choose destination space"
+        aria-haspopup="menu"
+        aria-expanded={openDestMenu === menuId}
+        disabled={disabled || availableSpaces.length === 0}
+        onclick={() => (openDestMenu = openDestMenu === menuId ? null : menuId)}
+      >
+        <Icon name="chevron-down" size="sm" />
+      </button>
+    </div>
+
+    {#if openDestMenu === menuId}
+      <div
+        class="menu-popover menu-popover-right {openUp ? 'menu-popover-up' : ''}"
+        role="menu"
+        aria-label="Destination space"
+      >
+        <div class="menu-group-label">Import destination</div>
+        {#each availableSpaces as sp (sp)}
+          {@const isCircle = circleSet.has(sp)}
+          <button
+            type="button"
+            role="menuitem"
+            class="menu-item {sp === effectiveImportSpace ? 'menu-item-checked' : ''}"
+            onclick={() => selectDestinationSpace(sp)}
+          >
+            <span class="menu-item-main">
+              <Icon name={isCircle ? 'users' : 'user'} size="sm" />
+              <span class="menu-item-label">{sp}</span>
+            </span>
+            <span class="menu-item-end">
+              <span class="menu-item-detail">{isCircle ? 'Circle' : 'Personal'}</span>
+              {#if sp === effectiveImportSpace}
+                <span class="menu-item-check" aria-hidden="true">
+                  <Icon name="check" size="sm" />
+                </span>
+              {/if}
+            </span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet renderReaderNav()}
+  {#if visibleMessages.length > 0 && selectedVisibleIndex >= 0}
+    <div class="feed-reader-nav">
+      <button
+        type="button"
+        class="rail-icon-btn"
+        aria-label="Previous email (k)"
+        title="Previous email (k)"
+        disabled={selectedVisibleIndex <= 0}
+        onclick={() => stepReader(-1)}
+      >
+        <Icon name="arrow-up" size="sm" />
+      </button>
+      <button
+        type="button"
+        class="rail-icon-btn"
+        aria-label="Next email (j)"
+        title="Next email (j)"
+        disabled={selectedVisibleIndex >= visibleMessages.length - 1}
+        onclick={() => stepReader(1)}
+      >
+        <Icon name="arrow-down" size="sm" />
+      </button>
+      <span class="feed-reader-pos tabular">
+        {selectedVisibleIndex + 1} / {visibleMessages.length}
+      </span>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet renderDesktopTriageActions()}
+  {#if selectedHit}
+    {#if activeStatus === 'new'}
+      {#if activeExternalKey}
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          disabled={mutating !== null}
+          title="Skip message (s)"
+          onclick={executeReaderSkip}
+        >
+          {mutating === 'skip' ? 'Skipping...' : 'Skip'}
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="btn btn-sm {customizeOpen ? 'btn-active-subtle' : ''}"
+        aria-expanded={customizeOpen}
+        disabled={mutating !== null}
+        title="Customize title, tags, or link to a document (c)"
+        onclick={() => (customizeOpen = !customizeOpen)}
+      >
+        Link...
+      </button>
+      {@render renderDestSplitButton(
+        'reader',
+        mutating === 'import' ? 'Importing...' : 'Import',
+        mutating !== null,
+        false,
+        () => void executeReaderImport(customizeOpen),
+      )}
+    {:else if activeStatus === 'dismissed'}
+      {#if activeExternalKey}
+        <button
+          type="button"
+          class="btn btn-sm"
+          disabled={mutating !== null}
+          title="Restore to New (u)"
+          onclick={executeReaderRestore}
+        >
+          {mutating === 'restore' ? 'Restoring...' : 'Restore'}
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="btn btn-sm {customizeOpen ? 'btn-active-subtle' : ''}"
+        aria-expanded={customizeOpen}
+        disabled={mutating !== null}
+        onclick={() => (customizeOpen = !customizeOpen)}
+      >
+        Link...
+      </button>
+      {@render renderDestSplitButton(
+        'reader',
+        mutating === 'import' ? 'Importing...' : 'Import',
+        mutating !== null,
+        false,
+        () => void executeReaderImport(customizeOpen),
+      )}
+    {:else}
+      <span class="feed-reader-status-copy">
+        {activeStatus === 'archived' ? 'Archived' : 'Imported'}
+        {#if activeExistingSpace}
+          in <code>{activeExistingSpace}</code>
+        {/if}
+      </span>
+      {#if activeExistingItemId}
+        <button
+          type="button"
+          class="btn btn-primary btn-sm"
+          onclick={() => onOpenItem(activeExistingItemId)}
+        >
+          Open document
+        </button>
+      {/if}
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet renderDesktopFeedTopbar()}
+  <header class="canvas-topbar">
+    <div class="canvas-topbar-inner">
+      <div class="canvas-topbar-left">
+        {#if showRailExpand}
           <button
             type="button"
             class="rail-icon-btn"
@@ -1070,74 +1760,103 @@
         {#if linkTarget}
           <button
             type="button"
-            class="btn btn-ghost btn-sm importer-back-btn"
+            class="btn btn-ghost btn-sm topbar-back-btn"
             onclick={onBackFromLink}
-            title="Back to {linkTarget.title}"
+            title="Return to {linkTarget.title}"
           >
             <Icon name="arrow-left" size="sm" />
-            <span>Back</span>
+            <span>{linkTarget.title}</span>
           </button>
           <span class="topbar-crumb-sep" aria-hidden="true">/</span>
-          <nav class="topbar-breadcrumbs" aria-label="Email feed location">
-            <span class="topbar-crumb-title" title="Link to {linkTarget.title}">
-              Link to {linkTarget.title}
-            </span>
-          </nav>
-        {:else if !isSplitFeed && selectedKey !== null}
-          <span class="topbar-crumb-title">
-            {selectedHit?.subject || 'Preview'}
-          </span>
-        {:else}
-          <h1 class="topbar-title">Email Feed</h1>
-          {#if isSplitFeed && sources.length > 0}
-            <span class="topbar-crumb-sep" aria-hidden="true">/</span>
-            <DropdownMenu
-              label={selectedSource?.name ?? 'All mailboxes'}
-              ariaLabel="Filter by mailbox"
-              options={mailboxMenuOptions}
-              variant="ghost"
-              align="left"
-              onSelect={(val) => onSourceChange(val || null)}
-            />
-            {#if showFolderPicker}
-              <span class="topbar-crumb-sep" aria-hidden="true">/</span>
-              <DropdownMenu
-                label={selectedFolder || selectedSourceFolders[0]}
-                ariaLabel="Select folder"
-                options={folderMenuOptions}
-                variant="ghost"
-                align="left"
-                compact={true}
-                onSelect={(val) => (selectedFolder = val)}
-              />
-            {/if}
-          {/if}
         {/if}
+
+        <div class="topbar-scope-menu">
+          <DropdownMenu
+            label={selectedSource?.name ?? 'All mailboxes'}
+            ariaLabel="Select mailbox"
+            sheetTitle="Mailbox"
+            options={mailboxMenuOptions}
+            variant="ghost"
+            align="left"
+            onSelect={(val) => onSourceChange(val || null)}
+          />
+        </div>
       </div>
 
-      <div class="canvas-topbar-right feed-topbar-controls">
-        {#if isSplitFeed}
-          <div class="feed-status-seg" role="tablist" aria-label="Filter by triage status">
-            {#each statusTabs as tab (tab.id)}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={statusFilter === tab.id}
-                class="feed-seg-btn {statusFilter === tab.id ? 'feed-seg-btn-active' : ''}"
-                onclick={() => onStatusChange(tab.id)}
-              >
-                <span>{tab.label}</span>
-              </button>
-            {/each}
-          </div>
+      <div class="canvas-topbar-right">
+        {#if showKeywordInput}
+          <form class="topbar-search-wrap" onsubmit={handleSearchSubmit}>
+            <span class="topbar-search-icon" aria-hidden="true">
+              <Icon name="filter" size="sm" />
+            </span>
+            <input
+              bind:this={searchInputEl}
+              type="text"
+              data-inline-filter="true"
+              class="topbar-search-input"
+              maxlength="200"
+              bind:value={searchInputValue}
+              onfocus={() => (keywordFilterOpen = true)}
+              onkeydown={handleSearchKeydown}
+              onblur={handleSearchBlur}
+              placeholder={filterPlaceholder}
+              aria-label={filterPlaceholder}
+            />
+            <button
+              type="button"
+              class="search-clear"
+              aria-label={searchInputValue.length > 0 ? 'Clear keyword filter' : 'Close keyword filter'}
+              onmousedown={(e) => e.preventDefault()}
+              onclick={clearSearch}
+            >
+              <Icon name="close" size="sm" />
+            </button>
+          </form>
+        {/if}
+
+        <DropdownMenu
+          label="Filter"
+          icon="filter"
+          ariaLabel="Filter emails by keyword, status, folder, or attachments"
+          sheetTitle="Filter"
+          options={filterMenuOptions}
+          variant="secondary"
+          align="right"
+          active={activeFilterCount > 0}
+          onSelect={handleFilterMenuSelect}
+        />
+
+        {#if batchSelectableHits.length > 0 || selectMode}
+          <button
+            type="button"
+            class="btn btn-sm {selectMode ? 'btn-active-subtle' : ''}"
+            aria-pressed={selectMode}
+            disabled={batchBusy !== null}
+            onclick={toggleSelectMode}
+          >
+            {selectMode ? 'Cancel' : 'Select'}
+          </button>
+        {/if}
+
+        {#if isWideSplitViewport && !selectMode}
+          <button
+            type="button"
+            class="rail-icon-btn {splitPreviewEnabled ? 'rail-icon-btn-active' : ''}"
+            aria-pressed={splitPreviewEnabled}
+            aria-label={splitPreviewEnabled ? 'Switch to full-width table' : 'Show split preview pane'}
+            title={splitPreviewEnabled ? 'Hide split preview' : 'Show split preview'}
+            onclick={toggleSplitPreview}
+          >
+            <Icon name="columns" size="sm" />
+          </button>
         {/if}
 
         <button
           type="button"
-          class="rail-icon-btn {feedRefreshing ? 'icon-spin' : ''}"
-          aria-label="Refresh live email feed"
-          title="Refresh live mail (r)"
+          class="rail-icon-btn"
           disabled={feedLoading || feedRefreshing}
+          aria-label="Refresh live mailboxes"
+          title="Refresh mailboxes (r)"
           onclick={() => fetchFeed({ refresh: true, append: false })}
         >
           <Icon name="refresh" size="sm" />
@@ -1145,672 +1864,1180 @@
       </div>
     </div>
   </header>
+{/snippet}
 
-  {#if sources.length === 0}
-    <div class="feed-empty-canvas">
-      <section class="surface-box empty-state">
-        <h2>No email connectors configured</h2>
-        <p>
-          Connect a read-only IMAP mailbox in Settings &rarr; Sources to triage live
-          mail and selectively import what belongs in your vault.
-        </p>
-        <button type="button" class="btn btn-primary" onclick={onNavigateSources}>
-          Open Settings &rarr; Sources
-        </button>
-      </section>
+{#snippet renderPreviewBody()}
+  {#if actionError}
+    <div class="flash flash-err feed-reader-alert" role="alert">
+      <span class="flash-content">
+        <span class="flash-icon"><Icon name="alert" size="sm" /></span>
+        <span>{actionError}</span>
+      </span>
     </div>
-  {:else}
-    <div class="feed-split {!isSplitFeed ? 'feed-single' : ''}">
-      {#if isSplitFeed || selectedKey === null}
-        <section class="feed-list-pane" aria-label="Live email headers">
-          <div class="feed-list-head">
-            {#if !isSplitFeed}
-              <div class="feed-mobile-filters">
-                <DropdownMenu
-                  label={selectedSource?.name ?? 'All mailboxes'}
-                  ariaLabel="Filter by mailbox"
-                  icon="mail"
-                  options={mailboxMenuOptions}
-                  variant="secondary"
-                  align="left"
-                  onSelect={(val) => onSourceChange(val || null)}
-                />
+  {/if}
 
-                {#if showFolderPicker}
-                  <DropdownMenu
-                    label={selectedFolder || selectedSourceFolders[0]}
-                    ariaLabel="Select folder"
-                    options={folderMenuOptions}
-                    variant="secondary"
-                    align="left"
-                    onSelect={(val) => (selectedFolder = val)}
-                  />
-                {/if}
+  {#if previewLoading && !preview}
+    <div class="loading-box" role="status">Loading email preview...</div>
+  {:else if previewError && !preview}
+    <div class="flush-error-block">
+      <div class="flash flash-err" role="alert">
+        <span class="flash-content">
+          <span class="flash-icon"><Icon name="alert" size="sm" /></span>
+          <span>{previewError}</span>
+        </span>
+      </div>
+      {#if selectedHit}
+        <button
+          type="button"
+          class="btn btn-sm"
+          onclick={() => selectedHit && void selectFeedHit(selectedHit)}
+        >
+          <Icon name="refresh" size="sm" />
+          <span>Retry</span>
+        </button>
+      {/if}
+    </div>
+  {:else if selectedHit}
+    <h1 class="feed-reader-title">
+      {preview?.subject ?? selectedHit.subject ?? '(No subject)'}
+    </h1>
 
-                <DropdownMenu
-                  label={statusTabs.find((t) => t.id === statusFilter)?.label ?? 'New'}
-                  ariaLabel="Filter by status"
-                  options={statusMenuOptions}
-                  variant="secondary"
-                  align="right"
-                  onSelect={(val) => onStatusChange(val as FeedStatusFilter)}
-                />
-              </div>
-            {/if}
+    {#if customizeOpen && (activeStatus === 'new' || activeStatus === 'dismissed')}
+      <form
+        class="flush-form feed-customize-form"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void executeReaderImport(true);
+        }}
+      >
+        <div class="feed-customize-head">
+          <strong>Customize &amp; link</strong>
+          <button
+            type="button"
+            class="btn btn-ghost btn-compact"
+            onclick={() => (customizeOpen = false)}
+          >
+            Close
+          </button>
+        </div>
 
-            <form class="feed-flush-search" onsubmit={handleSearchSubmit}>
-              <span class="feed-flush-search-icon" aria-hidden="true">
-                <Icon name="search" size="sm" />
+        <div class="feed-customize-grid">
+          <div class="field">
+            <label for="feed-cust-title">Document title</label>
+            <input
+              id="feed-cust-title"
+              type="text"
+              maxlength="240"
+              bind:value={importTitle}
+              placeholder={preview?.subject ?? selectedHit.subject ?? ''}
+              disabled={mutating !== null}
+            />
+          </div>
+
+          <div class="field">
+            <label for="feed-cust-tags">Extra tags</label>
+            <input
+              id="feed-cust-tags"
+              type="text"
+              maxlength="200"
+              bind:value={importTags}
+              placeholder="travel, receipts"
+              disabled={mutating !== null}
+            />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="feed-doc-search">Link to existing document (optional)</label>
+          {#if chosenLinkTarget}
+            <div class="link-selected-chip">
+              <span class="link-selected-main">
+                <span class="row-title">{chosenLinkTarget.title}</span>
+                <code class="item-space">{chosenLinkTarget.space}</code>
               </span>
+              <button
+                type="button"
+                class="icon-btn"
+                aria-label="Remove linked document"
+                onclick={() => (chosenLinkTarget = null)}
+              >
+                <Icon name="close" size="sm" />
+              </button>
+            </div>
+
+            <div class="link-form-controls">
+              <DropdownMenu
+                label={formatRelationLabel(importLinkRelation)}
+                ariaLabel="Link relation"
+                sheetTitle="Relation"
+                variant="select"
+                size="sm"
+                align="left"
+                options={relationMenuOptions}
+                disabled={mutating !== null}
+                onSelect={(val) => (importLinkRelation = val)}
+              />
               <input
                 type="text"
-                data-inline-filter="true"
-                class="feed-flush-search-input"
-                maxlength="200"
-                bind:value={searchInputValue}
-                placeholder={mailSearchPlaceholder}
-                aria-label={mailSearchPlaceholder}
+                class="link-note-input"
+                maxlength="300"
+                bind:value={importLinkNote}
+                placeholder="Optional link note..."
+                aria-label="Link note"
+                disabled={mutating !== null}
               />
-              {#if searchInputValue.length > 0}
-                <button
-                  type="button"
-                  class="search-clear feed-flush-clear"
-                  aria-label="Clear mail filter"
-                  onclick={clearSearch}
-                >
-                  <Icon name="close" size="sm" />
-                </button>
-              {/if}
-            </form>
+            </div>
+          {:else}
+            <input
+              id="feed-doc-search"
+              type="text"
+              class="link-search-input"
+              value={docSearchQuery}
+              oninput={handleDocSearchInput}
+              placeholder="Search documents to link..."
+              autocomplete="off"
+              disabled={mutating !== null}
+            />
+            {#if docSearching}
+              <p class="hint">Searching...</p>
+            {:else if docSearchResults.length > 0}
+              <div class="link-search-results" role="listbox" aria-label="Matching documents">
+                {#each docSearchResults as doc (doc.id)}
+                  <button
+                    type="button"
+                    class="link-search-hit"
+                    onclick={() => pickLinkDoc(doc)}
+                  >
+                    <span class="link-hit-title">{doc.title}</span>
+                    <span class="link-hit-meta tabular">
+                      <code>{doc.space}</code>
+                      <span>v{doc.version}</span>
+                    </span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          {/if}
+        </div>
 
-            {#if failedSources.length > 0}
-              <div class="feed-partial-error" role="status">
-                <span class="feed-partial-copy">
-                  <Icon name="alert" size="sm" />
-                  <span>
-                    {failedSources.map((s) => s.source_name).join(', ')} couldn't connect
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  class="inline-link"
-                  onclick={() => fetchFeed({ refresh: true, append: false })}
-                >
-                  Retry
-                </button>
+        <div class="feed-customize-actions">
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={mutating !== null}
+            onclick={() => (customizeOpen = false)}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            class="btn btn-primary btn-sm"
+            disabled={mutating !== null}
+          >
+            {mutating === 'import'
+              ? 'Importing...'
+              : chosenLinkTarget
+                ? `Import & link (${effectiveImportSpace})`
+                : `Import to ${effectiveImportSpace}`}
+          </button>
+        </div>
+      </form>
+    {/if}
+
+    <!-- Flush Hairline Email Envelope (ZERO .surface-box cage!) -->
+    <div class="feed-flush-envelope" aria-label="Email headers">
+      <div class="feed-kv-row">
+        <span class="feed-kv-label">From</span>
+        <span class="feed-kv-val">{preview?.from ?? selectedHit.from}</span>
+      </div>
+      {#if preview?.to ?? selectedHit.to}
+        <div class="feed-kv-row">
+          <span class="feed-kv-label">To</span>
+          <span class="feed-kv-val feed-kv-muted">{preview?.to ?? selectedHit.to}</span>
+        </div>
+      {/if}
+      {#if preview?.cc}
+        <div class="feed-kv-row">
+          <span class="feed-kv-label">Cc</span>
+          <span class="feed-kv-val feed-kv-muted">{preview.cc}</span>
+        </div>
+      {/if}
+      <div class="feed-kv-row">
+        <span class="feed-kv-label">Date</span>
+        <span class="feed-kv-val feed-kv-muted tabular">
+          {previewFormattedDate ??
+            (selectedHit.date ? formatRelativePast(selectedHit.date) : 'Unknown')}
+          &middot; {preview?.source_name ?? selectedHit.source_name}
+        </span>
+      </div>
+
+      {#if hasEnvelopeDetails && preview}
+        <details class="feed-envelope-details">
+          <summary>Details</summary>
+          <div class="feed-envelope-extra">
+            {#if preview.folder}
+              <div class="feed-kv-row">
+                <span class="feed-kv-label">Folder</span>
+                <span class="feed-kv-val feed-kv-muted">{preview.folder}</span>
+              </div>
+            {/if}
+            {#if preview.reply_to}
+              <div class="feed-kv-row">
+                <span class="feed-kv-label">Reply-To</span>
+                <span class="feed-kv-val feed-kv-muted">{preview.reply_to}</span>
+              </div>
+            {/if}
+            {#if preview.message_id}
+              <div class="feed-kv-row">
+                <span class="feed-kv-label">Message-ID</span>
+                <span class="feed-kv-val feed-kv-muted"><code>{preview.message_id}</code></span>
               </div>
             {/if}
           </div>
+        </details>
+      {/if}
+    </div>
 
-          <div class="feed-list-scroll">
-            {#if feedError}
-              <div class="feed-error-pad">
-                <div class="flash flash-err" role="alert">
-                  <span class="flash-content">
-                    <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-                    <span>{feedError}</span>
-                  </span>
+    <!-- Email Body Prose -->
+    <article class="reader-prose feed-reader-prose">
+      {#if preview}
+        {#if preview.body.trim().length > 0}
+          <MarkdownBody
+            sections={previewSections}
+            collapsible={false}
+            collapsedSections={new Set()}
+            onToggleSection={() => {}}
+            {onNavigatePermalink}
+            {onCopyError}
+          />
+        {:else}
+          <p class="hint">This message has no text body.</p>
+        {/if}
+        {#if preview.body_truncated}
+          <p class="hint tabular">
+            Showing {preview.body.length.toLocaleString()} of
+            {preview.body_total_chars.toLocaleString()} characters in preview.
+            Full body is saved on import.
+          </p>
+        {/if}
+      {:else}
+        <p class="hint">Loading message body...</p>
+      {/if}
+    </article>
+
+    <!-- Flush Hairline Attachments with Per-Attachment Selective Checkboxes -->
+    {#if preview && preview.attachments.length > 0}
+      <section class="section-block" aria-label="Email attachments">
+        <div class="section-head">
+          <h2>Attachments</h2>
+          {#if activeStatus === 'new' || activeStatus === 'dismissed'}
+            <span class="section-head-state tabular">
+              {selectedAttachmentCount} of {preview.attachments.length} selected
+            </span>
+          {/if}
+        </div>
+
+        <div class="flush-list">
+          {#each preview.attachments as att, idx (idx)}
+            {@const isChecked = selectedAttachmentIndices.has(idx)}
+            {@const canToggle =
+              att.importable &&
+              (activeStatus === 'new' || activeStatus === 'dismissed')}
+            <div
+              class="flush-row feed-attach-row {!isChecked && canToggle ? 'feed-attach-row-unchecked' : ''}"
+            >
+              <div class="feed-attach-left">
+                {#if activeStatus === 'new' || activeStatus === 'dismissed'}
                   <button
                     type="button"
-                    class="btn btn-sm"
-                    onclick={() => fetchFeed({ refresh: true, append: false })}
+                    role="checkbox"
+                    class="quiet-checkbox {isChecked ? 'quiet-checkbox-checked' : ''}"
+                    aria-checked={isChecked}
+                    aria-label="Include {att.filename}"
+                    disabled={!att.importable || mutating !== null}
+                    onclick={() => toggleAttachmentIndex(idx)}
                   >
-                    Retry
-                  </button>
-                </div>
-              </div>
-            {/if}
-
-            {#if feedLoading && allMessages.length === 0}
-              <div class="loading-box" role="status">Loading live mail...</div>
-            {:else if visibleMessages.length === 0}
-              <div class="empty-state feed-empty-list">
-                {#if searchQuery.trim().length > 0}
-                  <h2>No matching messages</h2>
-                  <p>No live headers matched "{searchQuery.trim()}".</p>
-                  <button type="button" class="btn btn-sm" onclick={clearSearch}>
-                    Clear filter
-                  </button>
-                {:else if statusFilter === 'new'}
-                  <h2>All caught up</h2>
-                  <p>
-                    Every loaded message has been triaged. Check Imported or
-                    Skipped, or load older emails below.
-                  </p>
-                {:else if statusFilter === 'imported'}
-                  <h2>No imported emails in this batch</h2>
-                  <p>Messages you import into your vault will appear here.</p>
-                {:else if statusFilter === 'dismissed'}
-                  <h2>No skipped emails</h2>
-                  <p>Skipped messages stay out of your vault without saving content.</p>
-                {:else}
-                  <h2>No messages found</h2>
-                  <p>No live headers were returned for the selected connector.</p>
-                {/if}
-              </div>
-            {:else}
-              {#each groupedMessages as group (group.label)}
-                <div class="feed-group-header">{group.label}</div>
-                {#each group.items as hit (hitKey(hit))}
-                  {@const key = hitKey(hit)}
-                  {@const isSelected = selectedKey === key}
-                  <button
-                    type="button"
-                    class="feed-row {isSelected ? 'feed-row-active' : ''} {hit.import_status === 'dismissed' || hit.import_status === 'archived' ? 'feed-row-muted' : ''}"
-                    aria-current={isSelected ? 'true' : undefined}
-                    onclick={() => selectFeedHit(hit)}
-                  >
-                    <span class="feed-row-line1">
-                      <span class="feed-row-sender">
-                        {extractSenderDisplay(hit.from)}
-                      </span>
-                      <span class="feed-row-right tabular">
-                        {#if hit.has_attachments}
-                          <span class="row-cue" aria-label="Has attachments">
-                            <Icon name="paperclip" size="sm" />
-                          </span>
-                        {/if}
-                        {#if hit.date}
-                          <span class="feed-row-date" title={hit.date}>
-                            {formatRelativePast(hit.date)}
-                          </span>
-                        {/if}
-                      </span>
-                    </span>
-
-                    <span class="feed-row-subject">
-                      {hit.subject || '(No subject)'}
-                    </span>
-
-                    {#if selectedSourceId === null || hit.import_status !== 'new'}
-                      <span class="feed-row-meta">
-                        {#if selectedSourceId === null}
-                          <span class="feed-source-chip">{hit.source_name}</span>
-                        {/if}
-                        {#if hit.import_status === 'imported'}
-                          <span class="feed-status-imported">
-                            <span class="status-dot status-dot-ok" aria-hidden="true"></span>
-                            <span>
-                              {hit.existing_space
-                                ? `Imported \u00B7 ${hit.existing_space}`
-                                : 'Imported'}
-                            </span>
-                          </span>
-                        {:else if hit.import_status === 'dismissed'}
-                          <span class="feed-status-muted">Skipped</span>
-                        {:else if hit.import_status === 'archived'}
-                          <span class="archived-badge">Archived</span>
-                        {/if}
-                      </span>
+                    {#if isChecked}
+                      <Icon name="check" size="sm" />
                     {/if}
                   </button>
-                {/each}
-              {/each}
+                {:else}
+                  <span class="row-cue" aria-hidden="true">
+                    <Icon name="paperclip" size="sm" />
+                  </span>
+                {/if}
+
+                <div class="row-main">
+                  <span class="row-title feed-attach-name">{att.filename}</span>
+                  <span class="row-sub">
+                    {#if !att.importable}
+                      Skipped (unsupported type or exceeds size limit)
+                    {:else if att.is_inline}
+                      {isChecked
+                        ? `${att.mime_type} (inline image)`
+                        : 'Inline image - skipped by default'}
+                    {:else}
+                      {att.mime_type}
+                    {/if}
+                  </span>
+                </div>
+              </div>
+
+              <span class="feed-attach-size tabular">
+                {formatBytes(att.size_bytes)}
+              </span>
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+  {/if}
+{/snippet}
+
+<div class="feed-m2-shell {isSplitActive ? 'feed-m2-split' : ''}">
+  {#if sources.length === 0}
+    <div class="collection-canvas">
+      <div class="flush-empty-action">
+        <div class="flush-empty-copy">
+          <strong>No email mailboxes connected</strong>
+          <p>
+            Connect Gmail, Fastmail, iCloud, or custom IMAP in Connectors to browse
+            and selectively import messages into your spaces.
+          </p>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick={onNavigateSources}>
+          <Icon name="plus" size="sm" />
+          <span>Open Connectors</span>
+        </button>
+      </div>
+    </div>
+  {:else if isSplitActive}
+    <!-- ===================== ADAPTIVE WIDE-DESKTOP SPLIT (>= 1200px) ===================== -->
+    {@render renderDesktopFeedTopbar()}
+
+    {#if linkTarget || hasRemovableChips || failedSources.length > 0 || feedError}
+      <div class="feed-split-strip">
+        {#if linkTarget}
+          <div class="flush-inline-note feed-link-context-note">
+            <span class="flush-note-icon" aria-hidden="true">
+              <Icon name="link" size="sm" />
+            </span>
+            <span>
+              Importing an email will link it to <strong>{linkTarget.title}</strong>
+              (<code>{linkTarget.space}</code>).
+            </span>
+          </div>
+        {/if}
+
+        {#if hasRemovableChips}
+          <div class="collection-active-chips feed-split-chips" aria-label="Active email filters">
+            {#if statusFilter !== 'new'}
+              <button
+                type="button"
+                class="active-filter-pill"
+                onclick={() => onStatusChange('new')}
+              >
+                <span>{statusChipLabel}</span>
+                <Icon name="close" size="sm" />
+              </button>
             {/if}
 
-            {#if hasMore && nextBefore}
-              <div class="feed-list-footer">
+            {#if showFolderOptions && selectedFolder && selectedFolder !== defaultFolder}
+              <button
+                type="button"
+                class="active-filter-pill"
+                onclick={() => (selectedFolder = defaultFolder)}
+              >
+                <span>Folder: {selectedFolder}</span>
+                <Icon name="close" size="sm" />
+              </button>
+            {/if}
+
+            {#if hasAttachmentsOnly}
+              <button
+                type="button"
+                class="active-filter-pill"
+                onclick={() => (hasAttachmentsOnly = false)}
+              >
+                <span>Has attachments</span>
+                <Icon name="close" size="sm" />
+              </button>
+            {/if}
+
+            <button
+              type="button"
+              class="inline-link collection-reset-link"
+              onclick={clearAllFilters}
+            >
+              Clear all
+            </button>
+          </div>
+        {/if}
+
+        {#if failedSources.length > 0}
+          <div class="flush-inline-note feed-warn-note" role="status">
+            <span class="access-exposure-icon" aria-hidden="true">
+              <Icon name="alert" size="sm" />
+            </span>
+            <span>
+              {failedSources.map((s) => s.source_name).join(', ')} could not connect.
+            </span>
+            <button type="button" class="inline-link" onclick={onNavigateSources}>
+              Fix in Connectors
+            </button>
+          </div>
+        {/if}
+
+        {#if feedError}
+          <div class="flush-error-block">
+            <div class="flash flash-err" role="alert">
+              <span class="flash-content">
+                <span class="flash-icon"><Icon name="alert" size="sm" /></span>
+                <span>{feedError}</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm"
+              onclick={() => fetchFeed({ refresh: true, append: false })}
+            >
+              <Icon name="refresh" size="sm" />
+              <span>Retry</span>
+            </button>
+          </div>
+        {/if}
+      </div>
+    {/if}
+
+    <div class="feed-split-body">
+      <section class="feed-split-list" aria-label="Live emails">
+        {#if feedLoading && allMessages.length === 0}
+          <div class="loading-box" role="status">Loading live mailboxes...</div>
+        {:else if visibleMessages.length === 0}
+          <div class="feed-split-empty">
+            <div class="flush-empty-copy">
+              {#if searchQuery.trim().length > 0}
+                <strong>No matching emails</strong>
+                <p>No live headers matched "{searchQuery.trim()}".</p>
+              {:else if hasAttachmentsOnly}
+                <strong>No emails with attachments</strong>
+                <p>Clear the attachments filter to see all messages.</p>
+              {:else if statusFilter === 'new'}
+                <strong>All caught up</strong>
+                <p>No new messages waiting for review.</p>
+              {:else if statusFilter === 'imported'}
+                <strong>No imported emails in this window</strong>
+                <p>Messages you import appear in both your spaces and this view.</p>
+              {:else if statusFilter === 'dismissed'}
+                <strong>No skipped emails</strong>
+                <p>Messages you skip stay out of New and can be restored anytime.</p>
+              {:else}
+                <strong>No recent messages</strong>
+                <p>Try refreshing or selecting another mailbox.</p>
+              {/if}
+            </div>
+            {#if searchQuery.trim().length > 0 || hasRemovableChips}
+              <button type="button" class="btn btn-sm" onclick={clearAllFilters}>
+                Clear all
+              </button>
+            {/if}
+          </div>
+        {:else}
+          <div class="feed-split-list-scroll">
+            {#each groupedMessages as group (group.label)}
+              <div class="feed-split-group-label" role="presentation">{group.label}</div>
+
+              {#each group.items as hit (hitKey(hit))}
+                {@const key = hitKey(hit)}
+                {@const isActive = selectedKey === key}
+                {@const isTriaged = hit.import_status !== 'new'}
+                <button
+                  type="button"
+                  class="feed-split-row {isActive ? 'feed-split-row-active' : ''} {isTriaged ? 'feed-split-row-muted' : ''}"
+                  aria-current={isActive ? 'true' : undefined}
+                  onclick={() => void selectFeedHit(hit)}
+                >
+                  <span class="feed-split-row-top">
+                    <span class="feed-split-sender">{extractSenderDisplay(hit.from)}</span>
+                    <span class="feed-split-time tabular" title={hit.date ?? ''}>
+                      {#if hit.import_status === 'imported'}
+                        Imported
+                      {:else if hit.import_status === 'dismissed'}
+                        Skipped
+                      {:else if hit.import_status === 'archived'}
+                        Archived
+                      {:else if hit.date}
+                        {formatRelativePast(hit.date)}
+                      {:else}
+                        -
+                      {/if}
+                    </span>
+                  </span>
+
+                  <span class="feed-split-subject">{hit.subject || '(No subject)'}</span>
+
+                  <span class="feed-split-meta">
+                    <span>{hit.source_name}</span>
+                    {#if hit.has_attachments}
+                      <span aria-hidden="true">&middot;</span>
+                      <span class="feed-attach-inline" aria-label="Has attachments">
+                        <Icon name="paperclip" size="sm" />
+                      </span>
+                    {/if}
+                  </span>
+                </button>
+              {/each}
+            {/each}
+
+            {#if hasMore}
+              <div class="feed-load-more">
                 <button
                   type="button"
                   class="btn btn-sm"
                   disabled={feedLoadingMore}
-                  onclick={() => fetchFeed({ append: true })}
+                  onclick={() => fetchFeed({ refresh: false, append: true })}
                 >
-                  {feedLoadingMore ? 'Loading older...' : 'Load older emails'}
+                  {feedLoadingMore ? 'Loading older messages...' : 'Load older messages'}
                 </button>
               </div>
             {/if}
           </div>
-        </section>
+        {/if}
+      </section>
+
+      <section class="feed-split-preview" aria-label="Email preview">
+        {#if selectedHit}
+          <div class="feed-split-preview-bar">
+            <div class="feed-split-preview-bar-left">
+              {@render renderReaderNav()}
+            </div>
+            <div class="feed-split-preview-bar-right">
+              {@render renderDesktopTriageActions()}
+            </div>
+          </div>
+
+          <div class="feed-split-preview-scroll" bind:this={splitPreviewScrollEl}>
+            <div class="feed-reader-frame feed-reader-frame-split {previewSwitching ? 'reader-paper-switching' : ''}">
+              {@render renderPreviewBody()}
+            </div>
+          </div>
+        {:else}
+          <div class="feed-split-preview-empty">
+            <p class="hint">
+              {feedLoading ? 'Loading live mailboxes...' : 'Select an email from the list to read and import.'}
+            </p>
+          </div>
+        {/if}
+      </section>
+    </div>
+  {:else if selectedKey === null}
+    <!-- ===================== M2 TABLE-FIRST LIST VIEW ===================== -->
+    {#if !isDesktopRail}
+      <header class="mobile-topbar">
+        <div class="mobile-topbar-left">
+          {#if linkTarget}
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm topbar-back-btn"
+              onclick={onBackFromLink}
+            >
+              <Icon name="arrow-left" size="sm" />
+              <span>{linkTarget.title}</span>
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="rail-icon-btn"
+              aria-label="Open navigation menu"
+              onclick={onOpenMobileMenu}
+            >
+              <Icon name="menu" size="sm" />
+            </button>
+            <span class="mobile-topbar-title">Email Feed</span>
+          {/if}
+        </div>
+        <button
+          type="button"
+          class="rail-icon-btn"
+          aria-label="Search everything and jump"
+          title="Search everything & jump (&#x2318;K)"
+          onclick={onOpenCommandPalette}
+        >
+          <Icon name="search" size="sm" />
+        </button>
+      </header>
+    {:else}
+      {@render renderDesktopFeedTopbar()}
+    {/if}
+
+    <div class="collection-canvas">
+      {#if !isDesktopRail}
+        <div class="collection-filterbar">
+          <div class="collection-menus collection-menus-mobile">
+            <DropdownMenu
+              label={selectedSource?.name ?? 'All mailboxes'}
+              ariaLabel="Select mailbox"
+              sheetTitle="Mailbox"
+              options={mailboxMenuOptions}
+              variant="secondary"
+              align="left"
+              onSelect={(val) => onSourceChange(val || null)}
+            />
+
+            <DropdownMenu
+              label="Filter"
+              icon="filter"
+              ariaLabel="Filter emails"
+              sheetTitle="Filter"
+              options={filterMenuOptions}
+              variant="secondary"
+              align="left"
+              active={activeFilterCount > 0}
+              onSelect={handleFilterMenuSelect}
+            />
+
+            <div class="feed-mobile-right-tools">
+              {#if batchSelectableHits.length > 0 || selectMode}
+                <button
+                  type="button"
+                  class="btn btn-sm {selectMode ? 'btn-active-subtle' : ''}"
+                  aria-pressed={selectMode}
+                  disabled={batchBusy !== null}
+                  onclick={toggleSelectMode}
+                >
+                  {selectMode ? 'Cancel' : 'Select'}
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="rail-icon-btn"
+                disabled={feedLoading || feedRefreshing}
+                aria-label="Refresh mailboxes"
+                onclick={() => fetchFeed({ refresh: true, append: false })}
+              >
+                <Icon name="refresh" size="sm" />
+              </button>
+            </div>
+          </div>
+
+          {#if showKeywordInput}
+            <form class="collection-search-wrap collection-keyword-row" onsubmit={handleSearchSubmit}>
+              <span class="collection-search-icon" aria-hidden="true">
+                <Icon name="filter" size="sm" />
+              </span>
+              <input
+                bind:this={searchInputEl}
+                type="text"
+                data-inline-filter="true"
+                class="collection-search-input"
+                maxlength="200"
+                bind:value={searchInputValue}
+                onfocus={() => (keywordFilterOpen = true)}
+                onkeydown={handleSearchKeydown}
+                onblur={handleSearchBlur}
+                placeholder={filterPlaceholder}
+                aria-label={filterPlaceholder}
+              />
+              <button
+                type="button"
+                class="search-clear"
+                aria-label={searchInputValue.length > 0 ? 'Clear keyword filter' : 'Close keyword filter'}
+                onmousedown={(e) => e.preventDefault()}
+                onclick={clearSearch}
+              >
+                <Icon name="close" size="sm" />
+              </button>
+            </form>
+          {/if}
+        </div>
       {/if}
 
-      {#if isSplitFeed || selectedKey !== null}
-        <section class="feed-preview-pane" aria-label="Ephemeral email preview">
-          {#if !selectedHit && !preview}
-            <div class="empty-state feed-preview-empty">
-              <h2>Select an email to preview</h2>
-              <p>
-                Previews are fetched live and read-only - nothing is saved to
-                your vault until you click <strong>Import</strong>.
-              </p>
-            </div>
-          {:else}
-            <div class="feed-triage-bar" role="region" aria-label="Triage actions">
-              <div class="feed-triage-left">
-                {#if activeStatus === 'imported'}
-                  <span class="feed-triage-status">
-                    <span class="status-dot status-dot-ok" aria-hidden="true"></span>
-                    <span>
-                      Imported into <code>{activeExistingSpace || targetSpace}</code>
-                      {#if lastImportOutcome && lastImportOutcome.attachments_saved > 0}
-                        &middot; {lastImportOutcome.attachments_saved} {lastImportOutcome.attachments_saved === 1 ? 'file' : 'files'}
+      {#if linkTarget}
+        <div class="flush-inline-note feed-link-context-note">
+          <span class="flush-note-icon" aria-hidden="true">
+            <Icon name="link" size="sm" />
+          </span>
+          <span>
+            Importing an email will link it to <strong>{linkTarget.title}</strong>
+            (<code>{linkTarget.space}</code>).
+          </span>
+        </div>
+      {/if}
+
+      {#if selectMode}
+        <div class="feed-batch-bar" role="region" aria-label="Batch email actions">
+          <div class="feed-batch-left">
+            <button
+              type="button"
+              class="inline-link"
+              disabled={batchBusy !== null || batchSelectableHits.length === 0}
+              onclick={toggleSelectAllBatch}
+            >
+              {allBatchSelected
+                ? 'Clear selection'
+                : `Select all (${Math.min(batchSelectableHits.length, MAX_BATCH_SELECT)})`}
+            </button>
+            <span class="feed-batch-count tabular">
+              {batchProgress || `${selectedBatchHits.length} selected`}
+            </span>
+          </div>
+
+          <div class="feed-batch-actions">
+            {@render renderDestSplitButton(
+              'batch',
+              batchBusy === 'import' ? 'Importing...' : 'Import',
+              batchBusy !== null || selectedBatchHits.length === 0,
+              false,
+              () => void executeBatchImport(),
+            )}
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={batchBusy !== null || selectedBatchHits.length === 0}
+              onclick={() => void executeBatchSkip()}
+            >
+              {batchBusy === 'skip' ? 'Skipping...' : 'Skip'}
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              disabled={batchBusy !== null}
+              onclick={toggleSelectMode}
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      {#if hasRemovableChips}
+        <div class="collection-active-chips" aria-label="Active email filters">
+          {#if statusFilter !== 'new'}
+            <button
+              type="button"
+              class="active-filter-pill"
+              onclick={() => onStatusChange('new')}
+            >
+              <span>{statusChipLabel}</span>
+              <Icon name="close" size="sm" />
+            </button>
+          {/if}
+
+          {#if showFolderOptions && selectedFolder && selectedFolder !== defaultFolder}
+            <button
+              type="button"
+              class="active-filter-pill"
+              onclick={() => (selectedFolder = defaultFolder)}
+            >
+              <span>Folder: {selectedFolder}</span>
+              <Icon name="close" size="sm" />
+            </button>
+          {/if}
+
+          {#if hasAttachmentsOnly}
+            <button
+              type="button"
+              class="active-filter-pill"
+              onclick={() => (hasAttachmentsOnly = false)}
+            >
+              <span>Has attachments</span>
+              <Icon name="close" size="sm" />
+            </button>
+          {/if}
+
+          <button
+            type="button"
+            class="inline-link collection-reset-link"
+            onclick={clearAllFilters}
+          >
+            Clear all
+          </button>
+        </div>
+      {/if}
+
+      {#if failedSources.length > 0}
+        <div class="flush-inline-note feed-warn-note" role="status">
+          <span class="access-exposure-icon" aria-hidden="true">
+            <Icon name="alert" size="sm" />
+          </span>
+          <span>
+            {failedSources.map((s) => s.source_name).join(', ')} could not connect.
+          </span>
+          <button
+            type="button"
+            class="inline-link"
+            onclick={onNavigateSources}
+          >
+            Fix in Connectors
+          </button>
+        </div>
+      {/if}
+
+      {#if feedError}
+        <div class="flush-error-block">
+          <div class="flash flash-err" role="alert">
+            <span class="flash-content">
+              <span class="flash-icon"><Icon name="alert" size="sm" /></span>
+              <span>{feedError}</span>
+            </span>
+          </div>
+          <button
+            type="button"
+            class="btn btn-sm"
+            onclick={() => fetchFeed({ refresh: true, append: false })}
+          >
+            <Icon name="refresh" size="sm" />
+            <span>Retry</span>
+          </button>
+        </div>
+      {/if}
+
+      {#if feedLoading && allMessages.length === 0}
+        <div class="loading-box" role="status">Loading live mailboxes...</div>
+      {:else if visibleMessages.length === 0}
+        <div class="flush-empty-action">
+          <div class="flush-empty-copy">
+            {#if searchQuery.trim().length > 0}
+              <strong>No matching emails</strong>
+              <p>No live headers matched "{searchQuery.trim()}".</p>
+            {:else if hasAttachmentsOnly}
+              <strong>No emails with attachments</strong>
+              <p>Clear the attachments filter to see all messages.</p>
+            {:else if statusFilter === 'new'}
+              <strong>All caught up</strong>
+              <p>No new messages waiting for review.</p>
+            {:else if statusFilter === 'imported'}
+              <strong>No imported emails in this window</strong>
+              <p>Messages you import appear in both your spaces and this view.</p>
+            {:else if statusFilter === 'dismissed'}
+              <strong>No skipped emails</strong>
+              <p>Messages you skip stay out of New and can be restored anytime.</p>
+            {:else}
+              <strong>No recent messages</strong>
+              <p>Try refreshing or selecting another mailbox.</p>
+            {/if}
+          </div>
+          {#if searchQuery.trim().length > 0 || hasRemovableChips}
+            <button type="button" class="btn btn-sm" onclick={clearAllFilters}>
+              Clear all
+            </button>
+          {/if}
+        </div>
+      {:else}
+        <div
+          class="feed-table {selectMode ? 'feed-table-selecting' : ''}"
+          role="table"
+          aria-label="Live emails"
+        >
+          <div class="feed-table-head" role="row">
+            {#if selectMode}
+              <span role="columnheader" aria-label="Select"></span>
+            {/if}
+            <span role="columnheader">Sender / Subject</span>
+            <span role="columnheader">Mailbox</span>
+            <span role="columnheader">Attach</span>
+            <span class="feed-col-right" role="columnheader">Date</span>
+          </div>
+
+          {#each groupedMessages as group (group.label)}
+            <div class="doc-group-label" role="presentation">{group.label}</div>
+
+            {#each group.items as hit (hitKey(hit))}
+              {@const key = hitKey(hit)}
+              {@const canBatch = batchSelectableKeySet.has(key)}
+              {@const checked = selectedBatchKeys.has(key)}
+              {@const isRowBusy = rowBusyKey === key}
+              {@const isTriaged = hit.import_status !== 'new'}
+              <div
+                class="feed-table-row {isTriaged ? 'feed-table-row-muted' : ''} {checked ? 'feed-table-row-checked' : ''}"
+                role="row"
+              >
+                {#if selectMode}
+                  <div class="feed-cell-check" role="cell">
+                    {#if canBatch}
+                      <button
+                        type="button"
+                        role="checkbox"
+                        class="quiet-checkbox {checked ? 'quiet-checkbox-checked' : ''}"
+                        aria-checked={checked}
+                        aria-label="Select {hit.subject || '(No subject)'}"
+                        disabled={batchBusy !== null}
+                        onclick={() => toggleBatchKey(key)}
+                      >
+                        {#if checked}
+                          <Icon name="check" size="sm" />
+                        {/if}
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
+
+                <button
+                  type="button"
+                  class="feed-row-trigger"
+                  onclick={() =>
+                    selectMode && canBatch
+                      ? toggleBatchKey(key)
+                      : void selectFeedHit(hit)}
+                >
+                  <span class="feed-cell-main">
+                    <span class="feed-main-top">
+                      <span class="feed-sender-text">{extractSenderDisplay(hit.from)}</span>
+                      <span class="feed-subject-text">{hit.subject || '(No subject)'}</span>
+                    </span>
+                    <span class="feed-mobile-meta">
+                      <span>{hit.source_name}</span>
+                      {#if hit.has_attachments}
+                        <span aria-hidden="true">&middot;</span>
+                        <span class="feed-attach-inline">
+                          <Icon name="paperclip" size="sm" />
+                        </span>
                       {/if}
-                      {#if lastImportOutcome?.link_added && (chosenLinkTarget || linkTarget)}
-                        &middot; Linked
+                      {#if hit.import_status === 'imported'}
+                        <span aria-hidden="true">&middot;</span>
+                        <span>Imported</span>
+                      {:else if hit.import_status === 'dismissed'}
+                        <span aria-hidden="true">&middot;</span>
+                        <span>Skipped</span>
+                      {:else if hit.import_status === 'archived'}
+                        <span aria-hidden="true">&middot;</span>
+                        <span>Archived</span>
                       {/if}
                     </span>
                   </span>
-                  {#if activeExistingItemId}
-                    <button
-                      type="button"
-                      class="btn btn-primary btn-sm"
-                      onclick={() => onOpenItem(activeExistingItemId!)}
-                    >
-                      <span>Open in vault</span>
-                      <Icon name="arrow-right" size="sm" />
-                    </button>
-                  {/if}
-                {:else if activeStatus === 'dismissed'}
-                  <span class="feed-triage-muted">Skipped</span>
-                  {#if activeExternalKey}
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      disabled={mutating !== null}
-                      title="Restore to New (u)"
-                      onclick={executeRestoreToNew}
-                    >
-                      <Icon name="refresh" size="sm" />
-                      <span>{mutating === 'restore' ? 'Restoring...' : 'Restore to New'}</span>
-                    </button>
-                  {/if}
-                  <button
-                    type="button"
-                    class="btn btn-primary btn-sm"
-                    disabled={mutating !== null}
-                    onclick={() => executeImport(customizeOpen)}
-                  >
-                    <Icon name="plus" size="sm" />
-                    <span>{mutating === 'import' ? 'Importing...' : 'Import anyway'}</span>
-                  </button>
-                {:else if activeStatus === 'archived'}
-                  <span class="archived-badge">Archived</span>
-                  {#if activeExistingItemId}
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      onclick={() => onOpenItem(activeExistingItemId!)}
-                    >
-                      <span>Open archived doc</span>
-                      <Icon name="arrow-right" size="sm" />
-                    </button>
-                  {/if}
-                {:else}
-                  <button
-                    type="button"
-                    class="btn btn-primary btn-sm"
-                    disabled={mutating !== null}
-                    title={linkTarget ? 'Import & link (i)' : 'Import to vault (i)'}
-                    onclick={() => executeImport(customizeOpen)}
-                  >
-                    <Icon name={linkTarget ? 'link' : 'plus'} size="sm" />
-                    <span>
-                      {#if mutating === 'import'}
-                        Importing...
-                      {:else if linkTarget || chosenLinkTarget}
-                        Import &amp; link
-                      {:else}
-                        Import
-                      {/if}
-                    </span>
-                  </button>
 
-                  <button
-                    type="button"
-                    class="btn btn-sm {customizeOpen ? 'btn-active-subtle' : ''}"
-                    aria-expanded={customizeOpen}
-                    disabled={mutating !== null}
-                    title="Customize space, tags & document link (c)"
-                    onclick={() => (customizeOpen = !customizeOpen)}
-                  >
-                    <span>Customize &amp; link</span>
-                    <Icon name="chevron-down" size="sm" />
-                  </button>
+                  <span class="feed-cell-mailbox">{hit.source_name}</span>
 
-                  {#if activeExternalKey}
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      disabled={mutating !== null}
-                      title="Skip without saving (s)"
-                      onclick={executeSkip}
-                    >
-                      <span>{mutating === 'skip' ? 'Skipping...' : 'Skip'}</span>
-                    </button>
-                  {/if}
-                {/if}
-              </div>
-            </div>
-
-            <div class="feed-preview-scroll {previewSwitching ? 'reader-paper-switching' : ''}">
-              <div class="feed-preview-inner">
-                {#if actionError}
-                  <div class="flash flash-err feed-action-flash" role="alert">
-                    <span class="flash-content">
-                      <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-                      <span>{actionError}</span>
-                    </span>
-                    <button
-                      type="button"
-                      class="icon-btn"
-                      aria-label="Dismiss error"
-                      onclick={() => (actionError = null)}
-                    >
-                      <Icon name="close" size="sm" />
-                    </button>
-                  </div>
-                {/if}
-
-                {#if customizeOpen && (activeStatus === 'new' || activeStatus === 'dismissed')}
-                  <form
-                    class="surface-box feed-customize-panel"
-                    onsubmit={(e) => {
-                      e.preventDefault();
-                      void executeImport(true);
-                    }}
-                  >
-                    <div class="importer-meta-grid">
-                      <div class="field">
-                        <span class="field-static-label">Target space</span>
-                        <div class="importer-space-picker">
-                          <DropdownMenu
-                            label={importSpace || targetSpace || 'Select space'}
-                            ariaLabel="Target space or circle"
-                            icon={circleSet.has(importSpace) ? 'users' : 'user'}
-                            options={spaceMenuOptions}
-                            align="left"
-                            onSelect={(val) => (importSpace = val)}
-                          />
-                        </div>
-                      </div>
-
-                      <div class="field">
-                        <label for="feed-imp-tags">Tags (comma-separated)</label>
-                        <input
-                          id="feed-imp-tags"
-                          type="text"
-                          bind:value={importTags}
-                          placeholder="travel, receipts"
-                          disabled={mutating !== null}
-                        />
-                      </div>
-
-                      <div class="field field-full">
-                        <label for="feed-imp-title">Document title</label>
-                        <input
-                          id="feed-imp-title"
-                          type="text"
-                          maxlength="300"
-                          bind:value={importTitle}
-                          placeholder={preview?.subject ?? selectedHit?.subject ?? ''}
-                          disabled={mutating !== null}
-                        />
-                      </div>
-                    </div>
-
-                    <div class="feed-link-picker-block">
-                      {#if chosenLinkTarget}
-                        <div class="importer-link-banner">
-                          <span class="importer-link-prefix">Links as</span>
-                          <DropdownMenu
-                            label={formatRelationLabel(importLinkRelation)}
-                            ariaLabel="Link relation"
-                            options={relationMenuOptions}
-                            align="left"
-                            compact={true}
-                            onSelect={(val) => (importLinkRelation = val)}
-                          />
-                          <span class="importer-link-arrow" aria-hidden="true">&rarr;</span>
-                          <span class="importer-link-target" title={chosenLinkTarget.title}>
-                            {chosenLinkTarget.title}
-                          </span>
-                          <button
-                            type="button"
-                            class="icon-btn feed-link-clear"
-                            aria-label="Remove document link"
-                            onclick={() => (chosenLinkTarget = null)}
-                          >
-                            <Icon name="close" size="sm" />
-                          </button>
-                        </div>
-
-                        <div class="field">
-                          <label for="feed-link-note">Link note (optional)</label>
-                          <input
-                            id="feed-link-note"
-                            type="text"
-                            maxlength="500"
-                            bind:value={importLinkNote}
-                            placeholder="Short context for this link..."
-                            disabled={mutating !== null}
-                          />
-                        </div>
-                      {:else}
-                        <div class="field">
-                          <label for="feed-doc-search">Link to existing document (optional)</label>
-                          <div class="feed-doc-search-wrap">
-                            <input
-                              id="feed-doc-search"
-                              type="text"
-                              value={docSearchQuery}
-                              oninput={handleDocSearchInput}
-                              placeholder="Search vault documents to link..."
-                              autocomplete="off"
-                              disabled={mutating !== null}
-                            />
-                            {#if docSearching}
-                              <span class="feed-doc-search-hint">Searching...</span>
-                            {/if}
-                          </div>
-
-                          {#if docSearchResults.length > 0}
-                            <div class="surface-box feed-doc-results" role="listbox" aria-label="Matching documents">
-                              {#each docSearchResults as doc (doc.id)}
-                                <button
-                                  type="button"
-                                  class="feed-doc-result-row"
-                                  onclick={() => pickLinkDoc(doc)}
-                                >
-                                  <span class="feed-doc-result-title">{doc.title}</span>
-                                  <code class="doc-space-code">{doc.space}</code>
-                                </button>
-                              {/each}
-                            </div>
-                          {/if}
-                        </div>
-                      {/if}
-                    </div>
-
-                    {#if preview && preview.attachments.length > 0}
-                      <label class="check-label">
-                        <input
-                          type="checkbox"
-                          bind:checked={importSaveAttachments}
-                          disabled={mutating !== null || importableAttachmentCount === 0}
-                        />
-                        <span>
-                          Save safe PDF/image attachments
-                          ({importableAttachmentCount} of {preview.attachments.length} importable)
-                        </span>
-                      </label>
+                  <span class="feed-cell-attach">
+                    {#if hit.has_attachments}
+                      <span class="feed-attach-inline" title="Has attachments">
+                        <Icon name="paperclip" size="sm" />
+                        <span>Files</span>
+                      </span>
+                    {:else}
+                      <span class="feed-attach-none">-</span>
                     {/if}
+                  </span>
+                </button>
 
-                    <div class="importer-form-actions">
+                <div class="feed-cell-end tabular" role="cell">
+                  <span class="feed-date-label" title={hit.date ?? ''}>
+                    {#if hit.import_status === 'imported'}
+                      <span class="feed-status-quiet">Imported</span>
+                    {:else if hit.import_status === 'dismissed'}
+                      <span class="feed-status-quiet">Skipped</span>
+                    {:else if hit.date}
+                      {formatRelativePast(hit.date)}
+                    {:else}
+                      -
+                    {/if}
+                  </span>
+
+                  {#if !selectMode && hit.import_status === 'new'}
+                    <div class="feed-hover-actions">
                       <button
                         type="button"
-                        class="btn"
-                        disabled={mutating !== null}
-                        onclick={() => (customizeOpen = false)}
+                        class="btn btn-compact"
+                        disabled={isRowBusy || batchBusy !== null}
+                        onclick={() => void executeQuickRowImport(hit)}
                       >
-                        Cancel
+                        {isRowBusy ? '...' : 'Import'}
                       </button>
-                      <button
-                        type="submit"
-                        class="btn btn-primary"
-                        disabled={mutating !== null}
-                      >
-                        <Icon name={chosenLinkTarget ? 'link' : 'plus'} size="sm" />
-                        <span>
-                          {mutating === 'import'
-                            ? 'Importing...'
-                            : chosenLinkTarget
-                              ? 'Import & link'
-                              : 'Import to vault'}
-                        </span>
-                      </button>
-                    </div>
-                  </form>
-                {/if}
-
-                {#if previewError && !preview}
-                  <div class="flash flash-err" role="alert">
-                    <span class="flash-content">
-                      <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-                      <span>{previewError}</span>
-                    </span>
-                    {#if selectedHit}
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onclick={() => selectFeedHit(selectedHit!)}
-                      >
-                        Retry
-                      </button>
-                    {/if}
-                  </div>
-                {:else if previewLoading && !preview}
-                  <div class="loading-box" role="status">Loading message preview...</div>
-                {:else if preview}
-                  <header class="feed-preview-header">
-                    <div class="feed-preview-provenance">
-                      <span>{preview.source_name}</span>
-                      <span class="meta-sep" aria-hidden="true">&middot;</span>
-                      <code>{preview.folder}</code>
-                      {#if activeStatus !== 'imported'}
-                        <span class="meta-sep" aria-hidden="true">&middot;</span>
-                        <span
-                          class="feed-provenance-readonly"
-                          title="Zero bytes written to Postgres until you click Import"
+                      {#if hit.external_key}
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-compact"
+                          disabled={isRowBusy || batchBusy !== null}
+                          onclick={() => void executeQuickRowSkip(hit)}
                         >
-                          <Icon name="lock" size="sm" />
-                          <span>Read-only preview</span>
-                        </span>
+                          Skip
+                        </button>
                       {/if}
                     </div>
-                    <h1>{preview.subject || '(No subject)'}</h1>
-                  </header>
-
-                  <section class="email-envelope" aria-label="Email headers">
-                    {#if preview.from}
-                      <div class="envelope-row">
-                        <span class="envelope-key">From</span>
-                        <span class="envelope-val envelope-from">{preview.from}</span>
-                      </div>
-                    {/if}
-                    {#if preview.to}
-                      <div class="envelope-row">
-                        <span class="envelope-key">To</span>
-                        <span class="envelope-val">{preview.to}</span>
-                      </div>
-                    {/if}
-                    {#if preview.cc}
-                      <div class="envelope-row">
-                        <span class="envelope-key">Cc</span>
-                        <span class="envelope-val">{preview.cc}</span>
-                      </div>
-                    {/if}
-                    {#if previewFormattedDate}
-                      <div class="envelope-row">
-                        <span class="envelope-key">Date</span>
-                        <span class="envelope-val tabular" title={preview.date ?? undefined}>
-                          {previewFormattedDate}
-                        </span>
-                      </div>
-                    {/if}
-
-                    {#if hasEnvelopeDetails}
-                      <details class="envelope-details">
-                        <summary>Details</summary>
-                        <div class="envelope-details-grid">
-                          <div class="envelope-row">
-                            <span class="envelope-key">Connector</span>
-                            <span class="envelope-val">{preview.source_name}</span>
-                          </div>
-                          <div class="envelope-row">
-                            <span class="envelope-key">Folder</span>
-                            <span class="envelope-val"><code>{preview.folder}</code></span>
-                          </div>
-                          {#if preview.reply_to}
-                            <div class="envelope-row">
-                              <span class="envelope-key">Reply-To</span>
-                              <span class="envelope-val">{preview.reply_to}</span>
-                            </div>
-                          {/if}
-                          {#if preview.message_id}
-                            <div class="envelope-row">
-                              <span class="envelope-key">Message-ID</span>
-                              <span class="envelope-val mono-wrap"><code>{preview.message_id}</code></span>
-                            </div>
-                          {/if}
-                        </div>
-                      </details>
-                    {/if}
-                  </section>
-
-                  {#if preview.attachments.length > 0}
-                    <section class="importer-attachments" aria-label="Message attachments">
-                      <div class="section-head">
-                        <h2>Attachments ({preview.attachments.length})</h2>
-                      </div>
-                      <div class="surface-box">
-                        {#each preview.attachments as att, idx (`${att.filename}:${idx}`)}
-                          <div class="list-row importer-att-row">
-                            <div class="importer-att-main">
-                              <Icon name="paperclip" size="sm" />
-                              <span class="importer-att-name">{att.filename}</span>
-                              <code class="micro-mono">{att.mime_type}</code>
-                            </div>
-                            <div class="importer-att-end tabular">
-                              <span class="importer-hit-size hint">{formatBytes(att.size_bytes)}</span>
-                              <span class="importer-att-badge {att.importable ? 'importer-att-ok' : ''}">
-                                {att.importable ? 'Will import' : 'Skipped'}
-                              </span>
-                            </div>
-                          </div>
-                        {/each}
-                      </div>
-                    </section>
                   {/if}
-
-                  <section class="importer-body-section" aria-label="Message body preview">
-                    <article class="reader-prose">
-                      {#if preview.body.trim().length > 0}
-                        <MarkdownBody
-                          sections={previewSections}
-                          collapsible={false}
-                          collapsedSections={new Set()}
-                          onToggleSection={() => {}}
-                          {onNavigatePermalink}
-                          {onCopyError}
-                        />
-                      {:else}
-                        <p class="hint">This message has no text body.</p>
-                      {/if}
-                    </article>
-                    {#if preview.body_truncated}
-                      <p class="hint importer-truncated-note tabular">
-                        Preview truncated at {preview.body.length.toLocaleString()} of
-                        {preview.body_total_chars.toLocaleString()} characters. Full message
-                        content is saved when imported.
-                      </p>
-                    {/if}
-                  </section>
-                {/if}
+                </div>
               </div>
-            </div>
-          {/if}
-        </section>
+            {/each}
+          {/each}
+        </div>
+
+        {#if hasMore}
+          <div class="feed-load-more">
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={feedLoadingMore}
+              onclick={() => fetchFeed({ refresh: false, append: true })}
+            >
+              {feedLoadingMore ? 'Loading older messages...' : 'Load older messages'}
+            </button>
+          </div>
+        {/if}
       {/if}
+    </div>
+  {:else}
+    <!-- ===================== M2 FOCUSED EMAIL READER ===================== -->
+    <header class="canvas-topbar">
+      <div class="canvas-topbar-inner">
+        <div class="canvas-topbar-left">
+          {#if isDesktopRail && showRailExpand}
+            <button
+              type="button"
+              class="rail-icon-btn"
+              aria-label="Show navigation sidebar"
+              title="Show sidebar ([)"
+              onclick={onExpandRail}
+            >
+              <Icon name="sidebar" size="sm" />
+            </button>
+          {/if}
+
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm topbar-back-btn"
+            onclick={clearPreviewSelection}
+          >
+            <Icon name="arrow-left" size="sm" />
+            <span>Email Feed</span>
+          </button>
+
+          {#if visibleMessages.length > 0 && selectedVisibleIndex >= 0}
+            <span class="feed-topbar-sep" aria-hidden="true"></span>
+            {@render renderReaderNav()}
+          {/if}
+        </div>
+
+        {#if isDesktopRail && selectedHit}
+          <div class="canvas-topbar-right">
+            {@render renderDesktopTriageActions()}
+          </div>
+        {/if}
+      </div>
+    </header>
+
+    <div class="feed-reader-frame {previewSwitching ? 'reader-paper-switching' : ''}">
+      {@render renderPreviewBody()}
+    </div>
+
+    <!-- Mobile Thumb-Friendly Sticky Bottom Triage Dock -->
+    {#if !isDesktopRail && selectedHit}
+      <div class="mobile-triage-dock" role="region" aria-label="Email actions">
+        {#if activeStatus === 'new'}
+          <div class="mobile-triage-dock-left">
+            {#if activeExternalKey}
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={mutating !== null}
+                onclick={executeReaderSkip}
+              >
+                {mutating === 'skip' ? 'Skipping...' : 'Skip'}
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="btn btn-sm {customizeOpen ? 'btn-active-subtle' : ''}"
+              disabled={mutating !== null}
+              onclick={() => (customizeOpen = !customizeOpen)}
+            >
+              Link...
+            </button>
+          </div>
+          <div class="mobile-triage-dock-right">
+            {@render renderDestSplitButton(
+              'dock',
+              mutating === 'import' ? 'Importing...' : 'Import',
+              mutating !== null,
+              true,
+              () => void executeReaderImport(customizeOpen),
+            )}
+          </div>
+        {:else if activeStatus === 'dismissed'}
+          <div class="mobile-triage-dock-left">
+            {#if activeExternalKey}
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={mutating !== null}
+                onclick={executeReaderRestore}
+              >
+                Restore
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="btn btn-sm {customizeOpen ? 'btn-active-subtle' : ''}"
+              disabled={mutating !== null}
+              onclick={() => (customizeOpen = !customizeOpen)}
+            >
+              Link...
+            </button>
+          </div>
+          <div class="mobile-triage-dock-right">
+            {@render renderDestSplitButton(
+              'dock',
+              mutating === 'import' ? 'Importing...' : 'Import',
+              mutating !== null,
+              true,
+              () => void executeReaderImport(customizeOpen),
+            )}
+          </div>
+        {:else if activeExistingItemId}
+          <span class="feed-reader-status-copy">
+            {activeStatus === 'archived' ? 'Archived' : 'Imported'}
+          </span>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            onclick={() => onOpenItem(activeExistingItemId)}
+          >
+            Open document
+          </button>
+        {/if}
+      </div>
+    {/if}
+  {/if}
+
+  {#if toast}
+    <div
+      class="feed-toast {selectedKey !== null && !isDesktopRail ? 'feed-toast-above-dock' : ''}"
+      role="status"
+      aria-live="polite"
+    >
+      <span>{toast.text}</span>
+      <div class="feed-toast-actions">
+        {#if toast.undoItems && toast.undoItems.length > 0}
+          <button
+            type="button"
+            class="feed-toast-btn"
+            disabled={toastUndoing}
+            onclick={handleToastUndo}
+          >
+            {toastUndoing ? 'Undoing...' : 'Undo'}
+          </button>
+        {/if}
+        {#if toast.openItemId}
+          <button
+            type="button"
+            class="feed-toast-btn"
+            onclick={() => {
+              const id = toast?.openItemId;
+              dismissToast();
+              if (id) onOpenItem(id);
+            }}
+          >
+            Open
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="feed-toast-close"
+          aria-label="Dismiss"
+          onclick={dismissToast}
+        >
+          <Icon name="close" size="sm" />
+        </button>
+      </div>
     </div>
   {/if}
 </div>

@@ -3950,6 +3950,7 @@ pub async fn import_email(
         title,
         tags,
         save_attachments: input.save_attachments,
+        attachment_indices: None,
         link_to_id,
         link_relation,
         link_note,

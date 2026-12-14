@@ -17,8 +17,10 @@ use uuid::Uuid;
 
 use crate::crypto::{ImapCredentials, SourceCipher};
 use crate::email::{
-    PreparedEmailItem, compute_external_key, compute_external_key_from_message_id, parse_rfc5322,
-    parse_rfc5322_with_summary, prepare_email_item, prepare_email_item_for_import,
+    AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, PreparedEmailItem,
+    compute_external_key, compute_external_key_from_message_id, parse_rfc5322,
+    parse_rfc5322_with_selection, parse_rfc5322_with_summary, prepare_email_item,
+    prepare_email_item_for_import,
 };
 use crate::imap::{
     ImapSearchHit, ImapSearchRequest, ImapTransport, LiveImapTransport, normalize_imap_folder,
@@ -38,6 +40,7 @@ const MAX_FEED_PER_SOURCE_LIMIT: usize = 50;
 const FEED_CACHE_TTL: Duration = Duration::from_secs(45);
 const FEED_CACHE_MAX_GLOBAL: usize = 64;
 const FEED_CACHE_MAX_PER_OWNER: usize = 16;
+const MAX_ATTACHMENT_INDICES: usize = 64;
 
 /// Caller attribution passed to `SourceSyncEngine` for `ingest.audit_log`.
 #[derive(Debug, Clone, Copy)]
@@ -206,6 +209,7 @@ pub struct EmailAttachmentInfo {
     pub mime_type: String,
     pub size_bytes: usize,
     pub importable: bool,
+    pub is_inline: bool,
 }
 
 /// Full read-only preview returned by `SourceSyncEngine::get_source_email` (zero DB writes).
@@ -248,6 +252,10 @@ pub struct ImportEmailRequest {
     pub tags: Vec<String>,
     /// Whether to save safe PDF/image attachments into `vault.files` (defaults to `true` if `None`).
     pub save_attachments: Option<bool>,
+    /// Optional 0-based attachment indices (matching `GetEmailOutcome.attachments`) to import selectively.
+    /// When `Some`, imports only the attachments at those indices (`Some(vec![])` imports none);
+    /// when `None`, preserves existing `save_attachments` behavior.
+    pub attachment_indices: Option<Vec<usize>>,
     /// Optional target item UUID to link via `context.item_links` (`from_id = email_item, to_id = link_to_id`).
     pub link_to_id: Option<Uuid>,
     /// Link relation slug when `link_to_id` is set (defaults to `"related_to"`).
@@ -1861,6 +1869,7 @@ impl SourceSyncEngine {
                 mime_type: a.mime_type,
                 size_bytes: a.size_bytes,
                 importable: a.importable,
+                is_inline: a.is_inline,
             })
             .collect();
 
@@ -1953,6 +1962,15 @@ impl SourceSyncEngine {
             }
             None => None,
         };
+        let normalized_attachment_indices = req
+            .attachment_indices
+            .as_deref()
+            .map(normalize_attachment_indices)
+            .transpose()?;
+        let effective_save_attachments = match normalized_attachment_indices.as_deref() {
+            Some(indices) => !indices.is_empty(),
+            None => req.save_attachments.unwrap_or(true),
+        };
         let reason = if req.reason.trim().is_empty() {
             "Imported email via MCP".to_string()
         } else {
@@ -1973,7 +1991,7 @@ impl SourceSyncEngine {
             )
             .await?;
 
-        let save_attachments = req.save_attachments.unwrap_or(true);
+        let save_attachments = req.save_attachments;
         let max_attachment_bytes = self
             .config
             .files
@@ -1981,13 +1999,15 @@ impl SourceSyncEngine {
             .min(self.config.sources.max_message_bytes as u64);
         let raw_bytes = fetched.raw_rfc822;
         let parsed = tokio::task::spawn_blocking(move || {
-            parse_rfc5322(&raw_bytes, save_attachments, max_attachment_bytes)
+            parse_email_for_import(
+                &raw_bytes,
+                save_attachments,
+                normalized_attachment_indices.as_deref(),
+                max_attachment_bytes,
+            )
         })
         .await
-        .map_err(|e| AppError::Internal(anyhow!("email parser task failed: {e}")))?
-        .ok_or_else(|| {
-            AppError::UnprocessableEntity("Unable to parse RFC 5322 email message.".to_string())
-        })?;
+        .map_err(|e| AppError::Internal(anyhow!("email parser task failed: {e}")))??;
 
         let prepared = prepare_email_item_for_import(
             source.id,
@@ -2196,7 +2216,7 @@ impl SourceSyncEngine {
                     .min(MAX_INLINE_BYTEA_BYTES);
                 let mut staged = Vec::new();
                 let mut has_inline_bytea = false;
-                if can_access_vault && save_attachments {
+                if can_access_vault && effective_save_attachments {
                     for att in prepared.attachments {
                         let len = att.bytes.len() as u64;
                         if inline_threshold > 0 && len <= inline_threshold {
@@ -2962,6 +2982,47 @@ fn validate_link_relation(raw: &str) -> Result<String, AppError> {
     Ok(norm)
 }
 
+fn normalize_attachment_indices(indices: &[usize]) -> Result<Vec<usize>, AppError> {
+    if indices.len() > MAX_ATTACHMENT_INDICES {
+        return Err(AppError::tool(
+            McpErrorCode::InvalidInput,
+            format!("Too many attachment_indices: maximum is {MAX_ATTACHMENT_INDICES}."),
+        ));
+    }
+    let mut out = indices.to_vec();
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+fn parse_email_for_import(
+    raw_bytes: &[u8],
+    save_attachments: Option<bool>,
+    attachment_indices: Option<&[usize]>,
+    max_attachment_bytes: u64,
+) -> Result<ParsedEmail, AppError> {
+    let normalized = attachment_indices
+        .map(normalize_attachment_indices)
+        .transpose()?;
+    let selection = match normalized.as_deref() {
+        Some(indices) => AttachmentSelection::Indices(indices),
+        None if save_attachments.unwrap_or(true) => AttachmentSelection::All,
+        None => AttachmentSelection::None,
+    };
+    match parse_rfc5322_with_selection(raw_bytes, selection, max_attachment_bytes) {
+        Ok((parsed, _)) => Ok(parsed),
+        Err(ParseEmailWithSelectionError::MalformedMessage) => Err(AppError::UnprocessableEntity(
+            "Unable to parse RFC 5322 email message.".to_string(),
+        )),
+        Err(ParseEmailWithSelectionError::InvalidAttachmentIndex { index, count }) => {
+            Err(AppError::tool(
+                McpErrorCode::InvalidInput,
+                format!("Invalid attachment index {index}: email has {count} attachment(s)."),
+            ))
+        }
+    }
+}
+
 struct AtomicEmailInsert {
     target_space: String,
     title: String,
@@ -3601,6 +3662,121 @@ mod tests {
         let (bounded, trunc4) = merge_feed_hits_with_fair_quota(four_sources, 10, true);
         assert!(trunc4);
         assert_eq!(bounded.len(), 10);
+        Ok(())
+    }
+
+    #[test]
+    fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Result<()> {
+        // 1. Validation & deterministic deduplication
+        assert_eq!(normalize_attachment_indices(&[2, 0, 2, 1])?, vec![0, 1, 2]);
+        assert_eq!(normalize_attachment_indices(&[])?, Vec::<usize>::new());
+        assert_eq!(normalize_attachment_indices(&[0; 64])?, vec![0]);
+        let Err(over_err) = normalize_attachment_indices(&[0; 65]) else {
+            anyhow::bail!("expected 400 for > 64 attachment_indices");
+        };
+        assert_eq!(over_err.status_code().as_u16(), 400);
+
+        // 2. Email with: [0] tool.exe (non-importable), [1] logo.png (inline), [2] receipt.pdf (regular)
+        let raw_multi = concat!(
+            "From: Vendor <billing@vendor.example>\r\n",
+            "To: Alice <alice@example.com>\r\n",
+            "Subject: Order Receipt\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"B\"\r\n",
+            "\r\n",
+            "--B\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+            "Thanks for your order.\r\n",
+            "--B\r\n",
+            "Content-Type: application/octet-stream; name=\"tool.exe\"\r\n",
+            "Content-Disposition: attachment; filename=\"tool.exe\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\n",
+            "TVqQAAMAAAA=\r\n",
+            "--B\r\n",
+            "Content-Type: image/png; name=\"logo.png\"\r\n",
+            "Content-Disposition: inline; filename=\"logo.png\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\n",
+            "iVBORw0KGgo=\r\n",
+            "--B\r\n",
+            "Content-Type: application/pdf; name=\"receipt.pdf\"\r\n",
+            "Content-Disposition: attachment; filename=\"receipt.pdf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\n",
+            "JVBERi0xLjQKJSB0ZXN0Cg==\r\n",
+            "--B--\r\n"
+        );
+
+        // Select only regular PDF at index 2 (skipping inline logo at index 1)
+        let parsed_pdf_only = parse_email_for_import(raw_multi.as_bytes(), None, Some(&[2]), 1024)?;
+        assert_eq!(parsed_pdf_only.attachments.len(), 1);
+        assert_eq!(parsed_pdf_only.attachments[0].filename, "receipt.pdf");
+        assert!(!parsed_pdf_only.attachments[0].is_inline);
+
+        // Duplicate & unordered indices deduplicate into deterministic MIME order
+        let parsed_dedup =
+            parse_email_for_import(raw_multi.as_bytes(), None, Some(&[2, 1, 2]), 1024)?;
+        let names_dedup: Vec<&str> = parsed_dedup
+            .attachments
+            .iter()
+            .map(|a| a.filename.as_str())
+            .collect();
+        assert_eq!(names_dedup, vec!["logo.png", "receipt.pdf"]);
+
+        // Selecting disallowed .exe at index 0 still enforces magic-byte safety guard (0 saved)
+        let parsed_exe = parse_email_for_import(raw_multi.as_bytes(), None, Some(&[0]), 1024)?;
+        assert!(parsed_exe.attachments.is_empty());
+
+        // Some(vec![]) imports zero attachments even when save_attachments is None or Some(true)
+        let parsed_empty_none =
+            parse_email_for_import(raw_multi.as_bytes(), None, Some(&[]), 1024)?;
+        assert!(parsed_empty_none.attachments.is_empty());
+        let parsed_empty_true =
+            parse_email_for_import(raw_multi.as_bytes(), Some(true), Some(&[]), 1024)?;
+        assert!(parsed_empty_true.attachments.is_empty());
+
+        // Out-of-range index returns 400 Bad Request with "Invalid attachment index"
+        let Err(oor_err) = parse_email_for_import(raw_multi.as_bytes(), None, Some(&[3]), 1024)
+        else {
+            anyhow::bail!("expected 400 for out-of-range attachment index");
+        };
+        assert_eq!(oor_err.status_code().as_u16(), 400);
+        assert!(
+            oor_err.to_string().contains("Invalid attachment index"),
+            "unexpected error message: {oor_err}"
+        );
+
+        // Zero-attachment email: Some(&[]) succeeds; Some(&[0]) fails with 400
+        let raw_plain = "From: a@example.com\r\nSubject: Plain\r\n\r\nHello.\r\n";
+        assert!(
+            parse_email_for_import(raw_plain.as_bytes(), None, Some(&[]), 1024)?
+                .attachments
+                .is_empty()
+        );
+        let Err(plain_oor) = parse_email_for_import(raw_plain.as_bytes(), None, Some(&[0]), 1024)
+        else {
+            anyhow::bail!("expected 400 for index 0 on email without attachments");
+        };
+        assert_eq!(plain_oor.status_code().as_u16(), 400);
+        assert!(plain_oor.to_string().contains("Invalid attachment index"));
+
+        // Backward-compatible None preserves save_attachments (None/true -> all importable, false -> none)
+        let parsed_compat_default = parse_email_for_import(raw_multi.as_bytes(), None, None, 1024)?;
+        assert_eq!(parsed_compat_default.attachments.len(), 2);
+        let parsed_compat_true =
+            parse_email_for_import(raw_multi.as_bytes(), Some(true), None, 1024)?;
+        assert_eq!(parsed_compat_true.attachments.len(), 2);
+        let parsed_compat_false =
+            parse_email_for_import(raw_multi.as_bytes(), Some(false), None, 1024)?;
+        assert!(parsed_compat_false.attachments.is_empty());
+
+        // EmailAttachmentInfo serializes is_inline
+        let info_json = serde_json::to_value(EmailAttachmentInfo {
+            filename: "logo.png".to_string(),
+            mime_type: "image/png".to_string(),
+            size_bytes: 8,
+            importable: true,
+            is_inline: true,
+        })?;
+        assert_eq!(info_json["is_inline"], true);
         Ok(())
     }
 }

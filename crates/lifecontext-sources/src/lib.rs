@@ -10,9 +10,10 @@ pub use crypto::{
 };
 pub use draft::{SourceDraft, SourceDraftStore};
 pub use email::{
-    EmailAttachment, EmailAttachmentMeta, compute_external_key,
-    compute_external_key_from_message_id, parse_rfc5322, parse_rfc5322_with_summary,
-    prepare_email_item, prepare_email_item_for_import,
+    AttachmentSelection, EmailAttachment, EmailAttachmentMeta, ParseEmailWithSelectionError,
+    compute_external_key, compute_external_key_from_message_id, parse_rfc5322,
+    parse_rfc5322_with_selection, parse_rfc5322_with_summary, prepare_email_item,
+    prepare_email_item_for_import,
 };
 pub use imap::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapSearchHit, ImapSearchRequest,

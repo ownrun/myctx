@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, TimeZone, Utc};
 use lifecontext_files::security::{enforce_mime_extension, sanitize_filename, sniff_mime};
-use mail_parser::{AddressList, MessageParser};
+use mail_parser::{AddressList, MessageParser, PartRole};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
@@ -20,6 +20,7 @@ pub struct EmailAttachment {
     pub filename: String,
     pub mime_type: &'static str,
     pub bytes: Vec<u8>,
+    pub is_inline: bool,
 }
 
 /// Read-only attachment summary returned by `get_email` preview (covers both importable and non-importable parts).
@@ -29,6 +30,27 @@ pub struct EmailAttachmentMeta {
     pub mime_type: String,
     pub size_bytes: usize,
     pub importable: bool,
+    pub is_inline: bool,
+}
+
+/// Attachment extraction policy for RFC 5322 parsing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentSelection<'a> {
+    /// Skip buffering attachment bytes (metadata summaries are still computed).
+    None,
+    /// Extract all safe/importable attachments up to `MAX_ATTACHMENTS_PER_EMAIL`.
+    All,
+    /// Extract only the safe/importable attachments at the specified 0-based summary indices
+    /// (every index must be in range of the email's bounded attachment list, capped at
+    /// `MAX_ATTACHMENTS_PER_EMAIL` extracted files).
+    Indices(&'a [usize]),
+}
+
+/// Error returned by `parse_rfc5322_with_selection`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseEmailWithSelectionError {
+    MalformedMessage,
+    InvalidAttachmentIndex { index: usize, count: usize },
 }
 
 /// Deterministic structured representation of a parsed RFC 5322 email (including reply & threading headers).
@@ -78,7 +100,26 @@ pub fn parse_rfc5322_with_summary(
     save_attachments: bool,
     max_attachment_bytes: u64,
 ) -> Option<(ParsedEmail, Vec<EmailAttachmentMeta>)> {
-    let message = MessageParser::default().parse(raw)?;
+    let selection = if save_attachments {
+        AttachmentSelection::All
+    } else {
+        AttachmentSelection::None
+    };
+    parse_rfc5322_with_selection(raw, selection, max_attachment_bytes).ok()
+}
+
+/// Parse raw RFC 5322 email bytes using an explicit `AttachmentSelection` policy.
+///
+/// The returned `Vec<EmailAttachmentMeta>` uses the exact same deterministic MIME part order
+/// that `AttachmentSelection::Indices` indexes against, so `preview` and `import` always align.
+pub fn parse_rfc5322_with_selection(
+    raw: &[u8],
+    selection: AttachmentSelection<'_>,
+    max_attachment_bytes: u64,
+) -> Result<(ParsedEmail, Vec<EmailAttachmentMeta>), ParseEmailWithSelectionError> {
+    let message = MessageParser::default()
+        .parse(raw)
+        .ok_or(ParseEmailWithSelectionError::MalformedMessage)?;
 
     let cleaned_subject = clean_single_line(message.subject().unwrap_or(""), MAX_TITLE_CHARS);
     let subject = if cleaned_subject.is_empty() {
@@ -142,10 +183,28 @@ pub fn parse_rfc5322_with_summary(
 
     let body_text = extract_clean_body(&message);
 
+    let parts: Vec<_> = message
+        .parts()
+        .filter(|part| matches!(part.role(), PartRole::Attachment | PartRole::MediaBody))
+        .take(MAX_ATTACHMENTS_PER_EMAIL * 2)
+        .collect();
+
+    if let AttachmentSelection::Indices(indices) = selection {
+        for &idx in indices {
+            if idx >= parts.len() {
+                return Err(ParseEmailWithSelectionError::InvalidAttachmentIndex {
+                    index: idx,
+                    count: parts.len(),
+                });
+            }
+        }
+    }
+
     let mut attachments = Vec::new();
-    let mut summaries = Vec::new();
+    let mut summaries = Vec::with_capacity(parts.len());
     let max_attachment_usize = usize::try_from(max_attachment_bytes).unwrap_or(usize::MAX);
-    for part in message.attachments().take(MAX_ATTACHMENTS_PER_EMAIL * 2) {
+    for (idx, part) in parts.into_iter().enumerate() {
+        let is_inline = is_inline_part(&part);
         let decoded_len = part.decoded_len();
         let raw_name = part.attachment_name().unwrap_or("attachment");
         let declared_mime = part
@@ -159,6 +218,12 @@ pub fn parse_rfc5322_with_summary(
                 None => ct.ctype().to_ascii_lowercase(),
             })
             .unwrap_or_else(|| "application/octet-stream".to_string());
+
+        let should_save = match selection {
+            AttachmentSelection::None => false,
+            AttachmentSelection::All => true,
+            AttachmentSelection::Indices(indices) => indices.contains(&idx),
+        };
 
         let within_cap = decoded_len > 0 && decoded_len <= max_attachment_usize;
         let mut importable = false;
@@ -180,11 +245,12 @@ pub fn parse_rfc5322_with_summary(
                     &sanitize_filename(raw_name, sniffed.mime),
                     sniffed.mime,
                 );
-                if save_attachments && attachments.len() < MAX_ATTACHMENTS_PER_EMAIL {
+                if should_save && attachments.len() < MAX_ATTACHMENTS_PER_EMAIL {
                     attachments.push(EmailAttachment {
                         filename: final_name.clone(),
                         mime_type: sniffed.mime,
                         bytes: bytes.to_vec(),
+                        is_inline,
                     });
                 }
             }
@@ -195,10 +261,11 @@ pub fn parse_rfc5322_with_summary(
             mime_type: final_mime,
             size_bytes: actual_size,
             importable,
+            is_inline,
         });
     }
 
-    Some((
+    Ok((
         ParsedEmail {
             message_id,
             in_reply_to,
@@ -217,6 +284,24 @@ pub fn parse_rfc5322_with_summary(
         },
         summaries,
     ))
+}
+
+/// Detect whether a MIME attachment part is an inline/embedded resource (such as a signature logo
+/// or `cid:` HTML image) rather than a regular file attachment.
+///
+/// Explicit `Content-Disposition: inline` returns `true`; explicit `Content-Disposition: attachment`
+/// returns `false`; parts without a disposition are inline when `mail_parser` classifies them as
+/// inline (e.g. non-first `multipart/related` child) or when a non-empty `Content-ID` is present.
+fn is_inline_part(part: &mail_parser::MessagePart<'_>) -> bool {
+    if let Some(cd) = part.content_disposition() {
+        if cd.is_inline() {
+            return true;
+        }
+        if cd.is_attachment() {
+            return false;
+        }
+    }
+    part.is_inline() || part.content_id().is_some_and(|cid| !cid.trim().is_empty())
 }
 
 /// Evaluate sender/subject rules and build the final Markdown item for `context.items`.
@@ -1439,6 +1524,146 @@ mod tests {
         assert_eq!(prefix_b, src_b.simple().to_string());
         assert_ne!(prefix_a, prefix_b);
         assert_eq!(key_a.len(), 6 + 32 + 1 + 24);
+        Ok(())
+    }
+
+    #[test]
+    fn detects_inline_vs_regular_attachments_and_aligns_preview_and_selection_indices()
+    -> anyhow::Result<()> {
+        let raw = concat!(
+            "From: Billing <billing@vendor.example>\r\n",
+            "To: Alice <alice@example.com>\r\n",
+            "Subject: Monthly Invoice\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"MIX\"\r\n",
+            "\r\n",
+            "--MIX\r\n",
+            "Content-Type: multipart/related; boundary=\"REL\"\r\n",
+            "\r\n",
+            "--REL\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "\r\n",
+            "<p>See invoice.<img src=\"cid:logo@vendor.example\"></p>\r\n",
+            "--REL\r\n",
+            "Content-Type: image/png; name=\"logo.png\"\r\n",
+            "Content-ID: <logo@vendor.example>\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "iVBORw0KGgo=\r\n",
+            "--REL--\r\n",
+            "--MIX\r\n",
+            "Content-Type: application/octet-stream; name=\"script.exe\"\r\n",
+            "Content-Disposition: attachment; filename=\"script.exe\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "TVqQAAMAAAA=\r\n",
+            "--MIX\r\n",
+            "Content-Type: image/jpeg; name=\"sig.jpg\"\r\n",
+            "Content-Disposition: inline; filename=\"sig.jpg\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "/9j/4AAQ\r\n",
+            "--MIX\r\n",
+            "Content-Type: application/pdf; name=\"invoice.pdf\"\r\n",
+            "Content-Disposition: attachment; filename=\"invoice.pdf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "JVBERi0xLjQKJSB0ZXN0Cg==\r\n",
+            "--MIX\r\n",
+            "Content-Type: application/pdf; name=\"scan-with-cid.pdf\"\r\n",
+            "Content-Disposition: attachment; filename=\"scan-with-cid.pdf\"\r\n",
+            "Content-ID: <scan@vendor.example>\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "JVBERi0xLjQKJSB0ZXN0Cg==\r\n",
+            "--MIX\r\n",
+            "Content-Type: image/png; name=\"badge.png\"\r\n",
+            "Content-ID: <badge@vendor.example>\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "iVBORw0KGgo=\r\n",
+            "--MIX\r\n",
+            "Content-Type: application/pdf; name=\"plain.pdf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "JVBERi0xLjQKJSB0ZXN0Cg==\r\n",
+            "--MIX--\r\n"
+        );
+
+        let (preview_parsed, summaries) = parse_rfc5322_with_summary(raw.as_bytes(), false, 1024)
+            .context("expected parsed preview email")?;
+        assert!(preview_parsed.attachments.is_empty());
+        assert_eq!(summaries.len(), 7);
+
+        // 0: multipart/related cid logo without Content-Disposition -> inline
+        assert_eq!(summaries[0].filename, "logo.png");
+        assert!(summaries[0].importable);
+        assert!(summaries[0].is_inline);
+
+        // 1: disallowed .exe attachment -> not importable, not inline
+        assert_eq!(summaries[1].filename, "script.exe");
+        assert!(!summaries[1].importable);
+        assert!(!summaries[1].is_inline);
+
+        // 2: explicit Content-Disposition: inline -> inline
+        assert_eq!(summaries[2].filename, "sig.jpg");
+        assert!(summaries[2].importable);
+        assert!(summaries[2].is_inline);
+
+        // 3: regular Content-Disposition: attachment -> not inline
+        assert_eq!(summaries[3].filename, "invoice.pdf");
+        assert!(summaries[3].importable);
+        assert!(!summaries[3].is_inline);
+
+        // 4: explicit Content-Disposition: attachment with Content-ID -> not inline
+        assert_eq!(summaries[4].filename, "scan-with-cid.pdf");
+        assert!(summaries[4].importable);
+        assert!(!summaries[4].is_inline);
+
+        // 5: multipart/mixed part with Content-ID and no Content-Disposition -> inline
+        assert_eq!(summaries[5].filename, "badge.png");
+        assert!(summaries[5].importable);
+        assert!(summaries[5].is_inline);
+
+        // 6: multipart/mixed PDF without Content-Disposition or Content-ID -> regular (not inline)
+        assert_eq!(summaries[6].filename, "plain.pdf");
+        assert!(summaries[6].importable);
+        assert!(!summaries[6].is_inline);
+
+        // Selective import aligns 1:1 with preview summary indices (even past non-importable index 1)
+        let (selected_parsed, _) = parse_rfc5322_with_selection(
+            raw.as_bytes(),
+            AttachmentSelection::Indices(&[1, 3, 6]),
+            1024,
+        )
+        .map_err(|e| anyhow::anyhow!("unexpected selection parse error: {e:?}"))?;
+        let names: Vec<&str> = selected_parsed
+            .attachments
+            .iter()
+            .map(|a| a.filename.as_str())
+            .collect();
+        // Index 1 (script.exe) is still blocked by sniff_mime safety guard!
+        assert_eq!(names, vec!["invoice.pdf", "plain.pdf"]);
+        assert!(selected_parsed.attachments.iter().all(|a| !a.is_inline));
+
+        // Selecting inline index 2 populates is_inline == true on EmailAttachment
+        let (inline_selected, _) =
+            parse_rfc5322_with_selection(raw.as_bytes(), AttachmentSelection::Indices(&[2]), 1024)
+                .map_err(|e| anyhow::anyhow!("unexpected inline selection error: {e:?}"))?;
+        assert_eq!(inline_selected.attachments.len(), 1);
+        assert_eq!(inline_selected.attachments[0].filename, "sig.jpg");
+        assert!(inline_selected.attachments[0].is_inline);
+
+        // Out-of-range index returns InvalidAttachmentIndex
+        let Err(err) =
+            parse_rfc5322_with_selection(raw.as_bytes(), AttachmentSelection::Indices(&[7]), 1024)
+        else {
+            anyhow::bail!("index 7 must be out of range");
+        };
+        assert_eq!(
+            err,
+            ParseEmailWithSelectionError::InvalidAttachmentIndex { index: 7, count: 7 }
+        );
         Ok(())
     }
 }

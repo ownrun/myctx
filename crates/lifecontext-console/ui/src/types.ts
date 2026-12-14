@@ -312,6 +312,7 @@ export interface EmailAttachmentInfo {
   mime_type: string;
   size_bytes: number;
   importable: boolean;
+  is_inline?: boolean;
 }
 
 export interface GetEmailOutcome {

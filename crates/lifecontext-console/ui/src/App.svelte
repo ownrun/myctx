@@ -108,10 +108,6 @@
     typeof window !== 'undefined' &&
       window.matchMedia('(min-width: 960px)').matches,
   );
-  let isSplitFeed = $state(
-    typeof window !== 'undefined' &&
-      window.matchMedia('(min-width: 1080px)').matches,
-  );
   let isWideTocBase = $state(
     typeof window !== 'undefined' &&
       window.matchMedia('(min-width: 1180px)').matches,
@@ -138,6 +134,7 @@
   let feedNewBySource = $state<Record<string, number>>({});
   let relationsReloadNonce = $state(0);
   let tableFilterFocusNonce = $state(0);
+  let feedFilterFocusNonce = $state(0);
 
   // Sidebar expandable Spaces tree state
   let expandedSpaces = $state<Set<string>>(new Set());
@@ -520,12 +517,10 @@
   $effect(() => {
     if (typeof window === 'undefined') return;
     const mqRail = window.matchMedia('(min-width: 960px)');
-    const mqSplitFeed = window.matchMedia('(min-width: 1080px)');
     const mqTocWide = window.matchMedia('(min-width: 1180px)');
     const mqTocCollapsed = window.matchMedia('(min-width: 980px)');
 
     isDesktopRail = mqRail.matches;
-    isSplitFeed = mqSplitFeed.matches;
     isWideTocBase = mqTocWide.matches;
     isCollapsedTocWide = mqTocCollapsed.matches;
 
@@ -536,9 +531,6 @@
         mobileSettingsRoot = false;
       }
     };
-    const onSplitFeed = (e: MediaQueryListEvent) => {
-      isSplitFeed = e.matches;
-    };
     const onTocWide = (e: MediaQueryListEvent) => {
       isWideTocBase = e.matches;
     };
@@ -547,12 +539,10 @@
     };
 
     mqRail.addEventListener('change', onRail);
-    mqSplitFeed.addEventListener('change', onSplitFeed);
     mqTocWide.addEventListener('change', onTocWide);
     mqTocCollapsed.addEventListener('change', onTocCollapsed);
     return () => {
       mqRail.removeEventListener('change', onRail);
-      mqSplitFeed.removeEventListener('change', onSplitFeed);
       mqTocWide.removeEventListener('change', onTocWide);
       mqTocCollapsed.removeEventListener('change', onTocCollapsed);
     };
@@ -2326,6 +2316,10 @@
         tableFilterFocusNonce += 1;
         return;
       }
+      if (activeTab === 'feed') {
+        feedFilterFocusNonce += 1;
+        return;
+      }
       const inlineFilter = document.querySelector<HTMLInputElement>(
         'input[data-inline-filter="true"]',
       );
@@ -2640,12 +2634,13 @@
               overview={contentOverview}
               {targetSpace}
               {isDesktopRail}
-              {isSplitFeed}
               showRailExpand={isDesktopRail && railCollapsed}
               keyboardBlocked={commandPaletteOpen || shortcutsOpen || confirmModal !== null || mobileDrawerOpen}
+              focusKeywordNonce={feedFilterFocusNonce}
               {request}
               onExpandRail={() => (railCollapsed = false)}
               onOpenMobileMenu={() => (mobileDrawerOpen = true)}
+              onOpenCommandPalette={openCommandPalette}
               onBackFromLink={handleBackFromFeedLink}
               onSourceChange={handleFeedSourceChange}
               onStatusChange={handleFeedStatusChange}
@@ -3142,10 +3137,10 @@
                         </div>
                       </div>
                     {:else}
-                      <div class="surface-box" aria-label="Connected sources">
+                      <div class="flush-list connectors-flush-list" aria-label="Connected sources">
                         {#each sources as src (src.id)}
                           {@const busy = busyBySource[src.id] ?? null}
-                          <div class="list-row source-row">
+                          <div class="flush-row source-row connectors-flush-row">
                             <button
                               type="button"
                               class="source-row-trigger"

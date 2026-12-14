@@ -421,6 +421,7 @@ const MAX_EMAIL_PREVIEW_BODY_CHARS: usize = 50_000;
 const MAX_EMAIL_IMPORT_TITLE_CHARS: usize = 300;
 const MAX_EMAIL_IMPORT_TAGS_COUNT: usize = 50;
 const MAX_EMAIL_IMPORT_TAG_CHARS: usize = 64;
+const MAX_EMAIL_IMPORT_ATTACHMENT_INDICES: usize = 64;
 const MAX_EMAIL_IMPORT_LINK_RELATION_CHARS: usize = 32;
 const MAX_EMAIL_IMPORT_LINK_NOTE_CHARS: usize = 500;
 const MAX_EMAIL_IMPORT_REASON_CHARS: usize = 200;
@@ -486,6 +487,8 @@ struct EmailImportPayload {
     tags: Vec<String>,
     #[serde(default)]
     save_attachments: Option<bool>,
+    #[serde(default)]
+    attachment_indices: Option<Vec<usize>>,
     #[serde(default)]
     link_to_id: Option<Uuid>,
     #[serde(default)]
@@ -2087,6 +2090,18 @@ fn normalize_email_import_tags(tags: &[String]) -> Result<Vec<String>, AppError>
     Ok(out)
 }
 
+fn normalize_email_import_attachment_indices(indices: &[usize]) -> Result<Vec<usize>, AppError> {
+    if indices.len() > MAX_EMAIL_IMPORT_ATTACHMENT_INDICES {
+        return Err(AppError::BadRequest(format!(
+            "Too many `attachment_indices`: maximum is {MAX_EMAIL_IMPORT_ATTACHMENT_INDICES}."
+        )));
+    }
+    let mut out = indices.to_vec();
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
 fn parse_email_import_payload(
     source_id: Uuid,
     payload: &EmailImportPayload,
@@ -2124,6 +2139,11 @@ fn parse_email_import_payload(
         None => None,
     };
     let tags = normalize_email_import_tags(&payload.tags)?;
+    let attachment_indices = payload
+        .attachment_indices
+        .as_deref()
+        .map(normalize_email_import_attachment_indices)
+        .transpose()?;
 
     let raw_rel = payload
         .link_relation
@@ -2189,6 +2209,7 @@ fn parse_email_import_payload(
         title,
         tags,
         save_attachments: payload.save_attachments,
+        attachment_indices,
         link_to_id: payload.link_to_id,
         link_relation,
         link_note,
@@ -2952,10 +2973,11 @@ enabled = true
         assert!(req.title.is_none());
         assert!(req.tags.is_empty());
         assert!(req.save_attachments.is_none());
+        assert!(req.attachment_indices.is_none());
         assert!(req.link_to_id.is_none());
         assert_eq!(req.reason, "Selective email import via web console");
 
-        // Full payload with tag normalization & link
+        // Full payload with tag normalization, selective attachment_indices dedup, & link
         let full = EmailImportPayload {
             folder: "Receipts".to_string(),
             uid: 8,
@@ -2969,6 +2991,7 @@ enabled = true
                 "   ".to_string(),
             ],
             save_attachments: Some(false),
+            attachment_indices: Some(vec![2, 0, 2, 1]),
             link_to_id: Some(target_id),
             link_relation: Some("Evidence_For".to_string()),
             link_note: Some("  Ticket PDF ".to_string()),
@@ -2979,6 +3002,7 @@ enabled = true
         assert_eq!(req_full.title.as_deref(), Some("Flight Confirmation"));
         assert_eq!(req_full.tags, vec!["italy", "travel"]);
         assert_eq!(req_full.save_attachments, Some(false));
+        assert_eq!(req_full.attachment_indices, Some(vec![0, 1, 2]));
         assert_eq!(req_full.link_to_id, Some(target_id));
         assert_eq!(req_full.link_relation.as_deref(), Some("evidence_for"));
         assert_eq!(req_full.link_note.as_deref(), Some("Ticket PDF"));
@@ -2993,6 +3017,7 @@ enabled = true
             title: None,
             tags: vec![],
             save_attachments: None,
+            attachment_indices: None,
             link_to_id: None,
             link_relation: Some("evidence_for".to_string()),
             link_note: None,
@@ -3012,6 +3037,7 @@ enabled = true
             title: None,
             tags: vec![],
             save_attachments: None,
+            attachment_indices: None,
             link_to_id: None,
             link_relation: None,
             link_note: None,
@@ -3030,6 +3056,7 @@ enabled = true
             title: None,
             tags: vec![],
             save_attachments: None,
+            attachment_indices: None,
             link_to_id: Some(target_id),
             link_relation: Some("bad-dash".to_string()),
             link_note: None,
@@ -3048,6 +3075,7 @@ enabled = true
             title: None,
             tags: vec![],
             save_attachments: None,
+            attachment_indices: None,
             link_to_id: None,
             link_relation: None,
             link_note: None,
@@ -3055,6 +3083,74 @@ enabled = true
         };
         let Err(err) = parse_email_import_payload(source_id, &long_reason) else {
             anyhow::bail!("expected 400 for overlong reason");
+        };
+        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow::Result<()> {
+        let source_id = Uuid::now_v7();
+
+        // Explicit null deserializes to None (preserves save_attachments behavior)
+        let null_indices: EmailImportPayload = serde_json::from_str(
+            r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":null}"#,
+        )?;
+        let req_null = parse_email_import_payload(source_id, &null_indices)?;
+        assert!(req_null.attachment_indices.is_none());
+
+        // Explicit empty array deserializes to Some(vec![])
+        let empty_indices: EmailImportPayload = serde_json::from_str(
+            r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":[]}"#,
+        )?;
+        let req_empty = parse_email_import_payload(source_id, &empty_indices)?;
+        assert_eq!(req_empty.attachment_indices, Some(vec![]));
+
+        // Deduplicates indices in deterministic ascending order
+        let dup_indices: EmailImportPayload = serde_json::from_str(
+            r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":[3,1,3,0,1]}"#,
+        )?;
+        let req_dup = parse_email_import_payload(source_id, &dup_indices)?;
+        assert_eq!(req_dup.attachment_indices, Some(vec![0, 1, 3]));
+
+        // Exactly 64 entries is accepted
+        let at_limit = EmailImportPayload {
+            folder: "INBOX".to_string(),
+            uid: 1,
+            uidvalidity: 1,
+            space: None,
+            title: None,
+            tags: vec![],
+            save_attachments: None,
+            attachment_indices: Some((0..64).collect()),
+            link_to_id: None,
+            link_relation: None,
+            link_note: None,
+            reason: None,
+        };
+        let req_limit = parse_email_import_payload(source_id, &at_limit)?;
+        assert_eq!(
+            req_limit.attachment_indices.as_ref().map(Vec::len),
+            Some(64)
+        );
+
+        // > 64 entries is rejected with 400 Bad Request even if entries are duplicates
+        let over_limit = EmailImportPayload {
+            folder: "INBOX".to_string(),
+            uid: 1,
+            uidvalidity: 1,
+            space: None,
+            title: None,
+            tags: vec![],
+            save_attachments: None,
+            attachment_indices: Some(vec![0; 65]),
+            link_to_id: None,
+            link_relation: None,
+            link_note: None,
+            reason: None,
+        };
+        let Err(err) = parse_email_import_payload(source_id, &over_limit) else {
+            anyhow::bail!("expected 400 for > 64 attachment_indices");
         };
         assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
         Ok(())
