@@ -2,21 +2,21 @@
 
 Self-hosted personal and family knowledge base and document vault built on stock PostgreSQL 18.
 
-Keep passports, visas, taxes, leases, medical records, and selected emails in one database you control, with per-person access enforced by PostgreSQL Row-Level Security. Use it from a browser, from mobile and web AI apps over MCP, or directly with `psql`.
+Keep passports, visas, taxes, leases, medical records, and selected emails in one place you control, with per-person access enforced by PostgreSQL Row-Level Security. Everything goes through `lifecontext-mcp` - PostgreSQL stays private, while you and your AI clients connect through the Web Console or Remote MCP.
 
 ```text
-Browser (Web Console)     ---+
-AI apps (Remote MCP/OAuth) --+--> lifecontext-mcp ---> PostgreSQL 18 (RLS, search, vault)
-Local agents (psql)       --------------------------->   + local blob storage
+Browser (Web Console)    ---+
+AI clients (MCP / OAuth) ---+--> lifecontext-mcp ---> PostgreSQL 18 (RLS, search, vault)
+                                                  +-> local blob storage
 ```
 
 ## What it does
 
 - Stores Markdown documents with linear version history, links between related items, and built-in full-text + typo search (no vector DB or third-party extensions).
-- Keeps raw sensitive values (passport numbers, SSNs, policy IDs) in an audited vault separate from Markdown prose, alongside file scans and external Paperless/Immich references.
+- Keeps raw sensitive values (passport numbers, SSNs, policy IDs) in an audited vault separate from Markdown prose, alongside file scans in local blob storage.
 - Separates private notes from shared household or family circles using PostgreSQL Row-Level Security, with per-document ownership and read/write roles.
-- Includes a Web Console for browsing, searching, editing, revealing secrets, managing circles, and triaging IMAP inboxes to import only the emails and attachments worth keeping.
-- Exposes a Streamable HTTP MCP server with OAuth 2.1 for clients like Claude, ChatGPT, Grok, Gemini, and Cursor, while keeping direct SQL access first-class.
+- Includes a Web Console for browsing, searching, editing, revealing secrets, managing circles, and triaging IMAP emails and Paperless-ngx documents to import only what matters.
+- Exposes a Streamable HTTP MCP server with OAuth 2.1 for phone, web, and desktop AI clients (Claude, ChatGPT, Grok, Gemini, Cursor, and CLI agents).
 
 ## Quick Start
 
@@ -36,20 +36,16 @@ CREATE EXTENSION unaccent;
 cp .env.example .env    # set DATABASE_URL
 cargo migrate && cargo db-check
 
-# 3. Create per-user roles (edit docs/roles.sql first, run as postgres):
+# 3. Create per-user roles and proxy role (edit docs/roles.sql first, run as postgres):
 psql -d context -f docs/roles.sql
 ```
 
-From there, connect in whichever way fits your setup:
-
-- **Web Console & Remote MCP:** configure `lifecontext-mcp` using the examples in [deploy/](deploy/README.md), verify with `lifecontext-mcp doctor`, and run `lifecontext-mcp serve`. Prebuilt Linux binaries are on GitHub Releases, or build via [deploy/Dockerfile](deploy/Dockerfile).
-- **Direct SQL (local CLI agents):** connect `psql` as a per-user role (never `postgres` or `context`) and point your agent at [AGENTS.md](AGENTS.md).
+Then configure `lifecontext-mcp` from the templates in [deploy/](deploy/README.md), run `lifecontext-mcp doctor`, and start the server with `lifecontext-mcp serve` (prebuilt Linux binaries are on GitHub Releases, or build with [deploy/Dockerfile](deploy/Dockerfile)).
 
 ## Documentation
 
 | Doc | Covers |
 | --- | --- |
-| [AGENTS.md](AGENTS.md) | SQL playbook and rules for AI agents |
 | [docs/setup.md](docs/setup.md) | Bootstrap, roles, backups, tests, and server operations |
 | [docs/architecture.md](docs/architecture.md) | Schema, RLS model, versioning, search, and file storage |
 | [docs/rfc/0001-remote-mcp-server.md](docs/rfc/0001-remote-mcp-server.md) | Remote MCP server, OAuth 2.1 broker, and file gateway design |
