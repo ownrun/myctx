@@ -1,49 +1,38 @@
 use std::collections::HashMap;
-use std::io::{Cursor, ErrorKind};
+use std::io::Cursor;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use bytes::Bytes;
-use futures_util::stream;
-use lifecontext_core::config::{FilesConfig, RecipientPolicy, S3Credentials, S3StoreConfig};
+use lifecontext_core::config::{FilesConfig, S3Credentials, S3StoreConfig};
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::{
     BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult, BlobRangeStream,
     BlobRef, BlobStore, BlobStoreAdmin, BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
     LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex, lcb2_ciphertext_len,
 };
-use lifecontext_core::validated::{BlobId, StoreId, StoreName};
-use rand::Rng as _;
-use secrecy::{ExposeSecret as _, SecretString};
-use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
+use lifecontext_core::validated::{BlobId, StoreName};
+use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
-use tokio_util::io::StreamReader;
 use zeroize::Zeroizing;
 
 use crate::blob_store::encode_hex_lower;
 use crate::crypto::{
-    AuthenticatedLcb2Footer, Lcb2RangePlan, MAX_GEN_ENVELOPE_BYTES, ParsedIdentities,
-    StoreKeyRuntime, build_record_aad, decrypt_gen_kek_envelope, decrypt_lcb2_bytes,
-    decrypt_lcb2_record, derive_lcb2_stream_key, encrypt_lcb2_bytes, encrypt_lcb2_record,
-    open_lcb2_footer, plan_lcb2_range, seal_lcb2_footer,
+    AuthenticatedLcb2Footer, Lcb2RangePlan, StoreKeyRuntime, encrypt_lcb2_bytes, plan_lcb2_range,
+};
+use crate::encrypted_store::{
+    S3KeyEnvelopeBackend, extract_encrypted_blob_id, resolve_write_gen_kek,
+};
+pub use crate::lcb2_codec::VerifiedBlobReport;
+use crate::lcb2_codec::{
+    Lcb2StreamEncryptor, build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream,
+    open_and_validate_lcb2_footer, open_runtime_from_envelope_backend,
+    verify_lcb2_blob_with_footer,
 };
 use crate::s3::{CompletedPart, MAX_DELETE_OBJECTS_BATCH, PutCondition, S3Client, S3Error};
-
-/// Result of verifying an encrypted `LCB2` blob in S3 (`lifecontext-mcp verify-blobs`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedBlobReport {
-    pub blob_id: BlobId,
-    pub store_id: StoreId,
-    pub gen_id: u32,
-    pub plaintext_len: u64,
-    pub ciphertext_len: u64,
-    pub plaintext_sha256_hex: String,
-    pub full_payload_verified: bool,
-}
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) S3-compatible blob store.
 #[derive(Clone)]
@@ -131,62 +120,16 @@ impl S3BlobStore {
         credentials: &S3Credentials,
         identities_raw: &SecretString,
     ) -> Result<Self> {
-        let store_id = store_config.encryption.require_store_id()?;
-        let active_gen = store_config.encryption.require_active_gen()?;
-        if store_config.encryption.generations.is_empty() {
-            bail!("encrypted S3 store {store_name:?} must configure at least one generation");
-        }
-
-        let allow_legacy_classical =
-            store_config.encryption.recipient_policy == RecipientPolicy::LegacyReadOnly;
-        let identities =
-            ParsedIdentities::parse(identities_raw.expose_secret(), allow_legacy_classical)
-                .with_context(|| {
-                    format!("failed parsing age private identities for store {store_name:?}")
-                })?;
-        let loaded_identity_count = identities.len();
-
         let client = S3Client::new(&store_config, credentials)
             .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
-
-        let mut gen_keks = HashMap::with_capacity(store_config.encryption.generations.len());
-        for gen_cfg in &store_config.encryption.generations {
-            let key = store_config.gen_key_object_key(gen_cfg.id);
-            let resp = client.get_object(&key, None, None).await.with_context(|| {
-                format!(
-                    "failed fetching generation {} KEK envelope at s3://{}/{key} for store {store_name:?}",
-                    gen_cfg.id, store_config.bucket
-                )
-            })?;
-            let ct = resp
-                .into_bytes_bounded(MAX_GEN_ENVELOPE_BYTES)
-                .await
-                .with_context(|| {
-                    format!(
-                        "failed reading generation {} KEK envelope {key} for store {store_name:?}",
-                        gen_cfg.id
-                    )
-                })?;
-            let kek = decrypt_gen_kek_envelope(
-                &ct,
-                &identities,
-                store_id,
-                gen_cfg.id,
-                &gen_cfg.commitment,
-            )
-            .with_context(|| {
-                format!(
-                    "failed decrypting/verifying generation {} KEK envelope for store {store_name:?}",
-                    gen_cfg.id
-                )
-            })?;
-            gen_keks.insert(gen_cfg.id, kek);
-        }
-
-        // Drop and zeroize private age identities immediately after eager boot validation.
-        drop(identities);
-
-        let runtime = Arc::new(StoreKeyRuntime::new(store_id, active_gen, gen_keks)?);
+        let env_backend = S3KeyEnvelopeBackend::new(client.clone(), store_config.clone());
+        let (runtime, loaded_identity_count) = open_runtime_from_envelope_backend(
+            &store_name,
+            &store_config.encryption,
+            &env_backend,
+            identities_raw,
+        )
+        .await?;
         let upload_cutoff_bytes = store_config.effective_upload_cutoff_bytes(files_config);
         let chunks_per_part = store_config.effective_chunks_per_part(files_config);
 
@@ -200,6 +143,10 @@ impl S3BlobStore {
             loaded_identity_count,
             conditional_put_unsupported: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub fn key_envelope_backend(&self) -> S3KeyEnvelopeBackend {
+        S3KeyEnvelopeBackend::new(self.client.clone(), self.store_config.clone())
     }
 
     pub fn store_name(&self) -> &StoreName {
@@ -237,7 +184,7 @@ impl S3BlobStore {
     }
 
     /// Verify a single S3 blob's 160-byte EOF footer (and optionally every encrypted record +
-    /// whole-object SHA-256) for `lifecontext-mcp verify-blobs`.
+    /// whole-object SHA-256) in a single pass without redundant footer re-fetches.
     pub async fn verify_blob(
         &self,
         blob_id: BlobId,
@@ -245,65 +192,23 @@ impl S3BlobStore {
         expected_sha256: Option<&str>,
         headers_only: bool,
     ) -> Result<VerifiedBlobReport, AppError> {
-        if headers_only {
-            let (footer, _etag, total_ct_len, _lm) = self
-                .fetch_authenticated_footer(blob_id, expected_external_size, expected_sha256)
-                .await?;
-            return Ok(VerifiedBlobReport {
-                blob_id,
-                store_id: footer.header.store_id,
-                gen_id: footer.header.gen_id,
-                plaintext_len: footer.header.plaintext_len,
-                ciphertext_len: total_ct_len,
-                plaintext_sha256_hex: footer.plaintext_sha256_hex(),
-                full_payload_verified: false,
-            });
-        }
-
         let (footer, footer_etag, total_ct_len, _lm) = self
             .fetch_authenticated_footer(blob_id, expected_external_size, expected_sha256)
             .await?;
-        let plan = plan_lcb2_range(footer.header.plaintext_len, 0, None)
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("LCB2 plan error: {e}")))?;
-        let mut stream = self
-            .open_payload_stream_with_footer(blob_id, footer, footer_etag, plan, expected_sha256)
-            .await?;
 
-        let mut sink = [0u8; 64 * 1024];
-        let mut total_read = 0u64;
-        loop {
-            let n = stream.reader.read(&mut sink).await.map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("LCB2 verify stream failed: {e}"))
-            })?;
-            if n == 0 {
-                break;
-            }
-            total_read = total_read.saturating_add(n as u64);
-        }
-        if total_read != stream.total_size {
-            return Err(AppError::Internal(anyhow::anyhow!(
-                "LCB2 verify short read: got {total_read} bytes, expected {}",
-                stream.total_size
-            )));
-        }
-
-        // Re-fetch footer header metadata from authenticated stream fields
-        let (footer_meta, _, _, _) = self
-            .fetch_authenticated_footer(blob_id, Some(total_read), expected_sha256)
-            .await?;
-        Ok(VerifiedBlobReport {
+        verify_lcb2_blob_with_footer(
             blob_id,
-            store_id: footer_meta.header.store_id,
-            gen_id: footer_meta.header.gen_id,
-            plaintext_len: footer_meta.header.plaintext_len,
-            ciphertext_len: total_ct_len,
-            plaintext_sha256_hex: footer_meta.plaintext_sha256_hex(),
-            full_payload_verified: true,
-        })
+            footer,
+            total_ct_len,
+            expected_sha256,
+            headers_only,
+            |plan| async move { self.fetch_payload_reader(blob_id, &footer_etag, plan).await },
+        )
+        .await
     }
 
     fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, AppError> {
-        extract_blob_id_for(&self.store_name, blob_ref)
+        extract_encrypted_blob_id(&self.store_name, blob_ref)
     }
 
     async fn fetch_authenticated_footer(
@@ -402,73 +307,30 @@ impl S3BlobStore {
             )));
         }
 
-        let footer = open_lcb2_footer(&footer_bytes, &self.runtime, blob_id).map_err(|e| {
-            tracing::error!(store = %self.store_name, blob_id = %blob_id, error = %e, "LCB2 EOF footer authentication failed");
-            AppError::Internal(anyhow::anyhow!("LCB2 EOF footer authentication failed: {e}"))
-        })?;
-
-        let computed_ct_len =
-            lcb2_ciphertext_len(footer.header.plaintext_len).ok_or_else(|| {
-                AppError::Internal(anyhow::anyhow!(
-                    "LCB2 footer plaintext_len overflow for {key}"
-                ))
-            })?;
-        if total_ct_len != computed_ct_len {
-            tracing::error!(
-                store = %self.store_name,
-                blob_id = %blob_id,
-                total_ct_len,
-                computed_ct_len,
-                "LCB2 ciphertext length bijection failed"
-            );
-            return Err(AppError::Internal(anyhow::anyhow!(
-                "LCB2 object length {total_ct_len} does not match authenticated plaintext_len {} (expected {computed_ct_len})",
-                footer.header.plaintext_len
-            )));
-        }
-        if let Some(exp_pt_len) = expected_external_size
-            && footer.header.plaintext_len != exp_pt_len
-        {
-            tracing::error!(
-                store = %self.store_name,
-                blob_id = %blob_id,
-                footer_pt_len = footer.header.plaintext_len,
-                expected_pt_len = exp_pt_len,
-                "LCB2 footer plaintext_len mismatch against vault.files.external_size_bytes"
-            );
-            return Err(AppError::Internal(anyhow::anyhow!(
-                "LCB2 plaintext_len mismatch"
-            )));
-        }
-        if let Some(exp_sha) = expected_sha256
-            && !footer.matches_sha256_hex(exp_sha)
-        {
-            tracing::error!(
-                store = %self.store_name,
-                blob_id = %blob_id,
-                "LCB2 footer plaintext_sha256 mismatch against vault.files.checksum"
-            );
-            return Err(AppError::Internal(anyhow::anyhow!(
-                "LCB2 plaintext_sha256 mismatch against expected checksum"
-            )));
-        }
+        let footer = open_and_validate_lcb2_footer(
+            &footer_bytes,
+            &self.runtime,
+            &self.store_name,
+            blob_id,
+            total_ct_len,
+            expected_external_size,
+            expected_sha256,
+        )?;
 
         Ok((footer, footer_etag, total_ct_len, modified_at))
     }
 
-    async fn open_payload_stream_with_footer(
+    async fn fetch_payload_reader(
         &self,
         blob_id: BlobId,
-        footer: AuthenticatedLcb2Footer,
-        footer_etag: String,
+        footer_etag: &str,
         plan: Lcb2RangePlan,
-        expected_sha256: Option<&str>,
-    ) -> Result<BlobRangeStream, AppError> {
+    ) -> Result<Pin<Box<dyn AsyncRead + Send>>, AppError> {
         let key = self.store_config.blob_object_key(blob_id);
         let payload_range = format!("bytes={}-{}", plan.ct_start, plan.ct_end);
         let resp = match self
             .client
-            .get_object(&key, Some(&payload_range), Some(&footer_etag))
+            .get_object(&key, Some(&payload_range), Some(footer_etag))
             .await
         {
             Ok(r) => r,
@@ -513,197 +375,21 @@ impl S3BlobStore {
             )));
         }
 
-        let stream_key = derive_lcb2_stream_key(&footer.per_blob_dek, blob_id);
-        let store_id = footer.header.store_id;
-        let gen_id = footer.header.gen_id;
+        Ok(resp.into_async_read())
+    }
 
-        // 0-byte file: eagerly authenticate the 40-byte final record + empty SHA-256 before returning 200
-        if plan.plaintext_len == 0 {
-            let rec = resp
-                .into_bytes_bounded(plan.last_rec_len)
-                .await
-                .map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!("failed reading 0-byte LCB2 record: {e}"))
-                })?;
-            if rec.len() != plan.last_rec_len {
-                return Err(AppError::Internal(anyhow::anyhow!(
-                    "0-byte LCB2 record truncated"
-                )));
-            }
-            let aad = build_record_aad(store_id, gen_id, blob_id, 0, true);
-            let pt = decrypt_lcb2_record(&stream_key, &aad, &rec).map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("0-byte LCB2 record auth failed: {e}"))
-            })?;
-            if !pt.is_empty() {
-                return Err(AppError::Internal(anyhow::anyhow!(
-                    "0-byte LCB2 record decrypted to non-empty plaintext"
-                )));
-            }
-            let empty_sha: [u8; 32] = Sha256::digest([]).into();
-            if !bool::from(empty_sha.ct_eq(&footer.plaintext_sha256)) {
-                return Err(AppError::Internal(anyhow::anyhow!(
-                    "0-byte LCB2 footer SHA-256 mismatch"
-                )));
-            }
-            if let Some(exp_sha) = expected_sha256 {
-                let empty_hex = encode_hex_lower(&empty_sha);
-                if !bool::from(empty_hex.as_bytes().ct_eq(exp_sha.as_bytes())) {
-                    return Err(AppError::Internal(anyhow::anyhow!(
-                        "0-byte LCB2 expected checksum mismatch"
-                    )));
-                }
-            }
-            return Ok(BlobRangeStream {
-                reader: Box::pin(Cursor::new(Vec::new())),
-                total_size: 0,
-                start: 0,
-                end_inclusive: 0,
-                content_length: 0,
-            });
-        }
-
-        let state = Lcb2StreamDecryptState {
-            upstream: resp.into_async_read(),
-            stream_key,
-            store_id,
-            gen_id,
-            blob_id,
-            plan,
-            next_idx: plan.c_first,
-            bytes_read_ct: 0,
-            full_span_hasher: if plan.is_full_span {
-                Some(Sha256::new())
-            } else {
-                None
-            },
-            expected_footer_sha256: footer.plaintext_sha256,
-            expected_external_sha256: expected_sha256.map(str::to_string),
-            rec_buf: vec![0u8; LCB2_FULL_RECORD_BYTES as usize],
-            done: false,
-        };
-
-        let chunk_stream = stream::try_unfold(state, |mut st| async move {
-            if st.done || st.next_idx > st.plan.c_last {
-                return Ok(None);
-            }
-
-            let idx = st.next_idx;
-            st.next_idx += 1;
-            let is_final = idx + 1 == st.plan.num_chunks;
-            let rec_len = st.plan.record_len(idx);
-            let chunk_idx_u32 = u32::try_from(idx).map_err(|_| {
-                std::io::Error::new(ErrorKind::InvalidData, "LCB2 chunk_idx exceeds u32::MAX")
-            })?;
-
-            st.upstream
-                .read_exact(&mut st.rec_buf[..rec_len])
-                .await
-                .map_err(|e| {
-                    std::io::Error::new(
-                        ErrorKind::UnexpectedEof,
-                        format!("truncated LCB2 record {idx}: {e}"),
-                    )
-                })?;
-            st.bytes_read_ct = st.bytes_read_ct.saturating_add(rec_len as u64);
-
-            let aad = build_record_aad(st.store_id, st.gen_id, st.blob_id, chunk_idx_u32, is_final);
-            let pt =
-                decrypt_lcb2_record(&st.stream_key, &aad, &st.rec_buf[..rec_len]).map_err(|e| {
-                    tracing::error!(
-                        blob_id = %st.blob_id,
-                        chunk_idx = idx,
-                        error = %e,
-                        "LCB2 streaming record authentication failed"
-                    );
-                    std::io::Error::new(
-                        ErrorKind::InvalidData,
-                        format!("LCB2 record {idx} authentication failed"),
-                    )
-                })?;
-
-            // On last record of requested span, ensure upstream has exact byte count (no trailing junk)
-            if idx == st.plan.c_last {
-                if st.bytes_read_ct != st.plan.expected_payload_bytes() {
-                    return Err(std::io::Error::new(
-                        ErrorKind::InvalidData,
-                        "LCB2 upstream ciphertext byte count mismatch",
-                    ));
-                }
-                let mut extra = [0u8; 1];
-                let trailing = st.upstream.read(&mut extra).await?;
-                if trailing != 0 {
-                    return Err(std::io::Error::new(
-                        ErrorKind::InvalidData,
-                        "LCB2 upstream payload contained unexpected trailing bytes",
-                    ));
-                }
-                st.done = true;
-            }
-
-            // Full-span SHA-256 verification: hold back the final plaintext record until
-            // whole-object SHA-256 matches BOTH footer.plaintext_sha256 AND expected_sha256!
-            if let Some(ref mut hasher) = st.full_span_hasher {
-                hasher.update(&pt);
-                if idx == st.plan.c_last {
-                    let computed: [u8; 32] = hasher.finalize_reset().into();
-                    if !bool::from(computed.ct_eq(&st.expected_footer_sha256)) {
-                        tracing::error!(
-                            blob_id = %st.blob_id,
-                            "CRITICAL: LCB2 full-span SHA-256 mismatch against authenticated EOF footer; aborting stream short of Content-Length"
-                        );
-                        return Err(std::io::Error::new(
-                            ErrorKind::InvalidData,
-                            "LCB2 full-span plaintext SHA-256 mismatch against EOF footer",
-                        ));
-                    }
-                    if let Some(ref exp_hex) = st.expected_external_sha256 {
-                        let computed_hex = encode_hex_lower(&computed);
-                        if !bool::from(computed_hex.as_bytes().ct_eq(exp_hex.as_bytes())) {
-                            tracing::error!(
-                                blob_id = %st.blob_id,
-                                "CRITICAL: LCB2 full-span SHA-256 mismatch against expected checksum; aborting stream short of Content-Length"
-                            );
-                            return Err(std::io::Error::new(
-                                ErrorKind::InvalidData,
-                                "LCB2 full-span plaintext SHA-256 mismatch against expected checksum",
-                            ));
-                        }
-                    }
-                }
-            }
-
-            let lo = if idx == st.plan.c_first {
-                st.plan.skip_first
-            } else {
-                0
-            };
-            let hi = if idx == st.plan.c_last {
-                st.plan.take_last
-            } else {
-                pt.len()
-            };
-            if lo > hi || hi > pt.len() {
-                return Err(std::io::Error::new(
-                    ErrorKind::InvalidData,
-                    "LCB2 decrypted record length inconsistent with range slice",
-                ));
-            }
-            let out = if lo == 0 && hi == pt.len() {
-                Bytes::from(pt)
-            } else {
-                Bytes::copy_from_slice(&pt[lo..hi])
-            };
-            Ok(Some((out, st)))
-        });
-
-        let reader = StreamReader::new(Box::pin(chunk_stream));
-        Ok(BlobRangeStream {
-            reader: Box::pin(reader),
-            total_size: plan.plaintext_len,
-            start: plan.start,
-            end_inclusive: plan.end_inclusive,
-            content_length: plan.content_length,
-        })
+    async fn open_payload_stream_with_footer(
+        &self,
+        blob_id: BlobId,
+        footer: AuthenticatedLcb2Footer,
+        footer_etag: String,
+        plan: Lcb2RangePlan,
+        expected_sha256: Option<&str>,
+    ) -> Result<BlobRangeStream, AppError> {
+        let upstream = self
+            .fetch_payload_reader(blob_id, &footer_etag, plan)
+            .await?;
+        build_lcb2_decrypt_stream(upstream, blob_id, footer, plan, expected_sha256).await
     }
 
     /// Encrypt and upload a stream explicitly under `target_gen_id` (which must be loaded in this
@@ -717,20 +403,13 @@ impl S3BlobStore {
         max_bytes: u64,
         target_gen_id: u32,
     ) -> Result<BlobPutResult, AppError> {
-        if self.store_config.encryption.recipient_policy == RecipientPolicy::LegacyReadOnly {
-            return Err(AppError::Forbidden(format!(
-                "S3 store {:?} is legacy-read-only and cannot accept writes.",
-                self.store_name
-            )));
-        }
-        let Some(gen_kek_ref) = self.runtime.gen_kek(target_gen_id) else {
-            return Err(AppError::BadRequest(format!(
-                "Generation {target_gen_id} is not loaded in S3 store {:?}.",
-                self.store_name
-            )));
-        };
-        let gen_kek = Zeroizing::new(*gen_kek_ref);
-        self.put_with_resolved_gen(reader, max_bytes, target_gen_id, gen_kek)
+        let (gen_id, gen_kek) = resolve_write_gen_kek(
+            &self.store_name,
+            self.store_config.encryption.recipient_policy,
+            &self.runtime,
+            Some(target_gen_id),
+        )?;
+        self.put_with_resolved_gen(reader, max_bytes, gen_id, gen_kek)
             .await
     }
 
@@ -854,7 +533,7 @@ impl S3BlobStore {
     #[allow(clippy::too_many_arguments)]
     async fn put_multipart_streaming(
         &self,
-        mut reader: Pin<Box<dyn AsyncRead + Send>>,
+        reader: Pin<Box<dyn AsyncRead + Send>>,
         mut pending: Vec<u8>,
         max_bytes: u64,
         blob_id: BlobId,
@@ -885,15 +564,11 @@ impl S3BlobStore {
             ));
         }
 
-        let part_pt_bytes = usize::try_from(k * LCB2_CHUNK_BYTES).map_err(|_| {
+        let part_ct_target = usize::try_from(k * LCB2_FULL_RECORD_BYTES).map_err(|_| {
             AppError::PayloadTooLarge(
                 "Configured multipart part size exceeds platform usize.".into(),
             )
         })?;
-
-        let mut per_blob_dek = Zeroizing::new([0u8; 32]);
-        rand::rng().fill_bytes(&mut *per_blob_dek);
-        let stream_key = derive_lcb2_stream_key(&per_blob_dek, blob_id);
 
         let upload_id = self
             .client
@@ -906,79 +581,48 @@ impl S3BlobStore {
             MultipartAbortGuard::new(self.client.clone(), key.clone(), upload_id.clone());
 
         let result: Result<BlobPutResult, AppError> = async {
-            let mut total_pt_len = pending.len() as u64;
-            let mut eof = false;
-            let mut next_chunk_idx = 0u32;
+            let mut encryptor = Lcb2StreamEncryptor::new(
+                store_id,
+                gen_id,
+                Zeroizing::new(*gen_kek),
+                blob_id,
+                max_bytes,
+            );
+            let mut part_ct = Vec::with_capacity(part_ct_target + LCB2_FULL_RECORD_BYTES as usize);
             let mut part_number = 1u32;
-            let mut hasher = Sha256::new();
             let mut completed_parts: Vec<CompletedPart> = Vec::new();
-            let mut total_ct_len = 0u64;
             let mut read_scratch = vec![0u8; 64 * 1024];
 
+            let mut combined = Cursor::new(std::mem::take(&mut pending)).chain(reader);
             loop {
-                // Fill pending up to `part_pt_bytes + 1` (1-byte lookahead proves whether another part follows)
-                while !eof && pending.len() <= part_pt_bytes {
-                    let want = (part_pt_bytes + 1 - pending.len()).min(read_scratch.len());
-                    let n = reader
-                        .read(&mut read_scratch[..want])
-                        .await
-                        .map_err(AppError::Io)?;
-                    if n == 0 {
-                        eof = true;
-                        break;
-                    }
-                    total_pt_len = total_pt_len.checked_add(n as u64).ok_or_else(|| {
-                        AppError::PayloadTooLarge("File exceeds maximum size.".to_string())
-                    })?;
-                    if total_pt_len > max_bytes {
-                        return Err(AppError::PayloadTooLarge(format!(
-                            "File exceeds maximum allowed size of {max_bytes} bytes."
-                        )));
-                    }
-                    let ct_so_far = lcb2_ciphertext_len(total_pt_len).ok_or_else(|| {
+                let n = combined
+                    .read(&mut read_scratch)
+                    .await
+                    .map_err(AppError::Io)?;
+                if n == 0 {
+                    break;
+                }
+                encryptor.push_plaintext(&read_scratch[..n], &mut part_ct)?;
+                let ct_so_far =
+                    lcb2_ciphertext_len(encryptor.plaintext_len()).ok_or_else(|| {
                         AppError::PayloadTooLarge("File exceeds LCB2 maximum size.".to_string())
                     })?;
-                    if ct_so_far > self.store_config.provider_max_object_bytes {
-                        return Err(AppError::PayloadTooLarge(
-                            "Encrypted file exceeds S3 provider maximum object size.".to_string(),
-                        ));
-                    }
-                    pending.extend_from_slice(&read_scratch[..n]);
+                if ct_so_far > self.store_config.provider_max_object_bytes {
+                    return Err(AppError::PayloadTooLarge(
+                        "Encrypted file exceeds S3 provider maximum object size.".to_string(),
+                    ));
                 }
-
-                if pending.len() > part_pt_bytes {
-                    // Non-final part: encrypt EXACT `K` full 1 MiB records (`K * 1_048_616` B)
+                while part_ct.len() >= part_ct_target {
                     if part_number >= 10_000 {
                         return Err(AppError::PayloadTooLarge(
                             "Upload exceeds S3 10,000 multipart part limit.".to_string(),
                         ));
                     }
-                    let remainder = pending.split_off(part_pt_bytes);
-                    let part_pt = std::mem::replace(&mut pending, remainder);
-
-                    let expected_part_ct = (k * LCB2_FULL_RECORD_BYTES) as usize;
-                    let mut part_ct = Vec::with_capacity(expected_part_ct);
-                    for chunk_slice in part_pt.chunks(LCB2_CHUNK_BYTES as usize) {
-                        hasher.update(chunk_slice);
-                        let aad =
-                            build_record_aad(store_id, gen_id, blob_id, next_chunk_idx, false);
-                        let rec =
-                            encrypt_lcb2_record(&stream_key, &aad, chunk_slice).map_err(|e| {
-                                AppError::Internal(anyhow::anyhow!(
-                                    "LCB2 record encryption failed: {e}"
-                                ))
-                            })?;
-                        part_ct.extend_from_slice(&rec);
-                        next_chunk_idx = next_chunk_idx.checked_add(1).ok_or_else(|| {
-                            AppError::PayloadTooLarge("LCB2 chunk index overflow.".to_string())
-                        })?;
-                    }
-                    debug_assert_eq!(part_ct.len(), expected_part_ct);
-                    total_ct_len = total_ct_len.saturating_add(part_ct.len() as u64);
-
+                    let rest = part_ct.split_off(part_ct_target);
+                    let to_upload = std::mem::replace(&mut part_ct, rest);
                     let completed = self
                         .client
-                        .upload_part(&key, &upload_id, part_number, Bytes::from(part_ct))
+                        .upload_part(&key, &upload_id, part_number, Bytes::from(to_upload))
                         .await
                         .map_err(|e| {
                             AppError::Internal(anyhow::anyhow!(
@@ -987,90 +631,48 @@ impl S3BlobStore {
                         })?;
                     completed_parts.push(completed);
                     part_number += 1;
-                } else {
-                    // Final part (`eof == true` and `1 <= pending.len() <= part_pt_bytes`)
-                    if pending.is_empty() {
-                        return Err(AppError::Internal(anyhow::anyhow!(
-                            "unexpected empty final multipart buffer"
-                        )));
-                    }
-                    let chunk_count = pending.len().div_ceil(LCB2_CHUNK_BYTES as usize);
-                    let mut part_ct = Vec::with_capacity(
-                        pending.len() + chunk_count * 40 + LCB2_FOOTER_BYTES as usize,
-                    );
-                    let mut chunks_iter = pending.chunks(LCB2_CHUNK_BYTES as usize).peekable();
-                    while let Some(chunk_slice) = chunks_iter.next() {
-                        let is_final = chunks_iter.peek().is_none();
-                        hasher.update(chunk_slice);
-                        let aad =
-                            build_record_aad(store_id, gen_id, blob_id, next_chunk_idx, is_final);
-                        let rec =
-                            encrypt_lcb2_record(&stream_key, &aad, chunk_slice).map_err(|e| {
-                                AppError::Internal(anyhow::anyhow!(
-                                    "LCB2 final record encryption failed: {e}"
-                                ))
-                            })?;
-                        part_ct.extend_from_slice(&rec);
-                        if !is_final {
-                            next_chunk_idx = next_chunk_idx.checked_add(1).ok_or_else(|| {
-                                AppError::PayloadTooLarge("LCB2 chunk index overflow.".to_string())
-                            })?;
-                        }
-                    }
-
-                    let plaintext_sha256: [u8; 32] = hasher.finalize().into();
-                    let footer = seal_lcb2_footer(
-                        gen_kek,
-                        store_id,
-                        gen_id,
-                        blob_id,
-                        total_pt_len,
-                        &per_blob_dek,
-                        &plaintext_sha256,
-                    )
-                    .map_err(|e| {
-                        AppError::Internal(anyhow::anyhow!("LCB2 EOF footer seal failed: {e}"))
-                    })?;
-                    part_ct.extend_from_slice(&footer);
-                    total_ct_len = total_ct_len.saturating_add(part_ct.len() as u64);
-
-                    if total_ct_len > self.store_config.provider_max_object_bytes {
-                        return Err(AppError::PayloadTooLarge(
-                            "Encrypted file exceeds S3 provider maximum object size.".to_string(),
-                        ));
-                    }
-
-                    let completed = self
-                        .client
-                        .upload_part(&key, &upload_id, part_number, Bytes::from(part_ct))
-                        .await
-                        .map_err(|e| {
-                            AppError::Internal(anyhow::anyhow!(
-                                "S3 final UploadPart {part_number} failed: {e}"
-                            ))
-                        })?;
-                    completed_parts.push(completed);
-
-                    self.client
-                        .complete_multipart_upload(&key, &upload_id, &completed_parts)
-                        .await
-                        .map_err(|e| {
-                            AppError::Internal(anyhow::anyhow!(
-                                "S3 CompleteMultipartUpload failed: {e}"
-                            ))
-                        })?;
-
-                    return Ok(BlobPutResult {
-                        blob_ref: BlobRef::StoreV1 {
-                            store: self.store_name.clone(),
-                            blob_id,
-                        },
-                        sha256_hex: encode_hex_lower(&plaintext_sha256),
-                        size_bytes: total_pt_len,
-                        stored_size_bytes: Some(total_ct_len),
-                    });
                 }
             }
+
+            let summary = encryptor.finish(&mut part_ct)?;
+            if summary.ciphertext_len > self.store_config.provider_max_object_bytes {
+                return Err(AppError::PayloadTooLarge(
+                    "Encrypted file exceeds S3 provider maximum object size.".to_string(),
+                ));
+            }
+            if part_ct.is_empty() {
+                return Err(AppError::Internal(anyhow::anyhow!(
+                    "unexpected empty final multipart buffer"
+                )));
+            }
+
+            let completed = self
+                .client
+                .upload_part(&key, &upload_id, part_number, Bytes::from(part_ct))
+                .await
+                .map_err(|e| {
+                    AppError::Internal(anyhow::anyhow!(
+                        "S3 final UploadPart {part_number} failed: {e}"
+                    ))
+                })?;
+            completed_parts.push(completed);
+
+            self.client
+                .complete_multipart_upload(&key, &upload_id, &completed_parts)
+                .await
+                .map_err(|e| {
+                    AppError::Internal(anyhow::anyhow!("S3 CompleteMultipartUpload failed: {e}"))
+                })?;
+
+            Ok(BlobPutResult {
+                blob_ref: BlobRef::StoreV1 {
+                    store: self.store_name.clone(),
+                    blob_id,
+                },
+                sha256_hex: summary.plaintext_sha256_hex,
+                size_bytes: summary.plaintext_len,
+                stored_size_bytes: Some(summary.ciphertext_len),
+            })
         }
         .await;
 
@@ -1087,22 +689,6 @@ impl S3BlobStore {
     }
 }
 
-struct Lcb2StreamDecryptState {
-    upstream: Pin<Box<dyn AsyncRead + Send>>,
-    stream_key: Zeroizing<[u8; 32]>,
-    store_id: StoreId,
-    gen_id: u32,
-    blob_id: BlobId,
-    plan: Lcb2RangePlan,
-    next_idx: u64,
-    bytes_read_ct: u64,
-    full_span_hasher: Option<Sha256>,
-    expected_footer_sha256: [u8; 32],
-    expected_external_sha256: Option<String>,
-    rec_buf: Vec<u8>,
-    done: bool,
-}
-
 impl BlobStore for S3BlobStore {
     fn put(
         &self,
@@ -1110,15 +696,12 @@ impl BlobStore for S3BlobStore {
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<BlobPutResult, AppError>> {
         Box::pin(async move {
-            if self.store_config.encryption.recipient_policy == RecipientPolicy::LegacyReadOnly {
-                return Err(AppError::Forbidden(format!(
-                    "S3 store {:?} is legacy-read-only and cannot accept writes.",
-                    self.store_name
-                )));
-            }
-            let (gen_id, gen_kek_ref) =
-                self.runtime.active_gen_kek().map_err(AppError::Internal)?;
-            let gen_kek = Zeroizing::new(*gen_kek_ref);
+            let (gen_id, gen_kek) = resolve_write_gen_kek(
+                &self.store_name,
+                self.store_config.encryption.recipient_policy,
+                &self.runtime,
+                None,
+            )?;
             self.put_with_resolved_gen(reader, max_bytes, gen_id, gen_kek)
                 .await
         })
@@ -1164,32 +747,14 @@ impl BlobStore for S3BlobStore {
                         "S3 single-trip GET read failed for {key}: {e}"
                     ))
                 })?;
-                let (plaintext, footer) = decrypt_lcb2_bytes(
+                return decrypt_small_lcb2_to_range_stream(
                     &ct,
                     &self.runtime,
+                    &self.store_name,
                     blob_id,
                     Some(exp_pt_len),
                     expected_sha256.as_deref(),
-                )
-                .map_err(|e| {
-                    tracing::error!(
-                        store = %self.store_name,
-                        blob_id = %blob_id,
-                        error = %e,
-                        "LCB2 small-object single-trip authentication failed"
-                    );
-                    AppError::Internal(anyhow::anyhow!("LCB2 authentication failed: {e}"))
-                })?;
-
-                let total_size = footer.header.plaintext_len;
-                let end_out = if total_size == 0 { 0 } else { total_size - 1 };
-                return Ok(BlobRangeStream {
-                    reader: Box::pin(Cursor::new(plaintext)),
-                    total_size,
-                    start: 0,
-                    end_inclusive: end_out,
-                    content_length: total_size,
-                });
+                );
             }
 
             let (footer, footer_etag, _total_ct_len, _lm) = self
@@ -1322,18 +887,6 @@ fn blobs_list_prefix_for(store_config: &S3StoreConfig) -> String {
     format!("{base}/")
 }
 
-fn extract_blob_id_for(store_name: &StoreName, blob_ref: &BlobRef) -> Result<BlobId, AppError> {
-    match blob_ref {
-        BlobRef::StoreV1 { store, blob_id } if store == store_name => Ok(*blob_id),
-        BlobRef::StoreV1 { store, .. } => Err(AppError::BadRequest(format!(
-            "Blob reference belongs to store {store:?}, not {store_name:?}."
-        ))),
-        BlobRef::LocalSha256(_) => Err(AppError::BadRequest(format!(
-            "Local sha256 blob reference cannot be served by S3 store {store_name:?}."
-        ))),
-    }
-}
-
 async fn s3_list_blobs_page(
     client: &S3Client,
     store_name: &StoreName,
@@ -1360,9 +913,7 @@ async fn s3_list_blobs_page(
         let Ok(blob_id) = BlobId::parse_canonical(parts[2]) else {
             continue;
         };
-        let bytes = blob_id.as_bytes();
-        let expected_hh = format!("{:02x}", bytes[14]);
-        let expected_jj = format!("{:02x}", bytes[15]);
+        let (expected_hh, expected_jj) = blob_id.shard_components();
         if parts[0] != expected_hh || parts[1] != expected_jj {
             continue;
         }
@@ -1392,7 +943,7 @@ async fn s3_delete_blobs_batch(
     let mut key_to_ref: HashMap<String, BlobRef> = HashMap::with_capacity(blobs.len());
     let mut keys: Vec<String> = Vec::with_capacity(blobs.len());
     for b in blobs {
-        let blob_id = extract_blob_id_for(store_name, b)?;
+        let blob_id = extract_encrypted_blob_id(store_name, b)?;
         let key = store_config.blob_object_key(blob_id);
         if key_to_ref.insert(key.clone(), b.clone()).is_none() {
             keys.push(key);
@@ -1498,6 +1049,7 @@ impl BlobStoreAdmin for S3BlobStore {
 mod tests {
     use std::io::Cursor;
 
+    use anyhow::bail;
     use lifecontext_core::config::{
         DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
@@ -1505,72 +1057,28 @@ mod tests {
         StoreEncryptionConfig,
     };
     use lifecontext_core::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
+    use secrecy::ExposeSecret as _;
 
     use super::*;
     use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use crate::mock_s3::MockS3Server;
+    use crate::test_helpers::TestS3Fixture;
 
     async fn setup_s3_store(
         upload_cutoff_bytes: u64,
         chunks_per_part: u32,
         min_mock_part_bytes: usize,
     ) -> Result<(MockS3Server, S3BlobStore)> {
-        let mock =
-            MockS3Server::start_with_min_part_bytes("lifecontext-blobs", min_mock_part_bytes)
-                .await?;
-        let pq_id = age::pq::Identity::generate();
-        let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-        let store_id = StoreId::now_v7();
-        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-        let env_ct = encrypt_gen_kek_envelope(
-            &env,
-            std::slice::from_ref(&recipient),
-            RecipientPolicy::PqRequired,
-        )?;
-
-        let store_name = StoreName::try_new("myb2")?;
-        let store_cfg = S3StoreConfig {
-            endpoint: mock.endpoint(),
-            region: S3Region::try_new("auto")?,
-            bucket: S3Bucket::try_new(mock.bucket())?,
-            prefix: S3Prefix::try_new("prod")?,
-            path_style: true,
-            allow_insecure_http: true,
-            upload_cutoff_bytes: Some(upload_cutoff_bytes),
-            chunks_per_part: Some(chunks_per_part),
-            provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-            provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-            sse: S3SseMode::None,
-            request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
-            connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
-            encryption: StoreEncryptionConfig {
-                mode: EncryptionMode::Encrypted,
-                store_id: Some(store_id),
-                recipient_policy: RecipientPolicy::PqRequired,
-                active_gen: Some(1),
-                min_next_gen: Some(2),
-                generations: vec![GenerationConfig { id: 1, commitment }],
-                recipients: vec![recipient],
-            },
-        };
-        let creds = S3Credentials {
-            access_key_id: SecretString::from("AKIA_TEST".to_string()),
-            access_key_id_path: None,
-            secret_access_key: SecretString::from("SECRET_TEST".to_string()),
-            secret_access_key_path: None,
-            session_token: None,
-            session_token_path: None,
-        };
-
-        // Upload gen-1.age into mock S3 before opening store
-        let gen_key = store_cfg.gen_key_object_key(1);
-        mock.put_raw_object(&gen_key, env_ct);
-
-        let files_cfg = FilesConfig::default();
-        let identities_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
-        let store =
-            S3BlobStore::open(store_name, store_cfg, &files_cfg, &creds, &identities_raw).await?;
-        Ok((mock, store))
+        let fx = TestS3Fixture::open_new(
+            "lifecontext-blobs",
+            "myb2",
+            "prod",
+            upload_cutoff_bytes,
+            chunks_per_part,
+            min_mock_part_bytes,
+        )
+        .await?;
+        Ok((fx.mock, fx.store))
     }
 
     #[tokio::test]
@@ -1628,16 +1136,25 @@ mod tests {
             .context("blob stat must be Some")?;
         assert_eq!(meta.size_bytes, payload.len() as u64);
 
-        // verify_blob headers-only and full
+        // verify_blob headers-only (1 request) and full (exactly 2 requests: 1 footer + 1 payload, no redundant 2nd footer fetch)
+        mock.reset_request_count();
         let hdr_rep = store
             .verify_blob(*blob_id, Some(put.size_bytes), Some(&put.sha256_hex), true)
             .await?;
         assert!(!hdr_rep.full_payload_verified);
         assert_eq!(hdr_rep.gen_id, 1);
+        assert_eq!(mock.request_count(), 1);
+
+        mock.reset_request_count();
         let full_rep = store
             .verify_blob(*blob_id, Some(put.size_bytes), Some(&put.sha256_hex), false)
             .await?;
         assert!(full_rep.full_payload_verified);
+        assert_eq!(
+            mock.request_count(),
+            2,
+            "verify_blob full must make exactly 2 GETs (footer + payload), never a redundant second footer fetch"
+        );
 
         // list_page strictly scoped to blobs/ (never includes keys/gen-1.age!)
         let page = store.list_page(None, 100).await?;
@@ -1976,6 +1493,105 @@ mod tests {
             .err()
             .context("LegacyReadOnly store must reject put_with_gen")?;
         assert!(matches!(ro_err, AppError::Forbidden(_)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn s3_runtime_open_succeeds_without_envelope_etag_while_cas_replace_requires_etag()
+    -> Result<()> {
+        use axum::Router;
+        use axum::http::StatusCode;
+        use axum::routing::get;
+
+        use crate::encrypted_store::{EnvelopeVersion, KeyEnvelopeBackend as _};
+
+        let pq_id = age::pq::Identity::generate();
+        let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
+        let store_id = StoreId::now_v7();
+        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
+        let env_ct = encrypt_gen_kek_envelope(
+            &env,
+            std::slice::from_ref(&recipient),
+            RecipientPolicy::PqRequired,
+        )?;
+        let env_ct_for_srv = env_ct.clone();
+
+        // Minimal HTTP server returning 200 OK for `gen-1.age` WITHOUT an `ETag` header.
+        let app = Router::new().route(
+            "/noetag-bucket/prod/keys/gen-1.age",
+            get(move || {
+                let body = env_ct_for_srv.clone();
+                async move { (StatusCode::OK, body) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let store_name = StoreName::try_new("noetag")?;
+        let store_cfg = S3StoreConfig {
+            endpoint: format!("http://{addr}"),
+            region: S3Region::try_new("auto")?,
+            bucket: S3Bucket::try_new("noetag-bucket")?,
+            prefix: S3Prefix::try_new("prod")?,
+            path_style: true,
+            allow_insecure_http: true,
+            upload_cutoff_bytes: Some(1024 * 1024),
+            chunks_per_part: Some(5),
+            provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
+            provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+            sse: S3SseMode::None,
+            request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
+            connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+            encryption: StoreEncryptionConfig {
+                mode: EncryptionMode::Encrypted,
+                store_id: Some(store_id),
+                recipient_policy: RecipientPolicy::PqRequired,
+                active_gen: Some(1),
+                min_next_gen: Some(2),
+                generations: vec![GenerationConfig { id: 1, commitment }],
+                recipients: vec![recipient],
+            },
+        };
+        let creds = S3Credentials {
+            access_key_id: SecretString::from("AKIA_NOETAG".to_string()),
+            access_key_id_path: None,
+            secret_access_key: SecretString::from("SECRET_NOETAG".to_string()),
+            secret_access_key_path: None,
+            session_token: None,
+            session_token_path: None,
+        };
+        let ids_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
+
+        // Runtime open MUST succeed even when GetObject omits ETag.
+        let store = S3BlobStore::open(
+            store_name,
+            store_cfg,
+            &FilesConfig::default(),
+            &creds,
+            &ids_raw,
+        )
+        .await?;
+
+        let backend = store.key_envelope_backend();
+        let loaded = backend.read_envelope(1).await?;
+        assert_eq!(loaded.version, EnvelopeVersion::S3Etag(None));
+        assert_eq!(loaded.version.as_str(), "");
+
+        // Conditional CAS replacement MUST fail closed when ETag is missing.
+        let cas_err = backend
+            .replace_envelope_cas(1, &loaded.version, &env_ct)
+            .await
+            .err()
+            .context("replace_envelope_cas must reject EnvelopeVersion::S3Etag(None)")?;
+        assert!(
+            cas_err.to_string().contains("S3Etag(Some(etag))"),
+            "unexpected CAS error: {cas_err:#}"
+        );
+
+        server_task.abort();
         Ok(())
     }
 

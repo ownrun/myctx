@@ -1,5 +1,11 @@
+use std::error::Error as StdError;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context as TaskContext, Poll};
 
+use axum::extract::multipart::{Field, MultipartError, MultipartRejection};
+use axum::http::StatusCode;
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use lifecontext_core::config::FilesConfig;
 use lifecontext_core::db::{DbPools, TxContext};
@@ -7,8 +13,10 @@ use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::{AuthUser, BlobRef, BlobStore, FileLinkInfo, FileStorageKind};
 use serde::Serialize;
 use sqlx::Row;
+use tokio::io::{AsyncRead, ReadBuf};
 use uuid::Uuid;
 
+use crate::registry::StoreRegistry;
 use crate::security::{
     enforce_mime_extension, extract_and_validate_filename, format_bytes, resolve_upload_mime,
 };
@@ -526,13 +534,45 @@ pub async fn commit_staged_upload_with_file_id(
 
 /// Store a direct (in-memory) file upload for the MCP `upload_file` tool.
 ///
-/// Enforces non-empty bytes, `<= min(files_config.max_direct_upload_bytes, files_config.max_blob_bytes)`,
-/// valid filename and MIME type, and `verify_upload_preflight` (`my_item_access >= 2`, `vault` USAGE,
-/// `vault.files` INSERT/UPDATE, active item, optional `replace_file_id`) BEFORE writing any bytes
-/// to `BlobStore::put`, then commits atomically into `vault.files`.
+/// Prefer [`store_direct_upload_with_registry`] whenever a [`StoreRegistry`] is available so
+/// `LocalEncrypted` default stores hold the shared `.maintenance.lock` from staging through
+/// PostgreSQL commit (RFC 0008 Section 5.5).
 pub async fn store_direct_upload(
     pools: &DbPools,
     blobs: &Arc<dyn BlobStore>,
+    files_config: &FilesConfig,
+    auth: &AuthUser,
+    req: DirectUploadRequest,
+) -> Result<UploadedFileResult, AppError> {
+    store_direct_upload_inner(pools, blobs, None, files_config, auth, req).await
+}
+
+/// Store a direct (in-memory) file upload using a concrete [`StoreRegistry`], holding the shared
+/// `.maintenance.lock` on `LocalEncrypted` default stores from `BlobStore::put` through
+/// PostgreSQL `vault.files` commit (RFC 0008 Section 5.5).
+pub async fn store_direct_upload_with_registry(
+    pools: &DbPools,
+    registry: &Arc<StoreRegistry>,
+    files_config: &FilesConfig,
+    auth: &AuthUser,
+    req: DirectUploadRequest,
+) -> Result<UploadedFileResult, AppError> {
+    let blobs: Arc<dyn BlobStore> = registry.clone();
+    store_direct_upload_inner(
+        pools,
+        &blobs,
+        Some(registry.as_ref()),
+        files_config,
+        auth,
+        req,
+    )
+    .await
+}
+
+async fn store_direct_upload_inner(
+    pools: &DbPools,
+    blobs: &Arc<dyn BlobStore>,
+    registry: Option<&StoreRegistry>,
     files_config: &FilesConfig,
     auth: &AuthUser,
     req: DirectUploadRequest,
@@ -595,20 +635,30 @@ pub async fn store_direct_upload(
         .min(MAX_INLINE_BYTEA_BYTES)
         .min(effective_max);
 
-    let staged = if inline_threshold > 0 && size_bytes <= inline_threshold {
-        StagedUpload::Inline {
-            bytes: req.bytes,
-            size_bytes,
-        }
+    let (staged, _write_lock) = if inline_threshold > 0 && size_bytes <= inline_threshold {
+        (
+            StagedUpload::Inline {
+                bytes: req.bytes,
+                size_bytes,
+            },
+            None,
+        )
     } else {
+        let write_lock = match registry {
+            Some(reg) => reg.acquire_default_write_lock().await?,
+            None => None,
+        };
         let put = blobs
             .put(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
             .await?;
-        StagedUpload::Blob {
-            blob_ref: put.blob_ref,
-            sha256_hex: put.sha256_hex,
-            size_bytes: put.size_bytes,
-        }
+        (
+            StagedUpload::Blob {
+                blob_ref: put.blob_ref,
+                sha256_hex: put.sha256_hex,
+                size_bytes: put.size_bytes,
+            },
+            write_lock,
+        )
     };
 
     let write_ctx = TxContext::read_write(
@@ -647,15 +697,322 @@ pub async fn store_direct_upload(
     Ok(result)
 }
 
+fn is_length_limit_error(err: &(dyn StdError + 'static)) -> bool {
+    let mut cur: Option<&(dyn StdError + 'static)> = Some(err);
+    while let Some(e) = cur {
+        let msg = e.to_string();
+        if msg.contains("length limit exceeded") || msg.contains("LengthLimitError") {
+            return true;
+        }
+        cur = e.source();
+    }
+    false
+}
+
+/// Map an Axum `MultipartRejection` into a bounded `AppError` (preserving `413 Payload Too Large`).
+pub fn map_multipart_rejection(rej: MultipartRejection, max_bytes: u64) -> AppError {
+    if rej.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return AppError::PayloadTooLarge(format!(
+            "File exceeds maximum allowed size of {}.",
+            format_bytes(max_bytes)
+        ));
+    }
+    AppError::BadRequest(format!(
+        "Invalid multipart upload request: {}",
+        rej.body_text()
+    ))
+}
+
+/// Map an Axum `MultipartError` into a bounded `AppError` (preserving `413 Payload Too Large`
+/// including nested `http_body_util::LengthLimitError` causes).
+pub fn map_multipart_error(err: MultipartError, max_bytes: u64) -> AppError {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE || is_length_limit_error(&err) {
+        return AppError::PayloadTooLarge(format!(
+            "File exceeds maximum allowed size of {}.",
+            format_bytes(max_bytes)
+        ));
+    }
+    AppError::BadRequest(format!(
+        "Invalid multipart upload stream: {}",
+        err.body_text()
+    ))
+}
+
+/// Read a small multipart text field chunk-by-chunk with a hard byte cap, rejecting file parts,
+/// invalid UTF-8, NUL bytes, and oversized payloads (mapping framing length-limit errors to `413`).
+pub async fn read_bounded_multipart_text_field(
+    mut field: Field<'_>,
+    field_name: &str,
+    max_field_bytes: usize,
+    max_body_bytes: u64,
+) -> Result<String, AppError> {
+    if field.file_name().is_some() {
+        return Err(AppError::BadRequest(format!(
+            "Field `{field_name}` must be a text field, not a file."
+        )));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|err| map_multipart_error(err, max_body_bytes))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_field_bytes {
+            return Err(AppError::PayloadTooLarge(format!(
+                "Field `{field_name}` exceeds maximum allowed size of {max_field_bytes} bytes."
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8(buf)
+        .map_err(|_| AppError::BadRequest(format!("Field `{field_name}` must be valid UTF-8.")))?;
+    if text.contains('\0') {
+        return Err(AppError::BadRequest(format!(
+            "Field `{field_name}` contains invalid NUL characters."
+        )));
+    }
+    Ok(text)
+}
+
+/// Accumulate at least `min_prefix_bytes` across fragmented multipart chunks (or until EOF) to
+/// sniff magic bytes while enforcing the exact `max_bytes` cap.
+pub async fn read_multipart_file_prefix(
+    field: &mut Field<'_>,
+    min_prefix_bytes: usize,
+    max_bytes: u64,
+) -> Result<(Vec<u8>, bool), AppError> {
+    let mut prefix = Vec::with_capacity(min_prefix_bytes.max(64));
+    let mut hit_eof = false;
+    while prefix.len() < min_prefix_bytes {
+        match field.chunk().await {
+            Ok(Some(chunk)) => {
+                let next_len = (prefix.len() as u64).checked_add(chunk.len() as u64);
+                if next_len.is_none_or(|n| n > max_bytes) {
+                    return Err(AppError::PayloadTooLarge(format!(
+                        "File exceeds maximum allowed size of {}.",
+                        format_bytes(max_bytes)
+                    )));
+                }
+                prefix.extend_from_slice(&chunk);
+            }
+            Ok(None) => {
+                hit_eof = true;
+                break;
+            }
+            Err(err) => return Err(map_multipart_error(err, max_bytes)),
+        }
+    }
+    Ok((prefix, hit_eof))
+}
+
+struct ChannelReader {
+    rx: tokio::sync::mpsc::Receiver<Result<Bytes, std::io::Error>>,
+    current: Bytes,
+}
+
+impl AsyncRead for ChannelReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        loop {
+            if !self.current.is_empty() {
+                let to_copy = buf.remaining().min(self.current.len());
+                let chunk = self.current.split_to(to_copy);
+                buf.put_slice(&chunk);
+                return Poll::Ready(Ok(()));
+            }
+            match self.rx.poll_recv(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(None) => return Poll::Ready(Ok(())),
+                Poll::Ready(Some(Err(err))) => return Poll::Ready(Err(err)),
+                Poll::Ready(Some(Ok(bytes))) => {
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    self.current = bytes;
+                }
+            }
+        }
+    }
+}
+
+/// Stream a multipart file field into either `BlobStore::put` (O(1) RAM via a bounded channel
+/// with stalled-pump abort on consumer close) or an inline `Vec<u8>` buffer when
+/// `inline_threshold` is `Some(t)` (`t > 0`) and the total size stays within `t`.
+///
+/// Pass `inline_threshold = None` to always stream straight to `BlobStore::put` (e.g. encrypted
+/// stores or Console single-shot uploads that must bypass `inline_threshold_bytes`).
+pub async fn stage_multipart_file_field(
+    blobs: &Arc<dyn BlobStore>,
+    mut prefix: Vec<u8>,
+    hit_eof: bool,
+    mut field: Field<'_>,
+    inline_threshold: Option<u64>,
+    max_bytes: u64,
+) -> Result<StagedUpload, AppError> {
+    if let Some(threshold) = inline_threshold
+        && threshold > 0
+        && (prefix.len() as u64) <= threshold
+    {
+        if hit_eof {
+            let size_bytes = prefix.len() as u64;
+            return Ok(StagedUpload::Inline {
+                bytes: prefix,
+                size_bytes,
+            });
+        }
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) => {
+                    let next_len = (prefix.len() as u64).checked_add(chunk.len() as u64);
+                    let Some(next_len) = next_len.filter(|&n| n <= max_bytes) else {
+                        return Err(AppError::PayloadTooLarge(format!(
+                            "File exceeds maximum allowed size of {}.",
+                            format_bytes(max_bytes)
+                        )));
+                    };
+                    if next_len <= threshold {
+                        prefix.extend_from_slice(&chunk);
+                    } else {
+                        return spill_multipart_file_to_blob_store(
+                            blobs,
+                            prefix,
+                            Some(chunk),
+                            field,
+                            max_bytes,
+                        )
+                        .await;
+                    }
+                }
+                Ok(None) => {
+                    let size_bytes = prefix.len() as u64;
+                    return Ok(StagedUpload::Inline {
+                        bytes: prefix,
+                        size_bytes,
+                    });
+                }
+                Err(err) => return Err(map_multipart_error(err, max_bytes)),
+            }
+        }
+    }
+
+    if hit_eof {
+        let put = blobs
+            .put(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
+            .await?;
+        return Ok(StagedUpload::Blob {
+            blob_ref: put.blob_ref,
+            sha256_hex: put.sha256_hex,
+            size_bytes: put.size_bytes,
+        });
+    }
+
+    spill_multipart_file_to_blob_store(blobs, prefix, None, field, max_bytes).await
+}
+
+async fn spill_multipart_file_to_blob_store(
+    blobs: &Arc<dyn BlobStore>,
+    prefix: Vec<u8>,
+    extra_chunk: Option<Bytes>,
+    mut field: Field<'_>,
+    max_bytes: u64,
+) -> Result<StagedUpload, AppError> {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    let reader = ChannelReader {
+        rx,
+        current: Bytes::new(),
+    };
+    let put_fut = blobs.put(Box::pin(reader), max_bytes);
+
+    let pump_fut = async move {
+        let mut streamed_bytes = prefix.len() as u64;
+        if tx.send(Ok(Bytes::from(prefix))).await.is_err() {
+            return Ok::<(), AppError>(());
+        }
+        if let Some(chunk) = extra_chunk {
+            streamed_bytes = streamed_bytes.saturating_add(chunk.len() as u64);
+            if tx.send(Ok(chunk)).await.is_err() {
+                return Ok(());
+            }
+        }
+        loop {
+            let next_chunk = tokio::select! {
+                biased;
+                () = tx.closed() => break,
+                chunk = field.chunk() => chunk,
+            };
+            match next_chunk {
+                Ok(Some(chunk)) => {
+                    if chunk.is_empty() {
+                        if tx.is_closed() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let next_len = streamed_bytes.checked_add(chunk.len() as u64);
+                    let Some(total) = next_len.filter(|&n| n <= max_bytes) else {
+                        let err = AppError::PayloadTooLarge(format!(
+                            "File exceeds maximum allowed size of {}.",
+                            format_bytes(max_bytes)
+                        ));
+                        let _ = tx
+                            .send(Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                err.to_string(),
+                            )))
+                            .await;
+                        return Err(err);
+                    };
+                    streamed_bytes = total;
+                    if tx.send(Ok(chunk)).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(mp_err) => {
+                    let err = map_multipart_error(mp_err, max_bytes);
+                    let kind = match &err {
+                        AppError::PayloadTooLarge(_) => std::io::ErrorKind::InvalidData,
+                        _ => std::io::ErrorKind::BrokenPipe,
+                    };
+                    let _ = tx
+                        .send(Err(std::io::Error::new(kind, err.to_string())))
+                        .await;
+                    return Err(err);
+                }
+            }
+        }
+        drop(tx);
+        Ok(())
+    };
+
+    let (pump_res, put_res) = tokio::join!(pump_fut, put_fut);
+    pump_res?;
+    let put = put_res?;
+    Ok(StagedUpload::Blob {
+        blob_ref: put.blob_ref,
+        sha256_hex: put.sha256_hex,
+        size_bytes: put.size_bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use anyhow::Context as _;
-    use lifecontext_core::config::{Config, DbRole, RuntimeSecrets};
+    use lifecontext_core::config::{Config, DbRole};
     use lifecontext_core::validated::{AuthScope, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
     use crate::LocalFsBlobStore;
+    use crate::test_helpers::test_runtime_secrets;
 
     type DummyUploadEnv = (
         DbPools,
@@ -697,9 +1054,7 @@ max_direct_upload_bytes = 1024
 "#,
             root.display()
         );
-        let secrets = RuntimeSecrets::empty_for_db_url(
-            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
-        );
+        let secrets = test_runtime_secrets(HashMap::new());
         let files_config = Config::from_toml_and_secrets(&toml, secrets)?.files;
         let auth = AuthUser {
             user_id: lifecontext_core::validated::UserId::from_non_nil(Uuid::now_v7())?,

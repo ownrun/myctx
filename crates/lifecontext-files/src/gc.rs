@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
@@ -7,11 +8,13 @@ use lifecontext_core::types::{BlobRef, BlobStoreAdmin};
 use lifecontext_core::validated::{BlobId, StoreId, StoreName};
 use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{Postgres, Row as _, Transaction};
+use sqlx::{PgPool, Postgres, Row as _, Transaction};
 use uuid::Uuid;
 
 use crate::blob_store::LocalFsBlobStore;
+use crate::local_encrypted_store::{LocalEncryptedAdminStore, TmpSweepStats};
 use crate::s3_store::S3AdminStore;
+use crate::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
 
 /// Minimum age before an unreferenced orphan blob is eligible for deletion (RFC 0001 Sec 3.2, RFC 0006 Sec 7.4).
 pub const GC_GRACE_PERIOD: Duration = Duration::from_secs(24 * 3600);
@@ -48,6 +51,33 @@ impl GcStats {
         self.freed_bytes = self.freed_bytes.saturating_add(other.freed_bytes);
         self.failed = self.failed.saturating_add(other.failed);
     }
+}
+
+fn accumulate_store_gc_totals(
+    totals: &mut GcStats,
+    stats: &GcStats,
+    tmp_orphans: Option<TmpSweepStats>,
+) {
+    totals.accumulate(stats);
+    if let Some(tmp) = tmp_orphans {
+        totals.failed = totals.failed.saturating_add(tmp.failed);
+    }
+}
+
+/// Assert that the PostgreSQL connection runs as the table owner `context` (refusing RLS-filtered
+/// or proxy roles to prevent partial visibility and data loss during offline maintenance).
+pub async fn assert_db_owner_context(pool: &PgPool) -> Result<()> {
+    let current_usr: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(pool)
+        .await
+        .context("failed querying PostgreSQL current_user")?;
+    if current_usr != "context" {
+        bail!(
+            "operation MUST run as DB table owner 'context' (connected as {current_usr:?}); \
+             refusing to run under an RLS-filtered or proxy role to prevent data loss"
+        );
+    }
+    Ok(())
 }
 
 /// Compute the minimum safe orphan GC grace period (`max(24h, files.multipart_session_ttl_secs)`).
@@ -102,10 +132,18 @@ pub struct StoreGcReport {
     pub deleted: u64,
     pub freed_bytes: u64,
     pub failed: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tmp_orphans: Option<TmpSweepStats>,
 }
 
 impl StoreGcReport {
-    fn from_stats(store: StoreName, store_type: &str, dry_run: bool, stats: GcStats) -> Self {
+    fn from_stats(
+        store: StoreName,
+        store_type: &str,
+        dry_run: bool,
+        stats: GcStats,
+        tmp_orphans: Option<TmpSweepStats>,
+    ) -> Self {
         Self {
             store,
             store_type: store_type.to_string(),
@@ -119,6 +157,7 @@ impl StoreGcReport {
             deleted: stats.deleted,
             freed_bytes: stats.freed_bytes,
             failed: stats.failed,
+            tmp_orphans,
         }
     }
 }
@@ -141,20 +180,49 @@ pub async fn run_gc_blobs(config: &Config, db_url: &str) -> Result<GcStats> {
     Ok(report.totals)
 }
 
-/// Offline orphan blob garbage collector supporting local and S3 stores (RFC 0006 Section 7.4).
+enum PreparedGcAdmin {
+    LocalCas(LocalFsBlobStore),
+    LocalEncrypted(LocalEncryptedAdminStore),
+    S3Encrypted(S3AdminStore),
+}
+
+impl PreparedGcAdmin {
+    fn store_type(&self) -> &'static str {
+        match self {
+            Self::LocalCas(_) => "local",
+            Self::LocalEncrypted(_) => "local_encrypted",
+            Self::S3Encrypted(_) => "s3",
+        }
+    }
+
+    fn as_admin(&self) -> &dyn BlobStoreAdmin {
+        match self {
+            Self::LocalCas(s) => s,
+            Self::LocalEncrypted(s) => s,
+            Self::S3Encrypted(s) => s,
+        }
+    }
+}
+
+/// Offline orphan blob garbage collector supporting `LocalCas`, `LocalEncrypted`, and
+/// `S3Encrypted` stores (RFC 0006 Section 7.4, RFC 0008 Section 6.1).
 ///
 /// **Safety invariants:**
 /// 1. Validates `grace_period >= max(24h, files.multipart_session_ttl_secs)` unless
-///    `allow_short_grace == true`, and validates non-overlapping S3 namespaces before touching DB/S3.
-/// 2. Connects directly with `db_url` and asserts `current_user == "context"` BEFORE touching
-///    local disk or S3 (refusing RLS-filtered or proxy roles to prevent data loss).
-/// 3. Executes ALL live-reference queries and safety cross-checks inside a SINGLE
-///    `REPEATABLE READ READ ONLY` transaction so concurrent multipart publishes can never fall
-///    between `vault.files` and `mcp.blob_uploads` snapshots.
-/// 4. Fails closed if any `vault.files` `store:*` URI or non-terminal `mcp.blob_uploads` row is
+///    `allow_short_grace == true`, and validates non-overlapping store namespaces (Stage 1 + Stage 2
+///    dirfd overlap checks) before touching DB or deleting objects.
+/// 2. Opens all targeted admin handles BEFORE connecting to PostgreSQL (validating
+///    `.lifecontext-store` `store_id` AND strict `initial_store_name == configured store_name` on
+///    every `LocalEncrypted` store, with zero `age` private identities required).
+/// 3. Acquires exclusive `.maintenance.lock` on all targeted `LocalEncrypted` stores in
+///    deterministic ascending `StoreName` order BEFORE capturing `cutoff_now` or taking the
+///    PostgreSQL snapshot.
+/// 4. Captures `cutoff_now` BEFORE opening the single `REPEATABLE READ READ ONLY` PostgreSQL
+///    snapshot transaction (asserting `current_user == "context"`).
+/// 5. Fails closed if any `vault.files` `store:*` URI or non-terminal `mcp.blob_uploads` row is
 ///    unparseable, references an unconfigured store name, or has a mismatched `store_id`.
-/// 5. Opens S3 stores via least-privilege [`S3AdminStore`] using S3 credentials alone (zero `age`
-///    private decryption identities required) and structurally never touches `<prefix>/keys/*`.
+/// 6. Sweeps unreferenced blobs (and `.tmp/*.part` orphans on `LocalEncrypted` stores) under the
+///    held exclusive lock(s), strictly skipping invalid or future timestamps even at zero grace.
 pub async fn run_gc_blobs_with_options(
     config: &Config,
     db_url: &str,
@@ -177,13 +245,13 @@ pub async fn run_gc_blobs_with_options(
         );
     }
 
-    // Validate physical namespace ownership across all configured S3 stores before touching disk or S3.
+    // Stage 1: Validate physical namespace ownership across ALL configured stores.
     config
         .files
-        .validate_s3_namespaces()
-        .context("gc-blobs refused: invalid or overlapping S3 store namespaces")?;
+        .validate_store_namespaces()
+        .context("gc-blobs refused: invalid or overlapping store namespaces")?;
 
-    // Resolve target stores in deterministic BTreeMap order.
+    // Resolve target stores in deterministic ascending `StoreName` order (BTreeMap keys).
     let target_stores: Vec<StoreName> = match &opts.store {
         Some(name) => {
             if !config.files.stores.contains_key(name) {
@@ -194,7 +262,81 @@ pub async fn run_gc_blobs_with_options(
         None => config.files.stores.keys().cloned().collect(),
     };
 
-    // Strict RLS data-loss guard: assert DB table owner `context` BEFORE touching local disk or S3.
+    // 1. Prepare ALL targeted least-privilege admin handles BEFORE connecting to PostgreSQL.
+    let mut prepared: Vec<(StoreName, PreparedGcAdmin)> = Vec::with_capacity(target_stores.len());
+    for store_name in &target_stores {
+        let Some(store_cfg) = config.files.stores.get(store_name) else {
+            bail!("gc-blobs target store {store_name:?} not found in config");
+        };
+        match store_cfg {
+            StoreConfig::LocalCas(local_cfg) => {
+                let local = if opts.dry_run {
+                    LocalFsBlobStore::open_readonly(local_cfg.blob_dir.clone())
+                } else {
+                    LocalFsBlobStore::open_existing_for_gc(local_cfg.blob_dir.clone())
+                }
+                .with_context(|| {
+                    format!(
+                        "gc-blobs failed opening local CAS store {store_name:?} at {}",
+                        local_cfg.blob_dir.display()
+                    )
+                })?;
+                prepared.push((store_name.clone(), PreparedGcAdmin::LocalCas(local)));
+            }
+            StoreConfig::LocalEncrypted(enc_cfg) => {
+                // Identity-free admin handle; validates `.lifecontext-store` including strict
+                // `initial_store_name == store_name` match.
+                let admin =
+                    LocalEncryptedAdminStore::open(store_name.clone(), (**enc_cfg).clone())
+                        .with_context(|| {
+                            format!(
+                                "gc-blobs failed opening local encrypted admin handle for {store_name:?}"
+                            )
+                        })?;
+                prepared.push((store_name.clone(), PreparedGcAdmin::LocalEncrypted(admin)));
+            }
+            StoreConfig::S3Encrypted(s3_cfg) => {
+                let creds = config.secrets.s3_credentials(store_name).with_context(|| {
+                    format!("gc-blobs missing S3 credentials for configured store {store_name:?}")
+                })?;
+                // S3AdminStore requires ONLY S3 credentials -- zero `age` private decryption identities.
+                let admin = S3AdminStore::open(store_name.clone(), (**s3_cfg).clone(), creds)
+                    .with_context(|| {
+                        format!("gc-blobs failed initializing S3 admin handle for {store_name:?}")
+                    })?;
+                prepared.push((store_name.clone(), PreparedGcAdmin::S3Encrypted(admin)));
+            }
+        }
+    }
+
+    // Stage 2: Validate dirfd `(st_dev, st_ino)` non-overlap across all configured local stores.
+    #[cfg(unix)]
+    {
+        let all_local_roots: Vec<(StoreName, PathBuf)> = config
+            .files
+            .local_stores()
+            .map(|(name, path, _)| (name.clone(), path.to_path_buf()))
+            .collect();
+        validate_local_store_dirfd_overlaps(&all_local_roots)
+            .context("gc-blobs refused: Stage 2 local directory overlap detected")?;
+    }
+
+    // 2. Acquire exclusive `.maintenance.lock` on all targeted `LocalEncrypted` stores in
+    //    deterministic ascending `StoreName` order BEFORE taking `cutoff_now` or DB snapshot.
+    let mut exclusive_locks: HashMap<StoreName, StoreLockGuard> = HashMap::new();
+    for (store_name, admin) in &prepared {
+        if let PreparedGcAdmin::LocalEncrypted(local_enc) = admin {
+            let guard = local_enc.acquire_exclusive_lock().await.with_context(|| {
+                format!("gc-blobs failed acquiring exclusive maintenance lock for {store_name:?}")
+            })?;
+            exclusive_locks.insert(store_name.clone(), guard);
+        }
+    }
+
+    // 3. Capture `cutoff_now` BEFORE opening the PostgreSQL `REPEATABLE READ READ ONLY` snapshot.
+    let cutoff_now = SystemTime::now();
+
+    // 4. Strict RLS data-loss guard + single atomic MVCC snapshot of live references.
     let normalized = normalize_database_url(db_url);
     let pool = PgPoolOptions::new()
         .max_connections(2)
@@ -204,20 +346,10 @@ pub async fn run_gc_blobs_with_options(
         .context("gc-blobs failed to connect to PostgreSQL")?;
 
     let snapshot_res: Result<HashMap<StoreName, HashSet<BlobRef>>> = async {
-        let current_usr: String = sqlx::query_scalar("SELECT current_user::text")
-            .fetch_one(&pool)
-            .await
-            .context("gc-blobs failed querying current_user")?;
-
-        if current_usr != "context" {
-            bail!(
-                "gc-blobs MUST run as DB table owner 'context' (connected as {current_usr:?}); \
-                 refusing to run under an RLS-filtered or proxy role to prevent data loss"
-            );
-        }
+        assert_db_owner_context(&pool).await?;
 
         // Load ALL live references and global store safety checks in ONE atomic MVCC snapshot so a
-        // concurrent Phase 2 publish can never slip between `vault.files` and `mcp.blob_uploads`.
+        // concurrent publish can never slip between `vault.files` and `mcp.blob_uploads`.
         let mut tx = pool
             .begin()
             .await
@@ -235,12 +367,11 @@ pub async fn run_gc_blobs_with_options(
             let Some(store_cfg) = config.files.stores.get(store_name) else {
                 bail!("gc-blobs target store {store_name:?} disappeared from config");
             };
-            let refs = match store_cfg {
-                StoreConfig::Local(_) => load_local_live_references(&mut tx).await?,
-                StoreConfig::S3(s3_cfg) => {
-                    let expected_store_id = s3_cfg.encryption.require_store_id()?;
-                    load_s3_live_references(&mut tx, store_name, expected_store_id).await?
-                }
+            let refs = if let Some(enc) = store_cfg.encryption() {
+                let expected_store_id = enc.require_store_id()?;
+                load_encrypted_store_live_references(&mut tx, store_name, expected_store_id).await?
+            } else {
+                load_local_live_references(&mut tx).await?
             };
             live_refs_by_store.insert(store_name.clone(), refs);
         }
@@ -255,53 +386,39 @@ pub async fn run_gc_blobs_with_options(
     pool.close().await;
     let mut live_refs_by_store = snapshot_res?;
 
-    // Prepare least-privilege admin handles for every targeted store before issuing any deletions.
-    let mut prepared: Vec<(StoreName, &'static str, Box<dyn BlobStoreAdmin>)> =
-        Vec::with_capacity(target_stores.len());
-    for store_name in &target_stores {
-        let Some(store_cfg) = config.files.stores.get(store_name) else {
-            bail!("gc-blobs target store {store_name:?} not found in config");
-        };
-        match store_cfg {
-            StoreConfig::Local(local_cfg) => {
-                let local =
-                    LocalFsBlobStore::open(local_cfg.blob_dir.clone()).with_context(|| {
-                        format!(
-                            "gc-blobs failed opening local store {store_name:?} at {}",
-                            local_cfg.blob_dir.display()
-                        )
-                    })?;
-                prepared.push((store_name.clone(), "local", Box::new(local)));
-            }
-            StoreConfig::S3(s3_cfg) => {
-                let creds = config.secrets.s3_credentials(store_name).with_context(|| {
-                    format!("gc-blobs missing S3 credentials for configured store {store_name:?}")
-                })?;
-                // S3AdminStore requires ONLY S3 credentials -- zero `age` private decryption identities.
-                let admin = S3AdminStore::open(store_name.clone(), (**s3_cfg).clone(), creds)
-                    .with_context(|| {
-                        format!("gc-blobs failed initializing S3 admin handle for {store_name:?}")
-                    })?;
-                prepared.push((store_name.clone(), "s3", Box::new(admin)));
-            }
-        }
-    }
-
-    let now = SystemTime::now();
+    // 5. Sweep unreferenced blobs (and `.tmp/*.part` orphans on `LocalEncrypted`) under the held
+    //    exclusive locks, then release locks on return.
     let mut store_reports = Vec::with_capacity(prepared.len());
     let mut totals = GcStats::default();
 
-    for (store_name, store_type, admin) in prepared {
+    for (store_name, admin) in prepared {
+        let store_type = admin.store_type();
         let referenced = live_refs_by_store.remove(&store_name).unwrap_or_default();
         let stats = sweep_unreferenced_blobs_with_options(
-            admin.as_ref(),
+            admin.as_admin(),
             &referenced,
             effective_grace,
-            now,
+            cutoff_now,
             opts.dry_run,
         )
         .await
         .with_context(|| format!("gc-blobs sweep failed for store {store_name:?}"))?;
+
+        let tmp_orphans = match &admin {
+            PreparedGcAdmin::LocalEncrypted(local_enc) => {
+                let lock = exclusive_locks.get(&store_name).with_context(|| {
+                    format!("missing exclusive lock for local encrypted store {store_name:?}")
+                })?;
+                let tmp_stats = local_enc
+                    .sweep_tmp_orphans(lock, effective_grace, cutoff_now, opts.dry_run)
+                    .await
+                    .with_context(|| {
+                        format!("gc-blobs .tmp/*.part sweep failed for store {store_name:?}")
+                    })?;
+                Some(tmp_stats)
+            }
+            PreparedGcAdmin::LocalCas(_) | PreparedGcAdmin::S3Encrypted(_) => None,
+        };
 
         tracing::info!(
             store = %store_name,
@@ -317,17 +434,23 @@ pub async fn run_gc_blobs_with_options(
             deleted = stats.deleted,
             freed_bytes = stats.freed_bytes,
             failed = stats.failed,
+            tmp_deleted = tmp_orphans.map_or(0, |t| t.deleted),
+            tmp_would_delete = tmp_orphans.map_or(0, |t| t.would_delete),
+            tmp_failed = tmp_orphans.map_or(0, |t| t.failed),
             "gc-blobs store sweep completed"
         );
 
-        totals.accumulate(&stats);
+        accumulate_store_gc_totals(&mut totals, &stats, tmp_orphans);
         store_reports.push(StoreGcReport::from_stats(
             store_name,
             store_type,
             opts.dry_run,
             stats,
+            tmp_orphans,
         ));
     }
+
+    drop(exclusive_locks);
 
     Ok(GcBlobsReport {
         dry_run: opts.dry_run,
@@ -339,9 +462,9 @@ pub async fn run_gc_blobs_with_options(
 
 /// Global fail-closed safety guard executed inside the `REPEATABLE READ READ ONLY` snapshot tx:
 /// 1. Every `store:*` URI in `vault.files` (active + soft-archived) must parse cleanly and name
-///    an S3 store configured in `config.files.stores`.
-/// 2. Every non-terminal `mcp.blob_uploads` row must name a configured S3 store AND match that
-///    store's configured immutable `store_id`.
+///    an encrypted store (`LocalEncrypted` or `S3Encrypted`) configured in `config.files.stores`.
+/// 2. Every non-terminal `mcp.blob_uploads` row must name a configured encrypted store AND match
+///    that store's configured immutable `store_id`.
 async fn validate_referenced_stores_against_config(
     tx: &mut Transaction<'_, Postgres>,
     config: &Config,
@@ -363,11 +486,11 @@ async fn validate_referenced_stores_against_config(
                  vault.files; refusing to sweep to prevent data loss"
             );
         };
-        if config.files.s3_store(&store).is_none() {
+        if config.files.encrypted_store(&store).is_none() {
             bail!(
-                "gc-blobs refused: vault.files references S3 store {store:?} (via {uri:?}) which \
-                 is not configured in [files.stores]; refusing to sweep to prevent wiping a \
-                 renamed or repointed store"
+                "gc-blobs refused: vault.files references encrypted store {store:?} (via {uri:?}) \
+                 which is not configured as an encrypted store in [files.stores]; refusing to sweep \
+                 to prevent wiping a renamed or repointed store"
             );
         }
     }
@@ -389,13 +512,13 @@ async fn validate_referenced_stores_against_config(
                 "gc-blobs encountered invalid store_name {raw_name:?} in mcp.blob_uploads: {e}"
             )
         })?;
-        let Some(s3_cfg) = config.files.s3_store(&parsed_name) else {
+        let Some(enc_cfg) = config.files.encrypted_store(&parsed_name) else {
             bail!(
                 "gc-blobs refused: non-terminal mcp.blob_uploads references store {parsed_name:?} \
-                 which is not configured as an S3 store in [files.stores]; refusing to sweep"
+                 which is not configured as an encrypted store in [files.stores]; refusing to sweep"
             );
         };
-        let cfg_store_id = s3_cfg.encryption.require_store_id()?;
+        let cfg_store_id = enc_cfg.require_store_id()?;
         if cfg_store_id.as_uuid() != raw_store_id {
             bail!(
                 "gc-blobs refused: non-terminal mcp.blob_uploads for store {parsed_name:?} pins \
@@ -440,7 +563,7 @@ async fn load_local_live_references(
     Ok(referenced)
 }
 
-async fn load_s3_live_references(
+async fn load_encrypted_store_live_references(
     tx: &mut Transaction<'_, Postgres>,
     store_name: &StoreName,
     expected_store_id: StoreId,
@@ -582,8 +705,12 @@ async fn sweep_unreferenced_blobs_with_limits(
                 stats.referenced += 1;
                 continue;
             }
-            // Clock-skew safe: if mtime is newer than `now`, duration_since returns Err -> 0s -> skip safely.
-            let age = now.duration_since(entry.modified_at).unwrap_or_default();
+            // Strict timestamp safety (RFC 0008 Section 6.1): if modified_at > now (future timestamp or
+            // invalid-timestamp sentinel), ALWAYS skip deletion even when grace_period == ZERO!
+            let Ok(age) = now.duration_since(entry.modified_at) else {
+                stats.skipped_grace += 1;
+                continue;
+            };
             if age < grace_period {
                 stats.skipped_grace += 1;
                 continue;
@@ -1281,11 +1408,11 @@ required_scopes = ["context:read"]
         )?;
         config.files.stores.insert(
             StoreName::try_new("store_a")?,
-            StoreConfig::S3(Box::new(s3_a)),
+            StoreConfig::S3Encrypted(Box::new(s3_a)),
         );
         config.files.stores.insert(
             StoreName::try_new("store_b")?,
-            StoreConfig::S3(Box::new(s3_b)),
+            StoreConfig::S3Encrypted(Box::new(s3_b)),
         );
 
         let err = run_gc_blobs_with_options(
@@ -1297,6 +1424,249 @@ required_scopes = ["context:read"]
         .err()
         .context("overlapping S3 namespaces must fail")?;
         assert!(err.to_string().contains("overlapping"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sweep_skips_future_and_invalid_timestamps_even_at_zero_grace() -> Result<()> {
+        struct FutureAdmin {
+            entries: Vec<BlobListEntry>,
+            deleted: Mutex<Vec<BlobRef>>,
+        }
+
+        impl BlobStoreAdmin for FutureAdmin {
+            fn list_page(
+                &self,
+                cursor: Option<&str>,
+                _limit: usize,
+            ) -> BoxFuture<'_, Result<BlobListPage, AppError>> {
+                let entries = if cursor.is_none() {
+                    self.entries.clone()
+                } else {
+                    Vec::new()
+                };
+                Box::pin(async move {
+                    Ok(BlobListPage {
+                        entries,
+                        next_cursor: None,
+                    })
+                })
+            }
+
+            fn delete_batch(
+                &self,
+                blobs: &[BlobRef],
+            ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>> {
+                let blobs = blobs.to_vec();
+                Box::pin(async move {
+                    if let Ok(mut guard) = self.deleted.lock() {
+                        guard.extend(blobs.clone());
+                    }
+                    Ok(BlobDeleteBatchResult {
+                        deleted: blobs,
+                        failed: Vec::new(),
+                    })
+                })
+            }
+        }
+
+        let store_name = StoreName::try_new("local_enc")?;
+        let now = SystemTime::now();
+        let future_ref = BlobRef::StoreV1 {
+            store: store_name.clone(),
+            blob_id: BlobId::now_v7(),
+        };
+        let invalid_ref = BlobRef::StoreV1 {
+            store: store_name.clone(),
+            blob_id: BlobId::now_v7(),
+        };
+        let past_ref = BlobRef::StoreV1 {
+            store: store_name,
+            blob_id: BlobId::now_v7(),
+        };
+
+        let admin = FutureAdmin {
+            entries: vec![
+                BlobListEntry {
+                    blob_ref: future_ref.clone(),
+                    key: "00/00/future".to_string(),
+                    size_bytes: 100,
+                    modified_at: now + Duration::from_secs(5),
+                },
+                BlobListEntry {
+                    blob_ref: invalid_ref.clone(),
+                    key: "00/00/invalid".to_string(),
+                    size_bytes: 200,
+                    modified_at: crate::safe_fs::invalid_timestamp_sentinel(),
+                },
+                BlobListEntry {
+                    blob_ref: past_ref.clone(),
+                    key: "00/00/past".to_string(),
+                    size_bytes: 300,
+                    modified_at: now - Duration::from_secs(1),
+                },
+            ],
+            deleted: Mutex::new(Vec::new()),
+        };
+
+        let stats = sweep_unreferenced_blobs_with_options(
+            &admin,
+            &HashSet::new(),
+            Duration::ZERO,
+            now,
+            false,
+        )
+        .await?;
+
+        assert_eq!(stats.scanned, 3);
+        assert_eq!(stats.skipped_grace, 2);
+        assert_eq!(stats.eligible, 1);
+        assert_eq!(stats.deleted, 1);
+        assert_eq!(stats.freed_bytes, 300);
+        let deleted = admin
+            .deleted
+            .lock()
+            .map_err(|_| anyhow::anyhow!("poisoned"))?
+            .clone();
+        assert_eq!(deleted, vec![past_ref]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn local_encrypted_admin_gc_sweep_and_lock_serialization() -> Result<()> {
+        let fx = crate::test_helpers::TestLocalEncFixture::open_new(
+            "gc-lenc",
+            "local_enc",
+            RecipientPolicy::PqRequired,
+        )
+        .await?;
+
+        let kept = fx
+            .store
+            .put(Box::pin(Cursor::new(b"live-blob".to_vec())), 1024)
+            .await?;
+        let orphan = fx
+            .store
+            .put(Box::pin(Cursor::new(b"orphan-blob".to_vec())), 1024)
+            .await?;
+
+        // Identity-free admin handle opens with zero age identities
+        let admin = LocalEncryptedAdminStore::open(fx.store_name.clone(), fx.config.clone())?;
+
+        // Concurrent writer holding shared lock blocks GC's exclusive lock until released
+        let write_lock = fx.store.acquire_write_lock().await?;
+        assert!(
+            admin
+                .acquire_exclusive_lock_with_timeout(Duration::from_millis(60))
+                .await
+                .is_err()
+        );
+        drop(write_lock);
+
+        let gc_lock = admin.acquire_exclusive_lock().await?;
+        let mut referenced = HashSet::new();
+        referenced.insert(kept.blob_ref.clone());
+
+        let future_now = SystemTime::now() + GC_GRACE_PERIOD + Duration::from_secs(60);
+        let stats = sweep_unreferenced_blobs_with_options(
+            &admin,
+            &referenced,
+            GC_GRACE_PERIOD,
+            future_now,
+            false,
+        )
+        .await?;
+        assert_eq!(stats.scanned, 2);
+        assert_eq!(stats.referenced, 1);
+        assert_eq!(stats.deleted, 1);
+        assert!(fx.store.stat(&kept.blob_ref).await?.is_some());
+        assert!(fx.store.stat(&orphan.blob_ref).await?.is_none());
+        // keys/gen-1.age MUST remain completely untouched
+        assert!(fx.root.join("keys/gen-1.age").exists());
+
+        drop(gc_lock);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gc_totals_include_tmp_orphan_deletion_failures() -> Result<()> {
+        let store_name = StoreName::try_new("local_enc")?;
+        let blob_stats = GcStats {
+            scanned: 3,
+            referenced: 2,
+            deleted: 1,
+            freed_bytes: 512,
+            failed: 0,
+            ..Default::default()
+        };
+        let tmp_stats = TmpSweepStats {
+            scanned: 2,
+            eligible: 2,
+            failed: 2,
+            ..Default::default()
+        };
+
+        let mut totals = GcStats::default();
+        accumulate_store_gc_totals(&mut totals, &blob_stats, Some(tmp_stats));
+        assert_eq!(
+            totals.failed, 2,
+            "report.totals.failed must include tmp_orphans.failed when blob failures == 0"
+        );
+
+        let report = GcBlobsReport {
+            dry_run: false,
+            grace_period_secs: 0,
+            stores: vec![StoreGcReport::from_stats(
+                store_name.clone(),
+                "local_encrypted",
+                false,
+                blob_stats,
+                Some(tmp_stats),
+            )],
+            totals,
+        };
+        let json = serde_json::to_value(&report)?;
+        assert_eq!(json["totals"]["failed"], 2);
+        assert_eq!(json["stores"][0]["tmp_orphans"]["failed"], 2);
+
+        // End-to-end non-root filesystem test: read-only `.tmp/` causes unlink failure recorded
+        // in `tmp_orphans.failed` and propagated into `totals.failed`.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+            let fx = crate::test_helpers::TestLocalEncFixture::open_new(
+                "gc-tmp-fail",
+                "local_enc",
+                RecipientPolicy::PqRequired,
+            )
+            .await?;
+
+            if fs::metadata(&fx.root)?.uid() != 0 {
+                let orphan_part = fx.root.join(".tmp/stuck.part");
+                fs::write(&orphan_part, b"stuck-orphan-bytes")?;
+                let admin =
+                    LocalEncryptedAdminStore::open(fx.store_name.clone(), fx.config.clone())?;
+                let lock = admin.acquire_exclusive_lock().await?;
+
+                // Make `.tmp/` read-only so unlink_child fails with EACCES.
+                fs::set_permissions(fx.root.join(".tmp"), fs::Permissions::from_mode(0o500))?;
+                let cutoff = SystemTime::now() + Duration::from_secs(7200);
+                let live_tmp = admin
+                    .sweep_tmp_orphans(&lock, Duration::from_secs(60), cutoff, false)
+                    .await?;
+                fs::set_permissions(fx.root.join(".tmp"), fs::Permissions::from_mode(0o700))?;
+
+                assert_eq!(live_tmp.failed, 1);
+                assert_eq!(live_tmp.deleted, 0);
+                let mut live_totals = GcStats::default();
+                accumulate_store_gc_totals(&mut live_totals, &GcStats::default(), Some(live_tmp));
+                assert_eq!(live_totals.failed, 1);
+
+                drop(lock);
+            }
+        }
+
         Ok(())
     }
 }

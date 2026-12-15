@@ -457,6 +457,58 @@ pub fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str>
     None
 }
 
+/// Apply upload MIME & canonical filename extension policy to an ALREADY-validated filename:
+/// 1. Resolve MIME via [`resolve_upload_mime`] (`is_text = false`).
+/// 2. When `strict_mime_allowlist` is `true`, require magic-byte sniff match AND
+///    [`is_inline_preview_allowed`] (failing closed with `415 Unsupported Media Type`).
+/// 3. Enforce the canonical file extension via [`enforce_mime_extension`].
+///
+/// Use this when the filename was already sanitized by [`extract_and_validate_filename`] (e.g.,
+/// multipart part-1 upload against `session.filename`) so non-idempotent leading-dot stripping
+/// does not run twice.
+///
+/// Returns `(adjusted_filename, resolved_mime)`.
+pub fn enforce_upload_mime_policy(
+    sanitized_filename: &str,
+    declared_mime: Option<&str>,
+    prefix: &[u8],
+    strict_mime_allowlist: bool,
+) -> Result<(String, String), AppError> {
+    let resolved_mime = resolve_upload_mime(declared_mime, prefix, false)?;
+    if strict_mime_allowlist {
+        let sniff_ok = sniff_mime(prefix).is_some_and(|s| s.mime == resolved_mime)
+            && is_inline_preview_allowed(&resolved_mime);
+        if !sniff_ok {
+            return Err(AppError::UnsupportedMediaType(
+                "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
+                    .to_string(),
+            ));
+        }
+    }
+    let adjusted_filename = enforce_mime_extension(sanitized_filename, &resolved_mime);
+    Ok((adjusted_filename, resolved_mime))
+}
+
+/// Apply the complete upload MIME & filename policy:
+/// 1. Validate `raw_filename` via [`extract_and_validate_filename`].
+/// 2. Enforce MIME allowlist & canonical extension via [`enforce_upload_mime_policy`].
+///
+/// Returns `(adjusted_filename, resolved_mime)`.
+pub fn resolve_and_enforce_upload_policy(
+    raw_filename: &str,
+    declared_mime: Option<&str>,
+    prefix: &[u8],
+    strict_mime_allowlist: bool,
+) -> Result<(String, String), AppError> {
+    let validated_filename = extract_and_validate_filename(raw_filename)?;
+    enforce_upload_mime_policy(
+        &validated_filename,
+        declared_mime,
+        prefix,
+        strict_mime_allowlist,
+    )
+}
+
 /// Format a byte count into a short human-readable string for mobile HTML UIs.
 pub fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
@@ -726,5 +778,58 @@ mod tests {
             "паспорт 2026.pdf"
         );
         assert_eq!(decode_header_filename("100% done.pdf"), "100% done.pdf");
+    }
+
+    #[test]
+    fn resolve_and_enforce_upload_policy_enforces_strict_allowlist_and_extension()
+    -> anyhow::Result<()> {
+        let pdf_prefix = b"%PDF-1.7\nhello world";
+        let (fname, mime) = resolve_and_enforce_upload_policy(
+            "report.txt",
+            Some("application/pdf"),
+            pdf_prefix,
+            true,
+        )?;
+        assert_eq!(mime, "application/pdf");
+        assert_eq!(fname, "report.txt.pdf");
+
+        let plain_prefix = b"just plain text without magic";
+        assert!(matches!(
+            resolve_and_enforce_upload_policy("notes.txt", Some("text/plain"), plain_prefix, true),
+            Err(AppError::UnsupportedMediaType(_))
+        ));
+        let (txt_name, txt_mime) = resolve_and_enforce_upload_policy(
+            "notes.txt",
+            Some("text/plain"),
+            plain_prefix,
+            false,
+        )?;
+        assert_eq!(txt_name, "notes.txt");
+        assert_eq!(txt_mime, "text/plain");
+        Ok(())
+    }
+
+    #[test]
+    fn enforce_upload_mime_policy_does_not_double_sanitize_filename() -> anyhow::Result<()> {
+        let pdf_prefix = b"%PDF-1.7\nhello world";
+
+        // First pass at init sanitizes `. .report.pdf` -> `.report.pdf`.
+        let init_name = extract_and_validate_filename(". .report.pdf")?;
+        assert_eq!(init_name, ".report.pdf");
+
+        // Part-1 MIME policy enforcement MUST preserve `.report.pdf` instead of stripping the
+        // leading dot a second time into `report.pdf`.
+        let (part1_name, part1_mime) =
+            enforce_upload_mime_policy(&init_name, Some("application/pdf"), pdf_prefix, true)?;
+        assert_eq!(part1_name, ".report.pdf");
+        assert_eq!(part1_mime, "application/pdf");
+
+        // Similarly, `. .` -> `.` on init must NOT be rejected as empty on part-1 MIME enforcement.
+        let dot_init = extract_and_validate_filename(". .")?;
+        assert_eq!(dot_init, ".");
+        let (dot_name, dot_mime) = enforce_upload_mime_policy(&dot_init, None, pdf_prefix, true)?;
+        assert_eq!(dot_name, "..pdf");
+        assert_eq!(dot_mime, "application/pdf");
+        Ok(())
     }
 }

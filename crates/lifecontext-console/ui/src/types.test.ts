@@ -21,6 +21,7 @@ import {
   EmailImportStatus,
   extractSourcePrefix,
   FeedStatusFilter,
+  FileStorageKind,
   formatActivitySentence,
   formatBytes,
   formatCharCount,
@@ -49,6 +50,7 @@ import {
   isEmailImportStatus,
   isEmailItem,
   isFeedStatusFilter,
+  isFileStorageKind,
   isHistoryViewMode,
   isImportEmailOutcomeKind,
   isLinkRelation,
@@ -146,6 +148,7 @@ describe('enum constants, runtime guards, and assertNever', () => {
       [RelatedItemDirection, isRelatedItemDirection],
       [EmailImportStatus, isEmailImportStatus],
       [ImportEmailOutcomeKind, isImportEmailOutcomeKind],
+      [FileStorageKind, isFileStorageKind],
     ];
 
     for (const [enumObj, guard] of cases) {

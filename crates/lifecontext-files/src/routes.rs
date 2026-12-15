@@ -23,7 +23,6 @@ use lifecontext_core::validated::UserId;
 use serde::Deserialize;
 use sqlx::Row;
 use subtle::ConstantTimeEq;
-use tokio::io::AsyncWriteExt;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::io::{ReaderStream, StreamReader};
 use uuid::Uuid;
@@ -42,7 +41,8 @@ use crate::security::{
 };
 use crate::upload::{
     CommitUploadParams, MAX_DESCRIPTION_BYTES, MAX_DESCRIPTION_CHARS, MAX_INLINE_BYTEA_BYTES,
-    ReplaceMissingBehavior, StagedUpload, commit_staged_upload, verify_upload_preflight,
+    ReplaceMissingBehavior, StagedUpload, commit_staged_upload, read_bounded_multipart_text_field,
+    read_multipart_file_prefix, stage_multipart_file_field, verify_upload_preflight,
 };
 
 /// Streaming chunk size for HTTP blob downloads (`64 KiB`).
@@ -61,6 +61,7 @@ pub struct FilesState {
     pub pools: DbPools,
     pub caps: Arc<dyn CapabilityStore>,
     pub blobs: Arc<dyn BlobStore>,
+    pub registry: Option<Arc<StoreRegistry>>,
     pub transfer_semaphore: Arc<Semaphore>,
     pub multipart: Arc<MultipartUploadService>,
 }
@@ -85,13 +86,15 @@ impl FilesState {
             pools,
             caps,
             blobs,
+            registry: None,
             transfer_semaphore,
             multipart,
         }
     }
 
-    /// Construct `FilesState` backed by a concrete [`StoreRegistry`] so `/u/{tok}/multipart/*`
-    /// and progressive chunked browser uploads are enabled when `default_store` is S3.
+    /// Construct `FilesState` backed by a concrete [`StoreRegistry`] so `/u/{tok}/multipart/*`,
+    /// progressive chunked browser uploads, and per-operation `LocalEncrypted` write locks are
+    /// enabled automatically.
     pub fn with_registry(
         config: Arc<Config>,
         pools: DbPools,
@@ -106,19 +109,21 @@ impl FilesState {
             Some(registry.clone()),
             transfer_semaphore.clone(),
         ));
-        let blobs: Arc<dyn BlobStore> = registry;
+        let blobs: Arc<dyn BlobStore> = registry.clone();
         Self {
             config,
             pools,
             caps,
             blobs,
+            registry: Some(registry),
             transfer_semaphore,
             multipart,
         }
     }
 
     /// Construct `FilesState` reusing a shared [`MultipartUploadService`] (sharing the same
-    /// transfer semaphore and in-process upload locks with Console multipart routes and sweeper).
+    /// transfer semaphore, store registry write locks, and in-process upload locks with Console
+    /// multipart routes and sweeper).
     pub fn with_multipart(
         config: Arc<Config>,
         pools: DbPools,
@@ -127,11 +132,13 @@ impl FilesState {
         multipart: Arc<MultipartUploadService>,
     ) -> Self {
         let transfer_semaphore = multipart.transfer_semaphore().clone();
+        let registry = multipart.registry().cloned();
         Self {
             config,
             pools,
             caps,
             blobs,
+            registry,
             transfer_semaphore,
             multipart,
         }
@@ -1565,7 +1572,12 @@ async fn post_upload_file(
         .min(max_bytes);
 
     let mut description_override: Option<String> = None;
-    let mut uploaded: Option<(String, crate::security::SniffedMime, StagedUpload)> = None;
+    let mut uploaded: Option<(
+        String,
+        crate::security::SniffedMime,
+        StagedUpload,
+        Option<crate::safe_fs::StoreLockGuard>,
+    )> = None;
 
     loop {
         let next_field = match multipart.next_field().await {
@@ -1585,7 +1597,14 @@ async fn post_upload_file(
                     "Duplicate description field in upload.".to_string(),
                 ));
             }
-            match read_bounded_field_text(next_field, MAX_DESCRIPTION_BYTES).await {
+            match read_bounded_multipart_text_field(
+                next_field,
+                "description",
+                MAX_DESCRIPTION_BYTES,
+                max_bytes,
+            )
+            .await
+            {
                 Ok(text) => {
                     let trimmed: String = text.trim().chars().take(MAX_DESCRIPTION_CHARS).collect();
                     description_override = Some(trimmed);
@@ -1611,30 +1630,10 @@ async fn post_upload_file(
         let mut field = next_field;
 
         // Read >= 12 bytes to sniff magic bytes before buffering/writing
-        let mut prefix = Vec::with_capacity(64);
-        let mut hit_eof = false;
-        while prefix.len() < 12 {
-            match field.chunk().await {
-                Ok(Some(chunk)) => {
-                    if (prefix.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
-                        return upload_error_response(AppError::PayloadTooLarge(format!(
-                            "File exceeds maximum allowed size of {}.",
-                            format_bytes(max_bytes)
-                        )));
-                    }
-                    prefix.extend_from_slice(&chunk);
-                }
-                Ok(None) => {
-                    hit_eof = true;
-                    break;
-                }
-                Err(err) => {
-                    return upload_error_response(AppError::BadRequest(format!(
-                        "Upload stream interrupted: {err}"
-                    )));
-                }
-            }
-        }
+        let (prefix, hit_eof) = match read_multipart_file_prefix(&mut field, 12, max_bytes).await {
+            Ok(v) => v,
+            Err(err) => return upload_error_response(err),
+        };
 
         if prefix.is_empty() {
             return upload_error_response(AppError::BadRequest(
@@ -1653,12 +1652,20 @@ async fn post_upload_file(
             sniffed.mime,
         );
 
-        let staged = match stage_upload_stream(
+        let _write_lock = match &state.registry {
+            Some(reg) => match reg.acquire_default_write_lock().await {
+                Ok(g) => g,
+                Err(err) => return upload_error_response(err),
+            },
+            None => None,
+        };
+
+        let staged = match stage_multipart_file_field(
             &state.blobs,
             prefix,
             hit_eof,
             field,
-            inline_threshold,
+            (inline_threshold > 0).then_some(inline_threshold),
             max_bytes,
         )
         .await
@@ -1667,10 +1674,10 @@ async fn post_upload_file(
             Err(err) => return upload_error_response(err),
         };
 
-        uploaded = Some((filename, sniffed, staged));
+        uploaded = Some((filename, sniffed, staged, _write_lock));
     }
 
-    let Some((filename, sniffed, staged)) = uploaded else {
+    let Some((filename, sniffed, staged, _write_lock)) = uploaded else {
         return upload_error_response(AppError::BadRequest(
             "No file was included in the upload.".to_string(),
         ));
@@ -1915,6 +1922,14 @@ async fn put_upload_raw(
         .inline_threshold_bytes
         .min(MAX_INLINE_BYTEA_BYTES)
         .min(max_bytes);
+
+    let _write_lock = match &state.registry {
+        Some(reg) => match reg.acquire_default_write_lock().await {
+            Ok(g) => g,
+            Err(err) => return err.into_response(),
+        },
+        None => None,
+    };
 
     let (resolved_mime, staged) = match stage_raw_body_stream(
         &state.blobs,
@@ -2436,121 +2451,6 @@ async fn spill_raw_stream_to_blob_store(
     }
 }
 
-/// Stream a multipart file field into either `BlobStore::put` (O(1) RAM via `tokio::io::duplex`)
-/// or an inline `Vec<u8>` buffer when `inline_threshold > 0` and size stays within threshold.
-async fn stage_upload_stream(
-    blobs: &Arc<dyn BlobStore>,
-    mut prefix: Vec<u8>,
-    hit_eof: bool,
-    mut field: axum::extract::multipart::Field<'_>,
-    inline_threshold: u64,
-    max_bytes: u64,
-) -> Result<StagedUpload, AppError> {
-    // Fast inline path if enabled and prefix is still within inline_threshold
-    if inline_threshold > 0 && (prefix.len() as u64) <= inline_threshold {
-        if hit_eof {
-            let size_bytes = prefix.len() as u64;
-            return Ok(StagedUpload::Inline {
-                bytes: prefix,
-                size_bytes,
-            });
-        }
-        loop {
-            match field.chunk().await {
-                Ok(Some(chunk)) => {
-                    let next_len = (prefix.len() as u64)
-                        .checked_add(chunk.len() as u64)
-                        .ok_or_else(|| {
-                            AppError::PayloadTooLarge("File exceeds maximum allowed size.".into())
-                        })?;
-                    if next_len > max_bytes {
-                        return Err(AppError::PayloadTooLarge(format!(
-                            "File exceeds maximum allowed size of {}.",
-                            format_bytes(max_bytes)
-                        )));
-                    }
-                    if next_len <= inline_threshold {
-                        prefix.extend_from_slice(&chunk);
-                    } else {
-                        // Exceeded inline threshold -> spill prefix + current chunk + rest to BlobStore
-                        return spill_to_blob_store(blobs, prefix, Some(chunk), field, max_bytes)
-                            .await;
-                    }
-                }
-                Ok(None) => {
-                    let size_bytes = prefix.len() as u64;
-                    return Ok(StagedUpload::Inline {
-                        bytes: prefix,
-                        size_bytes,
-                    });
-                }
-                Err(err) => {
-                    return Err(AppError::BadRequest(format!(
-                        "Upload stream interrupted: {err}"
-                    )));
-                }
-            }
-        }
-    }
-
-    // Default O(1) RAM streaming path straight to BlobStore
-    if hit_eof {
-        let put = blobs
-            .put(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
-            .await?;
-        return Ok(StagedUpload::Blob {
-            blob_ref: put.blob_ref,
-            sha256_hex: put.sha256_hex,
-            size_bytes: put.size_bytes,
-        });
-    }
-
-    spill_to_blob_store(blobs, prefix, None, field, max_bytes).await
-}
-
-async fn spill_to_blob_store(
-    blobs: &Arc<dyn BlobStore>,
-    prefix: Vec<u8>,
-    extra_chunk: Option<Bytes>,
-    mut field: axum::extract::multipart::Field<'_>,
-    max_bytes: u64,
-) -> Result<StagedUpload, AppError> {
-    let (mut writer, reader) = tokio::io::duplex(DOWNLOAD_CHUNK_BYTES);
-    let put_fut = blobs.put(Box::pin(reader), max_bytes);
-
-    let pump_fut = async move {
-        if writer.write_all(&prefix).await.is_err() {
-            return Ok::<(), AppError>(());
-        }
-        if let Some(chunk) = extra_chunk
-            && writer.write_all(&chunk).await.is_err()
-        {
-            return Ok(());
-        }
-        while let Some(chunk) = field
-            .chunk()
-            .await
-            .map_err(|e| AppError::BadRequest(format!("Upload stream interrupted: {e}")))?
-        {
-            if writer.write_all(&chunk).await.is_err() {
-                break;
-            }
-        }
-        let _ = writer.shutdown().await;
-        Ok(())
-    };
-
-    let (pump_res, put_res) = tokio::join!(pump_fut, put_fut);
-    // Surface BlobStore errors (e.g. PayloadTooLarge) first, then stream interruption errors.
-    let put = put_res?;
-    pump_res?;
-    Ok(StagedUpload::Blob {
-        blob_ref: put.blob_ref,
-        sha256_hex: put.sha256_hex,
-        size_bytes: put.size_bytes,
-    })
-}
-
 fn apply_interstitial_headers(headers: &mut HeaderMap, csp: &str) {
     if let Ok(v) = HeaderValue::from_str(csp) {
         headers.insert(header::CONTENT_SECURITY_POLICY, v);
@@ -2625,28 +2525,6 @@ fn upload_error_response(err: AppError) -> Response {
     html_error_page(status, title, &msg)
 }
 
-/// Read a small multipart text field chunk-by-chunk with a hard byte cap to prevent OOM DoS.
-async fn read_bounded_field_text(
-    mut field: axum::extract::multipart::Field<'_>,
-    max_bytes: usize,
-) -> Result<String, AppError> {
-    let mut buf = Vec::new();
-    while let Some(chunk) = field
-        .chunk()
-        .await
-        .map_err(|e| AppError::BadRequest(format!("Invalid form field: {e}")))?
-    {
-        if buf.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(AppError::PayloadTooLarge(format!(
-                "Form field exceeds maximum allowed size of {max_bytes} bytes."
-            )));
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    String::from_utf8(buf)
-        .map_err(|_| AppError::BadRequest("Form field must be valid UTF-8.".to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
@@ -2673,7 +2551,10 @@ mod tests {
             .body(Body::from(payload))?;
         let mut mp = Multipart::from_request(req, &()).await?;
         let field = mp.next_field().await?.context("missing multipart field")?;
-        Ok(read_bounded_field_text(field, max_bytes).await)
+        Ok(
+            read_bounded_multipart_text_field(field, "description", max_bytes, max_bytes as u64)
+                .await,
+        )
     }
 
     #[tokio::test]

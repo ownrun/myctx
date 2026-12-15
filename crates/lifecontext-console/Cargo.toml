@@ -26,6 +26,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
+lifecontext-files = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 secrecy = { workspace = true }
 

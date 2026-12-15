@@ -1869,6 +1869,12 @@ impl BlobId {
     pub const fn as_bytes(&self) -> &[u8; 16] {
         self.0.as_bytes()
     }
+
+    /// Two-level hex shard directory components derived from the random tail bytes `[14..16]`.
+    pub fn shard_components(&self) -> (String, String) {
+        let bytes = self.as_bytes();
+        (format!("{:02x}", bytes[14]), format!("{:02x}", bytes[15]))
+    }
 }
 
 impl fmt::Display for BlobId {
@@ -2186,6 +2192,12 @@ impl StoreId {
 
     pub const fn as_bytes(&self) -> &[u8; 16] {
         self.0.as_bytes()
+    }
+
+    /// Two-level hex shard directory components derived from the random tail bytes `[14..16]`.
+    pub fn shard_components(&self) -> (String, String) {
+        let bytes = self.as_bytes();
+        (format!("{:02x}", bytes[14]), format!("{:02x}", bytes[15]))
     }
 }
 
@@ -4105,6 +4117,11 @@ mod tests {
         assert_eq!(bid.as_uuid(), v7);
         assert_eq!(bid.into_uuid(), v7);
         assert_eq!(bid.as_bytes(), v7.as_bytes());
+        let fixed = BlobId::parse_canonical("01950a1b-0000-7000-8000-00000000abef")?;
+        assert_eq!(
+            fixed.shard_components(),
+            ("ab".to_string(), "ef".to_string())
+        );
         assert_eq!(BlobId::try_new(format!("  {v7}  "))?, bid);
         assert_eq!(BlobId::parse_canonical(&v7.to_string())?, bid);
         assert_eq!(BlobId::try_new("  "), Err(BlobIdError::Empty));

@@ -24,8 +24,9 @@ use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
-use crate::config::Config;
+use crate::config::{Config, LOCAL_STORE_MARKER_FILE};
 use crate::db::DbPools;
+use crate::files::StoreRegistry;
 use crate::files::routes::{self as file_routes, FilesState};
 use crate::mcp;
 use crate::oauth::{self, OAuthState};
@@ -58,6 +59,7 @@ pub struct ServerComponents {
 struct HealthState {
     config: Arc<Config>,
     pools: DbPools,
+    registry: Option<Arc<StoreRegistry>>,
 }
 
 #[derive(Clone, Default)]
@@ -110,12 +112,15 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
             Duration::from_secs(30),
         ));
 
+    let registry = files.registry.clone();
+
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
-    let mcp_service = mcp::streamable_http_service(
+    let mcp_service = mcp::streamable_http_service_with_registry(
         config.clone(),
         pools.clone(),
         caps,
         blobs.clone(),
+        registry.clone(),
         sources.clone(),
     )?;
     let mcp_cors = build_mcp_cors(&config)?;
@@ -171,6 +176,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let health_state = HealthState {
         config: config.clone(),
         pools: pools.clone(),
+        registry,
     };
     let health_routes = Router::new()
         .route("/healthz", get(healthz))
@@ -379,23 +385,57 @@ async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Respons
     .map(|r| r.is_ok())
     .unwrap_or(false);
 
-    let blob_ok = if let Some((_store_name, local_cfg)) = state.config.files.local_store() {
-        let blob_dir = local_cfg.blob_dir.clone();
-        tokio::time::timeout(Duration::from_secs(2), async move {
-            let tmp_dir = blob_dir.join(".tmp");
-            let probe = tmp_dir.join(format!(".readyz-{}", Uuid::now_v7()));
-            tokio::fs::write(&probe, b"").await?;
-            let _ = tokio::fs::read(&probe).await?;
-            let _ = tokio::fs::remove_file(&probe).await;
-            Ok::<(), std::io::Error>(())
-        })
-        .await
-        .map(|r| r.is_ok())
-        .unwrap_or(false)
+    let blob_ok = if let Some(registry) = state.registry.clone() {
+        if state.config.files.stores.is_empty() {
+            false
+        } else {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::task::spawn_blocking(move || registry.verify_local_stores_health()),
+            )
+            .await
+            .map(|join_res| join_res.map(|res| res.is_ok()).unwrap_or(false))
+            .unwrap_or(false)
+        }
     } else {
-        // Remote-only S3 stores are eagerly validated into `StoreRegistry` at startup;
-        // avoid issuing S3 Class A requests on every `/readyz` poll.
-        !state.config.files.stores.is_empty()
+        // Fallback when assembled without a `StoreRegistry` (e.g. unit tests): read-only check
+        // across all configured local roots; remote-only S3 stores avoid per-poll Class A requests.
+        let local_stores: Vec<(std::path::PathBuf, bool)> = state
+            .config
+            .files
+            .local_stores()
+            .map(|(_, path, is_enc)| (path.to_path_buf(), is_enc))
+            .collect();
+        if local_stores.is_empty() {
+            !state.config.files.stores.is_empty()
+        } else {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::task::spawn_blocking(move || {
+                    for (root, is_enc) in local_stores {
+                        let Ok(meta) = std::fs::symlink_metadata(&root) else {
+                            return false;
+                        };
+                        if !meta.file_type().is_dir() {
+                            return false;
+                        }
+                        if is_enc {
+                            let marker = root.join(LOCAL_STORE_MARKER_FILE);
+                            let Ok(m_meta) = std::fs::symlink_metadata(&marker) else {
+                                return false;
+                            };
+                            if !m_meta.file_type().is_file() {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                }),
+            )
+            .await
+            .map(|r| r.unwrap_or(false))
+            .unwrap_or(false)
+        }
     };
 
     let (status, overall) = if db_ok && blob_ok {
@@ -981,6 +1021,184 @@ blob_dir = "{}"
                 .headers()
                 .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn readyz_checks_mount_identity_and_marker_across_all_local_stores() -> anyhow::Result<()>
+    {
+        use std::collections::HashMap;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use age::secrecy::ExposeSecret as _;
+
+        use crate::config::{RecipientPolicy, StoreSecrets};
+        use crate::files::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
+        use crate::validated::{AgeRecipient, StoreId, StoreName};
+
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let base = std::env::temp_dir().join(format!("lc-readyz-multi-{}", Uuid::now_v7()));
+        let cas_dir = base.join("cas");
+        let enc_dir = base.join("enc");
+        std::fs::create_dir_all(&base)?;
+
+        // Pre-initialize local encrypted store.
+        let id = age::pq::Identity::generate();
+        let rec = AgeRecipient::try_new(id.to_public().to_string())?;
+        let store_id = StoreId::now_v7();
+        let enc_name = StoreName::parse_strict("local_enc")?;
+        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
+        let env_ct = encrypt_gen_kek_envelope(
+            &env,
+            std::slice::from_ref(&rec),
+            RecipientPolicy::PqRequired,
+        )?;
+        let _marker =
+            init_local_encrypted_store(&enc_dir, &enc_name, store_id, &env_ct, &[]).await?;
+
+        let toml = format!(
+            r#"
+[server]
+bind_addr = "127.0.0.1:8090"
+public_base_url = "https://ctx.example.com"
+
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
+required_scopes = ["context:read"]
+
+[files]
+default_store = "local_enc"
+
+[files.stores.local]
+type = "local"
+blob_dir = "{cas}"
+
+[files.stores.local_enc]
+type = "local"
+blob_dir = "{enc}"
+
+[files.stores.local_enc.encryption]
+mode = "encrypted"
+store_id = "{sid}"
+recipient_policy = "pq-required"
+active_gen = 1
+min_next_gen = 2
+generations = [{{ id = 1, commitment = "{commit}" }}]
+recipients = ["{pub_rec}"]
+"#,
+            cas = cas_dir.display(),
+            enc = enc_dir.display(),
+            sid = store_id,
+            commit = commitment,
+            pub_rec = rec.as_str(),
+        );
+
+        let mut store_secrets = HashMap::new();
+        store_secrets.insert(
+            enc_name.clone(),
+            StoreSecrets {
+                s3: None,
+                identities: Some(secrecy::SecretString::from(
+                    id.to_string().expose_secret().to_string(),
+                )),
+                identities_path: None,
+            },
+        );
+        let mut secrets =
+            RuntimeSecrets::empty_for_db_url("postgres://lifecontext_mcp:pw@127.0.0.1:1/context");
+        secrets.store_secrets = store_secrets;
+        let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
+        let registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
+        let blobs: Arc<dyn BlobStore> = registry.clone();
+
+        // Lazy pool pointing to unreachable port 1 so DB is deterministically "error",
+        // isolating `blob_store` health field in `/readyz` response JSON.
+        let main_pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:1/context")?;
+        let file_pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:1/context")?;
+        let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
+        let caps: Arc<dyn CapabilityStore> =
+            Arc::new(InMemoryCapabilityStore::from_config(&config.files));
+        let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
+        let files = Arc::new(FilesState::with_registry(
+            config.clone(),
+            pools.clone(),
+            caps.clone(),
+            registry.clone(),
+        ));
+
+        let app = build_app(ServerComponents {
+            config,
+            pools,
+            oauth,
+            files,
+            caps,
+            blobs,
+            sources: None,
+        })?;
+
+        // 1. Both local stores healthy -> blob_store == "ok"
+        let r1 = app
+            .clone()
+            .oneshot(Request::builder().uri("/readyz").body(Body::empty())?)
+            .await?;
+        let v1: serde_json::Value = serde_json::from_slice(&to_bytes(r1.into_body(), 4096).await?)?;
+        assert_eq!(v1["blob_store"], "ok", "expected healthy blob_store: {v1}");
+
+        // 2. Tamper/remove `.lifecontext-store` -> blob_store == "error"
+        let marker_path = enc_dir.join(LOCAL_STORE_MARKER_FILE);
+        let marker_backup = std::fs::read(&marker_path)?;
+        std::fs::remove_file(&marker_path)?;
+        let r2 = app
+            .clone()
+            .oneshot(Request::builder().uri("/readyz").body(Body::empty())?)
+            .await?;
+        assert_eq!(r2.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let v2: serde_json::Value = serde_json::from_slice(&to_bytes(r2.into_body(), 4096).await?)?;
+        assert_eq!(
+            v2["blob_store"], "error",
+            "missing marker must fail /readyz: {v2}"
+        );
+
+        // Restore marker -> back to "ok"
+        std::fs::write(&marker_path, &marker_backup)?;
+        std::fs::set_permissions(&marker_path, std::fs::Permissions::from_mode(0o600))?;
+        let r3 = app
+            .clone()
+            .oneshot(Request::builder().uri("/readyz").body(Body::empty())?)
+            .await?;
+        let v3: serde_json::Value = serde_json::from_slice(&to_bytes(r3.into_body(), 4096).await?)?;
+        assert_eq!(v3["blob_store"], "ok", "restored marker should pass: {v3}");
+
+        // 3. Replace `cas_dir` with a brand-new directory (different st_ino -> simulated mount swap)
+        let cas_moved = base.join("cas-moved");
+        std::fs::rename(&cas_dir, &cas_moved)?;
+        std::fs::create_dir(&cas_dir)?;
+        std::fs::set_permissions(&cas_dir, std::fs::Permissions::from_mode(0o700))?;
+        let r4 = app
+            .oneshot(Request::builder().uri("/readyz").body(Body::empty())?)
+            .await?;
+        assert_eq!(r4.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let v4: serde_json::Value = serde_json::from_slice(&to_bytes(r4.into_body(), 4096).await?)?;
+        assert_eq!(
+            v4["blob_store"], "error",
+            "replaced local root inode must fail /readyz: {v4}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }
 }

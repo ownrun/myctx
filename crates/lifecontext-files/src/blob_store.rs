@@ -16,6 +16,11 @@ use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
+use crate::safe_fs::{
+    SafeDir, check_local_cas_no_encrypted_artifacts, checked_metadata_effective_timestamp,
+    invalid_timestamp_sentinel,
+};
+
 /// Chunk size for streaming uploads to `.tmp/` (`64 KiB` keeps RAM O(1)).
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -44,22 +49,99 @@ const O_NOFOLLOW: i32 = 0;
 #[derive(Debug, Clone)]
 pub struct LocalFsBlobStore {
     root: PathBuf,
+    #[cfg(unix)]
+    root_dir: SafeDir,
+    read_only: bool,
 }
 
 impl LocalFsBlobStore {
     /// Open (creating if missing) `<root>/sha256` and `<root>/.tmp` with `0700` permissions,
     /// and sweep stale `.tmp/*.part` files older than 1 hour.
+    ///
+    /// Executes pre-mutation `lstat` downgrade checks BEFORE creating any directory, changing
+    /// permissions, or sweeping `.tmp/`, failing closed if `.lifecontext-store`, `keys`, or
+    /// `blobs` exists (including dangling symlinks).
     pub fn open(root: PathBuf) -> Result<Self> {
+        check_local_cas_no_encrypted_artifacts(&root)?;
         ensure_dir_0700(&root)?;
+        #[cfg(unix)]
+        let root_dir = SafeDir::open_root(&root, true).with_context(|| {
+            format!("failed pinning local CAS root directory {}", root.display())
+        })?;
         ensure_dir_0700(&root.join("sha256"))?;
         let tmp_dir = root.join(".tmp");
         ensure_dir_0700(&tmp_dir)?;
         sweep_stale_tmp_parts(&tmp_dir, STALE_PART_MAX_AGE)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            #[cfg(unix)]
+            root_dir,
+            read_only: false,
+        })
+    }
+
+    /// Open an existing local CAS root strictly read-only WITHOUT creating directories, changing
+    /// permissions, or sweeping `.tmp/*.part`.
+    ///
+    /// Enforces [`check_local_cas_no_encrypted_artifacts`] before opening and rejects all write
+    /// or delete calls (`put`, `delete`, `delete_batch`).
+    pub fn open_readonly(root: PathBuf) -> Result<Self> {
+        Self::open_existing_inner(root, true)
+    }
+
+    /// Open an existing local CAS root for administrative GC without creating directories,
+    /// changing permissions, or sweeping `.tmp/*.part` prior to PostgreSQL validation.
+    pub(crate) fn open_existing_for_gc(root: PathBuf) -> Result<Self> {
+        Self::open_existing_inner(root, false)
+    }
+
+    fn open_existing_inner(root: PathBuf, read_only: bool) -> Result<Self> {
+        check_local_cas_no_encrypted_artifacts(&root)?;
+        #[cfg(unix)]
+        let root_dir = SafeDir::open_root(&root, false).with_context(|| {
+            format!(
+                "failed opening existing local CAS root directory {}",
+                root.display()
+            )
+        })?;
+        #[cfg(not(unix))]
+        {
+            let meta = fs::symlink_metadata(&root).with_context(|| {
+                format!(
+                    "failed inspecting existing local CAS root directory {}",
+                    root.display()
+                )
+            })?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                anyhow::bail!(
+                    "local CAS root {} is not a regular directory",
+                    root.display()
+                );
+            }
+        }
+        Ok(Self {
+            root,
+            #[cfg(unix)]
+            root_dir,
+            read_only,
+        })
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Mount-aware readiness check for `/readyz` (RFC 0008 Section 6.3): verifies `<root>` still maps
+    /// to the pinned `(st_dev, st_ino)` opened at boot and contains no encrypted-store artifacts.
+    pub fn verify_health(&self) -> Result<()> {
+        #[cfg(unix)]
+        self.root_dir.verify_mount_identity()?;
+        check_local_cas_no_encrypted_artifacts(&self.root)?;
+        Ok(())
     }
 
     fn sha256_dir(&self) -> PathBuf {
@@ -134,6 +216,11 @@ impl BlobStore for LocalFsBlobStore {
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<BlobPutResult, AppError>> {
         Box::pin(async move {
+            if self.read_only {
+                return Err(AppError::Forbidden(
+                    "LocalFsBlobStore was opened read-only and cannot accept writes.".to_string(),
+                ));
+            }
             let tmp_path = self.tmp_dir().join(format!("{}.part", Uuid::now_v7()));
 
             // Open exclusive temp file with 0600 permissions
@@ -197,13 +284,17 @@ impl BlobStore for LocalFsBlobStore {
             }
 
             // Atomically publish via hard_link (never overwrites existing immutable blob).
-            // `AlreadyExists` means identical content is already stored -> deduplicated cleanly.
+            // `AlreadyExists` means a CAS entry already exists at `final_path`; verify its actual
+            // size and SHA-256 on disk before accepting deduplication so a damaged CAS file can
+            // never be silently committed.
             let publish_res = match tokio::fs::hard_link(&tmp_path, &final_path).await {
                 Ok(()) => {
                     sync_dir_async(level2).await?;
                     Ok(())
                 }
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    verify_existing_local_blob(&final_path, total_bytes, &sha256_hex).await
+                }
                 Err(e) if e.kind() == ErrorKind::Unsupported => {
                     // Fallback on filesystems without hard links
                     tokio::fs::rename(&tmp_path, &final_path)
@@ -352,7 +443,8 @@ impl BlobStore for LocalFsBlobStore {
                     "Invalid blob storage entry.".to_string(),
                 ));
             }
-            let modified_at = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let modified_at = checked_metadata_effective_timestamp(&meta)
+                .unwrap_or_else(invalid_timestamp_sentinel);
             Ok(Some(BlobMeta {
                 size_bytes: meta.len(),
                 modified_at,
@@ -363,6 +455,11 @@ impl BlobStore for LocalFsBlobStore {
     fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, AppError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
+            if self.read_only {
+                return Err(AppError::Forbidden(
+                    "LocalFsBlobStore was opened read-only and cannot delete blobs.".to_string(),
+                ));
+            }
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
             let path = self.blob_path(sha256_hex)?;
             match tokio::fs::remove_file(&path).await {
@@ -491,6 +588,73 @@ async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), App
     .map_err(AppError::Io)
 }
 
+async fn verify_existing_local_blob(
+    path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Result<(), AppError> {
+    let sym_meta = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(AppError::Io)?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "existing local CAS blob {} is not a regular file",
+            path.display()
+        )));
+    }
+
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    if O_NOFOLLOW != 0 {
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    let mut file = opts.open(path).await.map_err(AppError::Io)?;
+    let meta = file.metadata().await.map_err(AppError::Io)?;
+    if !meta.is_file() {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "existing local CAS blob {} is not a regular file",
+            path.display()
+        )));
+    }
+    if meta.len() != expected_size {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "existing local CAS blob {} size {} does not match expected {} bytes on deduplication",
+            path.display(),
+            meta.len(),
+            expected_size
+        )));
+    }
+
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+    let mut total_read = 0u64;
+    loop {
+        let n = file.read(&mut buf).await.map_err(AppError::Io)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total_read = total_read.saturating_add(n as u64);
+    }
+    if total_read != expected_size {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "existing local CAS blob {} read {} bytes (expected {}) on deduplication",
+            path.display(),
+            total_read,
+            expected_size
+        )));
+    }
+    let actual_hex = encode_hex_lower(&hasher.finalize());
+    if !bool::from(actual_hex.as_bytes().ct_eq(expected_sha256.as_bytes())) {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "existing local CAS blob {} SHA-256 mismatch on deduplication: observed {actual_hex}, expected {expected_sha256}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 async fn sync_dir_async(dir: PathBuf) -> Result<(), AppError> {
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         let f = fs::File::open(&dir)?;
@@ -574,7 +738,8 @@ fn scan_blobs_sync(sha_root: &Path) -> Result<Vec<BlobEntry>, AppError> {
                 if !is_valid_sha256_hex(&hex) || !hex.starts_with(&format!("{hh}{jj}")) {
                     continue;
                 }
-                let modified_at = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                let modified_at = checked_metadata_effective_timestamp(&meta)
+                    .unwrap_or_else(invalid_timestamp_sentinel);
                 out.push(BlobEntry {
                     sha256_hex: hex,
                     size_bytes: meta.len(),
@@ -586,7 +751,7 @@ fn scan_blobs_sync(sha_root: &Path) -> Result<Vec<BlobEntry>, AppError> {
     Ok(out)
 }
 
-pub(crate) fn encode_hex_lower(bytes: &[u8]) -> String {
+pub fn encode_hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -716,6 +881,192 @@ mod tests {
             // list_page skips symlinks
             assert!(store.list_page(None, 100).await?.entries.is_empty());
         }
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_fails_closed_before_mutation_when_encrypted_artifacts_or_dangling_symlinks_exist()
+    -> anyhow::Result<()> {
+        use std::os::unix::fs::symlink;
+
+        for artifact in [".lifecontext-store", "keys", "blobs"] {
+            // Regular file/dir case
+            let root = temp_root(&format!("downgrade-real-{artifact}"));
+            fs::create_dir_all(&root)?;
+            if artifact == ".lifecontext-store" {
+                fs::write(root.join(artifact), b"{}")?;
+            } else {
+                fs::create_dir_all(root.join(artifact))?;
+            }
+            assert!(
+                LocalFsBlobStore::open(root.clone()).is_err(),
+                "LocalFsBlobStore::open must fail closed when {artifact} exists"
+            );
+            assert!(
+                !root.join("sha256").exists(),
+                "must NOT create sha256/ before failing closed on {artifact}"
+            );
+            assert!(
+                !root.join(".tmp").exists(),
+                "must NOT create .tmp/ before failing closed on {artifact}"
+            );
+            let _ = fs::remove_dir_all(&root);
+
+            // Dangling symlink case
+            let sym_root = temp_root(&format!("downgrade-dangling-{artifact}"));
+            fs::create_dir_all(&sym_root)?;
+            symlink("/nonexistent/dangling-target", sym_root.join(artifact))?;
+            assert!(
+                LocalFsBlobStore::open(sym_root.clone()).is_err(),
+                "LocalFsBlobStore::open must fail closed on dangling symlink {artifact}"
+            );
+            assert!(!sym_root.join("sha256").exists());
+            assert!(!sym_root.join(".tmp").exists());
+            let _ = fs::remove_dir_all(&sym_root);
+        }
+
+        // Mount/inode replacement detection via verify_health()
+        let mount_root = temp_root("health-mount");
+        let moved_root = temp_root("health-mount-moved");
+        let store = LocalFsBlobStore::open(mount_root.clone())?;
+        store.verify_health()?;
+        fs::rename(&mount_root, &moved_root)?;
+        fs::create_dir_all(&mount_root)?;
+        assert!(
+            store.verify_health().is_err(),
+            "verify_health must detect replaced directory inode"
+        );
+        let _ = fs::remove_dir_all(&mount_root);
+        let _ = fs::remove_dir_all(&moved_root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn open_readonly_never_mutates_0500_dir_and_rejects_writes_and_deletes()
+    -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = temp_root("readonly-0500");
+        let writable = LocalFsBlobStore::open(root.clone())?;
+        let payload = b"immutable plaintext cas blob for readonly check";
+        let put = writable
+            .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
+            .await?;
+
+        // Plant a stale `.tmp/stale.part` file older than STALE_PART_MAX_AGE.
+        let stale_part = root.join(".tmp/stale.part");
+        fs::write(&stale_part, b"stale-part-bytes")?;
+        let old_time = SystemTime::now() - Duration::from_secs(3 * 3600);
+        fs::File::options()
+            .write(true)
+            .open(&stale_part)?
+            .set_modified(old_time)?;
+
+        // Lock down root, .tmp, and sha256 to 0500 (read+execute only).
+        let tmp_dir = root.join(".tmp");
+        let sha_dir = root.join("sha256");
+        fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o500))?;
+        fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o500))?;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o500))?;
+
+        let ro = LocalFsBlobStore::open_readonly(root.clone())?;
+        assert!(ro.is_read_only());
+
+        // Permissions and stale .tmp file MUST remain completely untouched.
+        assert_eq!(
+            fs::symlink_metadata(&root)?.permissions().mode() & 0o777,
+            0o500
+        );
+        assert_eq!(
+            fs::symlink_metadata(&tmp_dir)?.permissions().mode() & 0o777,
+            0o500
+        );
+        assert!(
+            stale_part.exists(),
+            "open_readonly must never sweep .tmp/*.part"
+        );
+
+        // Read-only operations succeed cleanly.
+        assert!(ro.stat(&put.blob_ref).await?.is_some());
+        let page = ro.list_page(None, 10).await?;
+        assert_eq!(page.entries.len(), 1);
+        let mut range = ro
+            .open_range(
+                &put.blob_ref,
+                0,
+                None,
+                Some(put.size_bytes),
+                Some(&put.sha256_hex),
+            )
+            .await?;
+        let mut read_back = Vec::new();
+        range.reader.read_to_end(&mut read_back).await?;
+        assert_eq!(read_back, payload);
+
+        // Mutating operations fail closed with Forbidden.
+        let put_err = ro
+            .put(Box::pin(Cursor::new(b"nope".to_vec())), 1024)
+            .await
+            .err()
+            .context("open_readonly put must fail")?;
+        assert!(matches!(put_err, AppError::Forbidden(_)));
+
+        let del_err = ro
+            .delete(&put.blob_ref)
+            .await
+            .err()
+            .context("open_readonly delete must fail")?;
+        assert!(matches!(del_err, AppError::Forbidden(_)));
+
+        // Restore write permissions for cleanup.
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o700))?;
+
+        // Pre-mutation downgrade guard still rejects encrypted artifacts on open_readonly.
+        fs::write(root.join(".lifecontext-store"), b"{}")?;
+        assert!(LocalFsBlobStore::open_readonly(root.clone()).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn put_dedup_fails_closed_when_existing_cas_file_is_damaged() -> anyhow::Result<()> {
+        let root = temp_root("dedup-corrupt");
+        let store = LocalFsBlobStore::open(root.clone())?;
+        let payload = b"original healthy cas blob content 0123456789";
+        let put = store
+            .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
+            .await?;
+
+        let blob_path = store.blob_path(&put.sha256_hex)?;
+
+        // 1. Same-length byte flip corruption
+        let mut corrupted = payload.to_vec();
+        corrupted[0] ^= 0xFF;
+        fs::write(&blob_path, &corrupted)?;
+        let err_flip = store
+            .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
+            .await
+            .err()
+            .context("dedup against byte-flipped CAS blob must fail closed")?;
+        assert!(matches!(err_flip, AppError::Internal(_)));
+        assert!(fs::read_dir(root.join(".tmp"))?.next().is_none());
+
+        // 2. Truncated existing CAS file
+        fs::write(&blob_path, &payload[..10])?;
+        let err_trunc = store
+            .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
+            .await
+            .err()
+            .context("dedup against truncated CAS blob must fail closed")?;
+        assert!(matches!(err_trunc, AppError::Internal(_)));
+        assert!(fs::read_dir(root.join(".tmp"))?.next().is_none());
 
         let _ = fs::remove_dir_all(&root);
         Ok(())

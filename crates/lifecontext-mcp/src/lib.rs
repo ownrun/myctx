@@ -10,6 +10,7 @@ use lifecontext_core::config::Config;
 use lifecontext_core::db::DbPools;
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::{AuthUser, BlobStore, CapabilityStore};
+use lifecontext_files::StoreRegistry;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
@@ -88,10 +89,18 @@ impl LifecontextMcpServer {
                 pools,
                 caps,
                 blobs,
+                registry: None,
                 sources,
             },
             tool_router,
         }
+    }
+
+    /// Attach a [`StoreRegistry`] so direct MCP `upload_file` holds per-operation `.maintenance.lock`
+    /// shared write locks on `LocalEncrypted` stores from staging through PostgreSQL commit.
+    pub fn with_registry(mut self, registry: Arc<StoreRegistry>) -> Self {
+        self.deps.registry = Some(registry);
+        self
     }
 
     fn extract_auth(parts: &Parts) -> Result<&AuthUser, AppError> {
@@ -533,6 +542,19 @@ pub fn streamable_http_service(
     blobs: Arc<dyn BlobStore>,
     sources: Option<Arc<SourcesState>>,
 ) -> Result<StreamableHttpService<LifecontextMcpServer, NeverSessionManager>> {
+    streamable_http_service_with_registry(config, pools, caps, blobs, None, sources)
+}
+
+/// Build the stateless JSON Streamable HTTP MCP service with an optional [`StoreRegistry`] for
+/// coordinated `LocalEncrypted` write locking in `upload_file`.
+pub fn streamable_http_service_with_registry(
+    config: Arc<Config>,
+    pools: DbPools,
+    caps: Arc<dyn CapabilityStore>,
+    blobs: Arc<dyn BlobStore>,
+    registry: Option<Arc<StoreRegistry>>,
+    sources: Option<Arc<SourcesState>>,
+) -> Result<StreamableHttpService<LifecontextMcpServer, NeverSessionManager>> {
     let public_host = config.server.public_host()?;
     let rmcp_origins = config.server.rmcp_allowed_origins()?;
     let max_body = config.server.mcp_max_request_body_bytes;
@@ -544,7 +566,10 @@ pub fn streamable_http_service(
         .with_allowed_origins(rmcp_origins)
         .with_max_request_body_bytes(max_body);
 
-    let server = LifecontextMcpServer::new(config, pools, caps, blobs, sources);
+    let mut server = LifecontextMcpServer::new(config, pools, caps, blobs, sources);
+    if let Some(reg) = registry {
+        server = server.with_registry(reg);
+    }
 
     Ok(StreamableHttpService::new(
         move || Ok(server.clone()),

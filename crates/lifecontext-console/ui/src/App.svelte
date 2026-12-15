@@ -2749,6 +2749,7 @@
                 onLightboxChange={(open) => (lightboxOpen = open)}
                 onCopyMenuChange={(open) => (copyMenuOpen = open)}
                 {csrfToken}
+                canAccessVault={contentOverview?.can_access_vault ?? true}
                 {uploadCapabilities}
                 onFileUploaded={handleFileUploaded}
               />

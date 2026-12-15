@@ -1,4 +1,318 @@
-import type { UploadCapabilities } from '../types.ts';
+import {
+  isFileStorageKind,
+  type MultipartCompleteResponse,
+  type UploadCapabilities,
+} from '../types.ts';
+
+export const SINGLE_SHOT_CANCEL_WARNING =
+  'Upload cancelled. Cancelling an in-flight upload may not roll back an already-committed server write; reload to verify.';
+
+export type ActiveUploadKind = 'single_shot' | 'multipart';
+export type UploadAbortReason = 'pause' | 'cancel';
+
+export interface UploadRunHandle {
+  readonly seq: number;
+  readonly signal: AbortSignal;
+  isCurrent(): boolean;
+  abortReason(): UploadAbortReason | null;
+  finish(): void;
+}
+
+export interface UploadAbortResult {
+  aborted: boolean;
+  wasSingleShotInFlight: boolean;
+}
+
+export interface UploadRunTracker {
+  start(kind: ActiveUploadKind): UploadRunHandle;
+  abort(reason: UploadAbortReason): UploadAbortResult;
+  isCurrent(seq: number): boolean;
+}
+
+/**
+ * Tracks the active upload run sequence, AbortController, and abort reason
+ * (`'pause' | 'cancel'`) across start, pause, cancel, item switch, and
+ * component teardown (`onDestroy`) so unmounting cancels in-flight single-shot
+ * uploads and invalidates stale async callbacks without overlapping boolean flags.
+ */
+export function createUploadRunTracker(): UploadRunTracker {
+  let runSeq = 0;
+  let active: {
+    ctrl: AbortController;
+    kind: ActiveUploadKind;
+    setReason: (reason: UploadAbortReason) => void;
+  } | null = null;
+
+  return {
+    start(kind: ActiveUploadKind): UploadRunHandle {
+      const seq = ++runSeq;
+      if (active) {
+        active.setReason('cancel');
+        active.ctrl.abort();
+      }
+      const ctrl = new AbortController();
+      let reason: UploadAbortReason | null = null;
+      active = {
+        ctrl,
+        kind,
+        setReason: (next) => {
+          reason = next;
+        },
+      };
+      return {
+        seq,
+        signal: ctrl.signal,
+        isCurrent: () => seq === runSeq,
+        abortReason: () => reason,
+        finish: () => {
+          if (active?.ctrl === ctrl) {
+            active = null;
+          }
+        },
+      };
+    },
+    abort(reason: UploadAbortReason): UploadAbortResult {
+      const aborted = active !== null;
+      const wasSingleShotInFlight =
+        reason === 'cancel' && active !== null && active.kind === 'single_shot';
+      if (reason === 'cancel') {
+        runSeq++;
+      }
+      if (active) {
+        active.setReason(reason);
+        active.ctrl.abort();
+        active = null;
+      }
+      return { aborted, wasSingleShotInFlight };
+    },
+    isCurrent(seq: number): boolean {
+      return seq === runSeq;
+    },
+  };
+}
+
+export type JsonFetchResult<T> =
+  | { ok: true; status: number; headers: Headers; data: T }
+  | {
+      ok: false;
+      status: number;
+      headers: Headers;
+      error: ParsedMultipartError;
+    };
+
+export async function fetchJson<T>(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  fetchImpl: typeof fetch = fetch,
+): Promise<JsonFetchResult<T>> {
+  const res = await fetchImpl(input, init);
+  const data: unknown = await res.json().catch(() => null);
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      headers: res.headers,
+      error: parseMultipartErrorPayload(data, res.status),
+    };
+  }
+  return {
+    ok: true,
+    status: res.status,
+    headers: res.headers,
+    data: data as T,
+  };
+}
+
+export function isValidUploadedFileResult(
+  value: unknown,
+  expectedItemId?: string,
+): value is MultipartCompleteResponse {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  if (
+    typeof v.file_id !== 'string' ||
+    v.file_id.trim().length === 0 ||
+    typeof v.item_id !== 'string' ||
+    v.item_id.trim().length === 0 ||
+    typeof v.filename !== 'string' ||
+    v.filename.trim().length === 0 ||
+    typeof v.mime_type !== 'string' ||
+    v.mime_type.trim().length === 0 ||
+    typeof v.size_bytes !== 'number' ||
+    !Number.isInteger(v.size_bytes) ||
+    v.size_bytes < 0 ||
+    typeof v.checksum !== 'string' ||
+    v.checksum.trim().length === 0 ||
+    !isFileStorageKind(v.storage)
+  ) {
+    return false;
+  }
+  if (
+    v.replaced_file_id !== undefined &&
+    v.replaced_file_id !== null &&
+    (typeof v.replaced_file_id !== 'string' ||
+      v.replaced_file_id.trim().length === 0)
+  ) {
+    return false;
+  }
+  if (expectedItemId !== undefined && v.item_id !== expectedItemId) {
+    return false;
+  }
+  return true;
+}
+
+export type AttachmentUploadMode = 'multipart' | 'single_shot' | 'none';
+
+export function resolveAttachmentUploadMode(
+  uploads: UploadCapabilities | null | undefined,
+): AttachmentUploadMode {
+  if (!uploads) return 'none';
+  if (uploads.multipart_enabled) return 'multipart';
+  if (uploads.single_shot_enabled) return 'single_shot';
+  return 'none';
+}
+
+export function canShowAttachmentUploader(
+  canUpload: boolean,
+  canAccessVault: boolean,
+  uploads: UploadCapabilities | null | undefined,
+): boolean {
+  return Boolean(
+    canUpload &&
+      canAccessVault &&
+      resolveAttachmentUploadMode(uploads) !== 'none',
+  );
+}
+
+export function buildSingleShotUploadUrl(
+  itemId: string,
+  replaceFileId?: string | null,
+): string {
+  const base = `/api/content/items/${encodeURIComponent(itemId)}/files`;
+  const trimmedReplace = replaceFileId?.trim();
+  if (trimmedReplace) {
+    return `${base}?replace_file_id=${encodeURIComponent(trimmedReplace)}`;
+  }
+  return base;
+}
+
+export function buildSingleShotFormData(
+  file: Blob,
+  filename?: string,
+  options?: { description?: string; reason?: string },
+): FormData {
+  const form = new FormData();
+  if (filename !== undefined) {
+    form.append('file', file, filename);
+  } else {
+    form.append('file', file);
+  }
+  const description = options?.description?.trim();
+  if (description) {
+    form.append('description', description);
+  }
+  const reason = options?.reason?.trim();
+  if (reason) {
+    form.append('reason', reason);
+  }
+  return form;
+}
+
+export class SingleShotUploadError extends Error {
+  readonly status: number | null;
+  readonly code: string | null;
+  readonly ambiguous: boolean;
+
+  constructor(
+    message: string,
+    opts: { status: number | null; code: string | null; ambiguous: boolean },
+  ) {
+    super(message);
+    this.name = 'SingleShotUploadError';
+    this.status = opts.status;
+    this.code = opts.code;
+    this.ambiguous = opts.ambiguous;
+  }
+}
+
+export interface SingleShotUploadOptions {
+  itemId: string;
+  file: Blob;
+  filename: string;
+  csrfToken: string;
+  replaceFileId?: string | null;
+  description?: string;
+  reason?: string;
+  signal?: AbortSignal;
+  fetchFn?: typeof fetch;
+}
+
+/**
+ * Perform a single non-idempotent `POST /api/content/items/{id}/files` upload.
+ * Never auto-retries on network/5xx/timeout errors so ambiguous completions cannot
+ * duplicate an already-committed server write.
+ */
+export async function uploadFileSingleShot(
+  opts: SingleShotUploadOptions,
+): Promise<MultipartCompleteResponse> {
+  const fetchImpl = opts.fetchFn ?? fetch;
+  const url = buildSingleShotUploadUrl(opts.itemId, opts.replaceFileId);
+  const body = buildSingleShotFormData(opts.file, opts.filename, {
+    description: opts.description,
+    reason: opts.reason,
+  });
+
+  let res: JsonFetchResult<unknown>;
+  try {
+    res = await fetchJson<unknown>(
+      url,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'X-CSRF-Token': opts.csrfToken,
+        },
+        body,
+        signal: opts.signal,
+      },
+      fetchImpl,
+    );
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    const msg =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Network error during upload.';
+    throw new SingleShotUploadError(msg, {
+      status: null,
+      code: null,
+      ambiguous: true,
+    });
+  }
+
+  if (!res.ok) {
+    throw new SingleShotUploadError(res.error.message, {
+      status: res.status,
+      code: res.error.code,
+      ambiguous: res.status === 408 || res.status >= 500,
+    });
+  }
+  if (res.status !== 201 || !isValidUploadedFileResult(res.data, opts.itemId)) {
+    throw new SingleShotUploadError(
+      'Unexpected malformed response from upload endpoint.',
+      {
+        status: res.status,
+        code: null,
+        ambiguous: true,
+      },
+    );
+  }
+  return res.data;
+}
 
 export const MULTIPART_STORAGE_KEY = 'lifecontext.multipart.uploads.v1';
 

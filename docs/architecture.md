@@ -1,6 +1,6 @@
 # How lifecontext handles a record
 
-One Rust process serves the [web console](../crates/lifecontext-console/), the [MCP endpoint](../crates/lifecontext-mcp/), and the [file gateway](../crates/lifecontext-files/). PostgreSQL 18 holds the records and permissions. The server stores uploaded files on disk.
+One Rust process serves the [web console](../crates/lifecontext-console/), the [MCP endpoint](../crates/lifecontext-mcp/), and the [file gateway](../crates/lifecontext-files/). PostgreSQL 18 holds the records and permissions. The server stores uploaded files on local disk (plaintext or optional application-encrypted) or in optional encrypted S3 object storage.
 
 ![Clients reach one lifecontext server backed by PostgreSQL 18 and local file storage.](assets/overview.svg)
 
@@ -165,11 +165,13 @@ The [migrations](../migrations/) define the tables, policies, and storage limits
 | `vault` | Sensitive fields, secret revisions, and file entries |
 | `mcp` | Linked identities, invites, durable Web Console sessions, OIDC auth transactions, back-channel logout JTI replay defense, upload sessions, and always-on auth audit log |
 | `ingest` | Source configuration, encrypted connector credentials, sync positions, and email triage |
-| `<blob_dir>/sha256` | Uploaded file contents addressed by their SHA-256 digest (or encrypted S3 stores per RFC 0006) |
+| `<blob_dir>` | Local blob store root: plaintext content-addressed files (`blob:sha256/*`) or an optional encrypted local store (`store:<name>/v1/*`; see [RFC 0008 Section 5.2](rfc/0008-local-encrypted-blob-store.md#52-on-disk-layout--permissions) for the on-disk layout); remote encrypted S3 stores follow [RFC 0006](rfc/0006-s3-blob-store.md) |
 
 A normal record read can indicate that a secret exists. Reading its value requires a separate authorized request. The audit entry records the key name without the value. An authorized client receives the value and may retain it.
 
-Uploads stream into a temporary file. The server puts the completed blob in place before committing its database reference. This ordering lets operators [back up the database first and files second](operations.md#back-up-the-instance). Short-lived download and upload URLs grant access to their holders, so keep them out of logs.
+Uploads stream into a temporary file (or S3 staging for encrypted S3 stores). The server puts the completed immutable blob in place before committing its database reference, holding a shared `.maintenance.lock` across publication and commit on encrypted local stores so online garbage collection and key maintenance serialize safely. This ordering lets operators [back up the database first and files second](operations.md#back-up-the-instance). Short-lived download and upload URLs grant access to their holders, so keep them out of logs.
+
+For optional [encrypted local](operations.md#operate-encrypted-local-blob-stores) and [encrypted S3](operations.md#operate-encrypted-s3-blob-stores) stores, encryption terminates inside `lifecontext serve`. Both backends share the same authenticated `LCB2` ciphertext format, hybrid post-quantum `age` key envelopes, and SHA-256 commitments pinned in `config.toml`. Separating private `age` identities from `blob_dir` and backups protects confidentiality and integrity against stolen disks, volumes, or snapshots, and detects offline tampering; it does not protect against a compromised live host or root access (see [RFC 0008 Section 2](rfc/0008-local-encrypted-blob-store.md#2-threat-model--supported-filesystems)).
 
 ## Design history
 
@@ -178,5 +180,6 @@ Uploads stream into a temporary file. The server puts the completed blob in plac
 - [RFC 0003](rfc/0003-sql-users-oidc-and-admin.md) updates the identity model and database roles used in the earlier designs.
 - [RFC 0004](rfc/0004-mcp-tool-surface.md) covers how clients discover and use tools.
 - [RFC 0005](rfc/0005-record-links.md) explains why linking records never extends access.
-- [RFC 0006](rfc/0006-s3-blob-store.md) specifies post-quantum encrypted S3 blob stores and key lifecycle operations.
+- [RFC 0006](rfc/0006-s3-blob-store.md) specifies optional post-quantum encrypted S3 blob storage, `LCB2` streaming encryption, and key lifecycle operations.
 - [RFC 0007](rfc/0007-external-as-and-scoped-auth.md) specifies external OAuth 2.1 AS verification, scope-gated PostgreSQL RLS, zero runtime admin, and durable Web Console sessions.
+- [RFC 0008](rfc/0008-local-encrypted-blob-store.md) extends the `LCB2` encrypted blob format and key lifecycle to optional application-encrypted local disk stores.

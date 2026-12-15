@@ -13,6 +13,7 @@ use crate::suite::admin_and_users::{
 };
 use crate::suite::core_flows::run_all_flows;
 use crate::suite::harness::run_e2e_test;
+use crate::suite::local_encrypted::run_local_encrypted_ops_e2e;
 use crate::suite::multipart_uploads::run_multipart_uploads_phase2_e2e;
 use crate::suite::oidc_and_jit::{
     run_console_bff_multi_provider_bcl_and_prune_e2e, run_external_as_scoped_rls_and_files_e2e,
@@ -83,4 +84,13 @@ async fn e2e_multipart_uploads_phase2() -> Result<()> {
 #[tokio::test]
 async fn e2e_s3_ops_phase3() -> Result<()> {
     run_e2e_test("e2e_s3_ops_phase3", run_s3_ops_phase3_e2e).await
+}
+
+#[tokio::test]
+async fn e2e_local_encrypted_ops() -> Result<()> {
+    Box::pin(run_e2e_test(
+        "e2e_local_encrypted_ops",
+        run_local_encrypted_ops_e2e,
+    ))
+    .await
 }

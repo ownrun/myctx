@@ -1,18 +1,23 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use secrecy::ExposeSecret as _;
-use uuid::Uuid;
 
 use crate::config::{
-    ClientAuthMethod, Config, LocalStoreConfig, ProviderRegistrationMode, RecipientPolicy,
-    S3StoreConfig, StoreConfig,
+    ClientAuthMethod, Config, LocalCasConfig, LocalEncryptedConfig, ProviderRegistrationMode,
+    RecipientPolicy, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
+    verify_s3_credentials_file_modes,
 };
 use crate::db::DbPools;
-use crate::files::{MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, S3Client, decrypt_gen_kek_envelope};
+use crate::files::{
+    KeyEnvelopeBackend, LocalKeyEnvelopeBackend, MAINTENANCE_LOCK_FILE, ParsedIdentities, S3Client,
+    S3KeyEnvelopeBackend, SafeDir, check_local_cas_no_encrypted_artifacts,
+    check_local_encrypted_no_cas_artifacts, decrypt_gen_kek_envelope, read_and_validate_marker,
+    validate_local_store_dirfd_overlaps,
+};
 use crate::oauth::probe_oidc_provider_discovery_and_jwks;
 use crate::validated::StoreName;
 
@@ -283,13 +288,21 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     }
 }
 
-/// `[3]` Verify every configured blob store in `config.files.stores`:
-/// - `type = "local"`: `0700` permissions on `root`, `sha256/`, `.tmp/`, and writable probe in `.tmp`.
-///   Skipped cleanly on remote-only S3 configs.
-/// - `type = "s3"`: verifies secret file permissions, executes `ListObjectsV2` on `<prefix>/keys/`,
-///   eagerly decrypts & verifies every generation in `store.generations` against its SHA-256
-///   commitment (immediately zeroizing KEKs), warns on unlisted/retired `gen-<N>.age` or
-///   `N >= min_next_gen`, and reports non-secret store telemetry.
+/// `[3]` Strictly read-only verification of every configured blob store in `config.files.stores`
+/// (RFC 0008 Section 6.3): NEVER creates, chmods, writes, or deletes any files.
+/// - `LocalCas`: verifies `root`, `sha256/`, `.tmp/` exist as non-symlink `0700` dirs and contain
+///   no encrypted store artifacts (`.lifecontext-store`, `keys`, `blobs`).
+/// - `LocalEncrypted`: verifies `root`, `keys/`, `blobs/`, `.tmp/` exist as non-symlink `0700`
+///   dirs, no `sha256` artifact, valid `.lifecontext-store` (`store_id` match; warns on
+///   `initial_store_name` mismatch), `.maintenance.lock` exists (`0600`/`0400`), identity file
+///   mode `0400`/`0600`, lists `keys/gen-*.age`, eagerly decrypts & commitment-verifies every
+///   allowlisted generation (immediately zeroizing KEKs), and warns on unlisted/out-of-range
+///   `gen-*.age`.
+/// - `S3Encrypted`: verifies secret file permissions, executes `ListObjectsV2` on `<prefix>/keys/`,
+///   eagerly decrypts & verifies every generation against its SHA-256 commitment, and warns on
+///   unlisted/retired or out-of-range `gen-<N>.age`.
+/// - Emits a prominent warning whenever `default_store` is encrypted (`LocalEncrypted` or
+///   `S3Encrypted`) and `files.inline_threshold_bytes > 0`.
 pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
     if config.files.stores.is_empty() {
         return DoctorCheck {
@@ -300,8 +313,9 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
         };
     }
 
-    let mut details = Vec::with_capacity(config.files.stores.len());
+    let mut details = Vec::with_capacity(config.files.stores.len() + 1);
     let mut failures = Vec::new();
+    let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();
 
     for (store_name, store_cfg) in &config.files.stores {
         let default_tag = if store_name == &config.files.default_store {
@@ -310,17 +324,57 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
             ""
         };
         match store_cfg {
-            StoreConfig::Local(local) => match check_local_store(local) {
-                Ok(msg) => details.push(format!("[{store_name}{default_tag}] type=local {msg}")),
+            StoreConfig::LocalCas(local) => match check_local_cas_store(local) {
+                Ok(msg) => {
+                    local_roots.push((store_name.clone(), local.blob_dir.clone()));
+                    details.push(format!("[{store_name}{default_tag}] type=local {msg}"));
+                }
                 Err(err) => {
                     failures.push(format!("[{store_name}{default_tag}] type=local {err:#}"));
                 }
             },
-            StoreConfig::S3(s3) => match check_s3_store(config, store_name, s3).await {
+            StoreConfig::LocalEncrypted(enc) => {
+                match check_local_encrypted_store(config, store_name, enc).await {
+                    Ok(msg) => {
+                        local_roots.push((store_name.clone(), enc.blob_dir.clone()));
+                        details.push(format!(
+                            "[{store_name}{default_tag}] type=local(encrypted) {msg}"
+                        ));
+                    }
+                    Err(err) => {
+                        failures.push(format!(
+                            "[{store_name}{default_tag}] type=local(encrypted) {err:#}"
+                        ));
+                    }
+                }
+            }
+            StoreConfig::S3Encrypted(s3) => match check_s3_store(config, store_name, s3).await {
                 Ok(msg) => details.push(format!("[{store_name}{default_tag}] type=s3 {msg}")),
                 Err(err) => failures.push(format!("[{store_name}{default_tag}] type=s3 {err:#}")),
             },
         }
+    }
+
+    #[cfg(unix)]
+    if local_roots.len() > 1
+        && let Err(err) = validate_local_store_dirfd_overlaps(&local_roots)
+    {
+        failures.push(format!("local store root overlap check failed: {err:#}"));
+    }
+
+    if config.files.inline_threshold_bytes > 0
+        && config
+            .files
+            .stores
+            .get(&config.files.default_store)
+            .is_some_and(StoreConfig::is_encrypted)
+    {
+        details.push(format!(
+            "WARNING: files.inline_threshold_bytes={} > 0 while default_store {:?} is encrypted; \
+             small uploads may bypass blob encryption as plaintext PostgreSQL BYTEA \
+             (set inline_threshold_bytes = 0)",
+            config.files.inline_threshold_bytes, config.files.default_store
+        ));
     }
 
     if failures.is_empty() {
@@ -342,65 +396,42 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
     }
 }
 
-fn check_local_store(local: &LocalStoreConfig) -> Result<String> {
+fn check_local_cas_store(local: &LocalCasConfig) -> Result<String> {
     let root = &local.blob_dir;
-    let sha256_dir = root.join("sha256");
-    let tmp_dir = root.join(".tmp");
+    check_local_cas_no_encrypted_artifacts(root)?;
+    let root_dir = SafeDir::open_root(root, true).with_context(|| {
+        format!(
+            "directory {} missing, symlinked, or not mode 0700",
+            root.display()
+        )
+    })?;
+    let _sha_dir = root_dir.open_child_dir("sha256", true).with_context(|| {
+        format!(
+            "directory {} missing, symlinked, or not mode 0700",
+            root.join("sha256").display()
+        )
+    })?;
+    let _tmp_dir = root_dir.open_child_dir(".tmp", true).with_context(|| {
+        format!(
+            "directory {} missing, symlinked, or not mode 0700",
+            root.join(".tmp").display()
+        )
+    })?;
 
-    for dir in [root, &sha256_dir, &tmp_dir] {
-        if !dir.is_dir() {
-            bail!("directory {} does not exist", dir.display());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(dir)
-                .with_context(|| format!("failed to stat {}", dir.display()))?
-                .permissions()
-                .mode()
-                & 0o777;
-            if mode != 0o700 {
-                bail!(
-                    "directory {} has mode {:04o}; expected 0700",
-                    dir.display(),
-                    mode
-                );
-            }
-        }
-    }
-
-    let probe = tmp_dir.join(format!(".doctor-probe-{}", Uuid::now_v7()));
-    fs::write(&probe, b"ok")
-        .with_context(|| format!("failed writing probe file in {}", tmp_dir.display()))?;
-    let data = fs::read(&probe)
-        .with_context(|| format!("failed reading probe file in {}", tmp_dir.display()))?;
-    fs::remove_file(&probe)
-        .with_context(|| format!("failed removing probe file in {}", tmp_dir.display()))?;
-    if data != b"ok" {
-        bail!("probe file round-trip mismatch in {}", tmp_dir.display());
-    }
-
-    Ok(format!("{} (0700, .tmp writable)", root.display()))
+    Ok(format!(
+        "{} (0700, sha256/ + .tmp/ ok, read-only)",
+        root.display()
+    ))
 }
 
-async fn check_s3_store(
+async fn verify_encrypted_store_keys(
     config: &Config,
     store_name: &StoreName,
-    store_cfg: &S3StoreConfig,
+    enc: &StoreEncryptionConfig,
+    backend: &dyn KeyEnvelopeBackend,
+    location_label: &str,
+    warnings: &mut Vec<String>,
 ) -> Result<String> {
-    let creds = config
-        .secrets
-        .s3_credentials(store_name)
-        .with_context(|| format!("missing S3 credentials for store {store_name:?}"))?;
-    if let Some(ref p) = creds.access_key_id_path {
-        let _ = check_key_file_permissions(p, "S3 access key file")?;
-    }
-    if let Some(ref p) = creds.secret_access_key_path {
-        let _ = check_key_file_permissions(p, "S3 secret access key file")?;
-    }
-    if let Some(ref p) = creds.session_token_path {
-        let _ = check_key_file_permissions(p, "S3 session token file")?;
-    }
     if let Some(p) = config.secrets.store_identities_path(store_name) {
         let _ = check_key_file_permissions(p, "age identities file")?;
     }
@@ -408,98 +439,57 @@ async fn check_s3_store(
     let identities_raw = config
         .secrets
         .store_identities(store_name)
-        .with_context(|| format!("missing age identities for encrypted S3 store {store_name:?}"))?;
-    let allow_legacy = store_cfg.encryption.recipient_policy == RecipientPolicy::LegacyReadOnly;
+        .with_context(|| format!("missing age identities for encrypted store {store_name:?}"))?;
+    let allow_legacy = enc.recipient_policy == RecipientPolicy::LegacyReadOnly;
     let identities = ParsedIdentities::parse(identities_raw.expose_secret(), allow_legacy)
         .with_context(|| format!("failed parsing age identities for store {store_name:?}"))?;
     let loaded_identity_count = identities.len();
 
-    let store_id = store_cfg.encryption.require_store_id()?;
-    let active_gen = store_cfg.encryption.require_active_gen()?;
-    let min_next_gen = store_cfg.encryption.require_min_next_gen()?;
+    let store_id = enc.require_store_id()?;
+    let active_gen = enc.require_active_gen()?;
+    let min_next_gen = enc.require_min_next_gen()?;
 
-    let client = S3Client::new(store_cfg, creds)
-        .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
-
-    // 1. List `<prefix>/keys/` to verify endpoint TLS, SigV4 auth, and bucket permissions,
-    //    and scan for unlisted/retired or out-of-range generation envelopes.
-    const MAX_KEYS_LIST_PAGES: usize = 100;
-    let keys_prefix = format!("{}/", store_cfg.prefix.join_key("keys"));
-    let mut listed_gen_ids: Vec<u32> = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut seen_tokens: HashSet<String> = HashSet::new();
-    let mut pages = 0usize;
-    loop {
-        pages += 1;
-        if pages > MAX_KEYS_LIST_PAGES {
-            bail!(
-                "S3 ListObjectsV2 on prefix {keys_prefix:?} exceeded {MAX_KEYS_LIST_PAGES} pages"
-            );
-        }
-        let page = client
-            .list_objects_v2(&keys_prefix, cursor.as_deref(), 100)
-            .await
-            .with_context(|| format!("S3 ListObjectsV2 failed on prefix {keys_prefix:?}"))?;
-        for obj in page.objects {
-            if let Some(rest) = obj.key.strip_prefix(&keys_prefix)
-                && let Some(num_str) = rest
-                    .strip_prefix("gen-")
-                    .and_then(|s| s.strip_suffix(".age"))
-                && let Ok(gen_id) = num_str.parse::<u32>()
-                && rest == format!("gen-{gen_id}.age")
-            {
-                listed_gen_ids.push(gen_id);
-            }
-        }
-        if page.is_truncated {
-            let Some(next_tok) = page.next_continuation_token else {
-                bail!(
-                    "S3 ListObjectsV2 on prefix {keys_prefix:?} returned IsTruncated=true without NextContinuationToken"
-                );
-            };
-            if !seen_tokens.insert(next_tok.clone()) {
-                bail!(
-                    "S3 ListObjectsV2 on prefix {keys_prefix:?} returned duplicate continuation token"
-                );
-            }
-            cursor = Some(next_tok);
-        } else {
-            break;
-        }
+    let listed = backend.list_generations().await?;
+    for name in &listed.non_canonical {
+        warnings.push(format!(
+            "non-canonical key filename {name:?} in {location_label}"
+        ));
     }
 
-    // 2. Eagerly fetch, decrypt, and verify EVERY configured generation against its SHA-256 commitment.
-    let mut configured_gen_ids: HashSet<u32> =
-        HashSet::with_capacity(store_cfg.encryption.generations.len());
-    for g in &store_cfg.encryption.generations {
+    // Eagerly read, decrypt, and commitment-verify EVERY allowlisted generation (zeroizing KEKs).
+    let mut configured_gen_ids: HashSet<u32> = HashSet::with_capacity(enc.generations.len());
+    for g in &enc.generations {
         configured_gen_ids.insert(g.id);
-        let key = store_cfg.gen_key_object_key(g.id);
-        let resp = client
-            .get_object(&key, None, None)
-            .await
-            .with_context(|| format!("failed fetching generation key {key:?} from S3"))?;
-        let ct = resp
-            .into_bytes_bounded(MAX_GEN_ENVELOPE_BYTES)
-            .await
-            .with_context(|| format!("failed reading generation key {key:?} bytes"))?;
-        let kek = decrypt_gen_kek_envelope(&ct, &identities, store_id, g.id, &g.commitment)
-            .with_context(|| format!("generation {} verification failed for key {key:?}", g.id))?;
+        let versioned = backend.read_envelope(g.id).await.with_context(|| {
+            format!(
+                "failed reading generation {} envelope at {}",
+                g.id,
+                backend.envelope_location(g.id)
+            )
+        })?;
+        let kek =
+            decrypt_gen_kek_envelope(&versioned.bytes, &identities, store_id, g.id, &g.commitment)
+                .with_context(|| {
+                    format!(
+                        "generation {} verification failed for {}",
+                        g.id,
+                        backend.envelope_location(g.id)
+                    )
+                })?;
         drop(kek);
     }
     let verified_gens = configured_gen_ids.len();
     drop(identities);
 
-    // 3. Warn if any unlisted/retired `gen-<N>.age` or `N >= min_next_gen` exists in S3.
-    listed_gen_ids.sort_unstable();
-    listed_gen_ids.dedup();
-    let mut warnings = Vec::new();
-    for gen_id in listed_gen_ids {
+    for gen_id in listed.canonical {
         if !configured_gen_ids.contains(&gen_id) {
-            warnings.push(format!("unlisted/retired gen-{gen_id}.age present in S3"));
+            warnings.push(format!(
+                "unlisted/retired gen-{gen_id}.age present in {location_label}"
+            ));
         }
         if gen_id >= min_next_gen {
             warnings.push(format!(
-                "gen-{gen_id}.age in S3 has id >= min_next_gen ({min_next_gen})"
+                "gen-{gen_id}.age in {location_label} has id >= min_next_gen ({min_next_gen})"
             ));
         }
     }
@@ -512,8 +502,101 @@ async fn check_s3_store(
 
     Ok(format!(
         "store_id={store_id} active_gen={active_gen} min_next_gen={min_next_gen} verified_gens={verified_gens} identities={loaded_identity_count} recipients={}{warning_suffix}",
-        store_cfg.encryption.recipients.len()
+        enc.recipients.len()
     ))
+}
+
+async fn check_local_encrypted_store(
+    config: &Config,
+    store_name: &StoreName,
+    store_cfg: &LocalEncryptedConfig,
+) -> Result<String> {
+    let root = &store_cfg.blob_dir;
+    check_local_encrypted_no_cas_artifacts(root)?;
+
+    let store_id = store_cfg.encryption.require_store_id()?;
+    let root_dir = SafeDir::open_root(root, true).with_context(|| {
+        format!(
+            "directory {} missing, symlinked, or not mode 0700",
+            root.display()
+        )
+    })?;
+    let marker = read_and_validate_marker(&root_dir, store_id, store_name, false)?;
+    let keys_dir = root_dir.open_child_dir("keys", true).with_context(|| {
+        format!(
+            "directory {} missing, symlinked, or not mode 0700",
+            root.join("keys").display()
+        )
+    })?;
+    let _blobs_dir = root_dir.open_child_dir("blobs", true).with_context(|| {
+        format!(
+            "directory {} missing, symlinked, or not mode 0700",
+            root.join("blobs").display()
+        )
+    })?;
+    let _tmp_dir = root_dir.open_child_dir(".tmp", true).with_context(|| {
+        format!(
+            "directory {} missing, symlinked, or not mode 0700 (if restoring from backup while stopped, recreate empty 0700 .tmp owned by the service account)",
+            root.join(".tmp").display()
+        )
+    })?;
+    let _lock_check = root_dir
+        .open_existing_lock_file(MAINTENANCE_LOCK_FILE, false)
+        .with_context(|| {
+            format!(
+                "missing or invalid {} in {} (expected regular file mode 0600/0400; if restoring from backup while stopped, recreate empty 0600 {} owned by the service account)",
+                MAINTENANCE_LOCK_FILE,
+                root.display(),
+                MAINTENANCE_LOCK_FILE
+            )
+        })?;
+
+    let mut warnings = Vec::new();
+    if &marker.initial_store_name != store_name {
+        warnings.push(format!(
+            "marker initial_store_name {:?} differs from configured store name {:?} \
+             (destructive gc-blobs will fail closed until names align)",
+            marker.initial_store_name, store_name
+        ));
+    }
+
+    let backend = LocalKeyEnvelopeBackend::new(keys_dir);
+    let summary = verify_encrypted_store_keys(
+        config,
+        store_name,
+        &store_cfg.encryption,
+        &backend,
+        "keys/",
+        &mut warnings,
+    )
+    .await?;
+    Ok(format!("{} {summary}", root.display()))
+}
+
+async fn check_s3_store(
+    config: &Config,
+    store_name: &StoreName,
+    store_cfg: &S3StoreConfig,
+) -> Result<String> {
+    let creds = config
+        .secrets
+        .s3_credentials(store_name)
+        .with_context(|| format!("missing S3 credentials for store {store_name:?}"))?;
+    verify_s3_credentials_file_modes(store_name, creds)?;
+
+    let client = S3Client::new(store_cfg, creds)
+        .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
+    let backend = S3KeyEnvelopeBackend::new(client, store_cfg.clone());
+    let mut warnings = Vec::new();
+    verify_encrypted_store_keys(
+        config,
+        store_name,
+        &store_cfg.encryption,
+        &backend,
+        "S3",
+        &mut warnings,
+    )
+    .await
 }
 
 /// `[4]` Probe OIDC Discovery (`/.well-known/openid-configuration`) and JWKS (`EdDSA`/`ES256`/`RS256`)
@@ -614,6 +697,7 @@ mod tests {
     use jsonwebtoken::{Algorithm, EncodingKey};
     use secrecy::SecretString;
     use tokio::net::TcpListener;
+    use uuid::Uuid;
 
     use super::*;
     use crate::config::RuntimeSecrets;
@@ -971,6 +1055,193 @@ enabled = {enabled}
         );
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn doctor_blob_stores_is_strictly_read_only_and_warns_on_inline_threshold_and_keys()
+    -> anyhow::Result<()> {
+        use std::collections::HashMap;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use age::secrecy::ExposeSecret as _;
+
+        use crate::config::{LOCAL_STORE_MARKER_FILE, StoreSecrets};
+        use crate::files::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
+        use crate::validated::{AgeRecipient, StoreId};
+
+        let base = std::env::temp_dir().join(format!("lc-doc-ro-{}", Uuid::now_v7()));
+        let cas_dir = base.join("cas");
+        let enc_dir = base.join("enc");
+        fs::create_dir_all(cas_dir.join("sha256"))?;
+        fs::create_dir_all(cas_dir.join(".tmp"))?;
+        for d in [&cas_dir, &cas_dir.join("sha256"), &cas_dir.join(".tmp")] {
+            fs::set_permissions(d, fs::Permissions::from_mode(0o700))?;
+        }
+
+        // Initialize `LocalEncrypted` store under initial name `orig_enc`
+        let id = age::pq::Identity::generate();
+        let rec = AgeRecipient::try_new(id.to_public().to_string())?;
+        let store_id = StoreId::now_v7();
+        let init_name = StoreName::parse_strict("orig_enc")?;
+        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
+        let env_ct = encrypt_gen_kek_envelope(
+            &env,
+            std::slice::from_ref(&rec),
+            RecipientPolicy::PqRequired,
+        )?;
+        let _marker =
+            init_local_encrypted_store(&enc_dir, &init_name, store_id, &env_ct, &[]).await?;
+
+        // Write owner-only identity file (0400)
+        let id_file = base.join("id.key");
+        fs::write(&id_file, id.to_string().expose_secret())?;
+        fs::set_permissions(&id_file, fs::Permissions::from_mode(0o400))?;
+
+        let build_multi_cfg =
+            |enc_store_name: &str, inline_threshold: u64, id_path: Option<PathBuf>| {
+                let toml = format!(
+                    r#"
+[server]
+bind_addr = "127.0.0.1:8090"
+public_base_url = "https://ctx.example.com"
+
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
+required_scopes = ["context:read"]
+
+[files]
+default_store = "{enc_store_name}"
+inline_threshold_bytes = {inline_threshold}
+
+[files.stores.local]
+type = "local"
+blob_dir = "{cas}"
+
+[files.stores.{enc_store_name}]
+type = "local"
+blob_dir = "{enc}"
+
+[files.stores.{enc_store_name}.encryption]
+mode = "encrypted"
+store_id = "{sid}"
+recipient_policy = "pq-required"
+active_gen = 1
+min_next_gen = 2
+generations = [{{ id = 1, commitment = "{commit}" }}]
+recipients = ["{pub_rec}"]
+"#,
+                    cas = cas_dir.display(),
+                    enc = enc_dir.display(),
+                    sid = store_id,
+                    commit = commitment,
+                    pub_rec = rec.as_str(),
+                );
+                let mut store_secrets = HashMap::new();
+                let sname = StoreName::parse_strict(enc_store_name)?;
+                store_secrets.insert(
+                    sname,
+                    StoreSecrets {
+                        s3: None,
+                        identities: Some(SecretString::from(
+                            id.to_string().expose_secret().to_string(),
+                        )),
+                        identities_path: id_path,
+                    },
+                );
+                let mut secrets = RuntimeSecrets::empty_for_db_url(
+                    "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
+                );
+                secrets.store_secrets = store_secrets;
+                Config::from_toml_and_secrets(&toml, secrets)
+            };
+
+        // 1. Clean check with `inline_threshold_bytes = 0` passes with ZERO writes in `.tmp/`
+        let cfg_clean = build_multi_cfg("orig_enc", 0, Some(id_file.clone()))?;
+        let c_clean = check_blob_stores(&cfg_clean).await;
+        assert!(c_clean.passed, "expected pass, got: {}", c_clean.detail);
+        assert!(c_clean.detail.contains("type=local"));
+        assert!(c_clean.detail.contains("type=local(encrypted)"));
+        assert!(!c_clean.detail.contains("inline_threshold_bytes"));
+        assert_eq!(fs::read_dir(cas_dir.join(".tmp"))?.count(), 0);
+        assert_eq!(fs::read_dir(enc_dir.join(".tmp"))?.count(), 0);
+
+        // 2. `inline_threshold_bytes > 0` on encrypted default_store emits prominent WARNING
+        let cfg_inline = build_multi_cfg("orig_enc", 4096, Some(id_file.clone()))?;
+        let c_inline = check_blob_stores(&cfg_inline).await;
+        assert!(
+            c_inline.passed,
+            "expected pass with warning: {}",
+            c_inline.detail
+        );
+        assert!(
+            c_inline
+                .detail
+                .contains("WARNING: files.inline_threshold_bytes=4096"),
+            "missing inline_threshold_bytes warning: {}",
+            c_inline.detail
+        );
+
+        // 3. Renamed store + unlisted/out-of-range `gen-5.age` emits BOTH warnings
+        let unlisted_key = enc_dir.join("keys").join("gen-5.age");
+        fs::write(&unlisted_key, b"unlisted")?;
+        fs::set_permissions(&unlisted_key, fs::Permissions::from_mode(0o600))?;
+        let cfg_renamed = build_multi_cfg("renamed_enc", 0, Some(id_file.clone()))?;
+        let c_renamed = check_blob_stores(&cfg_renamed).await;
+        assert!(
+            c_renamed.passed,
+            "expected pass with warnings: {}",
+            c_renamed.detail
+        );
+        assert!(
+            c_renamed.detail.contains("initial_store_name"),
+            "missing initial_store_name warning: {}",
+            c_renamed.detail
+        );
+        assert!(
+            c_renamed.detail.contains("unlisted/retired gen-5.age"),
+            "missing unlisted gen warning: {}",
+            c_renamed.detail
+        );
+        assert!(
+            c_renamed.detail.contains("id >= min_next_gen"),
+            "missing min_next_gen warning: {}",
+            c_renamed.detail
+        );
+        fs::remove_file(&unlisted_key)?;
+
+        // 4. Strictly read-only on read-only (0500) directory: fails mode check WITHOUT chmod or writing files!
+        fs::set_permissions(cas_dir.join(".tmp"), fs::Permissions::from_mode(0o500))?;
+        let c_ro = check_blob_stores(&cfg_clean).await;
+        assert!(!c_ro.passed, "0500 .tmp dir must fail 0700 mode check");
+        let after_mode = fs::metadata(cas_dir.join(".tmp"))?.permissions().mode() & 0o777;
+        assert_eq!(after_mode, 0o500, "doctor must NEVER chmod directories");
+        assert_eq!(fs::read_dir(cas_dir.join(".tmp"))?.count(), 0);
+        fs::set_permissions(cas_dir.join(".tmp"), fs::Permissions::from_mode(0o700))?;
+
+        // 5. Plaintext downgrade artifact (`.lifecontext-store` inside `LocalCas`) fails closed
+        fs::write(cas_dir.join(LOCAL_STORE_MARKER_FILE), b"{}")?;
+        let c_downgrade = check_blob_stores(&cfg_clean).await;
+        assert!(
+            !c_downgrade.passed,
+            "encrypted marker inside LocalCas must fail closed"
+        );
+        fs::remove_file(cas_dir.join(LOCAL_STORE_MARKER_FILE))?;
+
+        // 6. Permissive identity file mode (0644) fails closed
+        fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?;
+        let c_id_perm = check_blob_stores(&cfg_clean).await;
+        assert!(!c_id_perm.passed, "0644 identity file must fail doctor");
+
+        let _ = fs::remove_dir_all(&base);
         Ok(())
     }
 }

@@ -42,6 +42,9 @@ url = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
 [dev-dependencies]
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["net"] }

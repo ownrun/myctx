@@ -38,8 +38,8 @@ use crate::registry::StoreRegistry;
 use crate::s3::{CompletedPart, S3Error};
 use crate::s3_store::S3BlobStore;
 use crate::security::{
-    enforce_mime_extension, extract_and_validate_filename, format_bytes, is_inline_preview_allowed,
-    normalize_and_validate_mime_type, resolve_upload_mime, sniff_mime,
+    enforce_upload_mime_policy, extract_and_validate_filename, format_bytes,
+    normalize_and_validate_mime_type,
 };
 use crate::upload::{
     CommitUploadParams, MAX_DESCRIPTION_CHARS, ReplaceMissingBehavior, StagedUpload,
@@ -716,6 +716,11 @@ impl MultipartUploadService {
     /// Shared transfer concurrency semaphore.
     pub fn transfer_semaphore(&self) -> &Arc<Semaphore> {
         &self.transfer_semaphore
+    }
+
+    /// Optional [`StoreRegistry`] backing this multipart service.
+    pub fn registry(&self) -> Option<&Arc<StoreRegistry>> {
+        self.registry.as_ref()
     }
 
     fn default_s3_store(&self) -> Option<Arc<S3BlobStore>> {
@@ -1631,48 +1636,44 @@ impl MultipartUploadService {
                 ));
             }
 
-            let resolved =
-                match resolve_upload_mime(session.declared_mime_type.as_deref(), &prefix, false) {
-                    Ok(m) => m,
-                    Err(err) => {
+            let (adjusted_filename, resolved) = match enforce_upload_mime_policy(
+                &session.filename,
+                session.declared_mime_type.as_deref(),
+                &prefix,
+                self.config.files.multipart_strict_mime_allowlist,
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    if self.config.files.multipart_strict_mime_allowlist
+                        && matches!(err, AppError::UnsupportedMediaType(_))
+                    {
+                        // Fenced transition: open -> abort_requested (clearing nullable lease columns).
+                        let _ = sqlx::query(
+                            "UPDATE mcp.blob_uploads
+                             SET status = 'abort_requested',
+                                 in_flight_part = NULL,
+                                 in_flight_attempt_id = NULL,
+                                 in_flight_until = NULL,
+                                 updated_at = now()
+                             WHERE id = $1
+                               AND status = 'open'
+                               AND in_flight_attempt_id = $2
+                               AND in_flight_lease_epoch = $3",
+                        )
+                        .bind(upload_id)
+                        .bind(attempt_id)
+                        .bind(lease_epoch)
+                        .execute(self.pools.main_pool())
+                        .await;
+                    } else {
                         self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
                             .await;
-                        lease_guard.disarm();
-                        return Err(err);
                     }
-                };
-
-            if self.config.files.multipart_strict_mime_allowlist {
-                let sniff_ok = sniff_mime(&prefix).is_some_and(|s| s.mime == resolved)
-                    && is_inline_preview_allowed(&resolved);
-                if !sniff_ok {
-                    // Fenced transition: open -> abort_requested (clearing nullable lease columns).
-                    let _ = sqlx::query(
-                        "UPDATE mcp.blob_uploads
-                         SET status = 'abort_requested',
-                             in_flight_part = NULL,
-                             in_flight_attempt_id = NULL,
-                             in_flight_until = NULL,
-                             updated_at = now()
-                         WHERE id = $1
-                           AND status = 'open'
-                           AND in_flight_attempt_id = $2
-                           AND in_flight_lease_epoch = $3",
-                    )
-                    .bind(upload_id)
-                    .bind(attempt_id)
-                    .bind(lease_epoch)
-                    .execute(self.pools.main_pool())
-                    .await;
                     lease_guard.disarm();
-                    return Err(AppError::UnsupportedMediaType(
-                        "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
-                            .to_string(),
-                    ));
+                    return Err(err);
                 }
-            }
+            };
 
-            let adjusted_filename = enforce_mime_extension(&session.filename, &resolved);
             new_resolved_mime = Some(resolved);
             new_filename = Some(adjusted_filename);
         }

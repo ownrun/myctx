@@ -2,15 +2,17 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::body::{Body, Bytes};
+use axum::extract::multipart::MultipartRejection;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use lifecontext_core::db::TxContext;
+use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::domain::items::{
     self as items_domain, BrowseItemsQuery, ExpiringItemsQuery, ExpiringSearchFilter,
     GetItemParams, ItemListRow, ItemLookup, ItemSortOrder as SortOrder, SearchItemsQuery,
@@ -23,12 +25,21 @@ use lifecontext_core::domain::{
     resolve_file_size,
 };
 use lifecontext_core::error::AppError;
-use lifecontext_core::types::{BlobRef, MAX_QUERY_CHARS, is_valid_sha256_hex};
+use lifecontext_core::types::{BlobRef, BlobStore, MAX_QUERY_CHARS, is_valid_sha256_hex};
 use lifecontext_core::validated::{AuditReason, EffectiveScopes, LinkRelation, ShortDescription};
 use lifecontext_files::multipart::{MultipartCaller, MultipartInitInput, multipart_error_response};
+use lifecontext_files::registry::StoreRegistry;
 use lifecontext_files::routes::{DOWNLOAD_CHUNK_BYTES, PermitStream};
+use lifecontext_files::safe_fs::StoreLockGuard;
 use lifecontext_files::security::{
-    ParsedRange, build_content_disposition, is_inline_preview_allowed, parse_byte_range, sniff_mime,
+    ParsedRange, build_content_disposition, extract_and_validate_filename,
+    is_inline_preview_allowed, parse_byte_range, resolve_and_enforce_upload_policy, sniff_mime,
+};
+use lifecontext_files::upload::{
+    CommitUploadParams, MAX_DESCRIPTION_BYTES, MAX_DESCRIPTION_CHARS, ReplaceMissingBehavior,
+    StagedUpload, UploadedFileResult, commit_staged_upload, map_multipart_error,
+    map_multipart_rejection, read_bounded_multipart_text_field, read_multipart_file_prefix,
+    stage_multipart_file_field, verify_upload_preflight,
 };
 use lifecontext_oauth::WebSessionUser;
 use lifecontext_sources::store::AUDIT_ACTOR_UI;
@@ -3441,6 +3452,390 @@ pub(crate) async fn delete_api_content_item_file_multipart_abort(
 }
 
 // ============================================================================
+// Single-Shot Attachment Upload Route: POST /api/content/items/{id}/files
+// ============================================================================
+
+const TRANSFER_SEMAPHORE_WAIT: Duration = Duration::from_secs(5);
+const SINGLE_SHOT_MULTIPART_OVERHEAD_BYTES: u64 = 256 * 1024;
+const MAX_SINGLE_SHOT_FIELDS: usize = 4;
+const MAX_SINGLE_SHOT_TEXT_FIELD_BYTES: usize = MAX_DESCRIPTION_BYTES;
+const MAX_SINGLE_SHOT_REASON_CHARS: usize = 500;
+const DEFAULT_SINGLE_SHOT_UPLOAD_REASON: &str = "File upload via web console";
+
+/// Bounded route-scoped body limit (`max_blob_bytes + 256 KiB` framing headroom) for
+/// `POST /api/content/items/{id}/files` (RFC 0008 Section 6.4).
+pub(crate) fn single_shot_body_limit(max_blob_bytes: u64) -> usize {
+    max_blob_bytes
+        .checked_add(SINGLE_SHOT_MULTIPART_OVERHEAD_BYTES)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(usize::MAX)
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SingleShotUploadQuery {
+    #[serde(default)]
+    replace_file_id: Option<String>,
+}
+
+fn parse_single_shot_replace_file_id(
+    query: &SingleShotUploadQuery,
+) -> Result<Option<Uuid>, AppError> {
+    let Some(raw) = query.replace_file_id.as_deref() else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(
+            "Invalid `replace_file_id` query parameter.".to_string(),
+        ));
+    }
+    Uuid::parse_str(trimmed)
+        .map(Some)
+        .map_err(|_| AppError::BadRequest("Invalid `replace_file_id` query parameter.".to_string()))
+}
+
+struct StagedSingleShotFile {
+    filename: String,
+    mime_type: String,
+    staged: StagedUpload,
+    _write_lock: Option<StoreLockGuard>,
+}
+
+struct ParsedSingleShotUpload {
+    filename: String,
+    mime_type: String,
+    description: String,
+    reason: String,
+    staged: StagedUpload,
+    _write_lock: Option<StoreLockGuard>,
+}
+
+async fn cleanup_uncommitted_encrypted_blob(blobs: &Arc<dyn BlobStore>, staged: &StagedUpload) {
+    if let StagedUpload::Blob {
+        blob_ref: blob_ref @ BlobRef::StoreV1 { .. },
+        ..
+    } = staged
+    {
+        let _ = blobs.delete(blob_ref).await;
+    }
+}
+
+async fn parse_and_stage_single_shot_multipart(
+    blobs: &Arc<dyn BlobStore>,
+    registry: Option<&Arc<StoreRegistry>>,
+    strict_mime_allowlist: bool,
+    mut multipart: Multipart,
+    max_bytes: u64,
+) -> Result<ParsedSingleShotUpload, AppError> {
+    let mut field_count: usize = 0;
+    let mut description_opt: Option<String> = None;
+    let mut reason_opt: Option<String> = None;
+    let mut staged_file: Option<StagedSingleShotFile> = None;
+
+    let loop_res: Result<(), AppError> = async {
+        loop {
+            let next_field = match multipart.next_field().await {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(err) => return Err(map_multipart_error(err, max_bytes)),
+            };
+
+            field_count += 1;
+            if field_count > MAX_SINGLE_SHOT_FIELDS {
+                return Err(AppError::BadRequest(format!(
+                    "Too many multipart fields in upload (maximum {MAX_SINGLE_SHOT_FIELDS})."
+                )));
+            }
+
+            let Some(field_name) = next_field
+                .name()
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+            else {
+                return Err(AppError::BadRequest(
+                    "Malformed multipart field: missing field name.".to_string(),
+                ));
+            };
+
+            match field_name.as_str() {
+                "description" => {
+                    if description_opt.is_some() {
+                        return Err(AppError::BadRequest(
+                            "Duplicate description field in upload.".to_string(),
+                        ));
+                    }
+                    let text = read_bounded_multipart_text_field(
+                        next_field,
+                        "description",
+                        MAX_SINGLE_SHOT_TEXT_FIELD_BYTES,
+                        max_bytes,
+                    )
+                    .await?;
+                    let trimmed: String = text.trim().chars().take(MAX_DESCRIPTION_CHARS).collect();
+                    description_opt = Some(trimmed);
+                }
+                "reason" => {
+                    if reason_opt.is_some() {
+                        return Err(AppError::BadRequest(
+                            "Duplicate reason field in upload.".to_string(),
+                        ));
+                    }
+                    let text = read_bounded_multipart_text_field(
+                        next_field,
+                        "reason",
+                        MAX_SINGLE_SHOT_TEXT_FIELD_BYTES,
+                        max_bytes,
+                    )
+                    .await?;
+                    let trimmed: String = text
+                        .trim()
+                        .chars()
+                        .take(MAX_SINGLE_SHOT_REASON_CHARS)
+                        .collect();
+                    reason_opt = Some(trimmed);
+                }
+                "file" => {
+                    if staged_file.is_some() {
+                        return Err(AppError::BadRequest(
+                            "Only one file may be uploaded per request.".to_string(),
+                        ));
+                    }
+
+                    let raw_filename = next_field.file_name().unwrap_or("").to_string();
+                    let _ = extract_and_validate_filename(&raw_filename)?;
+                    let declared_mime = next_field.content_type().map(str::to_string);
+                    let mut field = next_field;
+
+                    // Accumulate >= 12 bytes across fragmented chunks to sniff magic bytes
+                    // and enforce the exact `max_bytes` cap before staging.
+                    let (prefix, hit_eof) =
+                        read_multipart_file_prefix(&mut field, 12, max_bytes).await?;
+
+                    if prefix.is_empty() {
+                        return Err(AppError::BadRequest("Uploaded file is empty.".to_string()));
+                    }
+
+                    let (filename, mime_type) = resolve_and_enforce_upload_policy(
+                        &raw_filename,
+                        declared_mime.as_deref(),
+                        &prefix,
+                        strict_mime_allowlist,
+                    )?;
+
+                    let write_lock = match registry {
+                        Some(reg) => reg.acquire_default_write_lock().await?,
+                        None => None,
+                    };
+
+                    // Always pass `inline_threshold = None` so Console single-shot uploads
+                    // bypass `inline_threshold_bytes` (RFC 0008 Section 6.4).
+                    let staged =
+                        stage_multipart_file_field(blobs, prefix, hit_eof, field, None, max_bytes)
+                            .await?;
+
+                    staged_file = Some(StagedSingleShotFile {
+                        filename,
+                        mime_type,
+                        staged,
+                        _write_lock: write_lock,
+                    });
+                }
+                _ => {
+                    return Err(AppError::BadRequest(
+                        "Unexpected form field in upload.".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = loop_res {
+        if let Some(ref staged) = staged_file {
+            cleanup_uncommitted_encrypted_blob(blobs, &staged.staged).await;
+        }
+        return Err(err);
+    }
+
+    let Some(file) = staged_file else {
+        return Err(AppError::BadRequest(
+            "No file was included in the upload.".to_string(),
+        ));
+    };
+
+    let description = description_opt.unwrap_or_default();
+    let reason = reason_opt
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_SINGLE_SHOT_UPLOAD_REASON.to_string());
+
+    Ok(ParsedSingleShotUpload {
+        filename: file.filename,
+        mime_type: file.mime_type,
+        description,
+        reason,
+        staged: file.staged,
+        _write_lock: file._write_lock,
+    })
+}
+
+async fn commit_single_shot_upload(
+    pools: &DbPools,
+    write_ctx: &TxContext,
+    item_id: Uuid,
+    replace_file_id: Option<Uuid>,
+    parsed: ParsedSingleShotUpload,
+) -> Result<UploadedFileResult, AppError> {
+    // Intentionally do NOT delete `parsed.staged` on `commit_staged_upload` errors:
+    // a lost PostgreSQL commit acknowledgement returns through the same error path
+    // as a rollback, so eager deletion could destroy live ciphertext referenced by a
+    // committed `vault.files` row. Reference-aware GC reclaims genuinely uncommitted
+    // blobs (matching `lifecontext-files/src/routes.rs`).
+    let result = commit_staged_upload(
+        pools,
+        write_ctx,
+        CommitUploadParams {
+            item_id,
+            filename: parsed.filename,
+            description: parsed.description,
+            mime_type: parsed.mime_type,
+            allow_db_mime_autodetect: false,
+            replace_file_id,
+        },
+        parsed.staged,
+    )
+    .await;
+
+    // Release shared write lock only after PostgreSQL commit completes (or returns error).
+    drop(parsed._write_lock);
+
+    result
+}
+
+/// `POST /api/content/items/{id}/files`:
+/// Single-shot streaming attachment upload fallback for writable stores (RFC 0008 Section 6.4).
+pub(crate) async fn post_api_content_item_file_upload(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    query: Result<Query<SingleShotUploadQuery>, QueryRejection>,
+    headers: HeaderMap,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let query = parse_query(query)?;
+    let replace_file_id = match parse_single_shot_replace_file_id(&query) {
+        Ok(id) => id,
+        Err(err) => return Ok(console_multipart_err(err)),
+    };
+
+    if !state
+        .config
+        .files
+        .default_store_config()
+        .is_some_and(|s| s.is_writable())
+    {
+        return Ok(console_multipart_err(AppError::Forbidden(
+            "Attachment uploads are disabled because the default blob store is read-only."
+                .to_string(),
+        )));
+    }
+
+    // Run item write authorization (`my_item_access >= 2`, vault privilege, not archived)
+    // AND replacement preflight (`ReplaceMissingBehavior::Conflict`) BEFORE reading any body bytes.
+    let preflight_ctx = ui_ro_tx(&state, session.user_id);
+    if let Err(err) = state
+        .pools
+        .with_user_tx(&preflight_ctx, move |tx| {
+            Box::pin(async move {
+                let _ = verify_upload_preflight(
+                    tx,
+                    item_id,
+                    replace_file_id,
+                    ReplaceMissingBehavior::Conflict,
+                )
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+    {
+        return Ok(console_multipart_err(err));
+    }
+
+    let max_bytes = state.config.files.max_blob_bytes;
+    let multipart = match multipart {
+        Ok(mp) => mp,
+        Err(rej) => {
+            return Ok(console_multipart_err(map_multipart_rejection(
+                rej, max_bytes,
+            )));
+        }
+    };
+
+    let _permit = match tokio::time::timeout(
+        TRANSFER_SEMAPHORE_WAIT,
+        state.transfer_semaphore.clone().acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) => {
+            return Ok(console_multipart_err(AppError::ServiceUnavailable(
+                "Server is shutting down.".to_string(),
+            )));
+        }
+        Err(_) => {
+            return Ok(console_multipart_err(AppError::ServiceUnavailable(
+                "Too many concurrent file transfers; please retry shortly.".to_string(),
+            )));
+        }
+    };
+
+    let parsed = match parse_and_stage_single_shot_multipart(
+        &state.blobs,
+        state.multipart.registry(),
+        state.config.files.multipart_strict_mime_allowlist,
+        multipart,
+        max_bytes,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(err) => return Ok(console_multipart_err(err)),
+    };
+
+    let write_ctx = TxContext::read_write(
+        session.user_id,
+        EffectiveScopes::console_full(),
+        AUDIT_ACTOR_UI.to_string(),
+        Some(parsed.reason.clone()),
+        state.pools.file_statement_timeout_ms(),
+    );
+
+    let result =
+        match commit_single_shot_upload(&state.pools, &write_ctx, item_id, replace_file_id, parsed)
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => return Ok(console_multipart_err(err)),
+        };
+
+    tracing::info!(
+        file_id = %result.file_id,
+        item_id = %result.item_id,
+        db_role = %session.db_role,
+        mime_type = %result.mime_type,
+        size_bytes = result.size_bytes,
+        storage = ?result.storage,
+        "uploaded single-shot attachment via web console"
+    );
+
+    Ok(api_json(StatusCode::CREATED, &result))
+}
+
+// ============================================================================
 // Unit tests
 // ============================================================================
 
@@ -4614,6 +5009,914 @@ mod tests {
             ))
             .is_err()
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
+        assert_eq!(single_shot_body_limit(1024), 1024 + 256 * 1024);
+        assert_eq!(single_shot_body_limit(0), 256 * 1024);
+        assert_eq!(single_shot_body_limit(u64::MAX), usize::MAX);
+
+        let empty_q = SingleShotUploadQuery::default();
+        assert_eq!(parse_single_shot_replace_file_id(&empty_q)?, None);
+
+        let target = Uuid::now_v7();
+        let valid_q = SingleShotUploadQuery {
+            replace_file_id: Some(format!("  {target}  ")),
+        };
+        assert_eq!(parse_single_shot_replace_file_id(&valid_q)?, Some(target));
+
+        for bad in ["", "   ", "not-a-uuid"] {
+            let Err(err) = parse_single_shot_replace_file_id(&SingleShotUploadQuery {
+                replace_file_id: Some(bad.to_string()),
+            }) else {
+                anyhow::bail!("invalid replace_file_id `{bad}` must fail");
+            };
+            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+        }
+
+        // Unknown query parameter rejected by deny_unknown_fields.
+        let unknown_res: Result<SingleShotUploadQuery, _> =
+            serde_json::from_str(r#"{"replace_file_id":null,"extra":"nope"}"#);
+        assert!(unknown_res.is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn single_shot_mime_and_filename_policy_matches_multipart_contract() -> anyhow::Result<()> {
+        let pdf_prefix = b"%PDF-1.4\n1 0 obj\n";
+        let png_prefix: &[u8] = &[
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        ];
+        let text_prefix = b"hello plain text attachment";
+
+        // Empty / traversal-only filenames fail closed with 400.
+        for bad in ["", "   ", "../..", "..."] {
+            let Err(err) = resolve_and_enforce_upload_policy(bad, None, pdf_prefix, false) else {
+                anyhow::bail!("bad filename `{bad}` must fail");
+            };
+            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+        }
+
+        // Non-strict mode: upgrades octet-stream PDF and enforces safe extension.
+        let (name, mime) = resolve_and_enforce_upload_policy(
+            "../../evil.html",
+            Some("application/octet-stream"),
+            pdf_prefix,
+            false,
+        )?;
+        assert_eq!(mime, "application/pdf");
+        assert_eq!(name, "evil.html.pdf");
+
+        // Non-strict mode: allows text/plain and arbitrary valid MIME types.
+        let (txt_name, txt_mime) =
+            resolve_and_enforce_upload_policy("notes.txt", Some("text/plain"), text_prefix, false)?;
+        assert_eq!(txt_name, "notes.txt");
+        assert_eq!(txt_mime, "text/plain");
+
+        // Malformed declared MIME fails with 400.
+        let Err(bad_mime) =
+            resolve_and_enforce_upload_policy("notes.txt", Some("not a mime"), text_prefix, false)
+        else {
+            anyhow::bail!("malformed MIME must fail");
+        };
+        assert_eq!(bad_mime.status_code(), StatusCode::BAD_REQUEST);
+
+        // Strict mode: accepts real PDF / PNG when sniffed matches resolved.
+        let (strict_pdf_name, strict_pdf_mime) = resolve_and_enforce_upload_policy(
+            "scan.pdf",
+            Some("application/pdf"),
+            pdf_prefix,
+            true,
+        )?;
+        assert_eq!(strict_pdf_name, "scan.pdf");
+        assert_eq!(strict_pdf_mime, "application/pdf");
+
+        let (strict_png_name, strict_png_mime) =
+            resolve_and_enforce_upload_policy("photo.png", None, png_prefix, true)?;
+        assert_eq!(strict_png_name, "photo.png");
+        assert_eq!(strict_png_mime, "image/png");
+
+        // Strict mode: rejects text/plain, spoofed PDF header, and declared/sniffed mismatch with 415.
+        for (raw_name, declared, bytes) in [
+            ("notes.txt", Some("text/plain"), text_prefix.as_slice()),
+            ("fake.pdf", Some("application/pdf"), text_prefix.as_slice()),
+            ("mismatch.png", Some("image/png"), pdf_prefix.as_slice()),
+        ] {
+            let Err(err) = resolve_and_enforce_upload_policy(raw_name, declared, bytes, true)
+            else {
+                anyhow::bail!("strict MIME mismatch `{raw_name}` must fail");
+            };
+            assert_eq!(err.status_code(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        }
+
+        Ok(())
+    }
+
+    type MultipartPartSpec<'a> = (&'a str, Option<&'a str>, Option<&'a str>, &'a [u8]);
+
+    fn build_multipart_body(boundary: &str, parts: &[MultipartPartSpec<'_>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (name, filename, content_type, data) in parts {
+            out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            match filename {
+                Some(fname) => out.extend_from_slice(
+                    format!(
+                        "Content-Disposition: form-data; name=\"{name}\"; filename=\"{fname}\"\r\n"
+                    )
+                    .as_bytes(),
+                ),
+                None => out.extend_from_slice(
+                    format!("Content-Disposition: form-data; name=\"{name}\"\r\n").as_bytes(),
+                ),
+            }
+            if let Some(ct) = content_type {
+                out.extend_from_slice(format!("Content-Type: {ct}\r\n").as_bytes());
+            }
+            out.extend_from_slice(b"\r\n");
+            out.extend_from_slice(data);
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        out
+    }
+
+    #[derive(Clone)]
+    struct SingleShotTestHarness {
+        blobs: Arc<dyn BlobStore>,
+        registry: Option<Arc<StoreRegistry>>,
+        max_bytes: u64,
+        strict_mime: bool,
+        captured: Option<Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>>>,
+    }
+
+    fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
+        use axum::Router;
+        use axum::extract::DefaultBodyLimit;
+        use axum::routing::post;
+
+        async fn upload_handler(
+            State(st): State<SingleShotTestHarness>,
+            multipart: Result<Multipart, MultipartRejection>,
+        ) -> Response {
+            let multipart = match multipart {
+                Ok(mp) => mp,
+                Err(rej) => {
+                    return console_multipart_err(map_multipart_rejection(rej, st.max_bytes));
+                }
+            };
+            match parse_and_stage_single_shot_multipart(
+                &st.blobs,
+                st.registry.as_ref(),
+                st.strict_mime,
+                multipart,
+                st.max_bytes,
+            )
+            .await
+            {
+                Ok(parsed) => {
+                    if let Some(slot) = &st.captured {
+                        *slot.lock().await = Some(parsed);
+                        return StatusCode::CREATED.into_response();
+                    }
+                    let (blob_ref_uri, sha256, size_bytes) = match parsed.staged {
+                        StagedUpload::Blob {
+                            blob_ref,
+                            sha256_hex,
+                            size_bytes,
+                        } => (blob_ref.to_uri(), sha256_hex, size_bytes),
+                        StagedUpload::Inline { .. } => {
+                            return console_multipart_err(AppError::Internal(anyhow::anyhow!(
+                                "single-shot upload must never stage inline"
+                            )));
+                        }
+                    };
+                    api_json(
+                        StatusCode::CREATED,
+                        &serde_json::json!({
+                            "filename": parsed.filename,
+                            "mime_type": parsed.mime_type,
+                            "description": parsed.description,
+                            "reason": parsed.reason,
+                            "uri": blob_ref_uri,
+                            "sha256": sha256,
+                            "size_bytes": size_bytes,
+                        }),
+                    )
+                }
+                Err(err) => console_multipart_err(err),
+            }
+        }
+
+        let limit = single_shot_body_limit(harness.max_bytes);
+        Router::new()
+            .route("/upload", post(upload_handler))
+            .layer(DefaultBodyLimit::max(limit))
+            .with_state(harness)
+    }
+
+    async fn post_multipart(
+        app: &axum::Router,
+        content_type: &str,
+        body: Body,
+    ) -> anyhow::Result<Response> {
+        use tower::ServiceExt as _;
+
+        Ok(app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/upload")
+                    .header(header::CONTENT_TYPE, content_type)
+                    .body(body)?,
+            )
+            .await?)
+    }
+
+    #[tokio::test]
+    async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay()
+    -> anyhow::Result<()> {
+        use axum::body::to_bytes;
+        use lifecontext_files::LocalFsBlobStore;
+        use lifecontext_files::test_helpers::TestTempDir;
+        use tokio::io::AsyncWriteExt as _;
+
+        let tmp_dir = TestTempDir::new("console-ss")?;
+        let blobs: Arc<dyn BlobStore> =
+            Arc::new(LocalFsBlobStore::open(tmp_dir.path().to_path_buf())?);
+        let max_bytes: u64 = 256;
+        let app = single_shot_test_router(SingleShotTestHarness {
+            blobs: blobs.clone(),
+            registry: None,
+            max_bytes,
+            strict_mime: false,
+            captured: None,
+        });
+
+        let boundary = "----lc-test-boundary";
+        let ct = format!("multipart/form-data; boundary={boundary}");
+
+        // 1. Fragmented 2-byte chunks across the 12-byte sniffing boundary replay prefix exactly once.
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n".to_vec();
+        let valid_body = build_multipart_body(
+            boundary,
+            &[
+                ("description", None, None, b"  Passport scan  "),
+                (
+                    "file",
+                    Some("passport.html"),
+                    Some("application/octet-stream"),
+                    &pdf_bytes,
+                ),
+                ("reason", None, None, b"Upload from console"),
+            ],
+        );
+        let (mut writer, reader) = tokio::io::duplex(64);
+        let body_clone = valid_body.clone();
+        tokio::spawn(async move {
+            for chunk in body_clone.chunks(2) {
+                if writer.write_all(chunk).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let frag_resp = post_multipart(
+            &app,
+            &ct,
+            Body::from_stream(ReaderStream::with_capacity(reader, 2)),
+        )
+        .await?;
+        assert_eq!(frag_resp.status(), StatusCode::CREATED);
+        crate::routes::assert_no_store_headers(frag_resp.headers());
+        let frag_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(frag_resp.into_body(), 8192).await?)?;
+        assert_eq!(frag_json["filename"], "passport.html.pdf");
+        assert_eq!(frag_json["mime_type"], "application/pdf");
+        assert_eq!(frag_json["description"], "Passport scan");
+        assert_eq!(frag_json["reason"], "Upload from console");
+        assert_eq!(frag_json["size_bytes"], pdf_bytes.len() as u64);
+
+        let uri = frag_json["uri"]
+            .as_str()
+            .context("uri string must be present")?;
+        let blob_ref = BlobRef::parse_uri(uri).context("valid blob ref")?;
+        let mut opened = blobs.open_range(&blob_ref, 0, None, None, None).await?;
+        let mut read_back = Vec::new();
+        opened.reader.read_to_end(&mut read_back).await?;
+        assert_eq!(read_back, pdf_bytes);
+
+        // 2. Non-multipart Content-Type (MultipartRejection) returns 400 Console JSON error payload.
+        let rej_resp = post_multipart(&app, "application/json", Body::from("{}")).await?;
+        assert_eq!(rej_resp.status(), StatusCode::BAD_REQUEST);
+        crate::routes::assert_no_store_headers(rej_resp.headers());
+        let rej_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(rej_resp.into_body(), 4096).await?)?;
+        assert!(rej_json["error"]["message"].as_str().is_some());
+        assert!(rej_json["error"]["code"].as_str().is_some());
+
+        // 3. Stream overflow (max_bytes + 1 = 257 bytes, well under DefaultBodyLimit) -> 413.
+        let mut over_file = b"%PDF-1.4\n".to_vec();
+        over_file.resize((max_bytes + 1) as usize, b'A');
+        let over_stream_body = build_multipart_body(
+            boundary,
+            &[("file", Some("big.pdf"), Some("application/pdf"), &over_file)],
+        );
+        let over_stream_resp = post_multipart(&app, &ct, Body::from(over_stream_body)).await?;
+        assert_eq!(over_stream_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let over_stream_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(over_stream_resp.into_body(), 4096).await?)?;
+        assert!(over_stream_json["error"]["message"].as_str().is_some());
+        assert!(over_stream_json["error"]["code"].as_str().is_some());
+
+        // 4. Bounded DefaultBodyLimit overflow (body > max_bytes + 256 KiB via framing/preamble) -> 413.
+        let mut huge_framing = vec![b'P'; single_shot_body_limit(max_bytes) + 1024];
+        huge_framing.extend_from_slice(b"\r\n");
+        huge_framing.extend_from_slice(&valid_body);
+        let over_limit_resp = post_multipart(&app, &ct, Body::from(huge_framing)).await?;
+        assert_eq!(over_limit_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let over_limit_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(over_limit_resp.into_body(), 4096).await?)?;
+        assert!(over_limit_json["error"]["message"].as_str().is_some());
+        assert!(over_limit_json["error"]["code"].as_str().is_some());
+
+        // 5. Strict field hygiene rejections (400 Bad Request, or 413 for oversized text fields).
+        let oversize_text = vec![b'x'; MAX_SINGLE_SHOT_TEXT_FIELD_BYTES + 1];
+        let bad_cases: Vec<(&str, StatusCode, Vec<u8>)> = vec![
+            (
+                "0-byte file",
+                StatusCode::BAD_REQUEST,
+                build_multipart_body(boundary, &[("file", Some("empty.pdf"), None, b"")]),
+            ),
+            (
+                "missing file field",
+                StatusCode::BAD_REQUEST,
+                build_multipart_body(boundary, &[("description", None, None, b"only desc")]),
+            ),
+            (
+                "unknown field before file",
+                StatusCode::BAD_REQUEST,
+                build_multipart_body(
+                    boundary,
+                    &[
+                        ("extra", None, None, b"nope"),
+                        ("file", Some("a.pdf"), None, &pdf_bytes),
+                    ],
+                ),
+            ),
+            (
+                "unknown field after file",
+                StatusCode::BAD_REQUEST,
+                build_multipart_body(
+                    boundary,
+                    &[
+                        ("file", Some("a.pdf"), None, &pdf_bytes),
+                        ("extra", None, None, b"nope"),
+                    ],
+                ),
+            ),
+            (
+                "duplicate file",
+                StatusCode::BAD_REQUEST,
+                build_multipart_body(
+                    boundary,
+                    &[
+                        ("file", Some("a.pdf"), None, &pdf_bytes),
+                        ("file", Some("b.pdf"), None, &pdf_bytes),
+                    ],
+                ),
+            ),
+            (
+                "duplicate description",
+                StatusCode::BAD_REQUEST,
+                build_multipart_body(
+                    boundary,
+                    &[
+                        ("description", None, None, b"one"),
+                        ("description", None, None, b"two"),
+                        ("file", Some("a.pdf"), None, &pdf_bytes),
+                    ],
+                ),
+            ),
+            (
+                "duplicate reason",
+                StatusCode::BAD_REQUEST,
+                build_multipart_body(
+                    boundary,
+                    &[
+                        ("reason", None, None, b"one"),
+                        ("reason", None, None, b"two"),
+                        ("file", Some("a.pdf"), None, &pdf_bytes),
+                    ],
+                ),
+            ),
+            (
+                "description > 4 KiB",
+                StatusCode::PAYLOAD_TOO_LARGE,
+                build_multipart_body(
+                    boundary,
+                    &[
+                        ("description", None, None, &oversize_text),
+                        ("file", Some("a.pdf"), None, &pdf_bytes),
+                    ],
+                ),
+            ),
+            (
+                "reason > 4 KiB",
+                StatusCode::PAYLOAD_TOO_LARGE,
+                build_multipart_body(
+                    boundary,
+                    &[
+                        ("reason", None, None, &oversize_text),
+                        ("file", Some("a.pdf"), None, &pdf_bytes),
+                    ],
+                ),
+            ),
+            (
+                "description as file upload",
+                StatusCode::BAD_REQUEST,
+                build_multipart_body(
+                    boundary,
+                    &[
+                        ("description", Some("d.txt"), None, b"hello"),
+                        ("file", Some("a.pdf"), None, &pdf_bytes),
+                    ],
+                ),
+            ),
+            (
+                "missing field name",
+                StatusCode::BAD_REQUEST,
+                build_multipart_body(
+                    boundary,
+                    &[
+                        ("", None, None, b"bad"),
+                        ("file", Some("a.pdf"), None, &pdf_bytes),
+                    ],
+                ),
+            ),
+            (
+                "> 4 fields",
+                StatusCode::BAD_REQUEST,
+                build_multipart_body(
+                    boundary,
+                    &[
+                        ("description", None, None, b"a"),
+                        ("reason", None, None, b"b"),
+                        ("file", Some("a.pdf"), None, &pdf_bytes),
+                        ("x1", None, None, b"1"),
+                        ("x2", None, None, b"2"),
+                    ],
+                ),
+            ),
+            (
+                "missing filename on file field",
+                StatusCode::BAD_REQUEST,
+                build_multipart_body(boundary, &[("file", None, None, &pdf_bytes)]),
+            ),
+        ];
+
+        for (label, expected_status, body) in bad_cases {
+            let resp = post_multipart(&app, &ct, Body::from(body)).await?;
+            assert_eq!(
+                resp.status(),
+                expected_status,
+                "case `{label}` must return {expected_status}"
+            );
+            let json: serde_json::Value =
+                serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await?)?;
+            assert!(
+                json["error"]["message"].as_str().is_some(),
+                "case `{label}` must emit error.message"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> anyhow::Result<()>
+    {
+        use std::collections::BTreeMap;
+
+        use lifecontext_core::config::{Config, RecipientPolicy};
+        use lifecontext_files::test_helpers::TestLocalEncFixture;
+        use lifecontext_files::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
+
+        let fix =
+            TestLocalEncFixture::open_new("console-enc", "local_enc", RecipientPolicy::PqRequired)
+                .await?;
+        let files_toml = format!(
+            "[files]\n\
+             default_store = \"local_enc\"\n\
+             inline_threshold_bytes = 65536\n\
+             max_blob_bytes = 1048576\n\
+             multipart_strict_mime_allowlist = true\n\n\
+             {}",
+            fix.toml_block()
+        );
+        let files_cfg = Config::from_toml_files_only(&files_toml)?;
+        assert_eq!(files_cfg.inline_threshold_bytes, 65_536);
+
+        let store = Arc::new(
+            LocalEncryptedBlobStore::open(
+                fix.store_name.clone(),
+                fix.config.clone(),
+                &files_cfg,
+                &fix.identities_raw,
+            )
+            .await?,
+        );
+        let mut local_enc_map = BTreeMap::new();
+        local_enc_map.insert(fix.store_name.clone(), store);
+        let registry = Arc::new(StoreRegistry::from_all_parts(
+            fix.store_name.clone(),
+            None,
+            local_enc_map,
+            BTreeMap::new(),
+        )?);
+        let blobs: Arc<dyn BlobStore> = registry.clone();
+
+        let captured: Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>> =
+            Arc::new(tokio::sync::Mutex::new(None));
+        let app = single_shot_test_router(SingleShotTestHarness {
+            blobs: blobs.clone(),
+            registry: Some(registry),
+            max_bytes: 1024 * 1024,
+            strict_mime: true,
+            captured: Some(captured.clone()),
+        });
+
+        let boundary = "----lc-enc-boundary";
+        let ct = format!("multipart/form-data; boundary={boundary}");
+        let secret_marker = b"TOP-SECRET-PASSPORT-PLAINTEXT-MARKER";
+        let mut pdf_bytes = b"%PDF-1.4\n%".to_vec();
+        pdf_bytes.extend_from_slice(secret_marker);
+        pdf_bytes.extend_from_slice(b"\n%%EOF\n");
+
+        // 1. Valid encrypted upload succeeds, bypasses inline_threshold_bytes, holds shared lock,
+        //    writes ciphertext (never plaintext) to disk, and decrypts back identically.
+        let body = build_multipart_body(
+            boundary,
+            &[(
+                "file",
+                Some("secret-doc.pdf"),
+                Some("application/pdf"),
+                &pdf_bytes,
+            )],
+        );
+        let resp = post_multipart(&app, &ct, Body::from(body)).await?;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        let parsed = captured
+            .lock()
+            .await
+            .take()
+            .context("expected parsed encrypted upload")?;
+        assert_eq!(parsed.filename, "secret-doc.pdf");
+        assert_eq!(parsed.mime_type, "application/pdf");
+
+        // Shared write lock MUST currently be held until dropped (exclusive try_lock fails).
+        let lock_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fix.root.join(MAINTENANCE_LOCK_FILE))?;
+        assert!(
+            lock_file.try_lock().is_err(),
+            "exclusive lock must be blocked while single-shot shared write lock is held"
+        );
+
+        let (blob_ref, blob_id) = match &parsed.staged {
+            StagedUpload::Blob {
+                blob_ref: br @ BlobRef::StoreV1 { store, blob_id },
+                size_bytes,
+                ..
+            } => {
+                assert_eq!(store.as_str(), "local_enc");
+                assert_eq!(*size_bytes, pdf_bytes.len() as u64);
+                (br.clone(), *blob_id)
+            }
+            other => anyhow::bail!(
+                "expected encrypted StoreV1 blob bypassing inline_threshold_bytes, got {}",
+                match other {
+                    StagedUpload::Inline { .. } => "Inline",
+                    StagedUpload::Blob { .. } => "non-StoreV1 Blob",
+                }
+            ),
+        };
+
+        // Ciphertext on disk must NOT contain plaintext marker.
+        let (hh, jj) = blob_id.shard_components();
+        let disk_path = fix
+            .root
+            .join("blobs")
+            .join(hh)
+            .join(jj)
+            .join(blob_id.to_string());
+        let raw_on_disk = std::fs::read(&disk_path)?;
+        assert!(
+            !raw_on_disk
+                .windows(secret_marker.len())
+                .any(|w| w == secret_marker),
+            "on-disk encrypted blob must never contain plaintext"
+        );
+
+        // Authenticated readback decrypts to exact original plaintext.
+        let mut opened = blobs.open_range(&blob_ref, 0, None, None, None).await?;
+        let mut decrypted = Vec::new();
+        opened.reader.read_to_end(&mut decrypted).await?;
+        assert_eq!(decrypted, pdf_bytes);
+
+        // Dropping parsed releases the shared write lock so exclusive maintenance lock succeeds.
+        drop(parsed);
+        lock_file
+            .try_lock()
+            .context("exclusive lock must succeed once shared write lock drops")?;
+        drop(lock_file);
+
+        // 2. Trailing unknown field after file must fail with 400 AND clean up the uncommitted
+        //    encrypted blob so no orphan ciphertext remains in blobs/.
+        let bad_trailing = build_multipart_body(
+            boundary,
+            &[
+                (
+                    "file",
+                    Some("orphan-check.pdf"),
+                    Some("application/pdf"),
+                    &pdf_bytes,
+                ),
+                ("unexpected", None, None, b"boom"),
+            ],
+        );
+        let bad_resp = post_multipart(&app, &ct, Body::from(bad_trailing)).await?;
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+        // Only the 1 committed test blob from step 1 should exist under blobs/.
+        let mut blob_files = 0usize;
+        for hh in std::fs::read_dir(fix.root.join("blobs"))? {
+            let hh = hh?;
+            if hh.file_type()?.is_dir() {
+                for jj in std::fs::read_dir(hh.path())? {
+                    let jj = jj?;
+                    if jj.file_type()?.is_dir() {
+                        for entry in std::fs::read_dir(jj.path())? {
+                            if entry?.file_type()?.is_file() {
+                                blob_files += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            blob_files, 1,
+            "uncommitted encrypted blob must be cleaned up"
+        );
+
+        // 3. Failed `commit_staged_upload` (e.g. lost PG commit ACK or DB error) MUST NOT
+        //    delete the staged `StoreV1` ciphertext blob, while still releasing the shared lock.
+        let commit_err_body = build_multipart_body(
+            boundary,
+            &[(
+                "file",
+                Some("commit-ack-loss.pdf"),
+                Some("application/pdf"),
+                &pdf_bytes,
+            )],
+        );
+        let commit_stage_resp = post_multipart(&app, &ct, Body::from(commit_err_body)).await?;
+        assert_eq!(commit_stage_resp.status(), StatusCode::CREATED);
+
+        let parsed_for_commit_err = captured
+            .lock()
+            .await
+            .take()
+            .context("expected staged encrypted upload for commit-error test")?;
+        let commit_err_blob_ref = match &parsed_for_commit_err.staged {
+            StagedUpload::Blob {
+                blob_ref: br @ BlobRef::StoreV1 { .. },
+                ..
+            } => br.clone(),
+            _ => anyhow::bail!("expected StoreV1 staged blob"),
+        };
+
+        let unreachable_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:1/context")?;
+        let failing_pools =
+            DbPools::from_pools(unreachable_pool.clone(), unreachable_pool, 5_000, 30_000);
+        let write_ctx = TxContext::read_write(
+            lifecontext_core::validated::UserId::from_non_nil(Uuid::now_v7())?,
+            EffectiveScopes::console_full(),
+            AUDIT_ACTOR_UI.to_string(),
+            Some(parsed_for_commit_err.reason.clone()),
+            30_000,
+        );
+
+        let commit_err = commit_single_shot_upload(
+            &failing_pools,
+            &write_ctx,
+            Uuid::now_v7(),
+            None,
+            parsed_for_commit_err,
+        )
+        .await;
+        assert!(
+            commit_err.is_err(),
+            "commit against unreachable pool must fail"
+        );
+
+        // The StoreV1 ciphertext MUST remain intact and decryptable after a commit error.
+        let mut preserved_opened = blobs
+            .open_range(&commit_err_blob_ref, 0, None, None, None)
+            .await
+            .context("StoreV1 blob must NOT be deleted when commit_staged_upload fails")?;
+        let mut preserved_plaintext = Vec::new();
+        preserved_opened
+            .reader
+            .read_to_end(&mut preserved_plaintext)
+            .await?;
+        assert_eq!(preserved_plaintext, pdf_bytes);
+
+        // Shared write lock must be released once `commit_single_shot_upload` returns.
+        let lock_file_after_err = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fix.root.join(MAINTENANCE_LOCK_FILE))?;
+        lock_file_after_err
+            .try_lock()
+            .context("exclusive lock must succeed after commit_single_shot_upload error")?;
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails()
+    -> anyhow::Result<()> {
+        use std::pin::Pin;
+
+        use axum::body::to_bytes;
+        use lifecontext_core::types::{BlobMeta, BlobPutResult, BlobRangeStream};
+        use tokio::io::{AsyncRead, AsyncWriteExt as _};
+
+        struct FailAfterPrefixBlobStore {
+            read_before_fail: bool,
+        }
+
+        impl BlobStore for FailAfterPrefixBlobStore {
+            fn put<'a>(
+                &'a self,
+                mut reader: Pin<Box<dyn AsyncRead + Send + 'a>>,
+                _max_bytes: u64,
+            ) -> Pin<
+                Box<dyn std::future::Future<Output = Result<BlobPutResult, AppError>> + Send + 'a>,
+            > {
+                let read_before_fail = self.read_before_fail;
+                Box::pin(async move {
+                    if read_before_fail {
+                        let mut buf = [0u8; 64];
+                        let _ = reader.read(&mut buf).await;
+                    }
+                    drop(reader);
+                    Err(AppError::Internal(anyhow::anyhow!(
+                        "simulated storage write failure (ENOSPC)"
+                    )))
+                })
+            }
+
+            fn open_range(
+                &self,
+                _blob_ref: &BlobRef,
+                _offset: u64,
+                _length: Option<u64>,
+                _expected_size: Option<u64>,
+                _expected_sha256: Option<&str>,
+            ) -> Pin<
+                Box<
+                    dyn std::future::Future<Output = Result<BlobRangeStream, AppError>> + Send + '_,
+                >,
+            > {
+                Box::pin(async { Err(AppError::NotFound("noop".into())) })
+            }
+
+            fn delete(
+                &self,
+                _blob_ref: &BlobRef,
+            ) -> Pin<Box<dyn std::future::Future<Output = Result<bool, AppError>> + Send + '_>>
+            {
+                Box::pin(async { Ok(false) })
+            }
+
+            fn stat(
+                &self,
+                _blob_ref: &BlobRef,
+            ) -> Pin<
+                Box<
+                    dyn std::future::Future<Output = Result<Option<BlobMeta>, AppError>>
+                        + Send
+                        + '_,
+                >,
+            > {
+                Box::pin(async { Ok(None) })
+            }
+        }
+
+        let boundary = "----lc-stalled-boundary";
+        let ct = format!("multipart/form-data; boundary={boundary}");
+        // Headers + 24 bytes of PDF data, WITHOUT closing boundary so `field.chunk()` stalls forever.
+        let initial_part = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"stalled.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\n1 0 obj\n<< >>\n"
+        );
+
+        for read_before_fail in [false, true] {
+            let blobs: Arc<dyn BlobStore> = Arc::new(FailAfterPrefixBlobStore { read_before_fail });
+            let app = single_shot_test_router(SingleShotTestHarness {
+                blobs,
+                registry: None,
+                max_bytes: 1024 * 1024,
+                strict_mime: false,
+                captured: None,
+            });
+
+            let (mut writer, reader) = tokio::io::duplex(1024);
+            writer.write_all(initial_part.as_bytes()).await?;
+            // Keep `writer` alive so the body stream never reaches EOF while awaiting the handler.
+            let _keep_stream_open = writer;
+
+            let resp = tokio::time::timeout(
+                Duration::from_secs(2),
+                post_multipart(
+                    &app,
+                    &ct,
+                    Body::from_stream(ReaderStream::with_capacity(reader, 64)),
+                ),
+            )
+            .await
+            .context(
+                "streaming pump must stop immediately when blob store fails instead of hanging",
+            )??;
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let err_json: serde_json::Value =
+                serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await?)?;
+            assert!(err_json["error"]["message"].as_str().is_some());
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn single_shot_error_payload_contracts() -> anyhow::Result<()> {
+        use axum::body::to_bytes;
+
+        // Error responses match parseMultipartErrorPayload (`error.message` + `error.code`)
+        // and carry strict security headers (plus Retry-After on 503).
+        for (err, expected_status) in [
+            (
+                AppError::BadRequest("bad field".into()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                AppError::Forbidden("no write".into()),
+                StatusCode::FORBIDDEN,
+            ),
+            (AppError::NotFound("no item".into()), StatusCode::NOT_FOUND),
+            (
+                AppError::Conflict("replace gone".into()),
+                StatusCode::CONFLICT,
+            ),
+            (
+                AppError::PayloadTooLarge("too big".into()),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                AppError::UnsupportedMediaType("bad mime".into()),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            (
+                AppError::ServiceUnavailable("busy".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ] {
+            let err_resp = console_multipart_err(err);
+            assert_eq!(err_resp.status(), expected_status);
+            crate::routes::assert_no_store_headers(err_resp.headers());
+            if expected_status == StatusCode::SERVICE_UNAVAILABLE {
+                assert_eq!(
+                    err_resp
+                        .headers()
+                        .get(header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("5")
+                );
+            }
+            let err_json: serde_json::Value =
+                serde_json::from_slice(&to_bytes(err_resp.into_body(), 4096).await?)?;
+            assert!(err_json["error"]["message"].as_str().is_some());
+            assert!(err_json["error"]["code"].as_str().is_some());
+        }
 
         Ok(())
     }

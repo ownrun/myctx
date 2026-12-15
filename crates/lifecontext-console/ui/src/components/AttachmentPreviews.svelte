@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
   import AttachmentUploader from './AttachmentUploader.svelte';
+  import { canShowAttachmentUploader } from '../lib/multipartUpload';
   import {
     errorMessage,
     copyValue,
@@ -18,6 +19,7 @@
     onCopyError: () => void;
     onLightboxChange?: (open: boolean) => void;
     canUpload?: boolean;
+    canAccessVault?: boolean;
     csrfToken?: string;
     uploadCapabilities?: UploadCapabilities | null;
     onFileUploaded?: (result: MultipartCompleteResponse) => Promise<void> | void;
@@ -31,6 +33,7 @@
     onCopyError,
     onLightboxChange,
     canUpload = false,
+    canAccessVault = false,
     csrfToken = '',
     uploadCapabilities = null,
     onFileUploaded,
@@ -61,6 +64,10 @@
       }
     }
   });
+
+  const showUploader = $derived(
+    canShowAttachmentUploader(canUpload, canAccessVault, uploadCapabilities),
+  );
 
   const imageFiles = $derived(
     files.filter((f) => f.downloadable && f.preview_kind === 'image'),
@@ -149,13 +156,13 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-{#if files.length > 0 || (canUpload && uploadCapabilities?.multipart_enabled)}
+{#if files.length > 0 || showUploader}
   <section class="section-block attachments-section">
     <div class="section-head">
       <h2>Attachments</h2>
     </div>
 
-    {#if canUpload && uploadCapabilities?.multipart_enabled}
+    {#if showUploader && uploadCapabilities}
       <AttachmentUploader
         {itemId}
         {csrfToken}

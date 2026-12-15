@@ -49,6 +49,7 @@ rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2", "stream"] }
 rmcp = { version = "3.13", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
 rstest = "0.29"
+rustix = { version = "1", features = ["fs"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 schemars = "1"
 secrecy = { version = "0.10", features = ["serde"] }

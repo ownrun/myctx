@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, bail};
 use futures_util::stream::{self, StreamExt as _};
-use lifecontext_core::config::{Config, RecipientPolicy, StoreConfig};
+use lifecontext_core::config::{Config, StoreConfig};
 use lifecontext_core::types::{BlobPutResult, BlobRef, BlobStore as _, is_valid_sha256_hex};
 use lifecontext_core::validated::StoreName;
 use serde::Serialize;
@@ -13,6 +13,7 @@ use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
 use crate::blob_store::encode_hex_lower;
+use crate::gc::assert_db_owner_context;
 use crate::registry::StoreRegistry;
 
 /// Default bounded row concurrency for `migrate-blobs`.
@@ -27,7 +28,13 @@ pub struct MigrateBlobsOptions {
     pub from_store: StoreName,
     pub to_store: StoreName,
     pub dry_run: bool,
-    pub verify: bool,
+    /// Optional explicit readback verification override:
+    /// - `None`: defaults to `true` for plaintext (`LocalCas`) -> encrypted migrations AND for
+    ///   encrypted -> plaintext (`LocalCas`) rollbacks (verifying CAS destination content), and
+    ///   `false` for encrypted -> encrypted migrations.
+    /// - `Some(true)`: force full destination readback verification (`--verify`).
+    /// - `Some(false)`: explicitly disable readback verification (`--no-verify`).
+    pub verify: Option<bool>,
     pub concurrency: usize,
 }
 
@@ -37,10 +44,31 @@ impl MigrateBlobsOptions {
             from_store,
             to_store,
             dry_run: false,
-            verify: false,
+            verify: None,
             concurrency: DEFAULT_MIGRATE_CONCURRENCY,
         }
     }
+
+    /// Resolve the effective verification flag for the given `(from_cfg, to_cfg)` store pair.
+    pub fn resolve_verify(&self, from_cfg: &StoreConfig, to_cfg: &StoreConfig) -> bool {
+        match self.verify {
+            Some(explicit) => explicit,
+            None => {
+                (from_cfg.uses_legacy_cas() && to_cfg.encryption().is_some())
+                    || to_cfg.uses_legacy_cas()
+            }
+        }
+    }
+}
+
+/// Open a [`StoreRegistry`] configured for [`run_migrate_blobs`], opening plaintext `LocalCas`
+/// stores read-only via [`crate::LocalFsBlobStore::open_readonly`] during `--dry-run` or when
+/// `LocalCas` is only read (source or unrelated store).
+pub async fn open_registry_for_migrate_blobs(
+    config: &Config,
+    opts: &MigrateBlobsOptions,
+) -> Result<StoreRegistry> {
+    StoreRegistry::open_from_config_for_migration(config, &opts.to_store, opts.dry_run).await
 }
 
 /// Per-file failure captured during [`run_migrate_blobs`].
@@ -285,15 +313,17 @@ pub async fn copy_and_verify_single_blob(
 async fn verify_destination_blob(registry: &StoreRegistry, put: &BlobPutResult) -> Result<()> {
     match &put.blob_ref {
         BlobRef::StoreV1 { store, blob_id } => {
-            let s3 = registry.s3_store(store).with_context(|| {
-                format!("destination S3 store {store:?} not registered for readback verification")
+            let encrypted = registry.encrypted_store(store).with_context(|| {
+                format!(
+                    "destination encrypted store {store:?} not registered for readback verification"
+                )
             })?;
-            let report = s3
+            let report = encrypted
                 .verify_blob(*blob_id, Some(put.size_bytes), Some(&put.sha256_hex), false)
                 .await
                 .with_context(|| {
                     format!(
-                        "S3 readback verification failed for newly migrated blob {}",
+                        "encrypted readback verification failed for newly migrated blob {}",
                         put.blob_ref
                     )
                 })?;
@@ -307,7 +337,7 @@ async fn verify_destination_blob(registry: &StoreRegistry, put: &BlobPutResult) 
                 )
             {
                 bail!(
-                    "S3 readback verification mismatch for newly migrated blob {}",
+                    "encrypted readback verification mismatch for newly migrated blob {}",
                     put.blob_ref
                 );
             }
@@ -426,52 +456,44 @@ pub async fn run_migrate_blobs(
         );
     }
 
-    let from_is_local = matches!(from_cfg, StoreConfig::Local(_));
-    let to_is_local = matches!(to_cfg, StoreConfig::Local(_));
-    if from_is_local != registry.is_local(&opts.from_store) {
+    let from_uses_cas = from_cfg.uses_legacy_cas();
+    let to_uses_cas = to_cfg.uses_legacy_cas();
+    if from_uses_cas != registry.uses_legacy_cas(&opts.from_store) {
         bail!(
             "migrate-blobs source store {:?} type mismatch between config and StoreRegistry",
             opts.from_store
         );
     }
-    if to_is_local != registry.is_local(&opts.to_store) {
+    if to_uses_cas != registry.uses_legacy_cas(&opts.to_store) {
         bail!(
             "migrate-blobs destination store {:?} type mismatch between config and StoreRegistry",
             opts.to_store
         );
     }
 
-    if let StoreConfig::S3(s3_to) = to_cfg
-        && s3_to.encryption.recipient_policy == RecipientPolicy::LegacyReadOnly
-    {
+    if !to_cfg.is_writable() {
         bail!(
             "migrate-blobs destination store {:?} has recipient_policy = \"legacy-read-only\" and cannot accept writes",
             opts.to_store
         );
     }
-    // Verify destination handle is writable in registry as well.
-    let _ = registry
-        .open_store_for_write(&opts.to_store)
-        .with_context(|| {
-            format!(
-                "migrate-blobs destination store {:?} is not writable",
-                opts.to_store
-            )
-        })?;
-
-    // Strict RLS data-loss guard: must run as table owner `context`.
-    let current_usr: String = sqlx::query_scalar("SELECT current_user::text")
-        .fetch_one(pool)
-        .await
-        .context("migrate-blobs failed querying current_user")?;
-    if current_usr != "context" {
-        bail!(
-            "migrate-blobs MUST run as DB table owner 'context' (connected as {current_usr:?}); \
-             refusing to run under an RLS-filtered or proxy role"
-        );
+    // Verify destination handle is writable in registry when performing a live migration
+    // (dry-run registries intentionally open LocalCas handles read-only to guarantee zero mutation).
+    if !opts.dry_run {
+        let _ = registry
+            .open_store_for_write(&opts.to_store)
+            .with_context(|| {
+                format!(
+                    "migrate-blobs destination store {:?} is not writable",
+                    opts.to_store
+                )
+            })?;
     }
 
-    let uri_prefix = if from_is_local {
+    // Strict RLS data-loss guard: must run as table owner `context`.
+    assert_db_owner_context(pool).await?;
+
+    let uri_prefix = if from_uses_cas {
         "blob:sha256/".to_string()
     } else {
         format!("store:{}/v1/", opts.from_store)
@@ -514,8 +536,8 @@ pub async fn run_migrate_blobs(
         });
     }
 
-    // Complete `uq_vault_files_item_uri` preflight for `--to local` BEFORE modifying anything.
-    if to_is_local {
+    // Complete `uq_vault_files_item_uri` preflight ONLY when destination uses legacy CAS (`blob:sha256/*`).
+    if to_uses_cas {
         let active_item_ids: Vec<Uuid> = candidates
             .iter()
             .filter(|c| !c.is_archived)
@@ -558,6 +580,7 @@ pub async fn run_migrate_blobs(
     }
 
     let total_candidates = candidates.len() as u64;
+    let verify = opts.resolve_verify(from_cfg, to_cfg);
     if opts.dry_run {
         return Ok(MigrateBlobsReport {
             from_store: opts.from_store,
@@ -575,7 +598,6 @@ pub async fn run_migrate_blobs(
 
     let from_store = opts.from_store.clone();
     let to_store = opts.to_store.clone();
-    let verify = opts.verify;
 
     let outcomes: Vec<RowMigrateOutcome> = stream::iter(candidates)
         .map(|row| {
@@ -587,7 +609,7 @@ pub async fn run_migrate_blobs(
                     pool,
                     row,
                     from_store,
-                    from_is_local,
+                    from_uses_cas,
                     to_store,
                     verify,
                 )
@@ -737,6 +759,14 @@ async fn migrate_one_row_inner(
         }
     };
 
+    // Hold destination shared write lock from staging/copy through PostgreSQL commit (RFC 0008 Section 5.5).
+    let _write_lock = registry
+        .acquire_write_lock(to_store)
+        .await
+        .with_context(|| {
+            format!("migrate-blobs failed acquiring shared write lock for {to_store:?}")
+        })?;
+
     let put = copy_and_verify_single_blob(
         registry,
         &src_ref,
@@ -766,11 +796,14 @@ async fn migrate_one_row_inner(
 
     let res = sqlx::query(
         "UPDATE vault.files
-         SET external_uri = $1, external_size_bytes = $2
-         WHERE id = $3 AND external_uri = $4",
+         SET external_uri = $1,
+             external_size_bytes = $2,
+             checksum = CASE WHEN btrim(checksum) = '' THEN $3 ELSE checksum END
+         WHERE id = $4 AND external_uri = $5",
     )
     .bind(&new_uri)
     .bind(new_size_i64)
+    .bind(&put.sha256_hex)
     .bind(row.file_id)
     .bind(&row.external_uri)
     .execute(&mut *tx)
@@ -780,6 +813,8 @@ async fn migrate_one_row_inner(
     tx.commit()
         .await
         .context("failed committing migrate-blobs PostgreSQL transaction")?;
+
+    drop(_write_lock);
 
     if res.rows_affected() == 0 {
         Ok(RowMigrateOutcome::SkippedAlreadyMigrated)
@@ -796,25 +831,16 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use age::secrecy::ExposeSecret as _;
-    use lifecontext_core::config::{
-        DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
-        FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig,
-        StoreEncryptionConfig,
-    };
+    use lifecontext_core::config::RecipientPolicy;
     use lifecontext_core::error::AppError;
     use lifecontext_core::types::BlobStore;
-    use lifecontext_core::validated::{
-        AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
-    };
-    use secrecy::SecretString;
+    use lifecontext_core::validated::StoreName;
 
     use super::*;
     use crate::blob_store::LocalFsBlobStore;
-    use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
-    use crate::mock_s3::MockS3Server;
+    use crate::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
     use crate::s3_store::S3BlobStore;
+    use crate::test_helpers::TestS3Fixture;
 
     async fn make_s3_store(
         store_name: &str,
@@ -822,61 +848,17 @@ mod tests {
         prefix: &str,
         policy: RecipientPolicy,
     ) -> Result<(MockS3Server, Arc<S3BlobStore>)> {
-        let mock = MockS3Server::start(bucket).await?;
-        let pq_id = age::pq::Identity::generate();
-        let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-        let identity_str = pq_id.to_string().expose_secret().to_string();
-        let store_id = StoreId::now_v7();
-        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-        let env_ct = encrypt_gen_kek_envelope(
-            &env,
-            std::slice::from_ref(&recipient),
-            RecipientPolicy::PqRequired,
-        )?;
-
-        let cfg = S3StoreConfig {
-            endpoint: mock.endpoint(),
-            region: S3Region::try_new("auto")?,
-            bucket: S3Bucket::try_new(bucket)?,
-            prefix: S3Prefix::try_new(prefix)?,
-            path_style: true,
-            allow_insecure_http: true,
-            upload_cutoff_bytes: None,
-            chunks_per_part: None,
-            provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-            provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-            sse: S3SseMode::None,
-            request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
-            connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
-            encryption: StoreEncryptionConfig {
-                mode: EncryptionMode::Encrypted,
-                store_id: Some(store_id),
-                recipient_policy: policy,
-                active_gen: Some(1),
-                min_next_gen: Some(2),
-                generations: vec![GenerationConfig { id: 1, commitment }],
-                recipients: vec![recipient],
-            },
-        };
-        mock.put_raw_object(&cfg.gen_key_object_key(1), env_ct);
-
-        let creds = S3Credentials {
-            access_key_id: SecretString::from("AKIA_MIG".to_string()),
-            access_key_id_path: None,
-            secret_access_key: SecretString::from("SECRET_MIG".to_string()),
-            secret_access_key_path: None,
-            session_token: None,
-            session_token_path: None,
-        };
-        let store = S3BlobStore::open(
-            StoreName::try_new(store_name)?,
-            cfg,
-            &FilesConfig::default(),
-            &creds,
-            &SecretString::from(identity_str),
+        let fx = TestS3Fixture::open_with_policy(
+            bucket,
+            store_name,
+            prefix,
+            policy,
+            8 * 1024 * 1024,
+            5,
+            DEFAULT_MOCK_MIN_PART_BYTES,
         )
         .await?;
-        Ok((mock, Arc::new(store)))
+        Ok((fx.mock, Arc::new(fx.store)))
     }
 
     #[test]
@@ -1179,6 +1161,269 @@ mod tests {
         assert!(matches!(ro_err, AppError::Forbidden(_)));
 
         let _ = fs::remove_dir_all(&local_root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn copy_and_verify_supports_all_local_encrypted_combinations_and_default_verify()
+    -> Result<()> {
+        let local_root = crate::test_helpers::TestTempDir::uncreated("mig-all-cas");
+        let local = Arc::new(LocalFsBlobStore::open(local_root.path().to_path_buf())?);
+        let (_mock_s3, s3_store) =
+            make_s3_store("my_s3", "mig-all-s3", "prod", RecipientPolicy::PqRequired).await?;
+
+        let enc_a_fx = crate::test_helpers::TestLocalEncFixture::open_new(
+            "mig-all-enca",
+            "local_enc_a",
+            RecipientPolicy::PqRequired,
+        )
+        .await?;
+        let enc_b_fx = crate::test_helpers::TestLocalEncFixture::open_new(
+            "mig-all-encb",
+            "local_enc_b",
+            RecipientPolicy::PqRequired,
+        )
+        .await?;
+
+        let local_name = StoreName::try_new("local")?;
+        let enc_a_name = enc_a_fx.store_name.clone();
+        let enc_b_name = enc_b_fx.store_name.clone();
+        let s3_name = StoreName::try_new("my_s3")?;
+
+        let registry = StoreRegistry::from_all_parts(
+            enc_a_name.clone(),
+            Some((local_name.clone(), local.clone())),
+            [
+                (enc_a_name.clone(), Arc::new(enc_a_fx.store)),
+                (enc_b_name.clone(), Arc::new(enc_b_fx.store)),
+            ],
+            [(s3_name.clone(), s3_store.clone())],
+        )?;
+
+        // Default verify policy: plaintext -> encrypted AND encrypted -> plaintext default to true;
+        // encrypted -> encrypted defaults to false.
+        let cas_cfg = StoreConfig::LocalCas(lifecontext_core::config::LocalCasConfig {
+            blob_dir: local_root.path().to_path_buf(),
+        });
+        let enc_cfg = StoreConfig::LocalEncrypted(Box::new(enc_a_fx.config));
+        let s3_cfg = StoreConfig::S3Encrypted(Box::new(s3_store.store_config().clone()));
+        let default_opts = MigrateBlobsOptions::new(local_name.clone(), enc_a_name.clone());
+        assert!(default_opts.resolve_verify(&cas_cfg, &enc_cfg));
+        assert!(default_opts.resolve_verify(&cas_cfg, &s3_cfg));
+        assert!(
+            default_opts.resolve_verify(&enc_cfg, &cas_cfg),
+            "reverse migration local_enc -> local CAS must default verify to true"
+        );
+        assert!(
+            default_opts.resolve_verify(&s3_cfg, &cas_cfg),
+            "reverse migration s3 -> local CAS must default verify to true"
+        );
+        assert!(!default_opts.resolve_verify(&enc_cfg, &s3_cfg));
+        let no_verify_opts = MigrateBlobsOptions {
+            verify: Some(false),
+            ..default_opts.clone()
+        };
+        assert!(!no_verify_opts.resolve_verify(&cas_cfg, &enc_cfg));
+        assert!(!no_verify_opts.resolve_verify(&enc_cfg, &cas_cfg));
+
+        let payload = b"%PDF-1.7 full 3x3 migration matrix verification payload!".to_vec();
+        let cas_put = registry
+            .put_to_store(&local_name, Box::pin(Cursor::new(payload.clone())), 4096)
+            .await?;
+
+        // 1. local_cas -> local_enc_a TWICE (zero cross-user dedup: distinct BlobIds)
+        let enc_a_1 = copy_and_verify_single_blob(
+            &registry,
+            &cas_put.blob_ref,
+            &enc_a_name,
+            Some(cas_put.size_bytes),
+            Some(&cas_put.sha256_hex),
+            true,
+        )
+        .await?;
+        let enc_a_2 = copy_and_verify_single_blob(
+            &registry,
+            &cas_put.blob_ref,
+            &enc_a_name,
+            Some(cas_put.size_bytes),
+            Some(&cas_put.sha256_hex),
+            true,
+        )
+        .await?;
+        assert_ne!(enc_a_1.blob_ref, enc_a_2.blob_ref);
+        assert_eq!(enc_a_1.sha256_hex, cas_put.sha256_hex);
+
+        // 2. local_enc_a -> local_enc_b
+        let enc_b_put = copy_and_verify_single_blob(
+            &registry,
+            &enc_a_1.blob_ref,
+            &enc_b_name,
+            Some(enc_a_1.size_bytes),
+            Some(&enc_a_1.sha256_hex),
+            true,
+        )
+        .await?;
+        assert_eq!(enc_b_put.blob_ref.store_name(), Some(&enc_b_name));
+
+        // 3. local_enc_b -> s3
+        let s3_put = copy_and_verify_single_blob(
+            &registry,
+            &enc_b_put.blob_ref,
+            &s3_name,
+            Some(enc_b_put.size_bytes),
+            Some(&enc_b_put.sha256_hex),
+            true,
+        )
+        .await?;
+        assert_eq!(s3_put.blob_ref.store_name(), Some(&s3_name));
+
+        // 4. s3 -> local_enc_a
+        let back_enc = copy_and_verify_single_blob(
+            &registry,
+            &s3_put.blob_ref,
+            &enc_a_name,
+            Some(s3_put.size_bytes),
+            Some(&s3_put.sha256_hex),
+            true,
+        )
+        .await?;
+        assert_eq!(back_enc.blob_ref.store_name(), Some(&enc_a_name));
+        assert_ne!(back_enc.blob_ref, enc_a_1.blob_ref);
+
+        // 5. local_enc_a -> local_cas (clean rollback)
+        assert!(local.delete(&cas_put.blob_ref).await?);
+        let back_cas = copy_and_verify_single_blob(
+            &registry,
+            &back_enc.blob_ref,
+            &local_name,
+            Some(back_enc.size_bytes),
+            Some(&back_enc.sha256_hex),
+            true,
+        )
+        .await?;
+        assert_eq!(back_cas.blob_ref, cas_put.blob_ref);
+
+        // 6. Reverse migration local_enc_a -> local_cas with damaged existing CAS file MUST fail
+        //    closed on AlreadyExists dedup (even when verify == false AND when verify == true).
+        let cas_file_path = local_root
+            .join("sha256")
+            .join(&cas_put.sha256_hex[0..2])
+            .join(&cas_put.sha256_hex[2..4])
+            .join(&cas_put.sha256_hex);
+        let mut damaged = payload.clone();
+        damaged[0] ^= 0xFF;
+        fs::write(&cas_file_path, &damaged)?;
+
+        assert!(
+            copy_and_verify_single_blob(
+                &registry,
+                &back_enc.blob_ref,
+                &local_name,
+                Some(back_enc.size_bytes),
+                Some(&back_enc.sha256_hex),
+                false,
+            )
+            .await
+            .is_err(),
+            "reverse migration to local CAS must reject damaged existing CAS file even with verify=false"
+        );
+        assert!(
+            copy_and_verify_single_blob(
+                &registry,
+                &back_enc.blob_ref,
+                &local_name,
+                Some(back_enc.size_bytes),
+                Some(&back_enc.sha256_hex),
+                true,
+            )
+            .await
+            .is_err(),
+            "reverse migration to local CAS must reject damaged existing CAS file with verify=true"
+        );
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn open_registry_for_migrate_blobs_dry_run_does_not_mutate_0500_local_cas() -> Result<()>
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::time::{Duration, SystemTime};
+
+        let local_root = crate::test_helpers::TestTempDir::uncreated("mig-ro-cas");
+        let _local_writable = LocalFsBlobStore::open(local_root.path().to_path_buf())?;
+        let stale_part = local_root.join(".tmp/stale-mig.part");
+        fs::write(&stale_part, b"do-not-sweep-on-dry-run")?;
+        let old_time = SystemTime::now() - Duration::from_secs(3 * 3600);
+        fs::File::options()
+            .write(true)
+            .open(&stale_part)?
+            .set_modified(old_time)?;
+
+        let tmp_dir = local_root.join(".tmp");
+        let sha_dir = local_root.join("sha256");
+        fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o500))?;
+        fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o500))?;
+        fs::set_permissions(local_root.path(), fs::Permissions::from_mode(0o500))?;
+
+        let enc_fx = crate::test_helpers::TestLocalEncFixture::open_new(
+            "mig-ro-enc",
+            "local_enc",
+            RecipientPolicy::PqRequired,
+        )
+        .await?;
+        let local_name = StoreName::try_new("local")?;
+        let enc_name = enc_fx.store_name.clone();
+
+        let toml = crate::test_helpers::test_config_toml(&format!(
+            "[files]\ndefault_store = \"local_enc\"\n\n\
+             [files.stores.local]\ntype = \"local\"\nblob_dir = {:?}\n\n{}",
+            local_root.path().display().to_string(),
+            enc_fx.toml_block(),
+        ));
+        let mut store_secrets = HashMap::new();
+        store_secrets.insert(enc_name.clone(), enc_fx.store_secrets());
+        let cfg = Config::from_toml_and_secrets(
+            &toml,
+            crate::test_helpers::test_runtime_secrets(store_secrets),
+        )?;
+
+        // Dry-run reverse migration targeting `local` CAS MUST open it read-only without mutating.
+        let dry_opts = MigrateBlobsOptions {
+            from_store: enc_name.clone(),
+            to_store: local_name.clone(),
+            dry_run: true,
+            verify: None,
+            concurrency: 2,
+        };
+        let dry_reg = open_registry_for_migrate_blobs(&cfg, &dry_opts).await?;
+        assert!(matches!(
+            dry_reg.open_store_for_write(&local_name),
+            Err(AppError::Forbidden(_))
+        ));
+
+        // Live forward migration reading source `local` CAS MUST also open it read-only.
+        let fwd_opts = MigrateBlobsOptions::new(local_name.clone(), enc_name.clone());
+        let fwd_reg = open_registry_for_migrate_blobs(&cfg, &fwd_opts).await?;
+        assert!(matches!(
+            fwd_reg.open_store_for_write(&local_name),
+            Err(AppError::Forbidden(_))
+        ));
+
+        // Permissions and stale `.tmp` file MUST remain untouched.
+        assert_eq!(
+            fs::symlink_metadata(local_root.path())?
+                .permissions()
+                .mode()
+                & 0o777,
+            0o500
+        );
+        assert!(stale_part.exists());
+
+        fs::set_permissions(local_root.path(), fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o700))?;
         Ok(())
     }
 }

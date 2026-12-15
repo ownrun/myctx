@@ -4,6 +4,7 @@ pub(crate) mod console_circles_api;
 pub(crate) mod core_flows;
 pub(crate) mod email_and_archive;
 pub(crate) mod harness;
+pub(crate) mod local_encrypted;
 pub(crate) mod mocks;
 pub(crate) mod multipart_uploads;
 pub(crate) mod oidc_and_jit;

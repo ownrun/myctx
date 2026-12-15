@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
@@ -49,7 +50,10 @@ pub const DEFAULT_OIDC_PROVIDER_ID: &str = "default";
 /// Default store name synthesized when legacy `[files].blob_dir` is used without `[files.stores]`.
 pub const DEFAULT_LOCAL_STORE_NAME: &str = "local";
 
-/// Maximum number of `age` public recipients permitted on a single encrypted S3 store (RFC 0006 Section 2.1).
+/// Immutable JSON marker file written inside every initialized `LocalEncrypted` store root (RFC 0008 Section 3.3).
+pub const LOCAL_STORE_MARKER_FILE: &str = ".lifecontext-store";
+
+/// Maximum number of `age` public recipients permitted on a single encrypted store (RFC 0006 Section 2.1).
 pub const MAX_STORE_RECIPIENTS: usize = 16;
 
 /// Maximum byte size of an `age` identities file or inline identities payload (`64 KiB`, RFC 0006 Section 2.1).
@@ -224,17 +228,19 @@ impl RuntimeSecrets {
 
     /// Load secrets from environment variables / `*_FILE` paths according to `auth`.
     pub fn load_from_env_for_auth(auth: &AuthConfig) -> Result<Self> {
-        Self::load_from_env_for_auth_and_stores(auth, &[])
+        Self::load_from_env_for_auth_and_stores(auth, &[], &[])
     }
 
-    /// Load secrets from environment variables / `*_FILE` paths according to `auth` and S3 stores.
+    /// Load secrets from environment variables / `*_FILE` paths according to `auth`, S3 stores, and encrypted stores.
     pub fn load_from_env_for_auth_and_stores(
         auth: &AuthConfig,
         s3_stores: &[StoreName],
+        encrypted_stores: &[StoreName],
     ) -> Result<Self> {
         Self::load_for_auth_and_stores_with(
             auth,
             s3_stores,
+            encrypted_stores,
             |k| std::env::var(k).ok(),
             |p| fs::read_to_string(p),
         )
@@ -243,6 +249,7 @@ impl RuntimeSecrets {
     fn load_for_auth_and_stores_with<F, R>(
         auth: &AuthConfig,
         s3_stores: &[StoreName],
+        encrypted_stores: &[StoreName],
         lookup_var: F,
         read_file: R,
     ) -> Result<Self>
@@ -317,7 +324,8 @@ impl RuntimeSecrets {
             &read_file,
         )?;
 
-        let store_secrets = resolve_all_store_secrets(s3_stores, &lookup_var, &read_file)?;
+        let store_secrets =
+            resolve_all_store_secrets(s3_stores, encrypted_stores, &lookup_var, &read_file)?;
 
         Ok(Self {
             db_url: SecretString::from(normalized_db_url),
@@ -335,6 +343,7 @@ impl RuntimeSecrets {
         self.store_secrets.get(store).and_then(|s| s.s3.as_ref())
     }
 
+    /// Look up the `age` private identities payload for an encrypted store (`S3Encrypted` or `LocalEncrypted`).
     pub fn store_identities(&self, store: &StoreName) -> Option<&SecretString> {
         self.store_secrets
             .get(store)
@@ -810,9 +819,17 @@ impl AuthConfig {
     }
 }
 
+/// Legacy plaintext content-addressed local filesystem blob store (`type = "local"` without `[encryption]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocalStoreConfig {
+pub struct LocalCasConfig {
     pub blob_dir: PathBuf,
+}
+
+/// Application-encrypted local filesystem blob store (`type = "local"` with `[encryption]`, RFC 0008).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalEncryptedConfig {
+    pub blob_dir: PathBuf,
+    pub encryption: StoreEncryptionConfig,
 }
 
 /// Optional S3 server-side encryption header policy (`sse = "none"` or `"aes256"`).
@@ -824,14 +841,14 @@ pub enum S3SseMode {
     Aes256,
 }
 
-/// Application encryption mode for an S3 store (Phase 1-2 enforce `"encrypted"` only).
+/// Application encryption mode for an encrypted store (`"encrypted"` only; `"none"` remains reserved).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EncryptionMode {
     Encrypted,
 }
 
-/// Recipient cryptography policy for an encrypted S3 store (hybrid PQ required by default).
+/// Recipient cryptography policy for an encrypted store (hybrid PQ required by default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RecipientPolicy {
@@ -847,7 +864,7 @@ pub struct GenerationConfig {
     pub commitment: GenerationCommitment,
 }
 
-/// Application-layer encryption settings for an S3 blob store (`[files.stores.<name>.encryption]`).
+/// Application-layer encryption settings for an encrypted blob store (`[files.stores.<name>.encryption]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreEncryptionConfig {
     pub mode: EncryptionMode,
@@ -868,19 +885,19 @@ impl StoreEncryptionConfig {
     /// Return the configured `store_id` or fail if absent (strict mode guarantees `Some`).
     pub fn require_store_id(&self) -> Result<StoreId> {
         self.store_id
-            .context("S3 store encryption.store_id is not configured")
+            .context("encrypted store encryption.store_id is not configured")
     }
 
     /// Return the configured `active_gen` or fail if absent (strict mode guarantees `Some`).
     pub fn require_active_gen(&self) -> Result<u32> {
         self.active_gen
-            .context("S3 store encryption.active_gen is not configured")
+            .context("encrypted store encryption.active_gen is not configured")
     }
 
     /// Return the configured `min_next_gen` or fail if absent (strict mode guarantees `Some`).
     pub fn require_min_next_gen(&self) -> Result<u32> {
         self.min_next_gen
-            .context("S3 store encryption.min_next_gen is not configured")
+            .context("encrypted store encryption.min_next_gen is not configured")
     }
 
     /// Look up a pinned generation entry by `id`.
@@ -940,8 +957,8 @@ impl S3StoreConfig {
 
     /// S3 object key for a blob (`<prefix>/blobs/<hh>/<jj>/<uuidv7>`, sharded on random tail bytes `[14..16]`).
     pub fn blob_object_key(&self, blob_id: BlobId) -> String {
-        let bytes = blob_id.as_bytes();
-        let rel = format!("blobs/{:02x}/{:02x}/{blob_id}", bytes[14], bytes[15]);
+        let (hh, jj) = blob_id.shard_components();
+        let rel = format!("blobs/{hh}/{jj}/{blob_id}");
         self.prefix.join_key(&rel)
     }
 
@@ -951,11 +968,54 @@ impl S3StoreConfig {
     }
 }
 
-/// Configured named blob store backend (`type = "local"` or `type = "s3"`).
+/// Resolved named blob store backend (`LocalCas`, `LocalEncrypted`, or `S3Encrypted`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreConfig {
-    Local(LocalStoreConfig),
-    S3(Box<S3StoreConfig>),
+    LocalCas(LocalCasConfig),
+    LocalEncrypted(Box<LocalEncryptedConfig>),
+    S3Encrypted(Box<S3StoreConfig>),
+}
+
+impl StoreConfig {
+    /// Return the store's encryption configuration if this store is encrypted (`LocalEncrypted` or `S3Encrypted`).
+    pub fn encryption(&self) -> Option<&StoreEncryptionConfig> {
+        match self {
+            Self::LocalCas(_) => None,
+            Self::LocalEncrypted(local) => Some(&local.encryption),
+            Self::S3Encrypted(s3) => Some(&s3.encryption),
+        }
+    }
+
+    /// Return the local filesystem root directory if this store is backed by local disk (`LocalCas` or `LocalEncrypted`).
+    pub fn local_root(&self) -> Option<&Path> {
+        match self {
+            Self::LocalCas(local) => Some(local.blob_dir.as_path()),
+            Self::LocalEncrypted(local) => Some(local.blob_dir.as_path()),
+            Self::S3Encrypted(_) => None,
+        }
+    }
+
+    /// Return `true` iff this store uses the legacy plaintext content-addressed `blob:sha256/*` format.
+    pub fn uses_legacy_cas(&self) -> bool {
+        matches!(self, Self::LocalCas(_))
+    }
+
+    /// Return `true` iff this store is application-encrypted (`LocalEncrypted` or `S3Encrypted`).
+    pub fn is_encrypted(&self) -> bool {
+        self.encryption().is_some()
+    }
+
+    /// Return `true` iff this store accepts new writes (`false` when `recipient_policy == LegacyReadOnly`).
+    pub fn is_writable(&self) -> bool {
+        !self
+            .encryption()
+            .is_some_and(|e| e.recipient_policy == RecipientPolicy::LegacyReadOnly)
+    }
+
+    /// Return `true` iff this store supports resumable multipart uploads (`S3Encrypted` and writable in Phases 0-2).
+    pub fn supports_resumable_uploads(&self) -> bool {
+        matches!(self, Self::S3Encrypted(_)) && self.is_writable()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1016,8 +1076,10 @@ struct RawS3StoreConfig {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum RawStoreConfig {
     Local {
-        #[serde(default = "default_blob_dir")]
-        blob_dir: PathBuf,
+        #[serde(default)]
+        blob_dir: Option<PathBuf>,
+        #[serde(default)]
+        encryption: Option<RawStoreEncryptionConfig>,
     },
     S3(Box<RawS3StoreConfig>),
 }
@@ -1114,11 +1176,21 @@ pub struct FilesConfig {
 }
 
 impl FilesConfig {
-    /// Return the single configured `type = "local"` store, if any (`None` on remote-only S3 deployments).
-    pub fn local_store(&self) -> Option<(&StoreName, &LocalStoreConfig)> {
+    /// Return the single configured legacy plaintext `LocalCas` store, if any.
+    pub fn legacy_cas_store(&self) -> Option<(&StoreName, &LocalCasConfig)> {
         self.stores.iter().find_map(|(name, cfg)| match cfg {
-            StoreConfig::Local(local) => Some((name, local)),
-            StoreConfig::S3(_) => None,
+            StoreConfig::LocalCas(local) => Some((name, local)),
+            StoreConfig::LocalEncrypted(_) | StoreConfig::S3Encrypted(_) => None,
+        })
+    }
+
+    /// Iterate all local filesystem stores (`LocalCas` and `LocalEncrypted`) in deterministic order,
+    /// yielding `(store_name, blob_dir, is_encrypted)`.
+    pub fn local_stores(&self) -> impl Iterator<Item = (&StoreName, &Path, bool)> {
+        self.stores.iter().filter_map(|(name, cfg)| match cfg {
+            StoreConfig::LocalCas(local) => Some((name, local.blob_dir.as_path(), false)),
+            StoreConfig::LocalEncrypted(local) => Some((name, local.blob_dir.as_path(), true)),
+            StoreConfig::S3Encrypted(_) => None,
         })
     }
 
@@ -1127,19 +1199,51 @@ impl FilesConfig {
         self.stores.get(name)
     }
 
-    /// Look up a configured `type = "s3"` store by `StoreName`.
-    pub fn s3_store(&self, name: &StoreName) -> Option<&S3StoreConfig> {
+    /// Look up the encryption configuration for any encrypted store (`LocalEncrypted` or `S3Encrypted`).
+    pub fn encrypted_store(&self, name: &StoreName) -> Option<&StoreEncryptionConfig> {
+        self.stores.get(name).and_then(StoreConfig::encryption)
+    }
+
+    /// Return all configured encrypted store names (`LocalEncrypted` + `S3Encrypted`) in deterministic order.
+    pub fn encrypted_store_names(&self) -> Vec<StoreName> {
+        self.stores
+            .iter()
+            .filter(|(_, cfg)| cfg.is_encrypted())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// Look up a configured `LocalEncrypted` store by `StoreName`.
+    pub fn local_encrypted_store(&self, name: &StoreName) -> Option<&LocalEncryptedConfig> {
         match self.stores.get(name) {
-            Some(StoreConfig::S3(s3)) => Some(s3.as_ref()),
+            Some(StoreConfig::LocalEncrypted(local)) => Some(local.as_ref()),
             _ => None,
         }
     }
 
-    /// Return all configured S3 store names in deterministic order.
+    /// Return all configured `LocalEncrypted` store names in deterministic order.
+    pub fn local_encrypted_store_names(&self) -> Vec<StoreName> {
+        self.stores
+            .iter()
+            .filter(|(_, cfg)| matches!(cfg, StoreConfig::LocalEncrypted(_)))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// Look up a configured `S3Encrypted` store by `StoreName`.
+    pub fn s3_store(&self, name: &StoreName) -> Option<&S3StoreConfig> {
+        match self.stores.get(name) {
+            Some(StoreConfig::S3Encrypted(s3)) => Some(s3.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// Return all configured `S3Encrypted` store names in deterministic order.
+    /// Single-S3 `LIFECONTEXT_S3_*` credential fallback MUST depend solely on `s3_store_names().len() == 1`.
     pub fn s3_store_names(&self) -> Vec<StoreName> {
         self.stores
             .iter()
-            .filter(|(_, cfg)| matches!(cfg, StoreConfig::S3(_)))
+            .filter(|(_, cfg)| matches!(cfg, StoreConfig::S3Encrypted(_)))
             .map(|(name, _)| name.clone())
             .collect()
     }
@@ -1149,10 +1253,11 @@ impl FilesConfig {
         self.stores.get(&self.default_store)
     }
 
-    /// Validate that no configured S3 stores share a `store_id` or have overlapping physical
-    /// `(canonical_endpoint, bucket, prefix)` namespaces (RFC 0006 Sections 6.2 & 7.4).
-    pub fn validate_s3_namespaces(&self) -> Result<()> {
-        validate_s3_store_namespaces(&self.stores)
+    /// Validate that no configured stores share a `store_id` across `LocalEncrypted` + `S3Encrypted`,
+    /// have overlapping S3 `(canonical_endpoint, bucket, prefix)` namespaces, or have equal/nested
+    /// local `blob_dir` paths (Stage 1, RFC 0008 Section 3.4).
+    pub fn validate_store_namespaces(&self) -> Result<()> {
+        validate_store_namespaces(&self.stores)
     }
 
     /// Maximum plaintext byte length accepted in a single proxied multipart part request
@@ -1178,7 +1283,7 @@ impl Default for FilesConfig {
         let mut stores = BTreeMap::new();
         stores.insert(
             local_name.clone(),
-            StoreConfig::Local(LocalStoreConfig {
+            StoreConfig::LocalCas(LocalCasConfig {
                 blob_dir: blob_dir.clone(),
             }),
         );
@@ -1215,7 +1320,7 @@ enum FilesValidationMode {
     Bootstrap,
 }
 
-/// Bootstrap bundle loaded for `lifecontext-mcp keys --store <name> init` without requiring DB/OAuth secrets.
+/// Bootstrap bundle loaded for `lifecontext keys --store <name> init` on an S3 store without requiring DB/OAuth secrets.
 #[derive(Debug, Clone)]
 pub struct S3StoreBootstrapConfig {
     pub store_name: StoreName,
@@ -1224,7 +1329,7 @@ pub struct S3StoreBootstrapConfig {
     pub credentials: S3Credentials,
 }
 
-/// Strictly validated S3 store bundle loaded for offline/S3-only CLI commands (`keys rewrap`, `recover-blob --store`)
+/// Strictly validated S3 store bundle loaded for S3-only CLI commands (`keys drain-uploads`, etc.)
 /// without requiring DB or OAuth secrets.
 #[derive(Debug, Clone)]
 pub struct S3StoreCliConfig {
@@ -1234,6 +1339,67 @@ pub struct S3StoreCliConfig {
     pub credentials: S3Credentials,
     pub identities: Option<SecretString>,
     pub identities_path: Option<PathBuf>,
+}
+
+/// Backend-specific target for an encrypted-store CLI operation (`LocalEncrypted` or `S3Encrypted`).
+#[derive(Debug, Clone)]
+pub enum EncryptedStoreCliTarget {
+    Local(Box<LocalEncryptedConfig>),
+    S3 {
+        store: Box<S3StoreConfig>,
+        credentials: Box<S3Credentials>,
+    },
+}
+
+impl EncryptedStoreCliTarget {
+    /// Return the encryption configuration for this target store.
+    pub fn encryption(&self) -> &StoreEncryptionConfig {
+        match self {
+            Self::Local(local) => &local.encryption,
+            Self::S3 { store, .. } => &store.encryption,
+        }
+    }
+
+    /// Extract the S3 store config and credentials, failing if the target is a local store.
+    pub fn into_s3(self, store_name: &StoreName) -> Result<(S3StoreConfig, S3Credentials)> {
+        match self {
+            Self::S3 { store, credentials } => Ok((*store, *credentials)),
+            Self::Local(_) => {
+                bail!("store {store_name:?} is not configured as type = \"s3\" in [files.stores]")
+            }
+        }
+    }
+}
+
+/// Bootstrap bundle for `lifecontext keys --store <name> init` / `inspect` on any encrypted store
+/// (`LocalEncrypted` or `S3Encrypted`) without requiring DB, OAuth, or `age` identity secrets.
+#[derive(Debug, Clone)]
+pub struct EncryptedStoreBootstrapConfig {
+    pub store_name: StoreName,
+    pub files: FilesConfig,
+    pub target: EncryptedStoreCliTarget,
+}
+
+/// Strictly validated bundle for encrypted-store CLI commands (`keys rewrap`, `keys rotate-gen`,
+/// `verify-blobs --store`, `recover-blob --store`) on either `LocalEncrypted` or `S3Encrypted`
+/// without requiring DB or OAuth secrets.
+#[derive(Debug, Clone)]
+pub struct EncryptedStoreCliConfig {
+    pub store_name: StoreName,
+    pub files: FilesConfig,
+    pub target: EncryptedStoreCliTarget,
+    pub identities: Option<SecretString>,
+    pub identities_path: Option<PathBuf>,
+}
+
+/// Bootstrap bundle for `lifecontext local-qualify --store <name>` on any local store
+/// (`LocalCas` or `LocalEncrypted`) without requiring DB, OAuth, S3, or `age` identity secrets.
+#[derive(Debug, Clone)]
+pub struct LocalStoreQualifyConfig {
+    pub store_name: StoreName,
+    pub files: FilesConfig,
+    pub blob_dir: PathBuf,
+    pub is_encrypted: bool,
 }
 
 fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -> Result<String> {
@@ -1290,25 +1456,145 @@ fn prefixes_overlap(a: &S3Prefix, b: &S3Prefix) -> bool {
         || (a.starts_with(b) && a.as_bytes().get(b.len()) == Some(&b'/'))
 }
 
-fn validate_s3_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Result<()> {
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    let mut has_root = false;
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => {
+                has_root = true;
+                out.push(comp.as_os_str());
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let last_is_normal =
+                    matches!(out.components().next_back(), Some(Component::Normal(_)));
+                if last_is_normal {
+                    out.pop();
+                } else if !has_root {
+                    out.push(comp.as_os_str());
+                }
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
+/// Resolve a local `blob_dir` for Stage 1 namespace overlap validation (RFC 0008 Section 3.4):
+/// canonicalize directly if it exists; otherwise normalize lexical components (`.`, `..`, trailing
+/// slashes), canonicalize the deepest existing ancestor, and re-append the remaining tail.
+fn resolve_local_path_for_overlap(path: &Path) -> PathBuf {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
+    }
+    let anchored = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    let normalized = normalize_lexical_path(&anchored);
+    let mut tail: Vec<OsString> = Vec::new();
+    let mut cursor = normalized.as_path();
+    loop {
+        if let Ok(canonical_ancestor) = fs::canonicalize(cursor) {
+            let mut resolved = canonical_ancestor;
+            for seg in tail.into_iter().rev() {
+                resolved.push(seg);
+            }
+            return resolved;
+        }
+        let Some(file_name) = cursor.file_name() else {
+            return normalized;
+        };
+        tail.push(file_name.to_os_string());
+        let Some(parent) = cursor.parent() else {
+            return normalized;
+        };
+        cursor = parent;
+    }
+}
+
+fn path_components_equal(a: Component<'_>, b: Component<'_>, case_insensitive: bool) -> bool {
+    if !case_insensitive {
+        return a == b;
+    }
+    match (a, b) {
+        (Component::Normal(sa), Component::Normal(sb)) => match (sa.to_str(), sb.to_str()) {
+            (Some(ta), Some(tb)) => ta.to_lowercase() == tb.to_lowercase(),
+            _ => sa == sb,
+        },
+        (Component::Prefix(pa), Component::Prefix(pb)) => {
+            match (pa.as_os_str().to_str(), pb.as_os_str().to_str()) {
+                (Some(ta), Some(tb)) => ta.to_lowercase() == tb.to_lowercase(),
+                _ => pa == pb,
+            }
+        }
+        _ => a == b,
+    }
+}
+
+fn local_paths_overlap_with_case(a: &Path, b: &Path, case_insensitive: bool) -> bool {
+    let a_comps: Vec<Component<'_>> = a.components().collect();
+    let b_comps: Vec<Component<'_>> = b.components().collect();
+    if a_comps.is_empty() || b_comps.is_empty() {
+        return false;
+    }
+    let min_len = a_comps.len().min(b_comps.len());
+    a_comps[..min_len]
+        .iter()
+        .zip(&b_comps[..min_len])
+        .all(|(ca, cb)| path_components_equal(*ca, *cb, case_insensitive))
+}
+
+fn local_paths_overlap(a: &Path, b: &Path) -> bool {
+    let case_insensitive = cfg!(any(target_os = "macos", target_os = "windows"));
+    local_paths_overlap_with_case(a, b, case_insensitive)
+}
+
+fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Result<()> {
+    // 1. Global store_id uniqueness across ALL encrypted stores (LocalEncrypted + S3Encrypted).
+    let mut seen_store_ids: HashMap<StoreId, &StoreName> = HashMap::new();
     let mut s3_entries: Vec<(&StoreName, &S3StoreConfig, String)> = Vec::new();
+    let mut local_entries: Vec<(&StoreName, &Path, PathBuf)> = Vec::new();
+
     for (name, cfg) in stores {
-        if let StoreConfig::S3(s3) = cfg {
-            let label = format!("files.stores.{name}");
-            let canonical = canonicalize_s3_endpoint(&s3.endpoint, s3.allow_insecure_http, &label)?;
-            s3_entries.push((name, s3.as_ref(), canonical));
+        if let Some(enc) = cfg.encryption()
+            && let Some(store_id) = enc.store_id
+            && let Some(prev) = seen_store_ids.insert(store_id, name)
+        {
+            bail!(
+                "duplicate encryption.store_id ({store_id}) shared by stores {prev:?} and {name:?}"
+            );
+        }
+
+        match cfg {
+            StoreConfig::S3Encrypted(s3) => {
+                let label = format!("files.stores.{name}");
+                let canonical =
+                    canonicalize_s3_endpoint(&s3.endpoint, s3.allow_insecure_http, &label)?;
+                s3_entries.push((name, s3.as_ref(), canonical));
+            }
+            StoreConfig::LocalCas(local) => {
+                let resolved = resolve_local_path_for_overlap(&local.blob_dir);
+                local_entries.push((name, local.blob_dir.as_path(), resolved));
+            }
+            StoreConfig::LocalEncrypted(local) => {
+                let resolved = resolve_local_path_for_overlap(&local.blob_dir);
+                local_entries.push((name, local.blob_dir.as_path(), resolved));
+            }
         }
     }
 
-    let mut seen_store_ids: HashMap<StoreId, &StoreName> = HashMap::new();
+    // 2. S3 physical namespace overlap check on (canonical_endpoint, bucket, prefix).
     for (idx, (name_a, s3_a, endpoint_a)) in s3_entries.iter().enumerate() {
-        if let Some(store_id) = s3_a.encryption.store_id
-            && let Some(prev) = seen_store_ids.insert(store_id, name_a)
-        {
-            bail!(
-                "duplicate encryption.store_id ({store_id}) shared by stores {prev:?} and {name_a:?}"
-            );
-        }
         for (name_b, s3_b, endpoint_b) in &s3_entries[idx + 1..] {
             if endpoint_a == endpoint_b
                 && s3_a.bucket == s3_b.bucket
@@ -1324,6 +1610,22 @@ fn validate_s3_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Re
             }
         }
     }
+
+    // 3. Stage 1 local directory overlap check across all LocalCas and LocalEncrypted stores.
+    for (idx, (name_a, raw_a, resolved_a)) in local_entries.iter().enumerate() {
+        for (name_b, raw_b, resolved_b) in &local_entries[idx + 1..] {
+            if local_paths_overlap(resolved_a, resolved_b) {
+                bail!(
+                    "local stores {name_a:?} ({}) and {name_b:?} ({}) have equal or nested blob_dir paths (resolved: {} and {})",
+                    raw_a.display(),
+                    raw_b.display(),
+                    resolved_a.display(),
+                    resolved_b.display(),
+                );
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -1436,29 +1738,17 @@ fn validate_store_encryption(
     if mode == FilesValidationMode::Strict {
         if store_id.is_none() {
             bail!(
-                "missing {label}.encryption.store_id (run `lifecontext-mcp keys --store <name> init` first)"
+                "missing {label}.encryption.store_id (run `lifecontext keys --store <name> init` first)"
             );
         }
         if generations.is_empty() {
             bail!("{label}.encryption.generations must contain at least one pinned generation");
         }
-        let Some(active_gen) = raw.active_gen else {
+        if raw.active_gen.is_none() {
             bail!("missing {label}.encryption.active_gen");
-        };
-        if !seen_gen_ids.contains(&active_gen) {
-            bail!(
-                "{label}.encryption.active_gen ({active_gen}) is not present in {label}.encryption.generations"
-            );
         }
-        let Some(min_next_gen) = raw.min_next_gen else {
+        if raw.min_next_gen.is_none() {
             bail!("missing {label}.encryption.min_next_gen");
-        };
-        if let Some(max_id) = max_gen_id
-            && min_next_gen <= max_id
-        {
-            bail!(
-                "{label}.encryption.min_next_gen ({min_next_gen}) must be strictly greater than max generation id ({max_id})"
-            );
         }
     }
 
@@ -1531,17 +1821,20 @@ fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<F
     }
 
     let mut stores: BTreeMap<StoreName, StoreConfig> = BTreeMap::new();
-    let mut local_blob_dir: Option<PathBuf> = None;
+    let mut local_cas_blob_dir: Option<PathBuf> = None;
 
     match raw.stores {
         None => {
             let local_name = StoreName::try_new(DEFAULT_LOCAL_STORE_NAME)
                 .context("internal error: invalid default local store name")?;
             let blob_dir = raw.blob_dir.unwrap_or_else(default_blob_dir);
-            local_blob_dir = Some(blob_dir.clone());
+            if blob_dir.as_os_str().is_empty() {
+                bail!("files.blob_dir must not be empty");
+            }
+            local_cas_blob_dir = Some(blob_dir.clone());
             stores.insert(
                 local_name,
-                StoreConfig::Local(LocalStoreConfig { blob_dir }),
+                StoreConfig::LocalCas(LocalCasConfig { blob_dir }),
             );
         }
         Some(raw_stores) => {
@@ -1553,7 +1846,7 @@ fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<F
             if raw_stores.is_empty() {
                 bail!("[files.stores] must configure at least one store");
             }
-            let mut local_count = 0usize;
+            let mut local_cas_count = 0usize;
             for (raw_name, raw_store) in raw_stores {
                 let name = StoreName::try_new(&raw_name)
                     .with_context(|| format!("invalid store name in [files.stores.{raw_name}]"))?;
@@ -1562,13 +1855,53 @@ fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<F
                 }
                 let label = format!("files.stores.{name}");
                 match raw_store {
-                    RawStoreConfig::Local { blob_dir } => {
-                        local_count += 1;
-                        if local_count > 1 {
-                            bail!("at most one store in [files.stores] may have type = \"local\"");
+                    RawStoreConfig::Local {
+                        blob_dir,
+                        encryption: None,
+                    } => {
+                        local_cas_count += 1;
+                        if local_cas_count > 1 {
+                            bail!(
+                                "at most one plaintext local store (type = \"local\" without [encryption]) may be configured in [files.stores]"
+                            );
                         }
-                        local_blob_dir = Some(blob_dir.clone());
-                        stores.insert(name, StoreConfig::Local(LocalStoreConfig { blob_dir }));
+                        let blob_dir = blob_dir.unwrap_or_else(default_blob_dir);
+                        if blob_dir.as_os_str().is_empty() {
+                            bail!("{label}.blob_dir must not be empty");
+                        }
+                        local_cas_blob_dir = Some(blob_dir.clone());
+                        stores.insert(name, StoreConfig::LocalCas(LocalCasConfig { blob_dir }));
+                    }
+                    RawStoreConfig::Local {
+                        blob_dir,
+                        encryption: Some(raw_encryption),
+                    } => {
+                        let Some(blob_dir) = blob_dir else {
+                            bail!("{label}.blob_dir is required for encrypted local stores");
+                        };
+                        if blob_dir.as_os_str().is_empty() {
+                            bail!("{label}.blob_dir must not be empty");
+                        }
+                        if !blob_dir.is_absolute() {
+                            bail!(
+                                "{label}.blob_dir ({}) must be an absolute path for encrypted local stores",
+                                blob_dir.display()
+                            );
+                        }
+                        let encryption = validate_store_encryption(raw_encryption, &label, mode)?;
+                        if lcb2_ciphertext_len(raw.max_blob_bytes).is_none() {
+                            bail!(
+                                "files.max_blob_bytes ({}) exceeds LCB2 maximum representable plaintext size",
+                                raw.max_blob_bytes
+                            );
+                        }
+                        stores.insert(
+                            name,
+                            StoreConfig::LocalEncrypted(Box::new(LocalEncryptedConfig {
+                                blob_dir,
+                                encryption,
+                            })),
+                        );
                     }
                     RawStoreConfig::S3(raw_s3) => {
                         let RawS3StoreConfig {
@@ -1666,15 +1999,15 @@ fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<F
                             );
                         }
 
-                        stores.insert(name, StoreConfig::S3(Box::new(s3)));
+                        stores.insert(name, StoreConfig::S3Encrypted(Box::new(s3)));
                     }
                 }
             }
         }
     }
 
-    // Enforce non-overlapping physical namespaces and unique store_id across all S3 stores.
-    validate_s3_store_namespaces(&stores)?;
+    // Enforce global store_id uniqueness, non-overlapping S3 namespaces, and Stage 1 local path overlap.
+    validate_store_namespaces(&stores)?;
 
     let default_store = match raw.default_store {
         Some(raw_default) => {
@@ -1698,16 +2031,25 @@ fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<F
         }
     };
 
-    if let Some(StoreConfig::S3(default_s3)) = stores.get(&default_store)
-        && default_s3.encryption.recipient_policy == RecipientPolicy::LegacyReadOnly
+    if let Some(default_cfg) = stores.get(&default_store)
+        && !default_cfg.is_writable()
     {
         bail!(
             "files.default_store {default_store:?} has recipient_policy = \"legacy-read-only\" and cannot act as an active write store"
         );
     }
 
+    let compat_blob_dir = local_cas_blob_dir
+        .or_else(|| {
+            stores
+                .get(&default_store)
+                .and_then(StoreConfig::local_root)
+                .map(Path::to_path_buf)
+        })
+        .unwrap_or_else(default_blob_dir);
+
     Ok(FilesConfig {
-        blob_dir: local_blob_dir.unwrap_or_else(default_blob_dir),
+        blob_dir: compat_blob_dir,
         default_store,
         stores,
         inline_threshold_bytes: raw.inline_threshold_bytes,
@@ -1762,17 +2104,27 @@ impl Default for SourcesConfig {
 }
 
 impl Config {
-    pub fn load_from_env() -> Result<Self> {
+    fn read_config_toml() -> Result<(String, String)> {
         let config_path = resolve_config_path();
         let toml_str = fs::read_to_string(&config_path)
             .with_context(|| format!("failed to read config file {config_path}"))?;
+        Ok((config_path, toml_str))
+    }
+
+    pub fn load_from_env() -> Result<Self> {
+        let (config_path, toml_str) = Self::read_config_toml()?;
         let raw: RawConfig = toml::from_str(&toml_str)
             .with_context(|| format!("failed to parse config file {config_path}"))?;
         let server = resolve_raw_server(raw.server)?;
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
         let s3_stores = files.s3_store_names();
-        let secrets = RuntimeSecrets::load_from_env_for_auth_and_stores(&auth, &s3_stores)?;
+        let encrypted_stores = files.encrypted_store_names();
+        let secrets = RuntimeSecrets::load_from_env_for_auth_and_stores(
+            &auth,
+            &s3_stores,
+            &encrypted_stores,
+        )?;
         Self::from_parts(
             server,
             auth,
@@ -1788,6 +2140,7 @@ impl Config {
         Self::from_raw_and_secrets(raw, secrets, FilesValidationMode::Strict)
     }
 
+    /// Parse and validate `config.toml` in bootstrap mode (permitting encrypted stores without `store_id` / `generations`).
     pub fn from_toml_and_secrets_bootstrap(
         toml_str: &str,
         secrets: RuntimeSecrets,
@@ -1796,23 +2149,274 @@ impl Config {
         Self::from_raw_and_secrets(raw, secrets, FilesValidationMode::Bootstrap)
     }
 
-    /// Load a single S3 store configuration + credentials in bootstrap mode for `lifecontext keys --store <name> init`.
-    /// Does NOT require `LIFECONTEXT_DB_URL`, OAuth signing keys, `store_id`, `active_gen`, `min_next_gen`, or `generations`.
-    pub fn load_for_keys_init(store_name: &StoreName) -> Result<S3StoreBootstrapConfig> {
-        let config_path = resolve_config_path();
-        let toml_str = fs::read_to_string(&config_path)
-            .with_context(|| format!("failed to read config file {config_path}"))?;
-        let bundle = Self::from_toml_for_keys_init_with_env(
+    /// Load and strictly validate only the `[files]` section of `config.toml` without requiring
+    /// DB URLs, OAuth signing keys, S3 credentials, or `age` private identities (e.g. `backup-manifest`).
+    pub fn load_files_only() -> Result<FilesConfig> {
+        let (_, toml_str) = Self::read_config_toml()?;
+        Self::from_toml_files_only(&toml_str)
+    }
+
+    /// Pure/testable strict `[files]`-only loader (no DB, OAuth, S3, or identity secrets required).
+    pub fn from_toml_files_only(toml_str: &str) -> Result<FilesConfig> {
+        let raw: RawFilesOnlyConfig =
+            toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
+        resolve_raw_files(raw.files, FilesValidationMode::Strict)
+    }
+
+    /// Load a local store (`LocalCas` or `LocalEncrypted`) in bootstrap mode for `lifecontext local-qualify --store <name>`.
+    /// Works pre-init and post-init without requiring DB URLs, OAuth signing keys, S3 credentials, or `age` identities.
+    pub fn load_for_local_qualify(store_name: &StoreName) -> Result<LocalStoreQualifyConfig> {
+        let (_, toml_str) = Self::read_config_toml()?;
+        Self::from_toml_for_local_qualify(&toml_str, store_name)
+    }
+
+    /// Pure/testable loader for `local-qualify --store <name>`.
+    pub fn from_toml_for_local_qualify(
+        toml_str: &str,
+        store_name: &StoreName,
+    ) -> Result<LocalStoreQualifyConfig> {
+        let raw: RawFilesOnlyConfig =
+            toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
+        let files = resolve_raw_files(raw.files, FilesValidationMode::Bootstrap)?;
+        let (blob_dir, is_encrypted) = match files.store(store_name) {
+            Some(StoreConfig::LocalCas(local)) => (local.blob_dir.clone(), false),
+            Some(StoreConfig::LocalEncrypted(local)) => (local.blob_dir.clone(), true),
+            Some(StoreConfig::S3Encrypted(_)) => {
+                bail!(
+                    "store {store_name:?} is configured as type = \"s3\"; use `lifecontext s3-qualify --store {store_name}` instead"
+                );
+            }
+            None => {
+                bail!("store {store_name:?} is not configured in [files.stores]");
+            }
+        };
+        Ok(LocalStoreQualifyConfig {
+            store_name: store_name.clone(),
+            files,
+            blob_dir,
+            is_encrypted,
+        })
+    }
+
+    fn load_encrypted_bootstrap(
+        store_name: &StoreName,
+        require_pq_writable: bool,
+    ) -> Result<EncryptedStoreBootstrapConfig> {
+        let (_, toml_str) = Self::read_config_toml()?;
+        let bundle = Self::from_toml_for_encrypted_bootstrap_with_env(
             &toml_str,
             store_name,
+            require_pq_writable,
             |k| std::env::var(k).ok(),
             |p| fs::read_to_string(p),
         )?;
-        verify_s3_credentials_file_modes(store_name, &bundle.credentials)?;
+        if let EncryptedStoreCliTarget::S3 {
+            ref credentials, ..
+        } = bundle.target
+        {
+            verify_s3_credentials_file_modes(store_name, credentials)?;
+        }
         Ok(bundle)
     }
 
-    /// Pure/testable bootstrap loader for `keys --store <name> init`.
+    /// Load an encrypted store (`LocalEncrypted` or `S3Encrypted`) in bootstrap mode for
+    /// `lifecontext keys --store <name> init`. Does NOT require DB, OAuth, or `age` identities.
+    pub fn load_encrypted_store_for_keys_init(
+        store_name: &StoreName,
+    ) -> Result<EncryptedStoreBootstrapConfig> {
+        Self::load_encrypted_bootstrap(store_name, true)
+    }
+
+    /// Pure/testable bootstrap loader for `keys --store <name> init` on either `LocalEncrypted` or `S3Encrypted`.
+    pub fn from_toml_for_encrypted_keys_init_with_env<F, R>(
+        toml_str: &str,
+        store_name: &StoreName,
+        lookup_var: F,
+        read_file: R,
+    ) -> Result<EncryptedStoreBootstrapConfig>
+    where
+        F: Fn(&str) -> Option<String>,
+        R: Fn(&str) -> io::Result<String>,
+    {
+        Self::from_toml_for_encrypted_bootstrap_with_env(
+            toml_str, store_name, true, lookup_var, read_file,
+        )
+    }
+
+    /// Load an encrypted store (`LocalEncrypted` or `S3Encrypted`, including `legacy-read-only`) in
+    /// bootstrap mode for `lifecontext keys --store <name> inspect`. Does NOT require DB, OAuth, or `age` identities.
+    pub fn load_encrypted_store_for_inspect(
+        store_name: &StoreName,
+    ) -> Result<EncryptedStoreBootstrapConfig> {
+        Self::load_encrypted_bootstrap(store_name, false)
+    }
+
+    /// Pure/testable bootstrap loader for `keys --store <name> inspect` on either `LocalEncrypted` or `S3Encrypted`.
+    pub fn from_toml_for_encrypted_inspect_with_env<F, R>(
+        toml_str: &str,
+        store_name: &StoreName,
+        lookup_var: F,
+        read_file: R,
+    ) -> Result<EncryptedStoreBootstrapConfig>
+    where
+        F: Fn(&str) -> Option<String>,
+        R: Fn(&str) -> io::Result<String>,
+    {
+        Self::from_toml_for_encrypted_bootstrap_with_env(
+            toml_str, store_name, false, lookup_var, read_file,
+        )
+    }
+
+    fn from_toml_for_encrypted_bootstrap_with_env<F, R>(
+        toml_str: &str,
+        store_name: &StoreName,
+        require_pq_writable: bool,
+        lookup_var: F,
+        read_file: R,
+    ) -> Result<EncryptedStoreBootstrapConfig>
+    where
+        F: Fn(&str) -> Option<String>,
+        R: Fn(&str) -> io::Result<String>,
+    {
+        let raw: RawFilesOnlyConfig =
+            toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
+        let files = resolve_raw_files(raw.files, FilesValidationMode::Bootstrap)?;
+        let store_cfg = files
+            .store(store_name)
+            .cloned()
+            .with_context(|| format!("store {store_name:?} is not configured in [files.stores]"))?;
+        if require_pq_writable
+            && store_cfg
+                .encryption()
+                .is_some_and(|e| e.recipient_policy != RecipientPolicy::PqRequired)
+        {
+            bail!(
+                "store {store_name:?} has recipient_policy = \"legacy-read-only\" and cannot be initialized with `keys init`"
+            );
+        }
+        let target = match store_cfg {
+            StoreConfig::LocalEncrypted(local) => EncryptedStoreCliTarget::Local(local),
+            StoreConfig::S3Encrypted(s3) => {
+                let s3_stores = files.s3_store_names();
+                let encrypted_stores = files.encrypted_store_names();
+                let all_secrets = resolve_all_store_secrets_filtered(
+                    &s3_stores,
+                    &encrypted_stores,
+                    Some(store_name),
+                    false,
+                    lookup_var,
+                    read_file,
+                )?;
+                let credentials = all_secrets
+                    .get(store_name)
+                    .and_then(|s| s.s3.clone())
+                    .with_context(|| missing_s3_creds_message(store_name, s3_stores.len() == 1))?;
+                EncryptedStoreCliTarget::S3 {
+                    store: s3,
+                    credentials: Box::new(credentials),
+                }
+            }
+            StoreConfig::LocalCas(_) => {
+                bail!(
+                    "store {store_name:?} is a plaintext local store without [encryption]; add [files.stores.{store_name}.encryption] or choose an encrypted store"
+                );
+            }
+        };
+        Ok(EncryptedStoreBootstrapConfig {
+            store_name: store_name.clone(),
+            files,
+            target,
+        })
+    }
+
+    /// Load a strictly validated encrypted store (`LocalEncrypted` or `S3Encrypted`) plus optional
+    /// env identities (when `load_identities == true`) for CLI commands (`keys rewrap`,
+    /// `keys rotate-gen`, `verify-blobs --store`, `recover-blob --store`) without requiring DB or
+    /// OAuth secrets.
+    pub fn load_encrypted_store_for_cli(
+        store_name: &StoreName,
+        load_identities: bool,
+    ) -> Result<EncryptedStoreCliConfig> {
+        let (_, toml_str) = Self::read_config_toml()?;
+        let bundle = Self::from_toml_for_encrypted_cli_with_env(
+            &toml_str,
+            store_name,
+            load_identities,
+            |k| std::env::var(k).ok(),
+            |p| fs::read_to_string(p),
+        )?;
+        if let EncryptedStoreCliTarget::S3 {
+            ref credentials, ..
+        } = bundle.target
+        {
+            verify_s3_credentials_file_modes(store_name, credentials)?;
+        }
+        if let Some(ref path) = bundle.identities_path {
+            let label = format!("age identities file for store {store_name:?}");
+            check_owner_only_file_mode(path, &label)?;
+        }
+        Ok(bundle)
+    }
+
+    /// Pure/testable strict CLI loader for either `LocalEncrypted` or `S3Encrypted` stores.
+    pub fn from_toml_for_encrypted_cli_with_env<F, R>(
+        toml_str: &str,
+        store_name: &StoreName,
+        load_identities: bool,
+        lookup_var: F,
+        read_file: R,
+    ) -> Result<EncryptedStoreCliConfig>
+    where
+        F: Fn(&str) -> Option<String>,
+        R: Fn(&str) -> io::Result<String>,
+    {
+        let raw: RawFilesOnlyConfig =
+            toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
+        let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
+        let store_cfg = files
+            .store(store_name)
+            .cloned()
+            .with_context(|| format!("store {store_name:?} is not configured in [files.stores]"))?;
+        let s3_stores = files.s3_store_names();
+        let encrypted_stores = files.encrypted_store_names();
+        let all_secrets = resolve_all_store_secrets_filtered(
+            &s3_stores,
+            &encrypted_stores,
+            Some(store_name),
+            load_identities,
+            lookup_var,
+            read_file,
+        )?;
+        let entry = all_secrets.get(store_name);
+        let identities = entry.and_then(|s| s.identities.clone());
+        let identities_path = entry.and_then(|s| s.identities_path.clone());
+        let target = match store_cfg {
+            StoreConfig::LocalEncrypted(local) => EncryptedStoreCliTarget::Local(local),
+            StoreConfig::S3Encrypted(s3) => {
+                let credentials = entry
+                    .and_then(|s| s.s3.clone())
+                    .with_context(|| missing_s3_creds_message(store_name, s3_stores.len() == 1))?;
+                EncryptedStoreCliTarget::S3 {
+                    store: s3,
+                    credentials: Box::new(credentials),
+                }
+            }
+            StoreConfig::LocalCas(_) => {
+                bail!(
+                    "store {store_name:?} is a plaintext local store without [encryption]; choose an encrypted store"
+                );
+            }
+        };
+        Ok(EncryptedStoreCliConfig {
+            store_name: store_name.clone(),
+            files,
+            target,
+            identities,
+            identities_path,
+        })
+    }
+
+    /// Pure/testable bootstrap loader for `keys --store <name> init` (S3 stores).
     pub fn from_toml_for_keys_init_with_env<F, R>(
         toml_str: &str,
         store_name: &StoreName,
@@ -1823,32 +2427,13 @@ impl Config {
         F: Fn(&str) -> Option<String>,
         R: Fn(&str) -> io::Result<String>,
     {
-        let raw: RawFilesOnlyConfig =
-            toml::from_str(toml_str).context("failed to parse [files] in mcp.toml")?;
-        let files = resolve_raw_files(raw.files, FilesValidationMode::Bootstrap)?;
-        let Some(store) = files.s3_store(store_name).cloned() else {
-            bail!("store {store_name:?} is not configured as type = \"s3\" in [files.stores]");
-        };
-        if store.encryption.recipient_policy != RecipientPolicy::PqRequired {
-            bail!(
-                "store {store_name:?} has recipient_policy = \"legacy-read-only\" and cannot be initialized with `keys init`"
-            );
-        }
-        let s3_stores = files.s3_store_names();
-        let all_secrets = resolve_all_store_secrets_filtered(
-            &s3_stores,
-            Some(store_name),
-            false,
-            lookup_var,
-            read_file,
+        let bundle = Self::from_toml_for_encrypted_keys_init_with_env(
+            toml_str, store_name, lookup_var, read_file,
         )?;
-        let credentials = all_secrets
-            .get(store_name)
-            .and_then(|s| s.s3.clone())
-            .with_context(|| missing_s3_creds_message(store_name, s3_stores.len() == 1))?;
+        let (store, credentials) = bundle.target.into_s3(store_name)?;
         Ok(S3StoreBootstrapConfig {
-            store_name: store_name.clone(),
-            files,
+            store_name: bundle.store_name,
+            files: bundle.files,
             store,
             credentials,
         })
@@ -1858,17 +2443,14 @@ impl Config {
     /// Works pre-init (bootstrap mode), post-init, and on `legacy-read-only` stores without
     /// requiring DB URLs, OAuth signing keys, or `age` private identities.
     pub fn load_for_s3_qualify(store_name: &StoreName) -> Result<S3StoreBootstrapConfig> {
-        let config_path = resolve_config_path();
-        let toml_str = fs::read_to_string(&config_path)
-            .with_context(|| format!("failed to read config file {config_path}"))?;
-        let bundle = Self::from_toml_for_s3_qualify_with_env(
-            &toml_str,
-            store_name,
-            |k| std::env::var(k).ok(),
-            |p| fs::read_to_string(p),
-        )?;
-        verify_s3_credentials_file_modes(store_name, &bundle.credentials)?;
-        Ok(bundle)
+        let bundle = Self::load_encrypted_bootstrap(store_name, false)?;
+        let (store, credentials) = bundle.target.into_s3(store_name)?;
+        Ok(S3StoreBootstrapConfig {
+            store_name: bundle.store_name,
+            files: bundle.files,
+            store,
+            credentials,
+        })
     }
 
     /// Pure/testable loader for `s3-qualify --store <name>` (accepts pre-init, active, and
@@ -1883,27 +2465,13 @@ impl Config {
         F: Fn(&str) -> Option<String>,
         R: Fn(&str) -> io::Result<String>,
     {
-        let raw: RawFilesOnlyConfig =
-            toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
-        let files = resolve_raw_files(raw.files, FilesValidationMode::Bootstrap)?;
-        let Some(store) = files.s3_store(store_name).cloned() else {
-            bail!("store {store_name:?} is not configured as type = \"s3\" in [files.stores]");
-        };
-        let s3_stores = files.s3_store_names();
-        let all_secrets = resolve_all_store_secrets_filtered(
-            &s3_stores,
-            Some(store_name),
-            false,
-            lookup_var,
-            read_file,
+        let bundle = Self::from_toml_for_encrypted_inspect_with_env(
+            toml_str, store_name, lookup_var, read_file,
         )?;
-        let credentials = all_secrets
-            .get(store_name)
-            .and_then(|s| s.s3.clone())
-            .with_context(|| missing_s3_creds_message(store_name, s3_stores.len() == 1))?;
+        let (store, credentials) = bundle.target.into_s3(store_name)?;
         Ok(S3StoreBootstrapConfig {
-            store_name: store_name.clone(),
-            files,
+            store_name: bundle.store_name,
+            files: bundle.files,
             store,
             credentials,
         })
@@ -1912,46 +2480,23 @@ impl Config {
     /// Load a strictly validated S3 store configuration + credentials WITHOUT reading any `age`
     /// private identity files (for identity-free S3 maintenance commands like `keys drain-uploads`).
     pub fn load_s3_store_for_cli_no_identities(store_name: &StoreName) -> Result<S3StoreCliConfig> {
-        let config_path = resolve_config_path();
-        let toml_str = fs::read_to_string(&config_path)
-            .with_context(|| format!("failed to read config file {config_path}"))?;
-        let bundle = Self::from_toml_for_cli_with_env_opts(
-            &toml_str,
-            store_name,
-            false,
-            |k| std::env::var(k).ok(),
-            |p| fs::read_to_string(p),
-        )?;
-        verify_s3_credentials_file_modes(store_name, &bundle.credentials)?;
-        Ok(bundle)
-    }
-
-    /// Load a strictly validated S3 store configuration + credentials + optional env identities
-    /// for S3-only CLI commands (`keys rewrap`, `keys rotate-gen`, `keys drain-uploads`,
-    /// `recover-blob --store`, `verify-blobs --store`) without requiring DB or OAuth secrets.
-    pub fn load_s3_store_for_cli(store_name: &StoreName) -> Result<S3StoreCliConfig> {
-        let config_path = resolve_config_path();
-        let toml_str = fs::read_to_string(&config_path)
-            .with_context(|| format!("failed to read config file {config_path}"))?;
-        let bundle = Self::from_toml_for_cli_with_env(
-            &toml_str,
-            store_name,
-            |k| std::env::var(k).ok(),
-            |p| fs::read_to_string(p),
-        )?;
-        verify_s3_credentials_file_modes(store_name, &bundle.credentials)?;
-        if let Some(ref path) = bundle.identities_path {
-            let label = format!("age identities file for store {store_name:?}");
-            check_owner_only_file_mode(path, &label)?;
-        }
-        Ok(bundle)
+        let bundle = Self::load_encrypted_store_for_cli(store_name, false)?;
+        let (store, credentials) = bundle.target.into_s3(store_name)?;
+        Ok(S3StoreCliConfig {
+            store_name: bundle.store_name,
+            files: bundle.files,
+            store,
+            credentials,
+            identities: bundle.identities,
+            identities_path: bundle.identities_path,
+        })
     }
 
     /// Load configuration + store secrets for offline blob administration CLIs (`gc-blobs`,
     /// `migrate-blobs`, `verify-blobs --all-stores`) without requiring OAuth signing keys or
     /// `LIFECONTEXT_DB_URL`.
     ///
-    /// - When `require_identities == false` (`gc-blobs`), S3 `age` private identities are NOT
+    /// - When `require_identities == false` (`gc-blobs`), `age` private identities are NOT
     ///   required (preserving least-privilege identity-free orphan sweeping).
     /// - When `target_store` is `Some(name)`, credential/identity checks apply only to that store
     ///   (while full `[files.stores]` namespace validation still runs across all configured stores).
@@ -1960,9 +2505,7 @@ impl Config {
         require_identities: bool,
         target_store: Option<&StoreName>,
     ) -> Result<Self> {
-        let config_path = resolve_config_path();
-        let toml_str = fs::read_to_string(&config_path)
-            .with_context(|| format!("failed to read config file {config_path}"))?;
+        let (_, toml_str) = Self::read_config_toml()?;
         let cfg = Self::from_toml_for_blobs_cli_with_env(
             &toml_str,
             db_url,
@@ -1980,9 +2523,18 @@ impl Config {
             if let Some(creds) = cfg.secrets.s3_credentials(&name) {
                 verify_s3_credentials_file_modes(&name, creds)?;
             }
-            if require_identities && let Some(path) = cfg.secrets.store_identities_path(&name) {
-                let label = format!("age identities file for store {name:?}");
-                check_owner_only_file_mode(path, &label)?;
+        }
+        if require_identities {
+            for name in cfg.files.encrypted_store_names() {
+                if let Some(filter) = target_store
+                    && &name != filter
+                {
+                    continue;
+                }
+                if let Some(path) = cfg.secrets.store_identities_path(&name) {
+                    let label = format!("age identities file for store {name:?}");
+                    check_owner_only_file_mode(path, &label)?;
+                }
             }
         }
         Ok(cfg)
@@ -2006,8 +2558,10 @@ impl Config {
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
         let s3_stores = files.s3_store_names();
+        let encrypted_stores = files.encrypted_store_names();
         let store_secrets = resolve_all_store_secrets_filtered(
             &s3_stores,
+            &encrypted_stores,
             target_store,
             require_identities,
             lookup_var,
@@ -2041,47 +2595,17 @@ impl Config {
         F: Fn(&str) -> Option<String>,
         R: Fn(&str) -> io::Result<String>,
     {
-        Self::from_toml_for_cli_with_env_opts(toml_str, store_name, true, lookup_var, read_file)
-    }
-
-    fn from_toml_for_cli_with_env_opts<F, R>(
-        toml_str: &str,
-        store_name: &StoreName,
-        load_identities: bool,
-        lookup_var: F,
-        read_file: R,
-    ) -> Result<S3StoreCliConfig>
-    where
-        F: Fn(&str) -> Option<String>,
-        R: Fn(&str) -> io::Result<String>,
-    {
-        let raw: RawFilesOnlyConfig =
-            toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
-        let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
-        let Some(store) = files.s3_store(store_name).cloned() else {
-            bail!("store {store_name:?} is not configured as type = \"s3\" in [files.stores]");
-        };
-        let s3_stores = files.s3_store_names();
-        let all_secrets = resolve_all_store_secrets_filtered(
-            &s3_stores,
-            Some(store_name),
-            load_identities,
-            lookup_var,
-            read_file,
+        let bundle = Self::from_toml_for_encrypted_cli_with_env(
+            toml_str, store_name, true, lookup_var, read_file,
         )?;
-        let entry = all_secrets.get(store_name);
-        let credentials = entry
-            .and_then(|s| s.s3.clone())
-            .with_context(|| missing_s3_creds_message(store_name, s3_stores.len() == 1))?;
-        let identities = entry.and_then(|s| s.identities.clone());
-        let identities_path = entry.and_then(|s| s.identities_path.clone());
+        let (store, credentials) = bundle.target.into_s3(store_name)?;
         Ok(S3StoreCliConfig {
-            store_name: store_name.clone(),
-            files,
+            store_name: bundle.store_name,
+            files: bundle.files,
             store,
             credentials,
-            identities,
-            identities_path,
+            identities: bundle.identities,
+            identities_path: bundle.identities_path,
         })
     }
 
@@ -2148,6 +2672,7 @@ impl Config {
             );
         }
 
+        // Enforce runtime S3 credentials (S3Encrypted only) & age identities (ALL encrypted stores) in strict mode.
         let s3_names = self.files.s3_store_names();
         let single_s3 = s3_names.len() == 1;
         for name in &s3_names {
@@ -2159,11 +2684,18 @@ impl Config {
             if self.secrets.s3_credentials(name).is_none() {
                 bail!("{}", missing_s3_creds_message(name, single_s3));
             }
-            if files_mode == FilesValidationMode::Strict && require_identities {
-                let Some(identities) = self.secrets.store_identities(name) else {
+        }
+        if files_mode == FilesValidationMode::Strict && require_identities {
+            for name in self.files.encrypted_store_names() {
+                if let Some(filter) = target_store
+                    && &name != filter
+                {
+                    continue;
+                }
+                let Some(identities) = self.secrets.store_identities(&name) else {
                     let upper = name.env_suffix();
                     bail!(
-                        "missing age private identities for encrypted S3 store {name:?}: set LIFECONTEXT_STORE_{upper}_IDENTITIES_FILE (or LIFECONTEXT_BLOBS_IDENTITIES_FILE)"
+                        "missing age private identities for encrypted store {name:?}: set LIFECONTEXT_STORE_{upper}_IDENTITIES_FILE (or LIFECONTEXT_BLOBS_IDENTITIES_FILE)"
                     );
                 };
                 if identities.expose_secret().len() > MAX_IDENTITIES_BYTES {
@@ -2266,7 +2798,23 @@ impl Config {
             }
         }
 
-        if let Some((_, local)) = self.files.local_store() {
+        // Pass 1 (pre-mutation): fail-closed format & downgrade checks across ALL local stores
+        // BEFORE any create_dir_all, chmod, or probe write (RFC 0008 Section 3.3).
+        for (store_name, cfg) in &self.files.stores {
+            match cfg {
+                StoreConfig::LocalCas(local) => {
+                    check_local_cas_pre_mutation(store_name, &local.blob_dir)?;
+                }
+                StoreConfig::LocalEncrypted(local) => {
+                    check_local_encrypted_pre_mutation(store_name, &local.blob_dir)?;
+                }
+                StoreConfig::S3Encrypted(_) => {}
+            }
+        }
+
+        // Pass 2: initialize private directories ONLY for the legacy plaintext LocalCas store
+        // (LocalEncrypted stores are never auto-created or mutated by serve).
+        if let Some((_, local)) = self.files.legacy_cas_store() {
             ensure_private_dir(&local.blob_dir)?;
             ensure_private_dir(&local.blob_dir.join("sha256"))?;
             ensure_private_dir(&local.blob_dir.join(".tmp"))?;
@@ -2274,6 +2822,150 @@ impl Config {
 
         Ok(())
     }
+}
+
+/// Returns `Ok(true)` if `path` exists (including as a dangling symlink), `Ok(false)` on `NotFound`,
+/// and `Err` on other I/O errors so store format checks always fail closed.
+fn path_exists_lstat(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err).with_context(|| {
+            format!(
+                "failed to inspect {} (lstat) during store format check",
+                path.display()
+            )
+        }),
+    }
+}
+
+/// Pre-mutation downgrade guard for `LocalCas` stores (RFC 0008 Section 3.3).
+///
+/// Uses `symlink_metadata` (`lstat`) BEFORE any `create_dir_all`, `chmod`, or `.tmp` sweep,
+/// failing closed if `.lifecontext-store`, `keys`, or `blobs` exists (including dangling symlinks).
+pub fn check_local_cas_no_encrypted_artifacts(root: &Path) -> Result<()> {
+    for forbidden in [LOCAL_STORE_MARKER_FILE, "keys", "blobs"] {
+        let sentinel = root.join(forbidden);
+        if path_exists_lstat(&sentinel)? {
+            bail!(
+                "refusing to open plaintext local CAS store at {}: found encrypted-store entry {forbidden:?}; restore [encryption] config or use a separate directory",
+                root.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Pre-mutation guard for `LocalEncrypted` openers and `keys init` (RFC 0008 Section 3.3).
+///
+/// Uses `symlink_metadata` (`lstat`) BEFORE any mutation, failing closed if `sha256` exists
+/// (including as a dangling symlink).
+pub fn check_local_encrypted_no_cas_artifacts(root: &Path) -> Result<()> {
+    if path_exists_lstat(&root.join("sha256"))? {
+        bail!(
+            "refusing to open or initialize encrypted local store at {}: found plaintext CAS entry \"sha256\"; encrypted local stores must use a dedicated directory",
+            root.display()
+        );
+    }
+    Ok(())
+}
+
+fn check_local_cas_pre_mutation(store_name: &StoreName, blob_dir: &Path) -> Result<()> {
+    match fs::symlink_metadata(blob_dir) {
+        Ok(_) => check_local_cas_no_encrypted_artifacts(blob_dir),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| {
+            format!(
+                "failed to inspect local store {store_name:?} directory {} before initialization",
+                blob_dir.display()
+            )
+        }),
+    }
+}
+
+fn check_local_encrypted_pre_mutation(store_name: &StoreName, blob_dir: &Path) -> Result<()> {
+    let root_meta = match fs::symlink_metadata(blob_dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            bail!(
+                "encrypted local store {store_name:?} directory {} does not exist (run `lifecontext keys --store {store_name} init` first or check volume mount)",
+                blob_dir.display()
+            );
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to inspect encrypted local store {store_name:?} directory {}",
+                    blob_dir.display()
+                )
+            });
+        }
+    };
+    if root_meta.file_type().is_symlink() {
+        bail!(
+            "encrypted local store {store_name:?} directory {} must not be a symlink",
+            blob_dir.display()
+        );
+    }
+    if !root_meta.is_dir() {
+        bail!(
+            "encrypted local store {store_name:?} path {} is not a directory",
+            blob_dir.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = root_meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            bail!(
+                "encrypted local store {store_name:?} directory {} has overly permissive mode {:04o}; expected 0700",
+                blob_dir.display(),
+                mode
+            );
+        }
+    }
+
+    check_local_encrypted_no_cas_artifacts(blob_dir)?;
+
+    let marker_path = blob_dir.join(LOCAL_STORE_MARKER_FILE);
+    let marker_meta = match fs::symlink_metadata(&marker_path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            bail!(
+                "encrypted local store {store_name:?} at {} is missing {LOCAL_STORE_MARKER_FILE} marker (run `lifecontext keys --store {store_name} init` first or check volume mount)",
+                blob_dir.display()
+            );
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to inspect {LOCAL_STORE_MARKER_FILE} marker for store {store_name:?} at {}",
+                    marker_path.display()
+                )
+            });
+        }
+    };
+    if marker_meta.file_type().is_symlink() || !marker_meta.is_file() {
+        bail!(
+            "encrypted local store {store_name:?} marker {} must be a regular file (not a symlink or directory)",
+            marker_path.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = marker_meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            bail!(
+                "encrypted local store {store_name:?} marker {} has overly permissive mode {:04o}; expected 0600 or stricter",
+                marker_path.display(),
+                mode
+            );
+        }
+    }
+
+    Ok(())
 }
 
 /// Verify that a secret or key file has owner-only permissions (`mode & 0o077 == 0`) on Unix.
@@ -2289,7 +2981,11 @@ pub fn check_owner_only_file_mode(path: &Path, label: &str) -> Result<()> {
     }
 }
 
-fn verify_s3_credentials_file_modes(store_name: &StoreName, creds: &S3Credentials) -> Result<()> {
+/// Verify that all file-backed S3 credential paths have owner-only permissions (`mode & 0o077 == 0`).
+pub fn verify_s3_credentials_file_modes(
+    store_name: &StoreName,
+    creds: &S3Credentials,
+) -> Result<()> {
     if let Some(ref p) = creds.access_key_id_path {
         let label = format!("S3 access_key_id file for store {store_name:?}");
         check_owner_only_file_mode(p, &label)?;
@@ -3048,6 +3744,7 @@ fn missing_s3_creds_message(store_name: &StoreName, single_s3_store: bool) -> St
 
 fn resolve_store_secrets_with<F, R>(
     store_name: &StoreName,
+    is_s3_store: bool,
     single_s3_store: bool,
     load_identities: bool,
     lookup_var: &F,
@@ -3058,77 +3755,81 @@ where
     R: Fn(&str) -> io::Result<String>,
 {
     let upper = store_name.env_suffix();
-    let per_ak_var = format!("LIFECONTEXT_STORE_{upper}_ACCESS_KEY_ID");
-    let per_ak_file = format!("{per_ak_var}_FILE");
-    let per_sk_var = format!("LIFECONTEXT_STORE_{upper}_SECRET_ACCESS_KEY");
-    let per_sk_file = format!("{per_sk_var}_FILE");
-    let per_st_var = format!("LIFECONTEXT_STORE_{upper}_SESSION_TOKEN");
-    let per_st_file = format!("{per_st_var}_FILE");
+    let s3 = if is_s3_store {
+        let per_ak_var = format!("LIFECONTEXT_STORE_{upper}_ACCESS_KEY_ID");
+        let per_ak_file = format!("{per_ak_var}_FILE");
+        let per_sk_var = format!("LIFECONTEXT_STORE_{upper}_SECRET_ACCESS_KEY");
+        let per_sk_file = format!("{per_sk_var}_FILE");
+        let per_st_var = format!("LIFECONTEXT_STORE_{upper}_SESSION_TOKEN");
+        let per_st_file = format!("{per_st_var}_FILE");
 
-    let (per_ak, per_ak_path) =
-        load_optional_var_or_file_with(&per_ak_var, &per_ak_file, lookup_var, read_file)?;
-    let (per_sk, per_sk_path) =
-        load_optional_var_or_file_with(&per_sk_var, &per_sk_file, lookup_var, read_file)?;
-    let (per_st, per_st_path) =
-        load_optional_var_or_file_with(&per_st_var, &per_st_file, lookup_var, read_file)?;
+        let (per_ak, per_ak_path) =
+            load_optional_var_or_file_with(&per_ak_var, &per_ak_file, lookup_var, read_file)?;
+        let (per_sk, per_sk_path) =
+            load_optional_var_or_file_with(&per_sk_var, &per_sk_file, lookup_var, read_file)?;
+        let (per_st, per_st_path) =
+            load_optional_var_or_file_with(&per_st_var, &per_st_file, lookup_var, read_file)?;
 
-    let s3 = if per_ak.is_some() || per_sk.is_some() || per_st.is_some() {
-        let Some(access_key_id) = per_ak else {
-            bail!(
-                "incomplete per-store S3 credentials for store {store_name:?}: missing {per_ak_var}(_FILE)"
-            );
-        };
-        let Some(secret_access_key) = per_sk else {
-            bail!(
-                "incomplete per-store S3 credentials for store {store_name:?}: missing {per_sk_var}(_FILE)"
-            );
-        };
-        Some(S3Credentials {
-            access_key_id,
-            access_key_id_path: per_ak_path,
-            secret_access_key,
-            secret_access_key_path: per_sk_path,
-            session_token: per_st,
-            session_token_path: per_st_path,
-        })
-    } else if single_s3_store {
-        let (fb_ak, fb_ak_path) = load_optional_var_or_file_with(
-            "LIFECONTEXT_S3_ACCESS_KEY_ID",
-            "LIFECONTEXT_S3_ACCESS_KEY_ID_FILE",
-            lookup_var,
-            read_file,
-        )?;
-        let (fb_sk, fb_sk_path) = load_optional_var_or_file_with(
-            "LIFECONTEXT_S3_SECRET_ACCESS_KEY",
-            "LIFECONTEXT_S3_SECRET_ACCESS_KEY_FILE",
-            lookup_var,
-            read_file,
-        )?;
-        let (fb_st, fb_st_path) = load_optional_var_or_file_with(
-            "LIFECONTEXT_S3_SESSION_TOKEN",
-            "LIFECONTEXT_S3_SESSION_TOKEN_FILE",
-            lookup_var,
-            read_file,
-        )?;
-        if fb_ak.is_some() || fb_sk.is_some() || fb_st.is_some() {
-            let Some(access_key_id) = fb_ak else {
+        if per_ak.is_some() || per_sk.is_some() || per_st.is_some() {
+            let Some(access_key_id) = per_ak else {
                 bail!(
-                    "incomplete S3 credentials for store {store_name:?}: missing LIFECONTEXT_S3_ACCESS_KEY_ID(_FILE)"
+                    "incomplete per-store S3 credentials for store {store_name:?}: missing {per_ak_var}(_FILE)"
                 );
             };
-            let Some(secret_access_key) = fb_sk else {
+            let Some(secret_access_key) = per_sk else {
                 bail!(
-                    "incomplete S3 credentials for store {store_name:?}: missing LIFECONTEXT_S3_SECRET_ACCESS_KEY(_FILE)"
+                    "incomplete per-store S3 credentials for store {store_name:?}: missing {per_sk_var}(_FILE)"
                 );
             };
             Some(S3Credentials {
                 access_key_id,
-                access_key_id_path: fb_ak_path,
+                access_key_id_path: per_ak_path,
                 secret_access_key,
-                secret_access_key_path: fb_sk_path,
-                session_token: fb_st,
-                session_token_path: fb_st_path,
+                secret_access_key_path: per_sk_path,
+                session_token: per_st,
+                session_token_path: per_st_path,
             })
+        } else if single_s3_store {
+            let (fb_ak, fb_ak_path) = load_optional_var_or_file_with(
+                "LIFECONTEXT_S3_ACCESS_KEY_ID",
+                "LIFECONTEXT_S3_ACCESS_KEY_ID_FILE",
+                lookup_var,
+                read_file,
+            )?;
+            let (fb_sk, fb_sk_path) = load_optional_var_or_file_with(
+                "LIFECONTEXT_S3_SECRET_ACCESS_KEY",
+                "LIFECONTEXT_S3_SECRET_ACCESS_KEY_FILE",
+                lookup_var,
+                read_file,
+            )?;
+            let (fb_st, fb_st_path) = load_optional_var_or_file_with(
+                "LIFECONTEXT_S3_SESSION_TOKEN",
+                "LIFECONTEXT_S3_SESSION_TOKEN_FILE",
+                lookup_var,
+                read_file,
+            )?;
+            if fb_ak.is_some() || fb_sk.is_some() || fb_st.is_some() {
+                let Some(access_key_id) = fb_ak else {
+                    bail!(
+                        "incomplete S3 credentials for store {store_name:?}: missing LIFECONTEXT_S3_ACCESS_KEY_ID(_FILE)"
+                    );
+                };
+                let Some(secret_access_key) = fb_sk else {
+                    bail!(
+                        "incomplete S3 credentials for store {store_name:?}: missing LIFECONTEXT_S3_SECRET_ACCESS_KEY(_FILE)"
+                    );
+                };
+                Some(S3Credentials {
+                    access_key_id,
+                    access_key_id_path: fb_ak_path,
+                    secret_access_key,
+                    secret_access_key_path: fb_sk_path,
+                    session_token: fb_st,
+                    session_token_path: fb_st_path,
+                })
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -3175,6 +3876,7 @@ where
 
 fn resolve_all_store_secrets<F, R>(
     s3_stores: &[StoreName],
+    encrypted_stores: &[StoreName],
     lookup_var: F,
     read_file: R,
 ) -> Result<HashMap<StoreName, StoreSecrets>>
@@ -3182,11 +3884,19 @@ where
     F: Fn(&str) -> Option<String>,
     R: Fn(&str) -> io::Result<String>,
 {
-    resolve_all_store_secrets_filtered(s3_stores, None, true, lookup_var, read_file)
+    resolve_all_store_secrets_filtered(
+        s3_stores,
+        encrypted_stores,
+        None,
+        true,
+        lookup_var,
+        read_file,
+    )
 }
 
 fn resolve_all_store_secrets_filtered<F, R>(
     s3_stores: &[StoreName],
+    encrypted_stores: &[StoreName],
     target_store: Option<&StoreName>,
     load_identities: bool,
     lookup_var: F,
@@ -3196,12 +3906,23 @@ where
     F: Fn(&str) -> Option<String>,
     R: Fn(&str) -> io::Result<String>,
 {
-    let mut map = HashMap::with_capacity(s3_stores.len());
-    if s3_stores.is_empty() {
+    let s3_set: HashSet<&StoreName> = s3_stores.iter().collect();
+    let encrypted_set: HashSet<&StoreName> = encrypted_stores.iter().collect();
+    let mut all_names: Vec<&StoreName> =
+        Vec::with_capacity(encrypted_stores.len().max(s3_stores.len()));
+    let mut seen: HashSet<&StoreName> = HashSet::new();
+    for name in encrypted_stores.iter().chain(s3_stores.iter()) {
+        if seen.insert(name) {
+            all_names.push(name);
+        }
+    }
+
+    let mut map = HashMap::with_capacity(all_names.len());
+    if all_names.is_empty() {
         return Ok(map);
     }
     let single_s3_store = s3_stores.len() == 1;
-    if !single_s3_store
+    if s3_stores.len() > 1
         && [
             "LIFECONTEXT_S3_ACCESS_KEY_ID",
             "LIFECONTEXT_S3_ACCESS_KEY_ID_FILE",
@@ -3217,16 +3938,19 @@ where
             "unscoped LIFECONTEXT_S3_*(_FILE) is ignored when multiple S3 stores are configured; use LIFECONTEXT_STORE_<UPPER_NAME>_*(_FILE)"
         );
     }
-    for name in s3_stores {
+    for name in all_names {
         if let Some(filter) = target_store
             && name != filter
         {
             continue;
         }
+        let is_s3 = s3_set.contains(name);
+        let wants_identities = load_identities && encrypted_set.contains(name);
         let entry = resolve_store_secrets_with(
             name,
+            is_s3,
             single_s3_store,
-            load_identities,
+            wants_identities,
             &lookup_var,
             &read_file,
         )?;
@@ -3608,6 +4332,7 @@ client_secret_env = "LIFECONTEXT_RAUTHY_SECRET"
             RuntimeSecrets::load_for_auth_and_stores_with(
                 &cfg.auth,
                 &[],
+                &[],
                 |k| (k == "LIFECONTEXT_DB_URL")
                     .then(|| "postgres://lifecontext_mcp:pw@127.0.0.1/context".to_string()),
                 |_| Err(io::Error::new(io::ErrorKind::NotFound, "missing")),
@@ -3618,6 +4343,7 @@ client_secret_env = "LIFECONTEXT_RAUTHY_SECRET"
 
         let loaded = RuntimeSecrets::load_for_auth_and_stores_with(
             &cfg.auth,
+            &[],
             &[],
             |k| match k {
                 "LIFECONTEXT_DB_URL" => {
@@ -4119,8 +4845,8 @@ blob_dir = "/tmp/lifecontext-cfg-test-blobs"
         assert_eq!(cfg.files.stores.len(), 1);
         let (local_name, local_cfg) = cfg
             .files
-            .local_store()
-            .context("synthesized local store must exist")?;
+            .legacy_cas_store()
+            .context("synthesized local CAS store must exist")?;
         assert_eq!(local_name.as_str(), "local");
         assert_eq!(
             local_cfg.blob_dir,
@@ -4160,7 +4886,7 @@ blob_dir = "/tmp/b"
         assert!(
             Config::from_toml_and_secrets(&two_locals, minimal_secrets())
                 .err()
-                .is_some_and(|e| e.to_string().contains("at most one store"))
+                .is_some_and(|e| e.to_string().contains("at most one plaintext local store"))
         );
         Ok(())
     }
@@ -4629,7 +5355,8 @@ recipients = ["{pq}"]
         };
 
         // Multi-store mode
-        let multi = resolve_all_store_secrets(&[myb2.clone(), my_r2.clone()], lookup, read_f)?;
+        let s3_both = [myb2.clone(), my_r2.clone()];
+        let multi = resolve_all_store_secrets(&s3_both, &s3_both, lookup, read_f)?;
         let b2_sec = multi.get(&myb2).context("myb2 secrets")?;
         let b2_s3 = b2_sec.s3.as_ref().context("myb2 s3 creds")?;
         assert_eq!(b2_s3.access_key_id.expose_secret(), "b2-ak-from-file");
@@ -4658,7 +5385,12 @@ recipients = ["{pq}"]
         );
 
         // Single-store mode falls back to LIFECONTEXT_S3_* for my_r2
-        let single = resolve_all_store_secrets(std::slice::from_ref(&my_r2), lookup, read_f)?;
+        let single = resolve_all_store_secrets(
+            std::slice::from_ref(&my_r2),
+            std::slice::from_ref(&my_r2),
+            lookup,
+            read_f,
+        )?;
         let r2_single = single
             .get(&my_r2)
             .and_then(|s| s.s3.as_ref())
@@ -4734,7 +5466,8 @@ default_store = "myb2"
         let mut cfg = Config::from_toml_and_secrets(&toml, secrets)?;
         // Point unused legacy blob_dir at an impossible path to prove remote-only skips local dir creation
         cfg.files.blob_dir = dir.join("never-created-local-blob-dir");
-        assert!(cfg.files.local_store().is_none());
+        assert!(cfg.files.legacy_cas_store().is_none());
+        assert_eq!(cfg.files.local_stores().count(), 0);
 
         // Overly permissive identities file (0644) must fail
         let err = cfg
@@ -4842,6 +5575,862 @@ max_proxied_chunks_per_part = 5115
                 .is_some_and(|e| e.to_string().contains("provider ceiling"))
         );
 
+        Ok(())
+    }
+
+    fn local_enc_store_block(
+        name: &str,
+        blob_dir: &str,
+        store_id: &str,
+        recipient: &str,
+        policy: &str,
+    ) -> String {
+        let commitment = "0123456789abcdef".repeat(4);
+        format!(
+            r#"
+[files.stores.{name}]
+type = "local"
+blob_dir = "{blob_dir}"
+
+[files.stores.{name}.encryption]
+mode = "encrypted"
+store_id = "{store_id}"
+recipient_policy = "{policy}"
+active_gen = 1
+min_next_gen = 2
+generations = [
+  {{ id = 1, commitment = "{commitment}" }},
+]
+recipients = [
+  "{recipient}",
+]
+"#
+        )
+    }
+
+    fn local_enc_test_secrets(stores: &[&str]) -> RuntimeSecrets {
+        let mut secrets = minimal_secrets();
+        for name in stores {
+            let store_name = StoreName::try_new(*name).unwrap_or_else(|_| unreachable!());
+            secrets.store_secrets.insert(
+                store_name,
+                StoreSecrets {
+                    s3: None,
+                    identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1LOCAL".to_string())),
+                    identities_path: None,
+                },
+            );
+        }
+        secrets
+    }
+
+    #[test]
+    fn local_encrypted_store_parses_capabilities_and_multiplicity() -> anyhow::Result<()> {
+        let pq1 = crate::validated::test_pq_age_recipient(51);
+        let pq2 = crate::validated::test_pq_age_recipient(52);
+        let classical = crate::validated::test_classical_age_recipient(53);
+        let id1 = StoreId::now_v7().to_string();
+        let id2 = StoreId::now_v7().to_string();
+        let id3 = StoreId::now_v7().to_string();
+        let id4 = StoreId::now_v7().to_string();
+
+        // 1. Fresh deployment naming its single LocalEncrypted store "local" with omitted default_store
+        let fresh_local_enc = format!(
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com"
+client_id = "lc"
+{}
+"#,
+            local_enc_store_block(
+                "local",
+                "/var/lib/lifecontext/blobs-enc",
+                &id1,
+                &pq1,
+                "pq-required"
+            )
+        );
+        let fresh_cfg =
+            Config::from_toml_and_secrets(&fresh_local_enc, local_enc_test_secrets(&["local"]))?;
+        assert_eq!(fresh_cfg.files.default_store.as_str(), "local");
+        assert!(fresh_cfg.files.legacy_cas_store().is_none());
+        let local_name = StoreName::try_new("local")?;
+        let default_store_cfg = fresh_cfg
+            .files
+            .default_store_config()
+            .context("default store")?;
+        assert!(matches!(default_store_cfg, StoreConfig::LocalEncrypted(_)));
+        assert!(default_store_cfg.encryption().is_some());
+        assert_eq!(
+            default_store_cfg.local_root(),
+            Some(Path::new("/var/lib/lifecontext/blobs-enc"))
+        );
+        assert!(!default_store_cfg.uses_legacy_cas());
+        assert!(default_store_cfg.is_encrypted());
+        assert!(default_store_cfg.is_writable());
+        assert!(!default_store_cfg.supports_resumable_uploads());
+        assert!(fresh_cfg.files.local_encrypted_store(&local_name).is_some());
+        assert!(fresh_cfg.files.s3_store(&local_name).is_none());
+        assert!(fresh_cfg.files.s3_store_names().is_empty());
+        assert_eq!(
+            fresh_cfg.files.encrypted_store_names(),
+            vec![local_name.clone()]
+        );
+
+        // 2. Mixed deployment: 1 LocalCas + 2 LocalEncrypted (1 writable + 1 legacy-read-only) + 1 S3Encrypted
+        let mixed_toml = format!(
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com"
+client_id = "lc"
+
+[files]
+default_store = "enc_a"
+
+[files.stores.local]
+type = "local"
+blob_dir = "/tmp/lc-mixed-cas"
+{}
+{}
+{}
+"#,
+            local_enc_store_block("enc_a", "/tmp/lc-mixed-enc-a", &id1, &pq1, "pq-required"),
+            local_enc_store_block(
+                "enc_ro",
+                "/tmp/lc-mixed-enc-ro",
+                &id2,
+                &classical,
+                "legacy-read-only"
+            ),
+            s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id3, &pq2),
+        );
+        let mut secrets = s3_test_secrets(&["myb2"]);
+        for name in ["enc_a", "enc_ro"] {
+            secrets.store_secrets.insert(
+                StoreName::try_new(name)?,
+                StoreSecrets {
+                    s3: None,
+                    identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+                    identities_path: None,
+                },
+            );
+        }
+        let cfg = Config::from_toml_and_secrets(&mixed_toml, secrets)?;
+        assert_eq!(cfg.files.stores.len(), 4);
+
+        let local_cas = cfg
+            .files
+            .store(&StoreName::try_new("local")?)
+            .context("local")?;
+        assert!(local_cas.uses_legacy_cas());
+        assert!(!local_cas.is_encrypted());
+        assert!(local_cas.is_writable());
+        assert!(!local_cas.supports_resumable_uploads());
+        assert_eq!(local_cas.local_root(), Some(Path::new("/tmp/lc-mixed-cas")));
+        assert!(local_cas.encryption().is_none());
+
+        let enc_ro = cfg
+            .files
+            .store(&StoreName::try_new("enc_ro")?)
+            .context("enc_ro")?;
+        assert!(!enc_ro.uses_legacy_cas());
+        assert!(enc_ro.is_encrypted());
+        assert!(!enc_ro.is_writable());
+        assert!(!enc_ro.supports_resumable_uploads());
+
+        let s3 = cfg
+            .files
+            .store(&StoreName::try_new("myb2")?)
+            .context("myb2")?;
+        assert!(!s3.uses_legacy_cas());
+        assert!(s3.is_encrypted());
+        assert!(s3.is_writable());
+        assert!(s3.supports_resumable_uploads());
+        assert!(s3.local_root().is_none());
+
+        let local_list: Vec<(&str, &Path, bool)> = cfg
+            .files
+            .local_stores()
+            .map(|(n, p, enc)| (n.as_str(), p, enc))
+            .collect();
+        assert_eq!(
+            local_list,
+            vec![
+                ("enc_a", Path::new("/tmp/lc-mixed-enc-a"), true),
+                ("enc_ro", Path::new("/tmp/lc-mixed-enc-ro"), true),
+                ("local", Path::new("/tmp/lc-mixed-cas"), false),
+            ]
+        );
+        let enc_store_names = cfg.files.encrypted_store_names();
+        let enc_names: Vec<&str> = enc_store_names.iter().map(StoreName::as_str).collect();
+        assert_eq!(enc_names, vec!["enc_a", "enc_ro", "myb2"]);
+        assert_eq!(cfg.files.s3_store_names().len(), 1);
+        assert_eq!(cfg.files.local_encrypted_store_names().len(), 2);
+
+        // 3. Reject legacy-read-only LocalEncrypted as default_store
+        let ro_default = format!(
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com"
+client_id = "lc"
+[files]
+default_store = "enc_ro"
+{}
+"#,
+            local_enc_store_block(
+                "enc_ro",
+                "/tmp/lc-ro-default",
+                &id4,
+                &classical,
+                "legacy-read-only"
+            )
+        );
+        assert!(
+            Config::from_toml_and_secrets(&ro_default, local_enc_test_secrets(&["enc_ro"]))
+                .err()
+                .is_some_and(|e| e.to_string().contains("legacy-read-only"))
+        );
+
+        Ok(())
+    }
+
+    fn wrap_files_toml(files_body: &str) -> String {
+        format!(
+            "[server]\npublic_base_url = \"https://ctx.example.com\"\n\
+             [auth.provider]\nid = \"rauthy\"\nissuer = \"https://id.example.com\"\nclient_id = \"lc\"\n{files_body}\n"
+        )
+    }
+
+    fn local_enc_toml(
+        store_name: &str,
+        blob_dir: &str,
+        sid: &str,
+        recipient: &str,
+        policy: &str,
+    ) -> String {
+        wrap_files_toml(&format!(
+            "[files]\ndefault_store = \"{store_name}\"\n{}",
+            local_enc_store_block(store_name, blob_dir, sid, recipient, policy)
+        ))
+    }
+
+    #[test]
+    fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> anyhow::Result<()>
+    {
+        let pq = crate::validated::test_pq_age_recipient(61);
+        let sid = StoreId::now_v7().to_string();
+        let commitment = "0123456789abcdef".repeat(4);
+
+        let cases: [(&str, String, RuntimeSecrets, Option<&str>); 6] = [
+            (
+                "encryption.mode = none",
+                wrap_files_toml(&format!(
+                    "[files]\ndefault_store = \"local_enc\"\n\
+                     [files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"/tmp/lc-mode-none\"\n\
+                     [files.stores.local_enc.encryption]\nmode = \"none\"\nrecipients = [\"{pq}\"]"
+                )),
+                local_enc_test_secrets(&["local_enc"]),
+                None,
+            ),
+            (
+                "missing encryption.mode",
+                wrap_files_toml(&format!(
+                    "[files]\ndefault_store = \"local_enc\"\n\
+                     [files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"/tmp/lc-no-mode\"\n\
+                     [files.stores.local_enc.encryption]\nstore_id = \"{sid}\"\nactive_gen = 1\n\
+                     min_next_gen = 2\ngenerations = [{{ id = 1, commitment = \"{commitment}\" }}]\n\
+                     recipients = [\"{pq}\"]"
+                )),
+                local_enc_test_secrets(&["local_enc"]),
+                None,
+            ),
+            (
+                "relative blob_dir",
+                local_enc_toml("local_enc", "relative/blobs-enc", &sid, &pq, "pq-required"),
+                local_enc_test_secrets(&["local_enc"]),
+                Some("absolute path"),
+            ),
+            (
+                "missing blob_dir",
+                wrap_files_toml(&format!(
+                    "[files]\ndefault_store = \"local_enc\"\n\
+                     [files.stores.local_enc]\ntype = \"local\"\n\
+                     [files.stores.local_enc.encryption]\nmode = \"encrypted\"\nstore_id = \"{sid}\"\n\
+                     active_gen = 1\nmin_next_gen = 2\n\
+                     generations = [{{ id = 1, commitment = \"{commitment}\" }}]\n\
+                     recipients = [\"{pq}\"]"
+                )),
+                local_enc_test_secrets(&["local_enc"]),
+                Some("blob_dir is required"),
+            ),
+            (
+                "max_blob_bytes LCB2 overflow",
+                wrap_files_toml(&format!(
+                    "[files]\ndefault_store = \"local_enc\"\nmax_blob_bytes = 9223372036854775807\n{}",
+                    local_enc_store_block(
+                        "local_enc",
+                        "/tmp/lc-overflow",
+                        &sid,
+                        &pq,
+                        "pq-required"
+                    )
+                )),
+                local_enc_test_secrets(&["local_enc"]),
+                Some("LCB2 maximum"),
+            ),
+            (
+                "missing age identities in strict mode",
+                local_enc_toml("local_enc", "/tmp/lc-missing-id", &sid, &pq, "pq-required"),
+                minimal_secrets(),
+                Some("missing age private identities"),
+            ),
+        ];
+
+        for (label, toml, secrets, expected_substr) in cases {
+            let err = Config::from_toml_and_secrets(&toml, secrets)
+                .err()
+                .with_context(|| format!("expected rejection for {label}"))?;
+            if let Some(substr) = expected_substr {
+                assert!(
+                    err.to_string().contains(substr),
+                    "case {label}: expected {substr:?} in {err}"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<()> {
+        let pq = crate::validated::test_pq_age_recipient(71);
+        let id_a = StoreId::now_v7().to_string();
+        let id_b = StoreId::now_v7().to_string();
+
+        let two_local_toml = |dir_a: &str, id1: &str, dir_b: &str, id2: &str| {
+            wrap_files_toml(&format!(
+                "[files]\ndefault_store = \"enc_a\"\n{}\n{}",
+                local_enc_store_block("enc_a", dir_a, id1, &pq, "pq-required"),
+                local_enc_store_block("enc_b", dir_b, id2, &pq, "pq-required"),
+            ))
+        };
+
+        // 1. Duplicate store_id across LocalEncrypted + S3Encrypted rejected
+        let dup_cross = wrap_files_toml(&format!(
+            "[files]\ndefault_store = \"local_enc\"\n{}\n{}",
+            local_enc_store_block("local_enc", "/tmp/lc-dup-local", &id_a, &pq, "pq-required"),
+            s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id_a, &pq),
+        ));
+        let mut secrets = s3_test_secrets(&["myb2"]);
+        secrets.store_secrets.insert(
+            StoreName::try_new("local_enc")?,
+            StoreSecrets {
+                s3: None,
+                identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+                identities_path: None,
+            },
+        );
+        assert!(
+            Config::from_toml_and_secrets(&dup_cross, secrets)
+                .err()
+                .is_some_and(|e| e.to_string().contains("duplicate encryption.store_id"))
+        );
+
+        // 2. Duplicate store_id across two LocalEncrypted stores rejected
+        let dup_local = two_local_toml("/tmp/lc-dup-a", &id_a, "/tmp/lc-dup-b", &id_a);
+        assert!(
+            Config::from_toml_and_secrets(&dup_local, local_enc_test_secrets(&["enc_a", "enc_b"]))
+                .err()
+                .is_some_and(|e| e.to_string().contains("duplicate encryption.store_id"))
+        );
+
+        // 3. Lexical normalization: equal, trailing slash, .., and nested paths rejected; sibling allowed
+        for (dir_a, dir_b, allowed) in [
+            ("/tmp/lc-ov-same", "/tmp/lc-ov-same/", false),
+            ("/tmp/lc-ov-dot/./x/../y", "/tmp/lc-ov-dot/y", false),
+            ("/tmp/lc-ov-parent", "/tmp/lc-ov-parent/child", false),
+            ("/tmp/lc-ov-parent/child", "/tmp/lc-ov-parent", false),
+            ("/tmp/lc-ov-sib", "/tmp/lc-ov-sib2", true),
+        ] {
+            let toml = two_local_toml(dir_a, &id_a, dir_b, &id_b);
+            let res =
+                Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"]));
+            assert_eq!(
+                res.is_ok(),
+                allowed,
+                "unexpected overlap result for ({dir_a}, {dir_b}): {res:?}"
+            );
+        }
+
+        // 4. LocalCas + LocalEncrypted overlap rejected (equal & nested)
+        let cas_overlap = wrap_files_toml(&format!(
+            "[files]\ndefault_store = \"local_enc\"\n\
+             [files.stores.local]\ntype = \"local\"\nblob_dir = \"/tmp/lc-cas-root\"\n{}",
+            local_enc_store_block(
+                "local_enc",
+                "/tmp/lc-cas-root/encrypted",
+                &id_a,
+                &pq,
+                "pq-required"
+            ),
+        ));
+        assert!(
+            Config::from_toml_and_secrets(&cas_overlap, local_enc_test_secrets(&["local_enc"]))
+                .err()
+                .is_some_and(|e| e.to_string().contains("equal or nested blob_dir"))
+        );
+
+        // 5. Deepest-existing-ancestor canonicalization through a symlinked parent detects overlap
+        //    even when the leaf store directories do NOT exist yet (pre-`keys init`).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let base = std::env::temp_dir().join(format!("lc-stage1-sym-{}", uuid::Uuid::now_v7()));
+            let real_parent = base.join("real");
+            let link_parent = base.join("link");
+            fs::create_dir_all(&real_parent)?;
+            symlink(&real_parent, &link_parent)?;
+
+            let path_a = real_parent.join("not-created-yet");
+            let path_b = link_parent.join("not-created-yet").join("nested");
+            let toml = two_local_toml(
+                &path_a.display().to_string(),
+                &id_a,
+                &path_b.display().to_string(),
+                &id_b,
+            );
+            let res =
+                Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"]));
+            let _ = fs::remove_dir_all(&base);
+            assert!(
+                res.err()
+                    .is_some_and(|e| e.to_string().contains("equal or nested blob_dir")),
+                "symlinked ancestor overlap must be caught pre-init"
+            );
+        }
+
+        // 6. Case sensitivity helper check
+        assert!(local_paths_overlap_with_case(
+            Path::new("/Var/Lib/Blobs"),
+            Path::new("/var/lib/blobs/sub"),
+            true
+        ));
+        assert!(!local_paths_overlap_with_case(
+            Path::new("/Var/Lib/Blobs"),
+            Path::new("/var/lib/blobs/sub"),
+            false
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_loaders()
+    -> anyhow::Result<()> {
+        let local_enc = StoreName::try_new("local_enc")?;
+        let myb2 = StoreName::try_new("myb2")?;
+        let pq = crate::validated::test_pq_age_recipient(81);
+        let id_local = StoreId::now_v7().to_string();
+        let id_s3 = StoreId::now_v7().to_string();
+
+        let env_map: HashMap<&str, &str> = HashMap::from([
+            // Single-S3 fallback MUST still apply to myb2 even when local_enc is also encrypted!
+            ("LIFECONTEXT_S3_ACCESS_KEY_ID", "AKIA-SINGLE-S3"),
+            ("LIFECONTEXT_S3_SECRET_ACCESS_KEY", "SK-SINGLE-S3"),
+            // Per-store identity for local_enc overrides shared LIFECONTEXT_BLOBS_IDENTITIES
+            (
+                "LIFECONTEXT_STORE_LOCAL_ENC_IDENTITIES_FILE",
+                "/sec/local_id",
+            ),
+            ("LIFECONTEXT_BLOBS_IDENTITIES_FILE", "/sec/shared_id"),
+        ]);
+        let files_map: HashMap<&str, &str> = HashMap::from([
+            ("/sec/local_id", "AGE-SECRET-KEY-PQ-1LOCALONLY\n"),
+            ("/sec/shared_id", "AGE-SECRET-KEY-PQ-1SHARED\n"),
+        ]);
+        let lookup = |k: &str| env_map.get(k).map(|v| (*v).to_string());
+        let read_f = |p: &str| {
+            files_map
+                .get(p)
+                .map(|v| (*v).to_string())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
+        };
+
+        let resolved = resolve_all_store_secrets(
+            std::slice::from_ref(&myb2),
+            &[local_enc.clone(), myb2.clone()],
+            lookup,
+            read_f,
+        )?;
+        let local_sec = resolved.get(&local_enc).context("local_enc secrets")?;
+        assert!(
+            local_sec.s3.is_none(),
+            "LocalEncrypted must never receive S3 credentials"
+        );
+        assert_eq!(
+            local_sec
+                .identities
+                .as_ref()
+                .map(ExposeSecret::expose_secret),
+            Some("AGE-SECRET-KEY-PQ-1LOCALONLY")
+        );
+        assert_eq!(
+            local_sec.identities_path,
+            Some(PathBuf::from("/sec/local_id"))
+        );
+
+        let s3_sec = resolved.get(&myb2).context("myb2 secrets")?;
+        let s3_creds = s3_sec
+            .s3
+            .as_ref()
+            .context("single-S3 fallback must still work with LocalEncrypted present")?;
+        assert_eq!(s3_creds.access_key_id.expose_secret(), "AKIA-SINGLE-S3");
+        assert_eq!(
+            s3_sec.identities.as_ref().map(ExposeSecret::expose_secret),
+            Some("AGE-SECRET-KEY-PQ-1SHARED")
+        );
+
+        // Full TOML with 1 LocalEncrypted + 1 S3Encrypted
+        let strict_toml = wrap_files_toml(&format!(
+            "[files]\ndefault_store = \"local_enc\"\n{}\n{}",
+            local_enc_store_block(
+                "local_enc",
+                "/tmp/lc-cli-enc",
+                &id_local,
+                &pq,
+                "pq-required"
+            ),
+            s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id_s3, &pq),
+        ));
+
+        let deny_read = |_p: &str| {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "must not read",
+            ))
+        };
+
+        // blobs CLI with require_identities=false (gc-blobs) succeeds without reading any identity files
+        let gc_cfg = Config::from_toml_for_blobs_cli_with_env(
+            &strict_toml,
+            "postgres://context@localhost/context",
+            false,
+            None,
+            lookup,
+            deny_read,
+        )?;
+        assert!(gc_cfg.secrets.store_identities(&local_enc).is_none());
+        assert!(gc_cfg.secrets.store_identities(&myb2).is_none());
+        assert!(gc_cfg.secrets.s3_credentials(&myb2).is_some());
+
+        // blobs CLI with require_identities=true loads identities for BOTH local_enc and myb2
+        let verify_cfg = Config::from_toml_for_blobs_cli_with_env(
+            &strict_toml,
+            "postgres://context@localhost/context",
+            true,
+            None,
+            lookup,
+            read_f,
+        )?;
+        assert_eq!(
+            verify_cfg
+                .secrets
+                .store_identities(&local_enc)
+                .map(ExposeSecret::expose_secret),
+            Some("AGE-SECRET-KEY-PQ-1LOCALONLY")
+        );
+        assert_eq!(
+            verify_cfg
+                .secrets
+                .store_identities(&myb2)
+                .map(ExposeSecret::expose_secret),
+            Some("AGE-SECRET-KEY-PQ-1SHARED")
+        );
+
+        // Unified strict CLI loader for LocalEncrypted (no S3 creds needed)
+        let local_cli = Config::from_toml_for_encrypted_cli_with_env(
+            &strict_toml,
+            &local_enc,
+            true,
+            lookup,
+            read_f,
+        )?;
+        assert!(matches!(
+            local_cli.target,
+            EncryptedStoreCliTarget::Local(_)
+        ));
+        assert_eq!(
+            local_cli
+                .identities
+                .as_ref()
+                .map(ExposeSecret::expose_secret),
+            Some("AGE-SECRET-KEY-PQ-1LOCALONLY")
+        );
+
+        // Unified strict CLI loader with load_identities=false never touches identity files
+        let local_cli_no_id = Config::from_toml_for_encrypted_cli_with_env(
+            &strict_toml,
+            &local_enc,
+            false,
+            lookup,
+            deny_read,
+        )?;
+        assert!(local_cli_no_id.identities.is_none());
+        assert!(local_cli_no_id.identities_path.is_none());
+
+        // Unified strict CLI loader for S3Encrypted (single-S3 fallback still works!)
+        let s3_cli = Config::from_toml_for_encrypted_cli_with_env(
+            &strict_toml,
+            &myb2,
+            true,
+            lookup,
+            read_f,
+        )?;
+        assert!(matches!(s3_cli.target, EncryptedStoreCliTarget::S3 { .. }));
+
+        // Pre-init LocalEncrypted bootstrap loader for `keys init` and `keys inspect` and `local-qualify`
+        let pre_init_toml = format!(
+            "[files]\ndefault_store = \"local_enc\"\n\
+             [files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"/tmp/lc-pre-init-enc\"\n\
+             [files.stores.local_enc.encryption]\nmode = \"encrypted\"\n\
+             recipient_policy = \"pq-required\"\nrecipients = [\"{pq}\"]\n"
+        );
+        let no_files = |_: &str| Err(io::Error::new(io::ErrorKind::NotFound, "no files"));
+        let init_bundle = Config::from_toml_for_encrypted_keys_init_with_env(
+            &pre_init_toml,
+            &local_enc,
+            |_| None,
+            no_files,
+        )?;
+        assert!(matches!(
+            init_bundle.target,
+            EncryptedStoreCliTarget::Local(_)
+        ));
+        assert!(init_bundle.target.encryption().store_id.is_none());
+
+        let inspect_bundle = Config::from_toml_for_encrypted_inspect_with_env(
+            &pre_init_toml,
+            &local_enc,
+            |_| None,
+            no_files,
+        )?;
+        assert!(matches!(
+            inspect_bundle.target,
+            EncryptedStoreCliTarget::Local(_)
+        ));
+
+        let qual = Config::from_toml_for_local_qualify(&pre_init_toml, &local_enc)?;
+        assert!(qual.is_encrypted);
+        assert_eq!(qual.blob_dir, PathBuf::from("/tmp/lc-pre-init-enc"));
+
+        // local-qualify rejects S3 store
+        assert!(Config::from_toml_for_local_qualify(&strict_toml, &myb2).is_err());
+
+        // files-only strict loader works without any secrets
+        let files_only = Config::from_toml_files_only(&strict_toml)?;
+        assert_eq!(files_only.encrypted_store_names().len(), 2);
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks()
+    -> anyhow::Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let base = std::env::temp_dir().join(format!("lc-prereq-r007-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&base)?;
+
+        let pq = crate::validated::test_pq_age_recipient(91);
+        let sid = StoreId::now_v7().to_string();
+
+        // 1. LocalCas with real or dangling symlink `.lifecontext-store`, `keys`, or `blobs`
+        //    MUST fail closed BEFORE any directory creation or chmod!
+        for sentinel in [".lifecontext-store", "keys", "blobs"] {
+            for dangling in [false, true] {
+                let cas_dir = base.join(format!("cas-{sentinel}-{dangling}"));
+                fs::create_dir_all(&cas_dir)?;
+                // Intentionally set 0755 so we can verify verify_runtime_prereqs does NOT chmod it!
+                fs::set_permissions(&cas_dir, fs::Permissions::from_mode(0o755))?;
+                let entry = cas_dir.join(sentinel);
+                if dangling {
+                    symlink(base.join("does-not-exist-target"), &entry)?;
+                } else if sentinel == ".lifecontext-store" {
+                    fs::write(&entry, "{}")?;
+                } else {
+                    fs::create_dir_all(&entry)?;
+                }
+
+                let toml =
+                    wrap_files_toml(&format!("[files]\nblob_dir = \"{}\"", cas_dir.display()));
+                let cfg = Config::from_toml_and_secrets(&toml, minimal_secrets())?;
+                let err = cfg
+                    .verify_runtime_prereqs()
+                    .err()
+                    .context("LocalCas downgrade sentinel must fail closed")?;
+                assert!(
+                    err.to_string().contains("encrypted-store entry"),
+                    "unexpected error for {sentinel} (dangling={dangling}): {err}"
+                );
+                // Verify ZERO mutations occurred: no sha256/, no .tmp/, mode still 0755!
+                assert!(!cas_dir.join("sha256").exists());
+                assert!(!cas_dir.join(".tmp").exists());
+                assert_eq!(
+                    fs::metadata(&cas_dir)?.permissions().mode() & 0o777,
+                    0o755,
+                    "pre-mutation check must fail BEFORE chmod"
+                );
+            }
+        }
+
+        // 2. LocalEncrypted pointing to nonexistent directory fails closed and never creates it
+        let missing_enc = base.join("missing-enc-root");
+        let cfg_missing = Config::from_toml_and_secrets(
+            &local_enc_toml(
+                "local_enc",
+                &missing_enc.display().to_string(),
+                &sid,
+                &pq,
+                "pq-required",
+            ),
+            local_enc_test_secrets(&["local_enc"]),
+        )?;
+        assert!(
+            cfg_missing
+                .verify_runtime_prereqs()
+                .err()
+                .is_some_and(|e| e.to_string().contains("does not exist"))
+        );
+        assert!(
+            !missing_enc.exists(),
+            "serve must never auto-create LocalEncrypted root"
+        );
+
+        // 3. LocalEncrypted missing `.lifecontext-store` fails closed without creating marker
+        let uninit_enc = base.join("uninit-enc-root");
+        fs::create_dir_all(&uninit_enc)?;
+        fs::set_permissions(&uninit_enc, fs::Permissions::from_mode(0o700))?;
+        let cfg_uninit = Config::from_toml_and_secrets(
+            &local_enc_toml(
+                "local_enc",
+                &uninit_enc.display().to_string(),
+                &sid,
+                &pq,
+                "pq-required",
+            ),
+            local_enc_test_secrets(&["local_enc"]),
+        )?;
+        assert!(
+            cfg_uninit
+                .verify_runtime_prereqs()
+                .err()
+                .is_some_and(|e| e.to_string().contains(".lifecontext-store"))
+        );
+        assert!(!uninit_enc.join(".lifecontext-store").exists());
+
+        // 4. LocalEncrypted containing `sha256` (both real dir and dangling symlink) fails closed
+        for dangling in [false, true] {
+            let enc_with_sha = base.join(format!("enc-with-sha-{dangling}"));
+            fs::create_dir_all(&enc_with_sha)?;
+            fs::set_permissions(&enc_with_sha, fs::Permissions::from_mode(0o700))?;
+            let marker = enc_with_sha.join(".lifecontext-store");
+            fs::write(&marker, "{}")?;
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
+            if dangling {
+                symlink(base.join("missing-sha-target"), enc_with_sha.join("sha256"))?;
+            } else {
+                fs::create_dir_all(enc_with_sha.join("sha256"))?;
+            }
+            let cfg = Config::from_toml_and_secrets(
+                &local_enc_toml(
+                    "local_enc",
+                    &enc_with_sha.display().to_string(),
+                    &sid,
+                    &pq,
+                    "pq-required",
+                ),
+                local_enc_test_secrets(&["local_enc"]),
+            )?;
+            assert!(
+                cfg.verify_runtime_prereqs()
+                    .err()
+                    .is_some_and(|e| e.to_string().contains("sha256")),
+                "LocalEncrypted with sha256 (dangling={dangling}) must fail closed"
+            );
+        }
+
+        // 5. Properly initialized LocalEncrypted (0700 root, 0600 marker, 0400 identity file) passes,
+        //    and overly permissive identity file (0644) fails!
+        let valid_enc = base.join("valid-enc-root");
+        fs::create_dir_all(&valid_enc)?;
+        fs::set_permissions(&valid_enc, fs::Permissions::from_mode(0o700))?;
+        let marker = valid_enc.join(".lifecontext-store");
+        fs::write(&marker, "{}")?;
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
+        let id_file = base.join("local-identities.key");
+        fs::write(&id_file, "AGE-SECRET-KEY-PQ-1TEST")?;
+        fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?;
+
+        let valid_toml = local_enc_toml(
+            "local_enc",
+            &valid_enc.display().to_string(),
+            &sid,
+            &pq,
+            "pq-required",
+        );
+        let mut sec = minimal_secrets();
+        sec.store_secrets.insert(
+            StoreName::try_new("local_enc")?,
+            StoreSecrets {
+                s3: None,
+                identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+                identities_path: Some(id_file.clone()),
+            },
+        );
+        let cfg_valid = Config::from_toml_and_secrets(&valid_toml, sec)?;
+        assert!(
+            cfg_valid
+                .verify_runtime_prereqs()
+                .err()
+                .is_some_and(|e| e.to_string().contains("age identities file"))
+        );
+
+        fs::set_permissions(&id_file, fs::Permissions::from_mode(0o400))?;
+        cfg_valid.verify_runtime_prereqs()?;
+        // Confirm verify_runtime_prereqs did NOT create sha256/ inside LocalEncrypted
+        assert!(!valid_enc.join("sha256").exists());
+
+        // 6. Symlinked LocalEncrypted root fails closed
+        let sym_root = base.join("sym-enc-root");
+        symlink(&valid_enc, &sym_root)?;
+        let cfg_sym = Config::from_toml_and_secrets(
+            &local_enc_toml(
+                "local_enc",
+                &sym_root.display().to_string(),
+                &sid,
+                &pq,
+                "pq-required",
+            ),
+            local_enc_test_secrets(&["local_enc"]),
+        )?;
+        assert!(
+            cfg_sym
+                .verify_runtime_prereqs()
+                .err()
+                .is_some_and(|e| e.to_string().contains("must not be a symlink"))
+        );
+
+        let _ = fs::remove_dir_all(&base);
         Ok(())
     }
 }

@@ -27,7 +27,9 @@ use lifecontext_core::types::{
     MintUploadRequest, UploadTarget,
 };
 use lifecontext_core::validated::{AuthScope, EffectiveScopes};
-use lifecontext_files::{DirectUploadRequest, store_direct_upload};
+use lifecontext_files::{
+    DirectUploadRequest, StoreRegistry, store_direct_upload, store_direct_upload_with_registry,
+};
 use lifecontext_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
     SourceConfig, SourceKind, SyncMode, dismiss_triage_key_with_audit, get_user_source,
@@ -79,6 +81,7 @@ pub struct ToolDeps {
     pub pools: DbPools,
     pub caps: Arc<dyn CapabilityStore>,
     pub blobs: Arc<dyn BlobStore>,
+    pub registry: Option<Arc<StoreRegistry>>,
     pub sources: Option<Arc<SourcesState>>,
 }
 
@@ -2137,23 +2140,22 @@ pub async fn upload_file(
         max_direct_bytes,
     )?;
 
-    let uploaded = store_direct_upload(
-        &deps.pools,
-        &deps.blobs,
-        &deps.config.files,
-        auth,
-        DirectUploadRequest {
-            item_id,
-            filename,
-            bytes,
-            mime_type,
-            is_text,
-            description,
-            replace_file_id,
-            reason,
-        },
-    )
-    .await?;
+    let req = DirectUploadRequest {
+        item_id,
+        filename,
+        bytes,
+        mime_type,
+        is_text,
+        description,
+        replace_file_id,
+        reason,
+    };
+    let uploaded = if let Some(ref registry) = deps.registry {
+        store_direct_upload_with_registry(&deps.pools, registry, &deps.config.files, auth, req)
+            .await?
+    } else {
+        store_direct_upload(&deps.pools, &deps.blobs, &deps.config.files, auth, req).await?
+    };
 
     let output = UploadFileOutput {
         file: uploaded.to_file_link_info(),
@@ -4210,6 +4212,7 @@ blob_dir = "{}"
                 pools,
                 caps,
                 blobs,
+                registry: None,
                 sources: None,
             },
             blob_dir,

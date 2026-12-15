@@ -235,6 +235,28 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         ))
         .with_state(state.clone());
 
+    // Single-shot attachment upload fallback route (RFC 0008 Section 6.4):
+    // Bounded route-scoped body limit (`max_blob_bytes + 256 KiB` framing headroom) PLUS
+    // exact `max_blob_bytes` file-byte enforcement inside the streaming multipart handler.
+    let single_shot_upload_api = Router::new()
+        .route(
+            "/api/content/items/{id}/files",
+            post(content::post_api_content_item_file_upload),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_web_session_middleware,
+        ))
+        .layer(DefaultBodyLimit::max(content::single_shot_body_limit(
+            state.config.files.max_blob_bytes,
+        )))
+        .layer(ConcurrencyLimitLayer::new(16))
+        .layer(middleware::from_fn_with_state(
+            part_timeout,
+            single_shot_timeout_middleware,
+        ))
+        .with_state(state.clone());
+
     // Authenticated metadata, content preview, & auth management API routes reject
     // unauthenticated requests BEFORE Axum reads JSON payloads (blocks slow-body DoS on /api/*).
     let auth_api = Router::new()
@@ -392,6 +414,7 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         .merge(content_files_api)
         .merge(multipart_control_api)
         .merge(multipart_part_api)
+        .merge(single_shot_upload_api)
         .merge(slow_api)
 }
 
@@ -1003,8 +1026,23 @@ struct AuthProvidersResponse {
 #[derive(Debug, Serialize)]
 struct UploadCapabilitiesView {
     multipart_enabled: bool,
+    single_shot_enabled: bool,
     upload_cutoff_bytes: u64,
     max_blob_bytes: u64,
+}
+
+fn build_upload_capabilities(state: &SourcesState) -> UploadCapabilitiesView {
+    let single_shot_enabled = state
+        .config
+        .files
+        .default_store_config()
+        .is_some_and(|s| s.is_writable());
+    UploadCapabilitiesView {
+        multipart_enabled: state.multipart.is_s3_default_store(),
+        single_shot_enabled,
+        upload_cutoff_bytes: state.multipart.default_upload_cutoff_bytes(),
+        max_blob_bytes: state.config.files.max_blob_bytes,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1786,11 +1824,7 @@ async fn get_api_me(State(state): State<Arc<SourcesState>>, headers: HeaderMap) 
             target_space: db_user.username.as_str().to_string(),
             csrf_token: session.csrf_token,
             oidc_display_name,
-            uploads: UploadCapabilitiesView {
-                multipart_enabled: state.multipart.is_s3_default_store(),
-                upload_cutoff_bytes: state.multipart.default_upload_cutoff_bytes(),
-                max_blob_bytes: state.config.files.max_blob_bytes,
-            },
+            uploads: build_upload_capabilities(&state),
             defaults,
             sources,
         },
@@ -3615,6 +3649,21 @@ fn api_reauth_error(
     )
 }
 
+async fn single_shot_timeout_middleware(
+    State(timeout): State<Duration>,
+    req: Request,
+    next: Next,
+) -> Response {
+    match tokio::time::timeout(timeout, next.run(req)).await {
+        Ok(resp) => resp,
+        Err(_) => api_error_with_code(
+            StatusCode::REQUEST_TIMEOUT,
+            "request_timeout",
+            "Upload request timed out before completion.",
+        ),
+    }
+}
+
 fn mcp_error_code_slug(code: McpErrorCode) -> &'static str {
     match code {
         McpErrorCode::NotFound => "not_found",
@@ -3712,6 +3761,28 @@ fn redirect_with_err(err: &str) -> Response {
         .append_pair("err", err)
         .finish();
     redirect_see_other(&format!("/?{encoded}"))
+}
+
+#[cfg(test)]
+pub(crate) fn assert_no_store_headers(headers: &HeaderMap) {
+    assert_eq!(
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        headers
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        headers
+            .get(header::REFERRER_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
 }
 
 #[cfg(test)]
@@ -5346,6 +5417,240 @@ blob_dir = "/tmp/lifecontext-console-multi-test"
         assert_eq!(me_json["authenticated"], false);
         assert_eq!(me_json["allow_secrets"], false);
         assert_eq!(me_json["oidc_display_name"], "Rauthy");
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn single_shot_upload_route_auth_csrf_same_origin_and_capabilities() -> anyhow::Result<()>
+    {
+        use axum::body::{Body, to_bytes};
+        use lifecontext_core::config::{
+            EncryptionMode, LocalEncryptedConfig, RecipientPolicy, StoreConfig,
+            StoreEncryptionConfig,
+        };
+        use lifecontext_core::validated::{StoreId, StoreName, Username};
+        use sqlx::postgres::PgPoolOptions;
+        use tower::ServiceExt as _;
+
+        lifecontext_sources::imap::install_default_crypto_provider();
+
+        let cfg = Arc::new(test_config()?);
+        let lazy_pool =
+            PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
+        let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
+        let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
+        let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
+        let sem = Arc::new(Semaphore::new(4));
+        let state = Arc::new(SourcesState {
+            config: cfg.clone(),
+            pools: pools.clone(),
+            oauth: oauth.clone(),
+            sync: None,
+            drafts: None,
+            blobs: blobs.clone(),
+            transfer_semaphore: sem.clone(),
+            multipart: Arc::new(MultipartUploadService::new(
+                cfg.clone(),
+                pools.clone(),
+                None,
+                sem.clone(),
+            )),
+        });
+
+        // 1. UploadCapabilitiesView reports single_shot_enabled = true on writable local store.
+        let caps = build_upload_capabilities(&state);
+        assert!(!caps.multipart_enabled);
+        assert!(caps.single_shot_enabled);
+        let caps_json = serde_json::to_value(&caps)?;
+        assert_eq!(caps_json["multipart_enabled"], false);
+        assert_eq!(caps_json["single_shot_enabled"], true);
+        assert_eq!(caps_json["max_blob_bytes"], cfg.files.max_blob_bytes);
+
+        // Read-only default store disables single_shot_enabled.
+        let mut ro_cfg = (*cfg).clone();
+        let ro_name = StoreName::try_new("local_ro")?;
+        ro_cfg.files.default_store = ro_name.clone();
+        ro_cfg.files.stores.insert(
+            ro_name,
+            StoreConfig::LocalEncrypted(Box::new(LocalEncryptedConfig {
+                blob_dir: std::path::PathBuf::from("/tmp/lc-ro-store"),
+                encryption: StoreEncryptionConfig {
+                    mode: EncryptionMode::Encrypted,
+                    recipient_policy: RecipientPolicy::LegacyReadOnly,
+                    recipients: vec![],
+                    store_id: Some(StoreId::now_v7()),
+                    active_gen: Some(1),
+                    min_next_gen: Some(2),
+                    generations: vec![],
+                },
+            })),
+        );
+        let ro_cfg = Arc::new(ro_cfg);
+        let ro_state = Arc::new(SourcesState {
+            config: ro_cfg.clone(),
+            pools: pools.clone(),
+            oauth,
+            sync: None,
+            drafts: None,
+            blobs,
+            transfer_semaphore: sem.clone(),
+            multipart: Arc::new(MultipartUploadService::new(ro_cfg, pools, None, sem)),
+        });
+        let ro_caps = build_upload_capabilities(&ro_state);
+        assert!(!ro_caps.multipart_enabled);
+        assert!(!ro_caps.single_shot_enabled);
+
+        // 2. Unauthenticated POST /api/content/items/{id}/files (with and without ?replace_file_id)
+        //    fails fast with 401 + security headers + JSON error envelope.
+        let app = router(state.clone());
+        let item_id = Uuid::now_v7();
+        let replace_id = Uuid::now_v7();
+        for uri in [
+            format!("/api/content/items/{item_id}/files"),
+            format!("/api/content/items/{item_id}/files?replace_file_id={replace_id}"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(axum::http::Method::POST)
+                        .uri(&uri)
+                        .header(
+                            header::CONTENT_TYPE,
+                            "multipart/form-data; boundary=----unauth",
+                        )
+                        .body(Body::from("------unauth--\r\n"))?,
+                )
+                .await?;
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+            assert_no_store_headers(resp.headers());
+            let json: serde_json::Value =
+                serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await?)?;
+            assert!(json["error"]["message"].as_str().is_some());
+        }
+
+        // 3. Same-origin & CSRF write guards used by POST /api/content/items/{id}/files.
+        let now = chrono::Utc::now();
+        let fake_session = WebSessionUser {
+            session_id: Uuid::now_v7(),
+            user_id: UserId::from_non_nil(Uuid::now_v7())?,
+            db_role: Username::try_new("alice")?,
+            display_name: "Alice".to_string(),
+            provider_id: Some("rauthy".to_string()),
+            oidc_issuer: "https://id.example.com".to_string(),
+            subject: "sub-alice".to_string(),
+            csrf_token: "csrf-secret-token-123".to_string(),
+            authenticated_at: now,
+            eligibility_checked_at: now,
+            last_seen_at: now,
+            idle_expires_at: now + chrono::Duration::days(7),
+            absolute_expires_at: now + chrono::Duration::days(30),
+        };
+
+        // Cross-origin rejected with 403.
+        let mut cross_headers = HeaderMap::new();
+        cross_headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.example"),
+        );
+        cross_headers.insert(
+            HEADER_CSRF_TOKEN,
+            HeaderValue::from_static("csrf-secret-token-123"),
+        );
+        let Err(err_resp) = check_api_guards(&state, &cross_headers, &fake_session) else {
+            anyhow::bail!("cross-origin request must be rejected");
+        };
+        assert_eq!(err_resp.status(), StatusCode::FORBIDDEN);
+
+        // Same-origin with missing CSRF rejected with 403.
+        let mut no_csrf_headers = HeaderMap::new();
+        no_csrf_headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://ctx.example.com"),
+        );
+        let Err(err_resp) = check_api_guards(&state, &no_csrf_headers, &fake_session) else {
+            anyhow::bail!("missing CSRF token must be rejected");
+        };
+        assert_eq!(err_resp.status(), StatusCode::FORBIDDEN);
+
+        // Same-origin with valid CSRF accepted.
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://ctx.example.com"),
+        );
+        ok_headers.insert(
+            HEADER_CSRF_TOKEN,
+            HeaderValue::from_static("csrf-secret-token-123"),
+        );
+        assert!(check_api_guards(&state, &ok_headers, &fake_session).is_ok());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn single_shot_upload_timeout_returns_console_json_error_envelope() -> anyhow::Result<()>
+    {
+        use axum::body::{Body, to_bytes};
+        use tower::ServiceExt as _;
+
+        async fn slow_upload_handler() -> Response {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            StatusCode::CREATED.into_response()
+        }
+
+        async fn fast_upload_handler() -> Response {
+            api_json(StatusCode::CREATED, &serde_json::json!({ "ok": true }))
+        }
+
+        let app = Router::new()
+            .route("/slow", post(slow_upload_handler))
+            .route("/fast", post(fast_upload_handler))
+            .layer(middleware::from_fn_with_state(
+                Duration::from_millis(25),
+                single_shot_timeout_middleware,
+            ));
+
+        let timeout_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri("/slow")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(timeout_resp.status(), StatusCode::REQUEST_TIMEOUT);
+        assert_no_store_headers(timeout_resp.headers());
+        assert!(
+            timeout_resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.starts_with("application/json"))
+        );
+
+        let body_bytes = to_bytes(timeout_resp.into_body(), 4096).await?;
+        let json: serde_json::Value = serde_json::from_slice(&body_bytes)?;
+        assert_eq!(json["code"], "request_timeout");
+        assert_eq!(json["error"]["code"], "request_timeout");
+        assert!(
+            json["error"]["message"]
+                .as_str()
+                .is_some_and(|m| !m.is_empty()),
+            "408 JSON envelope must include non-empty error.message"
+        );
+
+        let fast_resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri("/fast")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(fast_resp.status(), StatusCode::CREATED);
 
         Ok(())
     }

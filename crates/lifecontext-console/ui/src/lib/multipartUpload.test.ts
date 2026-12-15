@@ -3,19 +3,27 @@ import { describe, it } from 'node:test';
 
 import {
   MULTIPART_STORAGE_KEY,
+  SingleShotUploadError,
+  buildSingleShotFormData,
+  buildSingleShotUploadUrl,
   calculateUploadProgress,
+  canShowAttachmentUploader,
   classifyStatusFailure,
   computeRetryDelayMs,
+  createUploadRunTracker,
   findStoredMultipartSession,
   isLeaseRetryCode,
   isRetryableHttpStatus,
+  isValidUploadedFileResult,
   listStoredMultipartSessionsForItem,
   loadStoredMultipartSessions,
   parseMultipartErrorPayload,
   removeStoredMultipartSession,
+  resolveAttachmentUploadMode,
   saveStoredMultipartSession,
   shouldUseChunkedMultipart,
   slicePartRange,
+  uploadFileSingleShot,
   type StorageLike,
   type StoredMultipartSession,
 } from './multipartUpload.ts';
@@ -171,5 +179,379 @@ describe('multipartUpload retry, framing, and error parsing', () => {
     assert.equal(prog.percent, 46);
     assert.equal(prog.currentPart, 2);
     assert.equal(prog.totalParts, 3);
+  });
+});
+
+describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => {
+  it('resolves upload mode and gates visibility on canUpload, canAccessVault, and capabilities', () => {
+    const s3Caps = {
+      multipart_enabled: true,
+      single_shot_enabled: true,
+      upload_cutoff_bytes: 8 * 1024 * 1024,
+      max_blob_bytes: 5 * 1024 * 1024 * 1024,
+    };
+    const localEncCaps = {
+      multipart_enabled: false,
+      single_shot_enabled: true,
+      upload_cutoff_bytes: 8 * 1024 * 1024,
+      max_blob_bytes: 100 * 1024 * 1024,
+    };
+    const readOnlyCaps = {
+      multipart_enabled: false,
+      single_shot_enabled: false,
+      upload_cutoff_bytes: 8 * 1024 * 1024,
+      max_blob_bytes: 100 * 1024 * 1024,
+    };
+
+    assert.equal(resolveAttachmentUploadMode(s3Caps), 'multipart');
+    assert.equal(resolveAttachmentUploadMode(localEncCaps), 'single_shot');
+    assert.equal(resolveAttachmentUploadMode(readOnlyCaps), 'none');
+    assert.equal(resolveAttachmentUploadMode(null), 'none');
+
+    // Visibility requires canUpload && canAccessVault && (multipart_enabled || single_shot_enabled).
+    assert.equal(canShowAttachmentUploader(true, true, s3Caps), true);
+    assert.equal(canShowAttachmentUploader(true, true, localEncCaps), true);
+    assert.equal(canShowAttachmentUploader(true, false, localEncCaps), false);
+    assert.equal(canShowAttachmentUploader(false, true, localEncCaps), false);
+    assert.equal(canShowAttachmentUploader(true, true, readOnlyCaps), false);
+    assert.equal(canShowAttachmentUploader(true, true, null), false);
+  });
+
+  it('builds single-shot URL and FormData with optional replace_file_id, description, and reason', () => {
+    const itemId = '01950a1b-0000-7000-8000-000000000010';
+    const replaceId = '01950a1b-0000-7000-8000-000000000099';
+
+    assert.equal(
+      buildSingleShotUploadUrl(itemId),
+      `/api/content/items/${itemId}/files`,
+    );
+    assert.equal(
+      buildSingleShotUploadUrl(itemId, `  ${replaceId}  `),
+      `/api/content/items/${itemId}/files?replace_file_id=${replaceId}`,
+    );
+
+    const blob = new Blob(['%PDF-1.4\nhello'], { type: 'application/pdf' });
+    const form = buildSingleShotFormData(blob, 'scan.pdf', {
+      description: '  Receipt  ',
+      reason: '  ',
+    });
+    assert.equal(form.has('file'), true);
+    assert.equal(form.get('description'), 'Receipt');
+    assert.equal(form.has('reason'), false);
+  });
+
+  it('submits a single POST FormData request with X-CSRF-Token and never auto-retries on ambiguous errors', async () => {
+    const itemId = '01950a1b-0000-7000-8000-000000000010';
+    const replaceId = '01950a1b-0000-7000-8000-000000000020';
+    const file = new Blob(['%PDF-1.4\nbody'], { type: 'application/pdf' });
+
+    // 1. Successful 201 Created response returns MultipartCompleteResponse.
+    let calls = 0;
+    let seenUrl = '';
+    let seenCsrf = '';
+    let seenMethod = '';
+    let seenBodyIsFormData = false;
+    const okFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls++;
+      seenUrl = String(input);
+      seenMethod = init?.method ?? '';
+      seenCsrf =
+        (init?.headers as Record<string, string> | undefined)?.['X-CSRF-Token'] ??
+        '';
+      seenBodyIsFormData = init?.body instanceof FormData;
+      return new Response(
+        JSON.stringify({
+          file_id: '01950a1b-0000-7000-8000-000000000030',
+          item_id: itemId,
+          filename: 'scan.pdf',
+          mime_type: 'application/pdf',
+          size_bytes: 13,
+          checksum: 'a'.repeat(64),
+          storage: 'blob',
+          replaced_file_id: replaceId,
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const result = await uploadFileSingleShot({
+      itemId,
+      file,
+      filename: 'scan.pdf',
+      csrfToken: 'csrf-tok-123',
+      replaceFileId: replaceId,
+      fetchFn: okFetch,
+    });
+    assert.equal(calls, 1);
+    assert.equal(seenMethod, 'POST');
+    assert.equal(seenCsrf, 'csrf-tok-123');
+    assert.equal(seenBodyIsFormData, true);
+    assert.equal(
+      seenUrl,
+      `/api/content/items/${itemId}/files?replace_file_id=${replaceId}`,
+    );
+    assert.equal(result.file_id, '01950a1b-0000-7000-8000-000000000030');
+    assert.equal(result.storage, 'blob');
+    assert.equal(result.replaced_file_id, replaceId);
+
+    // 2. Definite 413 Payload Too Large parses JSON error and marks ambiguous=false.
+    let err413Calls = 0;
+    const err413Fetch = (async () => {
+      err413Calls++;
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 'INVALID_INPUT',
+            message: 'File exceeds maximum allowed size of 10 MiB.',
+          },
+        }),
+        { status: 413, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    await assert.rejects(
+      uploadFileSingleShot({
+        itemId,
+        file,
+        filename: 'huge.pdf',
+        csrfToken: 'csrf-tok-123',
+        fetchFn: err413Fetch,
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof SingleShotUploadError);
+        assert.equal(err.status, 413);
+        assert.equal(err.code, 'INVALID_INPUT');
+        assert.equal(err.ambiguous, false);
+        assert.equal(err.message, 'File exceeds maximum allowed size of 10 MiB.');
+        return true;
+      },
+    );
+    assert.equal(err413Calls, 1);
+
+    // 3. Ambiguous 503 / network error NEVER auto-retries and marks ambiguous=true.
+    let err503Calls = 0;
+    const err503Fetch = (async () => {
+      err503Calls++;
+      return new Response(
+        JSON.stringify({
+          error: { code: 'QUERY_TIMEOUT', message: 'Server busy.' },
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    await assert.rejects(
+      uploadFileSingleShot({
+        itemId,
+        file,
+        filename: 'scan.pdf',
+        csrfToken: 'csrf-tok-123',
+        fetchFn: err503Fetch,
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof SingleShotUploadError);
+        assert.equal(err.status, 503);
+        assert.equal(err.ambiguous, true);
+        return true;
+      },
+    );
+    assert.equal(err503Calls, 1);
+
+    let netCalls = 0;
+    const netFetch = (async () => {
+      netCalls++;
+      throw new TypeError('Failed to fetch');
+    }) as typeof fetch;
+
+    await assert.rejects(
+      uploadFileSingleShot({
+        itemId,
+        file,
+        filename: 'scan.pdf',
+        csrfToken: 'csrf-tok-123',
+        fetchFn: netFetch,
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof SingleShotUploadError);
+        assert.equal(err.status, null);
+        assert.equal(err.ambiguous, true);
+        assert.equal(err.message, 'Failed to fetch');
+        return true;
+      },
+    );
+    assert.equal(netCalls, 1);
+
+    // 4. AbortError propagates directly without being wrapped.
+    const abortFetch = (async () => {
+      throw new DOMException('Aborted', 'AbortError');
+    }) as typeof fetch;
+
+    await assert.rejects(
+      uploadFileSingleShot({
+        itemId,
+        file,
+        filename: 'scan.pdf',
+        csrfToken: 'csrf-tok-123',
+        fetchFn: abortFetch,
+      }),
+      (err: unknown) => err instanceof DOMException && err.name === 'AbortError',
+    );
+
+    // 5. 408 Request Timeout JSON envelope parses error.code + error.message and marks ambiguous=true.
+    const timeoutFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'request_timeout',
+            message: 'Upload request timed out before completion.',
+          },
+          code: 'request_timeout',
+        }),
+        { status: 408, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    await assert.rejects(
+      uploadFileSingleShot({
+        itemId,
+        file,
+        filename: 'slow.pdf',
+        csrfToken: 'csrf-tok-123',
+        fetchFn: timeoutFetch,
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof SingleShotUploadError);
+        assert.equal(err.status, 408);
+        assert.equal(err.code, 'request_timeout');
+        assert.equal(err.ambiguous, true);
+        assert.equal(err.message, 'Upload request timed out before completion.');
+        return true;
+      },
+    );
+  });
+
+  it('rejects malformed or non-201 success JSON responses ({}, [], missing/invalid fields) as ambiguous errors', async () => {
+    const itemId = '01950a1b-0000-7000-8000-000000000010';
+    const file = new Blob(['%PDF-1.4\nbody'], { type: 'application/pdf' });
+    const validPayload = {
+      file_id: '01950a1b-0000-7000-8000-000000000030',
+      item_id: itemId,
+      filename: 'scan.pdf',
+      mime_type: 'application/pdf',
+      size_bytes: 13,
+      checksum: 'a'.repeat(64),
+      storage: 'blob',
+    };
+
+    assert.equal(isValidUploadedFileResult(validPayload, itemId), true);
+    assert.equal(isValidUploadedFileResult({}, itemId), false);
+    assert.equal(isValidUploadedFileResult([], itemId), false);
+    assert.equal(isValidUploadedFileResult(null, itemId), false);
+
+    const malformedCases: Array<{ label: string; status: number; body: unknown }> = [
+      { label: '201 empty object {}', status: 201, body: {} },
+      { label: '201 array []', status: 201, body: [] },
+      { label: '200 array []', status: 200, body: [] },
+      { label: '200 valid payload (not 201 Created)', status: 200, body: validPayload },
+      {
+        label: 'missing filename',
+        status: 201,
+        body: { ...validPayload, filename: undefined },
+      },
+      {
+        label: 'invalid storage kind',
+        status: 201,
+        body: { ...validPayload, storage: 'unknown_store' },
+      },
+      {
+        label: 'negative size_bytes',
+        status: 201,
+        body: { ...validPayload, size_bytes: -1 },
+      },
+      {
+        label: 'string size_bytes',
+        status: 201,
+        body: { ...validPayload, size_bytes: '13' },
+      },
+      {
+        label: 'mismatched item_id',
+        status: 201,
+        body: {
+          ...validPayload,
+          item_id: '01950a1b-0000-7000-8000-000000000099',
+        },
+      },
+      {
+        label: 'empty checksum',
+        status: 201,
+        body: { ...validPayload, checksum: '' },
+      },
+    ];
+
+    for (const testCase of malformedCases) {
+      const badFetch = (async () =>
+        new Response(JSON.stringify(testCase.body), {
+          status: testCase.status,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+
+      await assert.rejects(
+        uploadFileSingleShot({
+          itemId,
+          file,
+          filename: 'scan.pdf',
+          csrfToken: 'csrf-tok-123',
+          fetchFn: badFetch,
+        }),
+        (err: unknown) => {
+          assert.ok(
+            err instanceof SingleShotUploadError,
+            `case "${testCase.label}" must reject with SingleShotUploadError`,
+          );
+          assert.equal(err.status, testCase.status);
+          assert.equal(
+            err.ambiguous,
+            true,
+            `case "${testCase.label}" must be marked ambiguous`,
+          );
+          return true;
+        },
+      );
+    }
+  });
+
+  it('tracks pause vs cancel abort reasons cleanly in UploadRunTracker', () => {
+    const tracker = createUploadRunTracker();
+
+    assert.deepEqual(tracker.abort('cancel'), {
+      aborted: false,
+      wasSingleShotInFlight: false,
+    });
+
+    // Pause aborts the signal and records reason='pause' while keeping run current until cancelled.
+    const mpRun = tracker.start('multipart');
+    assert.equal(mpRun.abortReason(), null);
+    assert.deepEqual(tracker.abort('pause'), {
+      aborted: true,
+      wasSingleShotInFlight: false,
+    });
+    assert.equal(mpRun.signal.aborted, true);
+    assert.equal(mpRun.abortReason(), 'pause');
+    assert.equal(mpRun.isCurrent(), true);
+
+    // Subsequent cancel invalidates runSeq so any late pause catch bails silently.
+    assert.deepEqual(tracker.abort('cancel'), {
+      aborted: false,
+      wasSingleShotInFlight: false,
+    });
+    assert.equal(mpRun.isCurrent(), false);
+    mpRun.finish();
+
+    // Finished single-shot run does not report wasSingleShotInFlight on later cancel.
+    const doneRun = tracker.start('single_shot');
+    doneRun.finish();
+    assert.deepEqual(tracker.abort('cancel'), {
+      aborted: false,
+      wasSingleShotInFlight: false,
+    });
   });
 });

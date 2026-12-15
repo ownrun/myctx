@@ -3,6 +3,7 @@
   import Icon from '../Icon.svelte';
   import AccessPanel from './AccessPanel.svelte';
   import AttachmentPreviews from './AttachmentPreviews.svelte';
+  import { canShowAttachmentUploader } from '../lib/multipartUpload';
   import ContentHistory from './ContentHistory.svelte';
   import ContentRelations from './ContentRelations.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
@@ -103,6 +104,7 @@
     onLightboxChange?: (open: boolean) => void;
     onCopyMenuChange?: (open: boolean) => void;
     csrfToken?: string;
+    canAccessVault?: boolean;
     uploadCapabilities?: UploadCapabilities | null;
     onFileUploaded?: (result: MultipartCompleteResponse) => Promise<void> | void;
   }
@@ -159,6 +161,7 @@
     onLightboxChange,
     onCopyMenuChange,
     csrfToken = '',
+    canAccessVault = false,
     uploadCapabilities = null,
     onFileUploaded,
   }: Props = $props();
@@ -1171,7 +1174,10 @@
               {/if}
             </article>
 
-            {#if item.files.length > 0 || (uploadCapabilities?.multipart_enabled && !item.archived_at && (item.my_access === 'owner' || item.my_access === 'write'))}
+            {@const canUploadItem =
+              !item.archived_at &&
+              (item.my_access === 'owner' || item.my_access === 'write')}
+            {#if item.files.length > 0 || canShowAttachmentUploader(canUploadItem, canAccessVault, uploadCapabilities)}
               <div class="paper-section-divider">
                 <AttachmentPreviews
                   itemId={item.id}
@@ -1179,8 +1185,8 @@
                   {request}
                   {onCopyError}
                   {onLightboxChange}
-                  canUpload={!item.archived_at &&
-                    (item.my_access === 'owner' || item.my_access === 'write')}
+                  canUpload={canUploadItem}
+                  {canAccessVault}
                   {csrfToken}
                   {uploadCapabilities}
                   {onFileUploaded}

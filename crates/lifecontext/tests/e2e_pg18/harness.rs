@@ -8,18 +8,21 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
-use lifecontext::config::{Config, RuntimeSecrets, normalize_database_url};
+use lifecontext::config::{
+    Config, RuntimeSecrets, S3Credentials, StoreSecrets, normalize_database_url,
+};
 use lifecontext::db::{DbPools, NewWebSession};
-use lifecontext::files::{FilesState, InMemoryCapabilityStore, LocalFsBlobStore};
+use lifecontext::files::{FilesState, InMemoryCapabilityStore, LocalFsBlobStore, encode_hex_lower};
 use lifecontext::oauth::{OAuthState, generate_random_token, hash_token};
 use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::sources::{SourceCipher, SourceDraftStore, SourceSyncEngine, SourcesState};
 use lifecontext::types::{BlobStore, CapabilityStore};
-use lifecontext::validated::UserId;
+use lifecontext::validated::{StoreId, StoreName, UserId};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
 use secrecy::SecretString;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool, Postgres, Transaction};
 use tokio::net::TcpListener;
@@ -1022,4 +1025,101 @@ impl<'a> WebClient<'a> {
             .send()
             .await?)
     }
+}
+
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
+    encode_hex_lower(&Sha256::digest(data))
+}
+
+pub(crate) fn test_s3_creds(access: &str, secret: &str) -> S3Credentials {
+    S3Credentials {
+        access_key_id: SecretString::from(access.to_string()),
+        access_key_id_path: None,
+        secret_access_key: SecretString::from(secret.to_string()),
+        secret_access_key_path: None,
+        session_token: None,
+        session_token_path: None,
+    }
+}
+
+pub(crate) fn default_test_runtime_secrets(
+    db_url: String,
+    store_secrets: HashMap<StoreName, StoreSecrets>,
+) -> RuntimeSecrets {
+    let mut secrets = RuntimeSecrets::empty_for_db_url(db_url);
+    secrets.store_secrets = store_secrets;
+    secrets
+}
+
+pub(crate) fn encryption_toml_block(
+    store_name: &str,
+    store_id: StoreId,
+    active_gen: u32,
+    min_next_gen: u32,
+    gens: &[(u32, &str)],
+    recipients: &[&str],
+) -> String {
+    let gens_toml: Vec<String> = gens
+        .iter()
+        .map(|(id, c)| format!("  {{ id = {id}, commitment = \"{c}\" }},"))
+        .collect();
+    let recs_toml: Vec<String> = recipients.iter().map(|r| format!("  \"{r}\",")).collect();
+    format!(
+        "[files.stores.{store_name}.encryption]\n\
+         mode = \"encrypted\"\n\
+         store_id = \"{store_id}\"\n\
+         recipient_policy = \"pq-required\"\n\
+         active_gen = {active_gen}\n\
+         min_next_gen = {min_next_gen}\n\
+         generations = [\n\
+         {gens}\n\
+         ]\n\
+         recipients = [\n\
+         {recs}\n\
+         ]\n",
+        gens = gens_toml.join("\n"),
+        recs = recs_toml.join("\n"),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_vault_file_owner(
+    pool: &PgPool,
+    file_id: Uuid,
+    item_id: Uuid,
+    filename: &str,
+    mime_type: &str,
+    external_uri: &str,
+    size_bytes: u64,
+    checksum: &str,
+    archived: bool,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'e2e-owner-seed', true)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'e2e test seed', true)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO vault.files (
+           id, item_id, filename, description, mime_type,
+           data, external_uri, external_size_bytes, checksum, archived_at
+         ) VALUES (
+           $1, $2, $3, 'e2e seeded file', $4,
+           NULL, $5, $6, $7, CASE WHEN $8 THEN now() ELSE NULL END
+         )",
+    )
+    .bind(file_id)
+    .bind(item_id)
+    .bind(filename)
+    .bind(mime_type)
+    .bind(external_uri)
+    .bind(i64::try_from(size_bytes)?)
+    .bind(checksum)
+    .bind(archived)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }

@@ -149,6 +149,14 @@ export type AttachmentPreviewType =
   (typeof AttachmentPreviewType)[keyof typeof AttachmentPreviewType];
 export type AttachmentPreviewKind = AttachmentPreviewType | null;
 
+export const FileStorageKind = {
+  Blob: 'blob',
+  Inline: 'inline',
+  External: 'external',
+} as const;
+export type FileStorageKind =
+  (typeof FileStorageKind)[keyof typeof FileStorageKind];
+
 export const RelatedItemKind = {
   Predecessor: 'predecessor',
   Reference: 'reference',
@@ -210,6 +218,7 @@ export const isRelatedItemKind = createEnumGuard(RelatedItemKind);
 export const isRelatedItemDirection = createEnumGuard(RelatedItemDirection);
 export const isEmailImportStatus = createEnumGuard(EmailImportStatus);
 export const isImportEmailOutcomeKind = createEnumGuard(ImportEmailOutcomeKind);
+export const isFileStorageKind = createEnumGuard(FileStorageKind);
 
 export function assertNever(value: never, context = 'Unexpected value'): never {
   throw new Error(`${context}: ${String(value)}`);
@@ -242,6 +251,7 @@ export interface ContentTagStat {
 
 export interface ContentOverviewResponse {
   allowed_spaces: string[];
+  can_access_vault?: boolean;
   total_items: number;
   expiring_soon_count: number;
   email_count?: number;
@@ -737,6 +747,7 @@ export interface AuthProvidersResponse {
 
 export interface UploadCapabilities {
   multipart_enabled: boolean;
+  single_shot_enabled?: boolean;
   upload_cutoff_bytes: number;
   max_blob_bytes: number;
 }
@@ -796,7 +807,7 @@ export interface MultipartCompleteResponse {
   mime_type: string;
   size_bytes: number;
   checksum: string;
-  storage: string;
+  storage: FileStorageKind;
   replaced_file_id?: string;
 }
 

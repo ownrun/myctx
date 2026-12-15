@@ -2,7 +2,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use lifecontext::files::run_gc_blobs;
+use lifecontext::files::{GcBlobsOptions, run_gc_blobs, run_gc_blobs_with_options};
 use lifecontext::types::parse_blob_sha256_uri;
 use lifecontext::validated::UserId;
 use serde_json::{Value, json};
@@ -975,7 +975,7 @@ async fn run_flow_4_blobs_and_gc(
     assert_eq!(arch_f["archived"], true);
     assert_eq!(arch_f["changed"], true);
 
-    // Plant an unreferenced 48h-old orphan blob on disk
+    // Plant an unreferenced orphan blob on disk with a backdated 48h-old mtime
     let orphan_hex = "deadbeef".repeat(8);
     let blob_path = |hex: &str| {
         env.blob_dir
@@ -999,8 +999,32 @@ async fn run_flow_4_blobs_and_gc(
         "gc-blobs must refuse lifecontext_mcp"
     );
 
-    let gc_stats = run_gc_blobs(&env.config, &env.context_url).await?;
-    assert_eq!(gc_stats.deleted, 1);
+    // Default 24h GC uses max(mtime, ctime) on Unix (RFC 0008), so a freshly created orphan
+    // with backdated mtime is preserved while its ctime is still within the grace period.
+    let default_gc_stats = run_gc_blobs(&env.config, &env.context_url).await?;
+    assert_eq!(default_gc_stats.deleted, 0);
+    assert_eq!(default_gc_stats.skipped_grace, 1);
+    assert!(
+        orphan_path.exists(),
+        "freshly created orphan with backdated mtime must be preserved by default 24h grace"
+    );
+
+    // Wait briefly so ctime < cutoff_now even on coarse filesystem clocks, then reap with
+    // explicit zero-grace override (`allow_short_grace: true`).
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let gc_report = run_gc_blobs_with_options(
+        &env.config,
+        &env.context_url,
+        GcBlobsOptions {
+            all_stores: true,
+            store: None,
+            grace_period: Some(Duration::ZERO),
+            allow_short_grace: true,
+            dry_run: false,
+        },
+    )
+    .await?;
+    assert_eq!(gc_report.totals.deleted, 1);
     assert!(!orphan_path.exists());
     assert!(
         blob_path(&active_blob_hex).exists(),

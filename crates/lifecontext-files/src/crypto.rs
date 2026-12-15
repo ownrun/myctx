@@ -13,15 +13,14 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use chrono::{DateTime, Utc};
 use hkdf::Hkdf;
-use lifecontext_core::config::{
-    MAX_IDENTITIES_BYTES, MAX_STORE_RECIPIENTS, RecipientPolicy, check_owner_only_file_mode,
-};
+use lifecontext_core::config::{MAX_IDENTITIES_BYTES, MAX_STORE_RECIPIENTS, RecipientPolicy};
 use lifecontext_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES, is_valid_sha256_hex, lcb2_ciphertext_len,
 };
 use lifecontext_core::validated::{AgeRecipient, BlobId, GenerationCommitment, StoreId};
 use rand::Rng as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use sha2::digest::common::hazmat::{SerializableState, SerializedState};
 use sha2::{Digest, Sha256};
@@ -300,22 +299,50 @@ impl ParsedIdentities {
         Ok(Self { pq, classical })
     }
 
-    /// Load and parse an owner-only (`mode & 0o077 == 0`) identities file bounded to 64 KiB.
-    pub fn from_file(path: &Path, allow_legacy_classical: bool) -> Result<Self> {
-        check_owner_only_file_mode(path, "age identities file")?;
-        let meta = fs::metadata(path)
+    /// Read an owner-only (`mode & 0o077 == 0`) age identities file bounded to 64 KiB via a
+    /// single opened file descriptor (`fstat` + bounded read, eliminating stat/read TOCTOU).
+    pub fn read_secret_file(path: &Path) -> Result<SecretString> {
+        let file = fs::File::open(path)
+            .with_context(|| format!("failed opening age identities file {}", path.display()))?;
+        let meta = file
+            .metadata()
             .with_context(|| format!("failed to stat age identities file {}", path.display()))?;
-        if meta.len() as usize > MAX_IDENTITIES_BYTES {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = meta.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                bail!(
+                    "age identities file {} has overly permissive mode {:04o}; expected 0600 or 0400 (no group/world permissions)",
+                    path.display(),
+                    mode
+                );
+            }
+        }
+        let max_bytes = MAX_IDENTITIES_BYTES as u64;
+        if meta.len() > max_bytes {
             bail!(
                 "age identities file {} exceeds maximum size of {MAX_IDENTITIES_BYTES} bytes",
                 path.display()
             );
         }
-        let raw =
-            Zeroizing::new(fs::read_to_string(path).with_context(|| {
-                format!("failed to read age identities file {}", path.display())
-            })?);
-        Self::parse(&raw, allow_legacy_classical)
+        let mut raw = Zeroizing::new(String::new());
+        file.take(max_bytes + 1)
+            .read_to_string(&mut raw)
+            .with_context(|| format!("failed to read age identities file {}", path.display()))?;
+        if raw.len() > MAX_IDENTITIES_BYTES {
+            bail!(
+                "age identities file {} exceeds maximum size of {MAX_IDENTITIES_BYTES} bytes",
+                path.display()
+            );
+        }
+        Ok(SecretString::from(raw.to_string()))
+    }
+
+    /// Load and parse an owner-only (`mode & 0o077 == 0`) identities file bounded to 64 KiB.
+    pub fn from_file(path: &Path, allow_legacy_classical: bool) -> Result<Self> {
+        let secret = Self::read_secret_file(path)?;
+        Self::parse(secret.expose_secret(), allow_legacy_classical)
     }
 
     /// Total number of deduplicated identities loaded.
@@ -404,12 +431,16 @@ pub fn encrypt_gen_kek_envelope(
     Ok(ciphertext)
 }
 
-/// Decrypt a `<prefix>/keys/gen-<N>.age` envelope without a pre-pinned commitment (for offline
-/// disaster recovery CLI `recover-blob` when only `--gen-file` and `--store-id` are provided).
-pub fn decrypt_gen_kek_envelope_unpinned(
+/// Bootstrap-only decryption of a `keys/gen-<N>.age` envelope without a pre-pinned `store_id` or
+/// commitment (RFC 0008 Section 5.5).
+///
+/// Strictly intended for `keys init --recover-existing` and `keys inspect` when reconstructing the
+/// initial trust-on-first-use TOML snippet after an interrupted `keys init` or lost terminal
+/// output. Runtime openers MUST use [`decrypt_gen_kek_envelope`] with pinned `store_id` and
+/// SHA-256 commitment.
+pub fn decrypt_gen_kek_envelope_bootstrap(
     ciphertext: &[u8],
     identities: &ParsedIdentities,
-    expected_store_id: StoreId,
     expected_gen_id: Option<u32>,
 ) -> Result<(GenKekEnvelope, Zeroizing<[u8; 32]>, GenerationCommitment)> {
     if ciphertext.is_empty() {
@@ -440,13 +471,6 @@ pub fn decrypt_gen_kek_envelope_unpinned(
 
     let envelope: GenKekEnvelope = serde_json::from_slice(&plaintext)
         .context("failed to parse decrypted generation KEK JSON")?;
-    if envelope.store_id != expected_store_id {
-        bail!(
-            "generation KEK envelope store_id mismatch: expected {}, got {}",
-            expected_store_id,
-            envelope.store_id
-        );
-    }
     if let Some(exp_gen) = expected_gen_id
         && envelope.gen_id != exp_gen
     {
@@ -458,6 +482,26 @@ pub fn decrypt_gen_kek_envelope_unpinned(
 
     let gen_kek = envelope.decode_kek()?;
     let commitment = compute_gen_kek_commitment(envelope.store_id, envelope.gen_id, &gen_kek);
+    Ok((envelope, gen_kek, commitment))
+}
+
+/// Decrypt a `<prefix>/keys/gen-<N>.age` envelope without a pre-pinned commitment (for offline
+/// disaster recovery CLI `recover-blob` when only `--gen-file` and `--store-id` are provided).
+pub fn decrypt_gen_kek_envelope_unpinned(
+    ciphertext: &[u8],
+    identities: &ParsedIdentities,
+    expected_store_id: StoreId,
+    expected_gen_id: Option<u32>,
+) -> Result<(GenKekEnvelope, Zeroizing<[u8; 32]>, GenerationCommitment)> {
+    let (envelope, gen_kek, commitment) =
+        decrypt_gen_kek_envelope_bootstrap(ciphertext, identities, expected_gen_id)?;
+    if envelope.store_id != expected_store_id {
+        bail!(
+            "generation KEK envelope store_id mismatch: expected {}, got {}",
+            expected_store_id,
+            envelope.store_id
+        );
+    }
     Ok((envelope, gen_kek, commitment))
 }
 
@@ -1531,7 +1575,6 @@ pub fn deserialize_sha256_checkpoint(bytes: &[u8]) -> Result<Sha256> {
 mod tests {
     use std::io::Cursor;
 
-    use age::secrecy::ExposeSecret as _;
     use rstest::rstest;
 
     use super::*;
@@ -2133,5 +2176,32 @@ mod tests {
         let mut corrupt = valid;
         corrupt[105] = 0xFF;
         assert!(deserialize_sha256_checkpoint(&corrupt).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_secret_file_enforces_owner_only_mode_and_size_cap() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = crate::test_helpers::TestTempDir::new("crypto-read-secret")?;
+        let key_path = dir.join("identities.key");
+        let pq_id = age::pq::Identity::generate();
+        let raw_key = pq_id.to_string().expose_secret().to_string();
+        fs::write(&key_path, &raw_key)?;
+
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644))?;
+        assert!(ParsedIdentities::read_secret_file(&key_path).is_err());
+
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600))?;
+        let secret = ParsedIdentities::read_secret_file(&key_path)?;
+        assert_eq!(secret.expose_secret(), raw_key);
+        let parsed = ParsedIdentities::from_file(&key_path, false)?;
+        assert_eq!(parsed.pq_count(), 1);
+
+        let oversized = dir.join("oversized.key");
+        fs::write(&oversized, vec![b'a'; MAX_IDENTITIES_BYTES + 1])?;
+        fs::set_permissions(&oversized, fs::Permissions::from_mode(0o600))?;
+        assert!(ParsedIdentities::read_secret_file(&oversized).is_err());
+        Ok(())
     }
 }

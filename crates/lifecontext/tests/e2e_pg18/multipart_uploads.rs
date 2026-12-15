@@ -5,7 +5,9 @@ use std::time::Duration;
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use lifecontext::blobs_cli::{VerifyBlobsOptions, run_keys_init, run_verify_blobs};
+use lifecontext::blobs_cli::{
+    VerifyBlobsOptions, run_keys_init_encrypted, run_verify_blobs_encrypted,
+};
 use lifecontext::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
 use lifecontext::db::TxContext;
 use lifecontext::error::AppError;
@@ -362,7 +364,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         endpoint = mock_s3.endpoint(),
         bucket = mock_s3.bucket(),
     );
-    let bootstrap_bundle = Config::from_toml_for_keys_init_with_env(
+    let bootstrap_bundle = Config::from_toml_for_encrypted_keys_init_with_env(
         &bootstrap_toml,
         &store_name,
         |var| match var {
@@ -373,7 +375,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         |_p| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
     let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
-    let init_outcome = run_keys_init(&bootstrap_bundle, Some(&parsed_id1), false).await?;
+    let init_outcome = run_keys_init_encrypted(&bootstrap_bundle, Some(&parsed_id1), false).await?;
 
     let server_opts = S3ServerOpts {
         store_name: &store_name,
@@ -808,16 +810,16 @@ recipients = ["{pub1}", "{pub_recovery}"]
     );
 
     // 1d. `verify-blobs` verifies all 3 multipart S3 objects (footers + full streaming decryption + SHA-256).
-    let s3_store = srv
+    let enc_store = srv
         .registry
-        .s3_store(&store_name)
-        .context("missing s3 store myb2")?;
+        .encrypted_store(&store_name)
+        .context("missing encrypted store myb2")?;
     let owner_pool = PgPoolOptions::new()
         .max_connections(2)
         .connect(&env.context_url)
         .await?;
     let verify_report =
-        run_verify_blobs(&s3_store, &owner_pool, VerifyBlobsOptions::default()).await?;
+        run_verify_blobs_encrypted(&enc_store, &owner_pool, VerifyBlobsOptions::default()).await?;
     owner_pool.close().await;
     assert_eq!(verify_report.checked, 3);
     assert_eq!(verify_report.verified, 3);

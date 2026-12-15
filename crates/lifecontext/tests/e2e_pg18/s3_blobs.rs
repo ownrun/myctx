@@ -7,13 +7,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::{StatusCode, header};
 use lifecontext::blobs_cli::{
-    RecoverBlobOfflineOptions, VerifyBlobsOptions, run_keys_init, run_keys_rewrap,
-    run_recover_blob_offline, run_verify_blobs,
+    RecoverBlobOfflineOptions, VerifyBlobsOptions, run_keys_init_encrypted,
+    run_keys_rewrap_encrypted, run_recover_blob_offline, run_verify_blobs_encrypted,
 };
 use lifecontext::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
 use lifecontext::doctor::check_blob_stores;
 use lifecontext::files::{
-    FilesState, InMemoryCapabilityStore, MockS3Server, ParsedIdentities, S3BlobStore, StoreRegistry,
+    EncryptedStore, FilesState, InMemoryCapabilityStore, MockS3Server, ParsedIdentities,
+    S3BlobStore, StoreRegistry,
 };
 use lifecontext::oauth::OAuthState;
 use lifecontext::server::{ServerComponents, build_app};
@@ -88,7 +89,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         endpoint = mock_s3.endpoint(),
         bucket = mock_s3.bucket(),
     );
-    let bootstrap_bundle = Config::from_toml_for_keys_init_with_env(
+    let bootstrap_bundle = Config::from_toml_for_encrypted_keys_init_with_env(
         &bootstrap_toml,
         &store_name,
         |var| match var {
@@ -100,13 +101,14 @@ recipients = ["{pub1}", "{pub_recovery}"]
     )?;
 
     let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
-    let init_outcome = run_keys_init(&bootstrap_bundle, Some(&parsed_id1), false).await?;
+    let init_outcome = run_keys_init_encrypted(&bootstrap_bundle, Some(&parsed_id1), false).await?;
     assert_eq!(init_outcome.gen_id, 1);
     assert_eq!(init_outcome.min_next_gen, 2);
     assert_eq!(init_outcome.object_key, "prod/keys/gen-1.age");
     assert!(init_outcome.roundtrip_verified);
     assert_eq!(init_outcome.commitment.as_str().len(), 64);
-    let snippet = init_outcome.render_toml_snippet(&bootstrap_bundle.store.encryption.recipients);
+    let snippet =
+        init_outcome.render_toml_snippet(&bootstrap_bundle.target.encryption().recipients);
     assert!(snippet.contains(&format!("store_id = \"{}\"", init_outcome.store_id)));
     assert!(snippet.contains("active_gen = 1"));
     assert!(snippet.contains("min_next_gen = 2"));
@@ -114,7 +116,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     // Second `keys init` MUST fail closed via `If-None-Match: *` (refusing overwrite of `gen-1.age`).
     assert!(
-        run_keys_init(&bootstrap_bundle, Some(&parsed_id1), false)
+        run_keys_init_encrypted(&bootstrap_bundle, Some(&parsed_id1), false)
             .await
             .is_err(),
         "second keys init must fail via If-None-Match: *"
@@ -897,9 +899,10 @@ recipients = [{recipients_toml}]
         id1.to_string().expose_secret(),
         id2.to_string().expose_secret()
     );
-    let rewrap_bundle = Config::from_toml_for_cli_with_env(
+    let rewrap_bundle = Config::from_toml_for_encrypted_cli_with_env(
         &dual_toml_v2,
         &store_name,
+        true,
         |var| match var {
             "LIFECONTEXT_STORE_MYB2_ACCESS_KEY_ID" => Some(access_key.to_string()),
             "LIFECONTEXT_STORE_MYB2_SECRET_ACCESS_KEY" => Some(secret_key.to_string()),
@@ -908,7 +911,7 @@ recipients = [{recipients_toml}]
         },
         |_p| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
-    let rewrap_out = run_keys_rewrap(&rewrap_bundle, None, None, false).await?;
+    let rewrap_out = run_keys_rewrap_encrypted(&rewrap_bundle, None, None, None, false).await?;
     assert_eq!(rewrap_out.rewrapped.len(), 1);
     assert_eq!(rewrap_out.rewrapped[0].gen_id, 1);
     assert_ne!(
@@ -978,15 +981,17 @@ recipients = [{recipients_toml}]
         .max_connections(2)
         .connect(&env.context_url)
         .await?;
+    let enc_store_v2 = EncryptedStore::S3(Arc::new(s3_store_v2.clone()));
     let verify_ok =
-        run_verify_blobs(&s3_store_v2, &owner_pool, VerifyBlobsOptions::default()).await?;
+        run_verify_blobs_encrypted(&enc_store_v2, &owner_pool, VerifyBlobsOptions::default())
+            .await?;
     assert_eq!(verify_ok.checked, 3);
     assert_eq!(verify_ok.verified, 3);
     assert_eq!(verify_ok.failed, 0);
 
     // `--forbid-gen 1` fails on all 3 gen-1 blobs
-    let verify_forbid = run_verify_blobs(
-        &s3_store_v2,
+    let verify_forbid = run_verify_blobs_encrypted(
+        &enc_store_v2,
         &owner_pool,
         VerifyBlobsOptions {
             sample: None,
@@ -999,8 +1004,8 @@ recipients = [{recipients_toml}]
 
     // RLS safety guard: non-`context` role MUST be rejected!
     assert!(
-        run_verify_blobs(
-            &s3_store_v2,
+        run_verify_blobs_encrypted(
+            &enc_store_v2,
             env.pools.main_pool(),
             VerifyBlobsOptions::default()
         )
@@ -1020,7 +1025,8 @@ recipients = [{recipients_toml}]
     }));
 
     let verify_tampered =
-        run_verify_blobs(&s3_store_v2, &owner_pool, VerifyBlobsOptions::default()).await?;
+        run_verify_blobs_encrypted(&enc_store_v2, &owner_pool, VerifyBlobsOptions::default())
+            .await?;
     assert_eq!(verify_tampered.checked, 3);
     assert_eq!(verify_tampered.verified, 2);
     assert_eq!(verify_tampered.failed, 1);

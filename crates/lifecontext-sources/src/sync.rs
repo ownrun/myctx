@@ -10,6 +10,7 @@ use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::{AuthUser, BlobStore, BoxFuture};
 use lifecontext_core::validated::{AuthScope, EffectiveScopes, LinkRelation, SpaceName, UserId};
+use lifecontext_files::{StoreLockGuard, StoreRegistry};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::{Connection as _, Row};
@@ -1018,6 +1019,7 @@ pub struct SourceSyncEngine {
     config: Arc<Config>,
     pools: DbPools,
     blobs: Arc<dyn BlobStore>,
+    registry: Option<Arc<StoreRegistry>>,
     cipher: Arc<SourceCipher>,
     transport: Arc<dyn ImapTransport>,
     paperless: Arc<dyn PaperlessTransport>,
@@ -1072,6 +1074,7 @@ impl SourceSyncEngine {
             config,
             pools,
             blobs,
+            registry: None,
             cipher,
             transport,
             paperless,
@@ -1083,6 +1086,14 @@ impl SourceSyncEngine {
             )),
             wake: Notify::new(),
         }
+    }
+
+    /// Attach a [`StoreRegistry`] so email attachment ingestion acquires and holds the
+    /// `LocalEncrypted` shared write lock (`.maintenance.lock`) from `blobs.put` through
+    /// PostgreSQL `vault.files` commit (RFC 0008 Section 5.5).
+    pub fn with_registry(mut self, registry: Arc<StoreRegistry>) -> Self {
+        self.registry = Some(registry);
+        self
     }
 
     /// Purge all cached raw header entries for `owner_user_id` (called on logout and source changes).
@@ -1725,7 +1736,7 @@ impl SourceSyncEngine {
         // Stage attachments only AFTER verifying `can_access_vault == true` and confirming
         // the email is new so restricted roles (e.g. `kid1`) and duplicate messages never create
         // orphan blobs in `blob_dir`.
-        let (staged, has_inline_bytea) = self
+        let (staged, has_inline_bytea, write_lock) = self
             .stage_attachments_for_import(item.attachments, can_access_vault)
             .await
             .map_err(|e| anyhow!("failed writing attachment blob: {e}"))?;
@@ -1753,6 +1764,7 @@ impl SourceSyncEngine {
             )
             .await
             .map_err(|e| anyhow!("database atomic email upsert failed: {e}"))?;
+        drop(write_lock);
 
         if outcome.inserted {
             self.clear_dismissed_triage_keys(
@@ -2918,7 +2930,7 @@ impl SourceSyncEngine {
                 id,
                 can_access_vault,
             } => {
-                let (staged, has_inline_bytea) = self
+                let (staged, has_inline_bytea, write_lock) = self
                     .stage_attachments_for_import(
                         prepared.item.attachments,
                         can_access_vault && effective_save_attachments,
@@ -2946,6 +2958,7 @@ impl SourceSyncEngine {
                         move |tx| Box::pin(update_existing_thread_in_tx(tx, payload)),
                     )
                     .await?;
+                drop(write_lock);
                 self.clear_dismissed_triage_keys(
                     auth.user_id,
                     source.id,
@@ -3036,7 +3049,7 @@ impl SourceSyncEngine {
         clear_keys: &[String],
         clear_warn_ctx: &'static str,
     ) -> Result<ImportEmailOutcome, AppError> {
-        let (staged, has_inline_bytea) = self
+        let (staged, has_inline_bytea, write_lock) = self
             .stage_attachments_for_import(item.attachments, should_stage)
             .await?;
         let payload = OnDemandEmailInsert {
@@ -3060,6 +3073,7 @@ impl SourceSyncEngine {
                 move |tx| Box::pin(insert_on_demand_email_in_tx(tx, payload)),
             )
             .await?;
+        drop(write_lock);
 
         if matches!(
             outcome.outcome,
@@ -3165,9 +3179,9 @@ impl SourceSyncEngine {
         &self,
         attachments: Vec<crate::email::EmailAttachment>,
         should_stage: bool,
-    ) -> Result<(Vec<StagedAttachment>, bool), AppError> {
+    ) -> Result<(Vec<StagedAttachment>, bool, Option<StoreLockGuard>), AppError> {
         if !should_stage || attachments.is_empty() {
-            return Ok((Vec::new(), false));
+            return Ok((Vec::new(), false, None));
         }
         let inline_threshold = self
             .config
@@ -3176,6 +3190,7 @@ impl SourceSyncEngine {
             .min(MAX_INLINE_BYTEA_BYTES);
         let mut staged = Vec::with_capacity(attachments.len());
         let mut has_inline_bytea = false;
+        let mut write_lock: Option<StoreLockGuard> = None;
         for att in attachments {
             let len = att.bytes.len() as u64;
             if inline_threshold > 0 && len <= inline_threshold {
@@ -3188,7 +3203,14 @@ impl SourceSyncEngine {
                     checksum,
                 });
             } else {
-                // Content-addressed blob fsync BEFORE Postgres `vault.files` commit (RFC 0001).
+                // Hold shared `.maintenance.lock` on `LocalEncrypted` default stores before
+                // `blobs.put` through the caller's PostgreSQL `vault.files` commit (RFC 0008 Section 5.5).
+                if write_lock.is_none()
+                    && let Some(ref registry) = self.registry
+                {
+                    write_lock = registry.acquire_default_write_lock().await?;
+                }
+                // Content-addressed / encrypted blob fsync BEFORE Postgres `vault.files` commit.
                 let put = self
                     .blobs
                     .put(
@@ -3208,7 +3230,7 @@ impl SourceSyncEngine {
                 });
             }
         }
-        Ok((staged, has_inline_bytea))
+        Ok((staged, has_inline_bytea, write_lock))
     }
 
     /// Read-only preview of a single Paperless-ngx document (zero DB writes).
