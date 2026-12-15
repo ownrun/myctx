@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
+  import FolderMascot from './FolderMascot.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
   import {
     errorMessage,
@@ -801,6 +802,7 @@
       <div class="loading-box" role="status">Loading circles...</div>
     {:else if circles.length === 0}
       <div class="surface-box empty-state">
+        <FolderMascot scene="shared" />
         <h2>No shared circles yet</h2>
         <p>
           Create a circle (for example <code>family</code> or <code>home</code>) to share

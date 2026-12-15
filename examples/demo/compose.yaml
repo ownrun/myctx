@@ -1,0 +1,57 @@
+# Disposable local sandbox. Run from this directory with docker compose up --build --wait.
+name: lifecontext-demo
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: context
+      POSTGRES_PASSWORD: demo-only
+    tmpfs:
+      - /var/lib/postgresql
+    volumes:
+      - ./init.sh:/docker-entrypoint-initdb.d/demo.sh:ro
+      - ./stories.sql:/demo/stories.sql:ro
+      - ./seed.sql:/demo/seed.sql:ro
+      - ../../crates/lifecontext/sql/roles.sql:/demo/roles.sql:ro
+      - ../../migrations:/demo/migrations:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "context"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  login:
+    image: ghcr.io/dexidp/dex:v2.45.1
+    command: ["dex", "serve", "/etc/dex/demo.yaml"]
+    volumes:
+      - ./dex.yaml:/etc/dex/demo.yaml:ro
+      - ./accounts.html:/srv/dex/web/templates/password.html:ro
+      - ../../crates/lifecontext/assets/icon.svg:/srv/dex/web/static/folder.svg:ro
+    ports:
+      - "127.0.0.1:5556:5556"
+
+  app:
+    image: lifecontext-demo:local
+    pull_policy: never
+    build:
+      context: ../..
+      dockerfile: examples/demo/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      login:
+        condition: service_started
+    environment:
+      LIFECONTEXT_CONFIG: /etc/lifecontext/demo.toml
+      LIFECONTEXT_DB_URL: postgresql://lifecontext_mcp:demo-runtime@postgres/context
+    volumes:
+      - ./demo.toml:/etc/lifecontext/demo.toml:ro
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:8091:8090"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/lifecontext", "healthcheck", "--addr", "127.0.0.1:8090"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

@@ -1,8 +1,14 @@
 # lifecontext
 
-![Every Monday Professor Fortran switches AI assistants. GPT, Claude, Gemini and Grok orbit a folder stuffed with receipts and drafts named FINAL and FINAL_final. DeepSeek and Kimi watch from the corner.](docs/assets/models.svg)
+![Every Monday Professor Fortran switches AI assistants. GPT, Claude, Gemini and Grok orbit a smiling folder stuffed with receipts and drafts named FINAL and FINAL_final. DeepSeek and Kimi watch from the corner.](docs/assets/models.svg)
 
 Store and share notes and documents on your own server. Search them in the web console or from an AI assistant via MCP.
+
+```sh
+docker compose -f examples/demo/compose.yaml up --build --wait
+```
+
+Open the [local demo](http://127.0.0.1:8091), click **Sign in with Demo** and choose a fictional account. [Stop or reset](examples/demo/README.md#stop-and-reset).
 
 [Install](docs/setup.md) | [Connect an AI assistant](docs/agent-setup.md) | [Try it in two chats](docs/agent-setup.md#4-try-it-in-two-chats)
 

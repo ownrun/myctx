@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Choose a demo account | lifecontext</title>
+  <link rel="icon" href="/static/folder.svg">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f4f1; color: #141413; font: 15px/1.45 system-ui, sans-serif; }
+    main { width: min(540px, 92%); margin: clamp(24px, 9vh, 84px) auto; }
+    header { display: flex; gap: 10px; align-items: center; font-weight: 650; }
+    h1 { font-size: 26px; letter-spacing: -.04em; margin-bottom: 4px; }
+    p { margin: 0; color: #5c5b57; }
+    fieldset { padding: 0; border: 0; margin: 24px 0; }
+    legend { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+    button { background: white; color: inherit; font: inherit; border: 1px solid #dddeda;
+      border-radius: 10px; width: 100%; margin: 4px 0; cursor: pointer; text-align: left;
+      display: grid; grid-template-columns: 66px 1fr auto; align-items: center; gap: 10px; padding: 16px; }
+    button:hover, button:focus-visible { border-color: #196852; background: #fffdf3; }
+    button::after { content: "\2192"; font-size: 20px; }
+    span, footer { font-size: 14px; color: #5c5b57; }
+    @media (max-width: 430px) {
+      button { grid-template-columns: 1fr auto; gap: 2px; padding: 12px; }
+      span { grid-column: 1; }
+      button::after { grid-area: 1 / 2 / 3; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header><img src="/static/folder.svg" width="38" height="38" alt=""> lifecontext</header>
+    <h1>Choose a demo account</h1>
+    <p>Open a second account in a private window to compare what each person sees.</p>
+    {{ if .Invalid }}<p role="alert">Sign-in failed. Check the local demo configuration.</p>{{ end }}
+    <form method="post" action="{{ .PostURL }}">
+      <!-- Public sample data only. Dex handles the normal sign-in flow. -->
+      <input type="hidden" name="password" value="demo">
+      <fieldset>
+        <legend>Family</legend>
+        <button name="login" value="mom@example.test"><strong>Mom</strong><span>Shared insurance and a private kitchen note</span></button>
+        <button name="login" value="dad@example.test"><strong>Dad</strong><span>Only the shared insurance</span></button>
+      </fieldset>
+      <fieldset>
+        <legend>Billing team</legend>
+        <button name="login" value="lee@example.test"><strong>Lee</strong><span>Read the three revisions of EXP-42</span></button>
+        <button name="login" value="harvey@example.test"><strong>Harvey</strong><span>See the customer email behind the ticket</span></button>
+      </fieldset>
+    </form>
+    <footer>Local demo. Use fictional data only. Stopping the database clears your changes.</footer>
+  </main>
+</body>
+</html>

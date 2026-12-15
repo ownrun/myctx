@@ -1,0 +1,91 @@
+INSERT INTO context.users (username, display_name, enabled) VALUES
+  ('demo_mom', 'Mom', true),
+  ('demo_dad', 'Dad', true),
+  ('demo_harvey', 'Harvey', true),
+  ('demo_gilbert', 'Gilbert', true),
+  ('demo_lee', 'Lee', true);
+
+DO $demo$
+DECLARE
+  mom uuid := context.resolve_user_id('demo_mom');
+  dad uuid := context.resolve_user_id('demo_dad');
+  harvey uuid := context.resolve_user_id('demo_harvey');
+  gilbert uuid := context.resolve_user_id('demo_gilbert');
+  lee uuid := context.resolve_user_id('demo_lee');
+  filter_note uuid;
+  policy uuid;
+  ticket uuid;
+  email uuid;
+  answer text;
+  revisions text[];
+BEGIN
+  SET LOCAL ROLE lifecontext_user;
+  PERFORM set_config('lifecontext.user_id', mom::text, true);
+  PERFORM set_config('lifecontext.actor', 'demo-client-a', true);
+
+  -- 1. Two actors use the same account. The second searches without the part number.
+  INSERT INTO context.items (space, title, body)
+  VALUES ('demo_mom', 'Kitchen filter test', 'The kitchen sink uses a Blue Creek BC-42 cartridge.')
+  RETURNING id INTO filter_note;
+
+  PERFORM set_config('lifecontext.actor', 'demo-client-b', true);
+  SELECT i.body INTO STRICT answer
+  FROM context.search('kitchen filter') s JOIN context.items i ON i.id = s.id
+  WHERE i.id = filter_note;
+  RAISE NOTICE '1. Kitchen filter test -> %', answer;
+
+  -- 2. Create the household first, then add the policy note.
+  INSERT INTO context.circles (name, description, auto_co_own)
+  VALUES ('demo_home', 'Household', true);
+  INSERT INTO context.circle_members (circle, user_id, role)
+  VALUES ('demo_home', dad, 'owner');
+  INSERT INTO context.items (space, title, body)
+  VALUES ('demo_home', 'Home insurance', 'Renewal is October 1.')
+  RETURNING id INTO policy;
+
+  PERFORM set_config('lifecontext.user_id', dad::text, true);
+  SELECT body INTO STRICT answer FROM context.items WHERE id = policy;
+  IF EXISTS (SELECT FROM context.items WHERE id = filter_note) THEN
+    RAISE EXCEPTION 'Dad can see the private filter note';
+  END IF;
+  RAISE NOTICE '2. Dad sees Home insurance -> % No private filter note.', answer;
+
+  -- 3. A new reader can trace the decision without seeing the customer email.
+  PERFORM set_config('lifecontext.user_id', harvey::text, true);
+  INSERT INTO context.circles (name, description) VALUES ('demo_billing', 'Billing');
+  INSERT INTO context.circle_members (circle, user_id, role)
+  VALUES ('demo_billing', gilbert, 'write');
+  INSERT INTO context.items (space, title, body)
+  VALUES ('demo_billing', 'EXP-42', 'Rename id to invoice_id.')
+  RETURNING id INTO ticket;
+  INSERT INTO context.items (space, title, body)
+  VALUES ('demo_harvey', 'Customer email', 'Can we test the next export?')
+  RETURNING id INTO email;
+  INSERT INTO context.item_links (from_id, to_id, relation)
+  VALUES (email, ticket, 'evidence_for');
+
+  PERFORM set_config('lifecontext.user_id', gilbert::text, true);
+  UPDATE context.items SET body = 'The old importer needs id.'
+  WHERE id = ticket AND version = 1;
+
+  PERFORM set_config('lifecontext.user_id', harvey::text, true);
+  UPDATE context.items SET body = 'Keep both until EXP-57 ships.'
+  WHERE id = ticket AND version = 2;
+  INSERT INTO context.circle_members (circle, user_id, role)
+  VALUES ('demo_billing', lee, 'read');
+
+  PERFORM set_config('lifecontext.user_id', lee::text, true);
+  SELECT array_agg(body ORDER BY version) INTO revisions
+  FROM context.item_versions WHERE item_id = ticket;
+  IF revisions IS DISTINCT FROM ARRAY[
+    'Rename id to invoice_id.', 'The old importer needs id.', 'Keep both until EXP-57 ships.'
+  ] THEN
+    RAISE EXCEPTION 'Unexpected EXP-42 history for Lee: %', revisions;
+  END IF;
+  IF EXISTS (SELECT FROM context.items WHERE id = email)
+     OR EXISTS (SELECT FROM context.item_links WHERE to_id = ticket) THEN
+    RAISE EXCEPTION 'Lee can see private evidence';
+  END IF;
+  RAISE NOTICE '3. Lee sees EXP-42 -> % No customer email or link.', array_to_string(revisions, ' -> ');
+END
+$demo$;

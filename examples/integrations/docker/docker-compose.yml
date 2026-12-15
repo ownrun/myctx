@@ -1,14 +1,5 @@
-# Turnkey Docker Compose stack for lifecontext (PostgreSQL 18 + lifecontext).
-#
-# Run from `examples/integrations/docker/`:
-#   cp ../../config/config.toml ./config.toml   # set public_base_url, [auth.oidc], bind_addr = "0.0.0.0:8090"
-#   mkdir -p ./secrets && chmod 0700 ./secrets
-#   printf '%s' 'postgresql://lifecontext_mcp:<MCP_PASS>@postgres:5432/context' > ./secrets/db_url && chmod 0600 ./secrets/db_url
-#   # Create .env with POSTGRES_PASSWORD, CONTEXT_OWNER_PASSWORD, LIFECONTEXT_MCP_PASSWORD
-#   docker compose up -d postgres
-#   docker compose run --rm -e DATABASE_URL="postgresql://context:<OWNER_PASS>@postgres:5432/context" lifecontext migrate
-#   docker compose run --rm -e DATABASE_URL="postgresql://context:<OWNER_PASS>@postgres:5432/context" lifecontext bootstrap --username alice --public-base-url https://ctx.example.com
-#   docker compose up -d lifecontext && docker compose exec lifecontext lifecontext doctor
+# See docs/setup.md for DNS, sign-in, prepare.py and first startup.
+x-image: &image ${LIFECONTEXT_IMAGE:-ghcr.io/ykhrustalev/lifecontext:latest}
 
 services:
   postgres:
@@ -25,19 +16,26 @@ services:
       - ../../../crates/lifecontext/sql/roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
       - ./init-db.sh:/docker-entrypoint-initdb.d/02-init-db.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d context"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d context"]
       interval: 5s
       timeout: 3s
       retries: 15
     networks:
       - internal
 
+  # Explicit one-off commands only. The running server never mounts owner_url.
+  admin:
+    image: *image
+    profiles: [admin]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/owner_url
+    secrets:
+      - owner_url
+    networks:
+      - internal
+
   lifecontext:
-    image: ghcr.io/ykhrustalev/lifecontext:latest
-    # Uncomment to build locally from source instead of pulling the multi-arch GHCR image:
-    # build:
-    #   context: ../../..
-    #   dockerfile: examples/integrations/docker/Dockerfile
+    image: *image
     restart: unless-stopped
     depends_on:
       postgres:
@@ -72,6 +70,8 @@ volumes:
   lifecontext_state:
 
 secrets:
+  owner_url:
+    file: ./secrets/owner_url
   db_url:
     file: ./secrets/db_url
   # oidc_client_secret:

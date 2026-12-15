@@ -51,7 +51,6 @@
   let { name, size = 'md' }: Props = $props();
 
   const STROKE_WIDTH: Partial<Record<IconName, number>> = {
-    brand: 2,
     check: 1.8,
     plus: 1.75,
     pause: 1.75,
@@ -94,8 +93,7 @@
   aria-hidden="true"
 >
   {#if name === 'brand'}
-    <rect x="3" y="3" width="11" height="11" rx="2.5"></rect>
-    <path d="M14 10h4.5A2.5 2.5 0 0 1 21 12.5v6A2.5 2.5 0 0 1 18.5 21h-6A2.5 2.5 0 0 1 10 18.5V14"></path>
+    <image href="/icon.svg" width="24" height="24"></image>
   {:else if name === 'plus'}
     <path d="M8 3.25v9.5M3.25 8h9.5"></path>
   {:else if name === 'sync' || name === 'refresh'}

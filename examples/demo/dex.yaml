@@ -1,0 +1,34 @@
+issuer: http://127.0.0.1:5556
+frontend:
+  dir: /srv/dex/web
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+staticClients:
+  - id: lifecontext-demo
+    name: lifecontext demo
+    public: true
+    redirectURIs:
+      - http://127.0.0.1:8091/oauth/callback
+enablePasswordDB: true
+# Fictional accounts share the public demo password "demo".
+staticPasswords:
+  - email: mom@example.test
+    username: Mom
+    userID: mom
+    hash: &demo "$2y$10$W3dBSHgaL.HKQVLg2Wd3Q.2YxalYg9RBXByT6ItwVLQAVlwinwvPa"
+  - email: dad@example.test
+    username: Dad
+    userID: dad
+    hash: *demo
+  - email: lee@example.test
+    username: Lee
+    userID: lee
+    hash: *demo
+  - email: harvey@example.test
+    username: Harvey
+    userID: harvey
+    hash: *demo

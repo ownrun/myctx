@@ -55,7 +55,7 @@ The username and circles should match the web console. If the account is wrong, 
 
 Check that the note appears in your personal space in the web console.
 
-**Chat 2.** Ask in a fresh chat with lifecontext enabled.
+**Chat 2.** Start a fresh chat. To try a different assistant, repeat steps 2 and 3 in the second client with the same lifecontext account. Then ask without pasting the first conversation.
 
 > Search lifecontext for my kitchen filter. Which cartridge do I need? Name the source note.
 

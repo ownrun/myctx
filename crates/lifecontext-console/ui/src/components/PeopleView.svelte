@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
+  import FolderMascot from './FolderMascot.svelte';
   import {
     errorMessage,
     copyValue,
@@ -1305,6 +1306,7 @@
       <div class="loading-box" role="status">Loading people...</div>
     {:else if users.length === 0}
       <div class="surface-box empty-state">
+        <FolderMascot scene="shared" />
         <h2>No accounts found</h2>
         <p>Add a person and generate a single-use invite link to onboard them.</p>
         <button

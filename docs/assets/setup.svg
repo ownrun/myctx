@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="520" viewBox="0 0 1100 520" role="img" aria-labelledby="title desc">
+  <title id="title">One host running lifecontext</title>
+  <desc id="desc">DNS resolves the public name. The browser or MCP client connects to Caddy over HTTPS. Caddy forwards requests to lifecontext on the same host. lifecontext uses a private PostgreSQL database and an OIDC provider for sign-in.</desc>
+  <defs>
+    <marker id="end" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+      <path d="M1 1L11 6L1 11Z" fill="#153c38"/>
+    </marker>
+    <pattern id="shadow" width="7" height="7" patternUnits="userSpaceOnUse">
+      <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#153c38" stroke-width="1.5"/>
+    </pattern>
+  </defs>
+  <rect width="1100" height="520" rx="24" fill="#faf9f2"/>
+  <g fill="none" stroke="#153c38" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="345" y="170" width="732" height="325" rx="30" stroke-width="2" stroke-dasharray="7 8" fill="#e1efe4"/>
+    <g stroke-width="3" stroke-dasharray="5 8" marker-end="url(#end)" marker-start="url(#end)">
+      <path d="M118 249V132"/>
+      <path d="M695 245V132"/>
+    </g>
+    <g marker-end="url(#end)">
+      <path d="M218 318H368"/>
+      <path d="M505 318H615"/>
+      <path d="M775 318H887"/>
+    </g>
+    <!-- DNS and sign-in are separate from the request path. -->
+    <g transform="translate(118 78)" fill="#aad5eb">
+      <circle r="42"/>
+      <ellipse rx="19" ry="42" stroke-width="3"/>
+      <path d="M-42 0H42M-36 -21H36M-36 21H36" stroke-width="3"/>
+    </g>
+    <g transform="translate(695 78)">
+      <rect x="-56" y="-36" width="112" height="76" rx="9" fill="#fffdf3"/>
+      <circle cx="-21" cy="-7" r="12" fill="#ffbf53"/>
+      <path d="M-41 23C-41 2 -1 2 -1 23Z" fill="#ed875d"/>
+      <path d="M11 -7H38M11 7H30M-17 -29V-45H17V-29Z" fill="#87b8d7"/>
+    </g>
+    <!-- Client -->
+    <g transform="translate(118 316)">
+      <ellipse cy="74" rx="92" ry="10" fill="url(#shadow)" stroke="none"/>
+      <rect x="-74" y="-53" width="148" height="106" rx="14" fill="#ed875d"/>
+      <rect x="-62" y="-42" width="124" height="67" rx="11" fill="#fffdf3"/>
+      <path d="M-23 -18v7m46 -7v7M-10 -2Q0 10 10 -2M-55 39h22M35 39h20"/>
+      <path d="M-70 53H70L85 74H-85Z" fill="#fffdf3"/>
+      <path d="M-60 64H60" stroke-dasharray="5 7"/>
+    </g>
+    <!-- Caddy terminates HTTPS. -->
+    <g transform="translate(440 317)">
+      <ellipse cy="68" rx="62" ry="8" fill="url(#shadow)" stroke="none"/>
+      <path d="M-32 0V-29a32 32 0 0 1 64 0V0H16V-29a16 16 0 0 0-32 0V0Z" fill="#fffdf3"/>
+      <rect x="-50" y="-13" width="100" height="80" rx="11" fill="#ffbf53"/>
+      <circle cy="19" r="10" fill="#153c38"/>
+      <path d="M0 24V42" stroke-width="10"/>
+    </g>
+    <!-- App -->
+    <g transform="translate(631 254) scale(2)" stroke="none">
+        <rect width="64" height="64" rx="15" fill="#123D36"/>
+        <rect x="16" y="14" width="37" height="35" rx="5" fill="#F48B58" transform="rotate(12 34 30)"/>
+        <rect x="12" y="10" width="36" height="37" rx="5" fill="#FFFCED" stroke="#123D36" stroke-width="3" transform="rotate(-9 30 28)"/>
+        <path fill="#FFC452" stroke="#123D36" stroke-width="3" d="M6 26a4 4 0 0 1 4-4h12q2 0 4 2l4 4h24a4 4 0 0 1 4 4l-2 18q-.6 5-6 5H14q-5.4 0-6-5z"/>
+        <path d="M20 36v5m24-5v5" stroke="#123D36" stroke-width="5" stroke-linecap="round"/>
+        <path fill="none" d="M27 43q5 6 10 0" stroke="#123D36" stroke-width="4" stroke-linecap="round"/>
+    </g>
+    <!-- Database -->
+    <g transform="translate(963 316)">
+      <ellipse cy="69" rx="65" ry="9" fill="url(#shadow)" stroke="none"/>
+      <path d="M-56 -42V46A56 20 0 0 0 56 46V-42Z" fill="#87b8d7"/>
+      <ellipse cy="-42" rx="56" ry="20" fill="#d8eaf5"/>
+      <path d="M-56 -13A56 20 0 0 0 56 -13M-56 16A56 20 0 0 0 56 16"/>
+      <path d="M-35 -12h1m-1 30h1m-1 30h1" stroke-width="7"/>
+    </g>
+  </g>
+  <g font-family="Arial, sans-serif" fill="#153c38" font-size="22">
+    <g font-size="28" font-weight="bold">
+      <text x="187" y="70">DNS</text>
+      <text x="778" y="70">Identity provider</text>
+    </g>
+    <text x="187" y="103">ctx.example.com</text>
+    <text x="778" y="103">OIDC sign-in</text>
+    <text x="371" y="209" font-weight="bold" fill="#196852">One Linux host</text>
+    <g text-anchor="middle">
+      <g font-weight="bold" font-size="21">
+        <text x="289" y="300">HTTPS</text>
+        <text x="558" y="300">HTTP</text>
+        <text x="831" y="300">SQL</text>
+      </g>
+      <text x="289" y="349">443</text>
+      <text x="558" y="349">8090</text>
+      <text x="831" y="349">private</text>
+      <g font-weight="bold" font-size="27">
+        <text x="118" y="431">Browser</text>
+        <text x="440" y="431">Caddy</text>
+        <text x="695" y="431">lifecontext</text>
+        <text x="963" y="431">PostgreSQL</text>
+      </g>
+      <text x="118" y="462">or MCP client</text>
+      <text x="440" y="462">TLS certificate</text>
+      <text x="695" y="462">Web app + MCP</text>
+      <text x="963" y="462">Records</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,14 @@
+[server]
+bind_addr = "0.0.0.0:8090"
+public_base_url = "http://127.0.0.1:8091"
+state_dir = "/tmp/lifecontext"
+allow_secrets = false
+
+[auth.oidc]
+issuer = "http://127.0.0.1:5556"
+internal_url = "http://login:5556"
+client_id = "lifecontext-demo"
+display_name = "Demo"
+
+[files]
+blob_dir = "/tmp/lifecontext/blobs"

@@ -1,0 +1,81 @@
+"""Prepare a new single-host Compose installation with a public OIDC client."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+from urllib.parse import urlsplit
+
+
+def write_new(path, text, mode):
+    with path.open("x", encoding="utf-8") as out:
+        out.write(text)
+    path.chmod(mode)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", help="public DNS name, without https://")
+    parser.add_argument("issuer", help="exact HTTPS issuer from the identity provider")
+    parser.add_argument("client_id", help="public OIDC client ID")
+    args = parser.parse_args()
+    label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+    if not re.fullmatch(rf"{label}(?:[.]{label})+", args.host):
+        parser.error("expected a hostname such as ctx.example.com")
+    issuer = urlsplit(args.issuer)
+    if (
+        issuer.scheme != "https"
+        or not issuer.hostname
+        or issuer.username is not None
+        or issuer.query
+        or issuer.fragment
+        or any(c.isspace() for c in args.issuer)
+    ):
+        parser.error("expected an HTTPS issuer without credentials, query or fragment")
+    if not args.client_id.strip():
+        parser.error("provide the client ID from the OIDC registration")
+
+    for name in ("POSTGRES_PASSWORD", "CONTEXT_OWNER_PASSWORD", "LIFECONTEXT_MCP_PASSWORD"):
+        if name in os.environ:
+            parser.error(f"unset {name} so Compose uses the generated .env value")
+
+    os.chdir(Path(__file__).resolve().parent)
+    for name in (".env", "secrets", "Caddyfile", "config.toml"):
+        if os.path.lexists(name):
+            parser.error(f"{name} already exists. Use this helper only on a fresh install.")
+
+    config = Path("../../config/config.toml").read_text(encoding="utf-8")
+    for key, value in {
+        "bind_addr": "0.0.0.0:8090",
+        "public_base_url": f"https://{args.host}",
+        "issuer": args.issuer,
+        "client_id": args.client_id,
+    }.items():
+        config, count = re.subn(
+            rf"^{key} = .*", lambda _: f"{key} = {json.dumps(value, ensure_ascii=False)}",
+            config, flags=re.MULTILINE,
+        )
+        if count != 1:
+            parser.error(f"expected one {key} in the configuration template")
+    proxy = Path("../caddy/Caddyfile").read_text(encoding="utf-8")
+    admin, owner, runtime = (secrets.token_hex(32) for _ in range(3))
+    os.umask(0o077)
+    # Compose bind-mounts each file individually. Only the operator can enter
+    # this directory on the host. The non-root container must read its mount.
+    Path("secrets").mkdir(mode=0o700)
+    write_new(Path("secrets/db_url"), f"postgresql://lifecontext_mcp:{runtime}@postgres:5432/context\n", 0o444)
+    write_new(Path("secrets/owner_url"), f"postgresql://context:{owner}@postgres:5432/context\n", 0o444)
+    write_new(Path(".env"), (
+        f"POSTGRES_PASSWORD={admin}\n"
+        f"CONTEXT_OWNER_PASSWORD={owner}\n"
+        f"LIFECONTEXT_MCP_PASSWORD={runtime}\n"
+    ), 0o600)
+    write_new(Path("config.toml"), config, 0o644)
+    write_new(Path("Caddyfile"), proxy.replace("ctx.example.com", args.host), 0o644)
+    print(f"Prepared https://{args.host}. Run docker compose config -q to check the stack.")
+
+
+if __name__ == "__main__":
+    main()

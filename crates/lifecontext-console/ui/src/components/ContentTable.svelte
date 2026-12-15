@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
+  import FolderMascot from './FolderMascot.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
   import {
     errorMessage,
@@ -908,20 +909,23 @@
     {:else if items.length === 0}
       {#if hasActiveFilters}
         <section class="surface-box empty-state">
+          <FolderMascot scene="search" />
           <h2>No matching documents</h2>
-          <p>
-            No documents matched your current search or filter criteria.
-          </p>
+          <p>Try a different search or clear your filters.</p>
           <button type="button" class="btn" onclick={handleClearAll}>
             Clear all
           </button>
         </section>
       {:else}
         <section class="surface-box empty-state">
+          <FolderMascot scene="empty" />
           <h2>No documents saved yet</h2>
           <p>
-            Connect an email source or ask your AI assistant over MCP to start
-            saving notes, documents, and attachments into lifecontext.
+            {#if sourcesEnabled}
+              Connect a source or ask your AI assistant to save a note.
+            {:else}
+              Connect your AI assistant and ask it to save a note.
+            {/if}
           </p>
           <div class="quick-starts">
             {#if sourcesEnabled}

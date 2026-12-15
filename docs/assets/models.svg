@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1216" height="440" viewBox="0 0 1216 440" role="img" aria-labelledby="title desc">
   <title id="title">Me, every Monday</title>
-  <desc id="desc">Professor Fortran sits at his laptop and announces another model switch. GPT, Claude, Gemini and Grok orbit an overflowing folder of old files, receipts and drafts. DeepSeek and Kimi watch from the corner.</desc>
+  <desc id="desc">Professor Fortran sits at his laptop and announces another model switch. GPT, Claude, Gemini and Grok orbit a smiling folder full of old files, receipts and drafts. DeepSeek and Kimi watch from the corner.</desc>
   <style>
     /* Pause at each quarter turn so the caption and faces are easy to read. */
     @keyframes turn {
@@ -221,10 +221,14 @@ SOFTWARE.
         <path d="M-97 41L-112 -19 -51 -28 -37 -16 97 -14 91 55Z" fill="#e08d44"/>
         <path d="M-73 3L-81 -17 -27 -24 -2 -18 8 -27 56 -28 58 -16 89 -15 91 7Z" fill="#fffef8"/>
         <path d="M-59 -12L12 -16M5 -9H74" stroke-width="2"/>
-        <path d="M-114 6L-108 -4 113 -8 99 62 -103 68Z" fill="#ffbf53"/>
-        <path d="M-113 5L111 1" stroke="#ffe5a4" stroke-width="4"/>
-        <path d="M-78 16L65 13 64 48 -77 51Z" fill="#fffef8"/>
-        <text x="-7" y="41" transform="rotate(-1 -7 41)">My context</text>
+        <!-- The folder stays put as the assistants change. -->
+        <g transform="rotate(-1)">
+          <path d="M-114 -7Q-115 -17 -104 -17H-55Q-49 -17 -45 -13L-32 -1H100Q113 -1 111 12L102 54Q100 66 87 66H-91Q-103 66 -104 54Z" fill="#ffc452"/>
+          <path d="M-109 -11H-56Q-52 -11 -49 -8L-35 5H99" stroke="#ffe5a4" stroke-width="4"/>
+          <path d="M-49 21V33M34 21V33" stroke-width="13"/>
+          <path d="M-25 35Q-8 55 9 35" stroke-width="8"/>
+        </g>
+        <text y="104">My context</text>
         <g transform="translate(91 18) rotate(19)">
           <path d="M-12 -35Q-19 -47 -38 -43L-27 -55Q-2 -54 9 -39L15 21C20 35 31 33 43 24L47 36Q15 57 -4 34Z" fill="#fffef8"/>
           <path d="M-5 -31L4 -34M-3 -22L7 -24M-2 -14L8 -16M-1 -5L8 -7M1 4L9 2M3 13L11 11M7 24L14 20" stroke-width="1.8"/>

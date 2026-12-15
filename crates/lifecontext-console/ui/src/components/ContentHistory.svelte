@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
+  import FolderMascot from './FolderMascot.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
   import MarkdownBody from './MarkdownBody.svelte';
   import {
@@ -351,27 +352,31 @@
     {/if}
 
     {#if sortedVersions.length === 0}
-      <div class="flush-empty">
-        This item is currently at v{currentVersion}, and no earlier revision snapshots are visible.
+      <div class="flush-empty history-intro">
+        <FolderMascot scene="history" />
+        <span>This item is at v{currentVersion}. No earlier revisions are visible.</span>
       </div>
     {:else}
       <div class="history-controls-bar">
-        <div class="segmented-control" role="group" aria-label="History view mode">
-          <button
-            type="button"
-            class="seg-btn {effectiveMode === 'compare' ? 'seg-btn-active' : ''}"
-            disabled={!canCompare}
-            onclick={() => setMode('compare')}
-          >
-            Compare
-          </button>
-          <button
-            type="button"
-            class="seg-btn {effectiveMode === 'snapshot' ? 'seg-btn-active' : ''}"
-            onclick={() => setMode('snapshot')}
-          >
-            Snapshot
-          </button>
+        <div class="history-intro">
+          <FolderMascot scene="history" />
+          <div class="segmented-control" role="group" aria-label="History view mode">
+            <button
+              type="button"
+              class="seg-btn {effectiveMode === 'compare' ? 'seg-btn-active' : ''}"
+              disabled={!canCompare}
+              onclick={() => setMode('compare')}
+            >
+              Compare
+            </button>
+            <button
+              type="button"
+              class="seg-btn {effectiveMode === 'snapshot' ? 'seg-btn-active' : ''}"
+              onclick={() => setMode('snapshot')}
+            >
+              Snapshot
+            </button>
+          </div>
         </div>
 
         {#if effectiveMode === 'compare' && canCompare}

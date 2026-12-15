@@ -32,7 +32,7 @@ Use the database owner for offline administration. Check `lifecontext --help` fo
 sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' /usr/local/bin/lifecontext users list
 ```
 
-With Compose, export the owner `DATABASE_URL` in an administration shell as in [setup](setup.md#docker-compose). Use `docker compose run --rm -e DATABASE_URL lifecontext users list`, then unset the variable. Keep the running service on the `lifecontext_mcp` connection.
+With the [generated Compose files](setup.md#docker-compose), run `docker compose run --rm admin users list`. For older deployments without `secrets/owner_url`, export the owner `DATABASE_URL` in an administration shell, run `docker compose run --rm -e DATABASE_URL lifecontext users list`, then unset it.
 
 ## Manage people and sessions
 
