@@ -1,157 +1,66 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 430" width="1040" height="430" role="img" aria-label="lifecontext architecture: N AI clients and Web Console connect to one self-hosted lifecontext server backed by PostgreSQL 18 RLS, versioned history, audited vault, and local blob storage">
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="320" viewBox="0 0 1080 320" role="img" aria-labelledby="title desc">
+  <title id="title">One household archive, two ways in</title>
+  <desc id="desc">AI clients use MCP and browsers use the web console. The lifecontext server stores records and versions in PostgreSQL 18 and uploaded files on local disk.</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b101b"/>
-      <stop offset="55%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#0b1322"/>
-    </linearGradient>
-    <radialGradient id="glowCyan" cx="50%" cy="46%" r="38%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="centerCard" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#14233c"/>
-      <stop offset="100%" stop-color="#0f1b2e"/>
-    </linearGradient>
-    <linearGradient id="pgCard" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#10252b"/>
-      <stop offset="100%" stop-color="#0c1c22"/>
-    </linearGradient>
-    <linearGradient id="blobCard" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#1e1b33"/>
-      <stop offset="100%" stop-color="#151326"/>
-    </linearGradient>
-    <marker id="arrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#38bdf8"/>
-    </marker>
-    <marker id="arrEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#34d399"/>
-    </marker>
-    <marker id="arrViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#a78bfa"/>
-    </marker>
-    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
-      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" stroke-width="0.6" stroke-opacity="0.45"/>
+    <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">
+      <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#193563" stroke-width="1.5"/>
     </pattern>
   </defs>
+  <rect width="1080" height="320" fill="#faf6eb"/>
+  <g fill="none" stroke="#193563" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Routes -->
+    <path d="M264 92H302Q327 92 327 117V203Q327 228 302 228H264M327 160H460
+             M628 160H746M791 92H771Q746 92 746 117V203Q746 228 771 228H791"/>
+    <g fill="#ff693e">
+      <circle cx="327" cy="160" r="7"/>
+      <circle cx="746" cy="160" r="7"/>
+    </g>
 
-  <!-- Canvas -->
-  <rect x="1" y="1" width="1038" height="428" rx="16" fill="url(#bg)" stroke="#243247" stroke-width="1.5"/>
-  <rect x="2" y="2" width="1036" height="426" rx="15" fill="url(#grid)"/>
-  <rect x="2" y="2" width="1036" height="426" rx="15" fill="url(#glowCyan)"/>
+    <!-- Terminal and web console -->
+    <rect x="39" y="66" width="68" height="52" rx="6" fill="#193563"/>
+    <path d="M53 81L65 92 53 103M75 103H91" stroke="#faf6eb" stroke-width="4"/>
+    <rect x="39" y="201" width="68" height="54" rx="5" fill="#fffdf6"/>
+    <path fill="#a6c6fa" d="M39 215H107V206Q107 201 102 201H44Q39 201 39 206Z"/>
+    <path d="M48 208H49M56 208H57M59 215V255M71 229H94M71 239H87"/>
 
-  <!-- Header -->
-  <text x="36" y="42" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" letter-spacing="0.2">lifecontext</text>
-  <text x="148" y="42" fill="#94a3b8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="13">One self-hosted door for N AI clients. Models change; your context stays yours.</text>
+    <!-- File jacket, envelope and document -->
+    <path fill="url(#hatch)" stroke="none" d="M407 233L677 216 709 258H445Z"/>
+    <path fill="#2555ac" d="M422 235L395 88Q394 80 402 80H471L488 96H631Q641 96 639 106L624 235Z"/>
+    <g transform="rotate(-13 475 128)">
+      <rect x="426" y="65" width="136" height="104" rx="4" fill="#a6c6fa"/>
+      <path d="M426 68L493 126 562 68M426 166L477 113"/>
+    </g>
+    <g transform="rotate(8 578 115)">
+      <path fill="#fffdf6" d="M501 37H616L646 67V189H501Z"/>
+      <path fill="#a6c6fa" d="M616 37V67H646Z"/>
+      <path d="M521 58H571M521 69H556M589 97H625M589 109H625M589 121H613"/>
+      <path fill="#ffb451" d="M525 104V132H572V104L549 84Z"/>
+      <path fill="#fffdf6" d="M543 132V115H554V132Z"/>
+      <path d="M518 109L549 83 579 109" stroke-width="5"/>
+    </g>
+    <path fill="#193563" d="M422 239L402 154H683L659 239Z"/>
+    <path fill="#ff693e" d="M417 234L398 155Q396 146 406 146H668Q678 146 675 156L653 234Z"/>
+    <rect x="449" y="169" width="176" height="43" rx="3" fill="#fffdf6"/>
 
-  <!-- Column labels -->
-  <text x="36" y="76" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="1.2">CLIENTS</text>
-  <text x="378" y="76" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="1.2">SELF-HOSTED SERVER</text>
-  <text x="734" y="76" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="1.2">PRIVATE STORAGE</text>
-
-  <!-- Left Column: AI Clients + Browser -->
-  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
-    <!-- Mobile -->
-    <rect x="36" y="92" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
-    <circle cx="56" cy="116" r="5" fill="#38bdf8"/>
-    <text x="72" y="113" fill="#f1f5f9" font-size="13.5" font-weight="600">Mobile AI Clients</text>
-    <text x="72" y="130" fill="#94a3b8" font-size="11">iOS &amp; Android MCP apps</text>
-
-    <!-- Web -->
-    <rect x="36" y="152" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
-    <circle cx="56" cy="176" r="5" fill="#38bdf8"/>
-    <text x="72" y="173" fill="#f1f5f9" font-size="13.5" font-weight="600">Web AI Clients</text>
-    <text x="72" y="190" fill="#94a3b8" font-size="11">Browser chat connectors</text>
-
-    <!-- CLI -->
-    <rect x="36" y="212" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
-    <circle cx="56" cy="236" r="5" fill="#38bdf8"/>
-    <text x="72" y="233" fill="#f1f5f9" font-size="13.5" font-weight="600">CLI Coding Agents</text>
-    <text x="72" y="250" fill="#94a3b8" font-size="11">Terminal MCP workflows</text>
-
-    <!-- IDE & Desktop -->
-    <rect x="36" y="272" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
-    <circle cx="56" cy="296" r="5" fill="#38bdf8"/>
-    <text x="72" y="293" fill="#f1f5f9" font-size="13.5" font-weight="600">IDE &amp; Desktop Clients</text>
-    <text x="72" y="310" fill="#94a3b8" font-size="11">Any remote MCP client</text>
-
-    <!-- Browser Web Console -->
-    <rect x="36" y="344" width="222" height="52" rx="10" fill="#112028" stroke="#26505e" stroke-width="1.2"/>
-    <circle cx="56" cy="370" r="5" fill="#34d399"/>
-    <text x="72" y="366" fill="#f1f5f9" font-size="13.5" font-weight="600">Web Console</text>
-    <text x="72" y="383" fill="#94a3b8" font-size="11">Read, edit, circles, invites, feed</text>
+    <!-- Database and disk -->
+    <path fill="#a6c6fa" d="M788 68V115A30 10 0 0 0 848 115V68Z"/>
+    <ellipse fill="#fffdf6" cx="818" cy="68" rx="30" ry="10"/>
+    <path d="M788 83A30 10 0 0 0 848 83M788 99A30 10 0 0 0 848 99"/>
+    <path fill="#fffdf6" d="M785 234L795 204H841L851 234V251H785Z"/>
+    <path fill="#a6c6fa" d="M785 234H851V251H785Z"/>
+    <path d="M795 242H815M840 242H841M804 215H831M802 222H833"/>
   </g>
-
-  <!-- Converging Paths: AI Clients -> /mcp -->
-  <g fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-opacity="0.82">
-    <path d="M 258 116 C 316 116, 314 190, 372 190" marker-end="url(#arrCyan)"/>
-    <path d="M 258 176 C 312 176, 318 196, 372 196" marker-end="url(#arrCyan)"/>
-    <path d="M 258 236 C 312 236, 318 202, 372 202" marker-end="url(#arrCyan)"/>
-    <path d="M 258 296 C 316 296, 314 208, 372 208" marker-end="url(#arrCyan)"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="24" fill="#193563">
+    <text x="130" y="88">AI clients</text>
+    <text x="130" y="224">Browser</text>
+    <text x="870" y="88">PostgreSQL 18</text>
+    <text x="870" y="224">Local disk</text>
+    <text x="537" y="200" text-anchor="middle" font-size="28">lifecontext</text>
+    <g font-weight="normal" font-size="20">
+      <text x="130" y="115">MCP</text>
+      <text x="130" y="251">Web console</text>
+      <text x="870" y="115">Record history</text>
+      <text x="870" y="251">Uploaded files</text>
+    </g>
   </g>
-
-  <!-- Browser -> Web Console / -->
-  <path d="M 258 370 C 318 370, 322 332, 372 332" fill="none" stroke="#34d399" stroke-width="1.8" stroke-opacity="0.88" marker-end="url(#arrEmerald)"/>
-
-  <!-- Center Column: lifecontext server -->
-  <rect x="378" y="92" width="286" height="304" rx="14" fill="url(#centerCard)" stroke="#38bdf8" stroke-opacity="0.65" stroke-width="1.6"/>
-
-  <!-- Endpoint pill -->
-  <rect x="396" y="112" width="250" height="34" rx="8" fill="#091322" stroke="#38bdf8" stroke-opacity="0.5" stroke-width="1"/>
-  <text x="521" y="133" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="600">https://ctx.example.com/mcp</text>
-
-  <!-- Server Title -->
-  <text x="398" y="176" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="700">lifecontext</text>
-  <text x="398" y="195" fill="#94a3b8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Single Rust binary</text>
-
-  <!-- Feature Pills inside server -->
-  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
-    <rect x="396" y="212" width="250" height="36" rx="8" fill="#0d182b" stroke="#253856" stroke-width="1"/>
-    <text x="410" y="228" fill="#e2e8f0" font-size="12" font-weight="600">OAuth 2.1 + Standard OIDC</text>
-    <text x="410" y="242" fill="#94a3b8" font-size="10.5">Any standard OIDC provider</text>
-
-    <rect x="396" y="256" width="250" height="36" rx="8" fill="#0d182b" stroke="#253856" stroke-width="1"/>
-    <text x="410" y="272" fill="#e2e8f0" font-size="12" font-weight="600">Versioned &amp; Non-Destructive</text>
-    <text x="410" y="286" fill="#94a3b8" font-size="10.5">v1 -&gt; v2 -&gt; v3 history, soft-archive only</text>
-
-    <rect x="396" y="300" width="250" height="36" rx="8" fill="#0d182b" stroke="#253856" stroke-width="1"/>
-    <text x="410" y="316" fill="#e2e8f0" font-size="12" font-weight="600">Selective Triage Feed</text>
-    <text x="410" y="330" fill="#94a3b8" font-size="10.5">IMAP email threads &amp; Paperless-ngx</text>
-
-    <rect x="396" y="344" width="250" height="36" rx="8" fill="#0d182b" stroke="#253856" stroke-width="1"/>
-    <text x="410" y="360" fill="#e2e8f0" font-size="12" font-weight="600">Remote MCP + File Gateway</text>
-    <text x="410" y="374" fill="#94a3b8" font-size="10.5">Short-lived /f/ and /u/ capability URLs</text>
-  </g>
-
-  <!-- Paths: Server -> PostgreSQL 18 & Local Blobs -->
-  <path d="M 664 194 C 696 194, 698 194, 728 194" fill="none" stroke="#34d399" stroke-width="2" marker-end="url(#arrEmerald)"/>
-  <path d="M 664 344 C 696 344, 698 344, 728 344" fill="none" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrViolet)"/>
-
-  <!-- Right Column: PostgreSQL 18 -->
-  <rect x="734" y="92" width="270" height="196" rx="14" fill="url(#pgCard)" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.5"/>
-  <text x="754" y="122" fill="#ecfdf5" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">PostgreSQL 18</text>
-  <text x="754" y="140" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">stock pg_trgm + unaccent</text>
-
-  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#cbd5e1">
-    <rect x="754" y="156" width="8" height="8" rx="2" fill="#34d399"/>
-    <text x="770" y="164">Fail-closed Row-Level Security</text>
-
-    <rect x="754" y="180" width="8" height="8" rx="2" fill="#34d399"/>
-    <text x="770" y="188">Private spaces &amp; shared circles</text>
-
-    <rect x="754" y="204" width="8" height="8" rx="2" fill="#fbbf24"/>
-    <text x="770" y="212">Isolated audited secret vault</text>
-
-    <rect x="754" y="228" width="8" height="8" rx="2" fill="#38bdf8"/>
-    <text x="770" y="236">Append-only doc &amp; secret history</text>
-
-    <rect x="754" y="252" width="8" height="8" rx="2" fill="#38bdf8"/>
-    <text x="770" y="260">Full-text + typo search (no vector DB)</text>
-  </g>
-
-  <!-- Right Column: Local Blob Storage -->
-  <rect x="734" y="302" width="270" height="94" rx="14" fill="url(#blobCard)" stroke="#a78bfa" stroke-opacity="0.55" stroke-width="1.5"/>
-  <text x="754" y="330" fill="#f5f3ff" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700">Local Blob Storage</text>
-  <text x="754" y="350" fill="#c4b5fd" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">blob:sha256/&lt;hash&gt;</text>
-  <text x="754" y="372" fill="#cbd5e1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12">PDF scans, images &amp; attachments</text>
 </svg>

@@ -1,66 +1,95 @@
-# Setup & Operations
+# Install lifecontext
 
-Essentials for running `lifecontext` on stock **PostgreSQL 18** with any standard **OIDC provider**.
+This guide takes a new instance through the first administrator sign-in. For an existing instance, use the [operations guide](operations.md). To build from source or run tests, see [Contributing](../CONTRIBUTING.md).
 
-## Prerequisites
+Choose [Docker Compose](#docker-compose) for an application and database in containers or [Linux with systemd](#linux-with-systemd) for a host installation. Both use PostgreSQL 18 with `pg_trgm` and `unaccent`. Replace `ctx.example.com` with your HTTPS hostname throughout.
 
-- PostgreSQL 18 (`pg_trgm` and `unaccent`).
-- Any OIDC provider supporting Discovery, `authorization_code` + PKCE `S256`, and `EdDSA`/`ES256`/`RS256` ID tokens.
-- The `lifecontext` binary (GitHub Releases) or [examples/integrations/docker/Dockerfile](../examples/integrations/docker/Dockerfile).
+## Register the OIDC client
+
+Register lifecontext with an OpenID Connect provider that supports discovery, the authorization code flow with PKCE S256, and ID tokens signed with EdDSA, ES256, or RS256.
+
+| Setting | Value |
+| --- | --- |
+| Redirect URI | `https://ctx.example.com/oauth/callback` |
+| Scopes | `openid profile email` |
+| Public base URL | `https://ctx.example.com` |
+
+The examples use a public client. See the [provider templates](../examples/README.md). Copy the provider's issuer and client ID into `[auth.oidc]` in the [example configuration](../examples/config/config.toml). Set `server.public_base_url` to the public base URL above. For a confidential client, supply the secret through `LIFECONTEXT_OIDC_CLIENT_SECRET_FILE`.
+
+Configure your HTTPS proxy to forward the site to `127.0.0.1:8090`, including the console, MCP, OAuth, and file routes. The [Caddy example](../examples/integrations/caddy/Caddyfile) shows the routes and request size limits. Keep invitation links, file links, and OAuth callback parameters out of access logs.
 
 ## Docker Compose
 
-Use [examples/integrations/docker/docker-compose.yml](../examples/integrations/docker/docker-compose.yml) to launch `postgres:18` + `lifecontext` from one stack.
+Run these commands from a checkout matching the image version. The [Compose file](../examples/integrations/docker/docker-compose.yml) mounts initialization SQL from the repository. Keep local config and secret files out of commits.
 
-## Linux Host (`systemd`)
+```sh
+cd examples/integrations/docker
+cp ../../config/config.toml ./config.toml
+mkdir -m 700 secrets
+```
 
-### 1. Database & Migrations
+1. Apply the OIDC settings above in `config.toml` and set `server.bind_addr = "0.0.0.0:8090"` inside the container. Compose publishes the port on host loopback.
+2. In a private `.env` file, set distinct values for `POSTGRES_PASSWORD`, `CONTEXT_OWNER_PASSWORD`, and `LIFECONTEXT_MCP_PASSWORD`. The [initialization script](../examples/integrations/docker/init-db.sh) sets the role passwords on first database creation only.
+3. Put `postgresql://lifecontext_mcp:<runtime-password>@postgres:5432/context` in `secrets/db_url`. Use the runtime password from step 2. Make the file readable by the container service user (UID 65532). Percent-encode special characters in URL passwords.
+4. In your shell, set `DATABASE_URL` to `postgresql://context:<owner-password>@postgres:5432/context` using the owner password. Export it for the one-off commands below. Compose's `.env` file alone does not export shell variables.
 
-Create the database, extensions, and database roles as `postgres`, then migrate as `context`:
+```sh
+docker compose up -d --wait postgres
+docker compose run --rm -e DATABASE_URL lifecontext migrate
+docker compose run --rm -e DATABASE_URL lifecontext check
+docker compose run --rm -e DATABASE_URL lifecontext bootstrap --username alice --public-base-url https://ctx.example.com
+unset DATABASE_URL
+docker compose up -d lifecontext
+```
 
-```bash
-sudo -u postgres psql -v ON_ERROR_STOP=1 <<'SQL'
-CREATE DATABASE context;
-\c context
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-CREATE EXTENSION IF NOT EXISTS unaccent;
+Keep the printed invite private and continue to [first sign-in](#first-sign-in).
+
+## Linux with systemd
+
+Install the [verified release binary](../SECURITY.md#verify-a-linux-binary) as `/usr/local/bin/lifecontext` with mode `0755`. Install PostgreSQL 18 and its extension packages. The commands below assume local peer authentication on `/run/postgresql`. Create matching system accounts if they do not exist.
+
+```sh
+sudo useradd --system --user-group --no-create-home context
+sudo useradd --system --user-group --no-create-home lifecontext_mcp
+```
+
+### Prepare PostgreSQL
+
+Run the following once on a fresh cluster. The `postgres` administrator creates the database, extensions, and [cluster roles](../crates/lifecontext/sql/roles.sql). The `context` owner runs migrations.
+
+```sh
+sudo -u postgres createdb context
+sudo -u postgres psql -d context -v ON_ERROR_STOP=1 <<'SQL'
+CREATE EXTENSION pg_trgm;
+CREATE EXTENSION unaccent;
 SQL
 lifecontext roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
-sudo -u postgres psql -d context -v ON_ERROR_STOP=1 -c "ALTER DATABASE context OWNER TO context;"
-
-export DATABASE_URL="postgresql:///context?user=context&host=/run/postgresql"
-lifecontext migrate && lifecontext check
+sudo -u postgres psql -d context -v ON_ERROR_STOP=1 -c 'ALTER DATABASE context OWNER TO context'
 ```
 
-Running as OS user `lifecontext_mcp` uses passwordless `peer` auth; for TCP or managed Postgres, set passwords on `context` and `lifecontext_mcp`.
+For a [restore](operations.md#restore-a-backup), return to the restore instructions here. For a new installation, apply and check the schema.
 
-### 2. OIDC, Config & Proxy
+```sh
+owner_url='postgresql:///context?host=/run/postgresql'
+sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/lifecontext migrate
+sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/lifecontext check
+```
 
-- Register an OIDC client: redirect URI `https://ctx.example.com/oauth/callback`, `authorization_code` + PKCE `S256`, scopes `openid profile email` (see [examples/README.md](../examples/README.md) for provider templates).
-- Copy [examples/config/config.toml](../examples/config/config.toml) to `/etc/lifecontext/config.toml` and set `public_base_url` + `[auth.oidc]`.
-- Install [examples/integrations/systemd/lifecontext.service](../examples/integrations/systemd/lifecontext.service) and [examples/integrations/caddy/Caddyfile](../examples/integrations/caddy/Caddyfile). The JWT signing key auto-generates on first boot; pass optional secret files via env or `LoadCredential`, never in TOML.
+### Start the service
 
-### 3. Bootstrap & Start
+From the repository root, install the configuration and [systemd unit](../examples/integrations/systemd/lifecontext.service). Edit the installed configuration with the OIDC settings above. Keep the default loopback bind address.
 
-```bash
-lifecontext bootstrap --username alice --display-name "Alice" --public-base-url https://ctx.example.com
+```sh
+sudo install -D -m 0644 examples/config/config.toml /etc/lifecontext/config.toml
+sudoedit /etc/lifecontext/config.toml
+sudo install -m 0644 examples/integrations/systemd/lifecontext.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/lifecontext bootstrap --username alice --public-base-url https://ctx.example.com
 sudo systemctl enable --now lifecontext.service
-sudo -u lifecontext_mcp LIFECONTEXT_DB_URL="postgresql:///context?host=/run/postgresql" lifecontext doctor
 ```
 
-Open the printed `/invite/<token>` link before it expires to bind your OIDC login.
+## First sign-in
 
-## Day-2 Operations
+Open the `/invite/` link printed by `bootstrap` and sign in with the intended administrator identity. See `lifecontext bootstrap --help` for the invitation lifetime. If it expires before any identity is linked, repeat the bootstrap command for the same user with `--force-invite`.
 
-- **Users:** Manage in Web Console `Settings -> People` (or offline via `lifecontext users --help`; optional `auto_provision = true` in `config.toml`).
-- **AI clients:** See [docs/agent-setup.md](agent-setup.md).
-- **Backups & GC:** Schedule [examples/integrations/restic/backup.sh](../examples/integrations/restic/backup.sh) and `lifecontext gc-blobs` (as `context`) on separate timers; restore via Step 1 (without `migrate`), `sudo -u postgres pg_restore -d context --no-owner --role=context context.dump`, and `lifecontext check`.
-- **Optional connectors:** Set `[sources] enabled = true` with `LIFECONTEXT_SOURCES_KEY_FILE` (see [examples/config/config.toml](../examples/config/config.toml); back up off-DB) and manage IMAP/Paperless accounts in `Settings -> Connectors`.
-- **Upgrades & revocation:** Apply `lifecontext roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1`, run `lifecontext migrate`, restart `lifecontext.service`, and verify with `lifecontext doctor` (`mcp.toml` / `LIFECONTEXT_MCP_CONFIG` still load as deprecated fallbacks; inspect rollbacks with `lifecontext revert --dry-run`). Revoke sessions via `lifecontext revoke --user <name>`.
-
-## Local Dev
-
-```bash
-cp .env.example .env && cargo run -- migrate && cargo run -- check && cargo run -- serve
-for f in tests/*.sql; do psql -U postgres -d context -v ON_ERROR_STOP=1 < "$f"; done
-```
+Confirm that the console opens at your HTTPS address and **Settings > People** is visible with the default configuration. Then [check the service](operations.md#check-the-service), [schedule backups](operations.md#back-up-the-instance), and [connect a client](agent-setup.md).

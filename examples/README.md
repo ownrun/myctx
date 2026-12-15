@@ -1,11 +1,18 @@
-# Examples
+# Deployment examples
 
-Copy and adapt what fits your stack (see [docs/setup.md](../docs/setup.md) for setup steps):
+Start with the [installation guide](../docs/setup.md). Use the files from the same revision as your binary or container image. Replace `ctx.example.com` consistently in the server configuration, proxy, and identity provider.
 
-- [config/config.toml](config/config.toml) - server config (`/etc/lifecontext/config.toml`, CI-validated)
-- [integrations/docker/docker-compose.yml](integrations/docker/docker-compose.yml) - Docker Compose stack and Dockerfile
-- [integrations/systemd/lifecontext.service](integrations/systemd/lifecontext.service) - hardened systemd unit
-- [integrations/caddy/Caddyfile](integrations/caddy/Caddyfile) - HTTPS reverse proxy
-- [integrations/restic/backup.sh](integrations/restic/backup.sh) - `pg_dump -Fc` + `restic` backup script
-- [integrations/rauthy/client.json](integrations/rauthy/client.json) - Rauthy OIDC client (CI-validated)
-- [integrations/pocket-id/README.md](integrations/pocket-id/README.md) - Pocket ID OIDC setup fields
+## Choose a deployment
+
+| Deployment | Files to use |
+| --- | --- |
+| Docker Compose | [Compose stack](integrations/docker/docker-compose.yml), [database initialization](integrations/docker/init-db.sh), and the [Dockerfile](integrations/docker/Dockerfile) for local builds |
+| Linux host | [systemd unit](integrations/systemd/lifecontext.service) for `/usr/local/bin/lifecontext` running as `lifecontext_mcp` |
+
+Both use [config.toml](config/config.toml). Bind to `0.0.0.0:8090` inside the container or `127.0.0.1:8090` on a host with a local proxy. Keep database URLs, OIDC secrets, and connector keys outside the TOML file.
+
+## Connect the surrounding services
+
+- **HTTPS.** The [Caddyfile](integrations/caddy/Caddyfile) forwards the site to port 8090. Check the request size limits against your upload settings.
+- **Sign-in.** Follow the [Pocket ID walkthrough](integrations/pocket-id/README.md) or adapt the [Rauthy client](integrations/rauthy/client.json). Use the same callback URL on both sides.
+- **Backups.** Read the [backup procedure](../docs/operations.md#back-up-the-instance) before scheduling the [restic script](integrations/restic/backup.sh). Check the paths and retention policy for your deployment.

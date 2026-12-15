@@ -1,0 +1,410 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 1020" width="1120" height="1020" role="img" aria-labelledby="title desc">
+  <title id="title">The Chen family shares one record at a time</title>
+  <desc id="desc">Locks mark private notes in seven separate accounts. Mom and Dad co-own their home insurance. James and Alan let both parents edit their lists. Audre lets them read her essay. Grandma and Grandpa can read the school pickup plan.</desc>
+  <defs>
+    <pattern id="shade" width="7" height="7" patternUnits="userSpaceOnUse">
+      <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#16433c" stroke-width="1.4"/>
+    </pattern>
+    <pattern id="tiles" width="32" height="22" patternUnits="userSpaceOnUse">
+      <rect width="32" height="22" fill="#327562"/>
+      <path d="M0 0H32M0 11H32M8 0V11M24 11V22" stroke="#68a28b" stroke-width="1.5"/>
+    </pattern>
+    <g id="planter">
+      <path d="M0 0Q-38 -21 -27 -43Q-5 -41 0 0M0 0Q-8 -57 10 -66Q28 -43 0 0M0 0Q11 -41 28 -35Q30 -15 0 0" fill="#79b896"/>
+      <path d="M-19 -4H19L13 24H-13Z" fill="#ed875d"/>
+      <rect x="-21" y="-10" width="42" height="10" rx="2" fill="#ffcd90"/>
+    </g>
+    <g id="key">
+      <circle cx="0" cy="0" r="13" fill="#ffba53"/>
+      <circle cx="-4" cy="0" r="4" fill="#fffef8"/>
+      <path d="M11 -4H37V7H31V3H26V9H20V3H11" fill="#ffba53"/>
+    </g>
+    <g id="lock" stroke-width="2.6">
+      <path d="M-7 -4V-8A7 7 0 0 1 7 -8V-4"/>
+      <rect x="-11" y="-5" width="22" height="17" rx="3" fill="#ffba53"/>
+      <path d="M0 1V6" stroke-width="3.5"/>
+    </g>
+  </defs>
+  <rect width="1120" height="1020" fill="#faf9f2"/>
+  <g fill="none" stroke="#153c38" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+    <!-- The two windows belong to the same household. -->
+    <path fill="#e3f0e7" stroke="none" d="M238 191A314 143 0 0 1 862 191V309H238Z"/>
+    <path d="M239 99Q236 82 261 82Q268 53 296 71Q318 66 321 88H338Q347 88 347 99ZM793 77Q794 63 814 64Q830 39 849 64Q873 59 873 77Z" fill="#fffef8" stroke-width="2"/>
+    <path d="M736 149V56H779V162" fill="#ed875d"/>
+    <path d="M730 55H785V42H730ZM737 72H779M737 87H779M753 56V72M766 72V86" fill="#ffcb93"/>
+    <path d="M339 149L560 41 781 149V389H339Z" fill="#f6dca9"/>
+    <path d="M320 392H801L823 400H342Z" fill="url(#shade)" stroke="none"/>
+    <path d="M289 152L560 24 831 152H772L560 57 348 152Z" fill="url(#tiles)"/>
+    <path d="M307 151H813M339 165H781" stroke-width="4"/>
+    <path d="M329 379H791V392H329Z" fill="#196852"/>
+    <path d="M372 180H532V288H372ZM588 180H748V288H588Z" fill="#fffdf6"/>
+    <path d="M373 181H530L373 256ZM589 181H747L589 256Z" fill="#e4f1f5" stroke="none"/>
+    <path d="M359 285H545V295H359ZM575 285H761V295H575Z" fill="#fffef8"/>
+    <path d="M373 181L381 207 397 181M531 181L523 207 507 181M589 181L597 207 613 181M747 181L739 207 723 181" fill="#ed875d" stroke-width="2"/>
+    <use href="#planter" x="300" y="367"/><use href="#planter" x="820" y="367"/>
+    <circle cx="560" cy="80" r="17" fill="#fffef8"/>
+    <path d="M543 80H577M560 63V97" stroke-width="2.5"/>
+    <!-- Mom -->
+    <g transform="translate(452 232) scale(.95)">
+      <path d="M-34 28C-57 24 -40 11 -42 -9C-44 -32 -21 -49 4 -43C38 -47 42 -19 40 -6Q40 11 49 12Q42 28 23 25Z" stroke-width="2.4" fill="#ffe088"/>
+      <path d="M-29 -1Q-27 13 -39 14" stroke="#df9840" stroke-width="3"/>
+      <g transform="scale(-1 1)">
+        <path d="M-29 -1Q-27 13 -39 14" stroke="#df9840" stroke-width="3"/>
+      </g>
+      <path d="M-51 54Q-50 33 -23 27Q-10 26 -10 13H10Q10 25 23 27Q50 32 51 54Z" stroke-width="2.4" fill="#ffdfc2"/>
+      <path d="M-52 54Q-50 30 -19 26L0 42 19 26Q50 30 52 54Z" stroke-width="2.4" fill="#46967d"/>
+      <path d="M-22 24L0 41Q-16 48 -30 29Z" stroke-width="2" fill="#fffefa"/>
+      <g transform="scale(-1 1)">
+        <path d="M-22 24L0 41Q-16 48 -30 29Z" stroke-width="2" fill="#fffefa"/>
+      </g>
+      <circle cx="0" cy="47" r="2.6" fill="#ffd25e" stroke-width="1.5"/>
+      <path d="M-13 24Q0 38 13 24" stroke-width="1.5"/>
+      <circle cx="0" cy="32" r="3" fill="#ffd25e" stroke-width="1.4"/>
+      <g transform="rotate(4)">
+        <path d="M-26 -22Q0 -42 26 -22L24 0Q21 14 7 21Q0 25 -7 21Q-21 14 -24 0Z" stroke-width="2.4" fill="#ffdfc2"/>
+        <path d="M-17 -7Q-12 -11 -6 -8" stroke="#9f5a30" stroke-width="1.9"/>
+        <g transform="scale(-1 1)">
+          <path d="M-17 -7Q-12 -11 -6 -8" stroke="#9f5a30" stroke-width="1.9"/>
+        </g>
+        <path d="M-16 -1Q-12 -4 -7 -1" stroke-width="2.1"/>
+        <path d="M-18 5H-14" stroke="#f2a28a" stroke-width="3"/>
+        <g transform="scale(-1 1)">
+          <path d="M-16 -1Q-12 -4 -7 -1" stroke-width="2.1"/>
+          <path d="M-18 5H-14" stroke="#f2a28a" stroke-width="3"/>
+        </g>
+        <path d="M-11 -1V0M11 -1V0" stroke-width="3.7"/>
+        <path d="M0 1L-1.5 5H1" stroke="#c27f63" stroke-width="1.5"/>
+        <path d="M-8 9Q-3 8 0 9Q3 7 8 9Q1 18 -8 9Z" stroke="#c93749" stroke-width="1" fill="#c93749"/>
+        <path d="M-29 6Q-40 -22 -17 -34Q4 -44 20 -32Q35 -26 29 4L20 -13Q7 -10 2 -22Q-4 -11 -22 -13Z" stroke-width="2.4" fill="#ffe088"/>
+        <path d="M-33 -16Q0 -56 34 -16L32 -25Q0 -65 -33 -25Z" stroke-width="2" fill="#d9464b"/>
+        <g transform="translate(24 -34) rotate(24)">
+          <path d="M0 0Q-17 -15 -15 -3L-14 6Q-14 10 0 3Z" stroke-width="2" fill="#d9464b"/>
+          <path d="M-9 0L-2 1" stroke-width="1.5"/>
+          <g transform="scale(-1 1)">
+            <path d="M0 0Q-17 -15 -15 -3L-14 6Q-14 10 0 3Z" stroke-width="2" fill="#d9464b"/>
+            <path d="M-9 0L-2 1" stroke-width="1.5"/>
+          </g>
+          <circle cx="0" cy="1" r="4" fill="#d9464b" stroke-width="1.8"/>
+        </g>
+        <circle cx="-26" cy="9" r="3.7" fill="#fffefa" stroke-width="1.7"/>
+        <g transform="scale(-1 1)">
+          <circle cx="-26" cy="9" r="3.7" fill="#fffefa" stroke-width="1.7"/>
+        </g>
+      </g>
+    </g>
+    <!-- Dad -->
+    <g transform="translate(668 232) scale(.95)">
+      <path d="M-62 54Q-59 32 -36 28L-16 22H16L36 28Q60 32 62 54Z" stroke-width="2.4" fill="#79b0d5"/>
+      <path d="M-15 10V27L0 43 15 27V10" stroke-width="2.4" fill="#ffdfc2"/>
+      <path d="M-15 20L-30 26 -19 39 0 42Z" stroke-width="2.4" fill="#fffefa"/>
+      <g transform="scale(-1 1)">
+        <path d="M-15 20L-30 26 -19 39 0 42Z" stroke-width="2.4" fill="#fffefa"/>
+      </g>
+      <path d="M0 42V54" stroke-width="2.4"/>
+      <path d="M-28 -21Q0 -42 28 -21V-6C37 -10 35 5 28 5L26 15L11 25H-11L-26 15L-28 5C-35 5 -37 -10 -28 -6Z" stroke-width="2.4" fill="#ffdfc2"/>
+      <path d="M-20 -10L-7 -7" stroke="#28393e" stroke-width="3.6"/>
+      <path d="M-16 -2L-8 -1M-12 -1V0" stroke-width="2.7"/>
+      <path d="M-22 4L-18 8" stroke="#c4886b" stroke-width="1.6"/>
+      <g transform="scale(-1 1)">
+        <path d="M-20 -10L-7 -7" stroke="#28393e" stroke-width="3.6"/>
+        <path d="M-16 -2L-8 -1M-12 -1V0" stroke-width="2.7"/>
+        <path d="M-22 4L-18 8" stroke="#c4886b" stroke-width="1.6"/>
+      </g>
+      <path d="M-1 -1L-3 5H2" stroke="#ac6d55" stroke-width="1.7"/>
+      <path d="M-8 11Q-1 15 8 10" stroke-width="2" fill="#fffefa"/>
+      <path d="M-28 -4L-31 -22Q-34 -34 -22 -35Q-20 -47 -2 -43Q16 -39 28 -46Q36 -35 28 -28Q34 -20 27 -4L21 -19Q4 -15 -14 -22L-20 -19Z" stroke-width="2.4" fill="#28393e"/>
+      <path d="M-15 -34Q7 -29 21 -35" stroke="#657479" stroke-width="3"/>
+    </g>
+
+    <!-- A project idea in Mom's personal space -->
+    <g transform="translate(152 194)">
+      <path d="M-98 56H80L117 78H-67Z" fill="url(#shade)" stroke="none"/>
+      <rect x="-85" y="-66" width="170" height="114" rx="9" fill="#87b8d7"/>
+      <path d="M-75 -55H75V35H-75Z" fill="#fffef8"/>
+      <path d="M-74 -33H74" stroke-width="2"/>
+      <path d="M-62 -44H-61M-50 -44H-49M-38 -44H-37" stroke="#ed875d" stroke-width="6"/>
+      <path d="M-31 -12L-49 0 -31 12M10 -12L28 0 10 12M-4 -17L-17 17" stroke="#196852" stroke-width="6"/>
+      <path d="M-108 44H108Q108 60 91 60H-91Q-108 60 -108 44Z" fill="#87b8d7"/>
+      <path d="M-22 44V50H22V44" fill="#fffef8"/>
+      <g transform="translate(76 22) rotate(8)">
+        <circle cx="4" cy="3" r="32" fill="#ed875d"/>
+        <circle r="32" fill="#ffba53"/>
+        <circle r="25" stroke="#fff0ba" stroke-width="3"/>
+        <path d="M10 -10C3 -18 -13 -13 -10 -5C-8 2 10 -2 10 7Q8 17 -11 11M0 -18V18" stroke-width="4"/>
+      </g>
+    </g>
+    <!-- A meeting calendar in Dad's personal space -->
+    <g transform="translate(967 194)">
+      <path d="M-98 56H83L120 78H-62Z" fill="url(#shade)" stroke="none"/>
+      <path d="M-79 -61H50L80 59H-49Z" fill="#196852"/>
+      <g transform="skewX(-9)">
+        <rect x="-87" y="-65" width="144" height="124" rx="5" fill="#fffef8"/>
+        <path d="M-87 -37V-65H57V-37Z" fill="#ed875d"/>
+        <path d="M-63 -75V-56M-15 -75V-56M33 -75V-56" stroke-width="7"/>
+        <path d="M-66 -17H-55M-33 -17H-22M0 -17H11M31 -17H41M-66 10H-55M-33 10H-22M0 10H11M-66 37H-55M-33 37H-22M0 37H11" stroke-width="5"/>
+        <circle cx="-28" cy="10" r="14" stroke="#d74948" stroke-width="4"/>
+      </g>
+      <g transform="translate(63 25)">
+        <path d="M27 -15C62 -24 57 19 25 18" stroke-width="10"/>
+        <path d="M27 -15C62 -24 57 19 25 18" stroke="#fffef8" stroke-width="4"/>
+        <path d="M-30 -23H30V14Q30 35 12 35H-12Q-30 35 -30 14Z" fill="#87b8d7"/>
+        <ellipse cy="-23" rx="30" ry="7" fill="#634739"/>
+        <path d="M-7 -39C-23 -51 -1 -53 -10 -67M8 -41C-3 -54 17 -56 8 -74" stroke="#609a85"/>
+      </g>
+    </g>
+    <use href="#lock" x="88" y="302"/><use href="#lock" x="911" y="302"/>
+    <g transform="translate(364 350) rotate(22) scale(.9)"><use href="#key"/></g>
+    <g transform="translate(756 350) scale(-.9 .9) rotate(22)"><use href="#key"/></g>
+
+    <!-- Each child shares one record with both parents. -->
+    <g stroke="#196852" stroke-width="3.5">
+      <path d="M182 482V457Q182 443 196 443H924Q938 443 938 457V482M560 482V443"/>
+    </g>
+    <path d="M337 422H783V464H337Z" fill="#faf9f2" stroke="none"/>
+    <g id="edit" transform="translate(84 537) scale(.72)">
+      <path d="M-20 16L-17 4 9 -22 20 -11 -6 15Z" fill="#ffba53"/>
+      <path d="M-17 4L-6 15M4 -17L15 -6M-20 16L-13 15 -18 10Z" fill="#153c38"/>
+      <path d="M-23 22H21"/>
+    </g>
+    <use href="#edit" x="378"/>
+    <g transform="translate(812 537) scale(.76)">
+      <path d="M-27 0Q0 -31 27 0Q0 31 -27 0Z" fill="#fffef8"/>
+      <circle r="10" fill="#87b8d7"/><circle r="4" fill="#153c38"/>
+    </g>
+    <!-- James and his packing list -->
+    <g transform="translate(164 628)">
+      <circle r="60" fill="#deeee2" stroke="none"/>
+      <path d="M-48 54Q-44 28 -13 24H13Q44 28 48 54Z" stroke-width="2.4" fill="#254951"/>
+      <path d="M-11 18V28Q0 40 11 28V18" stroke-width="2.4" fill="#ffdfc2"/>
+      <path d="M-18 22Q0 26 18 22V36H-18Z" stroke-width="2.4" fill="#254951"/>
+      <g transform="rotate(-5)">
+        <path d="M-25 -20Q0 -41 25 -20V-4Q35 -7 30 4L25 5Q21 25 0 25Q-21 25 -25 5L-30 4Q-35 -7 -25 -4Z" stroke-width="2.4" fill="#ffdfc2"/>
+        <path d="M-10 -1V1" stroke-width="4.6"/>
+        <path d="M-17 -9L-6 -6" stroke-width="2.4"/>
+        <g transform="scale(-1 1)">
+          <path d="M-10 -1V1" stroke-width="4.6"/>
+          <path d="M-17 -9L-6 -6" stroke-width="2.4"/>
+        </g>
+        <path d="M-5 12Q2 13 6 10" stroke-width="2.1"/>
+        <path d="M-25 -3Q-38 -29 -18 -38Q0 -47 19 -36Q33 -27 25 -3L16 -18L4 -9L5 -19L-9 -12L-16 -19Z" stroke-width="2.4" fill="#28393e"/>
+      </g>
+      <g transform="translate(59 22) scale(.52) translate(-346 -414)" stroke-width="4.5">
+        <g transform="rotate(-6 346 414)">
+          <rect x="296" y="345" width="110" height="136" rx="6" fill="#196852"/>
+          <rect x="291" y="341" width="110" height="136" rx="6" fill="#72b798"/>
+          <path d="M302 355H390V465H302Z" fill="#fffef8"/>
+          <path d="M321 360V343H338A9 9 0 0 1 356 343H371V360Z" fill="#ffba53"/>
+          <path d="M316 382L321 387 331 375M316 412L321 417 331 405" stroke="#196852" stroke-width="4"/>
+          <path d="M318 436H330V448H318ZM342 382H378M342 412H378M342 442H368"/>
+        </g>
+      </g>
+    </g>
+    <!-- Alan and his robot parts list -->
+    <g transform="translate(544 628)">
+      <circle r="60" fill="#fae6cf" stroke="none"/>
+      <path d="M-48 54Q-44 28 -13 24H13Q44 28 48 54Z" stroke-width="2.4" fill="#46967d"/>
+      <path d="M-11 18V28Q0 40 11 28V18" stroke-width="2.4" fill="#ffdfc2"/>
+      <path d="M-39 36L-26 40M-42 43L-28 47" stroke="#fffefa" stroke-width="3"/>
+      <g transform="scale(-1 1)">
+        <path d="M-39 36L-26 40M-42 43L-28 47" stroke="#fffefa" stroke-width="3"/>
+      </g>
+      <path d="M-15 25Q0 51 15 25" stroke="#fffefa" stroke-width="3"/>
+      <g transform="rotate(0)">
+        <path d="M-25 -20Q0 -41 25 -20V-4Q35 -7 30 4L25 5L23 14L9 24H-9L-23 14L-25 5L-30 4Q-35 -7 -25 -4Z" stroke-width="2.4" fill="#ffdfc2"/>
+        <path d="M-10 -1V1" stroke-width="4.6"/>
+        <path d="M-17 -9L-6 -7" stroke-width="2.4"/>
+        <g transform="scale(-1 1)">
+          <path d="M-10 -1V1" stroke-width="4.6"/>
+          <path d="M-17 -9L-6 -7" stroke-width="2.4"/>
+        </g>
+        <path d="M-9 9Q0 12 9 9Q0 22 -9 9Z" stroke-width="2.1" fill="#fffefa"/>
+        <path d="M-26 -5Q-34 -34 -15 -34L-17 -41Q10 -36 25 -44Q38 -32 26 -23L26 -6L19 -17Q2 -13 -15 -21Z" stroke-width="2.4" fill="#704932"/>
+      </g>
+      <g transform="translate(53 25) rotate(8)" stroke-width="2.6">
+        <path d="M0 -21V-35"/><circle cy="-35" r="4" fill="#ed875d"/>
+        <rect x="-30" y="-12" width="60" height="22" rx="4" fill="#5aa98e"/>
+        <rect x="-24" y="-21" width="48" height="44" rx="6" fill="#acd4e5"/>
+        <circle cx="-10" cy="-5" r="4" fill="#153c38"/><circle cx="10" cy="-5" r="4" fill="#153c38"/>
+        <path d="M-10 9H10"/>
+      </g>
+    </g>
+    <!-- Audre and her draft -->
+    <g transform="translate(916 628)">
+      <circle r="60" fill="#fae6cf" stroke="none"/>
+      <path d="M-19 -21Q-47 -18 -41 12Q-38 29 -48 31Q-17 39 -21 5Z" stroke-width="2.4" fill="#ffd25e"/>
+      <g transform="scale(-1 1)">
+        <path d="M-19 -21Q-47 -18 -41 12Q-38 29 -48 31Q-17 39 -21 5Z" stroke-width="2.4" fill="#ffd25e"/>
+      </g>
+      <path d="M-48 54Q-44 28 -13 24H13Q44 28 48 54Z" stroke-width="2.4" fill="#d9464b"/>
+      <path d="M-11 18V28Q0 40 11 28V18" stroke-width="2.4" fill="#ffdfc2"/>
+      <path d="M-11 23Q-31 28 -19 38Q-7 45 0 32Z" stroke-width="2" fill="#fffefa"/>
+      <g transform="scale(-1 1)">
+        <path d="M-11 23Q-31 28 -19 38Q-7 45 0 32Z" stroke-width="2" fill="#fffefa"/>
+      </g>
+      <circle cx="0" cy="46" r="2.4" fill="#ffd25e" stroke-width="1.3"/>
+      <g transform="rotate(6)">
+        <path d="M-25 -20Q0 -41 25 -20V-4Q35 -7 30 4L25 5Q21 25 0 25Q-21 25 -25 5L-30 4Q-35 -7 -25 -4Z" stroke-width="2.4" fill="#ffdfc2"/>
+        <path d="M-10 -1V1" stroke-width="4.6"/>
+        <path d="M-16 -7Q-11 -10 -7 -8" stroke-width="2.4"/>
+        <g transform="scale(-1 1)">
+          <path d="M-10 -1V1" stroke-width="4.6"/>
+          <path d="M-16 -7Q-11 -10 -7 -8" stroke-width="2.4"/>
+        </g>
+        <path d="M-6 10Q0 16 6 10" stroke-width="2.1" fill="#fffefa"/>
+        <path d="M-19 6L-15 7" stroke="#f0a481" stroke-width="3"/>
+        <g transform="scale(-1 1)">
+          <path d="M-19 6L-15 7" stroke="#f0a481" stroke-width="3"/>
+        </g>
+        <path d="M-27 -4Q-39 -39 -3 -39Q31 -43 28 -4L18 -13L12 -22Q1 -10 -18 -13Z" stroke-width="2.4" fill="#ffd25e"/>
+        <g transform="translate(-19 -33) rotate(-21)">
+          <path d="M0 0Q-17 -15 -15 -3L-14 6Q-14 10 0 3Z" stroke-width="2" fill="#d9464b"/>
+          <path d="M-9 0L-2 1" stroke-width="1.5"/>
+          <g transform="scale(-1 1)">
+            <path d="M0 0Q-17 -15 -15 -3L-14 6Q-14 10 0 3Z" stroke-width="2" fill="#d9464b"/>
+            <path d="M-9 0L-2 1" stroke-width="1.5"/>
+          </g>
+          <circle cx="0" cy="1" r="4" fill="#d9464b" stroke-width="1.8"/>
+        </g>
+      </g>
+      <g transform="translate(62 20) scale(.5) translate(-774 -412)" stroke-width="4.8">
+        <g transform="rotate(6 774 412)">
+          <path d="M713 352H823V482H713Z" fill="#87b8d7"/>
+          <path d="M722 341H805L833 369V471H722Z" fill="#fffef8"/>
+          <path d="M805 341V369H833Z" fill="#deeee2"/>
+          <path d="M740 366H784M740 390H816M740 403H816M740 416H807M740 429H816M740 442H785"/>
+          <path d="M781 456L788 435 842 372 856 384 802 447Z" fill="#ffba53"/>
+          <path d="M788 435L802 447M833 383L847 395M781 456L791 451 785 446Z" fill="#153c38"/>
+        </g>
+      </g>
+    </g>
+    <use href="#lock" x="73" y="753"/><use href="#lock" x="476" y="753"/><use href="#lock" x="850" y="753"/>
+
+    <!-- The grandparents receive one note without joining Household. -->
+    <path d="M0 790H1120V1020H0Z" stroke="none" fill="#e2eee7"/>
+    <path d="M405 873H264M277 864L264 873 277 882M712 873H856M843 864L856 873 843 882" stroke-width="3.5"/>
+    <g transform="translate(373 141) scale(.88)">
+      <g transform="translate(155 818)">
+        <path d="M-100 45H121L143 57H-78Z" fill="url(#shade)" stroke="none"/>
+        <path d="M-104 31V-11L-87 -54Q-84 -60 -70 -60H22Q32 -60 38 -54L72 -17 103 -9Q116 -6 116 7V31Z" fill="#ed875d"/>
+        <path d="M-90 -16L-78 -48H-30V-16ZM-19 -48H2V-16H-19ZM13 -48H29L58 -16H13Z" fill="#fffef8"/>
+        <path d="M-19 -16V24H64V-16M-9 -4H2M-77 -74V-60M10 -74V-60M-85 -74H18"/>
+        <path d="M-109 20H119V33H-109Z" fill="#87b8d7"/>
+        <path d="M100 -2H114V10H100Z" fill="#ffd678"/>
+        <circle cx="-60" cy="29" r="22" fill="#153c38"/><circle cx="71" cy="29" r="22" fill="#153c38"/>
+        <circle cx="-60" cy="29" r="10" fill="#fffef8"/><circle cx="71" cy="29" r="10" fill="#fffef8"/>
+      </g>
+      <g transform="translate(325 830) rotate(-6)">
+        <rect x="-48" y="-46" width="96" height="92" rx="7" fill="#fffef8"/>
+        <path d="M-48 -26V-46H48V-26ZM-27 -55V-38M27 -55V-38" fill="#ffba53"/>
+        <path d="M-31 -7H-22M-5 -7H4M22 -7H31M-31 13H-22M-5 13H4M-31 31H-22M-5 31H4M22 31H31" stroke-width="5"/>
+        <circle cx="26" cy="12" r="10" fill="#ed875d"/>
+      </g>
+    </g>
+    <!-- Grandma -->
+    <g transform="translate(182 871)">
+      <circle cx="0" cy="-42" r="17" fill="#dadfd6" stroke-width="2"/>
+      <path d="M-32 11Q-45 -38 0 -42Q44 -38 32 11Z" stroke-width="2.4" fill="#adbdb6"/>
+      <path d="M-51 54Q-50 33 -23 27Q-10 26 -10 13H10Q10 25 23 27Q50 32 51 54Z" stroke-width="2.4" fill="#ffdfc2"/>
+      <path d="M-52 54Q-50 30 -19 26L0 42 19 26Q50 30 52 54Z" stroke-width="2.4" fill="#46967d"/>
+      <path d="M-22 24L0 41Q-16 48 -30 29Z" stroke-width="2" fill="#fffefa"/>
+      <g transform="scale(-1 1)">
+        <path d="M-22 24L0 41Q-16 48 -30 29Z" stroke-width="2" fill="#fffefa"/>
+      </g>
+      <circle cx="0" cy="47" r="2.6" fill="#ffd25e" stroke-width="1.5"/>
+      <circle cx="-13.799999999999999" cy="27.240000000000002" r="2.6" fill="#fffefa" stroke-width="1.1"/>
+      <circle cx="-9.2" cy="30.44" r="2.6" fill="#fffefa" stroke-width="1.1"/>
+      <circle cx="-4.6" cy="32.36" r="2.6" fill="#fffefa" stroke-width="1.1"/>
+      <circle cx="0" cy="33" r="2.6" fill="#fffefa" stroke-width="1.1"/>
+      <circle cx="4.6" cy="32.36" r="2.6" fill="#fffefa" stroke-width="1.1"/>
+      <circle cx="9.2" cy="30.44" r="2.6" fill="#fffefa" stroke-width="1.1"/>
+      <circle cx="13.799999999999999" cy="27.240000000000002" r="2.6" fill="#fffefa" stroke-width="1.1"/>
+      <g transform="rotate(-3)">
+        <path d="M-27 -19Q0 -42 27 -19L25 5Q22 24 0 25Q-22 24 -25 5Z" stroke-width="2.4" fill="#ffdfc2"/>
+        <path d="M-17 -7Q-12 -11 -6 -8" stroke="#806e59" stroke-width="1.9"/>
+        <g transform="scale(-1 1)">
+          <path d="M-17 -7Q-12 -11 -6 -8" stroke="#806e59" stroke-width="1.9"/>
+        </g>
+        <path d="M-16 -1Q-12 -4 -7 -1" stroke-width="2.1"/>
+        <path d="M-18 5H-14" stroke="#f2a28a" stroke-width="3"/>
+        <g transform="scale(-1 1)">
+          <path d="M-16 -1Q-12 -4 -7 -1" stroke-width="2.1"/>
+          <path d="M-18 5H-14" stroke="#f2a28a" stroke-width="3"/>
+        </g>
+        <path d="M-11 -1V0M11 -1V0" stroke-width="3.7"/>
+        <path d="M0 1L-1.5 5H1" stroke="#c27f63" stroke-width="1.5"/>
+        <path d="M-7 11Q0 17 7 11" stroke-width="2.2"/>
+        <path d="M-10 8L-12 12M-18 3L-20 4" stroke="#c27f63" stroke-width="1.5"/>
+        <g transform="scale(-1 1)">
+          <path d="M-10 8L-12 12M-18 3L-20 4" stroke="#c27f63" stroke-width="1.5"/>
+        </g>
+        <path d="M-29 6Q-46 -20 -22 -36Q-4 -49 12 -37Q35 -36 30 -1Q17 -6 12 -23Q3 -7 -22 -13Z" stroke-width="2.4" fill="#dadfd6"/>
+        <path d="M-28 -15Q-15 -35 5 -33M15 -30Q20 -27 23 -21" stroke="#fffefa" stroke-width="3"/>
+        <path d="M-22 -19Q-8 -14 5 -26" stroke="#adbdb6" stroke-width="2.5"/>
+        <g transform="translate(0 0)">
+          <circle cx="-11" cy="0" r="8.8" stroke-width="1.9"/>
+          <path d="M-20 -3L-26 -5" stroke-width="1.8"/>
+          <g transform="scale(-1 1)">
+            <circle cx="-11" cy="0" r="8.8" stroke-width="1.9"/>
+            <path d="M-20 -3L-26 -5" stroke-width="1.8"/>
+          </g>
+          <path d="M-3 -1H3" stroke-width="2"/>
+        </g>
+        <circle cx="-26" cy="9" r="3.7" fill="#fffefa" stroke-width="1.7"/>
+        <g transform="scale(-1 1)">
+          <circle cx="-26" cy="9" r="3.7" fill="#fffefa" stroke-width="1.7"/>
+        </g>
+      </g>
+    </g>
+    <!-- Grandpa -->
+    <g transform="translate(938 871)">
+      <path d="M-62 54Q-59 32 -36 28L-16 22H16L36 28Q60 32 62 54Z" stroke-width="2.4" fill="#254951"/>
+      <path d="M-15 10V27L0 43 15 27V10" stroke-width="2.4" fill="#ffdfc2"/>
+      <path d="M-15 20L-30 26 -19 39 0 42Z" stroke-width="2.4" fill="#fffefa"/>
+      <g transform="scale(-1 1)">
+        <path d="M-15 20L-30 26 -19 39 0 42Z" stroke-width="2.4" fill="#fffefa"/>
+      </g>
+      <path d="M0 42V54" stroke-width="2.4"/>
+      <path d="M-28 25L-10 54H0L-15 22Z" stroke-width="2" fill="#669692"/>
+      <g transform="scale(-1 1)">
+        <path d="M-28 25L-10 54H0L-15 22Z" stroke-width="2" fill="#669692"/>
+      </g>
+      <path d="M-6 36L0 31 6 36 3 42 6 54H-6L-3 42Z" stroke-width="1.8" fill="#d9464b"/>
+      <path d="M-28 -21Q0 -42 28 -21V-6C37 -10 35 5 28 5L26 15L11 25H-11L-26 15L-28 5C-35 5 -37 -10 -28 -6Z" stroke-width="2.4" fill="#ffdfc2"/>
+      <path d="M-20 -10L-7 -7" stroke="#636661" stroke-width="3.6"/>
+      <path d="M-16 -2L-8 -1M-12 -1V0" stroke-width="2.7"/>
+      <path d="M-22 4L-18 8" stroke="#c4886b" stroke-width="1.6"/>
+      <g transform="scale(-1 1)">
+        <path d="M-20 -10L-7 -7" stroke="#636661" stroke-width="3.6"/>
+        <path d="M-16 -2L-8 -1M-12 -1V0" stroke-width="2.7"/>
+        <path d="M-22 4L-18 8" stroke="#c4886b" stroke-width="1.6"/>
+      </g>
+      <path d="M-1 -1L-3 5H2" stroke="#ac6d55" stroke-width="1.7"/>
+      <path d="M-8 11Q-1 15 8 10" stroke-width="2" fill="#fffefa"/>
+      <path d="M-16 12Q-11 3 0 7Q11 3 16 12Q8 15 0 10Q-8 15 -16 12Z" stroke-width="2" fill="#dadfd6"/>
+      <path d="M-28 -4L-31 -22Q-34 -34 -22 -35Q-20 -47 -2 -43Q16 -39 28 -46Q36 -35 28 -28Q34 -20 27 -4L21 -19Q4 -15 -14 -22L-20 -19Z" stroke-width="2.4" fill="#dadfd6"/>
+      <path d="M-15 -34Q7 -29 21 -35" stroke="#fffefa" stroke-width="3"/>
+      <path d="M-23 10L-19 14M-20 0L-22 1" stroke="#b48068" stroke-width="1.6"/>
+      <g transform="scale(-1 1)">
+        <path d="M-23 10L-19 14M-20 0L-22 1" stroke="#b48068" stroke-width="1.6"/>
+      </g>
+    </g>
+    <use href="#lock" x="65" y="983"/><use href="#lock" x="827" y="983"/>
+  </g>
+  <g font-family="Arial, Helvetica, 'Liberation Sans', sans-serif" font-size="25" font-weight="bold" fill="#153c38" text-anchor="middle">
+    <text x="560" y="140" font-family="Georgia, 'Times New Roman', serif" font-size="26">Household circle</text>
+    <text x="452" y="322" font-size="23">Mom</text><text x="668" y="322" font-size="23">Dad</text>
+    <text x="170" y="310">Mom only</text><text x="988" y="310">Dad only</text>
+    <text x="560" y="364" font-size="23">Co-owned home insurance</text>
+    <text x="560" y="451" fill="#196852">Shared directly with Mom and Dad</text>
+    <text x="182" y="511">Trip checklist</text><text x="560" y="511">Robot parts list</text><text x="938" y="511">Essay draft</text>
+    <g font-size="22" font-weight="normal">
+      <text x="152" y="344">Vibe coding for pay</text><text x="967" y="344">AA meeting notes</text>
+      <text x="205" y="545">Parents can edit</text><text x="583" y="545">Parents can edit</text><text x="964" y="545">Parents can only read</text>
+      <text x="202" y="761">Roman Empire notes</text><text x="580" y="761">HOI4 fan fiction</text><text x="958" y="761">Cooking classes</text>
+      <text x="202" y="991">Notes on communism</text><text x="958" y="991">Colonialism research</text>
+      <text x="560" y="991">Read only</text>
+    </g>
+    <text x="182" y="719">James</text><text x="560" y="719">Alan</text><text x="938" y="719">Audre</text>
+    <text x="182" y="958">Grandma</text><text x="560" y="958">School pickup plan</text><text x="938" y="958">Grandpa</text>
+  </g>
+</svg>
