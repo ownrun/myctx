@@ -12,11 +12,13 @@ use lifecontext::config::{
     Config, RuntimeSecrets, S3Credentials, StoreSecrets, normalize_database_url,
 };
 use lifecontext::db::{DbPools, NewWebSession};
-use lifecontext::files::{FilesState, InMemoryCapabilityStore, LocalFsBlobStore, encode_hex_lower};
+use lifecontext::files::{
+    BlobStore, FilesState, InMemoryCapabilityStore, LocalFsBlobStore, encode_hex_lower,
+};
 use lifecontext::oauth::{OAuthState, generate_random_token, hash_token};
 use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::sources::{SourceCipher, SourceDraftStore, SourceSyncEngine, SourcesState};
-use lifecontext::types::{BlobStore, CapabilityStore};
+use lifecontext::types::CapabilityStore;
 use lifecontext::validated::{StoreId, StoreName, UserId};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};

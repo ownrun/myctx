@@ -1,11 +1,8 @@
-use std::pin::Pin;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncRead;
 use uuid::Uuid;
 
 pub use lifecontext_types::blob::{
@@ -315,72 +312,6 @@ pub trait CapabilityStore: Send + Sync {
     /// Mark `InFlight -> Consumed` after a single-shot PostgreSQL transaction commits or
     /// after `POST /u/<tok>/multipart/init` durably transitions `mcp.blob_uploads` to `open`.
     fn complete_upload(&self, token: &str);
-}
-
-/// Opened byte range stream over a server-managed blob.
-pub struct BlobRangeStream {
-    pub reader: Pin<Box<dyn AsyncRead + Send>>,
-    pub total_size: u64,
-    pub start: u64,
-    pub end_inclusive: u64,
-    pub content_length: u64,
-}
-
-/// Server-owned blob storage interface supporting local `blob:sha256/*` and named `store:<name>/v1/*` backends.
-pub trait BlobStore: Send + Sync {
-    /// Stream plaintext bytes into the target store (for `StoreRegistry`, writes to `default_store`).
-    fn put(
-        &self,
-        reader: Pin<Box<dyn AsyncRead + Send>>,
-        max_bytes: u64,
-    ) -> BoxFuture<'_, Result<BlobPutResult, AppError>>;
-
-    /// Open a managed blob for full or HTTP `Range` streaming.
-    ///
-    /// `expected_external_size` (plaintext `L_p` from `vault.files.external_size_bytes`) and
-    /// `expected_sha256` (`vault.files.checksum`) allow encrypted S3 stores to target the exact
-    /// 160-byte EOF footer offset and authenticate plaintext length and SHA-256 digest.
-    fn open_range(
-        &self,
-        blob_ref: &BlobRef,
-        start: u64,
-        end_inclusive: Option<u64>,
-        expected_external_size: Option<u64>,
-        expected_sha256: Option<&str>,
-    ) -> BoxFuture<'_, Result<BlobRangeStream, AppError>>;
-
-    /// Open a full-span verified stream (`0..EOF`) authenticating the complete plaintext against
-    /// `expected_external_size` and `expected_sha256`.
-    fn open_verified_full(
-        &self,
-        blob_ref: &BlobRef,
-        expected_external_size: Option<u64>,
-        expected_sha256: Option<&str>,
-    ) -> BoxFuture<'_, Result<BlobRangeStream, AppError>> {
-        self.open_range(blob_ref, 0, None, expected_external_size, expected_sha256)
-    }
-
-    /// Stat a single blob without reading its payload (returns `None` if absent).
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, AppError>>;
-
-    /// Delete an unreferenced blob (used exclusively by offline CLI / GC, NEVER on active files).
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, AppError>>;
-}
-
-/// Administrative / GC paginated blob enumeration and batched cleanup interface (offline CLI only).
-pub trait BlobStoreAdmin: Send + Sync {
-    /// Enumerate one page of blobs (never buffers unbounded key lists in memory).
-    fn list_page(
-        &self,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> BoxFuture<'_, Result<BlobListPage, AppError>>;
-
-    /// Delete a batch of unreferenced blobs and report deleted vs failed references.
-    fn delete_batch(
-        &self,
-        blobs: &[BlobRef],
-    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>>;
 }
 
 /// Maximum character length for full-text search queries across MCP and Console APIs.

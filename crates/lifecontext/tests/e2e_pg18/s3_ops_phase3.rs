@@ -16,11 +16,11 @@ use lifecontext::blobs_cli::{
 };
 use lifecontext::config::{Config, RuntimeSecrets, StoreSecrets};
 use lifecontext::files::{
-    EncryptedStore, GcBlobsOptions, MigrateBlobsOptions, MockS3Server, ParsedIdentities,
-    S3BlobStore, S3Client, StoreRegistry, compute_gen_kek_commitment, run_gc_blobs_with_options,
-    run_migrate_blobs, run_s3_provider_qualification, wrap_session_dek,
+    BlobStore as _, EncryptedStore, GcBlobsOptions, MigrateBlobsOptions, MockS3Server,
+    ParsedIdentities, S3BlobStore, S3Client, StoreRegistry, compute_gen_kek_commitment,
+    run_gc_blobs_with_options, run_migrate_blobs, run_s3_provider_qualification, wrap_session_dek,
 };
-use lifecontext::types::{BlobRef, BlobStore as _};
+use lifecontext::types::BlobRef;
 use lifecontext::validated::{BlobId, StoreId, StoreName};
 use secrecy::SecretString;
 use serde_json::json;

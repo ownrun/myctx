@@ -4,15 +4,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use lifecontext_core::config::{Config, RecipientPolicy, StoreConfig, StoreEncryptionConfig};
-use lifecontext_core::error::AppError;
-use lifecontext_core::types::{
-    BlobMeta, BlobPutResult, BlobRangeStream, BlobRef, BlobStore, BlobStoreAdmin, BoxFuture,
-};
-use lifecontext_core::validated::StoreName;
+use lifecontext_config::{Config, RecipientPolicy, StoreConfig, StoreEncryptionConfig};
+use lifecontext_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
+use lifecontext_types::validated::StoreName;
 use tokio::io::AsyncRead;
 
-use crate::blob_store::LocalFsBlobStore;
+use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreAdmin, LocalFsBlobStore};
 use crate::encrypted_store::EncryptedStore;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::s3_store::S3BlobStore;
@@ -359,16 +356,16 @@ impl StoreRegistry {
 
     /// Look up a named store for writing, rejecting missing stores and `legacy-read-only`
     /// encrypted stores (both `LocalEncrypted` and `S3Encrypted`).
-    pub fn open_store_for_write(&self, name: &StoreName) -> Result<Arc<dyn BlobStore>, AppError> {
+    pub fn open_store_for_write(&self, name: &StoreName) -> Result<Arc<dyn BlobStore>, BlobError> {
         let Some(managed) = self.stores.get(name) else {
-            return Err(AppError::BadRequest(format!(
+            return Err(BlobError::BadRequest(format!(
                 "Blob store {name:?} is not registered on this server."
             )));
         };
         if let ManagedStore::LocalCas(local) = managed
             && local.is_read_only()
         {
-            return Err(AppError::Forbidden(format!(
+            return Err(BlobError::Forbidden(format!(
                 "Local CAS store {name:?} was opened read-only and cannot accept writes."
             )));
         }
@@ -376,7 +373,7 @@ impl StoreRegistry {
             .encryption()
             .is_some_and(|e| e.recipient_policy == RecipientPolicy::LegacyReadOnly)
         {
-            return Err(AppError::Forbidden(format!(
+            return Err(BlobError::Forbidden(format!(
                 "Encrypted store {name:?} has recipient_policy = \"legacy-read-only\" and cannot accept writes."
             )));
         }
@@ -392,21 +389,21 @@ impl StoreRegistry {
     pub async fn acquire_write_lock(
         &self,
         store: &StoreName,
-    ) -> Result<Option<StoreLockGuard>, AppError> {
+    ) -> Result<Option<StoreLockGuard>, BlobError> {
         match self.stores.get(store) {
             Some(ManagedStore::LocalEncrypted(local_enc)) => {
                 let guard = local_enc.acquire_write_lock().await?;
                 Ok(Some(guard))
             }
             Some(ManagedStore::LocalCas(_) | ManagedStore::S3Encrypted(_)) => Ok(None),
-            None => Err(AppError::BadRequest(format!(
+            None => Err(BlobError::BadRequest(format!(
                 "Blob store {store:?} is not registered on this server."
             ))),
         }
     }
 
     /// Convenience helper acquiring the shared write lock on `self.default_store`.
-    pub async fn acquire_default_write_lock(&self) -> Result<Option<StoreLockGuard>, AppError> {
+    pub async fn acquire_default_write_lock(&self) -> Result<Option<StoreLockGuard>, BlobError> {
         self.acquire_write_lock(&self.default_store).await
     }
 
@@ -416,19 +413,19 @@ impl StoreRegistry {
     /// Re-stats every local root to confirm `(st_dev, st_ino)` matches the pinned boot descriptor,
     /// and verifies `.lifecontext-store` readability + `store_id` on every `LocalEncrypted` store.
     /// Cheap and bounded; never decrypts keys or calls S3.
-    pub fn verify_local_stores_health(&self) -> Result<(), AppError> {
+    pub fn verify_local_stores_health(&self) -> Result<(), BlobError> {
         for (name, managed) in &self.stores {
             match managed {
                 ManagedStore::LocalCas(local) => {
                     local.verify_health().map_err(|e| {
-                        AppError::Internal(anyhow::anyhow!(
+                        BlobError::Internal(anyhow::anyhow!(
                             "local CAS store {name:?} health check failed: {e:#}"
                         ))
                     })?;
                 }
                 ManagedStore::LocalEncrypted(local_enc) => {
                     local_enc.verify_health().map_err(|e| {
-                        AppError::Internal(anyhow::anyhow!(
+                        BlobError::Internal(anyhow::anyhow!(
                             "local encrypted store {name:?} health check failed: {e:#}"
                         ))
                     })?;
@@ -446,7 +443,7 @@ impl StoreRegistry {
         store: &StoreName,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-    ) -> Result<BlobPutResult, AppError> {
+    ) -> Result<BlobPutResult, BlobError> {
         let target = self.open_store_for_write(store)?;
         target.put(reader, max_bytes).await
     }
@@ -517,29 +514,29 @@ impl StoreRegistry {
         self.stores.get(name).map(ManagedStore::as_admin)
     }
 
-    fn resolve_for_ref(&self, blob_ref: &BlobRef) -> Result<Arc<dyn BlobStore>, AppError> {
+    fn resolve_for_ref(&self, blob_ref: &BlobRef) -> Result<Arc<dyn BlobStore>, BlobError> {
         match blob_ref {
             BlobRef::LocalSha256(_) => {
                 let Some(ref local_name) = self.legacy_cas_store_name else {
-                    return Err(AppError::Internal(anyhow::anyhow!(
+                    return Err(BlobError::Internal(anyhow::anyhow!(
                         "cannot access local blob:sha256 URI because no plaintext LocalCas store is configured"
                     )));
                 };
                 self.store(local_name).ok_or_else(|| {
-                    AppError::Internal(anyhow::anyhow!("local store {local_name:?} missing"))
+                    BlobError::Internal(anyhow::anyhow!("local store {local_name:?} missing"))
                 })
             }
             BlobRef::StoreV1 { store, .. } => self.store(store).ok_or_else(|| {
-                AppError::Internal(anyhow::anyhow!(
+                BlobError::Internal(anyhow::anyhow!(
                     "referenced blob store {store:?} is not configured on this server"
                 ))
             }),
         }
     }
 
-    fn resolve_default(&self) -> Result<Arc<dyn BlobStore>, AppError> {
+    fn resolve_default(&self) -> Result<Arc<dyn BlobStore>, BlobError> {
         self.store(&self.default_store).ok_or_else(|| {
-            AppError::Internal(anyhow::anyhow!(
+            BlobError::Internal(anyhow::anyhow!(
                 "default blob store {:?} is not registered",
                 self.default_store
             ))
@@ -552,7 +549,7 @@ impl BlobStore for StoreRegistry {
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-    ) -> BoxFuture<'_, Result<BlobPutResult, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
         Box::pin(async move {
             let target = self.resolve_default()?;
             target.put(reader, max_bytes).await
@@ -566,7 +563,7 @@ impl BlobStore for StoreRegistry {
         end_inclusive: Option<u64>,
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
-    ) -> BoxFuture<'_, Result<BlobRangeStream, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
         let expected_sha256 = expected_sha256.map(str::to_string);
         Box::pin(async move {
@@ -583,7 +580,7 @@ impl BlobStore for StoreRegistry {
         })
     }
 
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, AppError>> {
+    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let target = self.resolve_for_ref(&blob_ref)?;
@@ -591,7 +588,7 @@ impl BlobStore for StoreRegistry {
         })
     }
 
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, AppError>> {
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let target = self.resolve_for_ref(&blob_ref)?;

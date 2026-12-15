@@ -5,13 +5,13 @@ use age::secrecy::ExposeSecret as _;
 use anyhow::Result;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use lifecontext_core::config::{
+use lifecontext_config::{
     DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
-    FilesConfig, GenerationConfig, RecipientPolicy, RuntimeSecrets, S3Credentials, S3SseMode,
-    S3StoreConfig, StoreEncryptionConfig, StoreSecrets,
+    FilesConfig, GenerationConfig, LocalEncryptedConfig, RecipientPolicy, RuntimeSecrets,
+    S3Credentials, S3SseMode, S3StoreConfig, StoreEncryptionConfig, StoreSecrets,
 };
-use lifecontext_core::validated::{
+use lifecontext_types::validated::{
     AgeRecipient, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
 };
 use secrecy::SecretString;
@@ -197,7 +197,7 @@ pub struct TestLocalEncFixture {
     pub root: PathBuf,
     pub store_name: StoreName,
     pub store_id: StoreId,
-    pub config: lifecontext_core::config::LocalEncryptedConfig,
+    pub config: LocalEncryptedConfig,
     pub pq_id: age::pq::Identity,
     pub recipient: AgeRecipient,
     pub commitment: GenerationCommitment,
@@ -248,7 +248,7 @@ impl TestLocalEncFixture {
         let _marker =
             init_local_encrypted_store(&root, &store_name, store_id, &env_ct, &[]).await?;
 
-        let config = lifecontext_core::config::LocalEncryptedConfig {
+        let config = LocalEncryptedConfig {
             blob_dir: root.clone(),
             encryption: StoreEncryptionConfig {
                 mode: EncryptionMode::Encrypted,

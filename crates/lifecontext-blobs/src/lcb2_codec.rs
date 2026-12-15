@@ -7,13 +7,12 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, bail};
 use bytes::Bytes;
 use futures_util::stream;
-use lifecontext_core::config::{RecipientPolicy, StoreEncryptionConfig};
-use lifecontext_core::error::AppError;
-use lifecontext_core::types::{
-    BlobRangeStream, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    is_valid_sha256_hex, lcb2_ciphertext_len,
+use lifecontext_config::{RecipientPolicy, StoreEncryptionConfig};
+use lifecontext_types::blob::{
+    BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
+    lcb2_ciphertext_len,
 };
-use lifecontext_core::validated::{BlobId, StoreId, StoreName};
+use lifecontext_types::validated::{BlobId, StoreId, StoreName};
 use rand::Rng as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -22,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_util::io::StreamReader;
 use zeroize::Zeroizing;
 
-use crate::blob_store::encode_hex_lower;
+use crate::blob_store::{BlobRangeStream, encode_hex_lower};
 use crate::crypto::{
     AuthenticatedLcb2Footer, Lcb2RangePlan, ParsedIdentities, StoreKeyRuntime, build_record_aad,
     decrypt_gen_kek_envelope, decrypt_lcb2_bytes, decrypt_lcb2_record, derive_lcb2_stream_key,
@@ -176,7 +175,7 @@ impl Lcb2StreamEncryptor {
     ///
     /// A record is only emitted once `pending.len() > LCB2_CHUNK_BYTES`, proving that at least
     /// one subsequent byte follows and `is_final` is strictly `false`.
-    pub fn push_plaintext(&mut self, mut data: &[u8], out: &mut Vec<u8>) -> Result<(), AppError> {
+    pub fn push_plaintext(&mut self, mut data: &[u8], out: &mut Vec<u8>) -> Result<(), BlobError> {
         let chunk_len = LCB2_CHUNK_BYTES as usize;
         while !data.is_empty() {
             // Copy up to enough bytes to either fill `chunk_len + 1` or consume `data`.
@@ -188,16 +187,16 @@ impl Lcb2StreamEncryptor {
             };
             if take > 0 {
                 let next_total = self.plaintext_len.checked_add(take as u64).ok_or_else(|| {
-                    AppError::PayloadTooLarge("File exceeds maximum size.".to_string())
+                    BlobError::PayloadTooLarge("File exceeds maximum size.".to_string())
                 })?;
                 if next_total > self.max_bytes {
-                    return Err(AppError::PayloadTooLarge(format!(
+                    return Err(BlobError::PayloadTooLarge(format!(
                         "File exceeds maximum allowed size of {} bytes.",
                         self.max_bytes
                     )));
                 }
                 if lcb2_ciphertext_len(next_total).is_none() {
-                    return Err(AppError::PayloadTooLarge(
+                    return Err(BlobError::PayloadTooLarge(
                         "File exceeds LCB2 maximum plaintext size.".to_string(),
                     ));
                 }
@@ -213,7 +212,7 @@ impl Lcb2StreamEncryptor {
         Ok(())
     }
 
-    fn emit_one_non_final_chunk(&mut self, out: &mut Vec<u8>) -> Result<(), AppError> {
+    fn emit_one_non_final_chunk(&mut self, out: &mut Vec<u8>) -> Result<(), BlobError> {
         let chunk_len = LCB2_CHUNK_BYTES as usize;
         let remainder = self.pending.split_off(chunk_len);
         let chunk = std::mem::replace(&mut self.pending, remainder);
@@ -226,7 +225,7 @@ impl Lcb2StreamEncryptor {
             false,
         );
         let rec = encrypt_lcb2_record(&self.stream_key, &aad, &chunk).map_err(|e| {
-            AppError::Internal(anyhow::anyhow!("LCB2 record encryption failed: {e}"))
+            BlobError::Internal(anyhow::anyhow!("LCB2 record encryption failed: {e}"))
         })?;
         debug_assert_eq!(rec.len(), LCB2_FULL_RECORD_BYTES as usize);
         out.extend_from_slice(&rec);
@@ -234,13 +233,13 @@ impl Lcb2StreamEncryptor {
         self.next_chunk_idx = self
             .next_chunk_idx
             .checked_add(1)
-            .ok_or_else(|| AppError::PayloadTooLarge("LCB2 chunk index overflow.".to_string()))?;
+            .ok_or_else(|| BlobError::PayloadTooLarge("LCB2 chunk index overflow.".to_string()))?;
         Ok(())
     }
 
     /// Seal the final `LCB2` record (including 0-byte empty blobs) and 160-byte authenticated EOF
     /// footer into `out`.
-    pub fn finish(mut self, out: &mut Vec<u8>) -> Result<Lcb2EncryptedStreamSummary, AppError> {
+    pub fn finish(mut self, out: &mut Vec<u8>) -> Result<Lcb2EncryptedStreamSummary, BlobError> {
         let chunk_len = LCB2_CHUNK_BYTES as usize;
         while self.pending.len() > chunk_len {
             self.emit_one_non_final_chunk(out)?;
@@ -256,7 +255,7 @@ impl Lcb2StreamEncryptor {
         );
         let final_rec =
             encrypt_lcb2_record(&self.stream_key, &aad, &self.pending).map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("LCB2 final record encryption failed: {e}"))
+                BlobError::Internal(anyhow::anyhow!("LCB2 final record encryption failed: {e}"))
             })?;
         out.extend_from_slice(&final_rec);
         self.ciphertext_len = self.ciphertext_len.saturating_add(final_rec.len() as u64);
@@ -271,7 +270,7 @@ impl Lcb2StreamEncryptor {
             &self.per_blob_dek,
             &plaintext_sha256,
         )
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("LCB2 EOF footer seal failed: {e}")))?;
+        .map_err(|e| BlobError::Internal(anyhow::anyhow!("LCB2 EOF footer seal failed: {e}")))?;
         out.extend_from_slice(&footer);
         self.ciphertext_len = self.ciphertext_len.saturating_add(LCB2_FOOTER_BYTES);
 
@@ -293,7 +292,7 @@ pub async fn encrypt_lcb2_stream_to_writer<R, W>(
     gen_kek: Zeroizing<[u8; 32]>,
     blob_id: BlobId,
     max_bytes: u64,
-) -> Result<Lcb2EncryptedStreamSummary, AppError>
+) -> Result<Lcb2EncryptedStreamSummary, BlobError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -304,23 +303,23 @@ where
         Vec::with_capacity(LCB2_FULL_RECORD_BYTES as usize + LCB2_FOOTER_BYTES as usize);
 
     loop {
-        let n = reader.read(&mut read_buf).await.map_err(AppError::Io)?;
+        let n = reader.read(&mut read_buf).await.map_err(BlobError::Io)?;
         if n == 0 {
             break;
         }
         encryptor.push_plaintext(&read_buf[..n], &mut ct_buf)?;
         if !ct_buf.is_empty() {
-            writer.write_all(&ct_buf).await.map_err(AppError::Io)?;
+            writer.write_all(&ct_buf).await.map_err(BlobError::Io)?;
             ct_buf.clear();
         }
     }
 
     let summary = encryptor.finish(&mut ct_buf)?;
     if !ct_buf.is_empty() {
-        writer.write_all(&ct_buf).await.map_err(AppError::Io)?;
+        writer.write_all(&ct_buf).await.map_err(BlobError::Io)?;
         ct_buf.clear();
     }
-    writer.flush().await.map_err(AppError::Io)?;
+    writer.flush().await.map_err(BlobError::Io)?;
     Ok(summary)
 }
 
@@ -334,17 +333,17 @@ pub fn validate_authenticated_footer(
     expected_sha256: Option<&str>,
     store_name: &StoreName,
     blob_id: BlobId,
-) -> Result<(), AppError> {
+) -> Result<(), BlobError> {
     if let Some(sha) = expected_sha256
         && !is_valid_sha256_hex(sha)
     {
-        return Err(AppError::Internal(anyhow::anyhow!(
+        return Err(BlobError::Internal(anyhow::anyhow!(
             "invalid expected_sha256 format passed to encrypted blob store {store_name:?}"
         )));
     }
 
     let computed_ct_len = lcb2_ciphertext_len(footer.header.plaintext_len).ok_or_else(|| {
-        AppError::Internal(anyhow::anyhow!(
+        BlobError::Internal(anyhow::anyhow!(
             "LCB2 footer plaintext_len overflow for store {store_name:?} blob {blob_id}"
         ))
     })?;
@@ -356,7 +355,7 @@ pub fn validate_authenticated_footer(
             computed_ct_len,
             "LCB2 ciphertext length bijection failed"
         );
-        return Err(AppError::Internal(anyhow::anyhow!(
+        return Err(BlobError::Internal(anyhow::anyhow!(
             "LCB2 object length {total_ct_len} does not match authenticated plaintext_len {} (expected {computed_ct_len})",
             footer.header.plaintext_len
         )));
@@ -371,7 +370,7 @@ pub fn validate_authenticated_footer(
             expected_pt_len = exp_pt_len,
             "LCB2 footer plaintext_len mismatch against vault.files.external_size_bytes"
         );
-        return Err(AppError::Internal(anyhow::anyhow!(
+        return Err(BlobError::Internal(anyhow::anyhow!(
             "LCB2 plaintext_len mismatch"
         )));
     }
@@ -383,7 +382,7 @@ pub fn validate_authenticated_footer(
             blob_id = %blob_id,
             "LCB2 footer plaintext_sha256 mismatch against vault.files.checksum"
         );
-        return Err(AppError::Internal(anyhow::anyhow!(
+        return Err(BlobError::Internal(anyhow::anyhow!(
             "LCB2 plaintext_sha256 mismatch against expected checksum"
         )));
     }
@@ -422,7 +421,7 @@ pub async fn build_lcb2_decrypt_stream(
     footer: AuthenticatedLcb2Footer,
     plan: Lcb2RangePlan,
     expected_sha256: Option<&str>,
-) -> Result<BlobRangeStream, AppError> {
+) -> Result<BlobRangeStream, BlobError> {
     let stream_key = derive_lcb2_stream_key(&footer.per_blob_dek, blob_id);
     let store_id = footer.header.store_id;
     let gen_id = footer.header.gen_id;
@@ -430,36 +429,36 @@ pub async fn build_lcb2_decrypt_stream(
     if plan.plaintext_len == 0 {
         let mut rec = vec![0u8; plan.last_rec_len];
         upstream.read_exact(&mut rec).await.map_err(|e| {
-            AppError::Internal(anyhow::anyhow!("0-byte LCB2 record read failed: {e}"))
+            BlobError::Internal(anyhow::anyhow!("0-byte LCB2 record read failed: {e}"))
         })?;
         let mut extra = [0u8; 1];
         let trailing = upstream.read(&mut extra).await.map_err(|e| {
-            AppError::Internal(anyhow::anyhow!("0-byte LCB2 trailing check failed: {e}"))
+            BlobError::Internal(anyhow::anyhow!("0-byte LCB2 trailing check failed: {e}"))
         })?;
         if trailing != 0 {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(BlobError::Internal(anyhow::anyhow!(
                 "0-byte LCB2 payload contained unexpected trailing bytes"
             )));
         }
         let aad = build_record_aad(store_id, gen_id, blob_id, 0, true);
         let pt = decrypt_lcb2_record(&stream_key, &aad, &rec).map_err(|e| {
-            AppError::Internal(anyhow::anyhow!("0-byte LCB2 record auth failed: {e}"))
+            BlobError::Internal(anyhow::anyhow!("0-byte LCB2 record auth failed: {e}"))
         })?;
         if !pt.is_empty() {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(BlobError::Internal(anyhow::anyhow!(
                 "0-byte LCB2 record decrypted to non-empty plaintext"
             )));
         }
         let empty_sha: [u8; 32] = Sha256::digest([]).into();
         if !bool::from(empty_sha.ct_eq(&footer.plaintext_sha256)) {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(BlobError::Internal(anyhow::anyhow!(
                 "0-byte LCB2 footer SHA-256 mismatch"
             )));
         }
         if let Some(exp_sha) = expected_sha256 {
             let empty_hex = encode_hex_lower(&empty_sha);
             if !bool::from(empty_hex.as_bytes().ct_eq(exp_sha.as_bytes())) {
-                return Err(AppError::Internal(anyhow::anyhow!(
+                return Err(BlobError::Internal(anyhow::anyhow!(
                     "0-byte LCB2 expected checksum mismatch"
                 )));
             }
@@ -627,7 +626,7 @@ pub(crate) fn open_and_validate_lcb2_footer(
     total_ct_len: u64,
     expected_external_size: Option<u64>,
     expected_sha256: Option<&str>,
-) -> Result<AuthenticatedLcb2Footer, AppError> {
+) -> Result<AuthenticatedLcb2Footer, BlobError> {
     let footer = open_lcb2_footer(footer_bytes, runtime, blob_id).map_err(|e| {
         tracing::error!(
             store = %store_name,
@@ -635,7 +634,7 @@ pub(crate) fn open_and_validate_lcb2_footer(
             error = %e,
             "LCB2 EOF footer authentication failed"
         );
-        AppError::Internal(anyhow::anyhow!(
+        BlobError::Internal(anyhow::anyhow!(
             "LCB2 EOF footer authentication failed: {e}"
         ))
     })?;
@@ -659,7 +658,7 @@ pub(crate) fn decrypt_small_lcb2_to_range_stream(
     blob_id: BlobId,
     expected_external_size: Option<u64>,
     expected_sha256: Option<&str>,
-) -> Result<BlobRangeStream, AppError> {
+) -> Result<BlobRangeStream, BlobError> {
     let (plaintext, footer) = decrypt_lcb2_bytes(
         ct,
         runtime,
@@ -674,7 +673,7 @@ pub(crate) fn decrypt_small_lcb2_to_range_stream(
             error = %e,
             "LCB2 small-object authentication failed"
         );
-        AppError::Internal(anyhow::anyhow!("LCB2 authentication failed: {e}"))
+        BlobError::Internal(anyhow::anyhow!("LCB2 authentication failed: {e}"))
     })?;
     let total_size = footer.header.plaintext_len;
     let end_out = total_size.saturating_sub(1);
@@ -698,10 +697,10 @@ pub async fn verify_lcb2_blob_with_footer<F, Fut>(
     expected_sha256: Option<&str>,
     headers_only: bool,
     open_payload: F,
-) -> Result<VerifiedBlobReport, AppError>
+) -> Result<VerifiedBlobReport, BlobError>
 where
     F: FnOnce(Lcb2RangePlan) -> Fut,
-    Fut: Future<Output = Result<Pin<Box<dyn AsyncRead + Send>>, AppError>>,
+    Fut: Future<Output = Result<Pin<Box<dyn AsyncRead + Send>>, BlobError>>,
 {
     let store_id = footer.header.store_id;
     let gen_id = footer.header.gen_id;
@@ -721,7 +720,7 @@ where
     }
 
     let plan = plan_lcb2_range(plaintext_len, 0, None)
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("LCB2 plan error: {e}")))?;
+        .map_err(|e| BlobError::Internal(anyhow::anyhow!("LCB2 plan error: {e}")))?;
     let upstream = open_payload(plan).await?;
     let mut stream =
         build_lcb2_decrypt_stream(upstream, blob_id, footer, plan, expected_sha256).await?;
@@ -731,7 +730,7 @@ where
     loop {
         let n =
             stream.reader.read(&mut sink).await.map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("LCB2 verify stream failed: {e}"))
+                BlobError::Internal(anyhow::anyhow!("LCB2 verify stream failed: {e}"))
             })?;
         if n == 0 {
             break;
@@ -739,7 +738,7 @@ where
         total_read = total_read.saturating_add(n as u64);
     }
     if total_read != stream.total_size {
-        return Err(AppError::Internal(anyhow::anyhow!(
+        return Err(BlobError::Internal(anyhow::anyhow!(
             "LCB2 verify short read: got {total_read} bytes, expected {}",
             stream.total_size
         )));
@@ -760,7 +759,7 @@ where
 mod tests {
     use std::io::Cursor;
 
-    use lifecontext_core::types::LCB2_CHUNK_BYTES;
+    use lifecontext_types::blob::LCB2_CHUNK_BYTES;
 
     use super::*;
     use crate::crypto::{decrypt_lcb2_bytes, encrypt_lcb2_bytes, open_lcb2_footer};

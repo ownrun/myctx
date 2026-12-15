@@ -14,13 +14,12 @@ use lifecontext_core::audit::list_user_auth_audit_log;
 use lifecontext_core::config::{Config, ProviderRegistrationMode};
 use lifecontext_core::db::DbPools;
 use lifecontext_core::error::{AppError, McpErrorCode};
-use lifecontext_core::types::{
-    AuthAuditRow, AuthUser, BlobStore, OidcIdentityRecord, WebSessionRecord,
-};
+use lifecontext_core::types::{AuthAuditRow, AuthUser, OidcIdentityRecord, WebSessionRecord};
 use lifecontext_core::validated::{
     EffectiveScopes, ImapFolder, LinkRelation, McpAuditReason, ShortDescription, SpaceName, Tag,
     UserId,
 };
+use lifecontext_files::BlobStore;
 use lifecontext_files::multipart::MultipartUploadService;
 use lifecontext_files::security::{extract_cookie, verify_same_origin};
 use lifecontext_oauth::{ConsoleSessionError, OAuthState, WebSessionUser, encode_identity_id};
@@ -4679,9 +4678,13 @@ enabled = true
             _max_bytes: u64,
         ) -> lifecontext_core::types::BoxFuture<
             '_,
-            Result<lifecontext_core::types::BlobPutResult, AppError>,
+            Result<lifecontext_core::types::BlobPutResult, lifecontext_core::types::BlobError>,
         > {
-            Box::pin(async { Err(AppError::Io(std::io::Error::other("noop"))) })
+            Box::pin(async {
+                Err(lifecontext_core::types::BlobError::Io(
+                    std::io::Error::other("noop"),
+                ))
+            })
         }
 
         fn open_range(
@@ -4693,9 +4696,13 @@ enabled = true
             _expected_sha256: Option<&str>,
         ) -> lifecontext_core::types::BoxFuture<
             '_,
-            Result<lifecontext_core::types::BlobRangeStream, AppError>,
+            Result<lifecontext_files::BlobRangeStream, lifecontext_core::types::BlobError>,
         > {
-            Box::pin(async { Err(AppError::Io(std::io::Error::other("noop"))) })
+            Box::pin(async {
+                Err(lifecontext_core::types::BlobError::Io(
+                    std::io::Error::other("noop"),
+                ))
+            })
         }
 
         fn stat(
@@ -4703,7 +4710,7 @@ enabled = true
             _blob_ref: &lifecontext_core::types::BlobRef,
         ) -> lifecontext_core::types::BoxFuture<
             '_,
-            Result<Option<lifecontext_core::types::BlobMeta>, AppError>,
+            Result<Option<lifecontext_core::types::BlobMeta>, lifecontext_core::types::BlobError>,
         > {
             Box::pin(async { Ok(None) })
         }
@@ -4711,7 +4718,8 @@ enabled = true
         fn delete(
             &self,
             _blob_ref: &lifecontext_core::types::BlobRef,
-        ) -> lifecontext_core::types::BoxFuture<'_, Result<bool, AppError>> {
+        ) -> lifecontext_core::types::BoxFuture<'_, Result<bool, lifecontext_core::types::BlobError>>
+        {
             Box::pin(async { Ok(false) })
         }
     }

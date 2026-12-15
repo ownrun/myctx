@@ -5,8 +5,9 @@ Repo conventions and verification gates for contributors and coding agents worki
 ## Layout
 
 - `crates/lifecontext/` - unified `lifecontext` binary (`lifecontext --help`), embedded role bootstrap (`sql/roles.sql`), and PG18 E2E tests (`tests/e2e_pg18.rs`).
-- `crates/lifecontext-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers.
-- `crates/lifecontext-core/` - config, DB pools (`with_user_tx`), audit, runtime types, and error mapping (also tested with `--no-default-features`).
+- `crates/lifecontext-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers (also tested with `--no-default-features`).
+- `crates/lifecontext-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
+- `crates/lifecontext-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
 - `crates/lifecontext-mcp/` - Streamable HTTP `/mcp` protocol and MCP tool handlers (library-only; see [RFC 0004](docs/rfc/0004-mcp-tool-surface.md)).
 - `crates/lifecontext-{oauth,blobs,files,sources,store,console}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and embedded Svelte Web Console (`crates/lifecontext-console/ui/`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
@@ -30,9 +31,11 @@ Repo conventions and verification gates for contributors and coding agents worki
 ```bash
 CARGO_INCREMENTAL=0 cargo fmt --all -- --check
 CARGO_INCREMENTAL=0 cargo clippy --workspace --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p lifecontext-core --no-default-features --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p lifecontext-types --no-default-features --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p lifecontext-config --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p lifecontext-blobs --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo test --workspace --locked
-CARGO_INCREMENTAL=0 cargo test -p lifecontext-core --no-default-features --locked
+CARGO_INCREMENTAL=0 cargo test -p lifecontext-types --no-default-features --locked
 cargo deny check licenses sources advisories
 
 # When UI source changes:

@@ -12,16 +12,14 @@ use lifecontext::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
 use lifecontext::db::TxContext;
 use lifecontext::error::AppError;
 use lifecontext::files::{
-    CommitUploadParams, FilesState, InMemoryCapabilityStore, MockS3Server, MultipartCaller,
-    MultipartUploadService, ParsedIdentities, StagedUpload, StoreRegistry,
+    BlobStore, CommitUploadParams, FilesState, InMemoryCapabilityStore, MockS3Server,
+    MultipartCaller, MultipartUploadService, ParsedIdentities, StagedUpload, StoreRegistry,
     commit_staged_upload_with_file_id, hash_capability_token,
 };
 use lifecontext::oauth::OAuthState;
 use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::sources::SourcesState;
-use lifecontext::types::{
-    BlobRef, BlobStore, CapabilityStore, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
-};
+use lifecontext::types::{BlobRef, CapabilityStore, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
 use lifecontext::validated::{EffectiveScopes, StoreName};
 use secrecy::SecretString;
 use serde_json::{Value, json};

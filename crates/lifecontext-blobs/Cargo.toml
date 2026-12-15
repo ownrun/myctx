@@ -21,7 +21,8 @@ chrono = { workspace = true }
 futures-util = { workspace = true }
 hkdf = { workspace = true }
 http = { workspace = true }
-lifecontext-core = { workspace = true }
+lifecontext-config = { workspace = true }
+lifecontext-types = { workspace = true }
 md-5 = { workspace = true }
 percent-encoding = { workspace = true }
 quick-xml = { workspace = true }

@@ -10,12 +10,13 @@ use chrono::{DateTime, Utc};
 use lifecontext_core::config::FilesConfig;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::{AppError, McpErrorCode};
-use lifecontext_core::types::{AuthUser, BlobRef, BlobStore, FileLinkInfo, FileStorageKind};
+use lifecontext_core::types::{AuthUser, BlobRef, FileLinkInfo, FileStorageKind};
 use serde::Serialize;
 use sqlx::Row;
 use tokio::io::{AsyncRead, ReadBuf};
 use uuid::Uuid;
 
+use crate::BlobStore;
 use crate::registry::StoreRegistry;
 use crate::security::{
     enforce_mime_extension, extract_and_validate_filename, format_bytes, resolve_upload_mime,

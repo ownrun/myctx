@@ -13,12 +13,12 @@ use lifecontext::blobs_cli::{
 use lifecontext::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
 use lifecontext::doctor::check_blob_stores;
 use lifecontext::files::{
-    EncryptedStore, FilesState, InMemoryCapabilityStore, MockS3Server, ParsedIdentities,
+    BlobStore, EncryptedStore, FilesState, InMemoryCapabilityStore, MockS3Server, ParsedIdentities,
     S3BlobStore, StoreRegistry,
 };
 use lifecontext::oauth::OAuthState;
 use lifecontext::server::{ServerComponents, build_app};
-use lifecontext::types::{BlobRef, BlobStore, CapabilityStore};
+use lifecontext::types::{BlobRef, CapabilityStore};
 use lifecontext::validated::StoreName;
 use secrecy::SecretString;
 use serde_json::{Value, json};

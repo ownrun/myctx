@@ -242,6 +242,26 @@ jobs:
           print("UI npm licenses OK (no copyleft/unlicensed packages).")
           PY
 
+      - name: Check forbidden transitive dependencies (types, config, blobs)
+        if: steps.changes.outputs.build_needed == 'true'
+        run: |
+          set -euo pipefail
+          check_forbidden() {
+            local pkg="$1"
+            local pattern="$2"
+            local tree
+            tree="$(cargo tree -p "$pkg" --locked -e normal,build)"
+            if printf '%s\n' "$tree" | grep -Eq "$pattern"; then
+              echo "::error::${pkg} pulled forbidden dependency matching /${pattern}/:"
+              printf '%s\n' "$tree" | grep -E "$pattern"
+              exit 1
+            fi
+          }
+          check_forbidden lifecontext-types '(^| )(axum|sqlx|tokio|toml|serde_json)(-| )'
+          check_forbidden lifecontext-config '(^| )(axum|sqlx|tokio)(-| )'
+          check_forbidden lifecontext-blobs '(^| )(axum|sqlx)(-| )'
+          echo "Forbidden transitive dependency checks passed."
+
       - name: Install cargo-machete and cargo-deny
         if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
@@ -352,7 +372,9 @@ jobs:
         run: |
           set -euo pipefail
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy -p lifecontext-core --no-default-features --all-targets --locked -- -D warnings
+          cargo clippy -p lifecontext-types --no-default-features --all-targets --locked -- -D warnings
+          cargo clippy -p lifecontext-config --all-targets --locked -- -D warnings
+          cargo clippy -p lifecontext-blobs --all-targets --locked -- -D warnings
           cargo test --workspace --no-run --locked
 
       - name: Apply sqlx migrations and verify roles-sql
@@ -402,7 +424,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --workspace --locked -- --nocapture
-          cargo test -p lifecontext-core --no-default-features --locked
+          cargo test -p lifecontext-types --no-default-features --locked
 
   release-binary:
     needs: [lint]

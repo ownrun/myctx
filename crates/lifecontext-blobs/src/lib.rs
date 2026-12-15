@@ -13,7 +13,9 @@ pub mod safe_fs;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_helpers;
 
-pub use blob_store::{LocalFsBlobStore, encode_hex_lower};
+pub use blob_store::{
+    BlobRangeStream, BlobStore, BlobStoreAdmin, LocalFsBlobStore, encode_hex_lower,
+};
 pub use crypto::{
     AuthenticatedLcb2Footer, GEN_KEK_COMMITMENT_DOMAIN, GEN_KEK_ENVELOPE_ALGORITHM,
     GEN_KEK_ENVELOPE_VERSION, GenKekEnvelope, LCB2_CHUNK_LOG2, LCB2_FLAGS, LCB2_FOOTER_AAD_BYTES,
@@ -41,6 +43,7 @@ pub use lcb2_codec::{
     encrypt_lcb2_stream_to_writer, open_runtime_from_envelope_backend,
     validate_authenticated_footer, verify_lcb2_blob_with_footer,
 };
+pub use lifecontext_types::blob::BlobError;
 #[cfg(unix)]
 pub use local_encrypted_store::{
     LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LocalEncryptedAdminStore, LocalEncryptedBlobStore,

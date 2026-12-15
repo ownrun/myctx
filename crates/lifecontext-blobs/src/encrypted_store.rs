@@ -4,15 +4,13 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use bytes::Bytes;
-use lifecontext_core::config::{RecipientPolicy, S3StoreConfig, StoreEncryptionConfig};
-use lifecontext_core::error::AppError;
-use lifecontext_core::types::{
-    BlobMeta, BlobPutResult, BlobRangeStream, BlobRef, BlobStore, BlobStoreAdmin, BoxFuture,
-};
-use lifecontext_core::validated::{BlobId, StoreId, StoreName};
+use lifecontext_config::{RecipientPolicy, S3StoreConfig, StoreEncryptionConfig};
+use lifecontext_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
+use lifecontext_types::validated::{BlobId, StoreId, StoreName};
 use tokio::io::AsyncRead;
 use zeroize::Zeroizing;
 
+use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreAdmin};
 use crate::crypto::{MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime};
 use crate::lcb2_codec::VerifiedBlobReport;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
@@ -131,13 +129,13 @@ pub(crate) fn classify_gen_envelope_filename(
 pub(crate) fn extract_encrypted_blob_id(
     store_name: &StoreName,
     blob_ref: &BlobRef,
-) -> Result<BlobId, AppError> {
+) -> Result<BlobId, BlobError> {
     match blob_ref {
         BlobRef::StoreV1 { store, blob_id } if store == store_name => Ok(*blob_id),
-        BlobRef::StoreV1 { store, .. } => Err(AppError::BadRequest(format!(
+        BlobRef::StoreV1 { store, .. } => Err(BlobError::BadRequest(format!(
             "Blob reference belongs to store {store:?}, not {store_name:?}."
         ))),
-        BlobRef::LocalSha256(_) => Err(AppError::BadRequest(format!(
+        BlobRef::LocalSha256(_) => Err(BlobError::BadRequest(format!(
             "Local sha256 blob reference cannot be served by encrypted store {store_name:?}."
         ))),
     }
@@ -149,23 +147,23 @@ pub(crate) fn resolve_write_gen_kek(
     policy: RecipientPolicy,
     runtime: &StoreKeyRuntime,
     target_gen_id: Option<u32>,
-) -> Result<(u32, Zeroizing<[u8; 32]>), AppError> {
+) -> Result<(u32, Zeroizing<[u8; 32]>), BlobError> {
     if policy == RecipientPolicy::LegacyReadOnly {
-        return Err(AppError::Forbidden(format!(
+        return Err(BlobError::Forbidden(format!(
             "Encrypted store {store_name:?} is legacy-read-only and cannot accept writes."
         )));
     }
     match target_gen_id {
         Some(gen_id) => {
             let Some(gen_kek_ref) = runtime.gen_kek(gen_id) else {
-                return Err(AppError::BadRequest(format!(
+                return Err(BlobError::BadRequest(format!(
                     "Generation {gen_id} is not loaded in encrypted store {store_name:?}."
                 )));
             };
             Ok((gen_id, Zeroizing::new(*gen_kek_ref)))
         }
         None => {
-            let (gen_id, gen_kek_ref) = runtime.active_gen_kek().map_err(AppError::Internal)?;
+            let (gen_id, gen_kek_ref) = runtime.active_gen_kek().map_err(BlobError::Internal)?;
             Ok((gen_id, Zeroizing::new(*gen_kek_ref)))
         }
     }
@@ -501,7 +499,7 @@ impl EncryptedStore {
 
     /// Acquire a shared write lock on `.maintenance.lock` for `Local` encrypted stores;
     /// returns `Ok(None)` for `S3` stores (which do not use a local maintenance lock).
-    pub async fn acquire_write_lock(&self) -> Result<Option<StoreLockGuard>, AppError> {
+    pub async fn acquire_write_lock(&self) -> Result<Option<StoreLockGuard>, BlobError> {
         match self {
             Self::Local(l) => l.acquire_write_lock().await.map(Some),
             Self::S3(_) => Ok(None),
@@ -514,7 +512,7 @@ impl EncryptedStore {
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
         target_gen_id: u32,
-    ) -> Result<BlobPutResult, AppError> {
+    ) -> Result<BlobPutResult, BlobError> {
         match self {
             Self::S3(s) => s.put_with_gen(reader, max_bytes, target_gen_id).await,
             Self::Local(l) => l.put_with_gen(reader, max_bytes, target_gen_id).await,
@@ -529,7 +527,7 @@ impl EncryptedStore {
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
         headers_only: bool,
-    ) -> Result<VerifiedBlobReport, AppError> {
+    ) -> Result<VerifiedBlobReport, BlobError> {
         match self {
             Self::S3(s) => {
                 s.verify_blob(
@@ -558,7 +556,7 @@ impl BlobStore for EncryptedStore {
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-    ) -> BoxFuture<'_, Result<BlobPutResult, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
         match self {
             Self::S3(s) => s.put(reader, max_bytes),
             Self::Local(l) => l.put(reader, max_bytes),
@@ -572,7 +570,7 @@ impl BlobStore for EncryptedStore {
         end_inclusive: Option<u64>,
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
-    ) -> BoxFuture<'_, Result<BlobRangeStream, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         match self {
             Self::S3(s) => s.open_range(
                 blob_ref,
@@ -591,14 +589,14 @@ impl BlobStore for EncryptedStore {
         }
     }
 
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, AppError>> {
+    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
         match self {
             Self::S3(s) => s.stat(blob_ref),
             Self::Local(l) => l.stat(blob_ref),
         }
     }
 
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, AppError>> {
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
         match self {
             Self::S3(s) => s.delete(blob_ref),
             Self::Local(l) => l.delete(blob_ref),

@@ -1139,12 +1139,12 @@ fn parse_delete_request_keys(xml: &str) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use lifecontext_core::config::{
+    use lifecontext_config::{
         DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
         RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
     };
-    use lifecontext_core::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
+    use lifecontext_types::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
     use secrecy::SecretString;
 
     use super::*;

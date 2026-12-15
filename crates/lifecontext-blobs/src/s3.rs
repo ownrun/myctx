@@ -16,8 +16,8 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures_util::TryStreamExt as _;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-use lifecontext_core::config::{S3Credentials, S3SseMode, S3StoreConfig};
-use lifecontext_core::types::LCB2_FULL_RECORD_BYTES;
+use lifecontext_config::{S3Credentials, S3SseMode, S3StoreConfig};
+use lifecontext_types::blob::LCB2_FULL_RECORD_BYTES;
 use md5::{Digest as _, Md5};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use quick_xml::Reader;
@@ -2033,12 +2033,12 @@ pub async fn run_s3_provider_qualification(
 
 #[cfg(test)]
 mod tests {
-    use lifecontext_core::config::{
+    use lifecontext_config::{
         DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
         RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
     };
-    use lifecontext_core::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
+    use lifecontext_types::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
     use secrecy::SecretString;
 
     use super::*;

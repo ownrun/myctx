@@ -8,12 +8,12 @@ use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::{
-    AuthUser, BlobRef, BlobStore, CapabilityStore, FileLinkInfo, FileStorageKind,
-    MintUploadRequest, UploadTarget,
+    AuthUser, BlobRef, CapabilityStore, FileLinkInfo, FileStorageKind, MintUploadRequest,
+    UploadTarget,
 };
 use lifecontext_core::validated::{AuthScope, EffectiveScopes};
 use lifecontext_files::{
-    DirectUploadRequest, StoreRegistry, resolve_file_size, store_direct_upload,
+    BlobStore, DirectUploadRequest, StoreRegistry, resolve_file_size, store_direct_upload,
     store_direct_upload_with_registry,
 };
 use lifecontext_sources::store::{

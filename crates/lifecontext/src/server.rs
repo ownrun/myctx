@@ -26,12 +26,12 @@ use uuid::Uuid;
 
 use crate::config::{Config, LOCAL_STORE_MARKER_FILE};
 use crate::db::DbPools;
-use crate::files::StoreRegistry;
 use crate::files::routes::{self as file_routes, FilesState};
+use crate::files::{BlobStore, StoreRegistry};
 use crate::mcp;
 use crate::oauth::{self, OAuthState};
 use crate::sources::{self, SourcesHandle, SourcesState};
-use crate::types::{BlobStore, CapabilityStore};
+use crate::types::CapabilityStore;
 
 const HEADER_REQUEST_ID: &str = "x-request-id";
 const HEADER_MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");

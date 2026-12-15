@@ -20,7 +20,7 @@ use crate::config::{
     FilesConfig, LOCAL_STORE_MARKER_FILE, RecipientPolicy, S3StoreCliConfig, StoreConfig,
 };
 use crate::files::{
-    EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend, LocalEncryptedBlobStore,
+    BlobStore as _, EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend, LocalEncryptedBlobStore,
     MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, RecoveredBlobInfo, S3BlobStore, S3Client,
     S3KeyEnvelopeBackend, SafeDir, StoreLockGuard, assert_db_owner_context,
     check_local_cas_no_encrypted_artifacts, check_local_encrypted_no_cas_artifacts,
@@ -31,7 +31,7 @@ use crate::files::{
     recover_existing_local_encrypted_store, validate_local_store_dirfd_overlaps,
     validate_pre_create_local_store_dirfd_overlaps,
 };
-use crate::types::{BlobRef, BlobStore as _, is_valid_sha256_hex};
+use crate::types::{BlobRef, is_valid_sha256_hex};
 use crate::validated::{AgeRecipient, BlobId, GenerationCommitment, StoreId, StoreName};
 
 /// Render the exact copy-paste TOML snippet for `[files.stores.<name>.encryption]`.

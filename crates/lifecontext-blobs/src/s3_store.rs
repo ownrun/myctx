@@ -7,19 +7,18 @@ use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
-use lifecontext_core::config::{FilesConfig, S3Credentials, S3StoreConfig};
-use lifecontext_core::error::AppError;
-use lifecontext_core::types::{
-    BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult, BlobRangeStream,
-    BlobRef, BlobStore, BlobStoreAdmin, BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
-    LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex, lcb2_ciphertext_len,
+use lifecontext_config::{FilesConfig, S3Credentials, S3StoreConfig};
+use lifecontext_types::blob::{
+    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
+    BlobRef, BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    is_valid_sha256_hex, lcb2_ciphertext_len,
 };
-use lifecontext_core::validated::{BlobId, StoreName};
+use lifecontext_types::validated::{BlobId, StoreName};
 use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use zeroize::Zeroizing;
 
-use crate::blob_store::encode_hex_lower;
+use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreAdmin, encode_hex_lower};
 use crate::crypto::{
     AuthenticatedLcb2Footer, Lcb2RangePlan, StoreKeyRuntime, encrypt_lcb2_bytes, plan_lcb2_range,
 };
@@ -191,7 +190,7 @@ impl S3BlobStore {
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
         headers_only: bool,
-    ) -> Result<VerifiedBlobReport, AppError> {
+    ) -> Result<VerifiedBlobReport, BlobError> {
         let (footer, footer_etag, total_ct_len, _lm) = self
             .fetch_authenticated_footer(blob_id, expected_external_size, expected_sha256)
             .await?;
@@ -207,7 +206,7 @@ impl S3BlobStore {
         .await
     }
 
-    fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, AppError> {
+    fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, BlobError> {
         extract_encrypted_blob_id(&self.store_name, blob_ref)
     }
 
@@ -216,11 +215,11 @@ impl S3BlobStore {
         blob_id: BlobId,
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
-    ) -> Result<(AuthenticatedLcb2Footer, String, u64, SystemTime), AppError> {
+    ) -> Result<(AuthenticatedLcb2Footer, String, u64, SystemTime), BlobError> {
         if let Some(sha) = expected_sha256
             && !is_valid_sha256_hex(sha)
         {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(BlobError::Internal(anyhow::anyhow!(
                 "invalid expected_sha256 format passed to S3BlobStore"
             )));
         }
@@ -229,7 +228,7 @@ impl S3BlobStore {
         let (range_header, expected_ct_len_opt) = match expected_external_size {
             Some(exp_pt_len) => {
                 let exp_ct = lcb2_ciphertext_len(exp_pt_len).ok_or_else(|| {
-                    AppError::Internal(anyhow::anyhow!(
+                    BlobError::Internal(anyhow::anyhow!(
                         "expected_external_size {exp_pt_len} exceeds LCB2_MAX_PLAINTEXT_BYTES"
                     ))
                 })?;
@@ -248,18 +247,18 @@ impl S3BlobStore {
         {
             Ok(r) => r,
             Err(S3Error::NotFound { .. }) => {
-                return Err(AppError::NotFound("Blob not found.".to_string()));
+                return Err(BlobError::NotFound("Blob not found.".to_string()));
             }
             Err(err) => {
                 // 416 / 412 / 200-on-Range / transport on footer -> 500 integrity error
-                return Err(AppError::Internal(anyhow::anyhow!(
+                return Err(BlobError::Internal(anyhow::anyhow!(
                     "S3 EOF footer fetch failed for {key}: {err}"
                 )));
             }
         };
 
         let cr = resp.content_range.ok_or_else(|| {
-            AppError::Internal(anyhow::anyhow!(
+            BlobError::Internal(anyhow::anyhow!(
                 "S3 EOF footer Range response missing Content-Range for {key}"
             ))
         })?;
@@ -269,25 +268,25 @@ impl S3BlobStore {
                 || cr.start != exp_ct - LCB2_FOOTER_BYTES
                 || cr.end_inclusive != exp_ct - 1)
         {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(BlobError::Internal(anyhow::anyhow!(
                 "S3 EOF footer Content-Range mismatch for {key}: got {cr:?}, expected total {exp_ct}"
             )));
         }
         if cr.end_inclusive - cr.start + 1 != LCB2_FOOTER_BYTES {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(BlobError::Internal(anyhow::anyhow!(
                 "S3 EOF footer Content-Range span != 160 for {key}: {cr:?}"
             )));
         }
         if let Some(cl) = resp.content_length
             && cl != LCB2_FOOTER_BYTES
         {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(BlobError::Internal(anyhow::anyhow!(
                 "S3 EOF footer Content-Length {cl} != 160 for {key}"
             )));
         }
 
         let footer_etag = resp.etag.clone().ok_or_else(|| {
-            AppError::Internal(anyhow::anyhow!(
+            BlobError::Internal(anyhow::anyhow!(
                 "S3 EOF footer response missing ETag for {key}"
             ))
         })?;
@@ -296,12 +295,12 @@ impl S3BlobStore {
             .into_bytes_bounded(LCB2_FOOTER_BYTES as usize)
             .await
             .map_err(|e| {
-                AppError::Internal(anyhow::anyhow!(
+                BlobError::Internal(anyhow::anyhow!(
                     "failed reading S3 EOF footer bytes for {key}: {e}"
                 ))
             })?;
         if footer_bytes.len() != LCB2_FOOTER_BYTES as usize {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(BlobError::Internal(anyhow::anyhow!(
                 "S3 EOF footer truncated ({} bytes) for {key}",
                 footer_bytes.len()
             )));
@@ -325,7 +324,7 @@ impl S3BlobStore {
         blob_id: BlobId,
         footer_etag: &str,
         plan: Lcb2RangePlan,
-    ) -> Result<Pin<Box<dyn AsyncRead + Send>>, AppError> {
+    ) -> Result<Pin<Box<dyn AsyncRead + Send>>, BlobError> {
         let key = self.store_config.blob_object_key(blob_id);
         let payload_range = format!("bytes={}-{}", plan.ct_start, plan.ct_end);
         let resp = match self
@@ -335,7 +334,7 @@ impl S3BlobStore {
         {
             Ok(r) => r,
             Err(S3Error::NotFound { .. }) => {
-                return Err(AppError::NotFound("Blob not found.".to_string()));
+                return Err(BlobError::NotFound("Blob not found.".to_string()));
             }
             Err(err) => {
                 tracing::error!(
@@ -344,7 +343,7 @@ impl S3BlobStore {
                     error = %err,
                     "S3 ETag-bound payload Range GET failed"
                 );
-                return Err(AppError::Internal(anyhow::anyhow!(
+                return Err(BlobError::Internal(anyhow::anyhow!(
                     "S3 payload Range GET failed for {key}: {err}"
                 )));
             }
@@ -352,7 +351,7 @@ impl S3BlobStore {
 
         let expected_payload_bytes = plan.expected_payload_bytes();
         let cr = resp.content_range.ok_or_else(|| {
-            AppError::Internal(anyhow::anyhow!(
+            BlobError::Internal(anyhow::anyhow!(
                 "S3 payload Range GET missing Content-Range for {key}"
             ))
         })?;
@@ -360,7 +359,7 @@ impl S3BlobStore {
             || cr.end_inclusive != plan.ct_end
             || cr.total != plan.total_ct_len
         {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(BlobError::Internal(anyhow::anyhow!(
                 "S3 payload Content-Range mismatch for {key}: got {cr:?}, expected {}-{}/{}",
                 plan.ct_start,
                 plan.ct_end,
@@ -370,7 +369,7 @@ impl S3BlobStore {
         if let Some(cl) = resp.content_length
             && cl != expected_payload_bytes
         {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(BlobError::Internal(anyhow::anyhow!(
                 "S3 payload Content-Length {cl} != expected {expected_payload_bytes} for {key}"
             )));
         }
@@ -385,7 +384,7 @@ impl S3BlobStore {
         footer_etag: String,
         plan: Lcb2RangePlan,
         expected_sha256: Option<&str>,
-    ) -> Result<BlobRangeStream, AppError> {
+    ) -> Result<BlobRangeStream, BlobError> {
         let upstream = self
             .fetch_payload_reader(blob_id, &footer_etag, plan)
             .await?;
@@ -402,7 +401,7 @@ impl S3BlobStore {
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
         target_gen_id: u32,
-    ) -> Result<BlobPutResult, AppError> {
+    ) -> Result<BlobPutResult, BlobError> {
         let (gen_id, gen_kek) = resolve_write_gen_kek(
             &self.store_name,
             self.store_config.encryption.recipient_policy,
@@ -419,7 +418,7 @@ impl S3BlobStore {
         max_bytes: u64,
         gen_id: u32,
         gen_kek: Zeroizing<[u8; 32]>,
-    ) -> Result<BlobPutResult, AppError> {
+    ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.runtime.store_id();
         let blob_id = BlobId::now_v7();
         let key = self.store_config.blob_object_key(blob_id);
@@ -434,16 +433,16 @@ impl S3BlobStore {
             let n = reader
                 .read(&mut scratch[..want])
                 .await
-                .map_err(AppError::Io)?;
+                .map_err(BlobError::Io)?;
             if n == 0 {
                 hit_eof = true;
                 break;
             }
             let next_len = (buf.len() as u64).checked_add(n as u64).ok_or_else(|| {
-                AppError::PayloadTooLarge("File exceeds maximum size.".to_string())
+                BlobError::PayloadTooLarge("File exceeds maximum size.".to_string())
             })?;
             if next_len > max_bytes {
-                return Err(AppError::PayloadTooLarge(format!(
+                return Err(BlobError::PayloadTooLarge(format!(
                     "File exceeds maximum allowed size of {max_bytes} bytes."
                 )));
             }
@@ -454,11 +453,11 @@ impl S3BlobStore {
             let plaintext_len = buf.len() as u64;
             let (ct, plaintext_sha256) =
                 encrypt_lcb2_bytes(&buf, store_id, gen_id, &gen_kek, blob_id).map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!("LCB2 encryption failed: {e}"))
+                    BlobError::Internal(anyhow::anyhow!("LCB2 encryption failed: {e}"))
                 })?;
             let ct_len = ct.len() as u64;
             if ct_len > self.store_config.provider_max_object_bytes {
-                return Err(AppError::PayloadTooLarge(
+                return Err(BlobError::PayloadTooLarge(
                     "Encrypted file exceeds S3 provider maximum object size.".to_string(),
                 ));
             }
@@ -503,13 +502,13 @@ impl S3BlobStore {
                         )
                         .await
                         .map_err(|e| {
-                            AppError::Internal(anyhow::anyhow!(
+                            BlobError::Internal(anyhow::anyhow!(
                                 "S3 PutObject failed for {key}: {e}"
                             ))
                         })?;
                 }
                 Err(e) => {
-                    return Err(AppError::Internal(anyhow::anyhow!(
+                    return Err(BlobError::Internal(anyhow::anyhow!(
                         "S3 PutObject failed for {key}: {e}"
                     )));
                 }
@@ -540,7 +539,7 @@ impl S3BlobStore {
         key: String,
         gen_id: u32,
         gen_kek: &[u8; 32],
-    ) -> Result<BlobPutResult, AppError> {
+    ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.runtime.store_id();
         let max_chunks = if max_bytes == 0 {
             1
@@ -551,21 +550,21 @@ impl S3BlobStore {
         let k = (self.chunks_per_part as u64).max(min_k_for_10k);
         let k_provider_max = self.store_config.provider_max_chunks_per_part() as u64;
         if k > k_provider_max {
-            return Err(AppError::PayloadTooLarge(format!(
+            return Err(BlobError::PayloadTooLarge(format!(
                 "Upload limit requires {k} chunks/part, exceeding provider limit {k_provider_max}."
             )));
         }
         let max_ct_for_limit = lcb2_ciphertext_len(max_bytes).ok_or_else(|| {
-            AppError::PayloadTooLarge("File exceeds LCB2 maximum plaintext size.".to_string())
+            BlobError::PayloadTooLarge("File exceeds LCB2 maximum plaintext size.".to_string())
         })?;
         if max_ct_for_limit > self.store_config.provider_max_object_bytes {
-            return Err(AppError::PayloadTooLarge(
+            return Err(BlobError::PayloadTooLarge(
                 "Upload exceeds S3 provider maximum object size.".to_string(),
             ));
         }
 
         let part_ct_target = usize::try_from(k * LCB2_FULL_RECORD_BYTES).map_err(|_| {
-            AppError::PayloadTooLarge(
+            BlobError::PayloadTooLarge(
                 "Configured multipart part size exceeds platform usize.".into(),
             )
         })?;
@@ -575,12 +574,12 @@ impl S3BlobStore {
             .create_multipart_upload(&key, Some("application/octet-stream"))
             .await
             .map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("S3 CreateMultipartUpload failed: {e}"))
+                BlobError::Internal(anyhow::anyhow!("S3 CreateMultipartUpload failed: {e}"))
             })?;
         let mut abort_guard =
             MultipartAbortGuard::new(self.client.clone(), key.clone(), upload_id.clone());
 
-        let result: Result<BlobPutResult, AppError> = async {
+        let result: Result<BlobPutResult, BlobError> = async {
             let mut encryptor = Lcb2StreamEncryptor::new(
                 store_id,
                 gen_id,
@@ -598,23 +597,23 @@ impl S3BlobStore {
                 let n = combined
                     .read(&mut read_scratch)
                     .await
-                    .map_err(AppError::Io)?;
+                    .map_err(BlobError::Io)?;
                 if n == 0 {
                     break;
                 }
                 encryptor.push_plaintext(&read_scratch[..n], &mut part_ct)?;
                 let ct_so_far =
                     lcb2_ciphertext_len(encryptor.plaintext_len()).ok_or_else(|| {
-                        AppError::PayloadTooLarge("File exceeds LCB2 maximum size.".to_string())
+                        BlobError::PayloadTooLarge("File exceeds LCB2 maximum size.".to_string())
                     })?;
                 if ct_so_far > self.store_config.provider_max_object_bytes {
-                    return Err(AppError::PayloadTooLarge(
+                    return Err(BlobError::PayloadTooLarge(
                         "Encrypted file exceeds S3 provider maximum object size.".to_string(),
                     ));
                 }
                 while part_ct.len() >= part_ct_target {
                     if part_number >= 10_000 {
-                        return Err(AppError::PayloadTooLarge(
+                        return Err(BlobError::PayloadTooLarge(
                             "Upload exceeds S3 10,000 multipart part limit.".to_string(),
                         ));
                     }
@@ -625,7 +624,7 @@ impl S3BlobStore {
                         .upload_part(&key, &upload_id, part_number, Bytes::from(to_upload))
                         .await
                         .map_err(|e| {
-                            AppError::Internal(anyhow::anyhow!(
+                            BlobError::Internal(anyhow::anyhow!(
                                 "S3 UploadPart {part_number} failed: {e}"
                             ))
                         })?;
@@ -636,12 +635,12 @@ impl S3BlobStore {
 
             let summary = encryptor.finish(&mut part_ct)?;
             if summary.ciphertext_len > self.store_config.provider_max_object_bytes {
-                return Err(AppError::PayloadTooLarge(
+                return Err(BlobError::PayloadTooLarge(
                     "Encrypted file exceeds S3 provider maximum object size.".to_string(),
                 ));
             }
             if part_ct.is_empty() {
-                return Err(AppError::Internal(anyhow::anyhow!(
+                return Err(BlobError::Internal(anyhow::anyhow!(
                     "unexpected empty final multipart buffer"
                 )));
             }
@@ -651,7 +650,7 @@ impl S3BlobStore {
                 .upload_part(&key, &upload_id, part_number, Bytes::from(part_ct))
                 .await
                 .map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!(
+                    BlobError::Internal(anyhow::anyhow!(
                         "S3 final UploadPart {part_number} failed: {e}"
                     ))
                 })?;
@@ -661,7 +660,7 @@ impl S3BlobStore {
                 .complete_multipart_upload(&key, &upload_id, &completed_parts)
                 .await
                 .map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!("S3 CompleteMultipartUpload failed: {e}"))
+                    BlobError::Internal(anyhow::anyhow!("S3 CompleteMultipartUpload failed: {e}"))
                 })?;
 
             Ok(BlobPutResult {
@@ -694,7 +693,7 @@ impl BlobStore for S3BlobStore {
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-    ) -> BoxFuture<'_, Result<BlobPutResult, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
         Box::pin(async move {
             let (gen_id, gen_kek) = resolve_write_gen_kek(
                 &self.store_name,
@@ -714,7 +713,7 @@ impl BlobStore for S3BlobStore {
         end_inclusive: Option<u64>,
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
-    ) -> BoxFuture<'_, Result<BlobRangeStream, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
         let expected_sha256 = expected_sha256.map(str::to_string);
         Box::pin(async move {
@@ -734,16 +733,16 @@ impl BlobStore for S3BlobStore {
                 let resp = match self.client.get_object(&key, None, None).await {
                     Ok(r) => r,
                     Err(S3Error::NotFound { .. }) => {
-                        return Err(AppError::NotFound("Blob not found.".to_string()));
+                        return Err(BlobError::NotFound("Blob not found.".to_string()));
                     }
                     Err(err) => {
-                        return Err(AppError::Internal(anyhow::anyhow!(
+                        return Err(BlobError::Internal(anyhow::anyhow!(
                             "S3 single-trip GET failed for {key}: {err}"
                         )));
                     }
                 };
                 let ct = resp.into_bytes_bounded(max_ct).await.map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!(
+                    BlobError::Internal(anyhow::anyhow!(
                         "S3 single-trip GET read failed for {key}: {e}"
                     ))
                 })?;
@@ -765,7 +764,7 @@ impl BlobStore for S3BlobStore {
                 )
                 .await?;
             let plan = plan_lcb2_range(footer.header.plaintext_len, start, end_inclusive)
-                .map_err(|e| AppError::BadRequest(format!("Invalid byte range: {e}")))?;
+                .map_err(|e| BlobError::BadRequest(format!("Invalid byte range: {e}")))?;
 
             self.open_payload_stream_with_footer(
                 blob_id,
@@ -778,7 +777,7 @@ impl BlobStore for S3BlobStore {
         })
     }
 
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, AppError>> {
+    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let blob_id = self.extract_blob_id(&blob_ref)?;
@@ -787,13 +786,13 @@ impl BlobStore for S3BlobStore {
                     size_bytes: footer.header.plaintext_len,
                     modified_at,
                 })),
-                Err(AppError::NotFound(_)) => Ok(None),
+                Err(BlobError::NotFound(_)) => Ok(None),
                 Err(err) => Err(err),
             }
         })
     }
 
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, AppError>> {
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let blob_id = self.extract_blob_id(&blob_ref)?;
@@ -802,7 +801,7 @@ impl BlobStore for S3BlobStore {
                 .client
                 .head_object(&key)
                 .await
-                .map_err(|e| AppError::Internal(anyhow::anyhow!("S3 HeadObject failed: {e}")))?
+                .map_err(|e| BlobError::Internal(anyhow::anyhow!("S3 HeadObject failed: {e}")))?
                 .is_some();
             if !exists {
                 return Ok(false);
@@ -810,7 +809,7 @@ impl BlobStore for S3BlobStore {
             self.client
                 .delete_object(&key)
                 .await
-                .map_err(|e| AppError::Internal(anyhow::anyhow!("S3 DeleteObject failed: {e}")))?;
+                .map_err(|e| BlobError::Internal(anyhow::anyhow!("S3 DeleteObject failed: {e}")))?;
             Ok(true)
         })
     }
@@ -893,13 +892,13 @@ async fn s3_list_blobs_page(
     store_config: &S3StoreConfig,
     cursor: Option<&str>,
     limit: usize,
-) -> Result<BlobListPage, AppError> {
+) -> Result<BlobListPage, BlobError> {
     // Strictly scoped to `<prefix>/blobs/` -- NEVER lists `<prefix>/keys/`!
     let blobs_prefix = blobs_list_prefix_for(store_config);
     let page = client
         .list_objects_v2(&blobs_prefix, cursor, limit)
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("S3 ListObjectsV2 failed: {e}")))?;
+        .map_err(|e| BlobError::Internal(anyhow::anyhow!("S3 ListObjectsV2 failed: {e}")))?;
 
     let mut entries = Vec::with_capacity(page.objects.len());
     for obj in page.objects {
@@ -939,7 +938,7 @@ async fn s3_delete_blobs_batch(
     store_name: &StoreName,
     store_config: &S3StoreConfig,
     blobs: &[BlobRef],
-) -> Result<BlobDeleteBatchResult, AppError> {
+) -> Result<BlobDeleteBatchResult, BlobError> {
     let mut key_to_ref: HashMap<String, BlobRef> = HashMap::with_capacity(blobs.len());
     let mut keys: Vec<String> = Vec::with_capacity(blobs.len());
     for b in blobs {
@@ -955,7 +954,7 @@ async fn s3_delete_blobs_batch(
         let res = client
             .delete_objects(chunk)
             .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("S3 DeleteObjects failed: {e}")))?;
+            .map_err(|e| BlobError::Internal(anyhow::anyhow!("S3 DeleteObjects failed: {e}")))?;
         let mut accounted: std::collections::HashSet<String> =
             std::collections::HashSet::with_capacity(res.deleted.len() + res.errors.len());
         for del_key in res.deleted {
@@ -990,7 +989,7 @@ impl BlobStoreAdmin for S3AdminStore {
         &self,
         cursor: Option<&str>,
         limit: usize,
-    ) -> BoxFuture<'_, Result<BlobListPage, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
         let cursor = cursor.map(str::to_string);
         Box::pin(async move {
             s3_list_blobs_page(
@@ -1007,7 +1006,7 @@ impl BlobStoreAdmin for S3AdminStore {
     fn delete_batch(
         &self,
         blobs: &[BlobRef],
-    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs = blobs.to_vec();
         Box::pin(async move {
             s3_delete_blobs_batch(&self.client, &self.store_name, &self.store_config, &blobs).await
@@ -1020,7 +1019,7 @@ impl BlobStoreAdmin for S3BlobStore {
         &self,
         cursor: Option<&str>,
         limit: usize,
-    ) -> BoxFuture<'_, Result<BlobListPage, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
         let cursor = cursor.map(str::to_string);
         Box::pin(async move {
             s3_list_blobs_page(
@@ -1037,7 +1036,7 @@ impl BlobStoreAdmin for S3BlobStore {
     fn delete_batch(
         &self,
         blobs: &[BlobRef],
-    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs = blobs.to_vec();
         Box::pin(async move {
             s3_delete_blobs_batch(&self.client, &self.store_name, &self.store_config, &blobs).await
@@ -1050,13 +1049,13 @@ mod tests {
     use std::io::Cursor;
 
     use anyhow::bail;
-    use lifecontext_core::config::{
+    use lifecontext_config::{
         DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
         FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig,
         StoreEncryptionConfig,
     };
-    use lifecontext_core::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
+    use lifecontext_types::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
     use secrecy::ExposeSecret as _;
 
     use super::*;
@@ -1267,7 +1266,7 @@ mod tests {
             .await
             .err()
             .context("oversized upload must fail")?;
-        assert!(matches!(err, AppError::PayloadTooLarge(_)));
+        assert!(matches!(err, BlobError::PayloadTooLarge(_)));
         assert_eq!(mock.active_multipart_uploads(), 0);
         assert!(store.list_page(None, 100).await?.entries.is_empty());
 
@@ -1328,7 +1327,7 @@ mod tests {
             .await
             .err()
             .context("200 OK on Range GET must fail")?;
-        assert!(matches!(err_200, AppError::Internal(_)));
+        assert!(matches!(err_200, BlobError::Internal(_)));
         mock.set_ignore_range_return_200(false);
 
         // 2. Full-span 206 Range (`0..=size-1`) verifies whole-object SHA-256 and aborts short
@@ -1364,7 +1363,7 @@ mod tests {
             .await
             .err()
             .context("truncated S3 object must fail")?;
-        assert!(matches!(err_trunc, AppError::Internal(_)));
+        assert!(matches!(err_trunc, BlobError::Internal(_)));
         Ok(())
     }
 
@@ -1474,7 +1473,7 @@ mod tests {
             .await
             .err()
             .context("unloaded target_gen_id must fail")?;
-        assert!(matches!(missing_err, AppError::BadRequest(_)));
+        assert!(matches!(missing_err, BlobError::BadRequest(_)));
 
         // LegacyReadOnly store rejects put_with_gen.
         let mut ro_cfg = store_cfg;
@@ -1492,7 +1491,7 @@ mod tests {
             .await
             .err()
             .context("LegacyReadOnly store must reject put_with_gen")?;
-        assert!(matches!(ro_err, AppError::Forbidden(_)));
+        assert!(matches!(ro_err, BlobError::Forbidden(_)));
         Ok(())
     }
 

@@ -7,13 +7,12 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use chrono::{DateTime, Utc};
-use lifecontext_core::config::{FilesConfig, LOCAL_STORE_MARKER_FILE, LocalEncryptedConfig};
-use lifecontext_core::error::AppError;
-use lifecontext_core::types::{
-    BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult, BlobRangeStream,
-    BlobRef, BlobStore, BlobStoreAdmin, BoxFuture, LCB2_FOOTER_BYTES,
+use lifecontext_config::{FilesConfig, LOCAL_STORE_MARKER_FILE, LocalEncryptedConfig};
+use lifecontext_types::blob::{
+    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
+    BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
 };
-use lifecontext_core::validated::{BlobId, GenerationCommitment, StoreId, StoreName};
+use lifecontext_types::validated::{BlobId, GenerationCommitment, StoreId, StoreName};
 use rustix::fs::FileType;
 use rustix::io::Errno;
 use secrecy::SecretString;
@@ -24,7 +23,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::blob_store::encode_hex_lower;
+use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreAdmin, encode_hex_lower};
 use crate::crypto::{
     AuthenticatedLcb2Footer, GenKekEnvelope, MAX_GEN_ENVELOPE_BYTES, ParsedIdentities,
     StoreKeyRuntime, decrypt_gen_kek_envelope_bootstrap, plan_lcb2_range,
@@ -626,7 +625,7 @@ impl LocalEncryptedBlobStore {
 
     /// Acquire a shared write lock on `<blob_dir>/.maintenance.lock` (held across staging through
     /// PostgreSQL commit).
-    pub async fn acquire_write_lock(&self) -> Result<StoreLockGuard, AppError> {
+    pub async fn acquire_write_lock(&self) -> Result<StoreLockGuard, BlobError> {
         self.acquire_write_lock_with_timeout(DEFAULT_LOCK_TIMEOUT)
             .await
     }
@@ -635,7 +634,7 @@ impl LocalEncryptedBlobStore {
     pub async fn acquire_write_lock_with_timeout(
         &self,
         timeout: Duration,
-    ) -> Result<StoreLockGuard, AppError> {
+    ) -> Result<StoreLockGuard, BlobError> {
         acquire_store_lock(
             &self.root_dir,
             &self.store_name,
@@ -647,7 +646,7 @@ impl LocalEncryptedBlobStore {
     }
 
     /// Acquire an exclusive maintenance lock on `<blob_dir>/.maintenance.lock`.
-    pub async fn acquire_exclusive_lock(&self) -> Result<StoreLockGuard, AppError> {
+    pub async fn acquire_exclusive_lock(&self) -> Result<StoreLockGuard, BlobError> {
         self.acquire_exclusive_lock_with_timeout(DEFAULT_LOCK_TIMEOUT)
             .await
     }
@@ -656,7 +655,7 @@ impl LocalEncryptedBlobStore {
     pub async fn acquire_exclusive_lock_with_timeout(
         &self,
         timeout: Duration,
-    ) -> Result<StoreLockGuard, AppError> {
+    ) -> Result<StoreLockGuard, BlobError> {
         acquire_store_lock(
             &self.root_dir,
             &self.store_name,
@@ -686,7 +685,7 @@ impl LocalEncryptedBlobStore {
         LocalEncryptedAdminStore::open(self.store_name.clone(), self.store_config.clone())
     }
 
-    fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, AppError> {
+    fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, BlobError> {
         extract_encrypted_blob_id(&self.store_name, blob_ref)
     }
 
@@ -697,7 +696,7 @@ impl LocalEncryptedBlobStore {
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
         target_gen_id: u32,
-    ) -> Result<BlobPutResult, AppError> {
+    ) -> Result<BlobPutResult, BlobError> {
         let (gen_id, gen_kek) = resolve_write_gen_kek(
             &self.store_name,
             self.store_config.encryption.recipient_policy,
@@ -714,7 +713,7 @@ impl LocalEncryptedBlobStore {
         max_bytes: u64,
         gen_id: u32,
         gen_kek: Zeroizing<[u8; 32]>,
-    ) -> Result<BlobPutResult, AppError> {
+    ) -> Result<BlobPutResult, BlobError> {
         self.put_with_resolved_gen_inner(
             reader,
             max_bytes,
@@ -733,7 +732,7 @@ impl LocalEncryptedBlobStore {
         gen_id: u32,
         gen_kek: Zeroizing<[u8; 32]>,
         #[cfg(test)] hooks: PutPublishTestHooks,
-    ) -> Result<BlobPutResult, AppError> {
+    ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.runtime.store_id();
         let blob_id = BlobId::now_v7();
         let blob_name = blob_id.to_string();
@@ -745,8 +744,8 @@ impl LocalEncryptedBlobStore {
             tmp_dir.create_exclusive_temp_file_0600(part_name_open)
         })
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("create staging file task failed: {e}")))?
-        .map_err(AppError::Io)?;
+        .map_err(|e| BlobError::Internal(anyhow::anyhow!("create staging file task failed: {e}")))?
+        .map_err(BlobError::Io)?;
 
         let mut async_file = tokio::fs::File::from_std(std_part_file);
 
@@ -776,8 +775,8 @@ impl LocalEncryptedBlobStore {
             Ok::<(), std::io::Error>(())
         })
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("sync staging file task failed: {e}")))?
-        .map_err(AppError::Io)?;
+        .map_err(|e| BlobError::Internal(anyhow::anyhow!("sync staging file task failed: {e}")))?
+        .map_err(BlobError::Io)?;
 
         // Ensure shard directories + concurrent shard durability barrier + atomic no-replace publish.
         // Keep `tmp_guard` owned on the outer async future (disarming ONLY after publish succeeds)
@@ -793,7 +792,7 @@ impl LocalEncryptedBlobStore {
         let part_name_pub = part_name.clone();
         let blob_name_pub = blob_name.clone();
 
-        tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+        tokio::task::spawn_blocking(move || -> Result<(), BlobError> {
             let _publish_lock = try_acquire_shared_store_lock_sync(&root_dir, &store_name)?;
             #[cfg(test)]
             if let Some(hook) = hooks.after_lock_before_publish {
@@ -802,10 +801,10 @@ impl LocalEncryptedBlobStore {
 
             let hh_dir = blobs_dir
                 .ensure_child_dir_0700(&hh)
-                .map_err(AppError::Internal)?;
+                .map_err(BlobError::Internal)?;
             let jj_dir = hh_dir
                 .ensure_child_dir_0700(&jj)
-                .map_err(AppError::Internal)?;
+                .map_err(BlobError::Internal)?;
 
             let method = match SafeDir::publish_no_replace_and_sync(
                 &tmp_dir,
@@ -820,14 +819,14 @@ impl LocalEncryptedBlobStore {
                         .downcast_ref::<std::io::Error>()
                         .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists) =>
                 {
-                    return Err(AppError::Internal(anyhow::anyhow!(
+                    return Err(BlobError::Internal(anyhow::anyhow!(
                         "UUIDv7 collision publishing immutable encrypted blob {blob_name_pub}; refusing overwrite/dedup"
                     )));
                 }
-                Err(err) => return Err(AppError::Internal(err)),
+                Err(err) => return Err(BlobError::Internal(err)),
             };
             if method == PublishMethod::RenameNoReplace {
-                tmp_dir.sync().map_err(AppError::Io)?;
+                tmp_dir.sync().map_err(BlobError::Io)?;
             }
             #[cfg(test)]
             if let Some(hook) = hooks.after_publish_before_unlock {
@@ -836,7 +835,7 @@ impl LocalEncryptedBlobStore {
             Ok(())
         })
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("publish blob task failed: {e}")))??;
+        .map_err(|e| BlobError::Internal(anyhow::anyhow!("publish blob task failed: {e}")))??;
 
         tmp_guard.disarm();
 
@@ -858,7 +857,7 @@ impl LocalEncryptedBlobStore {
         blob_id: BlobId,
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
-    ) -> Result<(std::fs::File, AuthenticatedLcb2Footer, u64, SystemTime), AppError> {
+    ) -> Result<(std::fs::File, AuthenticatedLcb2Footer, u64, SystemTime), BlobError> {
         let blobs_dir = self.blobs_dir.clone();
         let runtime = self.runtime.clone();
         let store_name = self.store_name.clone();
@@ -868,45 +867,45 @@ impl LocalEncryptedBlobStore {
             let (hh, jj) = blob_id.shard_components();
             let Some(hh_dir) = blobs_dir
                 .open_child_dir_optional(&hh, true)
-                .map_err(AppError::Internal)?
+                .map_err(BlobError::Internal)?
             else {
-                return Err(AppError::NotFound("Blob not found.".to_string()));
+                return Err(BlobError::NotFound("Blob not found.".to_string()));
             };
             let Some(jj_dir) = hh_dir
                 .open_child_dir_optional(&jj, true)
-                .map_err(AppError::Internal)?
+                .map_err(BlobError::Internal)?
             else {
-                return Err(AppError::NotFound("Blob not found.".to_string()));
+                return Err(BlobError::NotFound("Blob not found.".to_string()));
             };
 
             let blob_name = blob_id.to_string();
             let (mut file, st) = match jj_dir.open_regular_file_readonly(&blob_name) {
                 Ok(Some(v)) => v,
-                Ok(None) => return Err(AppError::NotFound("Blob not found.".to_string())),
+                Ok(None) => return Err(BlobError::NotFound("Blob not found.".to_string())),
                 Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-                    return Err(AppError::Forbidden(
+                    return Err(BlobError::Forbidden(
                         "Invalid blob storage entry.".to_string(),
                     ));
                 }
-                Err(e) => return Err(AppError::Io(e)),
+                Err(e) => return Err(BlobError::Io(e)),
             };
 
             let total_ct_len = u64::try_from(st.st_size).map_err(|_| {
-                AppError::Internal(anyhow::anyhow!(
+                BlobError::Internal(anyhow::anyhow!(
                     "negative file size {} for blob {blob_id}",
                     st.st_size
                 ))
             })?;
             if total_ct_len < LCB2_FOOTER_BYTES {
-                return Err(AppError::Internal(anyhow::anyhow!(
+                return Err(BlobError::Internal(anyhow::anyhow!(
                     "local encrypted blob {blob_id} truncated ({total_ct_len} < {LCB2_FOOTER_BYTES} bytes)"
                 )));
             }
 
             file.seek(SeekFrom::Start(total_ct_len - LCB2_FOOTER_BYTES))
-                .map_err(AppError::Io)?;
+                .map_err(BlobError::Io)?;
             let mut footer_bytes = [0u8; LCB2_FOOTER_BYTES as usize];
-            file.read_exact(&mut footer_bytes).map_err(AppError::Io)?;
+            file.read_exact(&mut footer_bytes).map_err(BlobError::Io)?;
 
             let footer = open_and_validate_lcb2_footer(
                 &footer_bytes,
@@ -924,7 +923,7 @@ impl LocalEncryptedBlobStore {
             Ok((file, footer, total_ct_len, modified_at))
         })
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("open blob task failed: {e}")))?
+        .map_err(|e| BlobError::Internal(anyhow::anyhow!("open blob task failed: {e}")))?
     }
 
     /// Verify a single local encrypted `LCB2` blob's 160-byte EOF footer (and optionally every
@@ -935,7 +934,7 @@ impl LocalEncryptedBlobStore {
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
         headers_only: bool,
-    ) -> Result<VerifiedBlobReport, AppError> {
+    ) -> Result<VerifiedBlobReport, BlobError> {
         let (std_file, footer, total_ct_len, _modified_at) = self
             .open_pinned_blob_and_footer(blob_id, expected_external_size, expected_sha256)
             .await?;
@@ -951,7 +950,7 @@ impl LocalEncryptedBlobStore {
                 async_file
                     .seek(SeekFrom::Start(plan.ct_start))
                     .await
-                    .map_err(AppError::Io)?;
+                    .map_err(BlobError::Io)?;
                 let reader: Pin<Box<dyn AsyncRead + Send>> =
                     Box::pin(async_file.take(plan.expected_payload_bytes()));
                 Ok(reader)
@@ -966,7 +965,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-    ) -> BoxFuture<'_, Result<BlobPutResult, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
         Box::pin(async move {
             let (gen_id, gen_kek) = resolve_write_gen_kek(
                 &self.store_name,
@@ -986,7 +985,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         end_inclusive: Option<u64>,
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
-    ) -> BoxFuture<'_, Result<BlobRangeStream, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
         let expected_sha256 = expected_sha256.map(str::to_string);
         Box::pin(async move {
@@ -1000,7 +999,7 @@ impl BlobStore for LocalEncryptedBlobStore {
                 .await?;
 
             let plan = plan_lcb2_range(footer.header.plaintext_len, start, end_inclusive)
-                .map_err(|e| AppError::BadRequest(format!("Invalid byte range: {e}")))?;
+                .map_err(|e| BlobError::BadRequest(format!("Invalid byte range: {e}")))?;
 
             // Small full-span reads (<= upload_cutoff_bytes) authenticate in memory from the
             // exact same pinned file descriptor before returning the stream.
@@ -1014,14 +1013,14 @@ impl BlobStore for LocalEncryptedBlobStore {
                 let exp_pt = footer.header.plaintext_len;
                 let exp_sha = expected_sha256.clone();
                 return tokio::task::spawn_blocking(
-                    move || -> Result<BlobRangeStream, AppError> {
+                    move || -> Result<BlobRangeStream, BlobError> {
                         let mut file = std_file;
-                        file.seek(SeekFrom::Start(0)).map_err(AppError::Io)?;
+                        file.seek(SeekFrom::Start(0)).map_err(BlobError::Io)?;
                         let mut ct = vec![0u8; ct_usize];
-                        file.read_exact(&mut ct).map_err(AppError::Io)?;
+                        file.read_exact(&mut ct).map_err(BlobError::Io)?;
                         let mut extra = [0u8; 1];
-                        if file.read(&mut extra).map_err(AppError::Io)? != 0 {
-                            return Err(AppError::Internal(anyhow::anyhow!(
+                        if file.read(&mut extra).map_err(BlobError::Io)? != 0 {
+                            return Err(BlobError::Internal(anyhow::anyhow!(
                                 "local encrypted blob {blob_id} grew unexpectedly during read"
                             )));
                         }
@@ -1036,14 +1035,14 @@ impl BlobStore for LocalEncryptedBlobStore {
                     },
                 )
                 .await
-                .map_err(|e| AppError::Internal(anyhow::anyhow!("read blob task failed: {e}")))?;
+                .map_err(|e| BlobError::Internal(anyhow::anyhow!("read blob task failed: {e}")))?;
             }
 
             let mut async_file = tokio::fs::File::from_std(std_file);
             async_file
                 .seek(SeekFrom::Start(plan.ct_start))
                 .await
-                .map_err(AppError::Io)?;
+                .map_err(BlobError::Io)?;
             let upstream: Pin<Box<dyn AsyncRead + Send>> =
                 Box::pin(async_file.take(plan.expected_payload_bytes()));
 
@@ -1052,7 +1051,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         })
     }
 
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, AppError>> {
+    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let blob_id = self.extract_blob_id(&blob_ref)?;
@@ -1061,13 +1060,13 @@ impl BlobStore for LocalEncryptedBlobStore {
                     size_bytes: footer.header.plaintext_len,
                     modified_at,
                 })),
-                Err(AppError::NotFound(_)) => Ok(None),
+                Err(BlobError::NotFound(_)) => Ok(None),
                 Err(err) => Err(err),
             }
         })
     }
 
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, AppError>> {
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let blob_id = self.extract_blob_id(&blob_ref)?;
@@ -1076,7 +1075,7 @@ impl BlobStore for LocalEncryptedBlobStore {
                 delete_local_encrypted_blob_sync(&blobs_dir, blob_id)
             })
             .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("delete blob task failed: {e}")))?
+            .map_err(|e| BlobError::Internal(anyhow::anyhow!("delete blob task failed: {e}")))?
         })
     }
 }
@@ -1086,7 +1085,7 @@ impl BlobStoreAdmin for LocalEncryptedBlobStore {
         &self,
         cursor: Option<&str>,
         limit: usize,
-    ) -> BoxFuture<'_, Result<BlobListPage, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
         let blobs_dir = self.blobs_dir.clone();
         let store_name = self.store_name.clone();
         let cursor = cursor.map(str::to_string);
@@ -1100,14 +1099,14 @@ impl BlobStoreAdmin for LocalEncryptedBlobStore {
                 )
             })
             .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("list_page task failed: {e}")))?
+            .map_err(|e| BlobError::Internal(anyhow::anyhow!("list_page task failed: {e}")))?
         })
     }
 
     fn delete_batch(
         &self,
         blobs: &[BlobRef],
-    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs_dir = self.blobs_dir.clone();
         let store_name = self.store_name.clone();
         let blobs = blobs.to_vec();
@@ -1116,7 +1115,7 @@ impl BlobStoreAdmin for LocalEncryptedBlobStore {
                 delete_local_encrypted_blobs_batch_sync(&blobs_dir, &store_name, &blobs)
             })
             .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("delete_batch task failed: {e}")))?
+            .map_err(|e| BlobError::Internal(anyhow::anyhow!("delete_batch task failed: {e}")))?
         })
     }
 }
@@ -1198,7 +1197,7 @@ impl LocalEncryptedAdminStore {
     }
 
     /// Acquire the exclusive `.maintenance.lock` for this store.
-    pub async fn acquire_exclusive_lock(&self) -> Result<StoreLockGuard, AppError> {
+    pub async fn acquire_exclusive_lock(&self) -> Result<StoreLockGuard, BlobError> {
         self.acquire_exclusive_lock_with_timeout(DEFAULT_LOCK_TIMEOUT)
             .await
     }
@@ -1207,7 +1206,7 @@ impl LocalEncryptedAdminStore {
     pub async fn acquire_exclusive_lock_with_timeout(
         &self,
         timeout: Duration,
-    ) -> Result<StoreLockGuard, AppError> {
+    ) -> Result<StoreLockGuard, BlobError> {
         let guard = acquire_store_lock(
             &self.root_dir,
             &self.store_name,
@@ -1224,7 +1223,7 @@ impl LocalEncryptedAdminStore {
         Ok(guard)
     }
 
-    fn upgrade_active_exclusive_lock(&self) -> Result<StoreLockHandle, AppError> {
+    fn upgrade_active_exclusive_lock(&self) -> Result<StoreLockHandle, BlobError> {
         let slot = self
             .active_exclusive_lock
             .lock()
@@ -1232,12 +1231,12 @@ impl LocalEncryptedAdminStore {
         match slot.as_ref() {
             Some(weak) => match weak.upgrade() {
                 Some(handle) if handle.mode() == StoreLockMode::Exclusive => Ok(handle),
-                _ => Err(AppError::Internal(anyhow::anyhow!(
+                _ => Err(BlobError::Internal(anyhow::anyhow!(
                     "exclusive maintenance lock for store {:?} was released before admin mutation",
                     self.store_name
                 ))),
             },
-            None => Err(AppError::Internal(anyhow::anyhow!(
+            None => Err(BlobError::Internal(anyhow::anyhow!(
                 "admin mutation on LocalEncryptedAdminStore {:?} requires an active exclusive maintenance lock",
                 self.store_name
             ))),
@@ -1253,11 +1252,11 @@ impl LocalEncryptedAdminStore {
         grace_period: Duration,
         cutoff_now: SystemTime,
         dry_run: bool,
-    ) -> Result<TmpSweepStats, AppError> {
+    ) -> Result<TmpSweepStats, BlobError> {
         if held_exclusive_lock.store_name() != &self.store_name
             || held_exclusive_lock.mode() != StoreLockMode::Exclusive
         {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(BlobError::Internal(anyhow::anyhow!(
                 "sweep_tmp_orphans requires an exclusive lock for store {:?}",
                 self.store_name
             )));
@@ -1265,10 +1264,10 @@ impl LocalEncryptedAdminStore {
 
         let lock_handle = held_exclusive_lock.clone_handle();
         let tmp_dir = self.tmp_dir.clone();
-        tokio::task::spawn_blocking(move || -> Result<TmpSweepStats, AppError> {
+        tokio::task::spawn_blocking(move || -> Result<TmpSweepStats, BlobError> {
             let _lock = lock_handle;
             let mut stats = TmpSweepStats::default();
-            let mut names = tmp_dir.read_dir_names().map_err(AppError::Io)?;
+            let mut names = tmp_dir.read_dir_names().map_err(BlobError::Io)?;
             names.sort();
 
             let mut deleted_any = false;
@@ -1276,7 +1275,7 @@ impl LocalEncryptedAdminStore {
                 if !name.ends_with(".part") {
                     continue;
                 }
-                let Some(st) = tmp_dir.lstat_child(&name).map_err(AppError::Io)? else {
+                let Some(st) = tmp_dir.lstat_child(&name).map_err(BlobError::Io)? else {
                     continue;
                 };
                 if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
@@ -1324,13 +1323,13 @@ impl LocalEncryptedAdminStore {
             }
 
             if deleted_any {
-                tmp_dir.sync().map_err(AppError::Io)?;
+                tmp_dir.sync().map_err(BlobError::Io)?;
             }
 
             Ok(stats)
         })
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("sweep_tmp_orphans task failed: {e}")))?
+        .map_err(|e| BlobError::Internal(anyhow::anyhow!("sweep_tmp_orphans task failed: {e}")))?
     }
 }
 
@@ -1339,7 +1338,7 @@ impl BlobStoreAdmin for LocalEncryptedAdminStore {
         &self,
         cursor: Option<&str>,
         limit: usize,
-    ) -> BoxFuture<'_, Result<BlobListPage, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
         let blobs_dir = self.blobs_dir.clone();
         let store_name = self.store_name.clone();
         let cursor = cursor.map(str::to_string);
@@ -1353,14 +1352,14 @@ impl BlobStoreAdmin for LocalEncryptedAdminStore {
                 )
             })
             .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("list_page task failed: {e}")))?
+            .map_err(|e| BlobError::Internal(anyhow::anyhow!("list_page task failed: {e}")))?
         })
     }
 
     fn delete_batch(
         &self,
         blobs: &[BlobRef],
-    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs_dir = self.blobs_dir.clone();
         let store_name = self.store_name.clone();
         let blobs = blobs.to_vec();
@@ -1372,7 +1371,7 @@ impl BlobStoreAdmin for LocalEncryptedAdminStore {
                 delete_local_encrypted_blobs_batch_sync(&blobs_dir, &store_name, &blobs)
             })
             .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("delete_batch task failed: {e}")))?
+            .map_err(|e| BlobError::Internal(anyhow::anyhow!("delete_batch task failed: {e}")))?
         })
     }
 }
@@ -1387,30 +1386,30 @@ fn is_hex_shard(s: &str) -> bool {
 fn unlink_blob_in_shard(
     blobs_dir: &SafeDir,
     blob_id: BlobId,
-) -> Result<Option<(String, String, SafeDir)>, AppError> {
+) -> Result<Option<(String, String, SafeDir)>, BlobError> {
     let (hh, jj) = blob_id.shard_components();
     let Some(hh_dir) = blobs_dir
         .open_child_dir_optional(&hh, false)
-        .map_err(AppError::Internal)?
+        .map_err(BlobError::Internal)?
     else {
         return Ok(None);
     };
     let Some(jj_dir) = hh_dir
         .open_child_dir_optional(&jj, false)
-        .map_err(AppError::Internal)?
+        .map_err(BlobError::Internal)?
     else {
         return Ok(None);
     };
     let blob_name = blob_id.to_string();
-    let Some(st) = jj_dir.lstat_child(&blob_name).map_err(AppError::Io)? else {
+    let Some(st) = jj_dir.lstat_child(&blob_name).map_err(BlobError::Io)? else {
         return Ok(None);
     };
     if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
-        return Err(AppError::Forbidden(
+        return Err(BlobError::Forbidden(
             "Refusing to delete non-regular blob entry.".to_string(),
         ));
     }
-    if jj_dir.unlink_child(&blob_name).map_err(AppError::Io)? {
+    if jj_dir.unlink_child(&blob_name).map_err(BlobError::Io)? {
         Ok(Some((hh, jj, jj_dir)))
     } else {
         Ok(None)
@@ -1420,9 +1419,9 @@ fn unlink_blob_in_shard(
 fn delete_local_encrypted_blob_sync(
     blobs_dir: &SafeDir,
     blob_id: BlobId,
-) -> Result<bool, AppError> {
+) -> Result<bool, BlobError> {
     if let Some((_hh, _jj, jj_dir)) = unlink_blob_in_shard(blobs_dir, blob_id)? {
-        jj_dir.sync().map_err(AppError::Io)?;
+        jj_dir.sync().map_err(BlobError::Io)?;
         Ok(true)
     } else {
         Ok(false)
@@ -1433,7 +1432,7 @@ fn delete_local_encrypted_blobs_batch_sync(
     blobs_dir: &SafeDir,
     store_name: &StoreName,
     blobs: &[BlobRef],
-) -> Result<BlobDeleteBatchResult, AppError> {
+) -> Result<BlobDeleteBatchResult, BlobError> {
     let mut out = BlobDeleteBatchResult::default();
     let mut synced_shards: BTreeSet<(String, String)> = BTreeSet::new();
 
@@ -1463,7 +1462,7 @@ fn delete_local_encrypted_blobs_batch_sync(
         if let Ok(Some(hh_dir)) = blobs_dir.open_child_dir_optional(&hh, false)
             && let Ok(Some(jj_dir)) = hh_dir.open_child_dir_optional(&jj, false)
         {
-            jj_dir.sync().map_err(AppError::Io)?;
+            jj_dir.sync().map_err(BlobError::Io)?;
         }
     }
 
@@ -1481,7 +1480,7 @@ fn list_local_encrypted_blobs_page_sync(
     store_name: &StoreName,
     cursor: Option<&str>,
     limit: usize,
-) -> Result<BlobListPage, AppError> {
+) -> Result<BlobListPage, BlobError> {
     let limit = limit.max(1);
     let cursor_prefix = cursor.and_then(|c| {
         let mut parts = c.split('/');
@@ -1492,7 +1491,7 @@ fn list_local_encrypted_blobs_page_sync(
 
     let mut l1_names: Vec<String> = blobs_dir
         .read_dir_names()
-        .map_err(AppError::Io)?
+        .map_err(BlobError::Io)?
         .into_iter()
         .filter(|n| is_hex_shard(n))
         .collect();
@@ -1507,7 +1506,7 @@ fn list_local_encrypted_blobs_page_sync(
         {
             continue;
         }
-        let Some(l1_st) = blobs_dir.lstat_child(&hh).map_err(AppError::Io)? else {
+        let Some(l1_st) = blobs_dir.lstat_child(&hh).map_err(BlobError::Io)? else {
             continue;
         };
         if FileType::from_raw_mode(l1_st.st_mode) != FileType::Directory {
@@ -1515,14 +1514,14 @@ fn list_local_encrypted_blobs_page_sync(
         }
         let Some(hh_dir) = blobs_dir
             .open_child_dir_optional(&hh, false)
-            .map_err(AppError::Internal)?
+            .map_err(BlobError::Internal)?
         else {
             continue;
         };
 
         let mut l2_names: Vec<String> = hh_dir
             .read_dir_names()
-            .map_err(AppError::Io)?
+            .map_err(BlobError::Io)?
             .into_iter()
             .filter(|n| is_hex_shard(n))
             .collect();
@@ -1534,7 +1533,7 @@ fn list_local_encrypted_blobs_page_sync(
             {
                 continue;
             }
-            let Some(l2_st) = hh_dir.lstat_child(&jj).map_err(AppError::Io)? else {
+            let Some(l2_st) = hh_dir.lstat_child(&jj).map_err(BlobError::Io)? else {
                 continue;
             };
             if FileType::from_raw_mode(l2_st.st_mode) != FileType::Directory {
@@ -1542,12 +1541,12 @@ fn list_local_encrypted_blobs_page_sync(
             }
             let Some(jj_dir) = hh_dir
                 .open_child_dir_optional(&jj, false)
-                .map_err(AppError::Internal)?
+                .map_err(BlobError::Internal)?
             else {
                 continue;
             };
 
-            let mut item_names = jj_dir.read_dir_names().map_err(AppError::Io)?;
+            let mut item_names = jj_dir.read_dir_names().map_err(BlobError::Io)?;
             item_names.sort();
 
             for item_name in item_names {
@@ -1564,7 +1563,7 @@ fn list_local_encrypted_blobs_page_sync(
                 {
                     continue;
                 }
-                let Some(st) = jj_dir.lstat_child(&item_name).map_err(AppError::Io)? else {
+                let Some(st) = jj_dir.lstat_child(&item_name).map_err(BlobError::Io)? else {
                     continue;
                 };
                 if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
@@ -2244,9 +2243,9 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use age::secrecy::ExposeSecret as _;
-    use lifecontext_core::config::{FilesConfig, RecipientPolicy};
-    use lifecontext_core::types::{LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
-    use lifecontext_core::validated::AgeRecipient;
+    use lifecontext_config::{FilesConfig, RecipientPolicy};
+    use lifecontext_types::blob::{LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
+    use lifecontext_types::validated::AgeRecipient;
 
     use super::*;
     use crate::crypto::{GenKekEnvelope, decrypt_lcb2_reader_to_writer, encrypt_gen_kek_envelope};
@@ -2691,7 +2690,7 @@ mod tests {
             .await
             .err()
             .context("oversized put must fail")?;
-        assert!(matches!(err, AppError::PayloadTooLarge(_)));
+        assert!(matches!(err, BlobError::PayloadTooLarge(_)));
         assert!(fs::read_dir(fx.root.join(".tmp"))?.next().is_none());
 
         // 2. Store a valid blob, then test tamper / truncation / extension / metadata mismatch
@@ -2803,7 +2802,7 @@ mod tests {
                 .await
                 .err()
                 .context("FIFO must be rejected")?;
-            assert!(matches!(fifo_err, AppError::Forbidden(_)));
+            assert!(matches!(fifo_err, BlobError::Forbidden(_)));
         }
 
         // 4. LegacyReadOnly policy rejects puts
@@ -2821,7 +2820,7 @@ mod tests {
             .await
             .err()
             .context("LegacyReadOnly must reject writes")?;
-        assert!(matches!(ro_err, AppError::Forbidden(_)));
+        assert!(matches!(ro_err, BlobError::Forbidden(_)));
 
         // 5. Mount-aware verify_health detects replaced directory inode
         fx.store.verify_health()?;

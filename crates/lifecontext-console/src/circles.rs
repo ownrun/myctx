@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use lifecontext_core::db::TxContext;
-use lifecontext_core::error::{AppError, McpErrorCode};
+use lifecontext_core::error::{AppError, BlobError, McpErrorCode};
 use lifecontext_core::validated::{
     AuditReason, CircleName, EffectiveScopes, ShortDescription, SpaceName, UserId, Username,
 };
@@ -262,6 +262,12 @@ impl From<Response> for ApiErr {
 impl From<AppError> for ApiErr {
     fn from(err: AppError) -> Self {
         Self(app_error_response(err))
+    }
+}
+
+impl From<BlobError> for ApiErr {
+    fn from(err: BlobError) -> Self {
+        Self::from(AppError::from(err))
     }
 }
 

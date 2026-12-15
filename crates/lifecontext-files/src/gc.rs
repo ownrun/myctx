@@ -4,14 +4,14 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use lifecontext_core::config::{Config, FilesConfig, StoreConfig, normalize_database_url};
-use lifecontext_core::types::{BlobRef, BlobStoreAdmin};
+use lifecontext_core::types::BlobRef;
 use lifecontext_core::validated::{BlobId, StoreId, StoreName};
 use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Postgres, Row as _, Transaction};
 use uuid::Uuid;
 
-use crate::blob_store::LocalFsBlobStore;
+use crate::blob_store::{BlobStoreAdmin, LocalFsBlobStore};
 use crate::local_encrypted_store::{LocalEncryptedAdminStore, TmpSweepStats};
 use crate::s3_store::S3AdminStore;
 use crate::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
@@ -780,9 +780,8 @@ mod tests {
         FilesConfig, GenerationConfig, RecipientPolicy, RuntimeSecrets, S3Credentials, S3SseMode,
         S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     };
-    use lifecontext_core::error::AppError;
     use lifecontext_core::types::{
-        BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobStore, BoxFuture,
+        BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BoxFuture,
     };
     use lifecontext_core::validated::{
         AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
@@ -791,6 +790,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::BlobStore;
     use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use crate::mock_s3::MockS3Server;
     use crate::s3_store::S3BlobStore;
@@ -1182,7 +1182,7 @@ mod tests {
             &self,
             _cursor: Option<&str>,
             _limit: usize,
-        ) -> BoxFuture<'_, Result<BlobListPage, AppError>> {
+        ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
             let next = self
                 .cursors
                 .lock()
@@ -1196,7 +1196,8 @@ mod tests {
                 })
                 .flatten();
             Box::pin(async move {
-                let store = StoreName::try_new("myb2").map_err(|e| AppError::Internal(e.into()))?;
+                let store =
+                    StoreName::try_new("myb2").map_err(|e| BlobError::Internal(e.into()))?;
                 let blob_id = BlobId::now_v7();
                 Ok(BlobListPage {
                     entries: vec![BlobListEntry {
@@ -1213,7 +1214,7 @@ mod tests {
         fn delete_batch(
             &self,
             blobs: &[BlobRef],
-        ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>> {
+        ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
             self.delete_calls.fetch_add(1, Ordering::SeqCst);
             let deleted = blobs.to_vec();
             Box::pin(async move {
@@ -1439,7 +1440,7 @@ required_scopes = ["context:read"]
                 &self,
                 cursor: Option<&str>,
                 _limit: usize,
-            ) -> BoxFuture<'_, Result<BlobListPage, AppError>> {
+            ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
                 let entries = if cursor.is_none() {
                     self.entries.clone()
                 } else {
@@ -1456,7 +1457,7 @@ required_scopes = ["context:read"]
             fn delete_batch(
                 &self,
                 blobs: &[BlobRef],
-            ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>> {
+            ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
                 let blobs = blobs.to_vec();
                 Box::pin(async move {
                     if let Ok(mut guard) = self.deleted.lock() {

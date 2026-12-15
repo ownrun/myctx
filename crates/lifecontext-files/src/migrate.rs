@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use anyhow::{Context as _, Result, bail};
 use futures_util::stream::{self, StreamExt as _};
 use lifecontext_core::config::{Config, StoreConfig};
-use lifecontext_core::types::{BlobPutResult, BlobRef, BlobStore as _, is_valid_sha256_hex};
+use lifecontext_core::types::{BlobPutResult, BlobRef, is_valid_sha256_hex};
 use lifecontext_core::validated::StoreName;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -12,7 +12,7 @@ use subtle::ConstantTimeEq as _;
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
-use crate::blob_store::encode_hex_lower;
+use crate::blob_store::{BlobStore as _, encode_hex_lower};
 use crate::gc::assert_db_owner_context;
 use crate::registry::StoreRegistry;
 
@@ -832,12 +832,11 @@ mod tests {
     use std::sync::Arc;
 
     use lifecontext_core::config::RecipientPolicy;
-    use lifecontext_core::error::AppError;
-    use lifecontext_core::types::BlobStore;
+    use lifecontext_core::types::BlobError;
     use lifecontext_core::validated::StoreName;
 
     use super::*;
-    use crate::blob_store::LocalFsBlobStore;
+    use crate::blob_store::{BlobStore, LocalFsBlobStore};
     use crate::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
     use crate::s3_store::S3BlobStore;
     use crate::test_helpers::TestS3Fixture;
@@ -1158,7 +1157,7 @@ mod tests {
             .await
             .err()
             .context("put_to_store on LegacyReadOnly must fail")?;
-        assert!(matches!(ro_err, AppError::Forbidden(_)));
+        assert!(matches!(ro_err, BlobError::Forbidden(_)));
 
         let _ = fs::remove_dir_all(&local_root);
         Ok(())
@@ -1400,7 +1399,7 @@ mod tests {
         let dry_reg = open_registry_for_migrate_blobs(&cfg, &dry_opts).await?;
         assert!(matches!(
             dry_reg.open_store_for_write(&local_name),
-            Err(AppError::Forbidden(_))
+            Err(BlobError::Forbidden(_))
         ));
 
         // Live forward migration reading source `local` CAS MUST also open it read-only.
@@ -1408,7 +1407,7 @@ mod tests {
         let fwd_reg = open_registry_for_migrate_blobs(&cfg, &fwd_opts).await?;
         assert!(matches!(
             fwd_reg.open_store_for_write(&local_name),
-            Err(AppError::Forbidden(_))
+            Err(BlobError::Forbidden(_))
         ));
 
         // Permissions and stale `.tmp` file MUST remain untouched.

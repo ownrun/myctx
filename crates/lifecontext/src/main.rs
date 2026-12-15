@@ -20,7 +20,7 @@ use lifecontext::config::{Config, DbRole, RuntimeSecrets, resolve_config_path};
 use lifecontext::db::DbPools;
 use lifecontext::doctor::{format_zero_users_hint, run_doctor};
 use lifecontext::files::{
-    DEFAULT_MIGRATE_CONCURRENCY, FilesState, GcBlobsOptions, GcBlobsReport,
+    BlobStore, DEFAULT_MIGRATE_CONCURRENCY, FilesState, GcBlobsOptions, GcBlobsReport,
     InMemoryCapabilityStore, MigrateBlobsOptions, MultipartUploadService, ParsedIdentities,
     S3Client, StoreRegistry, open_registry_for_migrate_blobs, run_gc_blobs_with_options,
     run_local_filesystem_qualification, run_migrate_blobs, run_s3_provider_qualification,
@@ -35,7 +35,7 @@ use lifecontext::sources::{
     ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
     SourceConfig, SourceDraftStore, SourceSyncEngine, SourcesState, SyncMode,
 };
-use lifecontext::types::{BlobStore, CapabilityStore};
+use lifecontext::types::CapabilityStore;
 use lifecontext::validated::{BlobId, S3Prefix, StoreId, StoreName, UserId};
 use lifecontext::{DatabaseUrlArg, OwnershipArgs, RevertArgs, UsersArgs};
 use secrecy::SecretString;

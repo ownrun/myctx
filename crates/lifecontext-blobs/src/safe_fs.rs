@@ -11,11 +11,11 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
-pub use lifecontext_core::config::{
+pub use lifecontext_config::{
     check_local_cas_no_encrypted_artifacts, check_local_encrypted_no_cas_artifacts,
 };
-use lifecontext_core::error::AppError;
-use lifecontext_core::validated::StoreName;
+use lifecontext_types::blob::BlobError;
+use lifecontext_types::validated::StoreName;
 #[cfg(unix)]
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fchmod, fstat, linkat, mkdirat, openat,
@@ -1201,14 +1201,14 @@ pub async fn acquire_store_lock(
     mode: StoreLockMode,
     timeout: Duration,
     create_if_missing: bool,
-) -> Result<StoreLockGuard, AppError> {
+) -> Result<StoreLockGuard, BlobError> {
     let file = if create_if_missing {
         root.open_or_create_lock_file_0600(MAINTENANCE_LOCK_FILE)
     } else {
         root.open_existing_lock_file(MAINTENANCE_LOCK_FILE, mode == StoreLockMode::Exclusive)
     }
     .map_err(|e| {
-        AppError::Internal(anyhow::anyhow!(
+        BlobError::Internal(anyhow::anyhow!(
             "failed opening {MAINTENANCE_LOCK_FILE} for store {store_name:?}: {e}"
         ))
     })?;
@@ -1236,7 +1236,7 @@ pub async fn acquire_store_lock(
                         StoreLockMode::Shared => "shared write",
                         StoreLockMode::Exclusive => "exclusive maintenance",
                     };
-                    return Err(AppError::Internal(anyhow::anyhow!(
+                    return Err(BlobError::Internal(anyhow::anyhow!(
                         "timed out after {}ms acquiring {kind} lock on {} for store {:?}",
                         timeout.as_millis(),
                         MAINTENANCE_LOCK_FILE,
@@ -1248,7 +1248,7 @@ pub async fn acquire_store_lock(
                 backoff = (backoff * 2).min(max_backoff);
             }
             Err(TryLockError::Error(err)) => {
-                return Err(AppError::Internal(anyhow::anyhow!(
+                return Err(BlobError::Internal(anyhow::anyhow!(
                     "flock failed on {MAINTENANCE_LOCK_FILE} for store {store_name:?}: {err}"
                 )));
             }
@@ -1266,11 +1266,11 @@ pub async fn acquire_store_lock(
 pub fn try_acquire_shared_store_lock_sync(
     root: &SafeDir,
     store_name: &StoreName,
-) -> Result<StoreLockGuard, AppError> {
+) -> Result<StoreLockGuard, BlobError> {
     let file = root
         .open_existing_lock_file(MAINTENANCE_LOCK_FILE, false)
         .map_err(|e| {
-            AppError::Internal(anyhow::anyhow!(
+            BlobError::Internal(anyhow::anyhow!(
                 "failed opening {MAINTENANCE_LOCK_FILE} for store {store_name:?}: {e}"
             ))
         })?;
@@ -1280,10 +1280,10 @@ pub fn try_acquire_shared_store_lock_sync(
             store_name: store_name.clone(),
             mode: StoreLockMode::Shared,
         }),
-        Err(TryLockError::WouldBlock) => Err(AppError::Internal(anyhow::anyhow!(
+        Err(TryLockError::WouldBlock) => Err(BlobError::Internal(anyhow::anyhow!(
             "refusing to publish to store {store_name:?} while exclusive maintenance lock on {MAINTENANCE_LOCK_FILE} is held"
         ))),
-        Err(TryLockError::Error(err)) => Err(AppError::Internal(anyhow::anyhow!(
+        Err(TryLockError::Error(err)) => Err(BlobError::Internal(anyhow::anyhow!(
             "flock failed on {MAINTENANCE_LOCK_FILE} for store {store_name:?}: {err}"
         ))),
     }

@@ -16,9 +16,7 @@ use futures_util::{Stream, StreamExt};
 use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::AppError;
-use lifecontext_core::types::{
-    BlobRef, BlobStore, CapabilityStore, DownloadState, UploadState, UploadTarget,
-};
+use lifecontext_core::types::{BlobRef, CapabilityStore, DownloadState, UploadState, UploadTarget};
 use lifecontext_core::validated::UserId;
 use serde::Deserialize;
 use sqlx::Row;
@@ -27,6 +25,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::io::{ReaderStream, StreamReader};
 use uuid::Uuid;
 
+use crate::BlobStore;
 use crate::capability::generate_nonce_128;
 use crate::multipart::{
     MultipartCaller, MultipartInitInput, MultipartUploadService, hash_capability_token,
@@ -788,7 +787,7 @@ async fn serve_managed_blob_response(
             Ok(None) => {
                 return AppError::NotFound("File content not found.".to_string()).into_response();
             }
-            Err(err) => return err.into_response(),
+            Err(err) => return AppError::from(err).into_response(),
         },
     };
 
@@ -847,7 +846,7 @@ async fn serve_managed_blob_response(
                 .await
             {
                 Ok(s) => s,
-                Err(err) => return err.into_response(),
+                Err(err) => return AppError::from(err).into_response(),
             };
             let body_stream = PermitStream {
                 inner: ReaderStream::with_capacity(stream.reader, DOWNLOAD_CHUNK_BYTES),
@@ -885,7 +884,7 @@ async fn serve_managed_blob_response(
                 .await
             {
                 Ok(s) => s,
-                Err(err) => return err.into_response(),
+                Err(err) => return AppError::from(err).into_response(),
             };
             let body_stream = PermitStream {
                 inner: ReaderStream::with_capacity(stream.reader, DOWNLOAD_CHUNK_BYTES),
@@ -1949,7 +1948,7 @@ async fn put_upload_raw(
     let _write_lock = match &state.registry {
         Some(reg) => match reg.acquire_default_write_lock().await {
             Ok(g) => g,
-            Err(err) => return err.into_response(),
+            Err(err) => return AppError::from(err).into_response(),
         },
         None => None,
     };
@@ -2469,7 +2468,7 @@ async fn spill_raw_stream_to_blob_store(
             {
                 return Err(stream_err);
             }
-            Err(put_err)
+            Err(put_err.into())
         }
     }
 }

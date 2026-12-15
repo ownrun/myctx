@@ -8,19 +8,19 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
+use lifecontext_types::blob::{
+    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
+};
+use lifecontext_types::validated::{
+    AgeRecipient, AuthScope, BlobId, EffectiveScopes, GenerationCommitment, OidcIssuer,
+    OidcProviderId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName, is_loopback_url,
+};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Deserializer};
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::types::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
-};
-use crate::validated::{
-    AgeRecipient, AuthScope, BlobId, EffectiveScopes, GenerationCommitment, OidcIssuer,
-    OidcProviderId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName, is_loopback_url,
-};
-pub use crate::validated::{DbRole, Username};
+pub use lifecontext_types::validated::{DbRole, Username};
 
 /// Primary default configuration file path when `LIFECONTEXT_CONFIG` is unset.
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/lifecontext/config.toml";
@@ -4926,8 +4926,8 @@ blob_dir = "/tmp/b"
 
     #[test]
     fn multi_store_s3_config_parses_canonicalizes_and_computes_keys() -> anyhow::Result<()> {
-        let pq1 = crate::validated::test_pq_age_recipient(1);
-        let pq2 = crate::validated::test_pq_age_recipient(2);
+        let pq1 = lifecontext_types::validated::test_pq_age_recipient(1);
+        let pq2 = lifecontext_types::validated::test_pq_age_recipient(2);
         let id1 = StoreId::now_v7().to_string();
         let id2 = StoreId::now_v7().to_string();
         let toml = base_toml(&format!(
@@ -4994,8 +4994,8 @@ blob_dir = "/var/lib/lifecontext/blobs"
     #[test]
     fn s3_encryption_rejects_mixed_recipients_legacy_writer_and_bad_generations()
     -> anyhow::Result<()> {
-        let pq = crate::validated::test_pq_age_recipient(7);
-        let classical = crate::validated::test_classical_age_recipient(9);
+        let pq = lifecontext_types::validated::test_pq_age_recipient(7);
+        let classical = lifecontext_types::validated::test_classical_age_recipient(9);
         let sid = StoreId::now_v7().to_string();
         let commitment = "0123456789abcdef".repeat(4);
 
@@ -5261,7 +5261,7 @@ recipients = ["{pq}"]
         #[case] pfx_b: &str,
         #[case] allowed: bool,
     ) {
-        let pq = crate::validated::test_pq_age_recipient(11);
+        let pq = lifecontext_types::validated::test_pq_age_recipient(11);
         let id_a = StoreId::now_v7().to_string();
         let id_b = StoreId::now_v7().to_string();
         let toml = base_toml(&format!(
@@ -5280,7 +5280,7 @@ default_store = "store_a"
 
     #[test]
     fn bootstrap_mode_loads_s3_store_before_keys_init_and_rejects_strict() -> anyhow::Result<()> {
-        let pq = crate::validated::test_pq_age_recipient(21);
+        let pq = lifecontext_types::validated::test_pq_age_recipient(21);
         let pre_init_toml = base_toml(&format!(
             r#"
 [files]
@@ -5467,7 +5467,7 @@ recipients = ["{pq}"]
         fs::set_permissions(&ak_file, fs::Permissions::from_mode(0o600))?;
         fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?; // too permissive!
 
-        let pq = crate::validated::test_pq_age_recipient(33);
+        let pq = lifecontext_types::validated::test_pq_age_recipient(33);
         let sid = StoreId::now_v7().to_string();
         let toml = base_toml(&format!(
             r#"
@@ -5584,7 +5584,7 @@ blob_dir = "/tmp/lc-blobs"
         }
 
         // Reject max_proxied_chunks_per_part exceeding S3 store provider_max_chunks_per_part (R2 = 5114)
-        let pq = crate::validated::test_pq_age_recipient(42);
+        let pq = lifecontext_types::validated::test_pq_age_recipient(42);
         let sid = StoreId::now_v7().to_string();
         let over_r2 = base_toml(&format!(
             r#"
@@ -5659,9 +5659,9 @@ recipients = [
 
     #[test]
     fn local_encrypted_store_parses_capabilities_and_multiplicity() -> anyhow::Result<()> {
-        let pq1 = crate::validated::test_pq_age_recipient(51);
-        let pq2 = crate::validated::test_pq_age_recipient(52);
-        let classical = crate::validated::test_classical_age_recipient(53);
+        let pq1 = lifecontext_types::validated::test_pq_age_recipient(51);
+        let pq2 = lifecontext_types::validated::test_pq_age_recipient(52);
+        let classical = lifecontext_types::validated::test_classical_age_recipient(53);
         let id1 = StoreId::now_v7().to_string();
         let id2 = StoreId::now_v7().to_string();
         let id3 = StoreId::now_v7().to_string();
@@ -5859,7 +5859,7 @@ default_store = "enc_ro"
     #[test]
     fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> anyhow::Result<()>
     {
-        let pq = crate::validated::test_pq_age_recipient(61);
+        let pq = lifecontext_types::validated::test_pq_age_recipient(61);
         let sid = StoreId::now_v7().to_string();
         let commitment = "0123456789abcdef".repeat(4);
 
@@ -5945,7 +5945,7 @@ default_store = "enc_ro"
 
     #[test]
     fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<()> {
-        let pq = crate::validated::test_pq_age_recipient(71);
+        let pq = lifecontext_types::validated::test_pq_age_recipient(71);
         let id_a = StoreId::now_v7().to_string();
         let id_b = StoreId::now_v7().to_string();
 
@@ -6071,7 +6071,7 @@ default_store = "enc_ro"
     -> anyhow::Result<()> {
         let local_enc = StoreName::try_new("local_enc")?;
         let myb2 = StoreName::try_new("myb2")?;
-        let pq = crate::validated::test_pq_age_recipient(81);
+        let pq = lifecontext_types::validated::test_pq_age_recipient(81);
         let id_local = StoreId::now_v7().to_string();
         let id_s3 = StoreId::now_v7().to_string();
 
@@ -6284,7 +6284,7 @@ default_store = "enc_ro"
         let base = std::env::temp_dir().join(format!("lc-prereq-r007-{}", uuid::Uuid::now_v7()));
         fs::create_dir_all(&base)?;
 
-        let pq = crate::validated::test_pq_age_recipient(91);
+        let pq = lifecontext_types::validated::test_pq_age_recipient(91);
         let sid = StoreId::now_v7().to_string();
 
         // 1. LocalCas with real or dangling symlink `.lifecontext-store`, `keys`, or `blobs`

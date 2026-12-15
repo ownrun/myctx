@@ -14,8 +14,9 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::AppError;
-use lifecontext_core::types::{BlobRef, BlobStore, MAX_QUERY_CHARS, is_valid_sha256_hex};
+use lifecontext_core::types::{BlobRef, MAX_QUERY_CHARS, is_valid_sha256_hex};
 use lifecontext_core::validated::{AuditReason, EffectiveScopes, LinkRelation, ShortDescription};
+use lifecontext_files::BlobStore;
 use lifecontext_files::multipart::{MultipartCaller, MultipartInitInput, multipart_error_response};
 use lifecontext_files::registry::StoreRegistry;
 use lifecontext_files::routes::{DOWNLOAD_CHUNK_BYTES, PermitStream};
@@ -5794,7 +5795,8 @@ mod tests {
         use std::pin::Pin;
 
         use axum::body::to_bytes;
-        use lifecontext_core::types::{BlobMeta, BlobPutResult, BlobRangeStream};
+        use lifecontext_core::types::{BlobError, BlobMeta, BlobPutResult};
+        use lifecontext_files::BlobRangeStream;
         use tokio::io::{AsyncRead, AsyncWriteExt as _};
 
         struct FailAfterPrefixBlobStore {
@@ -5807,7 +5809,7 @@ mod tests {
                 mut reader: Pin<Box<dyn AsyncRead + Send + 'a>>,
                 _max_bytes: u64,
             ) -> Pin<
-                Box<dyn std::future::Future<Output = Result<BlobPutResult, AppError>> + Send + 'a>,
+                Box<dyn std::future::Future<Output = Result<BlobPutResult, BlobError>> + Send + 'a>,
             > {
                 let read_before_fail = self.read_before_fail;
                 Box::pin(async move {
@@ -5816,7 +5818,7 @@ mod tests {
                         let _ = reader.read(&mut buf).await;
                     }
                     drop(reader);
-                    Err(AppError::Internal(anyhow::anyhow!(
+                    Err(BlobError::Internal(anyhow::anyhow!(
                         "simulated storage write failure (ENOSPC)"
                     )))
                 })
@@ -5831,16 +5833,18 @@ mod tests {
                 _expected_sha256: Option<&str>,
             ) -> Pin<
                 Box<
-                    dyn std::future::Future<Output = Result<BlobRangeStream, AppError>> + Send + '_,
+                    dyn std::future::Future<Output = Result<BlobRangeStream, BlobError>>
+                        + Send
+                        + '_,
                 >,
             > {
-                Box::pin(async { Err(AppError::NotFound("noop".into())) })
+                Box::pin(async { Err(BlobError::NotFound("noop".into())) })
             }
 
             fn delete(
                 &self,
                 _blob_ref: &BlobRef,
-            ) -> Pin<Box<dyn std::future::Future<Output = Result<bool, AppError>> + Send + '_>>
+            ) -> Pin<Box<dyn std::future::Future<Output = Result<bool, BlobError>> + Send + '_>>
             {
                 Box::pin(async { Ok(false) })
             }
@@ -5850,7 +5854,7 @@ mod tests {
                 _blob_ref: &BlobRef,
             ) -> Pin<
                 Box<
-                    dyn std::future::Future<Output = Result<Option<BlobMeta>, AppError>>
+                    dyn std::future::Future<Output = Result<Option<BlobMeta>, BlobError>>
                         + Send
                         + '_,
                 >,

@@ -10,11 +10,13 @@ use http::{StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, JwkSet, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use lifecontext::config::{Config, RuntimeSecrets};
-use lifecontext::files::{FilesState, InMemoryCapabilityStore, LocalFsBlobStore, run_gc_blobs};
+use lifecontext::files::{
+    BlobStore, FilesState, InMemoryCapabilityStore, LocalFsBlobStore, run_gc_blobs,
+};
 use lifecontext::oauth::{OAuthState, encode_identity_id, hash_token};
 use lifecontext::revoke_user_sessions;
 use lifecontext::server::{ServerComponents, build_app};
-use lifecontext::types::{BlobStore, CapabilityStore};
+use lifecontext::types::CapabilityStore;
 use lifecontext::validated::UserId;
 use reqwest::Client;
 use reqwest::redirect::Policy;

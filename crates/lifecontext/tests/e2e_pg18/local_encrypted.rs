@@ -16,10 +16,10 @@ use lifecontext::blobs_cli::{
 };
 use lifecontext::config::{Config, StoreSecrets};
 use lifecontext::files::{
-    EncryptedStore, GcBlobsOptions, MigrateBlobsOptions, MockS3Server, ParsedIdentities,
-    StoreRegistry, run_gc_blobs_with_options, run_migrate_blobs,
+    BlobStore as _, EncryptedStore, GcBlobsOptions, MigrateBlobsOptions, MockS3Server,
+    ParsedIdentities, StoreRegistry, run_gc_blobs_with_options, run_migrate_blobs,
 };
-use lifecontext::types::{BlobRef, BlobStore as _};
+use lifecontext::types::BlobRef;
 use lifecontext::validated::{StoreId, StoreName};
 use secrecy::SecretString;
 use sqlx::PgPool;

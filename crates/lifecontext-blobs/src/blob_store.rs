@@ -5,12 +5,11 @@ use std::pin::Pin;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
-use lifecontext_core::error::AppError;
-use lifecontext_core::types::{
-    BlobDeleteBatchResult, BlobEntry, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
-    BlobRangeStream, BlobRef, BlobStore, BlobStoreAdmin, BoxFuture, is_valid_sha256_hex,
+use lifecontext_types::blob::{
+    BlobDeleteBatchResult, BlobEntry, BlobError, BlobListEntry, BlobListPage, BlobMeta,
+    BlobPutResult, BlobRef, BoxFuture, is_valid_sha256_hex,
 };
-use lifecontext_core::validated::Sha256Hex;
+use lifecontext_types::validated::Sha256Hex;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -44,6 +43,72 @@ const O_NOFOLLOW: i32 = 0o400_000;
     target_os = "linux"
 )))]
 const O_NOFOLLOW: i32 = 0;
+
+/// Opened byte range stream over a server-managed blob.
+pub struct BlobRangeStream {
+    pub reader: Pin<Box<dyn AsyncRead + Send>>,
+    pub total_size: u64,
+    pub start: u64,
+    pub end_inclusive: u64,
+    pub content_length: u64,
+}
+
+/// Server-owned blob storage interface supporting local `blob:sha256/*` and named `store:<name>/v1/*` backends.
+pub trait BlobStore: Send + Sync {
+    /// Stream plaintext bytes into the target store (for `StoreRegistry`, writes to `default_store`).
+    fn put(
+        &self,
+        reader: Pin<Box<dyn AsyncRead + Send>>,
+        max_bytes: u64,
+    ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>>;
+
+    /// Open a managed blob for full or HTTP `Range` streaming.
+    ///
+    /// `expected_external_size` (plaintext `L_p` from `vault.files.external_size_bytes`) and
+    /// `expected_sha256` (`vault.files.checksum`) allow encrypted S3 stores to target the exact
+    /// 160-byte EOF footer offset and authenticate plaintext length and SHA-256 digest.
+    fn open_range(
+        &self,
+        blob_ref: &BlobRef,
+        start: u64,
+        end_inclusive: Option<u64>,
+        expected_external_size: Option<u64>,
+        expected_sha256: Option<&str>,
+    ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>>;
+
+    /// Open a full-span verified stream (`0..EOF`) authenticating the complete plaintext against
+    /// `expected_external_size` and `expected_sha256`.
+    fn open_verified_full(
+        &self,
+        blob_ref: &BlobRef,
+        expected_external_size: Option<u64>,
+        expected_sha256: Option<&str>,
+    ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
+        self.open_range(blob_ref, 0, None, expected_external_size, expected_sha256)
+    }
+
+    /// Stat a single blob without reading its payload (returns `None` if absent).
+    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>>;
+
+    /// Delete an unreferenced blob (used exclusively by offline CLI / GC, NEVER on active files).
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>>;
+}
+
+/// Administrative / GC paginated blob enumeration and batched cleanup interface (offline CLI only).
+pub trait BlobStoreAdmin: Send + Sync {
+    /// Enumerate one page of blobs (never buffers unbounded key lists in memory).
+    fn list_page(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<BlobListPage, BlobError>>;
+
+    /// Delete a batch of unreferenced blobs and report deleted vs failed references.
+    fn delete_batch(
+        &self,
+        blobs: &[BlobRef],
+    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>>;
+}
 
 /// Server-owned local filesystem content-addressed blob store (`<root>/sha256/<hh>/<jj>/<64-hex>`).
 #[derive(Debug, Clone)]
@@ -153,9 +218,9 @@ impl LocalFsBlobStore {
     }
 
     /// Construct `<root>/sha256/<hh>/<jj>/<hex>` strictly from a validated 64-char lowercase hex hash.
-    fn blob_path(&self, sha256_hex: &str) -> Result<PathBuf, AppError> {
+    fn blob_path(&self, sha256_hex: &str) -> Result<PathBuf, BlobError> {
         if !is_valid_sha256_hex(sha256_hex) {
-            return Err(AppError::BadRequest(
+            return Err(BlobError::BadRequest(
                 "Invalid blob digest format.".to_string(),
             ));
         }
@@ -166,21 +231,21 @@ impl LocalFsBlobStore {
             .join(sha256_hex))
     }
 
-    fn extract_local_sha256(blob_ref: &BlobRef) -> Result<&str, AppError> {
+    fn extract_local_sha256(blob_ref: &BlobRef) -> Result<&str, BlobError> {
         match blob_ref {
             BlobRef::LocalSha256(sha) => Ok(sha.as_str()),
-            BlobRef::StoreV1 { store, .. } => Err(AppError::BadRequest(format!(
+            BlobRef::StoreV1 { store, .. } => Err(BlobError::BadRequest(format!(
                 "Remote store blob reference ({store}) cannot be served by LocalFsBlobStore."
             ))),
         }
     }
 
     /// Enumerate all local blobs on disk (helper retained for local filesystem tooling/tests).
-    pub async fn list_all_local(&self) -> Result<Vec<BlobEntry>, AppError> {
+    pub async fn list_all_local(&self) -> Result<Vec<BlobEntry>, BlobError> {
         let sha_root = self.sha256_dir();
         let entries = tokio::task::spawn_blocking(move || scan_blobs_sync(&sha_root))
             .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))??;
+            .map_err(|e| BlobError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))??;
         Ok(entries)
     }
 }
@@ -214,10 +279,10 @@ impl BlobStore for LocalFsBlobStore {
         &self,
         mut reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-    ) -> BoxFuture<'_, Result<BlobPutResult, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
         Box::pin(async move {
             if self.read_only {
-                return Err(AppError::Forbidden(
+                return Err(BlobError::Forbidden(
                     "LocalFsBlobStore was opened read-only and cannot accept writes.".to_string(),
                 ));
             }
@@ -230,32 +295,32 @@ impl BlobStore for LocalFsBlobStore {
             {
                 opts.mode(0o600);
             }
-            let mut tmp_file = opts.open(&tmp_path).await.map_err(AppError::Io)?;
+            let mut tmp_file = opts.open(&tmp_path).await.map_err(BlobError::Io)?;
             let mut tmp_guard = TempPartGuard::new(tmp_path.clone());
 
             let mut hasher = Sha256::new();
             let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
             let mut total_bytes: u64 = 0;
 
-            let write_res: Result<(), AppError> = async {
+            let write_res: Result<(), BlobError> = async {
                 loop {
-                    let n = reader.read(&mut buf).await.map_err(AppError::Io)?;
+                    let n = reader.read(&mut buf).await.map_err(BlobError::Io)?;
                     if n == 0 {
                         break;
                     }
                     total_bytes = total_bytes.checked_add(n as u64).ok_or_else(|| {
-                        AppError::PayloadTooLarge("File exceeds maximum size.".into())
+                        BlobError::PayloadTooLarge("File exceeds maximum size.".into())
                     })?;
                     if total_bytes > max_bytes {
-                        return Err(AppError::PayloadTooLarge(format!(
+                        return Err(BlobError::PayloadTooLarge(format!(
                             "File exceeds maximum allowed size of {max_bytes} bytes."
                         )));
                     }
                     hasher.update(&buf[..n]);
-                    tmp_file.write_all(&buf[..n]).await.map_err(AppError::Io)?;
+                    tmp_file.write_all(&buf[..n]).await.map_err(BlobError::Io)?;
                 }
-                tmp_file.flush().await.map_err(AppError::Io)?;
-                tmp_file.sync_all().await.map_err(AppError::Io)?;
+                tmp_file.flush().await.map_err(BlobError::Io)?;
+                tmp_file.sync_all().await.map_err(BlobError::Io)?;
                 Ok(())
             }
             .await;
@@ -270,7 +335,7 @@ impl BlobStore for LocalFsBlobStore {
             let digest = hasher.finalize();
             let sha256_hex = encode_hex_lower(&digest);
             let sha_validated = Sha256Hex::try_new(&sha256_hex).map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("invalid computed sha256 hex: {e}"))
+                BlobError::Internal(anyhow::anyhow!("invalid computed sha256 hex: {e}"))
             })?;
             let blob_ref = BlobRef::LocalSha256(sha_validated);
             let final_path = self.blob_path(&sha256_hex)?;
@@ -299,7 +364,7 @@ impl BlobStore for LocalFsBlobStore {
                     // Fallback on filesystems without hard links
                     tokio::fs::rename(&tmp_path, &final_path)
                         .await
-                        .map_err(AppError::Io)?;
+                        .map_err(BlobError::Io)?;
                     tmp_guard.disarm();
                     sync_dir_async(level2).await?;
                     return Ok(BlobPutResult {
@@ -309,7 +374,7 @@ impl BlobStore for LocalFsBlobStore {
                         stored_size_bytes: None,
                     });
                 }
-                Err(e) => Err(AppError::Io(e)),
+                Err(e) => Err(BlobError::Io(e)),
             };
 
             let _ = tokio::fs::remove_file(&tmp_path).await;
@@ -332,7 +397,7 @@ impl BlobStore for LocalFsBlobStore {
         end_inclusive: Option<u64>,
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
-    ) -> BoxFuture<'_, Result<BlobRangeStream, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
         let expected_sha256 = expected_sha256.map(str::to_string);
         Box::pin(async move {
@@ -341,7 +406,7 @@ impl BlobStore for LocalFsBlobStore {
                 && (!is_valid_sha256_hex(exp_sha)
                     || !bool::from(sha256_hex.as_bytes().ct_eq(exp_sha.as_bytes())))
             {
-                return Err(AppError::Internal(anyhow::anyhow!(
+                return Err(BlobError::Internal(anyhow::anyhow!(
                     "local blob digest does not match expected checksum"
                 )));
             }
@@ -351,12 +416,12 @@ impl BlobStore for LocalFsBlobStore {
             let sym_meta = match tokio::fs::symlink_metadata(&path).await {
                 Ok(m) => m,
                 Err(e) if e.kind() == ErrorKind::NotFound => {
-                    return Err(AppError::NotFound("Blob not found.".to_string()));
+                    return Err(BlobError::NotFound("Blob not found.".to_string()));
                 }
-                Err(e) => return Err(AppError::Io(e)),
+                Err(e) => return Err(BlobError::Io(e)),
             };
             if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
-                return Err(AppError::Forbidden(
+                return Err(BlobError::Forbidden(
                     "Invalid blob storage entry.".to_string(),
                 ));
             }
@@ -370,14 +435,14 @@ impl BlobStore for LocalFsBlobStore {
             let mut file = match opts.open(&path).await {
                 Ok(f) => f,
                 Err(e) if e.kind() == ErrorKind::NotFound => {
-                    return Err(AppError::NotFound("Blob not found.".to_string()));
+                    return Err(BlobError::NotFound("Blob not found.".to_string()));
                 }
-                Err(e) => return Err(AppError::Io(e)),
+                Err(e) => return Err(BlobError::Io(e)),
             };
 
-            let meta = file.metadata().await.map_err(AppError::Io)?;
+            let meta = file.metadata().await.map_err(BlobError::Io)?;
             if !meta.is_file() {
-                return Err(AppError::Forbidden(
+                return Err(BlobError::Forbidden(
                     "Invalid blob storage entry.".to_string(),
                 ));
             }
@@ -385,14 +450,14 @@ impl BlobStore for LocalFsBlobStore {
             if let Some(exp_size) = expected_external_size
                 && total_size != exp_size
             {
-                return Err(AppError::Internal(anyhow::anyhow!(
+                return Err(BlobError::Internal(anyhow::anyhow!(
                     "local blob size {total_size} does not match expected_external_size {exp_size}"
                 )));
             }
 
             if total_size == 0 {
                 if start != 0 || end_inclusive.is_some() {
-                    return Err(AppError::BadRequest("Invalid byte range.".to_string()));
+                    return Err(BlobError::BadRequest("Invalid byte range.".to_string()));
                 }
                 return Ok(BlobRangeStream {
                     reader: Box::pin(file.take(0)),
@@ -404,18 +469,18 @@ impl BlobStore for LocalFsBlobStore {
             }
 
             if start >= total_size {
-                return Err(AppError::BadRequest("Invalid byte range.".to_string()));
+                return Err(BlobError::BadRequest("Invalid byte range.".to_string()));
             }
             let end = end_inclusive.unwrap_or(total_size - 1).min(total_size - 1);
             if end < start {
-                return Err(AppError::BadRequest("Invalid byte range.".to_string()));
+                return Err(BlobError::BadRequest("Invalid byte range.".to_string()));
             }
             let content_length = end - start + 1;
 
             if start > 0 {
                 file.seek(SeekFrom::Start(start))
                     .await
-                    .map_err(AppError::Io)?;
+                    .map_err(BlobError::Io)?;
             }
 
             Ok(BlobRangeStream {
@@ -428,7 +493,7 @@ impl BlobStore for LocalFsBlobStore {
         })
     }
 
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, AppError>> {
+    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
@@ -436,10 +501,10 @@ impl BlobStore for LocalFsBlobStore {
             let meta = match tokio::fs::symlink_metadata(&path).await {
                 Ok(m) => m,
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(AppError::Io(e)),
+                Err(e) => return Err(BlobError::Io(e)),
             };
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(AppError::Forbidden(
+                return Err(BlobError::Forbidden(
                     "Invalid blob storage entry.".to_string(),
                 ));
             }
@@ -452,11 +517,11 @@ impl BlobStore for LocalFsBlobStore {
         })
     }
 
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, AppError>> {
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             if self.read_only {
-                return Err(AppError::Forbidden(
+                return Err(BlobError::Forbidden(
                     "LocalFsBlobStore was opened read-only and cannot delete blobs.".to_string(),
                 ));
             }
@@ -465,7 +530,7 @@ impl BlobStore for LocalFsBlobStore {
             match tokio::fs::remove_file(&path).await {
                 Ok(()) => Ok(true),
                 Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-                Err(e) => Err(AppError::Io(e)),
+                Err(e) => Err(BlobError::Io(e)),
             }
         })
     }
@@ -476,14 +541,16 @@ impl BlobStoreAdmin for LocalFsBlobStore {
         &self,
         cursor: Option<&str>,
         limit: usize,
-    ) -> BoxFuture<'_, Result<BlobListPage, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
         let sha_root = self.sha256_dir();
         let cursor = cursor.map(str::to_string);
         let limit = limit.max(1);
         Box::pin(async move {
             let mut all = tokio::task::spawn_blocking(move || scan_blobs_sync(&sha_root))
                 .await
-                .map_err(|e| AppError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))??;
+                .map_err(|e| {
+                    BlobError::Internal(anyhow::anyhow!("blob scan task failed: {e}"))
+                })??;
             all.sort_by(|a, b| a.sha256_hex.cmp(&b.sha256_hex));
 
             let filtered: Vec<BlobEntry> = match cursor {
@@ -527,7 +594,7 @@ impl BlobStoreAdmin for LocalFsBlobStore {
     fn delete_batch(
         &self,
         blobs: &[BlobRef],
-    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>> {
+    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs = blobs.to_vec();
         Box::pin(async move {
             let mut out = BlobDeleteBatchResult::default();
@@ -558,7 +625,7 @@ fn ensure_dir_0700(path: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), AppError> {
+async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), BlobError> {
     let l1 = level1.to_path_buf();
     let l2 = level2.to_path_buf();
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
@@ -584,20 +651,20 @@ async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), App
         Ok(())
     })
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("shard dir task failed: {e}")))?
-    .map_err(AppError::Io)
+    .map_err(|e| BlobError::Internal(anyhow::anyhow!("shard dir task failed: {e}")))?
+    .map_err(BlobError::Io)
 }
 
 async fn verify_existing_local_blob(
     path: &Path,
     expected_size: u64,
     expected_sha256: &str,
-) -> Result<(), AppError> {
+) -> Result<(), BlobError> {
     let sym_meta = tokio::fs::symlink_metadata(path)
         .await
-        .map_err(AppError::Io)?;
+        .map_err(BlobError::Io)?;
     if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
-        return Err(AppError::Internal(anyhow::anyhow!(
+        return Err(BlobError::Internal(anyhow::anyhow!(
             "existing local CAS blob {} is not a regular file",
             path.display()
         )));
@@ -609,16 +676,16 @@ async fn verify_existing_local_blob(
     if O_NOFOLLOW != 0 {
         opts.custom_flags(O_NOFOLLOW);
     }
-    let mut file = opts.open(path).await.map_err(AppError::Io)?;
-    let meta = file.metadata().await.map_err(AppError::Io)?;
+    let mut file = opts.open(path).await.map_err(BlobError::Io)?;
+    let meta = file.metadata().await.map_err(BlobError::Io)?;
     if !meta.is_file() {
-        return Err(AppError::Internal(anyhow::anyhow!(
+        return Err(BlobError::Internal(anyhow::anyhow!(
             "existing local CAS blob {} is not a regular file",
             path.display()
         )));
     }
     if meta.len() != expected_size {
-        return Err(AppError::Internal(anyhow::anyhow!(
+        return Err(BlobError::Internal(anyhow::anyhow!(
             "existing local CAS blob {} size {} does not match expected {} bytes on deduplication",
             path.display(),
             meta.len(),
@@ -630,7 +697,7 @@ async fn verify_existing_local_blob(
     let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
     let mut total_read = 0u64;
     loop {
-        let n = file.read(&mut buf).await.map_err(AppError::Io)?;
+        let n = file.read(&mut buf).await.map_err(BlobError::Io)?;
         if n == 0 {
             break;
         }
@@ -638,7 +705,7 @@ async fn verify_existing_local_blob(
         total_read = total_read.saturating_add(n as u64);
     }
     if total_read != expected_size {
-        return Err(AppError::Internal(anyhow::anyhow!(
+        return Err(BlobError::Internal(anyhow::anyhow!(
             "existing local CAS blob {} read {} bytes (expected {}) on deduplication",
             path.display(),
             total_read,
@@ -647,7 +714,7 @@ async fn verify_existing_local_blob(
     }
     let actual_hex = encode_hex_lower(&hasher.finalize());
     if !bool::from(actual_hex.as_bytes().ct_eq(expected_sha256.as_bytes())) {
-        return Err(AppError::Internal(anyhow::anyhow!(
+        return Err(BlobError::Internal(anyhow::anyhow!(
             "existing local CAS blob {} SHA-256 mismatch on deduplication: observed {actual_hex}, expected {expected_sha256}",
             path.display()
         )));
@@ -655,14 +722,14 @@ async fn verify_existing_local_blob(
     Ok(())
 }
 
-async fn sync_dir_async(dir: PathBuf) -> Result<(), AppError> {
+async fn sync_dir_async(dir: PathBuf) -> Result<(), BlobError> {
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         let f = fs::File::open(&dir)?;
         f.sync_all()
     })
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("dir fsync task failed: {e}")))?
-    .map_err(AppError::Io)
+    .map_err(|e| BlobError::Internal(anyhow::anyhow!("dir fsync task failed: {e}")))?
+    .map_err(BlobError::Io)
 }
 
 fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<()> {
@@ -695,16 +762,16 @@ fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<()> {
     Ok(())
 }
 
-fn scan_blobs_sync(sha_root: &Path) -> Result<Vec<BlobEntry>, AppError> {
+fn scan_blobs_sync(sha_root: &Path) -> Result<Vec<BlobEntry>, BlobError> {
     let mut out = Vec::new();
     let l1_entries = match fs::read_dir(sha_root) {
         Ok(rd) => rd,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
-        Err(e) => return Err(AppError::Io(e)),
+        Err(e) => return Err(BlobError::Io(e)),
     };
     for l1 in l1_entries {
-        let l1 = l1.map_err(AppError::Io)?;
-        let l1_meta = fs::symlink_metadata(l1.path()).map_err(AppError::Io)?;
+        let l1 = l1.map_err(BlobError::Io)?;
+        let l1_meta = fs::symlink_metadata(l1.path()).map_err(BlobError::Io)?;
         if !l1_meta.file_type().is_dir() {
             continue;
         }
@@ -714,9 +781,9 @@ fn scan_blobs_sync(sha_root: &Path) -> Result<Vec<BlobEntry>, AppError> {
         if hh.len() != 2 || !hh.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             continue;
         }
-        for l2 in fs::read_dir(l1.path()).map_err(AppError::Io)? {
-            let l2 = l2.map_err(AppError::Io)?;
-            let l2_meta = fs::symlink_metadata(l2.path()).map_err(AppError::Io)?;
+        for l2 in fs::read_dir(l1.path()).map_err(BlobError::Io)? {
+            let l2 = l2.map_err(BlobError::Io)?;
+            let l2_meta = fs::symlink_metadata(l2.path()).map_err(BlobError::Io)?;
             if !l2_meta.file_type().is_dir() {
                 continue;
             }
@@ -726,9 +793,9 @@ fn scan_blobs_sync(sha_root: &Path) -> Result<Vec<BlobEntry>, AppError> {
             if jj.len() != 2 || !jj.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
                 continue;
             }
-            for item in fs::read_dir(l2.path()).map_err(AppError::Io)? {
-                let item = item.map_err(AppError::Io)?;
-                let meta = fs::symlink_metadata(item.path()).map_err(AppError::Io)?;
+            for item in fs::read_dir(l2.path()).map_err(BlobError::Io)? {
+                let item = item.map_err(BlobError::Io)?;
+                let meta = fs::symlink_metadata(item.path()).map_err(BlobError::Io)?;
                 if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                     continue;
                 }
@@ -836,7 +903,7 @@ mod tests {
             .await
             .err()
             .context("oversized put must fail")?;
-        assert!(matches!(err, AppError::PayloadTooLarge(_)));
+        assert!(matches!(err, BlobError::PayloadTooLarge(_)));
 
         // .tmp directory must be empty (no leaked .part file)
         let leftover: Vec<_> = fs::read_dir(root.join(".tmp"))?.collect();
@@ -856,7 +923,7 @@ mod tests {
         assert!(BlobRef::parse(&format!("blob:sha256/{}", "A".repeat(64))).is_none());
         assert!(matches!(
             store.blob_path("../../etc/passwd"),
-            Err(AppError::BadRequest(_))
+            Err(BlobError::BadRequest(_))
         ));
 
         // Symlink inside sha256 shard must be rejected
@@ -872,11 +939,11 @@ mod tests {
 
             assert!(matches!(
                 store.stat(&fake_ref).await,
-                Err(AppError::Forbidden(_))
+                Err(BlobError::Forbidden(_))
             ));
             assert!(matches!(
                 store.open_range(&fake_ref, 0, None, None, None).await,
-                Err(AppError::Forbidden(_))
+                Err(BlobError::Forbidden(_))
             ));
             // list_page skips symlinks
             assert!(store.list_page(None, 100).await?.entries.is_empty());
@@ -1013,14 +1080,14 @@ mod tests {
             .await
             .err()
             .context("open_readonly put must fail")?;
-        assert!(matches!(put_err, AppError::Forbidden(_)));
+        assert!(matches!(put_err, BlobError::Forbidden(_)));
 
         let del_err = ro
             .delete(&put.blob_ref)
             .await
             .err()
             .context("open_readonly delete must fail")?;
-        assert!(matches!(del_err, AppError::Forbidden(_)));
+        assert!(matches!(del_err, BlobError::Forbidden(_)));
 
         // Restore write permissions for cleanup.
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
@@ -1055,7 +1122,7 @@ mod tests {
             .await
             .err()
             .context("dedup against byte-flipped CAS blob must fail closed")?;
-        assert!(matches!(err_flip, AppError::Internal(_)));
+        assert!(matches!(err_flip, BlobError::Internal(_)));
         assert!(fs::read_dir(root.join(".tmp"))?.next().is_none());
 
         // 2. Truncated existing CAS file
@@ -1065,7 +1132,7 @@ mod tests {
             .await
             .err()
             .context("dedup against truncated CAS blob must fail closed")?;
-        assert!(matches!(err_trunc, AppError::Internal(_)));
+        assert!(matches!(err_trunc, BlobError::Internal(_)));
         assert!(fs::read_dir(root.join(".tmp"))?.next().is_none());
 
         let _ = fs::remove_dir_all(&root);
