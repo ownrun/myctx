@@ -166,6 +166,8 @@ pub struct SaveItemInput {
     pub body: Option<String>,
     /// Lowercase tags.
     pub tags: Option<Vec<String>>,
+    /// Synonyms, translations and name variants in article and chat languages. No secrets. [] clears.
+    pub search_aliases: Option<Vec<String>>,
     /// `YYYY-MM-DD` or RFC 3339.
     pub starts_on: Option<String>,
     /// `YYYY-MM-DD` or RFC 3339.
@@ -1264,6 +1266,36 @@ pub fn normalize_opt_space(raw: Option<&str>) -> Result<Option<String>, AppError
     }
 }
 
+/// Aliases are phrases, independent of the catalog tag syntax.
+pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, AppError> {
+    if terms.len() > 32 {
+        return Err(AppError::tool(
+            McpErrorCode::InvalidInput,
+            "Provide at most 32 search aliases.",
+        ));
+    }
+    let mut result = Vec::with_capacity(terms.len());
+    for term in terms {
+        let term = term.trim().to_lowercase();
+        if !term.chars().any(char::is_alphanumeric)
+            || term.chars().any(char::is_control)
+            || term.chars().count() > 63
+            || term
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w.chars().count() > 40)
+        {
+            return Err(AppError::tool(
+                McpErrorCode::InvalidInput,
+                "Use short search aliases with letters or digits (max 63 characters, 40 per word).",
+            ));
+        }
+        result.push(term);
+    }
+    result.sort();
+    result.dedup();
+    Ok(result)
+}
+
 /// Normalize tag list to sorted, deduplicated lowercase strings.
 pub fn normalize_tags(tags: &[String], max_count: usize) -> Result<Vec<String>, AppError> {
     if tags.len() > max_count {
@@ -1597,6 +1629,24 @@ mod tests {
     #[case::rejects_leading_dash("-bad", None)]
     fn normalize_space_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
         assert_eq!(normalize_space(raw).ok().as_deref(), expected);
+    }
+
+    #[test]
+    fn search_aliases_are_bounded_multilingual_phrases() -> anyhow::Result<()> {
+        assert_eq!(
+            normalize_search_aliases(&[
+                " Брекеты ".into(),
+                "Dental care".into(),
+                "брекеты".into()
+            ])?,
+            ["dental care", "брекеты"]
+        );
+        assert!(normalize_search_aliases(&[])?.is_empty());
+        for bad in ["", "?!", "a\0b", &"x".repeat(41), &"x ".repeat(33)] {
+            assert!(normalize_search_aliases(&[bad.into()]).is_err());
+        }
+        assert!(normalize_search_aliases(&vec!["test".into(); 33]).is_err());
+        Ok(())
     }
 
     #[test]

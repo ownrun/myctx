@@ -1,7 +1,7 @@
 # RFC 0009: Search Quality: Measured Baseline, Lab Experiment & Ranking Rework
 
 - **RFC:** 0009
-- **Status:** Ranking rework implemented (migration `20261215000004_search_ranking_rework`); aliases, attached-file search and embeddings remain proposals
+- **Status:** Ranking rework implemented (migration `20261215000004_search_ranking_rework`); optional agent-supplied aliases added in a follow-up (Section 5.5). Attached-file search and embeddings remain proposals
 - **Date:** 2026-12-15
 - **Applies to:** `context.search`, `context.trg_items_before_write`, `context.search_settings`, `context.search_vocab`, the `search-languages` CLI command, `tests/11_search_ranking.sql`, the Web Console related-items lookup; proposals touch the `search_items` / `save_item` MCP tools
 - **Builds on:** RFC 0001 (search function and triggers), RFC 0002 (row-level security on items), RFC 0004 (tool and instruction budgets), RFC 0007 (scope-gated row-level security)
@@ -17,7 +17,7 @@ A lab experiment on a copy of a real deployment's text measured the current `con
 - Embeddings on top of that add 1 to 2 points in the top 10 and 2 to 4 points at rank 1, almost all on paraphrase queries. The small model needs about 1 GiB of memory and a background worker; the large model needs about 2 GiB.
 - BM25 (`pg_textsearch`) and `rum` do not earn a third-party dependency.
 
-This change implements the built-in rework inside `context.search` (Section 5) with no language named in code: the languages are a deployment setting, each one a PostgreSQL text search configuration. Measured under the application role with row-level security and English plus Russian configured, it reaches 80% / 67% on the held-out queries, with a median of 20 ms per search against 39 ms before. It leaves out attached-file search and any matching across scripts. Aliases, attached-file search and embeddings stay proposals (Section 6).
+This change implements the built-in rework inside `context.search` (Section 5) with no language named in code: the languages are a deployment setting, each one a PostgreSQL text search configuration. Measured under the application role with row-level security and English plus Russian configured, it reaches 80% / 67% on the held-out queries, with a median of 20 ms per search against 39 ms before. It leaves out attached-file search and any matching across scripts. The implemented ranking scores predate optional agent-supplied aliases (Section 5.5).
 
 ## 2. Method
 
@@ -221,9 +221,15 @@ A separate adversarial review of the migration itself found the following; each 
 - **`context.items.search_text` and its trigram index are no longer read** by `context.search`. They are still maintained so that the down migration only restores functions and `search_tsv`; dropping them is a follow-up.
 - **The helper repeats the items select policies** (`context:read` scope and `context.my_item_access`) because a `SECURITY DEFINER` function runs outside row-level security. A policy that becomes stricter must update the helper too; `tests/11_search_ranking.sql` guards the property.
 
+### 5.5 Follow-up: agent-supplied aliases
+
+The [alias migration](../../migrations/20261215000005_item_search_aliases.up.sql) stores search terms on the item under its existing row policies. Both writes and language reindexing pass the phrases through the same unstemmed, tag-weighted vector input. They can produce a `title+fts` hit without appearing in the catalog, tag filters or body. Search terms are derived metadata, excluded from article timestamps, versions and audit snapshots.
+
+The MCP instructions ask the writing agent to generate aliases in the requested languages or infer languages from the article and conversation. PostgreSQL configuration names stay server-side. [Operational guidance](../operations.md#add-multilingual-search-terms) covers language choice, edit behavior and manual backfill. The field is optional for older clients and source imports. The lab rows with aliases used a different ranking prototype and full coverage. They do not measure this follow-up.
+
 ## 6. Proposed next steps
 
-1. **Alias field.** Add an optional alias column and `save_item` parameter within the RFC 0004 budgets, fold it into `search_tsv` at tag weight, and backfill existing items with an assistant-run job. Decide first whether an alias-only edit bumps `version` and `updated_at`, and make an item without aliases rank no worse than it does today.
+1. **Alias evaluation.** Compare partial and full coverage against the deployed scorer, including independent queries for articles that have no aliases.
 2. **Attached-file search.** Decide the access model (Section 7), then add per-file vectors in `vault` for callers who can read it.
 3. **Regression fixture for ranking quality.** `tests/11_search_ranking.sql` asserts behaviours, not scores. A small synthetic bilingual corpus with labelled queries would let CI measure ranking changes; the lab query set contains private text and cannot be committed.
 4. **Search telemetry.** Log hit count and match types per search (not query text) so real misses can be seen. Today nothing records searches.
@@ -236,7 +242,7 @@ A separate adversarial review of the migration itself found the following; each 
 ## 7. Open decisions
 
 - **Attached-file metadata.** File names and descriptions live in `vault.files`, which `lifecontext_user` cannot read. Options: search them only for vault-capable callers from a vault-side table (no new exposure, no benefit for other users); or fold them into the item vector (best scores and half the latency, but lets non-vault users detect file metadata through search hits). In the lab, with aliases present, the file arm took `file` queries from 87% to 100% in the top 10, which is 0.4 points overall and 2 points at rank 1, and cost about 35 ms per search under row-level security as prototyped.
-- **Who writes aliases.** The assistant at save time, a backfill job, or both; and what happens for items created by source sync, which never pass through an assistant.
+- **Unattended enrichment.** Decide whether to run a worker for imports, and whether to support persistent personal or circle language preferences alongside automatic language selection.
 - **Third-party extensions.** Embeddings would be the first non-built-in dependency for every self-hoster. If adopted they should be optional, with search degrading to the lexical engine when absent.
 
 ## 8. Limits of the evidence

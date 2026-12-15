@@ -69,10 +69,11 @@ use crate::schema::{
     SaveItemInput, SaveItemOutput, SearchHit, SearchItemsInput, SearchItemsOutput,
     SearchSourceStatus, SearchSourcesInput, SearchSourcesOutput, SetSecretInput, SetSecretOutput,
     SourceSearchHit, UploadFileInput, UploadFileOutput, decode_upload_content,
-    normalize_link_relation, normalize_member_role, normalize_opt_space, normalize_space,
-    normalize_tags, parse_email_status_filter, parse_opt_imap_date_filter, parse_opt_timestamp,
-    parse_opt_uuid, parse_uuid, validate_body_offset, validate_external_key, validate_imap_folder,
-    validate_imap_search_term, validate_opt_reason, validate_reason, validate_upload_filename,
+    normalize_link_relation, normalize_member_role, normalize_opt_space, normalize_search_aliases,
+    normalize_space, normalize_tags, parse_email_status_filter, parse_opt_imap_date_filter,
+    parse_opt_timestamp, parse_opt_uuid, parse_uuid, validate_body_offset, validate_external_key,
+    validate_imap_folder, validate_imap_search_term, validate_opt_reason, validate_reason,
+    validate_upload_filename,
 };
 
 #[derive(Clone)]
@@ -778,6 +779,28 @@ pub async fn get_item(
 // 4. save_item
 // ============================================================================
 
+// The preceding save holds the row lock. Apply freshly supplied aliases after the
+// content trigger has invalidated stale ones, in the same user transaction.
+async fn save_search_aliases(
+    tx: &mut sqlx::PgConnection,
+    id: Uuid,
+    aliases: Option<&[String]>,
+) -> Result<bool, AppError> {
+    let Some(aliases) = aliases else {
+        return Ok(false);
+    };
+    let result = sqlx::query(
+        "UPDATE context.items SET search_aliases = $2
+         WHERE id = $1 AND search_aliases IS DISTINCT FROM $2",
+    )
+    .bind(id)
+    .bind(aliases)
+    .execute(tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    Ok(result.rows_affected() > 0)
+}
+
 pub async fn save_item(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -816,6 +839,12 @@ pub async fn save_item(
     };
 
     let ctx = rw_ctx(deps, auth, reason);
+
+    let aliases = input
+        .search_aliases
+        .as_deref()
+        .map(normalize_search_aliases)
+        .transpose()?;
 
     // Update mode (`id` provided)
     if let Some(id) = parse_opt_uuid(input.id.as_deref(), "id")? {
@@ -860,6 +889,7 @@ pub async fn save_item(
         }
 
         let has_mutation = input.title.is_some()
+            || aliases.is_some()
             || input.body.is_some()
             || tags.is_some()
             || starts_on.is_some()
@@ -912,7 +942,8 @@ pub async fn save_item(
 
                     if let Some(row) = updated {
                         let version: i32 = row.get("version");
-                        let changed = version > expected_version;
+                        let aliases_changed = save_search_aliases(tx, id, aliases.as_deref()).await?;
+                        let changed = version > expected_version || aliases_changed;
                         return Ok(SaveItemOutput {
                             id: row.get("id"),
                             space: row.get("space"),
@@ -1075,7 +1106,7 @@ pub async fn save_item(
         .pools
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
-                let (item_id, row_out, created) = if let Some(ext_key) = external_key {
+                let (item_id, mut row_out, created) = if let Some(ext_key) = external_key {
                     // Race-free single-statement upsert matching partial unique index `idx_items_external_key`
                     let row = sqlx::query(
                         "INSERT INTO context.items (space, title, body, tags, starts_on, ends_on, external_key)
@@ -1172,6 +1203,11 @@ pub async fn save_item(
                         true,
                     )
                 };
+
+                if save_search_aliases(tx, item_id, aliases.as_deref()).await? && !created {
+                    row_out.changed = true;
+                    row_out.outcome = "updated";
+                }
 
                 // Apply optional create-only ACLs (`co_owners` and `circles`) strictly on new item creation.
                 if created {
@@ -4307,6 +4343,7 @@ blob_dir = "{}"
                 title: Some("Note".to_string()),
                 body: None,
                 tags: None,
+                search_aliases: None,
                 external_key: None,
                 starts_on: None,
                 ends_on: None,
@@ -4331,6 +4368,7 @@ blob_dir = "{}"
                 title: Some("Shared Note".to_string()),
                 body: None,
                 tags: None,
+                search_aliases: None,
                 external_key: None,
                 starts_on: None,
                 ends_on: None,

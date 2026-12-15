@@ -117,7 +117,7 @@ pub(crate) async fn run_migrator_and_revert_e2e() -> Result<()> {
             .is_err()
         );
 
-        // Dry-run revert on Migration 16 succeeds cleanly.
+        // Preview the latest reversible migration.
         cmd_revert(
             &ctx_pool,
             &RevertArgs {
@@ -130,12 +130,12 @@ pub(crate) async fn run_migrator_and_revert_e2e() -> Result<()> {
         )
         .await?;
 
-        // Migration 16 (search ranking rework) is reversible: a real one-step revert succeeds.
+        // Revert the alias and ranking changes before testing the auth rewrite barrier.
         cmd_revert(
             &ctx_pool,
             &RevertArgs {
                 database_url: None,
-                steps: Some(1),
+                steps: Some(2),
                 to: None,
                 dry_run: false,
                 yes: true,

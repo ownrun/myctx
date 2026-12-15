@@ -267,6 +267,7 @@ async fn run_flow_3_mcp_tools_and_rls(
         format!("{}/?tab=sources", env.base_url)
     );
     assert!(orient_out["sources"].is_array());
+    assert!(orient_out.get("search_languages").is_none());
 
     // 3.2 save_item: create, idempotent upsert, update, VERSION_CONFLICT
     let created = env
@@ -278,6 +279,7 @@ async fn run_flow_3_mcp_tools_and_rls(
                 "title": "Alice US Passport <Secret & \"Meta\">",
                 "body": "US biometric passport (загранпаспорт). Last 4: 4821.",
                 "tags": ["Alice", "Passport", "passport"],
+                "search_aliases": [" Travel document ", "travel document", "удостоверение"],
                 "ends_on": "2028-06-15",
                 "external_key": "passport:alice-us",
                 "reason": "initial create"
@@ -308,6 +310,16 @@ async fn run_flow_3_mcp_tools_and_rls(
     assert_eq!(noop["changed"], false);
     assert_eq!(noop["version"], 1);
 
+    // An identical upsert that omits the optional field keeps existing aliases.
+    let query = json!({"query": "удостоверение"});
+    let found = env
+        .tool_ok(alice_jwt, "search_items", query.clone())
+        .await?;
+    assert_eq!(found["items"][0]["id"], item_id);
+    assert_eq!(found["items"][0]["tags"], json!(["alice", "passport"]));
+    let hidden = env.tool_ok(bob_jwt, "search_items", query.clone()).await?;
+    assert_eq!(hidden["returned"], 0);
+
     let upserted = env
         .tool_ok(
             alice_jwt,
@@ -325,6 +337,28 @@ async fn run_flow_3_mcp_tools_and_rls(
         .await?;
     assert_eq!(upserted["outcome"], "updated");
     assert_eq!(upserted["version"], 2);
+
+    // A changed body invalidates the old terms. A later alias refresh is version-neutral.
+    let stale = env
+        .tool_ok(alice_jwt, "search_items", query.clone())
+        .await?;
+    assert_eq!(stale["returned"], 0);
+    for (terms, changed) in [
+        (json!(["удостоверение"]), true),
+        (json!(["удостоверение"]), false),
+        (json!([]), true),
+    ] {
+        let refreshed = env.tool_ok(alice_jwt, "save_item", json!({
+            "id": item_id, "expected_version": 2, "search_aliases": terms, "reason": "refresh search terms"
+        })).await?;
+        assert_eq!(refreshed["version"], 2);
+        assert_eq!(refreshed["changed"], changed);
+        assert_eq!(refreshed["updated_at"], upserted["updated_at"]);
+    }
+    let cleared = env
+        .tool_ok(alice_jwt, "search_items", query.clone())
+        .await?;
+    assert_eq!(cleared["returned"], 0);
 
     let conflict = env
         .tool_err(
@@ -349,12 +383,16 @@ async fn run_flow_3_mcp_tools_and_rls(
                 "id": item_id,
                 "expected_version": 2,
                 "body": "US biometric passport (загранпаспорт). Last 4: 4821. Issued in New York.",
+                "search_aliases": ["удостоверение"],
                 "reason": "clarified city"
             }),
         )
         .await?;
     assert_eq!(updated["outcome"], "updated");
     assert_eq!(updated["version"], 3);
+
+    let refreshed = env.tool_ok(alice_jwt, "search_items", query).await?;
+    assert_eq!(refreshed["items"][0]["id"], item_id);
 
     // 3.3 search_items (Russian FTS + expiring_within_days)
     let search_ru = env

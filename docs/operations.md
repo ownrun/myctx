@@ -40,6 +40,18 @@ Search stems words with the languages configured for the instance. Each language
 
 A configuration you create yourself, for example with a synonym dictionary, can be listed the same way.
 
+### Add multilingual search terms
+
+The writing agent uses the languages requested by the user. Otherwise it infers them from the article and the current conversation. Only the article supplies facts. For example, a Russian conversation about an English article can prompt aliases in both languages without any user setup.
+
+The database owner configures stemming and dictionaries independently. PostgreSQL indexes normalized alias words through its unstemmed `simple` configuration, even when the language has no configured stemmer. Changing the server settings rebuilds the index and preserves the supplied aliases.
+
+On a new article or a title or body edit, the agent can pass a `search_aliases` list to `save_item`. For example, an English article about orthodontic treatment could include `["braces", "брекеты"]`. Use only information appropriate for every reader of the item. Keep vault data, private conversation details and unrelated records out of the list.
+
+The list replaces previous terms. Send `[]` to clear it. Omitting the list preserves existing terms on metadata edits and drops them when the title or body changes. A refresh with just the item ID, expected version, reason and new terms updates search without advancing the article version or timestamp. Concurrent alias refreshes for the same version replace one another. Rolling back this feature discards the derived terms.
+
+Imported and older articles remain searchable by their existing text. An assistant can add aliases later. No background model runs on the server. See [RFC 0009](rfc/0009-search-quality.md) for the experiment and its limits.
+
 ## Manage people and sessions
 
 There is no runtime admin role inside `lifecontext`: every user on `/mcp` and the Web Console is an isolated flat peer. Manage group membership and login credentials in your external identity provider (e.g. Rauthy Admin UI on a private Tailscale listener), and run offline account/ownership commands (`users`, `ownership`) as the `context` DB owner.

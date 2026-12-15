@@ -48,7 +48,8 @@ Workflow (Orient -> Search -> Inspect):
 2. Use `search_items` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_item`; page long bodies with `body_offset=next_body_offset`.
 
 Writing & Lifecycle:
-- Lead `body` with a 1-2 line summary + aliases (synonyms, other languages); reuse tags from `orient`; use lowercase `external_key` slugs for `save_item` upserts.
+- Lead `body` with a short summary. Reuse tags from `orient` and lowercase `external_key` slugs for `save_item` upserts.
+- On create or title/body edits, generate `search_aliases` from the article alone. Use requested languages or infer them from the article and conversation. All readers can search aliases. Exclude secrets and private chat details.
 - NEVER write raw SSNs, passport/visa/policy numbers, or PINs in `title`/`body` (masked metadata only; use `get_secret`/`set_secret` only when raw values are needed).
 - Pass `expected_version` + `reason` on `save_item` updates and single-item `manage_item` (`archive`, `restore`, `move_space`). Use `manage_item_links` for dossiers & renewed docs.
 
@@ -591,6 +592,9 @@ mod tests {
         assert!(SERVER_INSTRUCTIONS.contains("get_item"));
         assert!(SERVER_INSTRUCTIONS.contains("stemmed FTS"));
         assert!(SERVER_INSTRUCTIONS.contains("external_key"));
+        assert!(SERVER_INSTRUCTIONS.contains("search_aliases"));
+        assert!(SERVER_INSTRUCTIONS.contains("article and conversation"));
+        assert!(!SERVER_INSTRUCTIONS.contains("orient.search_languages"));
         assert!(SERVER_INSTRUCTIONS.contains("NEVER write raw SSNs"));
         assert!(SERVER_INSTRUCTIONS.contains("get_secret"));
         assert!(SERVER_INSTRUCTIONS.contains("set_secret"));
