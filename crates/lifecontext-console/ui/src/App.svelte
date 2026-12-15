@@ -2979,18 +2979,18 @@
                       <span class="topbar-crumb-title">{settingsSectionTitle}</span>
                     {/if}
                   </div>
-                </div>
-                <div class="canvas-topbar-global">
-                  <button
-                    type="button"
-                    class="global-search-btn"
-                    aria-label="Search everything and jump"
-                    title="Search everything & jump (&#x2318;K)"
-                    onclick={openCommandPalette}
-                  >
-                    <Icon name="search" size="sm" />
-                    <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
-                  </button>
+                  <div class="canvas-topbar-right">
+                    <button
+                      type="button"
+                      class="global-search-btn"
+                      aria-label="Search everything and jump"
+                      title="Search everything & jump (&#x2318;K)"
+                      onclick={openCommandPalette}
+                    >
+                      <Icon name="search" size="sm" />
+                      <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
+                    </button>
+                  </div>
                 </div>
               </header>
             {/if}

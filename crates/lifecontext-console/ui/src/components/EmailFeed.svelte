@@ -2857,19 +2857,18 @@
         >
           <Icon name="refresh" size="sm" />
         </button>
+
+        <button
+          type="button"
+          class="global-search-btn"
+          aria-label="Search everything and jump"
+          title="Search everything & jump (&#x2318;K)"
+          onclick={onOpenCommandPalette}
+        >
+          <Icon name="search" size="sm" />
+          <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
+        </button>
       </div>
-    </div>
-    <div class="canvas-topbar-global">
-      <button
-        type="button"
-        class="global-search-btn"
-        aria-label="Search everything and jump"
-        title="Search everything & jump (&#x2318;K)"
-        onclick={onOpenCommandPalette}
-      >
-        <Icon name="search" size="sm" />
-        <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
-      </button>
     </div>
   </header>
 {/snippet}
@@ -3988,23 +3987,22 @@
           {/if}
         </div>
 
-        {#if isDesktopRail && selectedHit}
-          <div class="canvas-topbar-right">
+        <div class="canvas-topbar-right">
+          {#if isDesktopRail && selectedHit}
             {@render renderDesktopTriageActions()}
-          </div>
-        {/if}
-      </div>
-      <div class="canvas-topbar-global">
-        <button
-          type="button"
-          class="global-search-btn"
-          aria-label="Search everything and jump"
-          title="Search everything & jump (&#x2318;K)"
-          onclick={onOpenCommandPalette}
-        >
-          <Icon name="search" size="sm" />
-          <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
-        </button>
+          {/if}
+
+          <button
+            type="button"
+            class="global-search-btn"
+            aria-label="Search everything and jump"
+            title="Search everything & jump (&#x2318;K)"
+            onclick={onOpenCommandPalette}
+          >
+            <Icon name="search" size="sm" />
+            <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
+          </button>
+        </div>
       </div>
     </header>
 
