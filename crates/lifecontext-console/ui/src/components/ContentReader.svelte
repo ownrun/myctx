@@ -17,6 +17,8 @@
   } from '../lib/markdown';
   import {
     copyValue,
+    errorMessage,
+    extractSecretEntries,
     extractSourcePrefix,
     formatExpirationCue,
     formatRelativePast,
@@ -233,36 +235,14 @@
       return res;
     } catch (err) {
       if (seq !== secretRevealSeq) return null;
-      revealSecretError =
-        err instanceof Error ? err.message : 'Failed to reveal vault secret.';
+      revealSecretError = errorMessage(err, 'Failed to reveal vault secret.');
       return null;
     } finally {
       if (seq === secretRevealSeq) revealingSecret = false;
     }
   }
 
-  function formatSecretFieldValue(val: unknown): string {
-    if (val === null || val === undefined) return '';
-    if (typeof val === 'string') return val;
-    if (typeof val === 'number' || typeof val === 'boolean') return String(val);
-    try {
-      return JSON.stringify(val);
-    } catch {
-      return String(val);
-    }
-  }
-
-  const revealedSecretEntries = $derived.by(() => {
-    if (!revealedSecret || !revealedSecret.data || typeof revealedSecret.data !== 'object') {
-      return [] as Array<{ key: string; value: string }>;
-    }
-    return Object.keys(revealedSecret.data)
-      .sort()
-      .map((key) => ({
-        key,
-        value: formatSecretFieldValue(revealedSecret?.data[key]),
-      }));
-  });
+  const revealedSecretEntries = $derived(extractSecretEntries(revealedSecret));
 
   async function handleCopySecretValue(key: string, value: string) {
     const ok = await copyValue(value);
@@ -290,8 +270,7 @@
       relationsData = res;
     } catch (err) {
       if (seq !== relationsFetchSeq) return;
-      relationsError =
-        err instanceof Error ? err.message : 'Failed to load item relations.';
+      relationsError = errorMessage(err, 'Failed to load item relations.');
     } finally {
       if (seq === relationsFetchSeq) relationsLoading = false;
     }
@@ -1133,15 +1112,7 @@
                     </button>
                   {/if}
                   <nav class="toc-list toc-list-inline" aria-label="On this page">
-                    {#each parsed.headings as h (h.id)}
-                      <button
-                        type="button"
-                        class="toc-link toc-level-{h.level} {activeHeadingId === h.id ? 'toc-link-active' : ''}"
-                        onclick={() => jumpToHeading(h.id)}
-                      >
-                        {h.text}
-                      </button>
-                    {/each}
+                    {@render tocHeadings()}
                   </nav>
                 </div>
               </details>
@@ -1271,15 +1242,7 @@
               {/if}
             </div>
             <nav class="toc-list">
-              {#each parsed.headings as h (h.id)}
-                <button
-                  type="button"
-                  class="toc-link toc-level-{h.level} {activeHeadingId === h.id ? 'toc-link-active' : ''}"
-                  onclick={() => jumpToHeading(h.id)}
-                >
-                  {h.text}
-                </button>
-              {/each}
+              {@render tocHeadings()}
             </nav>
           </aside>
         {/if}
@@ -1287,3 +1250,15 @@
     {/if}
   </div>
 </div>
+
+{#snippet tocHeadings()}
+  {#each parsed.headings as h (h.id)}
+    <button
+      type="button"
+      class="toc-link toc-level-{h.level} {activeHeadingId === h.id ? 'toc-link-active' : ''}"
+      onclick={() => jumpToHeading(h.id)}
+    >
+      {h.text}
+    </button>
+  {/each}
+{/snippet}

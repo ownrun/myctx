@@ -2,6 +2,7 @@
   import Icon from '../Icon.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
   import {
+    errorMessage,
     ApiError,
     isAclRole,
     isCircleLinkAccess,
@@ -224,6 +225,26 @@
     return viaNames.length > 0 ? `Via ${viaNames.join(', ')}` : 'Inherited';
   }
 
+  function isSecretShareConfirmRequired(err: unknown, alreadyConfirmed: boolean): boolean {
+    return (
+      !alreadyConfirmed &&
+      err instanceof ApiError &&
+      err.status === 409 &&
+      err.code === 'secret_share_confirmation_required'
+    );
+  }
+
+  function requestMoveSpaceWithSecretConfirm(target: string) {
+    onRequestConfirm({
+      kind: 'custom',
+      title: `Move document with vault secret to "${target}"?`,
+      body: `This document has an attached vault secret. Moving it into "${target}" will allow members of "${target}" to reveal and read the secret.`,
+      confirmLabel: `Move to ${target}`,
+      danger: true,
+      onConfirm: () => executeMoveSpace(target, true),
+    });
+  }
+
   async function executeMoveSpace(targetSpace: string, confirmShareSecret: boolean) {
     movingSpace = true;
     error = null;
@@ -241,22 +262,10 @@
       await onSpaceMoved(resp);
       onFlash('ok', `Moved document to "${resp.space}".`);
     } catch (err) {
-      if (
-        err instanceof ApiError &&
-        err.status === 409 &&
-        err.code === 'secret_share_confirmation_required' &&
-        !confirmShareSecret
-      ) {
-        onRequestConfirm({
-          kind: 'custom',
-          title: `Move document with vault secret to "${targetSpace}"?`,
-          body: `This document has an attached vault secret. Moving it into "${targetSpace}" will allow members of "${targetSpace}" to reveal and read the secret.`,
-          confirmLabel: `Move to ${targetSpace}`,
-          danger: true,
-          onConfirm: () => executeMoveSpace(targetSpace, true),
-        });
+      if (isSecretShareConfirmRequired(err, confirmShareSecret)) {
+        requestMoveSpaceWithSecretConfirm(targetSpace);
       } else {
-        error = err instanceof Error ? err.message : 'Failed to move document space.';
+        error = errorMessage(err, 'Failed to move document space.');
       }
     } finally {
       movingSpace = false;
@@ -269,14 +278,7 @@
     }
     const target = moveTarget;
     if (item.has_secret && target !== currentUser) {
-      onRequestConfirm({
-        kind: 'custom',
-        title: `Move document with vault secret to "${target}"?`,
-        body: `This document has an attached vault secret. Moving it into "${target}" will allow members of "${target}" to reveal and read the secret.`,
-        confirmLabel: `Move to ${target}`,
-        danger: true,
-        onConfirm: () => executeMoveSpace(target, true),
-      });
+      requestMoveSpaceWithSecretConfirm(target);
     } else {
       void executeMoveSpace(target, false);
     }
@@ -306,12 +308,7 @@
       await onAclUpdated(resp);
       onFlash('ok', `Shared with ${member} (${role}).`);
     } catch (err) {
-      if (
-        err instanceof ApiError &&
-        err.status === 409 &&
-        err.code === 'secret_share_confirmation_required' &&
-        !confirmShareSecret
-      ) {
+      if (isSecretShareConfirmRequired(err, confirmShareSecret)) {
         onRequestConfirm({
           kind: 'custom',
           title: `Share vault secret with ${member}?`,
@@ -321,7 +318,7 @@
           onConfirm: () => executeAddMember(member, role, true),
         });
       } else {
-        error = err instanceof Error ? err.message : 'Failed to share item.';
+        error = errorMessage(err, 'Failed to share item.');
       }
     } finally {
       busy = false;
@@ -375,7 +372,7 @@
       await onAclUpdated(resp);
       onFlash('ok', `Updated ${member}'s access to ${role}.`);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed to update access.';
+      error = errorMessage(err, 'Failed to update access.');
     } finally {
       busy = false;
     }
@@ -417,7 +414,7 @@
       await onAclUpdated(resp);
       onFlash('ok', isSelf ? 'Removed yourself from this document.' : `Removed ${member}'s direct access.`);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed to remove access.';
+      error = errorMessage(err, 'Failed to remove access.');
     } finally {
       busy = false;
     }
@@ -461,12 +458,7 @@
       await onAclUpdated(resp);
       onFlash('ok', `Linked to circle "${circle}" (${access}).`);
     } catch (err) {
-      if (
-        err instanceof ApiError &&
-        err.status === 409 &&
-        err.code === 'secret_share_confirmation_required' &&
-        !confirmShareSecret
-      ) {
+      if (isSecretShareConfirmRequired(err, confirmShareSecret)) {
         onRequestConfirm({
           kind: 'custom',
           title: `Share vault secret with circle "${circle}"?`,
@@ -476,7 +468,7 @@
           onConfirm: () => executeLinkCircle(circle, access, true),
         });
       } else {
-        error = err instanceof Error ? err.message : 'Failed to link circle.';
+        error = errorMessage(err, 'Failed to link circle.');
       }
     } finally {
       busy = false;
@@ -519,7 +511,7 @@
       await onAclUpdated(resp);
       onFlash('ok', `Updated circle "${circle}" access cap to ${access}.`);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed to update circle link.';
+      error = errorMessage(err, 'Failed to update circle link.');
     } finally {
       busy = false;
     }
@@ -536,7 +528,7 @@
       await onAclUpdated(resp);
       onFlash('ok', `Unlinked circle "${circle.circle}".`);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed to unlink circle.';
+      error = errorMessage(err, 'Failed to unlink circle.');
     } finally {
       busy = false;
     }

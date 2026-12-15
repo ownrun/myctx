@@ -541,15 +541,6 @@ export interface SearchEmailHit {
   thread_messages?: EmailThreadMember[];
 }
 
-export interface SearchEmailsOutcome {
-  source_id: string;
-  source_name: string;
-  folder: string;
-  uidvalidity: number;
-  total_matches: number;
-  messages: SearchEmailHit[];
-}
-
 export interface EmailAttachmentInfo {
   filename: string;
   mime_type: string;
@@ -1081,10 +1072,6 @@ export function serializeRuleRows(rows: RuleRow[]): string {
   return lines.join('\n');
 }
 
-export const PRESET_SUGGESTED_NAMES = new Set(
-  PRESETS.map((p) => p.suggestedName).filter(Boolean),
-);
-
 export class ApiError extends Error {
   status: number;
   code: string | null;
@@ -1222,6 +1209,46 @@ export function formatKindLabel(kind?: string): string {
     }
   }
   return normalized.replace(/_/g, ' ').toUpperCase();
+}
+
+export function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
+}
+
+export function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
+export function formatSecretFieldValue(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  try {
+    return JSON.stringify(val);
+  } catch {
+    return String(val);
+  }
+}
+
+export function extractSecretEntries(
+  secret: SecretRevealResponse | null,
+): Array<{ key: string; value: string }> {
+  if (!secret || !secret.data || typeof secret.data !== 'object') {
+    return [];
+  }
+  return Object.keys(secret.data)
+    .sort()
+    .map((key) => ({
+      key,
+      value: formatSecretFieldValue(secret.data[key]),
+    }));
 }
 
 export function formatRelativePast(iso: string | null, emptyLabel = 'Never'): string {

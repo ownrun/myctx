@@ -60,31 +60,9 @@
 {#snippet renderBlocks(list: BlockNode[], scopeKey: string)}
   {#each list as block, idx (idx)}
     {#if block.kind === 'heading'}
-      {#if block.level === 1}
-        <h1 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
-        </h1>
-      {:else if block.level === 2}
-        <h2 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
-        </h2>
-      {:else if block.level === 3}
-        <h3 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
-        </h3>
-      {:else if block.level === 4}
-        <h4 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
-        </h4>
-      {:else if block.level === 5}
-        <h5 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
-        </h5>
-      {:else}
-        <h6 id={nested ? undefined : block.id}>
-          <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
-        </h6>
-      {/if}
+      <svelte:element this={`h${block.level}`} id={nested ? undefined : block.id}>
+        <MarkdownInlines nodes={block.inlines} {onNavigatePermalink} />
+      </svelte:element>
     {:else if block.kind === 'paragraph'}
       <p><MarkdownInlines nodes={block.inlines} {onNavigatePermalink} /></p>
     {:else if block.kind === 'blockquote'}
@@ -97,39 +75,21 @@
         />
       </blockquote>
     {:else if block.kind === 'list'}
-      {#if block.ordered}
-        <ol>
-          {#each block.items as item, itemIdx (itemIdx)}
-            <li>
-              <MarkdownInlines nodes={item.inlines} {onNavigatePermalink} />
-              {#if item.children.length > 0}
-                <MarkdownBody
-                  blocks={item.children}
-                  nested={true}
-                  {onNavigatePermalink}
-                  {onCopyError}
-                />
-              {/if}
-            </li>
-          {/each}
-        </ol>
-      {:else}
-        <ul>
-          {#each block.items as item, itemIdx (itemIdx)}
-            <li>
-              <MarkdownInlines nodes={item.inlines} {onNavigatePermalink} />
-              {#if item.children.length > 0}
-                <MarkdownBody
-                  blocks={item.children}
-                  nested={true}
-                  {onNavigatePermalink}
-                  {onCopyError}
-                />
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      {/if}
+      <svelte:element this={block.ordered ? 'ol' : 'ul'}>
+        {#each block.items as item, itemIdx (itemIdx)}
+          <li>
+            <MarkdownInlines nodes={item.inlines} {onNavigatePermalink} />
+            {#if item.children.length > 0}
+              <MarkdownBody
+                blocks={item.children}
+                nested={true}
+                {onNavigatePermalink}
+                {onCopyError}
+              />
+            {/if}
+          </li>
+        {/each}
+      </svelte:element>
     {:else if block.kind === 'code'}
       {@const codeKey = `${scopeKey}-code-${idx}`}
       <div class="md-code-block">
@@ -177,41 +137,26 @@
   {#if sec.heading}
     {@const isCollapsed = collapsible && collapsedSections.has(sec.id)}
     <section class="md-section {isCollapsed ? 'md-section-collapsed' : ''}">
-      {#if sec.heading.level === 2}
-        <h2 id={sec.heading.id} class="md-heading-collapsible">
-          {#if collapsible && onToggleSection}
-            <button
-              type="button"
-              class="md-section-toggle"
-              aria-expanded={!isCollapsed}
-              aria-label="{isCollapsed ? 'Expand' : 'Collapse'} section"
-              onclick={() => onToggleSection(sec.id)}
-            >
-              <span class="md-section-chevron {isCollapsed ? 'md-section-chevron-collapsed' : ''}">
-                <Icon name="chevron-down" size="sm" />
-              </span>
-            </button>
-          {/if}
-          <span><MarkdownInlines nodes={sec.heading.inlines} {onNavigatePermalink} /></span>
-        </h2>
-      {:else}
-        <h3 id={sec.heading.id} class="md-heading-collapsible">
-          {#if collapsible && onToggleSection}
-            <button
-              type="button"
-              class="md-section-toggle"
-              aria-expanded={!isCollapsed}
-              aria-label="{isCollapsed ? 'Expand' : 'Collapse'} section"
-              onclick={() => onToggleSection(sec.id)}
-            >
-              <span class="md-section-chevron {isCollapsed ? 'md-section-chevron-collapsed' : ''}">
-                <Icon name="chevron-down" size="sm" />
-              </span>
-            </button>
-          {/if}
-          <span><MarkdownInlines nodes={sec.heading.inlines} {onNavigatePermalink} /></span>
-        </h3>
-      {/if}
+      <svelte:element
+        this={sec.heading.level === 2 ? 'h2' : 'h3'}
+        id={sec.heading.id}
+        class="md-heading-collapsible"
+      >
+        {#if collapsible && onToggleSection}
+          <button
+            type="button"
+            class="md-section-toggle"
+            aria-expanded={!isCollapsed}
+            aria-label="{isCollapsed ? 'Expand' : 'Collapse'} section"
+            onclick={() => onToggleSection(sec.id)}
+          >
+            <span class="md-section-chevron {isCollapsed ? 'md-section-chevron-collapsed' : ''}">
+              <Icon name="chevron-down" size="sm" />
+            </span>
+          </button>
+        {/if}
+        <span><MarkdownInlines nodes={sec.heading.inlines} {onNavigatePermalink} /></span>
+      </svelte:element>
 
       {#if !isCollapsed}
         <div class="md-section-body">

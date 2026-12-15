@@ -7,6 +7,7 @@
     computeMetadataDiff,
   } from '../lib/diff';
   import {
+    errorMessage,
     formatCharCount,
     formatRelativePast,
     type ContentVersionDetail,
@@ -114,8 +115,7 @@
       }
     } catch (err) {
       if (seq !== listSeq) return;
-      listError =
-        err instanceof Error ? err.message : 'Failed to load version history.';
+      listError = errorMessage(err, 'Failed to load version history.');
     } finally {
       if (seq === listSeq) listLoading = false;
     }
@@ -168,8 +168,7 @@
       snapshotCache = next;
     } catch (err) {
       if (seq !== detailSeq || targetId !== loadedItemId) return;
-      detailError =
-        err instanceof Error ? err.message : 'Failed to load revision content.';
+      detailError = errorMessage(err, 'Failed to load revision content.');
     } finally {
       if (seq === detailSeq) detailLoading = false;
     }
@@ -316,8 +315,7 @@
         };
       }
     } catch (err) {
-      detailError =
-        err instanceof Error ? err.message : 'Failed to load remaining snapshot text.';
+      detailError = errorMessage(err, 'Failed to load remaining snapshot text.');
     } finally {
       loadingMoreSnapshot = false;
     }

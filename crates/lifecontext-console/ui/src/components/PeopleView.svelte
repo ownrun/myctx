@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
   import {
+    errorMessage,
     copyValue,
     formatRelativeFuture,
     formatRelativePast,
@@ -363,7 +364,7 @@
         onFlash('ok', `Created account "${res.user.username}".`);
       }
     } catch (err) {
-      createError = err instanceof Error ? err.message : 'Failed to create person.';
+      createError = errorMessage(err, 'Failed to create person.');
     } finally {
       creating = false;
     }
@@ -407,8 +408,7 @@
           : `Saved display name for "${res.user.username}".`,
       );
     } catch (err) {
-      profileError =
-        err instanceof Error ? err.message : 'Failed to update profile.';
+      profileError = errorMessage(err, 'Failed to update profile.');
     } finally {
       savingProfile = false;
     }
@@ -444,7 +444,7 @@
       await onMutated(refreshSelfProfile);
       onFlash('ok', successMessage);
     } catch (err) {
-      actionError = err instanceof Error ? err.message : 'Failed to update account.';
+      actionError = errorMessage(err, 'Failed to update account.');
     } finally {
       busyAction = null;
     }
@@ -564,8 +564,7 @@
       await onMutated();
       onFlash('ok', msg);
     } catch (err) {
-      actionError =
-        err instanceof Error ? err.message : 'Failed to revoke sessions.';
+      actionError = errorMessage(err, 'Failed to revoke sessions.');
     } finally {
       busyAction = null;
     }
@@ -611,8 +610,7 @@
       showCreatedInviteModal(res.invite);
       onFlash('ok', `Created a one-time invite link for "${targetUsername}".`);
     } catch (err) {
-      inviteError =
-        err instanceof Error ? err.message : 'Failed to create invite link.';
+      inviteError = errorMessage(err, 'Failed to create invite link.');
     } finally {
       creatingInvite = false;
     }
@@ -629,8 +627,7 @@
       await onMutated();
       onFlash('ok', 'Revoked pending invite link.');
     } catch (err) {
-      inviteError =
-        err instanceof Error ? err.message : 'Failed to revoke invite.';
+      inviteError = errorMessage(err, 'Failed to revoke invite.');
     } finally {
       busyAction = null;
     }
@@ -657,8 +654,7 @@
       await onMutated();
       onFlash('ok', `Unlinked identity from "${username}".`);
     } catch (err) {
-      actionError =
-        err instanceof Error ? err.message : 'Failed to unlink identity.';
+      actionError = errorMessage(err, 'Failed to unlink identity.');
     } finally {
       busyAction = null;
     }

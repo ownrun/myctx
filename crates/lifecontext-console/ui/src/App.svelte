@@ -24,8 +24,10 @@
     ApiError,
     apiRequest,
     copyValue,
+    errorMessage,
     formatSourceSubtitle,
     getSourceKind,
+    isTypingTarget,
     type AdminUserView,
     type AdminUsersListResponse,
     type AuditFilter,
@@ -892,8 +894,7 @@
       contentLoaded = true;
     } catch (err) {
       if (seq !== contentFetchSeq) return;
-      contentError =
-        err instanceof Error ? err.message : 'Failed to load documents.';
+      contentError = errorMessage(err, 'Failed to load documents.');
     } finally {
       if (seq === contentFetchSeq) {
         contentLoading = false;
@@ -962,8 +963,7 @@
         itemDetailCache.delete(id);
         activeItem = null;
       }
-      activeItemError =
-        err instanceof Error ? err.message : 'Failed to load document.';
+      activeItemError = errorMessage(err, 'Failed to load document.');
     } finally {
       if (seq === itemFetchSeq) {
         if (itemSlowTimer !== null) {
@@ -1147,8 +1147,7 @@
         };
       }
     } catch (err) {
-      activeItemError =
-        err instanceof Error ? err.message : 'Failed to load remaining content.';
+      activeItemError = errorMessage(err, 'Failed to load remaining content.');
     } finally {
       activeItemLoadingMore = false;
     }
@@ -1162,20 +1161,19 @@
     }
   }
 
-  async function handleArchiveItem(
+  async function mutateItemArchiveState(
     target: ContentItemDetail,
+    action: 'archive' | 'restore',
     reason?: string,
   ): Promise<boolean> {
     if (activeItemMutating) return false;
     activeItemMutating = true;
     activeItemMutationError = null;
     try {
-      const body: Record<string, unknown> = {
-        expected_version: target.version,
-      };
+      const body: Record<string, unknown> = { expected_version: target.version };
       if (reason) body.reason = reason;
       const res = await request<ContentItemMutationResponse>(
-        `/api/content/items/${encodeURIComponent(target.id)}/archive`,
+        `/api/content/items/${encodeURIComponent(target.id)}/${action}`,
         { method: 'POST', body },
       );
       itemDetailCache.delete(target.id);
@@ -1193,15 +1191,18 @@
         loadContentItems(true),
         loadUrgentExpiring(),
       ]);
-      showFlash(
-        'ok',
-        res.changed
-          ? `Archived "${target.title}".`
-          : `"${target.title}" is already archived.`,
-      );
+      const okMsg =
+        action === 'archive'
+          ? res.changed
+            ? `Archived "${target.title}".`
+            : `"${target.title}" is already archived.`
+          : res.changed
+            ? `Restored "${target.title}".`
+            : `"${target.title}" is already active.`;
+      showFlash('ok', okMsg);
       return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to archive item.';
+      const msg = errorMessage(err, `Failed to ${action} item.`);
       if (err instanceof ApiError && err.status === 409) {
         itemDetailCache.delete(target.id);
         await openContentItem(target.id);
@@ -1213,55 +1214,12 @@
     }
   }
 
-  async function handleRestoreItem(
-    target: ContentItemDetail,
-    reason?: string,
-  ): Promise<boolean> {
-    if (activeItemMutating) return false;
-    activeItemMutating = true;
-    activeItemMutationError = null;
-    try {
-      const body: Record<string, unknown> = {
-        expected_version: target.version,
-      };
-      if (reason) body.reason = reason;
-      const res = await request<ContentItemMutationResponse>(
-        `/api/content/items/${encodeURIComponent(target.id)}/restore`,
-        { method: 'POST', body },
-      );
-      itemDetailCache.delete(target.id);
-      if (activeItem && activeItem.id === target.id) {
-        activeItem = {
-          ...activeItem,
-          version: res.version,
-          archived_at: res.archived_at,
-        };
-        cacheItemDetail(activeItem);
-      }
-      spaceTagsBySpace = {};
-      await Promise.all([
-        loadContentOverview(contentSpace, contentTags),
-        loadContentItems(true),
-        loadUrgentExpiring(),
-      ]);
-      showFlash(
-        'ok',
-        res.changed
-          ? `Restored "${target.title}".`
-          : `"${target.title}" is already active.`,
-      );
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to restore item.';
-      if (err instanceof ApiError && err.status === 409) {
-        itemDetailCache.delete(target.id);
-        await openContentItem(target.id);
-      }
-      activeItemMutationError = msg;
-      return false;
-    } finally {
-      activeItemMutating = false;
-    }
+  function handleArchiveItem(target: ContentItemDetail, reason?: string): Promise<boolean> {
+    return mutateItemArchiveState(target, 'archive', reason);
+  }
+
+  function handleRestoreItem(target: ContentItemDetail, reason?: string): Promise<boolean> {
+    return mutateItemArchiveState(target, 'restore', reason);
   }
 
   async function handleBulkArchive(
@@ -1322,97 +1280,57 @@
     activeTab = 'items';
   }
 
-  function handleRailAllItems() {
-    enterCollectionScope();
-    contentQuery = '';
-    contentSpace = '';
-    contentTags = [];
+  function applyCollectionScope(
+    opts: {
+      query?: string;
+      space?: string;
+      tags?: string[];
+      expiring?: boolean;
+      includeArchived?: boolean;
+      keepSort?: boolean;
+      enterScope?: boolean;
+      urlMode?: 'push' | 'replace';
+    } = {},
+  ) {
+    if (opts.enterScope !== false) enterCollectionScope();
+    contentQuery = opts.query ?? '';
+    contentSpace = opts.space ?? '';
+    contentTags = opts.tags ?? [];
     contentOrigin = '';
     contentSourcePrefix = '';
     contentSourceLabel = '';
-    contentExpiring = false;
-    contentIncludeArchived = false;
-    contentSort = '';
-    syncUrl('push');
-    void Promise.all([loadContentOverview('', []), loadContentItems(true)]);
-  }
-
-  function handleRailExpiring() {
-    enterCollectionScope();
-    contentQuery = '';
-    contentSpace = '';
-    contentTags = [];
-    contentOrigin = '';
-    contentSourcePrefix = '';
-    contentSourceLabel = '';
-    contentExpiring = true;
-    contentIncludeArchived = false;
-    contentSort = '';
-    syncUrl('push');
-    void Promise.all([loadContentOverview('', []), loadContentItems(true)]);
-  }
-
-  function handleRailArchived() {
-    enterCollectionScope();
-    contentQuery = '';
-    contentSpace = '';
-    contentTags = [];
-    contentOrigin = '';
-    contentSourcePrefix = '';
-    contentSourceLabel = '';
-    contentExpiring = false;
-    contentIncludeArchived = true;
-    contentSort = '';
-    syncUrl('push');
-    void Promise.all([loadContentOverview('', []), loadContentItems(true)]);
-  }
-
-  function handleRailSpace(space: string) {
-    enterCollectionScope();
-    contentQuery = '';
-    contentSpace = space;
-    contentTags = [];
-    contentOrigin = '';
-    contentSourcePrefix = '';
-    contentSourceLabel = '';
-    contentExpiring = false;
-    contentIncludeArchived = false;
-    contentSort = '';
-    syncUrl('push');
-    void Promise.all([loadContentOverview(space, []), loadContentItems(true)]);
-  }
-
-  function handleRailSpaceTag(space: string, tag: string) {
-    enterCollectionScope();
-    contentQuery = '';
-    contentSpace = space;
-    contentTags = [tag.trim().toLowerCase()];
-    contentOrigin = '';
-    contentSourcePrefix = '';
-    contentSourceLabel = '';
-    contentExpiring = false;
-    contentIncludeArchived = false;
-    contentSort = '';
-    syncUrl('push');
+    contentExpiring = opts.expiring ?? false;
+    contentIncludeArchived = opts.includeArchived ?? false;
+    if (!opts.keepSort) contentSort = '';
+    syncUrl(opts.urlMode ?? 'push');
     void Promise.all([
-      loadContentOverview(space, contentTags),
+      loadContentOverview(contentSpace, contentTags),
       loadContentItems(true),
     ]);
   }
 
+  function handleRailAllItems() {
+    applyCollectionScope();
+  }
+
+  function handleRailExpiring() {
+    applyCollectionScope({ expiring: true });
+  }
+
+  function handleRailArchived() {
+    applyCollectionScope({ includeArchived: true });
+  }
+
+  function handleRailSpace(space: string) {
+    applyCollectionScope({ space });
+  }
+
+  function handleRailSpaceTag(space: string, tag: string) {
+    applyCollectionScope({ space, tags: [tag.trim().toLowerCase()] });
+  }
+
   function handlePaletteSearchAll(q: string) {
-    enterCollectionScope();
-    contentQuery = q.trim();
-    contentSpace = '';
-    contentTags = [];
-    contentOrigin = '';
-    contentSourcePrefix = '';
-    contentSourceLabel = '';
-    contentExpiring = false;
-    contentIncludeArchived = false;
-    contentSort = '';
-    syncUrl('push');
-    void Promise.all([loadContentOverview('', []), loadContentItems(true)]);
+    applyCollectionScope({ query: q.trim() });
   }
 
   function openCommandPalette() {
@@ -1549,31 +1467,11 @@
   }
 
   function handleClearContentFilters() {
-    contentQuery = '';
-    contentSpace = '';
-    contentTags = [];
-    contentOrigin = '';
-    contentSourcePrefix = '';
-    contentSourceLabel = '';
-    contentExpiring = false;
-    contentIncludeArchived = false;
-    contentSort = '';
-    syncUrl('replace');
-    void Promise.all([loadContentOverview('', []), loadContentItems(true)]);
+    applyCollectionScope({ enterScope: false, urlMode: 'replace' });
   }
 
   function handleReaderSelectSpace(space: string) {
-    enterCollectionScope();
-    contentQuery = '';
-    contentSpace = space;
-    contentTags = [];
-    contentOrigin = '';
-    contentSourcePrefix = '';
-    contentSourceLabel = '';
-    contentExpiring = false;
-    contentIncludeArchived = false;
-    syncUrl('push');
-    void Promise.all([loadContentOverview(space, []), loadContentItems(true)]);
+    applyCollectionScope({ space, keepSort: true });
   }
 
   function handleReaderSelectTag(tag: string) {
@@ -1691,9 +1589,7 @@
       syncUrl('replace');
       showFlash(
         'err',
-        err instanceof Error
-          ? err.message
-          : 'Setup draft expired or could not be loaded.',
+        errorMessage(err, 'Setup draft expired or could not be loaded.'),
       );
     }
   }
@@ -1742,8 +1638,7 @@
         await loadAuthProviders();
       }
     } catch (err) {
-      loadError =
-        err instanceof Error ? err.message : 'Unable to reach lifecontext.';
+      loadError = errorMessage(err, 'Unable to reach lifecontext.');
     } finally {
       loading = false;
     }
@@ -1972,8 +1867,7 @@
             }
           }
         } catch (testErr) {
-          const reason =
-            testErr instanceof Error ? testErr.message : 'Connection test failed.';
+          const reason = errorMessage(testErr, 'Connection test failed.');
           showFlash(
             'err',
             `Saved "${created.name}", but connection test failed: ${reason}`,
@@ -1983,7 +1877,7 @@
         }
       }
     } catch (err) {
-      drawerError = err instanceof Error ? err.message : 'Failed to save source.';
+      drawerError = errorMessage(err, 'Failed to save source.');
       drawerSaving = false;
     }
   }
@@ -2028,7 +1922,7 @@
     } catch (err) {
       showFlash(
         'err',
-        err instanceof Error ? err.message : `Sync failed for "${src.name}".`,
+        errorMessage(err, `Sync failed for "${src.name}".`),
       );
     } finally {
       setBusy(src.id, null);
@@ -2062,9 +1956,7 @@
     } catch (err) {
       showFlash(
         'err',
-        err instanceof Error
-          ? err.message
-          : `Connection test failed for "${src.name}".`,
+        errorMessage(err, `Connection test failed for "${src.name}".`),
       );
     } finally {
       setBusy(src.id, null);
@@ -2085,7 +1977,7 @@
     } catch (err) {
       showFlash(
         'err',
-        err instanceof Error ? err.message : `Could not update "${src.name}".`,
+        errorMessage(err, `Could not update "${src.name}".`),
       );
     } finally {
       setBusy(src.id, null);
@@ -2121,7 +2013,7 @@
     } catch (err) {
       showFlash(
         'err',
-        err instanceof Error ? err.message : `Failed to delete "${src.name}".`,
+        errorMessage(err, `Failed to delete "${src.name}".`),
       );
     } finally {
       setBusy(src.id, null);
@@ -2134,8 +2026,7 @@
     try {
       authData = await request<AuthInfoResponse>('/api/auth');
     } catch (err) {
-      authError =
-        err instanceof Error ? err.message : 'Failed to load auth info.';
+      authError = errorMessage(err, 'Failed to load auth info.');
     } finally {
       if (!silent) authLoading = false;
     }
@@ -2156,7 +2047,7 @@
       circlesLoaded = true;
     } catch (err) {
       if (seq !== circlesFetchSeq) return;
-      circlesError = err instanceof Error ? err.message : 'Failed to load circles.';
+      circlesError = errorMessage(err, 'Failed to load circles.');
     } finally {
       if (seq === circlesFetchSeq) circlesLoading = false;
     }
@@ -2179,7 +2070,11 @@
     await Promise.all(tasks);
   }
 
-  async function handleItemAclUpdated(resp: ItemAclMutationResponse) {
+  async function applyItemAclUpdate(
+    resp: ItemAclMutationResponse,
+    extraPatch?: Partial<ContentItemDetail>,
+    clearSpaceTags = false,
+  ) {
     itemDetailCache.delete(resp.item_id);
     if (resp.my_access === null) {
       if (activeItemId === resp.item_id) {
@@ -2188,6 +2083,7 @@
     } else if (activeItem && activeItem.id === resp.item_id) {
       activeItem = {
         ...activeItem,
+        ...extraPatch,
         my_access: resp.my_access,
         members: resp.members,
         circles: resp.circles,
@@ -2196,6 +2092,7 @@
       cacheItemDetail(activeItem);
       relationsReloadNonce++;
     }
+    if (clearSpaceTags) spaceTagsBySpace = {};
     const tasks: Promise<unknown>[] = [
       loadContentOverview(contentSpace, contentTags),
       loadCircles(circlesIncludeArchived, true),
@@ -2207,36 +2104,16 @@
     await Promise.all(tasks);
   }
 
-  async function handleSpaceMoved(resp: MoveSpaceResponse) {
-    itemDetailCache.delete(resp.item_id);
-    if (resp.my_access === null) {
-      if (activeItemId === resp.item_id) {
-        closeContentReader(true);
-      }
-    } else if (activeItem && activeItem.id === resp.item_id) {
-      activeItem = {
-        ...activeItem,
-        space: resp.space,
-        version: resp.version,
-        updated_at: resp.updated_at,
-        my_access: resp.my_access,
-        members: resp.members,
-        circles: resp.circles,
-        has_secret: resp.has_secret,
-      };
-      cacheItemDetail(activeItem);
-      relationsReloadNonce++;
-    }
-    spaceTagsBySpace = {};
-    const tasks: Promise<unknown>[] = [
-      loadContentOverview(contentSpace, contentTags),
-      loadCircles(circlesIncludeArchived, true),
-      loadUrgentExpiring(),
-    ];
-    if (contentLoaded) {
-      tasks.push(loadContentItems(true));
-    }
-    await Promise.all(tasks);
+  function handleItemAclUpdated(resp: ItemAclMutationResponse) {
+    return applyItemAclUpdate(resp);
+  }
+
+  function handleSpaceMoved(resp: MoveSpaceResponse) {
+    return applyItemAclUpdate(
+      resp,
+      { space: resp.space, version: resp.version, updated_at: resp.updated_at },
+      true,
+    );
   }
 
   function handleSecretSaved(resp: PutSecretResponse) {
@@ -2271,7 +2148,7 @@
       peopleLoaded = true;
     } catch (err) {
       if (seq !== peopleFetchSeq) return;
-      peopleError = err instanceof Error ? err.message : 'Failed to load people.';
+      peopleError = errorMessage(err, 'Failed to load people.');
     } finally {
       if (seq === peopleFetchSeq) peopleLoading = false;
     }
@@ -2380,7 +2257,7 @@
     } catch (err) {
       showFlash(
         'err',
-        err instanceof Error ? err.message : 'Failed to revoke MCP session.',
+        errorMessage(err, 'Failed to revoke MCP session.'),
       );
     } finally {
       revokingSessionId = null;
@@ -2414,9 +2291,7 @@
     } catch (err) {
       showFlash(
         'err',
-        err instanceof Error
-          ? err.message
-          : 'Failed to revoke all MCP sessions.',
+        errorMessage(err, 'Failed to revoke all MCP sessions.'),
       );
     } finally {
       revokingAll = false;
@@ -2432,7 +2307,7 @@
     } catch (err) {
       showFlash(
         'err',
-        err instanceof Error ? err.message : 'Sign out failed.',
+        errorMessage(err, 'Sign out failed.'),
       );
     } finally {
       signingOut = false;
@@ -2462,17 +2337,6 @@
     } finally {
       confirmBusy = false;
     }
-  }
-
-  function isTypingTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return (
-      tag === 'INPUT' ||
-      tag === 'TEXTAREA' ||
-      tag === 'SELECT' ||
-      target.isContentEditable
-    );
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
@@ -2661,26 +2525,7 @@
           </p>
 
           {#if flash}
-            <div
-              class="flash {flash.kind === 'err' ? 'flash-err' : ''}"
-              role={flash.kind === 'err' ? 'alert' : 'status'}
-            >
-              <span class="flash-content">
-                <span
-                  class="status-dot {flash.kind === 'ok' ? 'status-dot-ok' : 'status-dot-err'}"
-                  aria-hidden="true"
-                ></span>
-                <span>{flash.text}</span>
-              </span>
-              <button
-                type="button"
-                class="flash-dismiss"
-                aria-label="Dismiss message"
-                onclick={dismissFlash}
-              >
-                <Icon name="close" size="sm" />
-              </button>
-            </div>
+            {@render renderFlashBanner()}
           {/if}
 
           {#if authProviders.length > 1}
@@ -2837,34 +2682,7 @@
           </div>
         </aside>
       {:else if isDesktopRail && !railCollapsed && !isSettingsTab}
-        <AppRail
-          {activeTab}
-          overview={contentOverview}
-          {sources}
-          selectedSpace={contentSpace}
-          selectedTags={contentTags}
-          {expandedSpaces}
-          {spaceTagsBySpace}
-          {loadingSpaceTags}
-          {sourcesEnabled}
-          canImport={canImportFromEmail}
-          {feedSourceId}
-          {feedExpanded}
-          {hasSourceErrors}
-          {user}
-          {targetSpace}
-          drawerMode={false}
-          onOpenCommandPalette={openCommandPalette}
-          onSelectAllItems={handleRailAllItems}
-          onSelectFeed={() => openEmailFeed()}
-          onSelectFeedSource={(sourceId) => openEmailFeed({ sourceId })}
-          onToggleFeedExpand={() => (feedExpanded = !feedExpanded)}
-          onSelectSpace={handleRailSpace}
-          onSelectSpaceTag={handleRailSpaceTag}
-          onToggleSpaceExpand={handleToggleSpaceExpand}
-          onOpenSettings={openSettingsEntry}
-          onCollapseOrClose={() => (railCollapsed = true)}
-        />
+        {@render renderAppRail(false)}
       {/if}
 
       <div class="workspace-body">
@@ -2895,28 +2713,7 @@
         {/if}
 
         {#if flash && !isSettingsTab}
-          <div class="flash-inset">
-            <div
-              class="flash {flash.kind === 'err' ? 'flash-err' : ''}"
-              role={flash.kind === 'err' ? 'alert' : 'status'}
-            >
-              <span class="flash-content">
-                <span
-                  class="status-dot {flash.kind === 'ok' ? 'status-dot-ok' : 'status-dot-err'}"
-                  aria-hidden="true"
-                ></span>
-                <span>{flash.text}</span>
-              </span>
-              <button
-                type="button"
-                class="flash-dismiss"
-                aria-label="Dismiss message"
-                onclick={dismissFlash}
-              >
-                <Icon name="close" size="sm" />
-              </button>
-            </div>
-          </div>
+          <div class="flash-inset">{@render renderFlashBanner()}</div>
         {/if}
 
         {#if activeTab === 'feed'}
@@ -3144,28 +2941,7 @@
             <div class="settings-d2-frame">
               <div class="settings-d2-content">
                 {#if flash}
-                  <div class="settings-flash-wrap">
-                    <div
-                      class="flash {flash.kind === 'err' ? 'flash-err' : ''}"
-                      role={flash.kind === 'err' ? 'alert' : 'status'}
-                    >
-                      <span class="flash-content">
-                        <span
-                          class="status-dot {flash.kind === 'ok' ? 'status-dot-ok' : 'status-dot-err'}"
-                          aria-hidden="true"
-                        ></span>
-                        <span>{flash.text}</span>
-                      </span>
-                      <button
-                        type="button"
-                        class="flash-dismiss"
-                        aria-label="Dismiss message"
-                        onclick={dismissFlash}
-                      >
-                        <Icon name="close" size="sm" />
-                      </button>
-                    </div>
-                  </div>
+                  <div class="settings-flash-wrap">{@render renderFlashBanner()}</div>
                 {/if}
 
                 {#if !isDesktopRail && mobileSettingsRoot}
@@ -3701,34 +3477,7 @@
           onclick={() => (mobileDrawerOpen = false)}
         ></button>
         <div class="drawer-panel">
-          <AppRail
-            {activeTab}
-            overview={contentOverview}
-            {sources}
-            selectedSpace={contentSpace}
-            selectedTags={contentTags}
-            {expandedSpaces}
-            {spaceTagsBySpace}
-            {loadingSpaceTags}
-            {sourcesEnabled}
-            canImport={canImportFromEmail}
-            {feedSourceId}
-            {feedExpanded}
-            {hasSourceErrors}
-            {user}
-            {targetSpace}
-            drawerMode={true}
-            onOpenCommandPalette={openCommandPalette}
-            onSelectAllItems={handleRailAllItems}
-            onSelectFeed={() => openEmailFeed()}
-            onSelectFeedSource={(sourceId) => openEmailFeed({ sourceId })}
-            onToggleFeedExpand={() => (feedExpanded = !feedExpanded)}
-            onSelectSpace={handleRailSpace}
-            onSelectSpaceTag={handleRailSpaceTag}
-            onToggleSpaceExpand={handleToggleSpaceExpand}
-            onOpenSettings={openSettingsEntry}
-            onCollapseOrClose={() => (mobileDrawerOpen = false)}
-          />
+          {@render renderAppRail(true)}
         </div>
       </div>
     {/if}
@@ -3766,3 +3515,62 @@
     onConfirm={executeConfirmModal}
   />
 </div>
+
+{#snippet renderFlashBanner()}
+  {#if flash}
+    <div
+      class="flash {flash.kind === 'err' ? 'flash-err' : ''}"
+      role={flash.kind === 'err' ? 'alert' : 'status'}
+    >
+      <span class="flash-content">
+        <span
+          class="status-dot {flash.kind === 'ok' ? 'status-dot-ok' : 'status-dot-err'}"
+          aria-hidden="true"
+        ></span>
+        <span>{flash.text}</span>
+      </span>
+      <button
+        type="button"
+        class="flash-dismiss"
+        aria-label="Dismiss message"
+        onclick={dismissFlash}
+      >
+        <Icon name="close" size="sm" />
+      </button>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet renderAppRail(drawerMode: boolean)}
+  <AppRail
+    {activeTab}
+    overview={contentOverview}
+    {sources}
+    selectedSpace={contentSpace}
+    selectedTags={contentTags}
+    {expandedSpaces}
+    {spaceTagsBySpace}
+    {loadingSpaceTags}
+    {sourcesEnabled}
+    canImport={canImportFromEmail}
+    {feedSourceId}
+    {feedExpanded}
+    {hasSourceErrors}
+    {user}
+    {targetSpace}
+    {drawerMode}
+    onOpenCommandPalette={openCommandPalette}
+    onSelectAllItems={handleRailAllItems}
+    onSelectFeed={() => openEmailFeed()}
+    onSelectFeedSource={(sourceId) => openEmailFeed({ sourceId })}
+    onToggleFeedExpand={() => (feedExpanded = !feedExpanded)}
+    onSelectSpace={handleRailSpace}
+    onSelectSpaceTag={handleRailSpaceTag}
+    onToggleSpaceExpand={handleToggleSpaceExpand}
+    onOpenSettings={openSettingsEntry}
+    onCollapseOrClose={() => {
+      if (drawerMode) mobileDrawerOpen = false;
+      else railCollapsed = true;
+    }}
+  />
+{/snippet}

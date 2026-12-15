@@ -6,11 +6,13 @@
   import { formatEmailDate } from '../lib/email';
   import { groupBlocksIntoSections, parseMarkdown } from '../lib/markdown';
   import {
+    errorMessage,
     formatBytes,
     formatRelationLabel,
     formatRelativePast,
     getSourceKind,
     isFeedStatusFilter,
+    isTypingTarget,
     parseCsvList,
     type ContentItemSummary,
     type ContentItemsResponse,
@@ -1092,8 +1094,7 @@
       }
     } catch (err) {
       if (seq !== feedFetchSeq) return;
-      feedError =
-        err instanceof Error ? err.message : 'Failed to load live email feed.';
+      feedError = errorMessage(err, 'Failed to load live email feed.');
     } finally {
       if (seq === feedFetchSeq) {
         feedLoading = false;
@@ -1175,7 +1176,7 @@
       if (expectedSeq !== previewSeq) return;
       threadErrors = {
         ...threadErrors,
-        [mKey]: err instanceof Error ? err.message : 'Failed to load message preview.',
+        [mKey]: errorMessage(err, 'Failed to load message preview.'),
       };
     } finally {
       if (expectedSeq === previewSeq) {
@@ -1268,8 +1269,7 @@
         }
       } catch (err) {
         if (seq !== previewSeq) return;
-        previewError =
-          err instanceof Error ? err.message : 'Failed to load Paperless document preview.';
+        previewError = errorMessage(err, 'Failed to load Paperless document preview.');
       } finally {
         if (seq === previewSeq) {
           if (previewSlowTimer !== null) {
@@ -1389,8 +1389,7 @@
       }
     } catch (err) {
       if (seq !== previewSeq) return;
-      previewError =
-        err instanceof Error ? err.message : 'Failed to load email preview.';
+      previewError = errorMessage(err, 'Failed to load email preview.');
     } finally {
       if (seq === previewSeq) {
         if (previewSlowTimer !== null) {
@@ -1603,6 +1602,32 @@
     openDestMenu = null;
   }
 
+  function applyImportOptions(
+    body: Record<string, unknown>,
+    baseTitle: string,
+    targetSp: string,
+    useCustomFields: boolean,
+    effectiveLink: ImporterLinkTarget | null,
+  ) {
+    if (targetSp) body.space = targetSp;
+    if (useCustomFields) {
+      const customTitle = importTitle.trim();
+      if (customTitle && customTitle !== baseTitle.trim()) {
+        body.title = customTitle;
+      }
+      const parsedTags = parseCsvList(importTags, true);
+      if (parsedTags.length > 0) body.tags = parsedTags;
+    }
+    if (effectiveLink) {
+      body.link_to_id = effectiveLink.id;
+      body.link_relation = useCustomFields ? importLinkRelation : 'evidence_for';
+      if (useCustomFields) {
+        const note = importLinkNote.trim();
+        if (note) body.link_note = note;
+      }
+    }
+  }
+
   async function importHit(
     hit: EmailFeedHit,
     options: { useCustomFields: boolean; usePreviewAttachments: boolean; advanceInReader: boolean },
@@ -1612,6 +1637,7 @@
     const nextCandidate = options.advanceInReader ? findNextAfterTriage(key) : null;
     const targetSp = effectiveImportSpace.trim();
     const isChain = isEmailChain(hit) && (hit.thread_messages?.length ?? 0) >= 2;
+    const sourceEnc = encodeURIComponent(hit.source_id);
     let res: ImportEmailThreadOutcome;
 
     if (isPaperlessHit(hit)) {
@@ -1625,28 +1651,11 @@
       if (options.usePreviewAttachments && paperlessPreview && paperlessPreview.doc_id === hitDocId(hit)) {
         body.save_pdf = paperlessSavePdf;
       }
-      if (targetSp) body.space = targetSp;
-      if (options.useCustomFields) {
-        const customTitle = importTitle.trim();
-        const baseTitle = (paperlessPreview?.title ?? hit.subject).trim();
-        if (customTitle && customTitle !== baseTitle) {
-          body.title = customTitle;
-        }
-        const parsedTags = parseCsvList(importTags, true);
-        if (parsedTags.length > 0) body.tags = parsedTags;
-      }
-      if (effectiveLink) {
-        body.link_to_id = effectiveLink.id;
-        body.link_relation = options.useCustomFields ? importLinkRelation : 'evidence_for';
-        if (options.useCustomFields) {
-          const note = importLinkNote.trim();
-          if (note) body.link_note = note;
-        }
-      }
-      res = await request<ImportEmailOutcome>(
-        `/api/sources/${encodeURIComponent(hit.source_id)}/paperless/import`,
-        { method: 'POST', body },
-      );
+      applyImportOptions(body, paperlessPreview?.title ?? hit.subject, targetSp, options.useCustomFields, effectiveLink);
+      res = await request<ImportEmailOutcome>(`/api/sources/${sourceEnc}/paperless/import`, {
+        method: 'POST',
+        body,
+      });
     } else if (isChain) {
       const members = (hit.thread_messages ?? []).slice(0, 25);
       const rawReason = effectiveLink
@@ -1661,28 +1670,11 @@
         save_attachments: true,
         reason: rawReason.slice(0, 200),
       };
-      if (targetSp) body.space = targetSp;
-      if (options.useCustomFields) {
-        const customTitle = importTitle.trim();
-        const baseSubject = (hit.subject ?? '').trim();
-        if (customTitle && customTitle !== baseSubject) {
-          body.title = customTitle;
-        }
-        const parsedTags = parseCsvList(importTags, true);
-        if (parsedTags.length > 0) body.tags = parsedTags;
-      }
-      if (effectiveLink) {
-        body.link_to_id = effectiveLink.id;
-        body.link_relation = options.useCustomFields ? importLinkRelation : 'evidence_for';
-        if (options.useCustomFields) {
-          const note = importLinkNote.trim();
-          if (note) body.link_note = note;
-        }
-      }
-      res = await request<ImportEmailThreadOutcome>(
-        `/api/sources/${encodeURIComponent(hit.source_id)}/emails/import-thread`,
-        { method: 'POST', body },
-      );
+      applyImportOptions(body, hit.subject ?? '', targetSp, options.useCustomFields, effectiveLink);
+      res = await request<ImportEmailThreadOutcome>(`/api/sources/${sourceEnc}/emails/import-thread`, {
+        method: 'POST',
+        body,
+      });
     } else {
       const rawReason = effectiveLink
         ? `Selective email import linked to ${effectiveLink.title}`
@@ -1702,31 +1694,11 @@
         body.save_attachments = true;
       }
 
-      if (targetSp) body.space = targetSp;
-
-      if (options.useCustomFields) {
-        const customTitle = importTitle.trim();
-        const baseSubject = (preview?.subject ?? hit.subject).trim();
-        if (customTitle && customTitle !== baseSubject) {
-          body.title = customTitle;
-        }
-        const parsedTags = parseCsvList(importTags, true);
-        if (parsedTags.length > 0) body.tags = parsedTags;
-      }
-
-      if (effectiveLink) {
-        body.link_to_id = effectiveLink.id;
-        body.link_relation = options.useCustomFields ? importLinkRelation : 'evidence_for';
-        if (options.useCustomFields) {
-          const note = importLinkNote.trim();
-          if (note) body.link_note = note;
-        }
-      }
-
-      res = await request<ImportEmailOutcome>(
-        `/api/sources/${encodeURIComponent(hit.source_id)}/emails/import`,
-        { method: 'POST', body },
-      );
+      applyImportOptions(body, preview?.subject ?? hit.subject, targetSp, options.useCustomFields, effectiveLink);
+      res = await request<ImportEmailOutcome>(`/api/sources/${sourceEnc}/emails/import`, {
+        method: 'POST',
+        body,
+      });
     }
 
     const nextStatus: EmailImportStatus =
@@ -1787,8 +1759,7 @@
         openItemId: res.item_id,
       });
     } catch (err) {
-      actionError =
-        err instanceof Error ? err.message : 'Failed to import message.';
+      actionError = errorMessage(err, 'Failed to import message.');
     } finally {
       importingMemberKey = null;
     }
@@ -1819,8 +1790,7 @@
             : `Previously archived in ${res.space}`;
       showToast({ text: label, openItemId: res.item_id });
     } catch (err) {
-      actionError =
-        err instanceof Error ? err.message : 'Failed to import message.';
+      actionError = errorMessage(err, 'Failed to import message.');
     } finally {
       mutating = null;
     }
@@ -1847,8 +1817,7 @@
         openItemId: res.item_id,
       });
     } catch (err) {
-      feedError =
-        err instanceof Error ? err.message : 'Failed to import message.';
+      feedError = errorMessage(err, 'Failed to import message.');
     } finally {
       rowBusyKey = null;
     }
@@ -1950,8 +1919,7 @@
     try {
       await executeSkipHit(hit, true);
     } catch (err) {
-      actionError =
-        err instanceof Error ? err.message : 'Failed to skip message.';
+      actionError = errorMessage(err, 'Failed to skip message.');
     } finally {
       mutating = null;
     }
@@ -1965,8 +1933,7 @@
     try {
       await executeSkipHit(hit, false);
     } catch (err) {
-      feedError =
-        err instanceof Error ? err.message : 'Failed to skip message.';
+      feedError = errorMessage(err, 'Failed to skip message.');
     } finally {
       rowBusyKey = null;
     }
@@ -2032,8 +1999,7 @@
       }
       showToast({ text: isChain ? 'Restored chain to New' : 'Restored to New' });
     } catch (err) {
-      actionError =
-        err instanceof Error ? err.message : 'Failed to restore item.';
+      actionError = errorMessage(err, 'Failed to restore item.');
     } finally {
       mutating = null;
     }
@@ -2079,8 +2045,7 @@
       }
       dismissToast();
     } catch (err) {
-      actionError =
-        err instanceof Error ? err.message : 'Failed to undo skip.';
+      actionError = errorMessage(err, 'Failed to undo skip.');
     } finally {
       toastUndoing = false;
     }
@@ -2332,17 +2297,6 @@
     }
   }
 
-  function isTypingTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return (
-      tag === 'INPUT' ||
-      tag === 'TEXTAREA' ||
-      tag === 'SELECT' ||
-      target.isContentEditable
-    );
-  }
-
   function handleFeedKeydown(event: KeyboardEvent) {
     if (
       keyboardBlocked ||
@@ -2543,56 +2497,36 @@
 
 {#snippet renderDesktopTriageActions()}
   {#if selectedHit}
-    {#if activeStatus === 'new'}
+    {#if activeStatus === 'new' || activeStatus === 'dismissed'}
       {#if activeCanSkip}
-        <button
-          type="button"
-          class="btn btn-ghost btn-sm"
-          disabled={mutating !== null}
-          title="Skip item (s)"
-          onclick={executeReaderSkip}
-        >
-          {mutating === 'skip' ? 'Skipping...' : 'Skip'}
-        </button>
+        {#if activeStatus === 'new'}
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            disabled={mutating !== null}
+            title="Skip item (s)"
+            onclick={executeReaderSkip}
+          >
+            {mutating === 'skip' ? 'Skipping...' : 'Skip'}
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={mutating !== null}
+            title="Restore to New (u)"
+            onclick={executeReaderRestore}
+          >
+            {mutating === 'restore' ? 'Restoring...' : 'Restore'}
+          </button>
+        {/if}
       {/if}
       <button
         type="button"
         class="btn btn-sm {customizeOpen ? 'btn-active-subtle' : ''}"
         aria-expanded={customizeOpen}
         disabled={mutating !== null}
-        title="Customize title, tags, or link to a document (c)"
-        onclick={() => (customizeOpen = !customizeOpen)}
-      >
-        Link...
-      </button>
-      {@render renderDestSplitButton(
-        'reader',
-        mutating === 'import'
-          ? 'Importing...'
-          : activeIsChain
-            ? 'Import chain'
-            : 'Import',
-        mutating !== null,
-        false,
-        () => void executeReaderImport(customizeOpen),
-      )}
-    {:else if activeStatus === 'dismissed'}
-      {#if activeCanSkip}
-        <button
-          type="button"
-          class="btn btn-sm"
-          disabled={mutating !== null}
-          title="Restore to New (u)"
-          onclick={executeReaderRestore}
-        >
-          {mutating === 'restore' ? 'Restoring...' : 'Restore'}
-        </button>
-      {/if}
-      <button
-        type="button"
-        class="btn btn-sm {customizeOpen ? 'btn-active-subtle' : ''}"
-        aria-expanded={customizeOpen}
-        disabled={mutating !== null}
+        title={activeStatus === 'new' ? 'Customize title, tags, or link to a document (c)' : undefined}
         onclick={() => (customizeOpen = !customizeOpen)}
       >
         Link...
@@ -2625,6 +2559,217 @@
         </button>
       {/if}
     {/if}
+  {/if}
+{/snippet}
+
+{#snippet renderKeywordSearchForm(wrapClass: string, iconClass: string, inputClass: string)}
+  <form class={wrapClass} onsubmit={handleSearchSubmit}>
+    <span class={iconClass} aria-hidden="true">
+      <Icon name="filter" size="sm" />
+    </span>
+    <input
+      bind:this={searchInputEl}
+      type="text"
+      data-inline-filter="true"
+      class={inputClass}
+      maxlength="200"
+      bind:value={searchInputValue}
+      onfocus={() => (keywordFilterOpen = true)}
+      onkeydown={handleSearchKeydown}
+      onblur={handleSearchBlur}
+      placeholder={filterPlaceholder}
+      aria-label={filterPlaceholder}
+    />
+    <button
+      type="button"
+      class="search-clear"
+      aria-label={searchInputValue.length > 0 ? 'Clear keyword filter' : 'Close keyword filter'}
+      onmousedown={(e) => e.preventDefault()}
+      onclick={clearSearch}
+    >
+      <Icon name="close" size="sm" />
+    </button>
+  </form>
+{/snippet}
+
+{#snippet renderSelectToggleBtn()}
+  {#if batchSelectableHits.length > 0 || selectMode}
+    <button
+      type="button"
+      class="btn btn-sm {selectMode ? 'btn-active-subtle' : ''}"
+      aria-pressed={selectMode}
+      disabled={batchBusy !== null}
+      onclick={toggleSelectMode}
+    >
+      {selectMode ? 'Cancel' : 'Select'}
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet renderLinkContextNote()}
+  {#if linkTarget}
+    <div class="flush-inline-note feed-link-context-note">
+      <span class="flush-note-icon" aria-hidden="true">
+        <Icon name="link" size="sm" />
+      </span>
+      <span>
+        Importing an email will link it to <strong>{linkTarget.title}</strong>
+        (<code>{linkTarget.space}</code>).
+      </span>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet renderActiveFilterChips(extraClass: string)}
+  {#if hasRemovableChips}
+    <div class="collection-active-chips {extraClass}" aria-label="Active email filters">
+      {#if statusFilter !== 'new'}
+        <button
+          type="button"
+          class="active-filter-pill"
+          onclick={() => onStatusChange('new')}
+        >
+          <span>{statusChipLabel}</span>
+          <Icon name="close" size="sm" />
+        </button>
+      {/if}
+
+      {#if showFolderOptions && selectedFolder && selectedFolder !== defaultFolder}
+        <button
+          type="button"
+          class="active-filter-pill"
+          onclick={() => (selectedFolder = defaultFolder)}
+        >
+          <span>Folder: {selectedFolder}</span>
+          <Icon name="close" size="sm" />
+        </button>
+      {/if}
+
+      {#if hasAttachmentsOnly}
+        <button
+          type="button"
+          class="active-filter-pill"
+          onclick={() => (hasAttachmentsOnly = false)}
+        >
+          <span>Has attachments</span>
+          <Icon name="close" size="sm" />
+        </button>
+      {/if}
+
+      <button
+        type="button"
+        class="inline-link collection-reset-link"
+        onclick={clearAllFilters}
+      >
+        Clear all
+      </button>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet renderFeedWarningsAndError()}
+  {#if failedSources.length > 0}
+    <div class="flush-inline-note feed-warn-note" role="status">
+      <span class="access-exposure-icon" aria-hidden="true">
+        <Icon name="alert" size="sm" />
+      </span>
+      <span>
+        {failedSources.map((s) => s.source_name).join(', ')} could not connect.
+      </span>
+      <button type="button" class="inline-link" onclick={onNavigateSources}>
+        Fix in Connectors
+      </button>
+    </div>
+  {/if}
+
+  {#if feedError}
+    <div class="flush-error-block">
+      <div class="flash flash-err" role="alert">
+        <span class="flash-content">
+          <span class="flash-icon"><Icon name="alert" size="sm" /></span>
+          <span>{feedError}</span>
+        </span>
+      </div>
+      <button
+        type="button"
+        class="btn btn-sm"
+        onclick={() => fetchFeed({ refresh: true, append: false })}
+      >
+        <Icon name="refresh" size="sm" />
+        <span>Retry</span>
+      </button>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet renderFeedEmptyState(wrapClass: string)}
+  <div class={wrapClass}>
+    <div class="flush-empty-copy">
+      {#if searchQuery.trim().length > 0}
+        <strong>No matching emails</strong>
+        <p>No live headers matched "{searchQuery.trim()}".</p>
+      {:else if hasAttachmentsOnly}
+        <strong>No emails with attachments</strong>
+        <p>Clear the attachments filter to see all messages.</p>
+      {:else if statusFilter === 'new'}
+        {#if activeAutoSources.length > 0 && feedCounts.imported > 0}
+          <strong>Auto-imported to Documents</strong>
+          <p>
+            {feedCounts.imported} recent {feedCounts.imported === 1 ? 'email was' : 'emails were'} auto-imported ({activeAutoSourceNames} {activeAutoSources.length === 1 ? 'uses' : 'use'} Auto-import). Switch to Triage in Feed to review new emails first.
+          </p>
+        {:else if feedCounts.imported > 0}
+          <strong>All caught up</strong>
+          <p>No unreviewed emails left ({feedCounts.imported} already imported).</p>
+        {:else}
+          <strong>All caught up</strong>
+          <p>No new messages waiting for review.</p>
+        {/if}
+      {:else if statusFilter === 'imported'}
+        <strong>No imported emails in this window</strong>
+        <p>Messages you import appear in both your spaces and this view.</p>
+      {:else if statusFilter === 'dismissed'}
+        <strong>No skipped emails</strong>
+        <p>Messages you skip stay out of New and can be restored anytime.</p>
+      {:else}
+        <strong>No recent messages</strong>
+        <p>Try refreshing or selecting another mailbox.</p>
+      {/if}
+    </div>
+    {#if searchQuery.trim().length > 0 || hasRemovableChips}
+      <button type="button" class="btn btn-sm" onclick={clearAllFilters}>
+        Clear all
+      </button>
+    {:else if statusFilter === 'new' && feedCounts.imported > 0}
+      <div class="flush-empty-actions">
+        <button
+          type="button"
+          class="btn btn-sm"
+          onclick={() => onStatusChange('imported')}
+        >
+          View Imported ({feedCounts.imported})
+        </button>
+        {#if activeAutoSources.length > 0}
+          <button type="button" class="btn btn-sm" onclick={onNavigateSources}>
+            Connectors
+          </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet renderLoadMoreButton()}
+  {#if hasMore}
+    <div class="feed-load-more">
+      <button
+        type="button"
+        class="btn btn-sm"
+        disabled={feedLoadingMore}
+        onclick={() => fetchFeed({ refresh: false, append: true })}
+      >
+        {feedLoadingMore ? 'Loading older messages...' : 'Load older messages'}
+      </button>
+    </div>
   {/if}
 {/snippet}
 
@@ -2672,33 +2817,7 @@
 
       <div class="canvas-topbar-right">
         {#if showKeywordInput}
-          <form class="topbar-search-wrap" onsubmit={handleSearchSubmit}>
-            <span class="topbar-search-icon" aria-hidden="true">
-              <Icon name="filter" size="sm" />
-            </span>
-            <input
-              bind:this={searchInputEl}
-              type="text"
-              data-inline-filter="true"
-              class="topbar-search-input"
-              maxlength="200"
-              bind:value={searchInputValue}
-              onfocus={() => (keywordFilterOpen = true)}
-              onkeydown={handleSearchKeydown}
-              onblur={handleSearchBlur}
-              placeholder={filterPlaceholder}
-              aria-label={filterPlaceholder}
-            />
-            <button
-              type="button"
-              class="search-clear"
-              aria-label={searchInputValue.length > 0 ? 'Clear keyword filter' : 'Close keyword filter'}
-              onmousedown={(e) => e.preventDefault()}
-              onclick={clearSearch}
-            >
-              <Icon name="close" size="sm" />
-            </button>
-          </form>
+          {@render renderKeywordSearchForm('topbar-search-wrap', 'topbar-search-icon', 'topbar-search-input')}
         {/if}
 
         <DropdownMenu
@@ -2713,17 +2832,7 @@
           onSelect={handleFilterMenuSelect}
         />
 
-        {#if batchSelectableHits.length > 0 || selectMode}
-          <button
-            type="button"
-            class="btn btn-sm {selectMode ? 'btn-active-subtle' : ''}"
-            aria-pressed={selectMode}
-            disabled={batchBusy !== null}
-            onclick={toggleSelectMode}
-          >
-            {selectMode ? 'Cancel' : 'Select'}
-          </button>
-        {/if}
+        {@render renderSelectToggleBtn()}
 
         {#if isWideSplitViewport && !selectMode}
           <button
@@ -3417,95 +3526,9 @@
 
     {#if linkTarget || hasRemovableChips || failedSources.length > 0 || feedError}
       <div class="feed-split-strip">
-        {#if linkTarget}
-          <div class="flush-inline-note feed-link-context-note">
-            <span class="flush-note-icon" aria-hidden="true">
-              <Icon name="link" size="sm" />
-            </span>
-            <span>
-              Importing an email will link it to <strong>{linkTarget.title}</strong>
-              (<code>{linkTarget.space}</code>).
-            </span>
-          </div>
-        {/if}
-
-        {#if hasRemovableChips}
-          <div class="collection-active-chips feed-split-chips" aria-label="Active email filters">
-            {#if statusFilter !== 'new'}
-              <button
-                type="button"
-                class="active-filter-pill"
-                onclick={() => onStatusChange('new')}
-              >
-                <span>{statusChipLabel}</span>
-                <Icon name="close" size="sm" />
-              </button>
-            {/if}
-
-            {#if showFolderOptions && selectedFolder && selectedFolder !== defaultFolder}
-              <button
-                type="button"
-                class="active-filter-pill"
-                onclick={() => (selectedFolder = defaultFolder)}
-              >
-                <span>Folder: {selectedFolder}</span>
-                <Icon name="close" size="sm" />
-              </button>
-            {/if}
-
-            {#if hasAttachmentsOnly}
-              <button
-                type="button"
-                class="active-filter-pill"
-                onclick={() => (hasAttachmentsOnly = false)}
-              >
-                <span>Has attachments</span>
-                <Icon name="close" size="sm" />
-              </button>
-            {/if}
-
-            <button
-              type="button"
-              class="inline-link collection-reset-link"
-              onclick={clearAllFilters}
-            >
-              Clear all
-            </button>
-          </div>
-        {/if}
-
-        {#if failedSources.length > 0}
-          <div class="flush-inline-note feed-warn-note" role="status">
-            <span class="access-exposure-icon" aria-hidden="true">
-              <Icon name="alert" size="sm" />
-            </span>
-            <span>
-              {failedSources.map((s) => s.source_name).join(', ')} could not connect.
-            </span>
-            <button type="button" class="inline-link" onclick={onNavigateSources}>
-              Fix in Connectors
-            </button>
-          </div>
-        {/if}
-
-        {#if feedError}
-          <div class="flush-error-block">
-            <div class="flash flash-err" role="alert">
-              <span class="flash-content">
-                <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-                <span>{feedError}</span>
-              </span>
-            </div>
-            <button
-              type="button"
-              class="btn btn-sm"
-              onclick={() => fetchFeed({ refresh: true, append: false })}
-            >
-              <Icon name="refresh" size="sm" />
-              <span>Retry</span>
-            </button>
-          </div>
-        {/if}
+        {@render renderLinkContextNote()}
+        {@render renderActiveFilterChips('feed-split-chips')}
+        {@render renderFeedWarningsAndError()}
       </div>
     {/if}
 
@@ -3514,63 +3537,7 @@
         {#if feedLoading && allMessages.length === 0}
           <div class="loading-box" role="status">Loading live mailboxes...</div>
         {:else if visibleMessages.length === 0}
-          <div class="feed-split-empty">
-            <div class="flush-empty-copy">
-              {#if searchQuery.trim().length > 0}
-                <strong>No matching emails</strong>
-                <p>No live headers matched "{searchQuery.trim()}".</p>
-              {:else if hasAttachmentsOnly}
-                <strong>No emails with attachments</strong>
-                <p>Clear the attachments filter to see all messages.</p>
-              {:else if statusFilter === 'new'}
-                {#if activeAutoSources.length > 0 && feedCounts.imported > 0}
-                  <strong>Auto-imported to Documents</strong>
-                  <p>
-                    {feedCounts.imported} recent {feedCounts.imported === 1 ? 'email was' : 'emails were'} auto-imported ({activeAutoSourceNames} {activeAutoSources.length === 1 ? 'uses' : 'use'} Auto-import). Switch to Triage in Feed to review new emails first.
-                  </p>
-                {:else if feedCounts.imported > 0}
-                  <strong>All caught up</strong>
-                  <p>No unreviewed emails left ({feedCounts.imported} already imported).</p>
-                {:else}
-                  <strong>All caught up</strong>
-                  <p>No new messages waiting for review.</p>
-                {/if}
-              {:else if statusFilter === 'imported'}
-                <strong>No imported emails in this window</strong>
-                <p>Messages you import appear in both your spaces and this view.</p>
-              {:else if statusFilter === 'dismissed'}
-                <strong>No skipped emails</strong>
-                <p>Messages you skip stay out of New and can be restored anytime.</p>
-              {:else}
-                <strong>No recent messages</strong>
-                <p>Try refreshing or selecting another mailbox.</p>
-              {/if}
-            </div>
-            {#if searchQuery.trim().length > 0 || hasRemovableChips}
-              <button type="button" class="btn btn-sm" onclick={clearAllFilters}>
-                Clear all
-              </button>
-            {:else if statusFilter === 'new' && feedCounts.imported > 0}
-              <div class="flush-empty-actions">
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onclick={() => onStatusChange('imported')}
-                >
-                  View Imported ({feedCounts.imported})
-                </button>
-                {#if activeAutoSources.length > 0}
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    onclick={onNavigateSources}
-                  >
-                    Connectors
-                  </button>
-                {/if}
-              </div>
-            {/if}
-          </div>
+          {@render renderFeedEmptyState('feed-split-empty')}
         {:else}
           <div class="feed-split-list-scroll">
             {#each groupedMessages as group (group.label)}
@@ -3638,18 +3605,7 @@
               {/each}
             {/each}
 
-            {#if hasMore}
-              <div class="feed-load-more">
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  disabled={feedLoadingMore}
-                  onclick={() => fetchFeed({ refresh: false, append: true })}
-                >
-                  {feedLoadingMore ? 'Loading older messages...' : 'Load older messages'}
-                </button>
-              </div>
-            {/if}
+            {@render renderLoadMoreButton()}
           </div>
         {/if}
       </section>
@@ -3746,17 +3702,7 @@
             />
 
             <div class="feed-mobile-right-tools">
-              {#if batchSelectableHits.length > 0 || selectMode}
-                <button
-                  type="button"
-                  class="btn btn-sm {selectMode ? 'btn-active-subtle' : ''}"
-                  aria-pressed={selectMode}
-                  disabled={batchBusy !== null}
-                  onclick={toggleSelectMode}
-                >
-                  {selectMode ? 'Cancel' : 'Select'}
-                </button>
-              {/if}
+              {@render renderSelectToggleBtn()}
               <button
                 type="button"
                 class="rail-icon-btn"
@@ -3770,48 +3716,12 @@
           </div>
 
           {#if showKeywordInput}
-            <form class="collection-search-wrap collection-keyword-row" onsubmit={handleSearchSubmit}>
-              <span class="collection-search-icon" aria-hidden="true">
-                <Icon name="filter" size="sm" />
-              </span>
-              <input
-                bind:this={searchInputEl}
-                type="text"
-                data-inline-filter="true"
-                class="collection-search-input"
-                maxlength="200"
-                bind:value={searchInputValue}
-                onfocus={() => (keywordFilterOpen = true)}
-                onkeydown={handleSearchKeydown}
-                onblur={handleSearchBlur}
-                placeholder={filterPlaceholder}
-                aria-label={filterPlaceholder}
-              />
-              <button
-                type="button"
-                class="search-clear"
-                aria-label={searchInputValue.length > 0 ? 'Clear keyword filter' : 'Close keyword filter'}
-                onmousedown={(e) => e.preventDefault()}
-                onclick={clearSearch}
-              >
-                <Icon name="close" size="sm" />
-              </button>
-            </form>
+            {@render renderKeywordSearchForm('collection-search-wrap collection-keyword-row', 'collection-search-icon', 'collection-search-input')}
           {/if}
         </div>
       {/if}
 
-      {#if linkTarget}
-        <div class="flush-inline-note feed-link-context-note">
-          <span class="flush-note-icon" aria-hidden="true">
-            <Icon name="link" size="sm" />
-          </span>
-          <span>
-            Importing an email will link it to <strong>{linkTarget.title}</strong>
-            (<code>{linkTarget.space}</code>).
-          </span>
-        </div>
-      {/if}
+      {@render renderLinkContextNote()}
 
       {#if selectMode}
         <div class="feed-batch-bar" role="region" aria-label="Batch email actions">
@@ -3859,148 +3769,13 @@
         </div>
       {/if}
 
-      {#if hasRemovableChips}
-        <div class="collection-active-chips" aria-label="Active email filters">
-          {#if statusFilter !== 'new'}
-            <button
-              type="button"
-              class="active-filter-pill"
-              onclick={() => onStatusChange('new')}
-            >
-              <span>{statusChipLabel}</span>
-              <Icon name="close" size="sm" />
-            </button>
-          {/if}
-
-          {#if showFolderOptions && selectedFolder && selectedFolder !== defaultFolder}
-            <button
-              type="button"
-              class="active-filter-pill"
-              onclick={() => (selectedFolder = defaultFolder)}
-            >
-              <span>Folder: {selectedFolder}</span>
-              <Icon name="close" size="sm" />
-            </button>
-          {/if}
-
-          {#if hasAttachmentsOnly}
-            <button
-              type="button"
-              class="active-filter-pill"
-              onclick={() => (hasAttachmentsOnly = false)}
-            >
-              <span>Has attachments</span>
-              <Icon name="close" size="sm" />
-            </button>
-          {/if}
-
-          <button
-            type="button"
-            class="inline-link collection-reset-link"
-            onclick={clearAllFilters}
-          >
-            Clear all
-          </button>
-        </div>
-      {/if}
-
-      {#if failedSources.length > 0}
-        <div class="flush-inline-note feed-warn-note" role="status">
-          <span class="access-exposure-icon" aria-hidden="true">
-            <Icon name="alert" size="sm" />
-          </span>
-          <span>
-            {failedSources.map((s) => s.source_name).join(', ')} could not connect.
-          </span>
-          <button
-            type="button"
-            class="inline-link"
-            onclick={onNavigateSources}
-          >
-            Fix in Connectors
-          </button>
-        </div>
-      {/if}
-
-      {#if feedError}
-        <div class="flush-error-block">
-          <div class="flash flash-err" role="alert">
-            <span class="flash-content">
-              <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-              <span>{feedError}</span>
-            </span>
-          </div>
-          <button
-            type="button"
-            class="btn btn-sm"
-            onclick={() => fetchFeed({ refresh: true, append: false })}
-          >
-            <Icon name="refresh" size="sm" />
-            <span>Retry</span>
-          </button>
-        </div>
-      {/if}
+      {@render renderActiveFilterChips('')}
+      {@render renderFeedWarningsAndError()}
 
       {#if feedLoading && allMessages.length === 0}
         <div class="loading-box" role="status">Loading live mailboxes...</div>
       {:else if visibleMessages.length === 0}
-        <div class="flush-empty-action">
-          <div class="flush-empty-copy">
-            {#if searchQuery.trim().length > 0}
-              <strong>No matching emails</strong>
-              <p>No live headers matched "{searchQuery.trim()}".</p>
-            {:else if hasAttachmentsOnly}
-              <strong>No emails with attachments</strong>
-              <p>Clear the attachments filter to see all messages.</p>
-            {:else if statusFilter === 'new'}
-              {#if activeAutoSources.length > 0 && feedCounts.imported > 0}
-                <strong>Auto-imported to Documents</strong>
-                <p>
-                  {feedCounts.imported} recent {feedCounts.imported === 1 ? 'email was' : 'emails were'} auto-imported ({activeAutoSourceNames} {activeAutoSources.length === 1 ? 'uses' : 'use'} Auto-import). Switch to Triage in Feed to review new emails first.
-                </p>
-              {:else if feedCounts.imported > 0}
-                <strong>All caught up</strong>
-                <p>No unreviewed emails left ({feedCounts.imported} already imported).</p>
-              {:else}
-                <strong>All caught up</strong>
-                <p>No new messages waiting for review.</p>
-              {/if}
-            {:else if statusFilter === 'imported'}
-              <strong>No imported emails in this window</strong>
-              <p>Messages you import appear in both your spaces and this view.</p>
-            {:else if statusFilter === 'dismissed'}
-              <strong>No skipped emails</strong>
-              <p>Messages you skip stay out of New and can be restored anytime.</p>
-            {:else}
-              <strong>No recent messages</strong>
-              <p>Try refreshing or selecting another mailbox.</p>
-            {/if}
-          </div>
-          {#if searchQuery.trim().length > 0 || hasRemovableChips}
-            <button type="button" class="btn btn-sm" onclick={clearAllFilters}>
-              Clear all
-            </button>
-          {:else if statusFilter === 'new' && feedCounts.imported > 0}
-            <div class="flush-empty-actions">
-              <button
-                type="button"
-                class="btn btn-sm"
-                onclick={() => onStatusChange('imported')}
-              >
-                View Imported ({feedCounts.imported})
-              </button>
-              {#if activeAutoSources.length > 0}
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onclick={onNavigateSources}
-                >
-                  Connectors
-                </button>
-              {/if}
-            </div>
-          {/if}
-        </div>
+        {@render renderFeedEmptyState('flush-empty-action')}
       {:else}
         <div
           class="feed-table {selectMode ? 'feed-table-selecting' : ''}"
@@ -4166,18 +3941,7 @@
           {/each}
         </div>
 
-        {#if hasMore}
-          <div class="feed-load-more">
-            <button
-              type="button"
-              class="btn btn-sm"
-              disabled={feedLoadingMore}
-              onclick={() => fetchFeed({ refresh: false, append: true })}
-            >
-              {feedLoadingMore ? 'Loading older messages...' : 'Load older messages'}
-            </button>
-          </div>
-        {/if}
+        {@render renderLoadMoreButton()}
       {/if}
     </div>
   {:else}
@@ -4227,51 +3991,28 @@
     <!-- Mobile Thumb-Friendly Sticky Bottom Triage Dock -->
     {#if !isDesktopRail && selectedHit}
       <div class="mobile-triage-dock" role="region" aria-label="Email actions">
-        {#if activeStatus === 'new'}
+        {#if activeStatus === 'new' || activeStatus === 'dismissed'}
           <div class="mobile-triage-dock-left">
             {#if activeCanSkip}
-              <button
-                type="button"
-                class="btn btn-sm"
-                disabled={mutating !== null}
-                onclick={executeReaderSkip}
-              >
-                {mutating === 'skip' ? 'Skipping...' : 'Skip'}
-              </button>
-            {/if}
-            <button
-              type="button"
-              class="btn btn-sm {customizeOpen ? 'btn-active-subtle' : ''}"
-              disabled={mutating !== null}
-              onclick={() => (customizeOpen = !customizeOpen)}
-            >
-              Link...
-            </button>
-          </div>
-          <div class="mobile-triage-dock-right">
-            {@render renderDestSplitButton(
-              'dock',
-              mutating === 'import'
-                ? 'Importing...'
-                : activeIsChain
-                  ? 'Import chain'
-                  : 'Import',
-              mutating !== null,
-              true,
-              () => void executeReaderImport(customizeOpen),
-            )}
-          </div>
-        {:else if activeStatus === 'dismissed'}
-          <div class="mobile-triage-dock-left">
-            {#if activeCanSkip}
-              <button
-                type="button"
-                class="btn btn-sm"
-                disabled={mutating !== null}
-                onclick={executeReaderRestore}
-              >
-                Restore
-              </button>
+              {#if activeStatus === 'new'}
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={mutating !== null}
+                  onclick={executeReaderSkip}
+                >
+                  {mutating === 'skip' ? 'Skipping...' : 'Skip'}
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={mutating !== null}
+                  onclick={executeReaderRestore}
+                >
+                  Restore
+                </button>
+              {/if}
             {/if}
             <button
               type="button"

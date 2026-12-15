@@ -2,6 +2,7 @@
   import Icon from '../Icon.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
   import {
+    errorMessage,
     formatRelationLabel,
     formatRelativePast,
     isLinkRelation,
@@ -176,7 +177,7 @@
       searchResults = res.items.filter((it) => it.id !== itemId);
     } catch (err) {
       if (seq !== searchSeq) return;
-      searchError = err instanceof Error ? err.message : 'Failed to search documents.';
+      searchError = errorMessage(err, 'Failed to search documents.');
     } finally {
       if (seq === searchSeq) searching = false;
     }
@@ -215,7 +216,7 @@
       await onLinksMutated();
       onFlash('ok', `Linked "${linkedTitle}".`);
     } catch (err) {
-      submitError = err instanceof Error ? err.message : 'Failed to link document.';
+      submitError = errorMessage(err, 'Failed to link document.');
     } finally {
       submitting = false;
     }
@@ -249,7 +250,7 @@
         } catch (err) {
           onFlash(
             'err',
-            err instanceof Error ? err.message : 'Failed to remove document link.',
+            errorMessage(err, 'Failed to remove document link.'),
           );
         } finally {
           unlinkingKey = null;

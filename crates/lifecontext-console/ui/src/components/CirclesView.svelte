@@ -2,6 +2,7 @@
   import Icon from '../Icon.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
   import {
+    errorMessage,
     isAclRole,
     type AclRole,
     type CircleEnvelope,
@@ -198,7 +199,7 @@
       onSelectCircle(res.circle.name);
       onFlash('ok', `Created circle "${res.circle.name}".`);
     } catch (err) {
-      createError = err instanceof Error ? err.message : 'Failed to create circle.';
+      createError = errorMessage(err, 'Failed to create circle.');
     } finally {
       creating = false;
     }
@@ -223,7 +224,7 @@
       await onMutated();
       onFlash('ok', `Saved settings for "${selectedCircle.name}".`);
     } catch (err) {
-      settingsError = err instanceof Error ? err.message : 'Failed to update circle settings.';
+      settingsError = errorMessage(err, 'Failed to update circle settings.');
     } finally {
       savingSettings = false;
     }
@@ -245,7 +246,7 @@
       await onMutated();
       onFlash('ok', `Added ${member} to "${circleName}" as ${role}.`);
     } catch (err) {
-      memberActionError = err instanceof Error ? err.message : 'Failed to add member.';
+      memberActionError = errorMessage(err, 'Failed to add member.');
     } finally {
       inviting = false;
     }
@@ -288,7 +289,7 @@
       await onMutated();
       onFlash('ok', `Updated ${member}'s role in "${circleName}" to ${nextRole}.`);
     } catch (err) {
-      memberActionError = err instanceof Error ? err.message : 'Failed to update role.';
+      memberActionError = errorMessage(err, 'Failed to update role.');
     } finally {
       busyMember = null;
     }
@@ -340,7 +341,7 @@
         onFlash('ok', `Removed ${member} from "${circleName}".`);
       }
     } catch (err) {
-      memberActionError = err instanceof Error ? err.message : 'Failed to remove member.';
+      memberActionError = errorMessage(err, 'Failed to remove member.');
     } finally {
       busyMember = null;
     }
@@ -412,32 +413,63 @@
   }
 </script>
 
+{#snippet circleCrumb(title: string, archived = false)}
+  {#if isDesktopRail}
+    <div class="settings-d2-editor-crumb">
+      <button
+        type="button"
+        class="settings-d2-back-btn"
+        onclick={() => onSelectCircle(null)}
+      >
+        <Icon name="arrow-left" size="sm" />
+        <span>Circles</span>
+      </button>
+      <span class="topbar-crumb-sep" aria-hidden="true">/</span>
+      <span class="topbar-crumb-title">{title}</span>
+      {#if archived}
+        <span class="archived-badge">Archived</span>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet errFlash(text: string)}
+  <div class="flash flash-err" role="alert">
+    <span class="flash-content">
+      <span class="flash-icon"><Icon name="alert" size="sm" /></span>
+      <span>{text}</span>
+    </span>
+  </div>
+{/snippet}
+
+{#snippet jointOwnershipRow(checked: boolean, disabled: boolean, onToggle: () => void)}
+  <div class="toggle-row">
+    <div class="row-main">
+      <div class="row-title">Joint ownership</div>
+      <div class="row-sub">
+        Every circle owner automatically co-owns new documents added here.
+      </div>
+    </div>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label="Toggle joint ownership"
+      class="toggle-switch {checked ? '' : 'toggle-switch-off'}"
+      {disabled}
+      onclick={onToggle}
+    ></button>
+  </div>
+{/snippet}
+
 <div class="circles-view">
   {#if isCreating}
-    {#if isDesktopRail}
-      <div class="settings-d2-editor-crumb">
-        <button
-          type="button"
-          class="settings-d2-back-btn"
-          onclick={() => onSelectCircle(null)}
-        >
-          <Icon name="arrow-left" size="sm" />
-          <span>Circles</span>
-        </button>
-        <span class="topbar-crumb-sep" aria-hidden="true">/</span>
-        <span class="topbar-crumb-title">New circle</span>
-      </div>
-    {/if}
+    {@render circleCrumb('New circle')}
 
     <form class="surface-box" onsubmit={handleCreateCircle}>
       <div class="circles-detail-form">
         {#if createError}
-          <div class="flash flash-err" role="alert">
-            <span class="flash-content">
-              <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-              <span>{createError}</span>
-            </span>
-          </div>
+          {@render errFlash(createError)}
         {/if}
 
         <div class="field">
@@ -467,23 +499,7 @@
         </div>
       </div>
 
-      <div class="toggle-row">
-        <div class="row-main">
-          <div class="row-title">Joint ownership</div>
-          <div class="row-sub">
-            Every circle owner automatically co-owns new documents added here.
-          </div>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={createAutoCoOwn}
-          aria-label="Toggle joint ownership"
-          class="toggle-switch {createAutoCoOwn ? '' : 'toggle-switch-off'}"
-          disabled={creating}
-          onclick={() => (createAutoCoOwn = !createAutoCoOwn)}
-        ></button>
-      </div>
+      {@render jointOwnershipRow(createAutoCoOwn, creating, () => (createAutoCoOwn = !createAutoCoOwn))}
 
       <div class="circles-form-footer">
         <span class="hint">You will be created as the first owner.</span>
@@ -504,31 +520,10 @@
     </form>
   {:else if selectedCircle}
     {@const cannotLeave = isSelectedOwner && ownerCount <= 1}
-    {#if isDesktopRail}
-      <div class="settings-d2-editor-crumb">
-        <button
-          type="button"
-          class="settings-d2-back-btn"
-          onclick={() => onSelectCircle(null)}
-        >
-          <Icon name="arrow-left" size="sm" />
-          <span>Circles</span>
-        </button>
-        <span class="topbar-crumb-sep" aria-hidden="true">/</span>
-        <span class="topbar-crumb-title">{selectedCircle.name}</span>
-        {#if isSelectedArchived}
-          <span class="archived-badge">Archived</span>
-        {/if}
-      </div>
-    {/if}
+    {@render circleCrumb(selectedCircle.name, isSelectedArchived)}
 
     {#if memberActionError}
-      <div class="flash flash-err" role="alert">
-        <span class="flash-content">
-          <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-          <span>{memberActionError}</span>
-        </span>
-      </div>
+      {@render errFlash(memberActionError)}
     {/if}
 
     <!-- 1. Overview -->
@@ -538,14 +533,7 @@
       </div>
       <form class="surface-box" onsubmit={handleSaveSettings}>
         {#if settingsError}
-          <div class="circles-inline-flash">
-            <div class="flash flash-err" role="alert">
-              <span class="flash-content">
-                <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-                <span>{settingsError}</span>
-              </span>
-            </div>
-          </div>
+          <div class="circles-inline-flash">{@render errFlash(settingsError)}</div>
         {/if}
 
         <div class="circles-detail-form">
@@ -562,23 +550,11 @@
           </div>
         </div>
 
-        <div class="toggle-row">
-          <div class="row-main">
-            <div class="row-title">Joint ownership</div>
-            <div class="row-sub">
-              Every circle owner automatically co-owns new documents added here.
-            </div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={editAutoCoOwn}
-            aria-label="Toggle joint ownership"
-            class="toggle-switch {editAutoCoOwn ? '' : 'toggle-switch-off'}"
-            disabled={!isSelectedOwner || isSelectedArchived || savingSettings}
-            onclick={() => (editAutoCoOwn = !editAutoCoOwn)}
-          ></button>
-        </div>
+        {@render jointOwnershipRow(
+          editAutoCoOwn,
+          !isSelectedOwner || isSelectedArchived || savingSettings,
+          () => (editAutoCoOwn = !editAutoCoOwn),
+        )}
 
         {#if isSelectedOwner && !isSelectedArchived && settingsDirty}
           <div class="circles-form-footer">

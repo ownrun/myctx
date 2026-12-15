@@ -184,6 +184,48 @@
   }
 </script>
 
+{#snippet renderOptions(isSheet: boolean)}
+  {#each options as opt, i (opt.value)}
+    {@const showGroup = opt.group && (i === 0 || options[i - 1]?.group !== opt.group)}
+    {#if showGroup}
+      <div class="menu-group-label {i > 0 ? 'menu-group-label-spaced' : ''}">
+        {opt.group}
+      </div>
+    {/if}
+    <button
+      type="button"
+      role={variant === 'select' ? 'option' : 'menuitem'}
+      aria-selected={variant === 'select' ? Boolean(opt.checked) : undefined}
+      disabled={opt.disabled}
+      class="menu-item {isSheet ? 'menu-sheet-item' : ''} {opt.checked ? 'menu-item-checked' : ''} {focusIdx === i ? 'menu-item-focused' : ''}"
+      onclick={() => handleSelect(opt)}
+      onmouseenter={isSheet ? undefined : () => (focusIdx = i)}
+    >
+      <span class="menu-item-main">
+        {#if opt.icon}
+          <Icon name={opt.icon} size="sm" />
+        {/if}
+        <span class="menu-item-copy">
+          <span class="menu-item-label">{opt.label}</span>
+          {#if opt.hint}
+            <span class="menu-item-hint">{opt.hint}</span>
+          {/if}
+        </span>
+      </span>
+      <span class="menu-item-end">
+        {#if opt.detail}
+          <span class="menu-item-detail tabular">{opt.detail}</span>
+        {/if}
+        {#if opt.checked}
+          <span class="menu-item-check" aria-hidden="true">
+            <Icon name="check" size="sm" />
+          </span>
+        {/if}
+      </span>
+    </button>
+  {/each}
+{/snippet}
+
 <div class="menu-anchor {fullWidth ? 'menu-anchor-full' : ''} {open ? 'menu-anchor-open' : ''}" bind:this={rootEl}>
   <button
     bind:this={triggerEl}
@@ -242,45 +284,7 @@
             </button>
           </div>
           <div class="menu-sheet-list">
-            {#each options as opt, i (opt.value)}
-              {@const showGroup =
-                opt.group && (i === 0 || options[i - 1]?.group !== opt.group)}
-              {#if showGroup}
-                <div class="menu-group-label {i > 0 ? 'menu-group-label-spaced' : ''}">
-                  {opt.group}
-                </div>
-              {/if}
-              <button
-                type="button"
-                role={variant === 'select' ? 'option' : 'menuitem'}
-                aria-selected={variant === 'select' ? Boolean(opt.checked) : undefined}
-                disabled={opt.disabled}
-                class="menu-item menu-sheet-item {opt.checked ? 'menu-item-checked' : ''} {focusIdx === i ? 'menu-item-focused' : ''}"
-                onclick={() => handleSelect(opt)}
-              >
-                <span class="menu-item-main">
-                  {#if opt.icon}
-                    <Icon name={opt.icon} size="sm" />
-                  {/if}
-                  <span class="menu-item-copy">
-                    <span class="menu-item-label">{opt.label}</span>
-                    {#if opt.hint}
-                      <span class="menu-item-hint">{opt.hint}</span>
-                    {/if}
-                  </span>
-                </span>
-                <span class="menu-item-end">
-                  {#if opt.detail}
-                    <span class="menu-item-detail tabular">{opt.detail}</span>
-                  {/if}
-                  {#if opt.checked}
-                    <span class="menu-item-check" aria-hidden="true">
-                      <Icon name="check" size="sm" />
-                    </span>
-                  {/if}
-                </span>
-              </button>
-            {/each}
+            {@render renderOptions(true)}
           </div>
         </div>
       </div>
@@ -294,46 +298,7 @@
         role={variant === 'select' ? 'listbox' : 'menu'}
         aria-label={ariaLabel}
       >
-        {#each options as opt, i (opt.value)}
-          {@const showGroup =
-            opt.group && (i === 0 || options[i - 1]?.group !== opt.group)}
-          {#if showGroup}
-            <div class="menu-group-label {i > 0 ? 'menu-group-label-spaced' : ''}">
-              {opt.group}
-            </div>
-          {/if}
-          <button
-            type="button"
-            role={variant === 'select' ? 'option' : 'menuitem'}
-            aria-selected={variant === 'select' ? Boolean(opt.checked) : undefined}
-            disabled={opt.disabled}
-            class="menu-item {opt.checked ? 'menu-item-checked' : ''} {focusIdx === i ? 'menu-item-focused' : ''}"
-            onclick={() => handleSelect(opt)}
-            onmouseenter={() => (focusIdx = i)}
-          >
-            <span class="menu-item-main">
-              {#if opt.icon}
-                <Icon name={opt.icon} size="sm" />
-              {/if}
-              <span class="menu-item-copy">
-                <span class="menu-item-label">{opt.label}</span>
-                {#if opt.hint}
-                  <span class="menu-item-hint">{opt.hint}</span>
-                {/if}
-              </span>
-            </span>
-            <span class="menu-item-end">
-              {#if opt.detail}
-                <span class="menu-item-detail tabular">{opt.detail}</span>
-              {/if}
-              {#if opt.checked}
-                <span class="menu-item-check" aria-hidden="true">
-                  <Icon name="check" size="sm" />
-                </span>
-              {/if}
-            </span>
-          </button>
-        {/each}
+        {@render renderOptions(false)}
       </div>
     {/if}
   {/if}

@@ -2,7 +2,10 @@
   import Icon from '../Icon.svelte';
   import {
     ApiError,
+    errorMessage,
+    extractSecretEntries,
     formatRelativePast,
+    formatSecretFieldValue,
     type ConfirmModalState,
     type ContentItemDetail,
     type PutSecretResponse,
@@ -78,28 +81,7 @@
     revealedSecret && revealedSecret.item_id === item.id ? revealedSecret : null,
   );
 
-  function formatSecretFieldValue(val: unknown): string {
-    if (val === null || val === undefined) return '';
-    if (typeof val === 'string') return val;
-    if (typeof val === 'number' || typeof val === 'boolean') return String(val);
-    try {
-      return JSON.stringify(val);
-    } catch {
-      return String(val);
-    }
-  }
-
-  const revealedEntries = $derived.by(() => {
-    if (!activeRevealed || !activeRevealed.data || typeof activeRevealed.data !== 'object') {
-      return [] as Array<{ key: string; value: string }>;
-    }
-    return Object.keys(activeRevealed.data)
-      .sort()
-      .map((key) => ({
-        key,
-        value: formatSecretFieldValue(activeRevealed.data[key]),
-      }));
-  });
+  const revealedEntries = $derived(extractSecretEntries(activeRevealed));
 
   async function loadVersions(targetId: string) {
     const seq = ++versionsSeq;
@@ -114,8 +96,7 @@
       latestVersion = res.latest_version ?? item.secret_version ?? null;
     } catch (err) {
       if (seq !== versionsSeq) return;
-      versionsError =
-        err instanceof Error ? err.message : 'Failed to load secret version history.';
+      versionsError = errorMessage(err, 'Failed to load secret version history.');
     } finally {
       if (seq === versionsSeq) versionsLoading = false;
     }
@@ -249,7 +230,7 @@
       if (err instanceof ApiError && err.status === 409) {
         void loadVersions(item.id);
       }
-      saveError = err instanceof Error ? err.message : 'Failed to save vault secret.';
+      saveError = errorMessage(err, 'Failed to save vault secret.');
     } finally {
       saving = false;
     }

@@ -130,96 +130,50 @@
     </div>
   </section>
 {:else if section === 'ai'}
+  {#snippet aiActions()}
+    <button type="button" class="btn btn-sm" disabled={loading} onclick={onRefresh}>
+      <Icon name="refresh" size="sm" />
+      <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
+    </button>
+    {#if data && data.mcp_sessions.length > 1}
+      <button
+        type="button"
+        class="btn btn-sm btn-danger"
+        disabled={revokingAll || revokingSessionId !== null}
+        onclick={() => onRequestRevokeAll(data.mcp_sessions.length)}
+      >
+        <span>{revokingAll ? 'Revoking...' : 'Revoke all'}</span>
+      </button>
+    {/if}
+  {/snippet}
+
   <div class="settings-d2-pane-head">
     <div class="settings-d2-pane-copy">
       <h1>AI Clients</h1>
       <p class="settings-d2-pane-sub">Connect Claude, ChatGPT, or Grok over OAuth PKCE MCP.</p>
     </div>
     {#if data}
-      <div class="section-head-actions">
-        <button
-          type="button"
-          class="btn btn-sm"
-          disabled={loading}
-          onclick={onRefresh}
-        >
-          <Icon name="refresh" size="sm" />
-          <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
-        </button>
-        {#if data.mcp_sessions.length > 1}
-          <button
-            type="button"
-            class="btn btn-sm btn-danger"
-            disabled={revokingAll || revokingSessionId !== null}
-            onclick={() => onRequestRevokeAll(data.mcp_sessions.length)}
-          >
-            <span>{revokingAll ? 'Revoking...' : 'Revoke all'}</span>
-          </button>
-        {/if}
-      </div>
+      <div class="section-head-actions">{@render aiActions()}</div>
     {/if}
   </div>
 
   {#if loading && !data}
     <div class="loading-box" role="status">Loading connected AI clients...</div>
   {:else if error && !data}
-    <div class="surface-box surface-pad">
-      <div class="flash flash-err" role="alert">
-        <span class="flash-content">
-          <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-          <span>{error}</span>
-        </span>
-      </div>
-      <button type="button" class="btn btn-primary" onclick={onRefresh}>
-        <Icon name="refresh" size="sm" />
-        <span>Retry</span>
-      </button>
-    </div>
+    {@render errorRetryBox()}
   {:else if data}
     {#if error}
-      <div class="flash flash-err" role="alert">
-        <span class="flash-content">
-          <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-          <span>{error}</span>
-        </span>
-      </div>
+      {@render errorFlashBanner()}
     {/if}
 
-    <div class="settings-mobile-actions-bar">
-      <button
-        type="button"
-        class="btn btn-sm"
-        disabled={loading}
-        onclick={onRefresh}
-      >
-        <Icon name="refresh" size="sm" />
-        <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
-      </button>
-      {#if data.mcp_sessions.length > 1}
-        <button
-          type="button"
-          class="btn btn-sm btn-danger"
-          disabled={revokingAll || revokingSessionId !== null}
-          onclick={() => onRequestRevokeAll(data.mcp_sessions.length)}
-        >
-          <span>{revokingAll ? 'Revoking...' : 'Revoke all'}</span>
-        </button>
-      {/if}
-    </div>
+    <div class="settings-mobile-actions-bar">{@render aiActions()}</div>
 
     <div class="endpoint-bar">
       <div class="endpoint-copy">
         <span class="endpoint-label">MCP Endpoint</span>
         <code class="endpoint-url">{data.mcp_url}</code>
       </div>
-      <button
-        type="button"
-        class="btn btn-sm {copiedKey === 'mcp_url' ? 'btn-active-subtle' : ''}"
-        onclick={() => handleCopy('mcp_url', data.mcp_url)}
-      >
-        <Icon name={copiedKey === 'mcp_url' ? 'check' : 'copy'} size="sm" />
-        <span>{copiedKey === 'mcp_url' ? 'Copied' : 'Copy'}</span>
-      </button>
+      {@render copyButton('mcp_url', data.mcp_url)}
     </div>
 
     <div class="surface-box">
@@ -263,12 +217,7 @@
     </div>
     {#if data}
       <div class="section-head-actions">
-        <button
-          type="button"
-          class="btn btn-sm"
-          disabled={loading}
-          onclick={onRefresh}
-        >
+        <button type="button" class="btn btn-sm" disabled={loading} onclick={onRefresh}>
           <Icon name="refresh" size="sm" />
           <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
         </button>
@@ -279,26 +228,10 @@
   {#if loading && !data}
     <div class="loading-box" role="status">Loading activity &amp; keys...</div>
   {:else if error && !data}
-    <div class="surface-box surface-pad">
-      <div class="flash flash-err" role="alert">
-        <span class="flash-content">
-          <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-          <span>{error}</span>
-        </span>
-      </div>
-      <button type="button" class="btn btn-primary" onclick={onRefresh}>
-        <Icon name="refresh" size="sm" />
-        <span>Retry</span>
-      </button>
-    </div>
+    {@render errorRetryBox()}
   {:else if data}
     {#if error}
-      <div class="flash flash-err" role="alert">
-        <span class="flash-content">
-          <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-          <span>{error}</span>
-        </span>
-      </div>
+      {@render errorFlashBanner()}
     {/if}
 
     {#if sourcesEnabled || recentEntries.length > 0}
@@ -306,34 +239,20 @@
         <div class="section-head">
           <h2>Recent Activity</h2>
           <div class="filter-chips" role="group" aria-label="Filter activity">
-            <button
-              type="button"
-              class="filter-chip {auditFilter === 'all' ? 'filter-chip-active' : ''}"
-              onclick={() => onAuditFilterChange('all')}
-            >
-              <span>All</span>
-            </button>
-            <button
-              type="button"
-              class="filter-chip {auditFilter === 'auth' ? 'filter-chip-active' : ''}"
-              onclick={() => onAuditFilterChange('auth')}
-            >
-              <span>Auth</span>
-            </button>
-            <button
-              type="button"
-              class="filter-chip {auditFilter === 'sources' ? 'filter-chip-active' : ''}"
-              onclick={() => onAuditFilterChange('sources')}
-            >
-              <span>Connectors</span>
-            </button>
-            <button
-              type="button"
-              class="filter-chip {auditFilter === 'errors' ? 'filter-chip-active' : ''}"
-              onclick={() => onAuditFilterChange('errors')}
-            >
-              <span>Errors</span>
-            </button>
+            {#each [
+              ['all', 'All'],
+              ['auth', 'Auth'],
+              ['sources', 'Connectors'],
+              ['errors', 'Errors'],
+            ] as const as [filterId, filterLabel]}
+              <button
+                type="button"
+                class="filter-chip {auditFilter === filterId ? 'filter-chip-active' : ''}"
+                onclick={() => onAuditFilterChange(filterId)}
+              >
+                <span>{filterLabel}</span>
+              </button>
+            {/each}
           </div>
         </div>
 
@@ -387,14 +306,7 @@
             </div>
             <code class="row-sub mono-wrap">{data.keys.jwt_kid}</code>
           </div>
-          <button
-            type="button"
-            class="btn btn-sm {copiedKey === 'jwt_kid' ? 'btn-active-subtle' : ''}"
-            onclick={() => handleCopy('jwt_kid', data.keys.jwt_kid)}
-          >
-            <Icon name={copiedKey === 'jwt_kid' ? 'check' : 'copy'} size="sm" />
-            <span>{copiedKey === 'jwt_kid' ? 'Copied' : 'Copy'}</span>
-          </button>
+          {@render copyButton('jwt_kid', data.keys.jwt_kid)}
         </div>
 
         {#if data.keys.enc_key_id}
@@ -406,14 +318,7 @@
               </div>
               <code class="row-sub mono-wrap">{data.keys.enc_key_id}</code>
             </div>
-            <button
-              type="button"
-              class="btn btn-sm {copiedKey === 'enc_key_id' ? 'btn-active-subtle' : ''}"
-              onclick={() => handleCopy('enc_key_id', data.keys.enc_key_id ?? '')}
-            >
-              <Icon name={copiedKey === 'enc_key_id' ? 'check' : 'copy'} size="sm" />
-              <span>{copiedKey === 'enc_key_id' ? 'Copied' : 'Copy'}</span>
-            </button>
+            {@render copyButton('enc_key_id', data.keys.enc_key_id ?? '')}
           </div>
         {/if}
       </div>
@@ -438,14 +343,7 @@
               <span class="detail-label">Identity Provider Subject (sub)</span>
               <code class="mono-wrap">{data.oidc_subject}</code>
             </div>
-            <button
-              type="button"
-              class="btn btn-sm {copiedKey === 'oidc_subject' ? 'btn-active-subtle' : ''}"
-              onclick={() => handleCopy('oidc_subject', data.oidc_subject)}
-            >
-              <Icon name={copiedKey === 'oidc_subject' ? 'check' : 'copy'} size="sm" />
-              <span>{copiedKey === 'oidc_subject' ? 'Copied' : 'Copy'}</span>
-            </button>
+            {@render copyButton('oidc_subject', data.oidc_subject)}
           </div>
 
           <div class="detail-row">
@@ -453,17 +351,40 @@
               <span class="detail-label">Active Web Session (jti)</span>
               <code class="mono-wrap">{data.keys.session_jti}</code>
             </div>
-            <button
-              type="button"
-              class="btn btn-sm {copiedKey === 'session_jti' ? 'btn-active-subtle' : ''}"
-              onclick={() => handleCopy('session_jti', data.keys.session_jti)}
-            >
-              <Icon name={copiedKey === 'session_jti' ? 'check' : 'copy'} size="sm" />
-              <span>{copiedKey === 'session_jti' ? 'Copied' : 'Copy'}</span>
-            </button>
+            {@render copyButton('session_jti', data.keys.session_jti)}
           </div>
         </div>
       </details>
     </section>
   {/if}
 {/if}
+
+{#snippet errorFlashBanner()}
+  <div class="flash flash-err" role="alert">
+    <span class="flash-content">
+      <span class="flash-icon"><Icon name="alert" size="sm" /></span>
+      <span>{error}</span>
+    </span>
+  </div>
+{/snippet}
+
+{#snippet errorRetryBox()}
+  <div class="surface-box surface-pad">
+    {@render errorFlashBanner()}
+    <button type="button" class="btn btn-primary" onclick={onRefresh}>
+      <Icon name="refresh" size="sm" />
+      <span>Retry</span>
+    </button>
+  </div>
+{/snippet}
+
+{#snippet copyButton(key: string, value: string)}
+  <button
+    type="button"
+    class="btn btn-sm {copiedKey === key ? 'btn-active-subtle' : ''}"
+    onclick={() => handleCopy(key, value)}
+  >
+    <Icon name={copiedKey === key ? 'check' : 'copy'} size="sm" />
+    <span>{copiedKey === key ? 'Copied' : 'Copy'}</span>
+  </button>
+{/snippet}

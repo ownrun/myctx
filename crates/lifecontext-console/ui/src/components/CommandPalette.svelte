@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import Icon, { type IconName } from '../Icon.svelte';
   import {
+    errorMessage,
     cleanBrowseSnippet,
     formatRelativePast,
     isEmailItem,
@@ -136,8 +137,7 @@
       activeIndex = 0;
     } catch (err) {
       if (seq !== fetchSeq) return;
-      searchError =
-        err instanceof Error ? err.message : 'Search failed.';
+      searchError = errorMessage(err, 'Search failed.');
       results = [];
     } finally {
       if (seq === fetchSeq) searching = false;
@@ -549,27 +549,6 @@
                 <span class="palette-when tabular">{entry.detail}</span>
               {/if}
             </button>
-          {:else if entry.kind === 'search-email'}
-            <button
-              type="button"
-              role="option"
-              aria-selected={idx === activeIndex}
-              class="palette-row palette-row-search-all {idx === activeIndex ? 'palette-row-active' : ''}"
-              onmouseenter={() => (activeIndex = idx)}
-              onclick={() => executeEntry(entry)}
-            >
-              <span class="palette-nav-left">
-                <span class="palette-row-icon" aria-hidden="true">
-                  <Icon name="mail" size="sm" />
-                </span>
-                <span class="palette-nav-label">
-                  Search live email for "{entry.query}"
-                </span>
-              </span>
-              <span class="palette-row-icon" aria-hidden="true">
-                <Icon name="arrow-right" size="sm" />
-              </span>
-            </button>
           {:else}
             <button
               type="button"
@@ -581,10 +560,12 @@
             >
               <span class="palette-nav-left">
                 <span class="palette-row-icon" aria-hidden="true">
-                  <Icon name="search" size="sm" />
+                  <Icon name={entry.kind === 'search-email' ? 'mail' : 'search'} size="sm" />
                 </span>
                 <span class="palette-nav-label">
-                  Search all documents for "{entry.query}"
+                  {entry.kind === 'search-email'
+                    ? `Search live email for "${entry.query}"`
+                    : `Search all documents for "${entry.query}"`}
                 </span>
               </span>
               <span class="palette-row-icon" aria-hidden="true">

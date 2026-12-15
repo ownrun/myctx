@@ -3,6 +3,7 @@
   import Icon from '../Icon.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
   import {
+    errorMessage,
     cleanBrowseSnippet,
     formatRelativePast,
     isContentOriginFilter,
@@ -197,8 +198,7 @@
         bulkReason = '';
       }
     } catch (err) {
-      bulkError =
-        err instanceof Error ? err.message : 'Failed to archive selected items.';
+      bulkError = errorMessage(err, 'Failed to archive selected items.');
     }
   }
 
@@ -578,6 +578,50 @@
   }
 </script>
 
+{#snippet renderKeywordSearch(wrapClass: string, iconClass: string, inputClass: string)}
+  <div class={wrapClass}>
+    <span class={iconClass} aria-hidden="true">
+      <Icon name="filter" size="sm" />
+    </span>
+    <input
+      bind:this={searchInputEl}
+      type="text"
+      data-inline-filter="true"
+      class={inputClass}
+      value={inputValue}
+      onfocus={() => (keywordFilterOpen = true)}
+      oninput={handleSearchInput}
+      onkeydown={handleSearchKeydown}
+      onblur={handleSearchBlur}
+      placeholder={filterPlaceholder}
+      aria-label={filterPlaceholder}
+    />
+    <button
+      type="button"
+      class="search-clear"
+      aria-label={inputValue.length > 0 ? 'Clear keyword filter' : 'Close keyword filter'}
+      onmousedown={(e) => e.preventDefault()}
+      onclick={clearSearch}
+    >
+      <Icon name="close" size="sm" />
+    </button>
+  </div>
+{/snippet}
+
+{#snippet renderSelectToggle(extraClass: string)}
+  {#if hasSelectableItems || selectMode}
+    <button
+      type="button"
+      class="btn btn-sm {extraClass} {selectMode ? 'btn-active-subtle' : ''}"
+      aria-pressed={selectMode}
+      disabled={bulkArchiving}
+      onclick={enterOrExitSelectMode}
+    >
+      {selectMode ? 'Cancel' : 'Select'}
+    </button>
+  {/if}
+{/snippet}
+
 <div class="collection-view">
   {#if isDesktopRail}
     <div class="canvas-topbar">
@@ -622,33 +666,7 @@
 
         <div class="canvas-topbar-right">
           {#if showKeywordInput}
-            <div class="topbar-search-wrap topbar-filter-wrap">
-              <span class="topbar-search-icon" aria-hidden="true">
-                <Icon name="filter" size="sm" />
-              </span>
-              <input
-                bind:this={searchInputEl}
-                type="text"
-                data-inline-filter="true"
-                class="topbar-search-input"
-                value={inputValue}
-                onfocus={() => (keywordFilterOpen = true)}
-                oninput={handleSearchInput}
-                onkeydown={handleSearchKeydown}
-                onblur={handleSearchBlur}
-                placeholder={filterPlaceholder}
-                aria-label={filterPlaceholder}
-              />
-              <button
-                type="button"
-                class="search-clear"
-                aria-label={inputValue.length > 0 ? 'Clear keyword filter' : 'Close keyword filter'}
-                onmousedown={(e) => e.preventDefault()}
-                onclick={clearSearch}
-              >
-                <Icon name="close" size="sm" />
-              </button>
-            </div>
+            {@render renderKeywordSearch('topbar-search-wrap topbar-filter-wrap', 'topbar-search-icon', 'topbar-search-input')}
           {/if}
 
           <DropdownMenu
@@ -663,17 +681,7 @@
             onSelect={handleFilterMenuSelect}
           />
 
-          {#if hasSelectableItems || selectMode}
-            <button
-              type="button"
-              class="btn btn-sm {selectMode ? 'btn-active-subtle' : ''}"
-              aria-pressed={selectMode}
-              disabled={bulkArchiving}
-              onclick={enterOrExitSelectMode}
-            >
-              {selectMode ? 'Cancel' : 'Select'}
-            </button>
-          {/if}
+          {@render renderSelectToggle('')}
         </div>
       </div>
     </div>
@@ -707,46 +715,11 @@
             }}
           />
 
-          {#if hasSelectableItems || selectMode}
-            <button
-              type="button"
-              class="btn btn-sm collection-select-btn {selectMode ? 'btn-active-subtle' : ''}"
-              aria-pressed={selectMode}
-              disabled={bulkArchiving}
-              onclick={enterOrExitSelectMode}
-            >
-              {selectMode ? 'Cancel' : 'Select'}
-            </button>
-          {/if}
+          {@render renderSelectToggle('collection-select-btn')}
         </div>
 
         {#if showKeywordInput}
-          <div class="collection-search-wrap collection-keyword-row">
-            <span class="collection-search-icon" aria-hidden="true">
-              <Icon name="filter" size="sm" />
-            </span>
-            <input
-              bind:this={searchInputEl}
-              type="text"
-              data-inline-filter="true"
-              class="collection-search-input"
-              value={inputValue}
-              oninput={handleSearchInput}
-              onkeydown={handleSearchKeydown}
-              onblur={handleSearchBlur}
-              placeholder={filterPlaceholder}
-              aria-label={filterPlaceholder}
-            />
-            <button
-              type="button"
-              class="search-clear"
-              aria-label={inputValue.length > 0 ? 'Clear keyword filter' : 'Close keyword filter'}
-              onmousedown={(e) => e.preventDefault()}
-              onclick={clearSearch}
-            >
-              <Icon name="close" size="sm" />
-            </button>
-          </div>
+          {@render renderKeywordSearch('collection-search-wrap collection-keyword-row', 'collection-search-icon', 'collection-search-input')}
         {/if}
       </div>
     {/if}

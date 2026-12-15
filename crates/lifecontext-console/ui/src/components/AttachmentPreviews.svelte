@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
   import {
+    errorMessage,
     copyValue,
     formatBytes,
     type ContentFile,
@@ -120,7 +121,7 @@
         textErrors = {
           ...textErrors,
           [file.id]:
-            err instanceof Error ? err.message : 'Unable to load text preview.',
+            errorMessage(err, 'Unable to load text preview.'),
         };
       } finally {
         if (gen === fetchGeneration) {
