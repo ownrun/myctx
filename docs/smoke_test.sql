@@ -2,61 +2,52 @@
 -- tamper-proof audit_log, vault redaction, auto-sha256, ON CONFLICT upsert, and
 -- multilingual/fuzzy context.search().
 --
--- Self-contained: creates temporary test roles (`smoke_alice`, `smoke_bob`) inside a
--- transaction and rolls everything back cleanly at the end (leaves ZERO data or roles behind).
+-- Self-contained: seeds temporary SQL users (`smoke_alice`, `smoke_bob`) inside a
+-- transaction using the static `lifecontext_vault` capability role and rolls everything
+-- back cleanly at the end (leaves ZERO data or roles behind).
 --
 -- Run as superuser `postgres` AFTER `cargo migrate`:
 --   psql -d context -v ON_ERROR_STOP=1 < docs/smoke_test.sql
 
 BEGIN;
 
--- Bootstrap temporary roles, grants & starter circle for this rolled-back test transaction
-CREATE ROLE smoke_alice NOLOGIN;
-CREATE ROLE smoke_bob   NOLOGIN;
+-- Ensure static roles & grants exist inside this rolled-back test transaction
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
+    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
+    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
+    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
+  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  PERFORM context.grant_static_roles();
+END $$;
 
-GRANT USAGE ON SCHEMA context, vault TO smoke_alice, smoke_bob;
-GRANT SELECT, INSERT, UPDATE ON context.items, context.circles, vault.secrets, vault.files TO smoke_alice, smoke_bob;
-GRANT SELECT, INSERT, UPDATE, DELETE ON
-  context.circle_members, context.item_members, context.item_circles
-TO smoke_alice, smoke_bob;
-GRANT SELECT ON
-  context.audit_log,
-  context.active_items,
-  context.catalog,
-  context.expiring_soon,
-  context.recent_changes,
-  context.item_versions,
-  vault.active_files,
-  vault.secret_versions
-TO smoke_alice, smoke_bob;
-GRANT EXECUTE ON FUNCTION
-  context.role_rank(TEXT),
-  context.my_circle_access(TEXT),
-  context.my_circle_access_any(TEXT),
-  context.my_circle_role(TEXT),
-  context.my_circle_member_exists(TEXT),
-  context.my_item_access(UUID),
-  context.my_item_access_name(UUID),
-  context.my_item_from_version(UUID),
-  context.my_secret_from_version(UUID),
-  context.my_item_added_at(UUID),
-  context.item_current_space(UUID),
-  context.my_circles()
-TO smoke_alice, smoke_bob;
-GRANT EXECUTE ON FUNCTION vault.log_secret_read(UUID, INTEGER, TEXT, TEXT[]) TO smoke_alice, smoke_bob;
+INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+VALUES
+  ('smoke_alice', 'Alice', TRUE, FALSE, TRUE),
+  ('smoke_bob',   'Bob',   TRUE, FALSE, TRUE);
 
 INSERT INTO context.circles (name, description, auto_co_own, created_by)
 VALUES ('family_test', 'Smoke test joint circle', TRUE, 'smoke_alice')
 ON CONFLICT (name) DO NOTHING;
 
-INSERT INTO context.circle_members (circle, member, role, invited_by)
+INSERT INTO context.circle_members (circle, user_id, role, invited_by)
 VALUES
-  ('family_test', 'smoke_alice', 'owner', 'smoke_alice'),
-  ('family_test', 'smoke_bob',   'owner', 'smoke_alice')
-ON CONFLICT (circle, member) DO NOTHING;
+  ('family_test', context.resolve_user_id('smoke_alice'), 'owner', 'smoke_alice'),
+  ('family_test', context.resolve_user_id('smoke_bob'),   'owner', 'smoke_alice')
+ON CONFLICT (circle, user_id) DO NOTHING;
 
 DO $$
 DECLARE
+  v_alice_uid      UUID := context.resolve_user_id('smoke_alice');
+  v_bob_uid        UUID := context.resolve_user_id('smoke_bob');
   v_alice_priv_id  UUID;
   v_bob_priv_id    UUID;
   v_fam_id         UUID;
@@ -74,9 +65,10 @@ DECLARE
   v_rls_blocked    BOOLEAN := FALSE;
 BEGIN
   -- 1. Act as smoke_alice
-  SET LOCAL ROLE smoke_alice;
-  PERFORM set_config('lifecontext.actor', 'smoke-test-alice', true);
-  PERFORM set_config('lifecontext.reason', 'initial seed', true);
+  SET LOCAL ROLE lifecontext_vault;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.actor', 'smoke-test-alice', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'initial seed', true);
 
   -- Insert a shared family passport + secret + file + personal note in space='smoke_alice'
   INSERT INTO context.items (space, tags, title, body, starts_on, ends_on)
@@ -197,9 +189,8 @@ BEGIN
   END IF;
 
   -- 2. Switch to smoke_bob: verify isolation + shared family access
-  RESET ROLE;
-  SET LOCAL ROLE smoke_bob;
-  PERFORM set_config('lifecontext.actor', 'smoke-test-bob', true);
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.actor', 'smoke-test-bob', true);
 
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_alice_priv_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: smoke_bob saw smoke_alice personal item'; END IF;
@@ -220,7 +211,7 @@ BEGIN
   END IF;
 
   -- smoke_bob edits shared family item -> audit_log records changed_by = 'smoke_bob'
-  PERFORM set_config('lifecontext.reason', 'updated note after trip', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'updated note after trip', true);
   UPDATE context.items SET body = body || E'\nUsed for Europe trip.' WHERE id = v_fam_id;
 
   SELECT changed_by INTO v_actor
@@ -249,8 +240,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: archived item still in active_items'; END IF;
 
   -- 3. Switch back to smoke_alice: verify isolation from smoke_bob's personal item
-  RESET ROLE;
-  SET LOCAL ROLE smoke_alice;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_bob_priv_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: smoke_alice saw smoke_bob personal item'; END IF;
 
@@ -260,8 +250,7 @@ BEGIN
   -- Promote personal -> shared circle (tests dynamic redaction for any circle)
   UPDATE context.items SET space = 'family_test' WHERE id = v_alice_priv_id;
 
-  RESET ROLE;
-  SET LOCAL ROLE smoke_bob;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_alice_priv_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: promoted item not visible to smoke_bob'; END IF;
 

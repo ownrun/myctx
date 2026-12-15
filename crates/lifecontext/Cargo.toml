@@ -3,14 +3,22 @@ name = "lifecontext"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Schema and sqlx migration maintenance CLI for the personal & family context PostgreSQL database"
+description = "Schema migration, bootstrap, and SQL user management CLI for lifecontext PostgreSQL"
 
 [dependencies]
 anyhow = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
 clap = { workspace = true }
 dotenvy = { workspace = true }
-sqlx = { workspace = true, features = ["migrate", "macros"] }
+lifecontext-core = { workspace = true, default-features = false }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true, features = ["migrate", "macros", "chrono", "uuid"] }
 tokio = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
 rstest = { workspace = true }

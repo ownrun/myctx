@@ -834,6 +834,10 @@ rauthy_internal_url = "http://127.0.0.1:8085"
             ),
             oauth_signing_key_pem: SecretString::from(pem.clone()),
             oauth_signing_key_path: None,
+            oidc_client_secret: None,
+            oidc_client_secret_path: None,
+            oidc_client_secrets: Default::default(),
+            oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
         };
@@ -884,6 +888,10 @@ enabled = true
             ),
             oauth_signing_key_pem: SecretString::from(pem),
             oauth_signing_key_path: None,
+            oidc_client_secret: None,
+            oidc_client_secret_path: None,
+            oidc_client_secrets: Default::default(),
+            oidc_client_secret_paths: Default::default(),
             sources_key: Some(SecretString::from("a5".repeat(32))),
             sources_key_path: None,
         };

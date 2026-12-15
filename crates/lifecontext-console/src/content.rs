@@ -13,6 +13,7 @@ use lifecontext_core::db::TxContext;
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::MAX_QUERY_CHARS;
 use lifecontext_core::types::parse_blob_sha256_uri;
+use lifecontext_core::validated::{AuditReason, LinkRelation, ShortDescription};
 use lifecontext_files::routes::{DOWNLOAD_CHUNK_BYTES, PermitStream};
 use lifecontext_files::security::{
     ParsedRange, build_content_disposition, is_inline_preview_allowed, parse_byte_range, sniff_mime,
@@ -51,13 +52,14 @@ const MAX_DETAIL_FILES: i64 = 50;
 const MAX_TEXT_PREVIEW_BYTES: usize = 65_536;
 const MAX_VERSIONS_LIST_LIMIT: i64 = 100;
 const MAX_ITEM_LINKS_PER_DIR: i64 = 50;
-const MAX_ITEM_LINK_RELATION_CHARS: usize = 32;
-const MAX_ITEM_LINK_NOTE_CHARS: usize = 500;
+#[cfg(test)]
+const MAX_ITEM_LINK_RELATION_CHARS: usize = lifecontext_core::validated::MAX_LINK_RELATION_CHARS;
+#[cfg(test)]
+const MAX_ITEM_LINK_NOTE_CHARS: usize = lifecontext_core::validated::MAX_SHORT_DESCRIPTION_CHARS;
 const MAX_RELATED_ITEMS: usize = 12;
 const MAX_PREDECESSOR_LIMIT: i64 = 5;
 const MAX_REFERENCE_LIMIT: i64 = 5;
 const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
-const MAX_MUTATION_REASON_CHARS: usize = 500;
 const MAX_BULK_ARCHIVE_IDS: usize = 100;
 const MAX_SECRET_VERSIONS_LIST_LIMIT: i64 = 50;
 const MAX_SECRET_KEYS: usize = 64;
@@ -1137,7 +1139,7 @@ pub(crate) async fn get_api_content_overview(
     };
 
     let tx_ctx = TxContext::read_only(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -1352,7 +1354,7 @@ pub(crate) async fn get_api_content_items(
     };
 
     let tx_ctx = TxContext::read_only(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -1891,7 +1893,7 @@ pub(crate) async fn get_api_content_item(
     };
 
     let tx_ctx = TxContext::read_only(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -1999,12 +2001,13 @@ pub(crate) async fn get_api_content_item(
                     };
 
                 let members: Vec<ItemMemberAccess> = sqlx::query(
-                    "SELECT member, role, from_version
-                     FROM context.item_members
-                     WHERE item_id = $1::uuid
+                    "SELECT u.username AS member, im.role, im.from_version
+                     FROM context.item_members im
+                     JOIN context.user_directory u ON u.id = im.user_id
+                     WHERE im.item_id = $1::uuid
                      ORDER BY
-                       CASE role WHEN 'owner' THEN 1 WHEN 'write' THEN 2 ELSE 3 END,
-                       member ASC",
+                       CASE im.role WHEN 'owner' THEN 1 WHEN 'write' THEN 2 ELSE 3 END,
+                       u.username ASC",
                 )
                 .bind(item_id)
                 .fetch_all(&mut **tx)
@@ -2178,7 +2181,7 @@ pub(crate) async fn get_api_content_file(
     };
 
     let tx_ctx = TxContext::read_only(
-        session.db_role.clone(),
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -2377,7 +2380,7 @@ pub(crate) async fn get_api_content_file(
         };
 
         let file_tx_ctx = TxContext::read_only(
-            session.db_role.clone(),
+            session.user_id,
             AUDIT_ACTOR_UI.to_string(),
             state.pools.file_statement_timeout_ms(),
         );
@@ -2455,7 +2458,7 @@ pub(crate) async fn get_api_content_file_text(
     };
 
     let tx_ctx = TxContext::read_only(
-        session.db_role.clone(),
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -2552,7 +2555,7 @@ pub(crate) async fn get_api_content_file_text(
         }
     } else {
         let file_tx_ctx = TxContext::read_only(
-            session.db_role.clone(),
+            session.user_id,
             AUDIT_ACTOR_UI.to_string(),
             state.pools.file_statement_timeout_ms(),
         );
@@ -2631,7 +2634,7 @@ pub(crate) async fn get_api_content_item_versions(
     };
 
     let tx_ctx = TxContext::read_only(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -2753,7 +2756,7 @@ pub(crate) async fn get_api_content_item_version(
     };
 
     let tx_ctx = TxContext::read_only(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -2865,7 +2868,7 @@ pub(crate) async fn get_api_content_item_relations(
     };
 
     let tx_ctx = TxContext::read_only(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -2895,10 +2898,11 @@ pub(crate) async fn get_api_content_item_relations(
 
                 // Strictly omit `from_secret_version` from ACL queries.
                 let member_rows = sqlx::query(
-                    "SELECT member, role, from_version
-                     FROM context.item_members
-                     WHERE item_id = $1::uuid
-                     ORDER BY role, member",
+                    "SELECT u.username AS member, im.role, im.from_version
+                     FROM context.item_members im
+                     JOIN context.user_directory u ON u.id = im.user_id
+                     WHERE im.item_id = $1::uuid
+                     ORDER BY im.role, u.username",
                 )
                 .bind(item_id)
                 .fetch_all(&mut **tx)
@@ -3218,22 +3222,9 @@ fn access_level_str(level: i16) -> &'static str {
 }
 
 fn validate_mutation_reason(raw: Option<&str>, default: &'static str) -> Result<String, String> {
-    let Some(s) = raw else {
-        return Ok(default.to_string());
-    };
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Ok(default.to_string());
-    }
-    if trimmed.chars().count() > MAX_MUTATION_REASON_CHARS {
-        return Err(format!(
-            "Reason exceeds maximum length of {MAX_MUTATION_REASON_CHARS} characters."
-        ));
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err("Reason must not contain control characters.".to_string());
-    }
-    Ok(trimmed.to_string())
+    AuditReason::parse_or_default(raw, default)
+        .map(AuditReason::into_inner)
+        .map_err(|e| e.to_string())
 }
 
 fn validate_bulk_archive_ids(ids: &[Uuid]) -> Result<Vec<Uuid>, String> {
@@ -3289,7 +3280,7 @@ pub(crate) async fn post_api_content_item_archive(
     };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -3413,7 +3404,7 @@ pub(crate) async fn post_api_content_item_restore(
     };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -3544,7 +3535,7 @@ pub(crate) async fn post_api_content_bulk_archive(
         };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -3675,7 +3666,7 @@ pub(crate) async fn post_api_content_item_secret_reveal(
     };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -3925,7 +3916,7 @@ pub(crate) async fn get_api_content_item_secret_versions(
     };
 
     let tx_ctx = TxContext::read_only(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -4066,7 +4057,7 @@ pub(crate) async fn put_api_content_item_secret(
     };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -4258,41 +4249,18 @@ enum ItemLinkDirection {
 }
 
 fn normalize_item_link_relation(raw: &str) -> Result<String, String> {
-    let norm = raw.trim().to_ascii_lowercase();
-    if norm.is_empty() || norm.len() > MAX_ITEM_LINK_RELATION_CHARS {
-        return Err(format!(
-            "Invalid `relation`: must be 1..={MAX_ITEM_LINK_RELATION_CHARS} characters matching `^[a-z][a-z0-9_]*$` (e.g. `part_of`, `evidence_for`, `supersedes`, `related_to`)."
-        ));
-    }
-    let mut chars = norm.chars();
-    let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase());
-    let rest_ok = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    if !first_ok || !rest_ok {
-        return Err(
-            "Invalid `relation`: must start with a lowercase letter and contain only a-z, 0-9, or `_` (e.g. `part_of`, `evidence_for`, `supersedes`, `related_to`)."
-                .to_string(),
-        );
-    }
-    Ok(norm)
+    LinkRelation::try_new(raw)
+        .map(LinkRelation::into_inner)
+        .map_err(|e| e.to_string())
 }
 
 fn validate_item_link_note(raw: Option<&str>) -> Result<String, String> {
-    let Some(s) = raw else {
-        return Ok(String::new());
-    };
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Ok(String::new());
+    match raw {
+        None => Ok(String::new()),
+        Some(s) => ShortDescription::try_new(s)
+            .map(ShortDescription::into_inner)
+            .map_err(|e| e.to_string()),
     }
-    if trimmed.chars().count() > MAX_ITEM_LINK_NOTE_CHARS {
-        return Err(format!(
-            "Link note exceeds maximum length of {MAX_ITEM_LINK_NOTE_CHARS} characters."
-        ));
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err("Link note must not contain control characters.".to_string());
-    }
-    Ok(trimmed.to_string())
 }
 
 fn parse_item_link_direction(raw: Option<&str>) -> Result<ItemLinkDirection, String> {
@@ -4399,7 +4367,7 @@ pub(crate) async fn post_api_content_item_link(
     };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(validated.reason),
         state.pools.default_statement_timeout_ms(),
@@ -4549,7 +4517,7 @@ pub(crate) async fn delete_api_content_item_link(
     };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(validated.reason),
         state.pools.default_statement_timeout_ms(),

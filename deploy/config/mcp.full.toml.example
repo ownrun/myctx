@@ -8,10 +8,14 @@
 # (see `deploy/config/mcp.env.example`).
 
 [server]
-# Bind strictly to loopback or a private mesh interface (e.g. "100.64.0.10:8090"); never 0.0.0.0.
+# On a host, bind strictly to loopback ("127.0.0.1:8090") or a private mesh interface (e.g. "100.64.0.10:8090").
+# Inside a Docker bridge container, use "0.0.0.0:8090" behind a loopback host port map ("127.0.0.1:8090:8090").
 bind_addr = "127.0.0.1:8090"
 # Canonical public HTTPS URL (no trailing slash). Must use https:// unless loopback.
 public_base_url = "https://ctx.example.com"
+# Writable 0700 state directory (holds auto-generated `oauth_ed25519.pem` if no key env var is set).
+# Can also be overridden via `LIFECONTEXT_STATE_DIR`.
+state_dir = "/var/lib/lifecontext"
 # Main pool + legacy BYTEA pool must total <= 20 (matching lifecontext_mcp CONNECTION LIMIT 20).
 db_max_connections = 8
 db_file_pool_connections = 2
@@ -27,11 +31,6 @@ file_request_timeout_secs = 120
 allow_secrets = true
 
 [auth]
-# Public OIDC issuer URL (keeps existing passkey RP_ID intact; may remain Tailscale-only).
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-# Backend OIDC URL for token exchange & JWKS fetches (loopback avoids proxy/DNS hairpinning).
-rauthy_internal_url = "http://127.0.0.1:8085"
-rauthy_client_id = "lifecontext-mcp"
 # Broker-issued Ed25519 access token (60..=3600s) and rotating refresh token (300..=7776000s) TTLs.
 access_token_ttl_secs = 900
 refresh_token_ttl_secs = 2592000
@@ -62,6 +61,34 @@ extra_allowed_origins = [
 extra_dcr_hosts = [
   "oauth.new-ai.example",
 ]
+
+[auth.oidc]
+# Canonical public OIDC issuer URL (Discovery fetches `<issuer>/.well-known/openid-configuration`).
+# Supports Pocket ID, Authentik, Keycloak, Authelia, Rauthy, Google, or any standard OIDC provider
+# signing ID tokens with EdDSA, ES256, or RS256.
+# For multiple OIDC providers, replace `[auth.oidc]` fields with `[[auth.oidc.providers]]` entries
+# (see `deploy/config/multi-provider.toml.example`).
+issuer = "https://id.example.com"
+# Optional private/loopback URL for server-to-IdP calls (discovery, JWKS, token exchange).
+# Rewrites only (scheme, host, port) while preserving issuer path prefixes (e.g. /auth/v1, /realms/family).
+internal_url = "http://127.0.0.1:8085"
+# OIDC client ID registered with the upstream identity provider.
+# For confidential clients, supply the secret via LIFECONTEXT_OIDC_CLIENT_SECRET(_FILE) in env, never here.
+client_id = "lifecontext-mcp"
+# OIDC scopes requested during authorization (must include "openid").
+scopes = ["openid", "profile", "email"]
+# Forward Host, X-Forwarded-Proto, and X-Forwarded-For from `issuer` onto `internal_url`
+# (needed for Rauthy PROXY_MODE=true; leave false for most providers).
+forward_public_host = false
+# Human-readable IdP label shown on Web Console sign-in and invite buttons.
+display_name = "SSO"
+# Optional JIT auto-registration policy (invite-only by default; auto-provisioned users are NEVER admins).
+auto_provision = false
+auto_provision_vault = false
+auto_provision_circles = []
+allowed_emails = []
+allowed_email_domains = []
+require_email_verified = true
 
 # Optional static public PKCE clients (DCR works without defining [[auth.clients]]).
 [[auth.clients]]
@@ -115,3 +142,8 @@ max_sources_per_user = 20
 session_ttl_secs = 3600
 # Optional allowlist of private/LAN IMAP hostnames bypassing SSRF private-IP checks (empty by default).
 allowed_private_hosts = []
+
+[admin]
+# Set to false to disable `/api/admin/*` routes and hide `Settings -> People` in Web Console.
+# Operators can still manage users offline via `lifecontext-mcp users ...` as the `context` DB owner.
+web_ui_enabled = true

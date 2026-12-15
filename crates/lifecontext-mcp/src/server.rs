@@ -99,6 +99,15 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
             Duration::from_secs(30),
         ));
 
+    // 1b. Self-service invite confirmation & double-CSRF acceptance routes (`/invite/{token}`, `POST /invite/accept`).
+    let invite_routes = oauth::invite_router(oauth.clone())
+        .layer(DefaultBodyLimit::max(4 * 1024))
+        .layer(ConcurrencyLimitLayer::new(8))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(30),
+        ));
+
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
     let mcp_service = mcp::streamable_http_service(
         config.clone(),
@@ -177,6 +186,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
 
     let app = Router::new()
         .merge(oauth_routes)
+        .merge(invite_routes)
         .merge(mcp_routes)
         .merge(file_router)
         .merge(health_routes)
@@ -204,7 +214,8 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     Ok(app)
 }
 
-/// Redact capability and draft token path segments (`/f/<tok>`, `/f/<tok>/raw`, `/u/<tok>`, `/u/<tok>/raw`, `/api/draft/<tok>`, `/sources/api/draft/<tok>`)
+/// Redact capability, draft, and invite token path segments (`/f/<tok>`, `/f/<tok>/raw`, `/u/<tok>`,
+/// `/u/<tok>/raw`, `/api/draft/<tok>`, `/sources/api/draft/<tok>`, `/invite/<tok>`)
 /// before writing structured logs. Query strings are never passed to this function or logged anywhere.
 pub fn redact_log_path(path: &str) -> &str {
     if let Some(rest) = path.strip_prefix("/f/") {
@@ -224,6 +235,9 @@ pub fn redact_log_path(path: &str) -> &str {
     }
     if path.starts_with("/sources/api/draft/") {
         return "/sources/api/draft/[REDACTED]";
+    }
+    if path.starts_with("/invite/") {
+        return "/invite/[REDACTED]";
     }
     path
 }
@@ -440,6 +454,10 @@ blob_dir = "{}"
             ),
             oauth_signing_key_pem: SecretString::from(pem),
             oauth_signing_key_path: None,
+            oidc_client_secret: None,
+            oidc_client_secret_path: None,
+            oidc_client_secrets: Default::default(),
+            oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
         };
@@ -482,6 +500,8 @@ blob_dir = "{}"
         "/sources/api/draft/secret-draft-tok",
         "/sources/api/draft/[REDACTED]"
     )]
+    #[case::invite_token("/invite/secret-invite-tok", "/invite/[REDACTED]")]
+    #[case::invite_accept("/invite/accept", "/invite/[REDACTED]")]
     #[case::mcp_unchanged("/mcp", "/mcp")]
     #[case::healthz_unchanged("/healthz", "/healthz")]
     fn log_path_redaction_cases(#[case] raw: &str, #[case] expected: &str) {

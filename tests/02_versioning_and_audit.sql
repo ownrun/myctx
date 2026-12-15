@@ -3,47 +3,43 @@
 
 BEGIN;
 
-CREATE ROLE v_alice NOLOGIN;
-CREATE ROLE v_bob   NOLOGIN;
+-- Ensure static roles & grants exist inside this rolled-back test transaction
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
+    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
+    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
+    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
+  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  PERFORM context.grant_static_roles();
+END $$;
 
-GRANT USAGE ON SCHEMA context, vault TO v_alice, v_bob;
-GRANT SELECT, INSERT, UPDATE ON context.items, context.circles, vault.secrets, vault.files TO v_alice, v_bob;
-GRANT SELECT, INSERT, UPDATE, DELETE ON
-  context.circle_members, context.item_members, context.item_circles
-TO v_alice, v_bob;
-GRANT SELECT ON
-  context.audit_log, context.active_items, context.catalog,
-  context.expiring_soon, context.recent_changes, context.item_versions,
-  vault.active_files, vault.secret_versions
-TO v_alice, v_bob;
-GRANT EXECUTE ON FUNCTION
-  context.role_rank(TEXT),
-  context.my_circle_access(TEXT),
-  context.my_circle_access_any(TEXT),
-  context.my_circle_role(TEXT),
-  context.my_circle_member_exists(TEXT),
-  context.my_item_access(UUID),
-  context.my_item_access_name(UUID),
-  context.my_item_from_version(UUID),
-  context.my_secret_from_version(UUID),
-  context.my_item_added_at(UUID),
-  context.item_current_space(UUID),
-  context.my_circles()
-TO v_alice, v_bob;
-GRANT EXECUTE ON FUNCTION vault.log_secret_read(UUID, INTEGER, TEXT, TEXT[]) TO v_alice, v_bob;
+INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+VALUES
+  ('v_alice', 'Alice', TRUE, FALSE, TRUE),
+  ('v_bob',   'Bob',   TRUE, FALSE, TRUE);
 
 INSERT INTO context.circles (name, description, auto_co_own, created_by)
 VALUES ('v_family', 'Version test shared circle', FALSE, 'v_alice')
 ON CONFLICT (name) DO NOTHING;
 
-INSERT INTO context.circle_members (circle, member, role, invited_by)
+INSERT INTO context.circle_members (circle, user_id, role, invited_by)
 VALUES
-  ('v_family', 'v_alice', 'owner', 'v_alice'),
-  ('v_family', 'v_bob',   'write', 'v_alice')
-ON CONFLICT (circle, member) DO NOTHING;
+  ('v_family', context.resolve_user_id('v_alice'), 'owner', 'v_alice'),
+  ('v_family', context.resolve_user_id('v_bob'),   'write', 'v_alice')
+ON CONFLICT (circle, user_id) DO NOTHING;
 
 DO $$
 DECLARE
+  v_alice_uid     UUID := context.resolve_user_id('v_alice');
+  v_bob_uid       UUID := context.resolve_user_id('v_bob');
   v_id            UUID;
   v_file_id       UUID;
   v_ver           INTEGER;
@@ -58,9 +54,10 @@ DECLARE
   v_blocked       BOOLEAN;
   v_leaked        BOOLEAN;
 BEGIN
-  SET LOCAL ROLE v_alice;
-  PERFORM set_config('lifecontext.actor', 'ci-test-agent', true);
-  PERFORM set_config('lifecontext.reason', 'initial draft', true);
+  SET LOCAL ROLE lifecontext_vault;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.actor', 'ci-test-agent', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'initial draft', true);
 
   -- v1 insert with unnormalized tags + TIMESTAMPTZ starts_on/ends_on
   INSERT INTO context.items (space, title, body, tags, starts_on, ends_on)
@@ -91,7 +88,7 @@ BEGIN
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: optimistic lock matched stale version'; END IF;
 
-  PERFORM set_config('lifecontext.reason', 'added hotels', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'added hotels', true);
   UPDATE context.items
   SET body = E'Line 1: Flights\nLine 2: Hotels',
       created_by = 'spoofed',
@@ -119,7 +116,7 @@ BEGIN
   UPDATE context.items SET archived_at = now() WHERE id = v_id RETURNING version INTO v_ver;
   IF v_ver <> 4 THEN RAISE EXCEPTION 'FAIL: expected v4 on archive, got %', v_ver; END IF;
 
-  PERFORM set_config('lifecontext.reason', 'restore v1', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'restore v1', true);
   UPDATE context.items i
   SET title = v.title, body = v.body, tags = v.tags,
       starts_on = v.starts_on, ends_on = v.ends_on, archived_at = NULL
@@ -160,13 +157,13 @@ BEGIN
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: direct DELETE on audit_log allowed'; END IF;
 
   -- Vault secrets versioning & audit hygiene (no secret values logged in audit_log; full snapshots in vault.secret_versions)
-  PERFORM set_config('lifecontext.reason', 'initial secret', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'initial secret', true);
   INSERT INTO vault.secrets (item_id, data)
   VALUES (v_id, '{"ssn":"123-45-6789","pin":"9988"}'::jsonb)
   RETURNING version INTO v_ver;
   IF v_ver <> 1 THEN RAISE EXCEPTION 'FAIL: expected vault.secrets v1, got %', v_ver; END IF;
 
-  PERFORM set_config('lifecontext.reason', 'rotate pin', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'rotate pin', true);
   UPDATE vault.secrets
   SET data = '{"ssn":"123-45-6789","pin":"4455"}'::jsonb
   WHERE item_id = v_id
@@ -232,7 +229,7 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault.secrets UPDATE did not log exact changed key [pin]'; END IF;
 
   -- Secret read auditing via vault.log_secret_read() (key names only, zero secret values, space enforced)
-  PERFORM set_config('lifecontext.reason', 'populate tax form', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'populate tax form', true);
   PERFORM vault.log_secret_read(v_id, 2, 'v_alice', ARRAY['ssn', 'pin']);
 
   SELECT count(*) INTO v_cnt FROM context.audit_log
@@ -322,8 +319,7 @@ BEGIN
   -- v_family -> v_alice revokes v_bob's access (zero post-unshare leak!)
   UPDATE context.items SET space = 'v_family' WHERE id = v_id;
 
-  RESET ROLE;
-  SET LOCAL ROLE v_bob;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
 
   SELECT count(*) INTO v_cnt FROM context.audit_log
   WHERE item_id = v_id AND (old_data->>'redacted')::boolean = TRUE;
@@ -341,31 +337,27 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob could not read current v_family vault.secrets row'; END IF;
 
   -- Alice updates the secret while in v_family -> creates v3; bob sees ONLY v3
-  RESET ROLE;
-  SET LOCAL ROLE v_alice;
-  PERFORM set_config('lifecontext.reason', 'shared pin update', true);
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'shared pin update', true);
   UPDATE vault.secrets SET data = '{"ssn":"123-45-6789","pin":"7788"}'::jsonb WHERE item_id = v_id
   RETURNING version INTO v_ver;
   IF v_ver <> 3 THEN RAISE EXCEPTION 'FAIL: expected vault.secrets v3, got %', v_ver; END IF;
 
-  RESET ROLE;
-  SET LOCAL ROLE v_bob;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
   SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE item_id = v_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob should see only v3 in vault.secret_versions, got %', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE item_id = v_id AND version = 3 AND data->>'pin' = '7788';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob did not see v3 snapshot in vault.secret_versions'; END IF;
 
   -- Alice moves it back to v_alice: detaches v_family, redacts new_data in audit_log, AND immediately revokes bob's access!
-  RESET ROLE;
-  SET LOCAL ROLE v_alice;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
   UPDATE context.items SET space = 'v_alice', body = 'Now private again' WHERE id = v_id;
 
   SELECT count(*) INTO v_cnt FROM context.audit_log
   WHERE item_id = v_id AND (new_data->>'redacted')::boolean = TRUE AND new_data::text NOT LIKE '%Now private again%';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: circle->personal transition did not redact new_data'; END IF;
 
-  RESET ROLE;
-  SET LOCAL ROLE v_bob;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob still saw item after move back to v_alice'; END IF;
 

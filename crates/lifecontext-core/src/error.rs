@@ -5,6 +5,15 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::postgres::PgDatabaseError;
 
+use crate::validated::{
+    AllowedEmailError, AuditReasonError, BootstrapTtlMinutesError, CircleNameError,
+    DisplayNameError, EmailDomainError, ExternalKeyError, ImapFolderError, InviteTtlHoursError,
+    InviteTtlSecondsError, LinkRelationError, McpAuditReasonError, OidcIssuerError,
+    OidcProviderIdError, OidcSubjectError, Sha256HexError, ShortDescriptionError, SourceNameError,
+    SpaceNameError, StoredOidcIssuerError, TagError, UploadFilenameError, UserIdError,
+    UsernameError, ValidationError,
+};
+
 /// Machine-readable error codes returned inside MCP tool error JSON payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -16,6 +25,13 @@ pub enum McpErrorCode {
     OwnerAccessRequired,
     CannotModifyCoOwner,
     LastOwnerProtected,
+    AdminAccessRequired,
+    CannotModifyCoAdmin,
+    LastAdminProtected,
+    UserDisabled,
+    InviteInvalidOrExpired,
+    InviteLimitExceeded,
+    IdentityAlreadyLinked,
     VersionConflict,
     ItemArchived,
     ExternalKeyConflict,
@@ -48,6 +64,9 @@ pub enum AppError {
         message: String,
         details: Option<Value>,
     },
+
+    #[error(transparent)]
+    Validation(#[from] ValidationError),
 
     #[error("{0}")]
     BadRequest(String),
@@ -124,9 +143,31 @@ impl AppError {
                 let msg_lower = db_err.message().to_ascii_lowercase();
 
                 match code.as_ref() {
+                    // no_data_found (e.g. context.admin_update_user / revoke_user_sessions / admin_create_invite)
+                    "P0002" => {
+                        if detail == "user_not_found" {
+                            Self::tool(McpErrorCode::NotFound, "User not found.")
+                        } else {
+                            Self::tool(McpErrorCode::NotFound, "Resource not found.")
+                        }
+                    }
                     // insufficient_privilege (RLS WITH CHECK failure, trigger guard, or missing grant)
                     "42501" => {
-                        if detail == "cannot_modify_co_owner" {
+                        if detail == "admin_access_required" || detail == "admin_required" {
+                            Self::tool(
+                                McpErrorCode::AdminAccessRequired,
+                                "This action requires administrator privileges.",
+                            )
+                        } else if detail == "cannot_modify_co_admin"
+                            || detail == "cannot_modify_peer_admin"
+                        {
+                            Self::tool(
+                                McpErrorCode::CannotModifyCoAdmin,
+                                "Admins cannot demote, disable, rename, revoke vault access, invite linked accounts, or unlink identities of another admin.",
+                            )
+                        } else if detail == "user_disabled" {
+                            Self::tool(McpErrorCode::UserDisabled, "User account is disabled.")
+                        } else if detail == "cannot_modify_co_owner" {
                             Self::tool(
                                 McpErrorCode::CannotModifyCoOwner,
                                 "Owners cannot demote or remove another owner; an owner can only voluntarily self-deassign.",
@@ -136,13 +177,15 @@ impl AppError {
                                 McpErrorCode::OwnerAccessRequired,
                                 "This action requires owner access on the document or circle.",
                             )
-                        } else if schema == "vault"
+                        } else if detail == "vault_access_denied"
+                            || schema == "vault"
                             || table == "files"
                             || table == "secrets"
                             || msg_lower.contains("schema vault")
                             || msg_lower.contains("table \"files\"")
                             || msg_lower.contains("table \"secrets\"")
                             || msg_lower.contains("vault secret read audit")
+                            || msg_lower.contains("without vault access")
                         {
                             Self::tool(
                                 McpErrorCode::VaultAccessDenied,
@@ -170,7 +213,19 @@ impl AppError {
                     ),
                     // unique_violation
                     "23505" => {
-                        if constraint == "idx_items_external_key" {
+                        if detail == "identity_already_linked"
+                            || constraint == "user_identities_pkey"
+                        {
+                            Self::tool(
+                                McpErrorCode::IdentityAlreadyLinked,
+                                "This OIDC identity is already linked to another user account.",
+                            )
+                        } else if constraint == "users_pkey" || constraint == "users_username_key" {
+                            Self::tool(
+                                McpErrorCode::ExternalKeyConflict,
+                                "A user with this username already exists.",
+                            )
+                        } else if constraint == "idx_items_external_key" {
                             Self::tool(
                                 McpErrorCode::ExternalKeyConflict,
                                 "An active item with this external_key already exists in the target space.",
@@ -203,11 +258,35 @@ impl AppError {
                             Self::Conflict("Resource already exists.".to_string())
                         }
                     }
-                    // check_violation (including Iron Ownership triggers)
+                    // check_violation (including Iron Ownership and Iron Admin triggers)
                     "23514" => match detail {
                         "last_owner_protected" => Self::tool(
                             McpErrorCode::LastOwnerProtected,
                             "Cannot remove or demote the last owner; add another owner first.",
+                        ),
+                        "last_admin_protected" => Self::tool(
+                            McpErrorCode::LastAdminProtected,
+                            "Cannot demote or disable the last enabled admin; promote another admin first.",
+                        ),
+                        "username_conflicts_with_circle" => Self::tool(
+                            McpErrorCode::ExternalKeyConflict,
+                            "Username conflicts with an existing circle name.",
+                        ),
+                        "user_id_immutable" => Self::tool(
+                            McpErrorCode::InvalidInput,
+                            "User ID is immutable and cannot be changed.",
+                        ),
+                        "invite_invalid_or_expired"
+                        | "invite_not_found"
+                        | "invite_expired"
+                        | "invite_revoked"
+                        | "invite_already_redeemed" => Self::tool(
+                            McpErrorCode::InviteInvalidOrExpired,
+                            "Invite link is invalid, expired, revoked, or already redeemed.",
+                        ),
+                        "invite_limit_exceeded" => Self::tool(
+                            McpErrorCode::InviteLimitExceeded,
+                            "Active invite limit exceeded; revoke existing pending invites first.",
                         ),
                         "circle_archived" => Self::tool(
                             McpErrorCode::InvalidInput,
@@ -215,19 +294,18 @@ impl AppError {
                         ),
                         "circle_name_reserved" => Self::tool(
                             McpErrorCode::InvalidInput,
-                            "Circle name conflicts with an existing user role.",
+                            "Circle name conflicts with an existing user.",
                         ),
-                        "member_not_found" => Self::tool(
-                            McpErrorCode::InvalidInput,
-                            "Target member role does not exist.",
-                        ),
+                        "member_not_found" => {
+                            Self::tool(McpErrorCode::InvalidInput, "Target member does not exist.")
+                        }
                         _ => Self::tool(
                             McpErrorCode::InvalidInput,
                             "Input violated a database validation constraint (check space, circle, title, mime_type, or file size).",
                         ),
                     },
-                    // invalid_text_representation / invalid_datetime_format
-                    "22P02" | "22007" => Self::tool(
+                    // invalid_text_representation / invalid_datetime_format / invalid_parameter_value
+                    "22P02" | "22007" | "22023" => Self::tool(
                         McpErrorCode::InvalidInput,
                         "Malformed UUID, date, or parameter value.",
                     ),
@@ -269,6 +347,7 @@ impl AppError {
                 message,
                 details,
             } => (*code, message.clone(), details.clone()),
+            Self::Validation(err) => (McpErrorCode::InvalidInput, err.to_string(), None),
             Self::BadRequest(msg) | Self::UnprocessableEntity(msg) => {
                 (McpErrorCode::InvalidInput, msg.clone(), None)
             }
@@ -314,19 +393,27 @@ impl AppError {
                 | McpErrorCode::VaultAccessDenied
                 | McpErrorCode::WriteAccessDenied
                 | McpErrorCode::OwnerAccessRequired
-                | McpErrorCode::CannotModifyCoOwner => StatusCode::FORBIDDEN,
+                | McpErrorCode::CannotModifyCoOwner
+                | McpErrorCode::AdminAccessRequired
+                | McpErrorCode::CannotModifyCoAdmin
+                | McpErrorCode::UserDisabled => StatusCode::FORBIDDEN,
                 McpErrorCode::VersionConflict
                 | McpErrorCode::ItemArchived
                 | McpErrorCode::ExternalKeyConflict
                 | McpErrorCode::LastOwnerProtected
+                | McpErrorCode::LastAdminProtected
+                | McpErrorCode::InviteLimitExceeded
+                | McpErrorCode::IdentityAlreadyLinked
                 | McpErrorCode::SecretShareConfirmationRequired => StatusCode::CONFLICT,
-                McpErrorCode::InvalidInput => StatusCode::BAD_REQUEST,
+                McpErrorCode::InvalidInput | McpErrorCode::InviteInvalidOrExpired => {
+                    StatusCode::BAD_REQUEST
+                }
                 McpErrorCode::QueryTimeout | McpErrorCode::LockTimeout => {
                     StatusCode::SERVICE_UNAVAILABLE
                 }
                 McpErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
             },
-            Self::BadRequest(_) => StatusCode::BAD_REQUEST,
+            Self::Validation(_) | Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
@@ -348,6 +435,45 @@ impl From<sqlx::Error> for AppError {
         Self::from_sqlx(err)
     }
 }
+
+macro_rules! impl_from_validation_error {
+    ($($err:ty),* $(,)?) => {
+        $(
+            impl From<$err> for AppError {
+                fn from(err: $err) -> Self {
+                    Self::Validation(ValidationError::from(err))
+                }
+            }
+        )*
+    };
+}
+
+impl_from_validation_error!(
+    UserIdError,
+    UsernameError,
+    DisplayNameError,
+    OidcIssuerError,
+    StoredOidcIssuerError,
+    OidcSubjectError,
+    InviteTtlHoursError,
+    InviteTtlSecondsError,
+    BootstrapTtlMinutesError,
+    CircleNameError,
+    SpaceNameError,
+    TagError,
+    ExternalKeyError,
+    AuditReasonError,
+    McpAuditReasonError,
+    LinkRelationError,
+    ImapFolderError,
+    SourceNameError,
+    UploadFilenameError,
+    ShortDescriptionError,
+    Sha256HexError,
+    OidcProviderIdError,
+    EmailDomainError,
+    AllowedEmailError,
+);
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
@@ -395,6 +521,41 @@ mod tests {
                 "LAST_OWNER_PROTECTED",
                 StatusCode::CONFLICT,
             ),
+            (
+                McpErrorCode::AdminAccessRequired,
+                "ADMIN_ACCESS_REQUIRED",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                McpErrorCode::CannotModifyCoAdmin,
+                "CANNOT_MODIFY_CO_ADMIN",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                McpErrorCode::LastAdminProtected,
+                "LAST_ADMIN_PROTECTED",
+                StatusCode::CONFLICT,
+            ),
+            (
+                McpErrorCode::UserDisabled,
+                "USER_DISABLED",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                McpErrorCode::InviteInvalidOrExpired,
+                "INVITE_INVALID_OR_EXPIRED",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                McpErrorCode::InviteLimitExceeded,
+                "INVITE_LIMIT_EXCEEDED",
+                StatusCode::CONFLICT,
+            ),
+            (
+                McpErrorCode::IdentityAlreadyLinked,
+                "IDENTITY_ALREADY_LINKED",
+                StatusCode::CONFLICT,
+            ),
         ];
 
         for (code, wire_name, expected_status) in cases {
@@ -403,6 +564,16 @@ mod tests {
             let json = serde_json::to_value(err.mcp_error_payload())?;
             assert_eq!(json["error"]["code"].as_str(), Some(wire_name));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn validation_errors_map_to_bad_request_and_invalid_input() -> anyhow::Result<()> {
+        let err: AppError = UsernameError::Reserved("postgres".to_string()).into();
+        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+        let payload = err.mcp_error_payload();
+        assert_eq!(payload.error.code, McpErrorCode::InvalidInput);
+        assert!(payload.error.message.contains("postgres"));
         Ok(())
     }
 }

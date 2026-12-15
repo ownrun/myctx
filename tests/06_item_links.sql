@@ -4,36 +4,35 @@
 
 BEGIN;
 
-CREATE ROLE l_alice NOLOGIN;
-CREATE ROLE l_bob   NOLOGIN;
-CREATE ROLE l_carol NOLOGIN;
+-- Ensure static roles & grants exist inside this rolled-back test transaction
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
+    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
+    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
+    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
+  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  PERFORM context.grant_static_roles();
+END $$;
 
-GRANT USAGE ON SCHEMA context TO l_alice, l_bob, l_carol;
-GRANT SELECT, INSERT, UPDATE ON context.items, context.circles TO l_alice, l_bob, l_carol;
-GRANT SELECT, INSERT, UPDATE, DELETE ON
-  context.circle_members, context.item_members, context.item_circles, context.item_links
-TO l_alice, l_bob, l_carol;
-GRANT SELECT ON
-  context.audit_log, context.active_items, context.catalog,
-  context.expiring_soon, context.recent_changes, context.item_versions
-TO l_alice, l_bob, l_carol;
-GRANT EXECUTE ON FUNCTION
-  context.role_rank(TEXT),
-  context.my_circle_access(TEXT),
-  context.my_circle_access_any(TEXT),
-  context.my_circle_role(TEXT),
-  context.my_circle_member_exists(TEXT),
-  context.my_item_access(UUID),
-  context.my_item_access_name(UUID),
-  context.my_item_from_version(UUID),
-  context.my_secret_from_version(UUID),
-  context.my_item_added_at(UUID),
-  context.item_current_space(UUID),
-  context.my_circles()
-TO l_alice, l_bob, l_carol;
+INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+VALUES
+  ('l_alice', 'Alice', FALSE, FALSE, TRUE),
+  ('l_bob',   'Bob',   FALSE, FALSE, TRUE),
+  ('l_carol', 'Carol', FALSE, FALSE, TRUE);
 
 DO $$
 DECLARE
+  v_alice_uid    UUID := context.resolve_user_id('l_alice');
+  v_bob_uid      UUID := context.resolve_user_id('l_bob');
+  v_carol_uid    UUID := context.resolve_user_id('l_carol');
   v_home_doc     UUID;
   v_home_doc2    UUID;
   v_priv_doc     UUID;
@@ -50,14 +49,15 @@ BEGIN
   -- ==========================================================================
   -- 1. Setup Circle & Documents
   -- ==========================================================================
-  SET LOCAL ROLE l_alice;
-  PERFORM set_config('lifecontext.actor', 'item-links-test', true);
-  PERFORM set_config('lifecontext.reason', 'setup item links test', true);
+  SET LOCAL ROLE lifecontext_user;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.actor', 'item-links-test', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'setup item links test', true);
 
   INSERT INTO context.circles (name, description, auto_co_own)
   VALUES ('l_home', 'Test joint circle', TRUE);
-  INSERT INTO context.circle_members (circle, member, role)
-  VALUES ('l_home', 'l_bob', 'owner');
+  INSERT INTO context.circle_members (circle, user_id, role)
+  VALUES ('l_home', v_bob_uid, 'owner');
 
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('l_home', 'Relocation Dossier', 'Master relocation dossier', ARRAY['relocation'])
@@ -75,8 +75,8 @@ BEGIN
   VALUES ('l_home', 'Passport 2026', 'Shared read-only with carol', ARRAY['passport'])
   RETURNING id INTO v_shared_ro;
 
-  INSERT INTO context.item_members (item_id, member, role)
-  VALUES (v_shared_ro, 'l_carol', 'read');
+  INSERT INTO context.item_members (item_id, user_id, role)
+  VALUES (v_shared_ro, v_carol_uid, 'read');
 
   -- ==========================================================================
   -- 2. Link / Normalization / Note Update / No-Op Audit Skip / Validation Guards
@@ -178,7 +178,7 @@ BEGIN
   END IF;
 
   -- Bob (co-owner of l_home, NO access to v_priv_doc) MUST see ONLY the shared-to-shared link
-  SET LOCAL ROLE l_bob;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
 
   SELECT COUNT(*) INTO v_cnt FROM context.item_links;
   IF v_cnt <> 1 THEN
@@ -210,9 +210,9 @@ BEGIN
   -- ==========================================================================
   -- 4. Read-Only Enforcement & Cross-Role Linking Semantics
   -- ==========================================================================
-  SET LOCAL ROLE l_carol;
-  PERFORM set_config('lifecontext.actor', 'item-links-test', true);
-  PERFORM set_config('lifecontext.reason', 'carol link checks', true);
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_carol_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.actor', 'item-links-test', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'carol link checks', true);
 
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('l_carol', 'Carol Renewed Passport', 'New passport record', ARRAY['passport'])
@@ -262,15 +262,15 @@ BEGIN
     RAISE EXCEPTION 'FAIL: user was allowed to link to inaccessible target v_priv_doc';
   END IF;
 
-  -- Alice attaches an outgoing link from v_shared_ro -> v_home_doc (carol has read on v_shared_ro only, not v_home_doc)
+  -- Alice attaches an outgoing link from v_shared_ro -> v_home_doc
   -- Share v_home_doc read-only with carol so carol can SEE the link, then verify carol CANNOT update/delete it!
-  SET LOCAL ROLE l_alice;
-  INSERT INTO context.item_members (item_id, member, role)
-  VALUES (v_home_doc, 'l_carol', 'read');
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  INSERT INTO context.item_members (item_id, user_id, role)
+  VALUES (v_home_doc, v_carol_uid, 'read');
   INSERT INTO context.item_links (from_id, to_id, relation, note)
   VALUES (v_shared_ro, v_home_doc, 'part_of', 'Included in dossier');
 
-  SET LOCAL ROLE l_carol;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_carol_uid::text, true);
   SELECT COUNT(*) INTO v_cnt
   FROM context.item_links
   WHERE from_id = v_shared_ro AND to_id = v_home_doc;

@@ -132,7 +132,7 @@ pub async fn orient(
     }
 
     let ctx = TxContext::read_only(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         deps.pools.default_statement_timeout_ms(),
     );
@@ -142,13 +142,15 @@ pub async fn orient(
             .with_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
                     let who = sqlx::query(
-                        "SELECT db_user, allowed_spaces, can_access_vault FROM context.whoami()",
+                        "SELECT user_id, username, allowed_spaces, can_access_vault
+                         FROM context.whoami()",
                     )
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
 
-                    let db_user: String = who.get("db_user");
+                    let _user_id: Option<Uuid> = who.get("user_id");
+                    let db_user: String = who.get("username");
                     let allowed_spaces: Vec<String> = who.get("allowed_spaces");
                     let can_access_vault: bool = who.get("can_access_vault");
 
@@ -161,9 +163,10 @@ pub async fn orient(
                     .map_err(AppError::from_sqlx)?;
 
                     let member_rows = sqlx::query(
-                        "SELECT circle, member, role
-                     FROM context.circle_members
-                     ORDER BY circle, member",
+                        "SELECT cm.circle, u.username AS member, cm.role
+                         FROM context.circle_members cm
+                         JOIN context.user_directory u ON u.id = cm.user_id
+                         ORDER BY cm.circle, u.username",
                     )
                     .fetch_all(&mut **tx)
                     .await
@@ -316,7 +319,7 @@ pub async fn orient(
             .await?;
 
     if deps.sources.as_ref().is_some_and(|s| s.sources_enabled()) {
-        let records = list_user_sources(deps.pools.main_pool(), auth.db_role.as_str()).await?;
+        let records = list_user_sources(deps.pools.main_pool(), auth.user_id).await?;
         let source_ids: Vec<Uuid> = records.iter().map(|s| s.id).collect();
         let mut stats_by_source = if source_ids.is_empty() {
             HashMap::new()
@@ -406,7 +409,7 @@ pub async fn search_items(
     let expiring_within_days = input.expiring_within_days;
 
     let ctx = TxContext::read_only(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         deps.pools.default_statement_timeout_ms(),
     );
@@ -627,7 +630,7 @@ pub async fn get_item(
     }
 
     let ctx = TxContext::read_only(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         deps.pools.default_statement_timeout_ms(),
     );
@@ -721,10 +724,11 @@ pub async fn get_item(
                 let can_access_vault: bool = row.get("can_access_vault");
 
                 let members: Vec<ItemMemberInfo> = sqlx::query(
-                    "SELECT member, role, from_version
-                     FROM context.item_members
-                     WHERE item_id = $1::uuid
-                     ORDER BY member",
+                    "SELECT u.username AS member, im.role, im.from_version
+                     FROM context.item_members im
+                     JOIN context.user_directory u ON u.id = im.user_id
+                     WHERE im.item_id = $1::uuid
+                     ORDER BY u.username",
                 )
                 .bind(item_id)
                 .fetch_all(&mut **tx)
@@ -1057,7 +1061,7 @@ pub async fn save_item(
     };
 
     let ctx = TxContext::read_write(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         Some(reason),
         deps.pools.default_statement_timeout_ms(),
@@ -1410,13 +1414,25 @@ pub async fn save_item(
                 // Apply optional create-only ACLs (`co_owners` and `circles`) strictly on new item creation.
                 if created {
                     for co_owner in &create_co_owners {
+                        let co_owner_id: Option<Uuid> =
+                            sqlx::query_scalar("SELECT context.resolve_user_id($1)")
+                                .bind(co_owner)
+                                .fetch_one(&mut **tx)
+                                .await
+                                .map_err(AppError::from_sqlx)?;
+                        let Some(co_owner_id) = co_owner_id else {
+                            return Err(AppError::tool(
+                                McpErrorCode::InvalidInput,
+                                format!("Co-owner `{co_owner}` does not exist or is disabled."),
+                            ));
+                        };
                         sqlx::query(
-                            "INSERT INTO context.item_members (item_id, member, role)
+                            "INSERT INTO context.item_members (item_id, user_id, role)
                              VALUES ($1::uuid, $2, 'owner')
-                             ON CONFLICT (item_id, member) DO NOTHING",
+                             ON CONFLICT (item_id, user_id) DO NOTHING",
                         )
                         .bind(item_id)
-                        .bind(co_owner)
+                        .bind(co_owner_id)
                         .execute(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -1558,7 +1574,7 @@ async fn move_item_space(
     let expected_version = input.expected_version;
 
     let ctx = TxContext::read_write(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         Some(reason),
         deps.pools.default_statement_timeout_ms(),
@@ -1758,7 +1774,7 @@ async fn archive_item(
     let reason = validate_reason(&input.reason)?;
 
     let ctx = TxContext::read_write(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         Some(reason),
         deps.pools.default_statement_timeout_ms(),
@@ -2136,7 +2152,7 @@ async fn restore_item(
     let opt_file_id = parse_opt_uuid(input.file_id.as_deref(), "file_id")?;
 
     let ctx = TxContext::read_write(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         Some(reason),
         deps.pools.default_statement_timeout_ms(),
@@ -2483,7 +2499,7 @@ pub async fn get_file(
     let want_inline = input.inline_image.unwrap_or(false);
 
     let ctx = TxContext::read_only(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         deps.pools.default_statement_timeout_ms(),
     );
@@ -2553,9 +2569,12 @@ pub async fn get_file(
 
     let (download_url, download_expires_at) = match storage {
         FileStorageKind::Blob | FileStorageKind::Inline => {
-            let (tok, exp) =
-                deps.caps
-                    .mint_download(file_id, auth.db_role.clone(), auth.actor.clone())?;
+            let (tok, exp) = deps.caps.mint_download(
+                file_id,
+                auth.user_id,
+                auth.db_role.clone(),
+                auth.actor.clone(),
+            )?;
             let url = format!("{}/f/{tok}", deps.config.server.public_base_url_trimmed());
             (Some(url), Some(exp))
         }
@@ -2605,7 +2624,7 @@ pub async fn get_file(
                 FileStorageKind::Inline => {
                     // Use dedicated 2-conn legacy BYTEA pool (`idle_timeout = 30s`)
                     let file_ctx = TxContext::read_only(
-                        auth.db_role.clone(),
+                        auth.user_id,
                         auth.actor.clone(),
                         deps.pools.file_statement_timeout_ms(),
                     );
@@ -2700,7 +2719,7 @@ pub async fn create_upload_link(
     let replace_file_id = parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
 
     let ctx = TxContext::read_only(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         deps.pools.default_statement_timeout_ms(),
     );
@@ -2802,6 +2821,7 @@ pub async fn create_upload_link(
         item_id,
         item_title: item_title.clone(),
         space: space.clone(),
+        user_id: auth.user_id,
         db_role: auth.db_role.clone(),
         actor: auth.actor.clone(),
         description,
@@ -2961,7 +2981,7 @@ pub async fn get_secret(
     };
 
     let ctx = TxContext::read_write(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         Some(reason),
         deps.pools.default_statement_timeout_ms(),
@@ -3190,7 +3210,7 @@ pub async fn set_secret(
     let merge = input.merge.unwrap_or(true);
 
     let ctx = TxContext::read_write(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         Some(reason),
         deps.pools.default_statement_timeout_ms(),
@@ -3553,7 +3573,7 @@ pub async fn search_sources(
     }
 
     if let Some(sid) = source_id {
-        let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), sid)
+        let src = get_user_source(deps.pools.main_pool(), auth.user_id, sid)
             .await?
             .ok_or_else(|| {
                 AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
@@ -3736,7 +3756,7 @@ pub async fn get_source_item(
         ));
     }
 
-    let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), source_id)
+    let src = get_user_source(deps.pools.main_pool(), auth.user_id, source_id)
         .await?
         .ok_or_else(|| {
             AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
@@ -3954,7 +3974,7 @@ pub async fn import_source_item(
     };
     let reason = validate_reason(&input.reason)?;
 
-    let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), source_id)
+    let src = get_user_source(deps.pools.main_pool(), auth.user_id, source_id)
         .await?
         .ok_or_else(|| {
             AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
@@ -4183,8 +4203,7 @@ pub async fn manage_source(
             }
             let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
             let existing = if let Some(id) = source_id {
-                let owned =
-                    get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), id).await?;
+                let owned = get_user_source(deps.pools.main_pool(), auth.user_id, id).await?;
                 match owned {
                     Some(src) => Some(src),
                     None => {
@@ -4316,10 +4335,11 @@ pub async fn manage_source(
                 ..Default::default()
             };
 
-            let (token, expires_at) = enabled.drafts.mint(auth.db_role.as_str(), draft);
+            let (token, expires_at) = enabled.drafts.mint(auth.user_id, draft);
             insert_audit_event(
                 deps.pools.main_pool(),
                 &AuditEvent {
+                    owner_user_id: Some(auth.user_id),
                     owner_role: auth.db_role.as_str(),
                     source_id,
                     action: SourceAuditAction::SourceDraftCreated,
@@ -4375,7 +4395,7 @@ pub async fn manage_source(
             })?;
             let source_id = parse_uuid(raw_id, "source_id")?;
 
-            let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), source_id)
+            let src = get_user_source(deps.pools.main_pool(), auth.user_id, source_id)
                 .await?
                 .ok_or_else(|| {
                     AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
@@ -4474,7 +4494,7 @@ pub async fn manage_source(
                 ));
             }
 
-            let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), source_id)
+            let src = get_user_source(deps.pools.main_pool(), auth.user_id, source_id)
                 .await?
                 .ok_or_else(|| {
                     AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
@@ -4534,6 +4554,7 @@ pub async fn manage_source(
             let (updated, _) = update_source_tx_with_options(
                 deps.pools.main_pool(),
                 enabled.sync.cipher(),
+                auth.user_id,
                 auth.db_role.as_str(),
                 source_id,
                 &new_name,
@@ -4548,7 +4569,7 @@ pub async fn manage_source(
                 AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
             })?;
 
-            enabled.sync.invalidate_feed_cache(auth.db_role.as_str());
+            enabled.sync.invalidate_feed_cache(auth.user_id);
             if updated.kind == SourceKind::Imap
                 && updated.enabled
                 && updated.config.sync_mode() == SyncMode::Auto
@@ -4607,7 +4628,7 @@ pub async fn manage_source(
                 })?;
 
             // Verify source ownership BEFORE key validation so cross-user probes return uniform NotFound.
-            let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), source_id)
+            let src = get_user_source(deps.pools.main_pool(), auth.user_id, source_id)
                 .await?
                 .ok_or_else(|| {
                     AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
@@ -4630,6 +4651,7 @@ pub async fn manage_source(
             if action == ManageSourceAction::Dismiss {
                 dismiss_triage_key_with_audit(
                     deps.pools.main_pool(),
+                    auth.user_id,
                     auth.db_role.as_str(),
                     source_id,
                     external_key,
@@ -4639,6 +4661,7 @@ pub async fn manage_source(
             } else {
                 let _ = undismiss_triage_key_with_audit(
                     deps.pools.main_pool(),
+                    auth.user_id,
                     auth.db_role.as_str(),
                     source_id,
                     external_key,
@@ -4671,10 +4694,11 @@ async fn load_circle_members(
     circle: &str,
 ) -> Result<Vec<CircleMemberSummary>, AppError> {
     let rows = sqlx::query(
-        "SELECT member, role
-         FROM context.circle_members
-         WHERE circle = $1
-         ORDER BY member",
+        "SELECT u.username AS member, cm.role
+         FROM context.circle_members cm
+         JOIN context.user_directory u ON u.id = cm.user_id
+         WHERE cm.circle = $1
+         ORDER BY u.username",
     )
     .bind(circle)
     .fetch_all(&mut **tx)
@@ -4696,6 +4720,7 @@ pub async fn manage_circle(
     input: ManageCircleInput,
 ) -> Result<CallToolResult, AppError> {
     let action = input.action;
+    let caller_user_id = auth.user_id;
     let caller_role = auth.db_role.as_str().to_string();
 
     if action == ManageCircleAction::List {
@@ -4714,17 +4739,17 @@ pub async fn manage_circle(
         let include_archived = input.include_archived.unwrap_or(true);
 
         let known_users: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT db_role
-             FROM mcp.users
+            "SELECT DISTINCT username
+             FROM mcp.users_ro
              WHERE enabled = TRUE
-             ORDER BY db_role ASC",
+             ORDER BY username ASC",
         )
         .fetch_all(deps.pools.main_pool())
         .await
         .map_err(AppError::from_sqlx)?;
 
         let ro_ctx = TxContext::read_only(
-            auth.db_role.clone(),
+            auth.user_id,
             auth.actor.clone(),
             deps.pools.default_statement_timeout_ms(),
         );
@@ -4747,7 +4772,7 @@ pub async fn manage_circle(
                             WHERE ic.circle = c.name AND i.archived_at IS NULL) AS item_count
                          FROM context.circles c
                          JOIN context.circle_members cm
-                           ON cm.circle = c.name AND cm.member = context.acting_role()
+                           ON cm.circle = c.name AND cm.user_id = context.acting_user_id()
                          WHERE ($1::boolean OR c.archived_at IS NULL)
                          ORDER BY (c.archived_at IS NOT NULL) ASC, c.name ASC",
                     )
@@ -4757,9 +4782,10 @@ pub async fn manage_circle(
                     .map_err(AppError::from_sqlx)?;
 
                     let member_rows = sqlx::query(
-                        "SELECT circle, member, role
-                         FROM context.circle_members
-                         ORDER BY circle, member",
+                        "SELECT cm.circle, u.username AS member, cm.role
+                         FROM context.circle_members cm
+                         JOIN context.user_directory u ON u.id = cm.user_id
+                         ORDER BY cm.circle, u.username",
                     )
                     .fetch_all(&mut **tx)
                     .await
@@ -4945,7 +4971,7 @@ pub async fn manage_circle(
     }
 
     let ctx = TxContext::read_write(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         Some(reason),
         deps.pools.default_statement_timeout_ms(),
@@ -5154,12 +5180,25 @@ pub async fn manage_circle(
                             ));
                         }
 
+                        let target_user_id: Option<Uuid> =
+                            sqlx::query_scalar("SELECT context.resolve_user_id($1)")
+                                .bind(&member)
+                                .fetch_one(&mut **tx)
+                                .await
+                                .map_err(AppError::from_sqlx)?;
+                        let Some(target_user_id) = target_user_id else {
+                            return Err(AppError::tool(
+                                McpErrorCode::InvalidInput,
+                                "Target member does not exist or is disabled.",
+                            ));
+                        };
+
                         sqlx::query(
-                            "INSERT INTO context.circle_members (circle, member, role)
+                            "INSERT INTO context.circle_members (circle, user_id, role)
                              VALUES ($1, $2, $3)",
                         )
                         .bind(&circle)
-                        .bind(&member)
+                        .bind(target_user_id)
                         .bind(new_role.as_str())
                         .execute(&mut **tx)
                         .await
@@ -5235,10 +5274,11 @@ pub async fn manage_circle(
                             ));
                         }
 
-                        let current_role: String = sqlx::query_scalar(
-                            "SELECT role
-                             FROM context.circle_members
-                             WHERE circle = $1 AND member = $2",
+                        let member_row = sqlx::query(
+                            "SELECT cm.user_id, cm.role
+                             FROM context.circle_members cm
+                             JOIN context.user_directory u ON u.id = cm.user_id
+                             WHERE cm.circle = $1 AND u.username = $2",
                         )
                         .bind(&circle)
                         .bind(&member)
@@ -5249,8 +5289,11 @@ pub async fn manage_circle(
                             AppError::tool(McpErrorCode::NotFound, "Member not found in circle.")
                         })?;
 
+                        let target_user_id: Uuid = member_row.get("user_id");
+                        let current_role: String = member_row.get("role");
+
                         if current_role == "owner"
-                            && member != caller_role
+                            && target_user_id != caller_user_id.as_uuid()
                             && new_role != AclRole::Owner
                         {
                             return Err(AppError::tool(
@@ -5263,10 +5306,10 @@ pub async fn manage_circle(
                             let res = sqlx::query(
                                 "UPDATE context.circle_members
                                  SET role = $3
-                                 WHERE circle = $1 AND member = $2",
+                                 WHERE circle = $1 AND user_id = $2",
                             )
                             .bind(&circle)
-                            .bind(&member)
+                            .bind(target_user_id)
                             .bind(new_role.as_str())
                             .execute(&mut **tx)
                             .await
@@ -5276,10 +5319,10 @@ pub async fn manage_circle(
                                 let recheck_role: Option<String> = sqlx::query_scalar(
                                     "SELECT role
                                      FROM context.circle_members
-                                     WHERE circle = $1 AND member = $2",
+                                     WHERE circle = $1 AND user_id = $2",
                                 )
                                 .bind(&circle)
-                                .bind(&member)
+                                .bind(target_user_id)
                                 .fetch_optional(&mut **tx)
                                 .await
                                 .map_err(AppError::from_sqlx)?;
@@ -5289,10 +5332,12 @@ pub async fn manage_circle(
                                         McpErrorCode::NotFound,
                                         "Member not found in circle.",
                                     )),
-                                    Some("owner") if member != caller_role => Err(AppError::tool(
-                                        McpErrorCode::CannotModifyCoOwner,
-                                        "Cannot demote another circle owner; owners can only self-demote.",
-                                    )),
+                                    Some("owner") if target_user_id != caller_user_id.as_uuid() => {
+                                        Err(AppError::tool(
+                                            McpErrorCode::CannotModifyCoOwner,
+                                            "Cannot demote another circle owner; owners can only self-demote.",
+                                        ))
+                                    }
                                     Some(_) => Err(AppError::tool(
                                         McpErrorCode::OwnerAccessRequired,
                                         "Only an owner of an active circle can change member roles.",
@@ -5368,10 +5413,11 @@ pub async fn manage_circle(
                             ));
                         }
 
-                        let current_role: String = sqlx::query_scalar(
-                            "SELECT role
-                             FROM context.circle_members
-                             WHERE circle = $1 AND member = $2",
+                        let member_row = sqlx::query(
+                            "SELECT cm.user_id, cm.role
+                             FROM context.circle_members cm
+                             JOIN context.user_directory u ON u.id = cm.user_id
+                             WHERE cm.circle = $1 AND u.username = $2",
                         )
                         .bind(&circle)
                         .bind(&member)
@@ -5381,6 +5427,9 @@ pub async fn manage_circle(
                         .ok_or_else(|| {
                             AppError::tool(McpErrorCode::NotFound, "Member not found in circle.")
                         })?;
+
+                        let target_user_id: Uuid = member_row.get("user_id");
+                        let current_role: String = member_row.get("role");
 
                         if current_role == "owner" {
                             return Err(AppError::tool(
@@ -5398,24 +5447,24 @@ pub async fn manage_circle(
                                  SELECT 1
                                  FROM context.item_members im
                                  JOIN context.circle_members cm
-                                   ON cm.circle = $1 AND cm.member = im.member
+                                   ON cm.circle = $1 AND cm.user_id = im.user_id
                                  WHERE im.item_id = ic.item_id
                                    AND im.role = 'owner'
-                                   AND im.member <> $2
+                                   AND im.user_id <> $2
                                )",
                         )
                         .bind(&circle)
-                        .bind(&member)
+                        .bind(target_user_id)
                         .fetch_one(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
 
                         let res = sqlx::query(
                             "DELETE FROM context.circle_members
-                             WHERE circle = $1 AND member = $2",
+                             WHERE circle = $1 AND user_id = $2",
                         )
                         .bind(&circle)
-                        .bind(&member)
+                        .bind(target_user_id)
                         .execute(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -5424,10 +5473,10 @@ pub async fn manage_circle(
                             let recheck_role: Option<String> = sqlx::query_scalar(
                                 "SELECT role
                                  FROM context.circle_members
-                                 WHERE circle = $1 AND member = $2",
+                                 WHERE circle = $1 AND user_id = $2",
                             )
                             .bind(&circle)
-                            .bind(&member)
+                            .bind(target_user_id)
                             .fetch_optional(&mut **tx)
                             .await
                             .map_err(AppError::from_sqlx)?;
@@ -5487,21 +5536,21 @@ pub async fn manage_circle(
                                  SELECT 1
                                  FROM context.item_members im
                                  JOIN context.circle_members cm
-                                   ON cm.circle = $1 AND cm.member = im.member
+                                   ON cm.circle = $1 AND cm.user_id = im.user_id
                                  WHERE im.item_id = ic.item_id
                                    AND im.role = 'owner'
-                                   AND im.member <> $2
+                                   AND im.user_id <> $2
                                )",
                         )
                         .bind(&circle)
-                        .bind(&caller_role)
+                        .bind(caller_user_id.as_uuid())
                         .fetch_one(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
 
                         let res = sqlx::query(
                             "DELETE FROM context.circle_members
-                             WHERE circle = $1 AND member = current_user",
+                             WHERE circle = $1 AND user_id = context.acting_user_id()",
                         )
                         .bind(&circle)
                         .execute(&mut **tx)
@@ -5554,10 +5603,11 @@ async fn load_item_acl(
     }
 
     let members: Vec<ItemMemberInfo> = sqlx::query(
-        "SELECT member, role, from_version
-         FROM context.item_members
-         WHERE item_id = $1::uuid
-         ORDER BY member",
+        "SELECT u.username AS member, im.role, im.from_version
+         FROM context.item_members im
+         JOIN context.user_directory u ON u.id = im.user_id
+         WHERE im.item_id = $1::uuid
+         ORDER BY u.username",
     )
     .bind(item_id)
     .fetch_all(&mut **tx)
@@ -5600,6 +5650,7 @@ pub async fn manage_item_access(
     let item_id = parse_uuid(&input.id, "id")?;
     let reason = validate_reason(&input.reason)?;
     let action = input.action;
+    let caller_user_id = auth.user_id;
     let caller_role = auth.db_role.as_str().to_string();
     let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
 
@@ -5729,7 +5780,7 @@ pub async fn manage_item_access(
     }
 
     let ctx = TxContext::read_write(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         Some(reason),
         deps.pools.default_statement_timeout_ms(),
@@ -5815,12 +5866,25 @@ pub async fn manage_item_access(
                             ));
                         }
 
+                        let target_user_id: Option<Uuid> =
+                            sqlx::query_scalar("SELECT context.resolve_user_id($1)")
+                                .bind(&member)
+                                .fetch_one(&mut **tx)
+                                .await
+                                .map_err(AppError::from_sqlx)?;
+                        let Some(target_user_id) = target_user_id else {
+                            return Err(AppError::tool(
+                                McpErrorCode::InvalidInput,
+                                "Target member does not exist or is disabled.",
+                            ));
+                        };
+
                         sqlx::query(
-                            "INSERT INTO context.item_members (item_id, member, role)
+                            "INSERT INTO context.item_members (item_id, user_id, role)
                              VALUES ($1::uuid, $2, $3)",
                         )
                         .bind(item_id)
-                        .bind(&member)
+                        .bind(target_user_id)
                         .bind(new_role.as_str())
                         .execute(&mut **tx)
                         .await
@@ -5840,10 +5904,11 @@ pub async fn manage_item_access(
                             AppError::tool(McpErrorCode::InvalidInput, "`role` is required.")
                         })?;
 
-                        let current_role: String = sqlx::query_scalar(
-                            "SELECT role
-                             FROM context.item_members
-                             WHERE item_id = $1::uuid AND member = $2",
+                        let member_row = sqlx::query(
+                            "SELECT im.user_id, im.role
+                             FROM context.item_members im
+                             JOIN context.user_directory u ON u.id = im.user_id
+                             WHERE im.item_id = $1::uuid AND u.username = $2",
                         )
                         .bind(item_id)
                         .bind(&member)
@@ -5857,8 +5922,11 @@ pub async fn manage_item_access(
                             )
                         })?;
 
+                        let target_user_id: Uuid = member_row.get("user_id");
+                        let current_role: String = member_row.get("role");
+
                         if current_role == "owner"
-                            && member != caller_role
+                            && target_user_id != caller_user_id.as_uuid()
                             && new_role != AclRole::Owner
                         {
                             return Err(AppError::tool(
@@ -5871,10 +5939,10 @@ pub async fn manage_item_access(
                             let res = sqlx::query(
                                 "UPDATE context.item_members
                                  SET role = $3
-                                 WHERE item_id = $1::uuid AND member = $2",
+                                 WHERE item_id = $1::uuid AND user_id = $2",
                             )
                             .bind(item_id)
-                            .bind(&member)
+                            .bind(target_user_id)
                             .bind(new_role.as_str())
                             .execute(&mut **tx)
                             .await
@@ -5884,10 +5952,10 @@ pub async fn manage_item_access(
                                 let recheck_role: Option<String> = sqlx::query_scalar(
                                     "SELECT role
                                      FROM context.item_members
-                                     WHERE item_id = $1::uuid AND member = $2",
+                                     WHERE item_id = $1::uuid AND user_id = $2",
                                 )
                                 .bind(item_id)
-                                .bind(&member)
+                                .bind(target_user_id)
                                 .fetch_optional(&mut **tx)
                                 .await
                                 .map_err(AppError::from_sqlx)?;
@@ -5897,10 +5965,12 @@ pub async fn manage_item_access(
                                         McpErrorCode::NotFound,
                                         "Member does not have direct access to this item.",
                                     )),
-                                    Some("owner") if member != caller_role => Err(AppError::tool(
-                                        McpErrorCode::CannotModifyCoOwner,
-                                        "Cannot demote another document owner; owners can only self-demote.",
-                                    )),
+                                    Some("owner") if target_user_id != caller_user_id.as_uuid() => {
+                                        Err(AppError::tool(
+                                            McpErrorCode::CannotModifyCoOwner,
+                                            "Cannot demote another document owner; owners can only self-demote.",
+                                        ))
+                                    }
                                     Some(_) => Err(AppError::tool(
                                         McpErrorCode::OwnerAccessRequired,
                                         "Only a document owner can change item member roles.",
@@ -5920,10 +5990,11 @@ pub async fn manage_item_access(
                             AppError::tool(McpErrorCode::InvalidInput, "`member` is required.")
                         })?;
 
-                        let current_role: String = sqlx::query_scalar(
-                            "SELECT role
-                             FROM context.item_members
-                             WHERE item_id = $1::uuid AND member = $2",
+                        let member_row = sqlx::query(
+                            "SELECT im.user_id, im.role
+                             FROM context.item_members im
+                             JOIN context.user_directory u ON u.id = im.user_id
+                             WHERE im.item_id = $1::uuid AND u.username = $2",
                         )
                         .bind(item_id)
                         .bind(&member)
@@ -5937,6 +6008,9 @@ pub async fn manage_item_access(
                             )
                         })?;
 
+                        let target_user_id: Uuid = member_row.get("user_id");
+                        let current_role: String = member_row.get("role");
+
                         if current_role == "owner" {
                             return Err(AppError::tool(
                                 McpErrorCode::CannotModifyCoOwner,
@@ -5946,10 +6020,10 @@ pub async fn manage_item_access(
 
                         let res = sqlx::query(
                             "DELETE FROM context.item_members
-                             WHERE item_id = $1::uuid AND member = $2",
+                             WHERE item_id = $1::uuid AND user_id = $2",
                         )
                         .bind(item_id)
-                        .bind(&member)
+                        .bind(target_user_id)
                         .execute(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -5958,10 +6032,10 @@ pub async fn manage_item_access(
                             let recheck_role: Option<String> = sqlx::query_scalar(
                                 "SELECT role
                                  FROM context.item_members
-                                 WHERE item_id = $1::uuid AND member = $2",
+                                 WHERE item_id = $1::uuid AND user_id = $2",
                             )
                             .bind(item_id)
-                            .bind(&member)
+                            .bind(target_user_id)
                             .fetch_optional(&mut **tx)
                             .await
                             .map_err(AppError::from_sqlx)?;
@@ -5985,7 +6059,7 @@ pub async fn manage_item_access(
                     ManageItemAccessAction::Leave => {
                         let res = sqlx::query(
                             "DELETE FROM context.item_members
-                             WHERE item_id = $1::uuid AND member = current_user",
+                             WHERE item_id = $1::uuid AND user_id = context.acting_user_id()",
                         )
                         .bind(item_id)
                         .execute(&mut **tx)
@@ -6250,7 +6324,7 @@ pub async fn manage_item_links(
     };
 
     let ctx = TxContext::read_write(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         Some(reason),
         deps.pools.default_statement_timeout_ms(),

@@ -16,6 +16,7 @@
     overview: ContentOverviewResponse | null;
     recentItems: ContentItemSummary[];
     sourcesEnabled: boolean;
+    showPeople?: boolean;
     canImport: boolean;
     request: <T>(path: string) => Promise<T>;
     onClose: () => void;
@@ -35,6 +36,7 @@
     overview,
     recentItems,
     sourcesEnabled,
+    showPeople = false,
     canImport,
     request,
     onClose,
@@ -230,7 +232,7 @@
     items.push({
       key: 'nav:auth',
       label: 'Settings: Account',
-      keywords: 'settings account profile passkey logout sign out',
+      keywords: 'settings account profile sso identity logout sign out',
       icon: 'user',
       run: () => onSelectTab('auth'),
     });
@@ -260,6 +262,16 @@
       icon: 'users',
       run: () => onSelectTab('circles'),
     });
+
+    if (showPeople) {
+      items.push({
+        key: 'nav:people',
+        label: 'Settings: People',
+        keywords: 'settings people users admin invites vault identities revoke sessions',
+        icon: 'users',
+        run: () => onSelectTab('people'),
+      });
+    }
 
     items.push({
       key: 'nav:activity',

@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration as StdDuration, Instant};
 
-use anyhow::{Context, Result, anyhow};
-use axum::extract::{DefaultBodyLimit, Form, Query, Request, State};
+use anyhow::{Context, Result, anyhow, bail};
+use axum::extract::{DefaultBodyLimit, Form, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -13,22 +14,31 @@ use axum::{
     routing::{get, post},
 };
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{Duration, Utc};
-use jsonwebtoken::jwk::JwkSet;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use chrono::{DateTime, Duration, Utc};
+use jsonwebtoken::jwk::{
+    AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
+};
 use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, decode_header, encode,
 };
-use lifecontext_core::config::{Config, DbRole, sanitize_actor};
-use lifecontext_core::db::{DbPools, McpUser};
+use lifecontext_core::config::{Config, DbRole, OidcProviderConfig, sanitize_actor};
+use lifecontext_core::db::{DbPools, IdentityLookupStatus, ProvisionOidcUserParams, UserIdentity};
+use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::AuthUser;
+use lifecontext_core::validated::{
+    UserId, Username, derive_username_candidate, sanitize_display_name,
+};
 use lifecontext_files::security::{escape_html, extract_cookie};
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use sqlx::Row as _;
 use subtle::ConstantTimeEq as _;
 use tokio::sync::RwLock;
 use url::{Host, Url};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::store::{
     NewRefreshToken, RegisterClientOutcome, RotateOutcome, find_dynamic_client,
@@ -52,6 +62,7 @@ pub enum AuthCookie {
     WebLogin,
     OAuthLogin,
     Consent,
+    InviteCsrf,
 }
 
 impl AuthCookie {
@@ -65,6 +76,8 @@ impl AuthCookie {
             (Self::OAuthLogin, false) => "lc_oauth_login",
             (Self::Consent, true) => "__Host-lc_consent",
             (Self::Consent, false) => "lc_consent",
+            (Self::InviteCsrf, true) => "__Host-lc_invite_csrf",
+            (Self::InviteCsrf, false) => "lc_invite_csrf",
         }
     }
 
@@ -72,8 +85,12 @@ impl AuthCookie {
         match self {
             // `SameSite=Lax` blocks 100% of cross-site POSTs (RFC 6265bis) while remaining
             // compatible with WebKit/iOS Safari tainted-origin navigation after the cross-origin
-            // redirect from Rauthy (`id.ts.example.com` -> `/oauth/callback` -> POST `/oauth/consent`).
-            Self::WebSession | Self::WebLogin | Self::OAuthLogin | Self::Consent => "Lax",
+            // redirect from the OIDC provider (`/oauth/callback` -> POST `/oauth/consent`).
+            Self::WebSession
+            | Self::WebLogin
+            | Self::OAuthLogin
+            | Self::Consent
+            | Self::InviteCsrf => "Lax",
         }
     }
 
@@ -134,11 +151,13 @@ pub enum DcrRedirectKind {
 
 const MAX_DCR_BODY_BYTES: usize = 16 * 1024;
 const MAX_CONSENT_BODY_BYTES: usize = 4 * 1024;
+const MAX_INVITE_BODY_BYTES: usize = 4 * 1024;
 const MAX_DCR_REDIRECT_URIS: usize = 8;
 const MAX_DCR_REDIRECT_URI_LEN: usize = 512;
 const MAX_DCR_CLIENT_NAME_LEN: usize = 128;
 const MAX_CLIENT_STATE_LEN: usize = 512;
 const MAX_WEB_RETURN_TO_LEN: usize = 1024;
+const MAX_OIDC_RESPONSE_BYTES: usize = 256 * 1024;
 
 /// Exact trusted HTTPS redirect URIs permitted for RFC 7591 Dynamic Client Registration
 /// (default port 443, no query string, no fragment). Additional exact HTTPS URIs may be
@@ -169,12 +188,15 @@ const TRUSTED_DCR_GOOGLE_REDIRECT_HOSTS: &[&str] = &[
 
 const PENDING_AUTH_TTL: StdDuration = StdDuration::from_secs(300);
 const PENDING_CONSENT_TTL: StdDuration = StdDuration::from_secs(120);
+const INVITE_CSRF_TTL: StdDuration = StdDuration::from_secs(600);
 const AUTH_CODE_TTL: StdDuration = StdDuration::from_secs(60);
 const MAX_PENDING_AUTH: usize = 500;
 const MAX_PENDING_WEB_AUTH: usize = 200;
 const MAX_PENDING_CONSENTS: usize = 500;
 const MAX_AUTH_CODES: usize = 500;
 const MAX_REVOKED_WEB_SESSIONS: usize = 10_000;
+const DISCOVERY_CACHE_TTL: StdDuration = StdDuration::from_secs(3600);
+const DISCOVERY_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
 const JWKS_CACHE_TTL: StdDuration = StdDuration::from_secs(600);
 const JWKS_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
 const JWT_CLOCK_SKEW_SECS: u64 = 30;
@@ -183,9 +205,12 @@ const JWT_CLOCK_SKEW_SECS: u64 = 30;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccessTokenClaims {
     pub iss: String,
-    /// PostgreSQL `db_role` (validated against `mcp.users`).
-    pub sub: String,
-    /// Immutable Rauthy subject UUID (cross-checked against `mcp.users`).
+    /// Immutable user UUID (`context.users.id`, validated against `mcp.users_ro`).
+    pub sub: UserId,
+    /// External OIDC issuer URL (cross-checked against `mcp.user_identities`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc_issuer: Option<String>,
+    /// Immutable external OIDC subject (cross-checked against `mcp.user_identities`).
     pub rauthy_sub: String,
     pub aud: Vec<String>,
     pub client_id: String,
@@ -202,7 +227,9 @@ pub struct AccessTokenClaims {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct WebSessionClaims {
     iss: String,
-    sub: String,
+    sub: UserId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oidc_issuer: Option<String>,
     rauthy_sub: String,
     aud: Vec<String>,
     typ: String,
@@ -215,11 +242,23 @@ struct WebSessionClaims {
 /// Verified browser session identity for Console routes (`/` and `/api/*`).
 #[derive(Debug, Clone)]
 pub struct WebSessionUser {
+    /// Immutable user UUID (`context.users.id`).
+    pub user_id: UserId,
+    /// Current live username (`context.users.username`, synced from `mcp.users_ro` on verification).
     pub db_role: DbRole,
+    /// Current live display name (`context.users.display_name`, synced on verification).
+    pub display_name: String,
+    pub oidc_issuer: String,
     pub rauthy_sub: String,
     pub csrf_token: String,
     pub jti: String,
     pub jwt_kid: String,
+}
+
+impl WebSessionUser {
+    pub fn username(&self) -> &Username {
+        &self.db_role
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -239,6 +278,10 @@ enum PendingAuthKind {
         return_to: String,
         binding_nonce_hash: [u8; 32],
     },
+    InviteRedeem {
+        token_hash: [u8; 32],
+        binding_nonce_hash: [u8; 32],
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -250,14 +293,17 @@ struct PendingConsent {
     client_code_challenge: String,
     resource: String,
     scope: String,
+    oidc_issuer: String,
     rauthy_sub: String,
-    db_role: DbRole,
+    user_id: UserId,
+    authenticated_at: DateTime<Utc>,
     binding_nonce_hash: [u8; 32],
     expires_at: Instant,
 }
 
 #[derive(Debug, Clone)]
-struct PendingRauthyAuth {
+struct PendingOidcFlow {
+    provider_id: String,
     kind: PendingAuthKind,
     upstream_nonce: String,
     upstream_code_verifier: String,
@@ -271,9 +317,40 @@ struct IssuedAuthCode {
     client_code_challenge: String,
     resource: String,
     scope: String,
+    oidc_issuer: String,
     rauthy_sub: String,
-    db_role: DbRole,
+    user_id: UserId,
+    authenticated_at: DateTime<Utc>,
     expires_at: Instant,
+}
+
+/// Validated OIDC Discovery metadata (`/.well-known/openid-configuration`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct OidcDiscoveryDoc {
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub jwks_uri: String,
+    #[serde(default)]
+    pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
+    #[serde(default)]
+    pub authorization_response_iss_parameter_supported: Option<bool>,
+}
+
+/// Summary returned by `probe_oidc_discovery_and_jwks` for `lifecontext-mcp doctor`.
+#[derive(Debug, Clone)]
+pub struct OidcProbeSummary {
+    pub issuer: String,
+    pub total_keys: usize,
+    pub supported_sig_keys: usize,
+    pub algorithms: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct DiscoveryCache {
+    doc: Option<OidcDiscoveryDoc>,
+    fetched_at: Option<Instant>,
+    last_refresh_attempt: Option<Instant>,
 }
 
 #[derive(Debug, Default)]
@@ -281,6 +358,29 @@ struct JwksCache {
     jwks: Option<JwkSet>,
     fetched_at: Option<Instant>,
     last_refresh_attempt: Option<Instant>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) struct TestInvite {
+    pub(crate) id: Uuid,
+    pub(crate) token_hash: [u8; 32],
+    pub(crate) user_id: UserId,
+    pub(crate) username: DbRole,
+    pub(crate) display_name: String,
+    pub(crate) enabled: bool,
+    pub(crate) expires_at: DateTime<Utc>,
+    pub(crate) redeemed_at: Option<DateTime<Utc>>,
+    pub(crate) revoked_at: Option<DateTime<Utc>>,
+}
+
+/// Per-provider OIDC runtime state (configuration, optional confidential client secret,
+/// and isolated Discovery + JWKS caches).
+struct OidcProviderRuntime {
+    config: OidcProviderConfig,
+    client_secret: Option<SecretString>,
+    discovery: RwLock<DiscoveryCache>,
+    jwks: RwLock<JwksCache>,
 }
 
 /// Shared OAuth 2.1 broker & Bearer verification state.
@@ -291,14 +391,29 @@ pub struct OAuthState {
     decoding_key: DecodingKey,
     jwt_kid: String,
     http_client: reqwest::Client,
-    rauthy_jwks: RwLock<JwksCache>,
-    pending_auth: RwLock<HashMap<String, PendingRauthyAuth>>,
-    pending_web_auth: RwLock<HashMap<String, PendingRauthyAuth>>,
+    providers: Vec<Arc<OidcProviderRuntime>>,
+    providers_by_id: HashMap<String, Arc<OidcProviderRuntime>>,
+    bind_legacy_on_discovery: AtomicBool,
+    legacy_issuer_bound: AtomicBool,
+    pending_auth: RwLock<HashMap<String, PendingOidcFlow>>,
+    pending_web_auth: RwLock<HashMap<String, PendingOidcFlow>>,
     pending_consents: RwLock<HashMap<String, PendingConsent>>,
     auth_codes: RwLock<HashMap<String, IssuedAuthCode>>,
     revoked_web_sessions: RwLock<HashMap<String, i64>>,
     #[cfg(test)]
-    static_users: Option<Vec<McpUser>>,
+    static_users: Option<RwLock<Vec<UserIdentity>>>,
+    #[cfg(test)]
+    static_invites: Option<RwLock<Vec<TestInvite>>>,
+}
+
+/// Clamp newly minted JWT `iat` strictly past `tokens_valid_after` (at most +1s ahead of wall
+/// clock, well inside `JWT_CLOCK_SKEW_SECS`) so immediate re-login in the same second as
+/// `revoke_user_sessions` is never falsely rejected while old same-second tokens stay blocked.
+fn clamped_iat(now: i64, tokens_valid_after: Option<DateTime<Utc>>) -> i64 {
+    match tokens_valid_after {
+        Some(cutoff) => now.max(cutoff.timestamp().saturating_add(1)),
+        None => now,
+    }
 }
 
 /// RFC 8410 ASN.1 DER prefix for Ed25519 PKCS#8 v1 PrivateKeyInfo (16 bytes + 32-byte seed).
@@ -362,7 +477,26 @@ impl OAuthState {
             .timeout(StdDuration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .context("failed to build reqwest client for Rauthy OIDC")?;
+            .context("failed to build reqwest client for OIDC")?;
+
+        let raw_providers = config.auth.oidc_providers();
+        if raw_providers.is_empty() {
+            bail!("at least one OIDC provider must be configured");
+        }
+        let mut providers = Vec::with_capacity(raw_providers.len());
+        let mut providers_by_id = HashMap::with_capacity(raw_providers.len());
+        for provider_cfg in raw_providers {
+            let id_key = provider_cfg.id.as_str().to_string();
+            let client_secret = config.secrets.oidc_client_secret(&id_key).cloned();
+            let runtime = Arc::new(OidcProviderRuntime {
+                config: provider_cfg.clone(),
+                client_secret,
+                discovery: RwLock::new(DiscoveryCache::default()),
+                jwks: RwLock::new(JwksCache::default()),
+            });
+            providers_by_id.insert(id_key, Arc::clone(&runtime));
+            providers.push(runtime);
+        }
 
         Ok(Self {
             config,
@@ -371,7 +505,10 @@ impl OAuthState {
             decoding_key,
             jwt_kid,
             http_client,
-            rauthy_jwks: RwLock::new(JwksCache::default()),
+            providers,
+            providers_by_id,
+            bind_legacy_on_discovery: AtomicBool::new(false),
+            legacy_issuer_bound: AtomicBool::new(false),
             pending_auth: RwLock::new(HashMap::new()),
             pending_web_auth: RwLock::new(HashMap::new()),
             pending_consents: RwLock::new(HashMap::new()),
@@ -379,7 +516,34 @@ impl OAuthState {
             revoked_web_sessions: RwLock::new(HashMap::new()),
             #[cfg(test)]
             static_users: None,
+            #[cfg(test)]
+            static_invites: None,
         })
+    }
+
+    /// Returns `true` when more than one OIDC identity provider is configured.
+    pub fn has_multiple_providers(&self) -> bool {
+        self.providers.len() > 1
+    }
+
+    /// Returns `true` if `provider_id` matches a configured OIDC provider.
+    pub fn has_provider(&self, provider_id: &str) -> bool {
+        self.resolve_provider(provider_id).is_some()
+    }
+
+    fn resolve_provider(&self, provider_id: &str) -> Option<Arc<OidcProviderRuntime>> {
+        let key = provider_id.trim().to_ascii_lowercase();
+        self.providers_by_id.get(&key).cloned()
+    }
+
+    fn default_provider(&self) -> Arc<OidcProviderRuntime> {
+        Arc::clone(&self.providers[0])
+    }
+
+    /// Enable one-time `mcp.bind_legacy_issuer(canonical_issuer)` after OIDC Discovery verifies
+    /// the configured issuer. Must ONLY be called by `serve` (never `doctor`).
+    pub fn enable_legacy_issuer_binding(&self) {
+        self.bind_legacy_on_discovery.store(true, Ordering::Release);
     }
 
     /// Construct an `OAuthState` with an in-memory user list for offline unit tests (no Postgres).
@@ -388,38 +552,88 @@ impl OAuthState {
         config: Arc<Config>,
         pools: DbPools,
         signing_key: ed25519_dalek::SigningKey,
-        users: Vec<McpUser>,
+        users: Vec<UserIdentity>,
     ) -> Result<Self> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut state = Self::new(config, pools, signing_key)?;
-        state.static_users = Some(users);
+        state.static_users = Some(RwLock::new(users));
         Ok(state)
     }
 
-    async fn lookup_user_by_sub(&self, rauthy_sub: &str) -> Result<Option<McpUser>> {
-        #[cfg(test)]
-        if let Some(ref users) = self.static_users {
-            return Ok(users.iter().find(|u| u.rauthy_sub == rauthy_sub).cloned());
+    /// Rename a test user in memory while preserving its immutable `user_id`.
+    #[cfg(test)]
+    pub(crate) async fn rename_test_user(
+        &self,
+        user_id: UserId,
+        new_username: DbRole,
+        new_display_name: &str,
+    ) {
+        if let Some(ref lock) = self.static_users {
+            let mut users = lock.write().await;
+            for entry in users.iter_mut() {
+                if entry.user.user_id == user_id {
+                    entry.user.username = new_username.clone();
+                    entry.user.display_name = new_display_name.to_string();
+                }
+            }
         }
-        self.pools
-            .lookup_user_by_sub(rauthy_sub)
-            .await
-            .map_err(|e| anyhow!("failed querying mcp.users by sub: {e}"))
     }
 
-    async fn lookup_user_by_role(&self, db_role: &str) -> Result<Option<McpUser>> {
+    /// Attach an in-memory invite list for offline unit tests.
+    #[cfg(test)]
+    pub(crate) fn set_test_invites(&mut self, invites: Vec<TestInvite>) {
+        self.static_invites = Some(RwLock::new(invites));
+    }
+
+    async fn lookup_identity_status(
+        &self,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<IdentityLookupStatus> {
         #[cfg(test)]
-        if let Some(ref users) = self.static_users {
+        if let Some(ref lock) = self.static_users {
+            let users = lock.read().await;
+            return Ok(
+                match users
+                    .iter()
+                    .find(|u| u.issuer == issuer && u.subject == subject)
+                {
+                    None => IdentityLookupStatus::NotFound,
+                    Some(u) if !u.user.enabled => IdentityLookupStatus::Disabled,
+                    Some(u) => IdentityLookupStatus::Enabled(u.clone()),
+                },
+            );
+        }
+        self.pools
+            .lookup_identity_status(issuer, subject)
+            .await
+            .map_err(|e| anyhow!("failed querying mcp.user_identities: {e}"))
+    }
+
+    async fn lookup_user_identity(
+        &self,
+        user_id: UserId,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<Option<UserIdentity>> {
+        #[cfg(test)]
+        if let Some(ref lock) = self.static_users {
+            let users = lock.read().await;
             return Ok(users
                 .iter()
-                .find(|u| u.db_role.as_str() == db_role)
+                .find(|u| {
+                    u.user.user_id == user_id
+                        && u.issuer == issuer
+                        && u.subject == subject
+                        && u.user.enabled
+                })
                 .cloned());
         }
         self.pools
-            .lookup_user_by_role(db_role)
+            .lookup_user_identity(user_id, issuer, subject)
             .await
-            .map_err(|e| anyhow!("failed querying mcp.users by role: {e}"))
+            .map_err(|e| anyhow!("failed querying mcp.user_identities by user_id: {e}"))
     }
 
     pub fn config(&self) -> &Config {
@@ -465,33 +679,45 @@ impl OAuthState {
     /// Mint a 15-minute self-signed Ed25519 access token for an authenticated user & client.
     pub fn mint_access_token(
         &self,
-        db_role: &str,
+        user_id: UserId,
         rauthy_sub: &str,
         client_id: &str,
         scope: &str,
     ) -> Result<String> {
-        self.mint_access_token_with_actor(db_role, rauthy_sub, client_id, None, scope)
+        self.mint_access_token_with_actor(
+            user_id,
+            self.config.auth.rauthy_issuer_trimmed(),
+            rauthy_sub,
+            client_id,
+            None,
+            scope,
+            None,
+        )
     }
 
-    fn mint_access_token_with_actor(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn mint_access_token_with_actor(
         &self,
-        db_role: &str,
+        user_id: UserId,
+        oidc_issuer: &str,
         rauthy_sub: &str,
         client_id: &str,
         actor: Option<String>,
         scope: &str,
+        tokens_valid_after: Option<DateTime<Utc>>,
     ) -> Result<String> {
-        let now = Utc::now().timestamp();
-        let exp = now + self.config.auth.access_token_ttl_secs as i64;
+        let iat = clamped_iat(Utc::now().timestamp(), tokens_valid_after);
+        let exp = iat + self.config.auth.access_token_ttl_secs as i64;
         let claims = AccessTokenClaims {
             iss: self.config.server.public_base_url_trimmed().to_string(),
-            sub: db_role.to_string(),
+            sub: user_id,
+            oidc_issuer: Some(oidc_issuer.to_string()),
             rauthy_sub: rauthy_sub.to_string(),
             aud: vec![self.config.server.mcp_resource_uri()],
             client_id: client_id.to_string(),
             actor,
             scope: scope.to_string(),
-            iat: now,
+            iat,
             exp,
             jti: Uuid::now_v7().to_string(),
         };
@@ -502,7 +728,7 @@ impl OAuthState {
         encode(&header, &claims, &self.encoding_key).context("failed to sign Ed25519 access token")
     }
 
-    /// Verify an Ed25519 Bearer JWT and resolve an enabled `AuthUser` from PostgreSQL `mcp.users`.
+    /// Verify an Ed25519 Bearer JWT and resolve an enabled `AuthUser` from PostgreSQL `mcp.user_identities JOIN mcp.users_ro`.
     pub async fn verify_access_token(&self, token: &str) -> Result<AuthUser> {
         let header = decode_header(token).context("malformed JWT header")?;
         if header.alg != Algorithm::EdDSA {
@@ -524,12 +750,23 @@ impl OAuthState {
             return Err(anyhow!("JWT missing required scope {SCOPE_LIFECONTEXT}"));
         }
 
-        let user = self
-            .lookup_user_by_role(&claims.sub)
+        let oidc_issuer = claims
+            .oidc_issuer
+            .as_deref()
+            .unwrap_or_else(|| self.config.auth.rauthy_issuer_trimmed());
+        let identity = self
+            .lookup_user_identity(claims.sub, oidc_issuer, &claims.rauthy_sub)
             .await?
-            .ok_or_else(|| anyhow!("JWT subject role is disabled or not mapped in mcp.users"))?;
-        if user.rauthy_sub != claims.rauthy_sub {
-            return Err(anyhow!("JWT rauthy_sub mismatch for mcp.users entry"));
+            .ok_or_else(|| {
+                anyhow!(
+                    "JWT subject user is disabled or identity is not linked in mcp.user_identities"
+                )
+            })?;
+
+        if let Some(cutoff) = identity.user.tokens_valid_after
+            && claims.iat <= cutoff.timestamp()
+        {
+            return Err(anyhow!("access token invalidated by tokens_valid_after"));
         }
 
         let base_actor = claims
@@ -552,18 +789,44 @@ impl OAuthState {
         let actor = format_audit_actor(&base_actor, &claims.client_id);
 
         Ok(AuthUser {
-            rauthy_sub: user.rauthy_sub,
-            db_role: user.db_role,
+            user_id: identity.user.user_id,
+            rauthy_sub: identity.subject,
+            db_role: identity.user.username,
             client_id: claims.client_id,
             actor,
             scope: claims.scope,
         })
     }
 
-    /// Start a Rauthy OIDC PKCE browser login flow returning `(authorize_url, set_cookie_header)`
-    /// (reuses `/oauth/callback` and binds the flow to the initiating browser via `lc_web_login`).
+    /// Start an OIDC PKCE browser login flow using the default provider, returning
+    /// `(authorize_url, set_cookie_header)` (reuses `/oauth/callback` and binds the flow
+    /// to the initiating browser via `lc_web_login`).
     pub async fn begin_web_login(&self, return_to: &str) -> Result<(String, String)> {
+        let provider = self.default_provider();
+        self.begin_web_login_with_runtime(&provider, return_to)
+            .await
+    }
+
+    /// Start an OIDC PKCE browser login flow for a specific configured `provider_id`.
+    pub async fn begin_web_login_for_provider(
+        &self,
+        provider_id: &str,
+        return_to: &str,
+    ) -> Result<(String, String)> {
+        let provider = self
+            .resolve_provider(provider_id)
+            .ok_or_else(|| anyhow!("unknown OIDC provider: {provider_id}"))?;
+        self.begin_web_login_with_runtime(&provider, return_to)
+            .await
+    }
+
+    async fn begin_web_login_with_runtime(
+        &self,
+        provider: &OidcProviderRuntime,
+        return_to: &str,
+    ) -> Result<(String, String)> {
         let safe_return = sanitize_web_return_to(return_to);
+        let doc = self.discover_oidc_provider(provider).await?;
 
         let upstream_state = generate_random_token();
         let upstream_nonce = generate_random_token();
@@ -572,55 +835,106 @@ impl OAuthState {
         let binding_nonce = generate_random_token();
         let binding_nonce_hash = hash_token(&binding_nonce);
 
-        {
-            let mut pending = self.pending_web_auth.write().await;
-            let now = Instant::now();
-            pending.retain(|_, v| v.expires_at > now);
-            while pending.len() >= MAX_PENDING_WEB_AUTH {
-                if let Some(oldest_key) = pending
-                    .iter()
-                    .min_by_key(|(_, v)| v.expires_at)
-                    .map(|(k, _)| k.clone())
-                {
-                    pending.remove(&oldest_key);
-                } else {
-                    break;
-                }
-            }
-            pending.insert(
-                upstream_state.clone(),
-                PendingRauthyAuth {
-                    kind: PendingAuthKind::WebSession {
-                        return_to: safe_return,
-                        binding_nonce_hash,
-                    },
-                    upstream_nonce: upstream_nonce.clone(),
-                    upstream_code_verifier,
-                    expires_at: now + PENDING_AUTH_TTL,
+        self.insert_pending_web_auth(
+            upstream_state.clone(),
+            PendingOidcFlow {
+                provider_id: provider.config.id.as_str().to_string(),
+                kind: PendingAuthKind::WebSession {
+                    return_to: safe_return,
+                    binding_nonce_hash,
                 },
-            );
-        }
+                upstream_nonce: upstream_nonce.clone(),
+                upstream_code_verifier,
+                expires_at: Instant::now() + PENDING_AUTH_TTL,
+            },
+        )
+        .await;
 
-        let issuer = self.config.server.public_base_url_trimmed();
-        let rauthy_auth_url = format!(
-            "{}/oidc/authorize",
-            self.config.auth.rauthy_issuer_trimmed()
-        );
-        let broker_callback = format!("{issuer}/oauth/callback");
-        let mut url = Url::parse(&rauthy_auth_url)
-            .context("invalid Rauthy authorization URL configuration")?;
-        url.query_pairs_mut()
-            .append_pair("client_id", &self.config.auth.rauthy_client_id)
-            .append_pair("redirect_uri", &broker_callback)
-            .append_pair("response_type", "code")
-            .append_pair("scope", "openid profile email")
-            .append_pair("state", &upstream_state)
-            .append_pair("nonce", &upstream_nonce)
-            .append_pair("code_challenge", &upstream_code_challenge)
-            .append_pair("code_challenge_method", "S256");
-
+        let url = self.build_oidc_authorize_url(
+            &provider.config,
+            &doc.authorization_endpoint,
+            &upstream_state,
+            &upstream_nonce,
+            &upstream_code_challenge,
+        )?;
         let set_cookie = self.build_web_login_cookie(&binding_nonce);
         Ok((url.into(), set_cookie))
+    }
+
+    /// Render the self-contained HTML provider-chooser page for Console `/login` when multiple
+    /// OIDC providers are configured and `?provider=` was omitted.
+    pub fn render_web_provider_chooser_response(&self, return_to: &str) -> Response {
+        let safe_return = sanitize_web_return_to(return_to);
+        let options: Vec<(String, String)> = self
+            .providers
+            .iter()
+            .map(|p| {
+                let mut ser = url::form_urlencoded::Serializer::new(String::new());
+                ser.append_pair("provider", p.config.id.as_str());
+                if safe_return != "/" {
+                    ser.append_pair("return_to", &safe_return);
+                }
+                let href = format!("/login?{}", ser.finish());
+                (p.config.display_name.clone(), href)
+            })
+            .collect();
+        provider_chooser_html_response(
+            "Sign in to lifecontext",
+            "Choose an identity provider to sign in to the lifecontext console.",
+            &options,
+        )
+    }
+
+    /// Render an HTTP 400 HTML error page for an unknown `?provider=` query parameter.
+    pub fn render_unknown_provider_response(&self) -> Response {
+        invite_error_html_response(
+            StatusCode::BAD_REQUEST,
+            "Unknown identity provider",
+            "The requested identity provider is not configured on this server.",
+        )
+    }
+
+    async fn insert_pending_web_auth(&self, upstream_state: String, entry: PendingOidcFlow) {
+        let mut pending = self.pending_web_auth.write().await;
+        let now = Instant::now();
+        pending.retain(|_, v| v.expires_at > now);
+        while pending.len() >= MAX_PENDING_WEB_AUTH {
+            if let Some(oldest_key) = pending
+                .iter()
+                .min_by_key(|(_, v)| v.expires_at)
+                .map(|(k, _)| k.clone())
+            {
+                pending.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+        pending.insert(upstream_state, entry);
+    }
+
+    fn build_oidc_authorize_url(
+        &self,
+        provider: &OidcProviderConfig,
+        authorization_endpoint: &str,
+        upstream_state: &str,
+        upstream_nonce: &str,
+        upstream_code_challenge: &str,
+    ) -> Result<Url> {
+        let issuer = self.config.server.public_base_url_trimmed();
+        let broker_callback = format!("{issuer}/oauth/callback");
+        let scopes = provider.scopes_param();
+        let mut url = Url::parse(authorization_endpoint)
+            .context("invalid OIDC authorization_endpoint URL")?;
+        url.query_pairs_mut()
+            .append_pair("client_id", &provider.client_id)
+            .append_pair("redirect_uri", &broker_callback)
+            .append_pair("response_type", "code")
+            .append_pair("scope", &scopes)
+            .append_pair("state", upstream_state)
+            .append_pair("nonce", upstream_nonce)
+            .append_pair("code_challenge", upstream_code_challenge)
+            .append_pair("code_challenge_method", "S256");
+        Ok(url)
     }
 
     fn is_https(&self) -> bool {
@@ -654,6 +968,11 @@ impl OAuthState {
         self.cookie_name(AuthCookie::Consent)
     }
 
+    /// Cookie name for the `/invite/{token}` -> `POST /invite/accept` double-submit CSRF cookie.
+    pub fn invite_csrf_cookie_name(&self) -> &'static str {
+        self.cookie_name(AuthCookie::InviteCsrf)
+    }
+
     /// Format the `Set-Cookie` header value for the 300s OAuth login CSRF binding cookie.
     pub fn build_web_login_cookie(&self, nonce: &str) -> String {
         AuthCookie::WebLogin.build_set(self.is_https(), nonce, PENDING_AUTH_TTL.as_secs())
@@ -680,6 +999,14 @@ impl OAuthState {
         AuthCookie::Consent.build_clear(self.is_https())
     }
 
+    fn build_invite_csrf_cookie(&self, csrf_token: &str) -> String {
+        AuthCookie::InviteCsrf.build_set(self.is_https(), csrf_token, INVITE_CSRF_TTL.as_secs())
+    }
+
+    fn build_clear_invite_csrf_cookie(&self) -> String {
+        AuthCookie::InviteCsrf.build_clear(self.is_https())
+    }
+
     /// Non-secret Ed25519 JWT signing key ID (`kid`) used for access & web session tokens.
     pub fn jwt_kid(&self) -> &str {
         &self.jwt_kid
@@ -697,29 +1024,45 @@ impl OAuthState {
     }
 
     /// Mint a signed Ed25519 browser session token for the Console (`/`).
-    pub fn mint_web_session_token(&self, db_role: &str, rauthy_sub: &str) -> Result<String> {
-        self.mint_web_session_token_with_jti(db_role, rauthy_sub)
+    pub fn mint_web_session_token(&self, user_id: UserId, rauthy_sub: &str) -> Result<String> {
+        self.mint_web_session_token_with_jti(user_id, rauthy_sub)
             .map(|(tok, _)| tok)
     }
 
     /// Mint a signed Ed25519 browser session token for the Console (`/`), returning `(token, jti)`.
     pub fn mint_web_session_token_with_jti(
         &self,
-        db_role: &str,
+        user_id: UserId,
         rauthy_sub: &str,
     ) -> Result<(String, String)> {
-        let now = Utc::now().timestamp();
-        let exp = now + self.config.sources.session_ttl_secs as i64;
+        self.mint_web_session_token_with_cutoff(
+            user_id,
+            self.config.auth.rauthy_issuer_trimmed(),
+            rauthy_sub,
+            None,
+        )
+    }
+
+    pub fn mint_web_session_token_with_cutoff(
+        &self,
+        user_id: UserId,
+        oidc_issuer: &str,
+        rauthy_sub: &str,
+        tokens_valid_after: Option<DateTime<Utc>>,
+    ) -> Result<(String, String)> {
+        let iat = clamped_iat(Utc::now().timestamp(), tokens_valid_after);
+        let exp = iat + self.config.sources.session_ttl_secs as i64;
         let base = self.config.server.public_base_url_trimmed();
         let jti = Uuid::now_v7().to_string();
         let claims = WebSessionClaims {
             iss: base.to_string(),
-            sub: db_role.to_string(),
+            sub: user_id,
+            oidc_issuer: Some(oidc_issuer.to_string()),
             rauthy_sub: rauthy_sub.to_string(),
             aud: vec![format!("{base}/console")],
             typ: WEB_SESSION_TYP.to_string(),
             csrf: generate_random_token(),
-            iat: now,
+            iat,
             exp,
             jti: jti.clone(),
         };
@@ -799,7 +1142,7 @@ impl OAuthState {
         revoked.insert(claims.jti, retain_until);
     }
 
-    /// Verify a `/sources` session cookie JWT and re-verify live `mcp.users` membership.
+    /// Verify a Console session cookie JWT and re-verify live `mcp.user_identities` + `mcp.users_ro` membership.
     pub async fn verify_web_session_token(&self, token: &str) -> Result<WebSessionUser> {
         let claims = self.decode_web_session_claims(token)?;
 
@@ -811,134 +1154,261 @@ impl OAuthState {
             }
         }
 
-        let user = self
-            .lookup_user_by_role(&claims.sub)
+        let oidc_issuer = claims
+            .oidc_issuer
+            .as_deref()
+            .unwrap_or_else(|| self.config.auth.rauthy_issuer_trimmed());
+        let identity = self
+            .lookup_user_identity(claims.sub, oidc_issuer, &claims.rauthy_sub)
             .await?
-            .ok_or_else(|| anyhow!("session user is disabled or removed from mcp.users"))?;
-        if user.rauthy_sub != claims.rauthy_sub {
-            return Err(anyhow!("session rauthy_sub mismatch"));
+            .ok_or_else(|| {
+                anyhow!("session user is disabled or identity is unlinked from mcp.user_identities")
+            })?;
+
+        if let Some(cutoff) = identity.user.tokens_valid_after
+            && claims.iat <= cutoff.timestamp()
+        {
+            return Err(anyhow!("session token invalidated by tokens_valid_after"));
         }
 
         Ok(WebSessionUser {
-            db_role: user.db_role,
-            rauthy_sub: user.rauthy_sub,
+            user_id: identity.user.user_id,
+            db_role: identity.user.username,
+            display_name: identity.user.display_name,
+            oidc_issuer: identity.issuer,
+            rauthy_sub: identity.subject,
             csrf_token: claims.csrf,
             jti: claims.jti,
             jwt_kid: self.jwt_kid.clone(),
         })
     }
 
-    /// Build a Rauthy backend request with `Host`, `X-Forwarded-Proto`, and `X-Forwarded-For`
-    /// required by Rauthy's `PROXY_MODE=true` loopback listener (`127.0.0.1:8085`).
-    fn rauthy_request(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-    ) -> Result<reqwest::RequestBuilder> {
-        let base = self
-            .config
-            .auth
-            .rauthy_internal_url
-            .trim_end_matches('/')
-            .trim_end_matches("/auth/v1");
-        let url = format!("{base}{path}");
-        let public_host = self.config.auth.rauthy_public_host()?;
-
-        let mut req = self.http_client.request(method, &url);
-        req = req
-            .header(header::HOST, public_host)
-            .header("X-Forwarded-Proto", "https")
-            .header("X-Forwarded-For", "127.0.0.1");
-        Ok(req)
+    /// Fetch or return cached OIDC Discovery metadata for the default provider.
+    pub async fn discover_oidc(&self) -> Result<OidcDiscoveryDoc> {
+        let provider = self.default_provider();
+        self.discover_oidc_provider(&provider).await
     }
 
-    /// Fetch or return cached Rauthy JWKS (`GET /auth/v1/oidc/certs`), refreshing on unknown `kid`
-    /// subject to a 60-second cooldown.
-    async fn get_rauthy_decoding_key(&self, kid: &str) -> Result<DecodingKey> {
-        // 1. Check fresh cache first.
+    /// Attempt OIDC Discovery across every configured provider (for startup warm-up).
+    pub async fn discover_all_oidc_providers(
+        &self,
+    ) -> Vec<(String, String, Result<OidcDiscoveryDoc>)> {
+        let mut out = Vec::with_capacity(self.providers.len());
+        for provider in &self.providers {
+            let res = self.discover_oidc_provider(provider).await;
+            out.push((
+                provider.config.id.as_str().to_string(),
+                provider.config.issuer_trimmed().to_string(),
+                res,
+            ));
+        }
+        out
+    }
+
+    /// Fetch or return cached OIDC Discovery metadata (`<issuer>/.well-known/openid-configuration`)
+    /// for a specific provider, enforcing issuer equality, no-redirect, `<= 256 KiB` body cap,
+    /// and SSRF URL guards.
+    async fn discover_oidc_provider(
+        &self,
+        provider: &OidcProviderRuntime,
+    ) -> Result<OidcDiscoveryDoc> {
+        let cached_doc = {
+            let cache = provider.discovery.read().await;
+            if let (Some(doc), Some(fetched_at)) = (&cache.doc, cache.fetched_at)
+                && fetched_at.elapsed() < DISCOVERY_CACHE_TTL
+            {
+                Some(doc.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(doc) = cached_doc {
+            self.maybe_bind_legacy_issuer(&doc).await;
+            return Ok(doc);
+        }
+
+        let doc = {
+            let mut cache = provider.discovery.write().await;
+            if let (Some(doc), Some(fetched_at)) = (&cache.doc, cache.fetched_at)
+                && fetched_at.elapsed() < DISCOVERY_CACHE_TTL
+            {
+                doc.clone()
+            } else if let Some(last_attempt) = cache.last_refresh_attempt
+                && last_attempt.elapsed() < DISCOVERY_REFRESH_COOLDOWN
+                && let Some(doc) = &cache.doc
+            {
+                doc.clone()
+            } else {
+                cache.last_refresh_attempt = Some(Instant::now());
+                let fetched = fetch_oidc_discovery(&self.http_client, &provider.config).await?;
+                cache.doc = Some(fetched.clone());
+                cache.fetched_at = Some(Instant::now());
+                fetched
+            }
+        };
+
+        self.maybe_bind_legacy_issuer(&doc).await;
+        Ok(doc)
+    }
+
+    async fn maybe_bind_legacy_issuer(&self, doc: &OidcDiscoveryDoc) {
+        if !self.bind_legacy_on_discovery.load(Ordering::Acquire)
+            || self.legacy_issuer_bound.load(Ordering::Acquire)
+            || self.has_static_test_users()
         {
-            let cache = self.rauthy_jwks.read().await;
+            return;
+        }
+        // Only auto-bind '__legacy__' rows when exactly one OIDC provider is configured;
+        // with multiple providers we must not guess which issuer owns legacy rows.
+        if self.providers.len() != 1 {
+            if !self.legacy_issuer_bound.swap(true, Ordering::AcqRel) {
+                tracing::warn!(
+                    provider_count = self.providers.len(),
+                    "skipping automatic '__legacy__' OIDC issuer binding because multiple OIDC providers are configured"
+                );
+            }
+            return;
+        }
+        let canonical_issuer = doc.issuer.trim_end_matches('/');
+        match self.pools.bind_legacy_issuer(canonical_issuer).await {
+            Ok(rebound) => {
+                self.legacy_issuer_bound.store(true, Ordering::Release);
+                if rebound > 0 {
+                    tracing::info!(
+                        rebound_rows = rebound,
+                        issuer = %canonical_issuer,
+                        "bound legacy OIDC issuer sentinel to verified OIDC issuer"
+                    );
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    issuer = %canonical_issuer,
+                    "failed binding legacy OIDC issuer sentinel after discovery"
+                );
+            }
+        }
+    }
+
+    /// Fetch or return a cached OIDC decoding key matching `(kid, header_alg)` from the discovered
+    /// `jwks_uri` of `provider`, enforcing `EdDSA`/`ES256`/`RS256` allowlist, `use`, `alg`, and
+    /// `kty`/`crv` checks.
+    async fn get_oidc_decoding_key(
+        &self,
+        provider: &OidcProviderRuntime,
+        jwks_uri: &str,
+        kid: &str,
+        header_alg: Algorithm,
+    ) -> Result<DecodingKey> {
+        // 1. Check fresh cache first (iterating all JWKs matching `kid`).
+        {
+            let cache = provider.jwks.read().await;
             if let (Some(jwks), Some(fetched_at)) = (&cache.jwks, cache.fetched_at)
                 && fetched_at.elapsed() < JWKS_CACHE_TTL
-                && let Some(jwk) = jwks.find(kid)
+                && let Some(res) = find_matching_jwk_for_algorithm(jwks, kid, header_alg)
             {
-                return DecodingKey::from_jwk(jwk).context("invalid JWK in Rauthy JWKS");
+                return res;
             }
         }
 
         // 2. Refresh if cache is missing, expired, or cooldown allows an unknown-kid refresh.
-        let mut cache = self.rauthy_jwks.write().await;
+        let mut cache = provider.jwks.write().await;
         if let (Some(jwks), Some(fetched_at)) = (&cache.jwks, cache.fetched_at)
             && fetched_at.elapsed() < JWKS_CACHE_TTL
         {
-            if let Some(jwk) = jwks.find(kid) {
-                return DecodingKey::from_jwk(jwk).context("invalid JWK in Rauthy JWKS");
+            if let Some(res) = find_matching_jwk_for_algorithm(jwks, kid, header_alg) {
+                return res;
             }
             if let Some(last_attempt) = cache.last_refresh_attempt
                 && last_attempt.elapsed() < JWKS_REFRESH_COOLDOWN
             {
-                return Err(anyhow!("unknown Rauthy JWK kid (refresh on cooldown)"));
+                return Err(anyhow!("unknown OIDC JWK kid (refresh on cooldown)"));
             }
         }
 
         cache.last_refresh_attempt = Some(Instant::now());
-        let resp = self
-            .rauthy_request(reqwest::Method::GET, "/auth/v1/oidc/certs")?
-            .send()
-            .await
-            .context("failed to fetch Rauthy JWKS")?;
+        let resp = build_oidc_request(
+            &self.http_client,
+            &provider.config,
+            reqwest::Method::GET,
+            jwks_uri,
+        )?
+        .send()
+        .await
+        .context("failed to fetch OIDC JWKS")?;
 
-        if !resp.status().is_success() {
-            return Err(anyhow!(
-                "Rauthy JWKS endpoint returned HTTP {}",
-                resp.status()
-            ));
-        }
-
-        let jwks: JwkSet = resp.json().await.context("failed to parse Rauthy JWKS")?;
-        let key = jwks
-            .find(kid)
-            .ok_or_else(|| anyhow!("kid not found in refreshed Rauthy JWKS"))?;
-        let decoding_key = DecodingKey::from_jwk(key).context("invalid JWK from Rauthy")?;
+        let jwks: JwkSet = read_bounded_json(resp, "OIDC JWKS").await?;
+        let decoding_key = find_matching_jwk_for_algorithm(&jwks, kid, header_alg)
+            .ok_or_else(|| anyhow!("kid not found in refreshed OIDC JWKS"))??;
 
         cache.jwks = Some(jwks);
         cache.fetched_at = Some(Instant::now());
         Ok(decoding_key)
     }
 
-    /// Verify a Rauthy `id_token` (`EdDSA`, `iss`, `aud`, `exp`, `nonce`) and return `(claims, kid)`.
-    async fn verify_rauthy_id_token(
+    /// Verify an OIDC `id_token` (`EdDSA`/`ES256`/`RS256`, `iss`, `aud`/`azp`, `exp`, `nbf`, `nonce`)
+    /// strictly against `provider` (RFC 9207 cross-provider mix-up protection) and return `(claims, kid)`.
+    async fn verify_oidc_id_token(
         &self,
+        provider: &OidcProviderRuntime,
+        jwks_uri: &str,
         id_token: &str,
         expected_nonce: &str,
-    ) -> Result<(RauthyIdTokenClaims, String)> {
-        let header = decode_header(id_token).context("malformed Rauthy id_token header")?;
-        if header.alg != Algorithm::EdDSA {
+    ) -> Result<(OidcIdTokenClaims, String)> {
+        let header = decode_header(id_token).context("malformed OIDC id_token header")?;
+        if !is_allowed_oidc_alg(header.alg) {
             return Err(anyhow!(
-                "Rauthy id_token used unexpected alg {:?} (expected EdDSA)",
+                "OIDC id_token used unsupported alg {:?} (allowed: EdDSA, ES256, RS256)",
                 header.alg
             ));
         }
         let kid = header
             .kid
             .as_deref()
-            .ok_or_else(|| anyhow!("Rauthy id_token missing kid header"))?
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| anyhow!("OIDC id_token missing kid header"))?
             .to_string();
 
-        let decoding_key = self.get_rauthy_decoding_key(&kid).await?;
+        let decoding_key = self
+            .get_oidc_decoding_key(provider, jwks_uri, &kid, header.alg)
+            .await?;
 
-        let mut validation = Validation::new(Algorithm::EdDSA);
+        // Pass ONLY the single verified algorithm to Validation::new(header.alg).
+        let mut validation = Validation::new(header.alg);
         validation.leeway = JWT_CLOCK_SKEW_SECS;
         validation.validate_nbf = true;
-        let issuer_no_slash = self.config.auth.rauthy_issuer_trimmed();
+        let issuer_no_slash = provider.config.issuer_trimmed();
         let issuer_with_slash = format!("{issuer_no_slash}/");
         validation.set_issuer(&[issuer_no_slash, issuer_with_slash.as_str()]);
-        validation.set_audience(&[self.config.auth.rauthy_client_id.as_str()]);
-        validation.set_required_spec_claims(&["exp", "iss", "sub", "aud"]);
+        validation.set_audience(&[provider.config.client_id.as_str()]);
+        validation.set_required_spec_claims(&["exp", "iat", "iss", "sub", "aud"]);
 
-        let data = decode::<RauthyIdTokenClaims>(id_token, &decoding_key, &validation)
-            .context("invalid Rauthy id_token")?;
+        let data = decode::<OidcIdTokenClaims>(id_token, &decoding_key, &validation)
+            .context("invalid OIDC id_token")?;
         let claims = data.claims;
+
+        if claims.sub.trim().is_empty() {
+            return Err(anyhow!("OIDC id_token sub must not be empty"));
+        }
+
+        // OIDC Core Section 3.1.3.7: `aud` MUST contain `client_id`; if `aud` contains multiple
+        // audiences, `azp` MUST match `client_id`. If `azp` is present, it must also match.
+        let client_id = provider.config.client_id.as_str();
+        if !claims.aud.contains(client_id) {
+            return Err(anyhow!("OIDC id_token aud does not contain client_id"));
+        }
+        if claims.aud.len() > 1 {
+            if claims.azp.as_deref() != Some(client_id) {
+                return Err(anyhow!(
+                    "OIDC id_token with multiple aud values missing matching azp claim"
+                ));
+            }
+        } else if let Some(azp) = claims.azp.as_deref()
+            && azp != client_id
+        {
+            return Err(anyhow!("OIDC id_token azp does not match client_id"));
+        }
 
         let nonce_ok = claims
             .nonce
@@ -946,7 +1416,7 @@ impl OAuthState {
             .map(|n| bool::from(n.as_bytes().ct_eq(expected_nonce.as_bytes())))
             .unwrap_or(false);
         if !nonce_ok {
-            return Err(anyhow!("Rauthy id_token nonce mismatch"));
+            return Err(anyhow!("OIDC id_token nonce mismatch"));
         }
 
         Ok((claims, kid))
@@ -954,14 +1424,437 @@ impl OAuthState {
 }
 
 #[derive(Debug, Deserialize)]
-struct RauthyIdTokenClaims {
-    sub: String,
-    nonce: Option<String>,
+#[serde(untagged)]
+enum AudClaim {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl AudClaim {
+    fn len(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Multiple(list) => list.len(),
+        }
+    }
+
+    fn contains(&self, target: &str) -> bool {
+        match self {
+            Self::Single(s) => s == target,
+            Self::Multiple(list) => list.iter().any(|s| s == target),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
-struct RauthyTokenResponse {
+struct OidcIdTokenClaims {
+    sub: String,
+    nonce: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    email_verified: Option<serde_json::Value>,
+    #[serde(default)]
+    preferred_username: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    aud: AudClaim,
+    azp: Option<String>,
+}
+
+impl OidcIdTokenClaims {
+    fn email_verified_bool(&self) -> Option<bool> {
+        match &self.email_verified {
+            Some(serde_json::Value::Bool(b)) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OidcTokenResponse {
     id_token: Option<String>,
+}
+
+fn is_allowed_oidc_alg(alg: Algorithm) -> bool {
+    matches!(alg, Algorithm::EdDSA | Algorithm::ES256 | Algorithm::RS256)
+}
+
+fn oidc_alg_name(alg: Algorithm) -> &'static str {
+    match alg {
+        Algorithm::EdDSA => "EdDSA",
+        Algorithm::ES256 => "ES256",
+        Algorithm::RS256 => "RS256",
+        _ => "unsupported",
+    }
+}
+
+/// Validate a JWK against an allowlisted JWT header algorithm (`EdDSA`, `ES256`, `RS256`).
+/// Rejects `use != "sig"` (blocks `"enc"` keys), `key_ops` missing `"verify"`, `jwk.alg != header_alg`,
+/// and mismatched `kty`/`crv`.
+pub(crate) fn validate_jwk_for_algorithm(jwk: &Jwk, header_alg: Algorithm) -> Result<DecodingKey> {
+    if !is_allowed_oidc_alg(header_alg) {
+        bail!("unsupported OIDC JWT algorithm {header_alg:?}");
+    }
+    if let Some(ref key_use) = jwk.common.public_key_use
+        && *key_use != PublicKeyUse::Signature
+    {
+        bail!("JWK has disallowed public_key_use {key_use:?} (expected 'sig' or omitted)");
+    }
+    if let Some(ref key_ops) = jwk.common.key_operations
+        && !key_ops.contains(&KeyOperations::Verify)
+    {
+        bail!("JWK key_operations does not include 'verify'");
+    }
+    if let Some(jwk_alg) = jwk.common.key_algorithm {
+        let expected: KeyAlgorithm = header_alg.into();
+        if jwk_alg != expected {
+            bail!("JWK alg {jwk_alg:?} does not match JWT header alg {header_alg:?}");
+        }
+    }
+    match (header_alg, &jwk.algorithm) {
+        (Algorithm::EdDSA, AlgorithmParameters::OctetKeyPair(okp))
+            if okp.curve == EllipticCurve::Ed25519 => {}
+        (Algorithm::ES256, AlgorithmParameters::EllipticCurve(ec))
+            if ec.curve == EllipticCurve::P256 => {}
+        (Algorithm::RS256, AlgorithmParameters::RSA(_)) => {}
+        _ => {
+            bail!("JWK key parameters do not match JWT header alg {header_alg:?}");
+        }
+    }
+    DecodingKey::from_jwk(jwk).context("invalid JWK key material")
+}
+
+/// Inspect all JWKs matching `kid` in `jwks` so an IdP that publishes both `"enc"` and `"sig"`
+/// keys sharing the same thumbprint `kid` resolves cleanly to the valid signature key.
+pub(crate) fn find_matching_jwk_for_algorithm(
+    jwks: &JwkSet,
+    kid: &str,
+    header_alg: Algorithm,
+) -> Option<Result<DecodingKey>> {
+    let mut last_err: Option<anyhow::Error> = None;
+    for jwk in jwks
+        .keys
+        .iter()
+        .filter(|k| k.common.key_id.as_deref() == Some(kid))
+    {
+        match validate_jwk_for_algorithm(jwk, header_alg) {
+            Ok(key) => return Some(Ok(key)),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    last_err.map(Err)
+}
+
+fn jwk_supported_signature_alg(jwk: &Jwk) -> Option<Algorithm> {
+    if let Some(ref key_use) = jwk.common.public_key_use
+        && *key_use != PublicKeyUse::Signature
+    {
+        return None;
+    }
+    let candidate = match &jwk.algorithm {
+        AlgorithmParameters::OctetKeyPair(okp) if okp.curve == EllipticCurve::Ed25519 => {
+            Algorithm::EdDSA
+        }
+        AlgorithmParameters::EllipticCurve(ec) if ec.curve == EllipticCurve::P256 => {
+            Algorithm::ES256
+        }
+        AlgorithmParameters::RSA(_) => Algorithm::RS256,
+        _ => return None,
+    };
+    validate_jwk_for_algorithm(jwk, candidate).ok()?;
+    Some(candidate)
+}
+
+fn is_loopback_url(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+fn is_link_local_or_unspecified_ip(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_link_local() || ip.is_unspecified(),
+        Some(Host::Ipv6(ip)) => {
+            (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_link_local() || v4.is_unspecified())
+        }
+        _ => false,
+    }
+}
+
+fn is_non_public_ip_or_localhost(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)
+        }
+        Some(Host::Ipv6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || ip.to_ipv4_mapped().is_some_and(|v4| {
+                    v4.is_loopback()
+                        || v4.is_private()
+                        || v4.is_link_local()
+                        || v4.is_unspecified()
+                        || v4.is_broadcast()
+                        || v4.is_documentation()
+                        || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
+                })
+        }
+        None => true,
+    }
+}
+
+fn same_origin(a: &Url, b: &Url) -> bool {
+    if a.scheme() != b.scheme() || a.port_or_known_default() != b.port_or_known_default() {
+        return false;
+    }
+    match (a.host(), b.host()) {
+        (Some(Host::Domain(da)), Some(Host::Domain(db))) => da.eq_ignore_ascii_case(db),
+        (Some(Host::Ipv4(ia)), Some(Host::Ipv4(ib))) => ia == ib,
+        (Some(Host::Ipv6(ia)), Some(Host::Ipv6(ib))) => ia == ib,
+        _ => false,
+    }
+}
+
+pub(crate) fn validate_oidc_endpoint_url(
+    raw: &str,
+    label: &str,
+    issuer_url: &Url,
+    allow_internal_rewrite: bool,
+) -> Result<Url> {
+    let parsed = Url::parse(raw).with_context(|| format!("invalid {label} URL: {raw}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("{label} must not contain userinfo: {raw}");
+    }
+    if parsed.fragment().is_some() {
+        bail!("{label} must not contain a fragment: {raw}");
+    }
+    if parsed.host_str().is_none() {
+        bail!("{label} missing host: {raw}");
+    }
+
+    let issuer_is_loopback_http = issuer_url.scheme() == "http" && is_loopback_url(issuer_url);
+    match parsed.scheme() {
+        "https" => {}
+        "http" if issuer_is_loopback_http && is_loopback_url(&parsed) => {}
+        _ => {
+            bail!(
+                "{label} must use https:// (loopback http:// is permitted only when auth.oidc.issuer is loopback http://): {raw}"
+            );
+        }
+    }
+
+    if same_origin(&parsed, issuer_url) {
+        if !allow_internal_rewrite && is_link_local_or_unspecified_ip(&parsed) {
+            bail!("{label} must not target link-local or unspecified IP addresses: {raw}");
+        }
+    } else if issuer_is_loopback_http && is_loopback_url(&parsed) {
+        // Local loopback test IdP targeting another local loopback port.
+    } else if is_non_public_ip_or_localhost(&parsed) {
+        bail!(
+            "{label} on a non-issuer origin must not target loopback, private, or link-local addresses: {raw}"
+        );
+    }
+
+    Ok(parsed)
+}
+
+/// Rewrite `(scheme, host, port)` of a discovered OIDC backend URL to `provider.internal_url`
+/// while preserving its path prefix (e.g. `/auth/v1`, `/realms/<r>`, `/application/o/<app>`).
+/// Rewriting and `forward_public_host` headers are applied ONLY when `target_raw` shares the
+/// exact same origin as `provider.issuer`.
+pub(crate) fn rewrite_oidc_backend_url_for_provider(
+    target_raw: &str,
+    provider: &OidcProviderConfig,
+) -> Result<(Url, bool)> {
+    let issuer_url =
+        Url::parse(provider.issuer_trimmed()).context("invalid auth.oidc.issuer URL")?;
+    let target_url = validate_oidc_endpoint_url(
+        target_raw,
+        "OIDC endpoint",
+        &issuer_url,
+        provider.internal_url.is_some(),
+    )?;
+
+    if let Some(ref raw_internal) = provider.internal_url {
+        if same_origin(&target_url, &issuer_url) {
+            let internal_url =
+                Url::parse(raw_internal).context("invalid auth.oidc.internal_url")?;
+            let mut rewritten = target_url.clone();
+            rewritten
+                .set_scheme(internal_url.scheme())
+                .map_err(|()| anyhow!("failed rewriting scheme for OIDC internal_url"))?;
+            let internal_host = internal_url
+                .host_str()
+                .context("auth.oidc.internal_url missing host")?;
+            rewritten
+                .set_host(Some(internal_host))
+                .context("failed rewriting host for OIDC internal_url")?;
+            rewritten
+                .set_port(internal_url.port())
+                .map_err(|()| anyhow!("failed rewriting port for OIDC internal_url"))?;
+            return Ok((rewritten, provider.forward_public_host));
+        }
+        // Third-party origin: never rewrite to internal_url, never forward public Host.
+        return Ok((target_url, false));
+    }
+
+    Ok((target_url, false))
+}
+
+/// Backwards-compatible wrapper rewriting a backend URL for the primary configured OIDC provider.
+#[cfg(test)]
+pub(crate) fn rewrite_oidc_backend_url(target_raw: &str, config: &Config) -> Result<(Url, bool)> {
+    rewrite_oidc_backend_url_for_provider(target_raw, config.auth.default_oidc_provider())
+}
+
+fn build_oidc_request(
+    client: &reqwest::Client,
+    provider: &OidcProviderConfig,
+    method: reqwest::Method,
+    target_url: &str,
+) -> Result<reqwest::RequestBuilder> {
+    let (url, forward_host) = rewrite_oidc_backend_url_for_provider(target_url, provider)?;
+    let mut req = client.request(method, url);
+    if forward_host {
+        let public_host = provider.public_host()?;
+        let issuer_scheme = Url::parse(provider.issuer_trimmed())
+            .map(|u| u.scheme().to_string())
+            .unwrap_or_else(|_| "https".to_string());
+        req = req
+            .header(header::HOST, public_host)
+            .header("X-Forwarded-Proto", issuer_scheme)
+            .header("X-Forwarded-For", "127.0.0.1");
+    }
+    Ok(req)
+}
+
+async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+    mut resp: reqwest::Response,
+    label: &str,
+) -> Result<T> {
+    if resp.status().is_redirection() {
+        bail!(
+            "{label} returned HTTP {} redirect (redirects are forbidden)",
+            resp.status()
+        );
+    }
+    if !resp.status().is_success() {
+        bail!("{label} returned HTTP {}", resp.status());
+    }
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_OIDC_RESPONSE_BYTES as u64)
+    {
+        bail!("{label} response exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit");
+    }
+
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .with_context(|| format!("failed reading {label} response body"))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_OIDC_RESPONSE_BYTES {
+            bail!("{label} response exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    serde_json::from_slice(&buf).with_context(|| format!("failed to parse {label} JSON"))
+}
+
+async fn fetch_oidc_discovery(
+    client: &reqwest::Client,
+    provider: &OidcProviderConfig,
+) -> Result<OidcDiscoveryDoc> {
+    let discovery_url = format!(
+        "{}/.well-known/openid-configuration",
+        provider.issuer_trimmed()
+    );
+    let resp = build_oidc_request(client, provider, reqwest::Method::GET, &discovery_url)?
+        .send()
+        .await
+        .context("failed to reach OIDC discovery endpoint")?;
+    let doc: OidcDiscoveryDoc = read_bounded_json(resp, "OIDC discovery document").await?;
+
+    let expected_issuer = provider.issuer_trimmed();
+    let discovered_issuer = doc.issuer.trim_end_matches('/');
+    if discovered_issuer != expected_issuer {
+        bail!(
+            "OIDC discovery issuer mismatch: expected {expected_issuer:?}, got {discovered_issuer:?}"
+        );
+    }
+
+    let issuer_url = Url::parse(expected_issuer).context("invalid auth.oidc.issuer URL")?;
+    let allow_internal = provider.internal_url.is_some();
+    let _ = validate_oidc_endpoint_url(
+        &doc.authorization_endpoint,
+        "OIDC authorization_endpoint",
+        &issuer_url,
+        false,
+    )?;
+    let _ = validate_oidc_endpoint_url(
+        &doc.token_endpoint,
+        "OIDC token_endpoint",
+        &issuer_url,
+        allow_internal,
+    )?;
+    let _ =
+        validate_oidc_endpoint_url(&doc.jwks_uri, "OIDC jwks_uri", &issuer_url, allow_internal)?;
+
+    Ok(doc)
+}
+
+fn apply_oidc_token_client_auth(
+    mut req: reqwest::RequestBuilder,
+    form: &mut url::form_urlencoded::Serializer<'_, String>,
+    provider: &OidcProviderConfig,
+    client_secret: Option<&SecretString>,
+    doc: &OidcDiscoveryDoc,
+) -> reqwest::RequestBuilder {
+    if let Some(secret) = client_secret {
+        let use_basic = match doc.token_endpoint_auth_methods_supported.as_deref() {
+            None => true,
+            Some(methods) => {
+                methods.iter().any(|m| m == "client_secret_basic")
+                    || !methods.iter().any(|m| m == "client_secret_post")
+            }
+        };
+        if use_basic {
+            let enc_id: String =
+                url::form_urlencoded::byte_serialize(provider.client_id.as_bytes()).collect();
+            let enc_secret: Zeroizing<String> = Zeroizing::new(
+                url::form_urlencoded::byte_serialize(secret.expose_secret().as_bytes()).collect(),
+            );
+            let raw_creds = Zeroizing::new(format!("{enc_id}:{}", enc_secret.as_str()));
+            let creds = Zeroizing::new(STANDARD.encode(raw_creds.as_bytes()));
+            let auth_value = Zeroizing::new(format!("Basic {}", creds.as_str()));
+            req = req.header(header::AUTHORIZATION, auth_value.as_str());
+        } else {
+            form.append_pair("client_id", provider.client_id.as_str());
+            form.append_pair("client_secret", secret.expose_secret());
+        }
+    } else {
+        form.append_pair("client_id", provider.client_id.as_str());
+    }
+    req
 }
 
 /// Format `AuthUser.actor` recorded in `lifecontext.actor` (`context.audit_log` / `vault.secret_versions`).
@@ -985,52 +1878,58 @@ pub(crate) fn format_audit_actor(base_actor: &str, client_id: &str) -> String {
     base
 }
 
-/// Standalone Rauthy JWKS reachability probe used by `lifecontext-mcp doctor`.
-///
-/// Fetches `GET <rauthy_internal_url>/auth/v1/oidc/certs` sending the `Host`,
-/// `X-Forwarded-Proto`, and `X-Forwarded-For` headers expected by Rauthy's
-/// `PROXY_MODE=true` loopback listener, validates the JWKS JSON, asserts at
-/// least one JWK is present, and returns the key count.
-pub async fn probe_rauthy_jwks(config: &Config) -> Result<usize> {
+/// Standalone OIDC Discovery & JWKS reachability probe for one `OidcProviderConfig`.
+pub async fn probe_oidc_provider_discovery_and_jwks(
+    provider: &OidcProviderConfig,
+) -> Result<OidcProbeSummary> {
     let client = reqwest::Client::builder()
         .timeout(StdDuration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .context("failed to build HTTP client for Rauthy JWKS probe")?;
+        .context("failed to build HTTP client for OIDC discovery probe")?;
 
-    let base = config
-        .auth
-        .rauthy_internal_url
-        .trim_end_matches('/')
-        .trim_end_matches("/auth/v1");
-    let url = format!("{base}/auth/v1/oidc/certs");
-    let public_host = config.auth.rauthy_public_host()?;
-
-    let resp = client
-        .get(&url)
-        .header(header::HOST, public_host)
-        .header("X-Forwarded-Proto", "https")
-        .header("X-Forwarded-For", "127.0.0.1")
+    let doc = fetch_oidc_discovery(&client, provider).await?;
+    let resp = build_oidc_request(&client, provider, reqwest::Method::GET, &doc.jwks_uri)?
         .send()
         .await
-        .context("failed to reach Rauthy JWKS endpoint")?;
+        .context("failed to reach OIDC JWKS endpoint")?;
 
-    if !resp.status().is_success() {
-        return Err(anyhow!(
-            "Rauthy JWKS endpoint returned HTTP {}",
-            resp.status()
-        ));
+    let jwks: JwkSet = read_bounded_json(resp, "OIDC JWKS").await?;
+    let mut supported_sig_keys = 0usize;
+    let mut algorithms = Vec::new();
+    for key in &jwks.keys {
+        if let Some(alg) = jwk_supported_signature_alg(key) {
+            supported_sig_keys += 1;
+            let name = oidc_alg_name(alg).to_string();
+            if !algorithms.contains(&name) {
+                algorithms.push(name);
+            }
+        }
+    }
+    if supported_sig_keys == 0 {
+        bail!(
+            "OIDC JWKS returned zero supported signature keys (expected EdDSA, ES256, or RS256 with use='sig' or omitted)"
+        );
     }
 
-    let jwks: JwkSet = resp
-        .json()
-        .await
-        .context("failed to parse Rauthy JWKS JSON")?;
-    if jwks.keys.is_empty() {
-        return Err(anyhow!("Rauthy JWKS returned zero keys"));
-    }
+    Ok(OidcProbeSummary {
+        issuer: doc.issuer.trim_end_matches('/').to_string(),
+        total_keys: jwks.keys.len(),
+        supported_sig_keys,
+        algorithms,
+    })
+}
 
-    Ok(jwks.keys.len())
+/// Standalone OIDC Discovery & JWKS reachability probe for the default configured OIDC provider.
+pub async fn probe_oidc_discovery_and_jwks(config: &Config) -> Result<OidcProbeSummary> {
+    probe_oidc_provider_discovery_and_jwks(config.auth.default_oidc_provider()).await
+}
+
+/// Backwards-compatible wrapper for `probe_oidc_discovery_and_jwks` returning supported key count.
+pub async fn probe_rauthy_jwks(config: &Config) -> Result<usize> {
+    Ok(probe_oidc_discovery_and_jwks(config)
+        .await?
+        .supported_sig_keys)
 }
 
 /// Build the Axum router serving RFC 9728 / RFC 8414 metadata and the OAuth 2.1 broker endpoints.
@@ -1059,6 +1958,17 @@ pub fn router(state: Arc<OAuthState>) -> Router {
         .route(
             "/oauth/register",
             post(oauth_register).layer(DefaultBodyLimit::max(MAX_DCR_BODY_BYTES)),
+        )
+        .with_state(state)
+}
+
+/// Build the Axum router serving double-CSRF-protected `/invite/{token}` and `POST /invite/accept`.
+pub fn invite_router(state: Arc<OAuthState>) -> Router {
+    Router::new()
+        .route("/invite/{token}", get(invite_get))
+        .route(
+            "/invite/accept",
+            post(invite_accept).layer(DefaultBodyLimit::max(MAX_INVITE_BODY_BYTES)),
         )
         .with_state(state)
 }
@@ -1494,6 +2404,7 @@ struct AuthorizeQuery {
     code_challenge: Option<String>,
     code_challenge_method: Option<String>,
     resource: Option<String>,
+    provider: Option<String>,
 }
 
 async fn oauth_authorize(
@@ -1622,13 +2533,102 @@ async fn oauth_authorize(
         }
     };
 
-    // 3. Mint broker -> Rauthy PKCE S256 + state + nonce + browser-binding cookie and store pending transaction.
+    // 2b. Select OIDC provider (seamless single-provider redirect, explicit ?provider=<id>,
+    // or self-contained HTML provider chooser when >1 providers are configured).
+    let requested_provider = q
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let provider = match requested_provider {
+        Some(raw_id) => match state.resolve_provider(raw_id) {
+            Some(p) => p,
+            None => {
+                return oauth_json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "Unknown OIDC provider.",
+                );
+            }
+        },
+        None if !state.has_multiple_providers() => state.default_provider(),
+        None => {
+            let options: Vec<(String, String)> = state
+                .providers
+                .iter()
+                .map(|p| {
+                    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+                    ser.append_pair("response_type", "code")
+                        .append_pair("client_id", client_id)
+                        .append_pair("redirect_uri", redirect_uri)
+                        .append_pair("code_challenge", code_challenge)
+                        .append_pair("code_challenge_method", "S256")
+                        .append_pair("provider", p.config.id.as_str());
+                    if let Some(ref st) = q.state {
+                        ser.append_pair("state", st);
+                    }
+                    if let Some(ref sc) = q.scope
+                        && !sc.is_empty()
+                    {
+                        ser.append_pair("scope", sc);
+                    }
+                    if let Some(ref res) = q.resource
+                        && !res.is_empty()
+                    {
+                        ser.append_pair("resource", res);
+                    }
+                    let href = format!("/oauth/authorize?{}", ser.finish());
+                    (p.config.display_name.clone(), href)
+                })
+                .collect();
+            let subtitle = format!(
+                "Choose an identity provider to sign in and authorize {}.",
+                client.client_name
+            );
+            return provider_chooser_html_response("Sign in to lifecontext", &subtitle, &options);
+        }
+    };
+
+    // 3. Discover upstream OIDC authorization endpoint before allocating pending state.
+    let discovery = match state.discover_oidc_provider(&provider).await {
+        Ok(doc) => doc,
+        Err(err) => {
+            tracing::error!(
+                provider_id = %provider.config.id,
+                error = format!("{err:#}"),
+                "OIDC discovery failed on /oauth/authorize"
+            );
+            return redirect_oauth_error(
+                redirect_uri,
+                "temporarily_unavailable",
+                "Identity provider discovery is currently unavailable.",
+                q.state.as_deref(),
+                issuer,
+            );
+        }
+    };
+
+    // 4. Mint broker -> IdP PKCE S256 + state + nonce + browser-binding cookie and store pending transaction.
     let upstream_state = generate_random_token();
     let upstream_nonce = generate_random_token();
     let upstream_code_verifier = generate_random_token();
     let upstream_code_challenge = compute_pkce_s256(&upstream_code_verifier);
     let binding_nonce = generate_random_token();
     let binding_nonce_hash = hash_token(&binding_nonce);
+
+    let Ok(url) = state.build_oidc_authorize_url(
+        &provider.config,
+        &discovery.authorization_endpoint,
+        &upstream_state,
+        &upstream_nonce,
+        &upstream_code_challenge,
+    ) else {
+        return oauth_json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "Invalid OIDC authorization URL configuration.",
+        );
+    };
 
     {
         let mut pending = state.pending_auth.write().await;
@@ -1645,7 +2645,8 @@ async fn oauth_authorize(
         }
         pending.insert(
             upstream_state.clone(),
-            PendingRauthyAuth {
+            PendingOidcFlow {
+                provider_id: provider.config.id.as_str().to_string(),
                 kind: PendingAuthKind::OAuthClient {
                     client_id: client.client_id.clone(),
                     client_name: client.client_name.clone(),
@@ -1657,35 +2658,12 @@ async fn oauth_authorize(
                     scope: normalized_scope,
                     binding_nonce_hash,
                 },
-                upstream_nonce: upstream_nonce.clone(),
+                upstream_nonce,
                 upstream_code_verifier,
                 expires_at: now + PENDING_AUTH_TTL,
             },
         );
     }
-
-    // 4. Redirect browser (on Tailscale) to Rauthy's authorization endpoint with HttpOnly browser-binding cookie.
-    let rauthy_auth_url = format!(
-        "{}/oidc/authorize",
-        state.config.auth.rauthy_issuer_trimmed()
-    );
-    let broker_callback = format!("{issuer}/oauth/callback");
-    let Ok(mut url) = Url::parse(&rauthy_auth_url) else {
-        return oauth_json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "server_error",
-            "Invalid Rauthy authorization URL configuration.",
-        );
-    };
-    url.query_pairs_mut()
-        .append_pair("client_id", &state.config.auth.rauthy_client_id)
-        .append_pair("redirect_uri", &broker_callback)
-        .append_pair("response_type", "code")
-        .append_pair("scope", "openid profile email")
-        .append_pair("state", &upstream_state)
-        .append_pair("nonce", &upstream_nonce)
-        .append_pair("code_challenge", &upstream_code_challenge)
-        .append_pair("code_challenge_method", "S256");
 
     let mut resp = redirect_found(url.as_str());
     let binding_cookie = state.build_oauth_login_cookie(&binding_nonce);
@@ -1700,6 +2678,7 @@ struct CallbackQuery {
     code: Option<String>,
     state: Option<String>,
     error: Option<String>,
+    iss: Option<String>,
 }
 
 async fn oauth_callback(
@@ -1761,7 +2740,7 @@ async fn oauth_callback(
                 }
                 resp
             }
-            PendingAuthKind::WebSession { .. } => {
+            PendingAuthKind::WebSession { .. } | PendingAuthKind::InviteRedeem { .. } => {
                 let encoded = url::form_urlencoded::Serializer::new(String::new())
                     .append_pair("err", desc)
                     .finish();
@@ -1774,10 +2753,40 @@ async fn oauth_callback(
         }
     };
 
+    let forbidden_callback = |kind: &PendingAuthKind, title: &str, message: &str| -> Response {
+        let mut resp = invite_error_html_response(StatusCode::FORBIDDEN, title, message);
+        let clear_cookie = match kind {
+            PendingAuthKind::OAuthClient { .. } => &clear_oauth_login_cookie,
+            PendingAuthKind::WebSession { .. } | PendingAuthKind::InviteRedeem { .. } => {
+                &clear_web_login_cookie
+            }
+        };
+        if let Ok(val) = HeaderValue::from_str(clear_cookie) {
+            resp.headers_mut().append(header::SET_COOKIE, val);
+        }
+        resp
+    };
+
+    // Resolve the exact OIDC provider bound to this server-side state (RFC 9207 mix-up protection).
+    let Some(provider) = state.resolve_provider(&pending.provider_id) else {
+        tracing::error!(
+            provider_id = %pending.provider_id,
+            "pending OIDC flow referenced unknown provider_id"
+        );
+        return fail_callback(
+            &pending.kind,
+            "server_error",
+            "Identity provider configuration is no longer available.",
+        );
+    };
+
     // Verify the HttpOnly browser-binding cookie in constant time BEFORE processing upstream errors
-    // or exchanging the code (blocks OAuth Login CSRF / session fixation for BOTH /sources and /oauth).
+    // or exchanging the code (blocks OAuth Login CSRF / session fixation for web, invite, and MCP flows).
     match &pending.kind {
         PendingAuthKind::WebSession {
+            binding_nonce_hash, ..
+        }
+        | PendingAuthKind::InviteRedeem {
             binding_nonce_hash, ..
         } => {
             let cookie_ok = extract_cookie(&headers, state.web_login_cookie_name())
@@ -1786,7 +2795,7 @@ async fn oauth_callback(
                 .unwrap_or(false);
             if !cookie_ok {
                 tracing::warn!(
-                    "rejected /oauth/callback for web login: missing or mismatched binding cookie"
+                    "rejected /oauth/callback for web/invite login: missing or mismatched binding cookie"
                 );
                 return fail_callback(
                     &pending.kind,
@@ -1815,6 +2824,22 @@ async fn oauth_callback(
         }
     }
 
+    // RFC 9207: if the upstream authorization response carries `iss` (even empty), verify it matches
+    // the exact provider bound to this state before exchanging the authorization code.
+    if let Some(raw_cb_iss) = q.iss.as_deref()
+        && raw_cb_iss.trim().trim_end_matches('/') != provider.config.issuer_trimmed()
+    {
+        tracing::warn!(
+            provider_id = %provider.config.id,
+            "rejected /oauth/callback: RFC 9207 iss parameter did not match expected provider issuer"
+        );
+        return fail_callback(
+            &pending.kind,
+            "access_denied",
+            "Identity provider issuer mismatch.",
+        );
+    }
+
     if let Some(err) = q.error.as_deref() {
         let (oauth_err, desc) = if err == "access_denied" {
             ("access_denied", "Sign-in was canceled or denied.")
@@ -1832,37 +2857,14 @@ async fn oauth_callback(
         );
     };
 
-    // Exchange code at Rauthy /auth/v1/oidc/token (with Host + X-Forwarded-* loopback headers).
-    let broker_callback = format!("{issuer}/oauth/callback");
-    let token_req = match state.rauthy_request(reqwest::Method::POST, "/auth/v1/oidc/token") {
-        Ok(r) => r,
+    let discovery = match state.discover_oidc_provider(&provider).await {
+        Ok(doc) => doc,
         Err(err) => {
-            tracing::error!(error = %err, "failed to construct Rauthy token request");
-            return fail_callback(
-                &pending.kind,
-                "server_error",
-                "Upstream IdP configuration error.",
+            tracing::error!(
+                provider_id = %provider.config.id,
+                error = format!("{err:#}"),
+                "OIDC discovery failed on /oauth/callback"
             );
-        }
-    };
-
-    let form_body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("grant_type", "authorization_code")
-        .append_pair("code", upstream_code)
-        .append_pair("redirect_uri", broker_callback.as_str())
-        .append_pair("client_id", state.config.auth.rauthy_client_id.as_str())
-        .append_pair("code_verifier", pending.upstream_code_verifier.as_str())
-        .finish();
-
-    let rauthy_resp = match token_req
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(form_body)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(err) => {
-            tracing::error!(error = %err, "failed contacting Rauthy token endpoint");
             return fail_callback(
                 &pending.kind,
                 "temporarily_unavailable",
@@ -1871,8 +2873,100 @@ async fn oauth_callback(
         }
     };
 
-    if !rauthy_resp.status().is_success() {
-        tracing::warn!(status = %rauthy_resp.status(), "Rauthy token exchange rejected");
+    // RFC 9207 Section 2.4: when the authorization server advertises
+    // `authorization_response_iss_parameter_supported = true`, `iss` MUST be present on callback.
+    if discovery.authorization_response_iss_parameter_supported == Some(true) && q.iss.is_none() {
+        tracing::warn!(
+            provider_id = %provider.config.id,
+            "rejected /oauth/callback: RFC 9207 iss parameter missing despite provider advertising support"
+        );
+        return fail_callback(
+            &pending.kind,
+            "access_denied",
+            "Identity provider issuer parameter missing.",
+        );
+    }
+
+    // Exchange code at discovered token_endpoint (with optional confidential client auth + PKCE).
+    let broker_callback = format!("{issuer}/oauth/callback");
+    let token_req = match build_oidc_request(
+        &state.http_client,
+        &provider.config,
+        reqwest::Method::POST,
+        &discovery.token_endpoint,
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            tracing::error!(
+                provider_id = %provider.config.id,
+                error = %err,
+                "failed to construct OIDC token request"
+            );
+            return fail_callback(
+                &pending.kind,
+                "server_error",
+                "Upstream IdP configuration error.",
+            );
+        }
+    };
+
+    let (token_req, form_body) = {
+        let mut form_ser = url::form_urlencoded::Serializer::new(String::new());
+        form_ser
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("code", upstream_code)
+            .append_pair("redirect_uri", broker_callback.as_str())
+            .append_pair("code_verifier", pending.upstream_code_verifier.as_str());
+        let token_req = apply_oidc_token_client_auth(
+            token_req,
+            &mut form_ser,
+            &provider.config,
+            provider.client_secret.as_ref(),
+            &discovery,
+        );
+        (token_req, Zeroizing::new(form_ser.finish()))
+    };
+
+    let upstream_resp = match token_req
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(form_body.as_bytes().to_vec())
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            tracing::error!(
+                provider_id = %provider.config.id,
+                error = %err,
+                "failed contacting OIDC token endpoint"
+            );
+            return fail_callback(
+                &pending.kind,
+                "temporarily_unavailable",
+                "Failed to contact identity provider.",
+            );
+        }
+    };
+
+    if upstream_resp.status().is_redirection() {
+        tracing::warn!(
+            provider_id = %provider.config.id,
+            status = %upstream_resp.status(),
+            "OIDC token endpoint returned disallowed redirect"
+        );
+        return fail_callback(
+            &pending.kind,
+            "server_error",
+            "Identity provider returned an unexpected redirect.",
+        );
+    }
+
+    if !upstream_resp.status().is_success() {
+        tracing::warn!(
+            provider_id = %provider.config.id,
+            status = %upstream_resp.status(),
+            "OIDC token exchange rejected"
+        );
         return fail_callback(
             &pending.kind,
             "access_denied",
@@ -1880,17 +2974,22 @@ async fn oauth_callback(
         );
     }
 
-    let token_body: RauthyTokenResponse = match rauthy_resp.json().await {
-        Ok(b) => b,
-        Err(err) => {
-            tracing::error!(error = %err, "invalid JSON from Rauthy token endpoint");
-            return fail_callback(
-                &pending.kind,
-                "server_error",
-                "Malformed response from identity provider.",
-            );
-        }
-    };
+    let token_body: OidcTokenResponse =
+        match read_bounded_json(upstream_resp, "OIDC token response").await {
+            Ok(b) => b,
+            Err(err) => {
+                tracing::error!(
+                    provider_id = %provider.config.id,
+                    error = format!("{err:#}"),
+                    "invalid response from OIDC token endpoint"
+                );
+                return fail_callback(
+                    &pending.kind,
+                    "server_error",
+                    "Malformed response from identity provider.",
+                );
+            }
+        };
 
     let Some(id_token) = token_body.id_token.as_deref() else {
         return fail_callback(
@@ -1900,15 +2999,21 @@ async fn oauth_callback(
         );
     };
 
-    let (id_claims, rauthy_kid) = match state
-        .verify_rauthy_id_token(id_token, &pending.upstream_nonce)
+    let (id_claims, oidc_kid) = match state
+        .verify_oidc_id_token(
+            &provider,
+            &discovery.jwks_uri,
+            id_token,
+            &pending.upstream_nonce,
+        )
         .await
     {
         Ok(c) => c,
         Err(err) => {
             tracing::warn!(
+                provider_id = %provider.config.id,
                 error = format!("{err:#}"),
-                "Rauthy id_token verification failed"
+                "OIDC id_token verification failed"
             );
             return fail_callback(
                 &pending.kind,
@@ -1917,20 +3022,250 @@ async fn oauth_callback(
             );
         }
     };
+    let auth_now = if state.has_static_test_users() {
+        Utc::now()
+    } else {
+        sqlx::query_scalar::<_, DateTime<Utc>>("SELECT now()")
+            .fetch_one(state.pools.main_pool())
+            .await
+            .unwrap_or_else(|_| Utc::now())
+    };
 
-    // Map Rauthy subject UUID -> enabled PostgreSQL role in mcp.users (fail closed if unmapped/disabled).
-    let user = match state.lookup_user_by_sub(&id_claims.sub).await {
-        Ok(Some(user)) => user,
-        Ok(None) => {
-            tracing::warn!("Rauthy user is disabled or not mapped in mcp.users; denying access");
-            return fail_callback(
+    let canonical_issuer = provider.config.issuer_trimmed();
+    let truncated_email: String = id_claims
+        .email
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(320)
+        .collect();
+
+    // Invite redemption path: atomically link (issuer, subject) via mcp.redeem_invite and sign in.
+    if let PendingAuthKind::InviteRedeem { token_hash, .. } = pending.kind {
+        let redeemed = match redeem_invite_in_db(
+            &state,
+            &token_hash,
+            canonical_issuer,
+            &id_claims.sub,
+            &truncated_email,
+        )
+        .await
+        {
+            Ok(user) => user,
+            Err(InviteRedeemFailure::InvalidOrExpired) => {
+                return fail_callback(
+                    &PendingAuthKind::InviteRedeem {
+                        token_hash,
+                        binding_nonce_hash: [0u8; 32],
+                    },
+                    "access_denied",
+                    "This invite link is invalid, expired, or has already been used.",
+                );
+            }
+            Err(InviteRedeemFailure::IdentityAlreadyLinked) => {
+                return fail_callback(
+                    &PendingAuthKind::InviteRedeem {
+                        token_hash,
+                        binding_nonce_hash: [0u8; 32],
+                    },
+                    "access_denied",
+                    "This identity is already linked to another lifecontext account.",
+                );
+            }
+            Err(InviteRedeemFailure::UserDisabled) => {
+                return fail_callback(
+                    &PendingAuthKind::InviteRedeem {
+                        token_hash,
+                        binding_nonce_hash: [0u8; 32],
+                    },
+                    "access_denied",
+                    "This user account is disabled.",
+                );
+            }
+            Err(InviteRedeemFailure::Internal(err)) => {
+                tracing::error!(error = %err, "failed redeeming invite");
+                return fail_callback(
+                    &PendingAuthKind::InviteRedeem {
+                        token_hash,
+                        binding_nonce_hash: [0u8; 32],
+                    },
+                    "server_error",
+                    "Failed to redeem invite.",
+                );
+            }
+        };
+
+        let tokens_valid_after = if state.has_static_test_users() {
+            None
+        } else {
+            state
+                .pools
+                .lookup_user_by_id(redeemed.user_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|u| u.tokens_valid_after)
+        };
+
+        let (session_token, session_jti) = match state.mint_web_session_token_with_cutoff(
+            redeemed.user_id,
+            canonical_issuer,
+            &id_claims.sub,
+            tokens_valid_after,
+        ) {
+            Ok(t) => t,
+            Err(err) => {
+                tracing::error!(error = %err, "failed minting web session token after invite redemption");
+                let mut resp = redirect_see_other("/?err=Failed+to+create+session.");
+                if let Ok(val) = HeaderValue::from_str(&clear_web_login_cookie) {
+                    resp.headers_mut().append(header::SET_COOKIE, val);
+                }
+                return resp;
+            }
+        };
+
+        let login_details = serde_json::json!({ "oidc_kid": oidc_kid, "via": "invite" });
+        record_console_login_audit(
+            &state,
+            redeemed.user_id,
+            redeemed.username.as_str(),
+            &session_jti,
+            login_details,
+        )
+        .await;
+
+        let cookie = state.build_web_session_cookie(&session_token);
+        let mut resp = redirect_see_other("/");
+        if let Ok(val) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().append(header::SET_COOKIE, val);
+        }
+        if let Ok(val) = HeaderValue::from_str(&clear_web_login_cookie) {
+            resp.headers_mut().append(header::SET_COOKIE, val);
+        }
+        return resp;
+    }
+
+    // Map (issuer, subject) -> enabled user, fail closed on Disabled, or optionally JIT-provision
+    // when this provider explicitly enables `auto_provision = true`.
+    let (identity, auto_provisioned) = match state
+        .lookup_identity_status(canonical_issuer, &id_claims.sub)
+        .await
+    {
+        Ok(IdentityLookupStatus::Enabled(identity)) => {
+            if !state.has_static_test_users()
+                && let Err(err) = state
+                    .pools
+                    .touch_identity_login(
+                        &identity.issuer,
+                        &identity.subject,
+                        (!truncated_email.is_empty()).then_some(truncated_email.as_str()),
+                    )
+                    .await
+            {
+                tracing::warn!(error = %err, username = %identity.user.username, "failed updating identity last_login_at");
+            }
+            (identity, false)
+        }
+        Ok(IdentityLookupStatus::Disabled) => {
+            // FAIL CLOSED: disabled users MUST NEVER trigger auto-provisioning or duplicate accounts.
+            tracing::warn!(
+                provider_id = %provider.config.id,
+                "OIDC identity belongs to a disabled lifecontext account; denying access"
+            );
+            return forbidden_callback(
                 &pending.kind,
-                "access_denied",
-                "User is not authorized for lifecontext.",
+                "Account disabled",
+                "This lifecontext account is disabled. Contact an administrator.",
             );
         }
+        Ok(IdentityLookupStatus::NotFound) => {
+            if !provider.config.auto_provision {
+                tracing::warn!(
+                    provider_id = %provider.config.id,
+                    "unregistered OIDC identity denied (auto_provision = false)"
+                );
+                return forbidden_callback(
+                    &pending.kind,
+                    "Account not registered",
+                    "Your account is not registered on this server. Ask an administrator for an invite link.",
+                );
+            }
+            let email_verified = id_claims.email_verified_bool();
+            if !provider
+                .config
+                .allows_auto_provision_email(id_claims.email.as_deref(), email_verified)
+            {
+                tracing::warn!(
+                    provider_id = %provider.config.id,
+                    email_verified = ?email_verified,
+                    "OIDC identity denied auto-registration by email verification or allowlist policy"
+                );
+                return forbidden_callback(
+                    &pending.kind,
+                    "Registration not permitted",
+                    "Your email address is not permitted for automatic registration on this server.",
+                );
+            }
+            let preferred = derive_username_candidate(
+                id_claims.preferred_username.as_deref(),
+                id_claims.email.as_deref(),
+                id_claims.name.as_deref(),
+            );
+            let display = sanitize_display_name(
+                id_claims.name.as_deref(),
+                id_claims.preferred_username.as_deref(),
+            );
+            let params = ProvisionOidcUserParams {
+                issuer: canonical_issuer,
+                subject: &id_claims.sub,
+                preferred_username: &preferred,
+                display_name: display.as_str(),
+                email: truncated_email.as_str(),
+                can_access_vault: provider.config.auto_provision_vault,
+                starter_circles: &provider.config.auto_provision_circles,
+            };
+            match state.pools.provision_oidc_user(&params).await {
+                Ok(provisioned) => {
+                    tracing::info!(
+                        provider_id = %provider.config.id,
+                        username = %provisioned.identity.user.username,
+                        created = provisioned.created,
+                        can_access_vault = provisioned.identity.user.can_access_vault,
+                        "OIDC user resolved via JIT auto-provisioning"
+                    );
+                    (provisioned.identity, provisioned.created)
+                }
+                Err(AppError::Tool {
+                    code: McpErrorCode::UserDisabled,
+                    ..
+                }) => {
+                    tracing::warn!(
+                        provider_id = %provider.config.id,
+                        "OIDC auto-provisioning blocked: existing account is disabled"
+                    );
+                    return forbidden_callback(
+                        &pending.kind,
+                        "Account disabled",
+                        "This lifecontext account is disabled. Contact an administrator.",
+                    );
+                }
+                Err(err) => {
+                    tracing::error!(
+                        provider_id = %provider.config.id,
+                        error = %err,
+                        "failed JIT auto-provisioning OIDC user"
+                    );
+                    return fail_callback(
+                        &pending.kind,
+                        "server_error",
+                        "Failed to provision user account.",
+                    );
+                }
+            }
+        }
         Err(err) => {
-            tracing::error!(error = %err, "failed looking up user in mcp.users");
+            tracing::error!(error = %err, "failed looking up user in mcp.user_identities");
             return fail_callback(
                 &pending.kind,
                 "server_error",
@@ -1940,10 +3275,14 @@ async fn oauth_callback(
     };
 
     match pending.kind {
+        PendingAuthKind::InviteRedeem { .. } => unreachable!("handled above"),
         PendingAuthKind::WebSession { return_to, .. } => {
-            let (session_token, session_jti) = match state
-                .mint_web_session_token_with_jti(user.db_role.as_str(), &user.rauthy_sub)
-            {
+            let (session_token, session_jti) = match state.mint_web_session_token_with_cutoff(
+                identity.user.user_id,
+                &identity.issuer,
+                &identity.subject,
+                identity.user.tokens_valid_after,
+            ) {
                 Ok(t) => t,
                 Err(err) => {
                     tracing::error!(error = %err, "failed minting web session token");
@@ -1954,34 +3293,26 @@ async fn oauth_callback(
                     return resp;
                 }
             };
-            let login_details = serde_json::json!({ "rauthy_kid": rauthy_kid });
-            if !state.has_static_test_users() && state.config.sources.enabled {
-                lifecontext_core::audit::insert_audit_event(
-                    state.pools.main_pool(),
-                    &lifecontext_core::audit::AuditEvent {
-                        owner_role: user.db_role.as_str(),
-                        source_id: None,
-                        action: lifecontext_core::audit::SourceAuditAction::SessionLogin,
-                        actor: lifecontext_core::audit::SourceAuditActor::Ui,
-                        auth_key_id: Some(state.jwt_kid()),
-                        session_jti: Some(session_jti.as_str()),
-                        enc_key_id: None,
-                        details: login_details,
-                    },
-                )
-                .await;
+            let login_details = if auto_provisioned {
+                serde_json::json!({
+                    "oidc_kid": oidc_kid,
+                    "provider_id": provider.config.id.as_str(),
+                    "auto_provisioned": true,
+                })
             } else {
-                tracing::info!(
-                    audit = true,
-                    action = lifecontext_core::audit::SourceAuditAction::SessionLogin.as_str(),
-                    actor = lifecontext_core::audit::SourceAuditActor::Ui.as_str(),
-                    owner_role = user.db_role.as_str(),
-                    auth_key_id = state.jwt_kid(),
-                    session_jti = session_jti.as_str(),
-                    details = %login_details,
-                    "console login event"
-                );
-            }
+                serde_json::json!({
+                    "oidc_kid": oidc_kid,
+                    "provider_id": provider.config.id.as_str(),
+                })
+            };
+            record_console_login_audit(
+                &state,
+                identity.user.user_id,
+                identity.user.username.as_str(),
+                &session_jti,
+                login_details,
+            )
+            .await;
             let cookie = state.build_web_session_cookie(&session_token);
             let mut resp = redirect_see_other(&return_to);
             if let Ok(val) = HeaderValue::from_str(&cookie) {
@@ -2005,6 +3336,10 @@ async fn oauth_callback(
         } => {
             // Require explicit per-client consent before minting `mcp_code` (prevents OAuth Proxy
             // Confused Deputy silent SSO grants to rogue loopback or DCR clients).
+            let authenticated_at = match identity.user.tokens_valid_after {
+                Some(cutoff) if cutoff >= auth_now => cutoff + Duration::microseconds(1),
+                _ => auth_now,
+            };
             let consent_token = generate_random_token();
             let consent_binding = generate_random_token();
             let consent_binding_hash = hash_token(&consent_binding);
@@ -2035,8 +3370,10 @@ async fn oauth_callback(
                         client_code_challenge,
                         resource,
                         scope: scope.clone(),
-                        rauthy_sub: user.rauthy_sub.clone(),
-                        db_role: user.db_role.clone(),
+                        oidc_issuer: identity.issuer.clone(),
+                        rauthy_sub: identity.subject.clone(),
+                        user_id: identity.user.user_id,
+                        authenticated_at,
                         binding_nonce_hash: consent_binding_hash,
                         expires_at: now + PENDING_CONSENT_TTL,
                     },
@@ -2044,7 +3381,7 @@ async fn oauth_callback(
             }
 
             let html = render_consent_page(
-                user.db_role.as_str(),
+                identity.user.username.as_str(),
                 &client_name,
                 &client_id,
                 is_dynamic,
@@ -2079,6 +3416,688 @@ async fn oauth_callback(
             resp
         }
     }
+}
+
+async fn record_console_login_audit(
+    state: &OAuthState,
+    owner_user_id: UserId,
+    username: &str,
+    session_jti: &str,
+    login_details: serde_json::Value,
+) {
+    if !state.has_static_test_users() && state.config.sources.enabled {
+        lifecontext_core::audit::insert_audit_event(
+            state.pools.main_pool(),
+            &lifecontext_core::audit::AuditEvent {
+                owner_user_id: Some(owner_user_id),
+                owner_role: username,
+                source_id: None,
+                action: lifecontext_core::audit::SourceAuditAction::SessionLogin,
+                actor: lifecontext_core::audit::SourceAuditActor::Ui,
+                auth_key_id: Some(state.jwt_kid()),
+                session_jti: Some(session_jti),
+                enc_key_id: None,
+                details: login_details,
+            },
+        )
+        .await;
+    } else {
+        tracing::info!(
+            audit = true,
+            action = lifecontext_core::audit::SourceAuditAction::SessionLogin.as_str(),
+            actor = lifecontext_core::audit::SourceAuditActor::Ui.as_str(),
+            owner_role = username,
+            auth_key_id = state.jwt_kid(),
+            session_jti = session_jti,
+            details = %login_details,
+            "console login event"
+        );
+    }
+}
+
+#[derive(Debug, Clone)]
+struct InvitePreview {
+    invite_id: Uuid,
+    username: DbRole,
+    display_name: String,
+}
+
+#[derive(Debug, Clone)]
+struct RedeemedInviteUser {
+    user_id: UserId,
+    username: DbRole,
+}
+
+#[derive(Debug)]
+enum InviteRedeemFailure {
+    InvalidOrExpired,
+    IdentityAlreadyLinked,
+    UserDisabled,
+    Internal(anyhow::Error),
+}
+
+async fn lookup_invite_preview(
+    state: &OAuthState,
+    token_hash: &[u8; 32],
+) -> Result<Option<InvitePreview>> {
+    #[cfg(test)]
+    if let Some(ref invites) = state.static_invites {
+        let now = Utc::now();
+        let list = invites.read().await;
+        return Ok(list
+            .iter()
+            .find(|inv| {
+                inv.token_hash == *token_hash
+                    && inv.enabled
+                    && inv.redeemed_at.is_none()
+                    && inv.revoked_at.is_none()
+                    && inv.expires_at > now
+            })
+            .map(|inv| InvitePreview {
+                invite_id: inv.id,
+                username: inv.username.clone(),
+                display_name: inv.display_name.clone(),
+            }));
+    }
+
+    let row = sqlx::query(
+        "SELECT
+           inv.id,
+           u.username,
+           u.display_name
+         FROM mcp.user_invites inv
+         JOIN mcp.users_ro u ON u.user_id = inv.user_id
+         WHERE inv.token_hash = $1
+           AND inv.redeemed_at IS NULL
+           AND inv.revoked_at IS NULL
+           AND inv.expires_at > now()
+           AND u.enabled = TRUE",
+    )
+    .bind(token_hash.as_slice())
+    .fetch_optional(state.pools.main_pool())
+    .await
+    .context("failed querying mcp.user_invites")?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let invite_id: Uuid = row.try_get("id")?;
+    let raw_username: String = row.try_get("username")?;
+    let display_name: String = row.try_get("display_name")?;
+    let username = DbRole::parse(&raw_username)?;
+    Ok(Some(InvitePreview {
+        invite_id,
+        username,
+        display_name,
+    }))
+}
+
+async fn redeem_invite_in_db(
+    state: &OAuthState,
+    token_hash: &[u8; 32],
+    issuer: &str,
+    subject: &str,
+    email: &str,
+) -> std::result::Result<RedeemedInviteUser, InviteRedeemFailure> {
+    #[cfg(test)]
+    if let Some(ref invites) = state.static_invites {
+        let now = Utc::now();
+        let mut list = invites.write().await;
+        let Some(inv) = list.iter_mut().find(|i| i.token_hash == *token_hash) else {
+            return Err(InviteRedeemFailure::InvalidOrExpired);
+        };
+        if inv.redeemed_at.is_some() || inv.revoked_at.is_some() || inv.expires_at <= now {
+            return Err(InviteRedeemFailure::InvalidOrExpired);
+        }
+        if !inv.enabled {
+            return Err(InviteRedeemFailure::UserDisabled);
+        }
+        if let Some(ref users_lock) = state.static_users {
+            let users = users_lock.read().await;
+            if users.iter().any(|u| {
+                u.issuer == issuer && u.subject == subject && u.user.user_id != inv.user_id
+            }) {
+                return Err(InviteRedeemFailure::IdentityAlreadyLinked);
+            }
+        }
+        inv.redeemed_at = Some(now);
+        return Ok(RedeemedInviteUser {
+            user_id: inv.user_id,
+            username: inv.username.clone(),
+        });
+    }
+
+    let res = sqlx::query(
+        "SELECT user_id, username, display_name, can_access_vault, is_admin
+         FROM mcp.redeem_invite($1, $2, $3, $4)",
+    )
+    .bind(token_hash.as_slice())
+    .bind(issuer)
+    .bind(subject)
+    .bind(email)
+    .fetch_one(state.pools.main_pool())
+    .await;
+
+    match res {
+        Ok(row) => {
+            let raw_user_id: Uuid = row
+                .try_get("user_id")
+                .map_err(|e| InviteRedeemFailure::Internal(e.into()))?;
+            let user_id = UserId::from_non_nil(raw_user_id)
+                .map_err(|e| InviteRedeemFailure::Internal(e.into()))?;
+            let raw_username: String = row
+                .try_get("username")
+                .map_err(|e| InviteRedeemFailure::Internal(e.into()))?;
+            let username = DbRole::parse(&raw_username)
+                .map_err(|e| InviteRedeemFailure::Internal(e.into()))?;
+            Ok(RedeemedInviteUser { user_id, username })
+        }
+        Err(sqlx::Error::Database(db_err)) => {
+            let code = db_err.code().unwrap_or_default();
+            let detail = db_err
+                .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
+                .and_then(|pg| pg.detail())
+                .unwrap_or_default();
+            match (code.as_ref(), detail) {
+                ("23505", _) => Err(InviteRedeemFailure::IdentityAlreadyLinked),
+                ("23514", "invite_invalid_or_expired") => {
+                    Err(InviteRedeemFailure::InvalidOrExpired)
+                }
+                ("42501", "user_disabled") => Err(InviteRedeemFailure::UserDisabled),
+                _ => Err(InviteRedeemFailure::Internal(anyhow!(
+                    "database error redeeming invite (SQLSTATE {code})"
+                ))),
+            }
+        }
+        Err(err) => Err(InviteRedeemFailure::Internal(err.into())),
+    }
+}
+
+fn is_valid_raw_invite_token(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 256
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+async fn invite_get(
+    State(state): State<Arc<OAuthState>>,
+    Path(raw_token): Path<String>,
+) -> Response {
+    if !is_valid_raw_invite_token(&raw_token) {
+        return invite_error_html_response(
+            StatusCode::NOT_FOUND,
+            "Invalid or expired invite",
+            "This invite link is invalid, expired, or has already been used.",
+        );
+    }
+
+    let token_hash = hash_token(&raw_token);
+    let preview = match lookup_invite_preview(&state, &token_hash).await {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return invite_error_html_response(
+                StatusCode::NOT_FOUND,
+                "Invalid or expired invite",
+                "This invite link is invalid, expired, or has already been used.",
+            );
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "failed looking up invite preview");
+            return invite_error_html_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Unable to load invite",
+                "Something went wrong while checking this invite link. Please try again.",
+            );
+        }
+    };
+
+    tracing::debug!(invite_id = %preview.invite_id, "serving invite confirmation page");
+
+    let invite_csrf = generate_random_token();
+    let csrf_cookie = state.build_invite_csrf_cookie(&invite_csrf);
+
+    let mut csp_targets = Vec::with_capacity(state.providers.len());
+    for provider in &state.providers {
+        let cached_auth_endpoint = {
+            let cached = provider.discovery.read().await;
+            cached
+                .doc
+                .as_ref()
+                .map(|d| d.authorization_endpoint.clone())
+        };
+        let target = match cached_auth_endpoint {
+            Some(endpoint) => endpoint,
+            None => match state.discover_oidc_provider(provider).await {
+                Ok(doc) => doc.authorization_endpoint,
+                Err(err) => {
+                    tracing::debug!(
+                        provider_id = %provider.config.id,
+                        error = %err,
+                        "OIDC discovery unavailable while building invite CSP; falling back to issuer"
+                    );
+                    provider.config.issuer_trimmed().to_string()
+                }
+            },
+        };
+        csp_targets.push(target);
+    }
+    let invite_csp = build_multi_origin_csp(&csp_targets);
+
+    let provider_configs: Vec<&OidcProviderConfig> =
+        state.providers.iter().map(|p| &p.config).collect();
+    let html = render_invite_page(
+        preview.username.as_str(),
+        &preview.display_name,
+        &provider_configs,
+        &raw_token,
+        &invite_csrf,
+    );
+
+    let mut resp = (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        )],
+        html,
+    )
+        .into_response();
+    add_no_store_headers(&mut resp);
+    resp.headers_mut()
+        .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    let csp_header = HeaderValue::from_str(&invite_csp)
+        .unwrap_or_else(|_| HeaderValue::from_static(CONSENT_CSP_FALLBACK));
+    resp.headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, csp_header);
+    if let Ok(val) = HeaderValue::from_str(&csrf_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+#[derive(Debug, Deserialize)]
+struct InviteAcceptForm {
+    token: Option<String>,
+    invite_csrf: Option<String>,
+    provider: Option<String>,
+}
+
+async fn invite_accept(
+    State(state): State<Arc<OAuthState>>,
+    headers: HeaderMap,
+    Form(form): Form<InviteAcceptForm>,
+) -> Response {
+    let issuer = state.config.server.public_base_url_trimmed();
+    let clear_invite_csrf = state.build_clear_invite_csrf_cookie();
+
+    let with_cleared_csrf = |mut resp: Response| -> Response {
+        if let Ok(val) = HeaderValue::from_str(&clear_invite_csrf) {
+            resp.headers_mut().append(header::SET_COOKIE, val);
+        }
+        resp
+    };
+
+    if let Err(rej) = verify_consent_submission_origin(&headers, issuer) {
+        tracing::warn!(
+            origin_kind = rej.origin_kind,
+            sec_fetch_site = rej.sec_fetch_site,
+            "rejected POST /invite/accept: origin check failed"
+        );
+        return with_cleared_csrf(invite_error_html_response(
+            StatusCode::FORBIDDEN,
+            "Cross-origin request rejected",
+            "Cross-origin invite acceptance is not permitted. Open your invite link directly and try again.",
+        ));
+    }
+
+    // Double-submit CSRF check in constant time BEFORE querying the invite or starting OIDC login.
+    let cookie_csrf = extract_cookie(&headers, state.invite_csrf_cookie_name())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let form_csrf = form
+        .invite_csrf
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let csrf_ok = match (cookie_csrf, form_csrf) {
+        (Some(c), Some(f)) => bool::from(c.as_bytes().ct_eq(f.as_bytes())),
+        _ => false,
+    };
+    if !csrf_ok {
+        tracing::warn!("rejected POST /invite/accept: missing or mismatched invite_csrf cookie");
+        return with_cleared_csrf(invite_error_html_response(
+            StatusCode::FORBIDDEN,
+            "Verification failed",
+            "Invite confirmation session expired or did not match. Reload your invite link and try again.",
+        ));
+    }
+
+    let Some(raw_token) = form
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| is_valid_raw_invite_token(t))
+    else {
+        return with_cleared_csrf(invite_error_html_response(
+            StatusCode::NOT_FOUND,
+            "Invalid or expired invite",
+            "This invite link is invalid, expired, or has already been used.",
+        ));
+    };
+
+    let token_hash = hash_token(raw_token);
+    let preview = match lookup_invite_preview(&state, &token_hash).await {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return with_cleared_csrf(invite_error_html_response(
+                StatusCode::NOT_FOUND,
+                "Invalid or expired invite",
+                "This invite link is invalid, expired, or has already been used.",
+            ));
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "failed validating invite on POST /invite/accept");
+            return with_cleared_csrf(invite_error_html_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Unable to process invite",
+                "Something went wrong while checking this invite link. Please try again.",
+            ));
+        }
+    };
+
+    let requested_provider = form
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let provider = match requested_provider {
+        Some(raw_id) => match state.resolve_provider(raw_id) {
+            Some(p) => p,
+            None => {
+                return with_cleared_csrf(invite_error_html_response(
+                    StatusCode::BAD_REQUEST,
+                    "Unknown identity provider",
+                    "The selected identity provider is not configured on this server.",
+                ));
+            }
+        },
+        None if !state.has_multiple_providers() => state.default_provider(),
+        None => {
+            return with_cleared_csrf(invite_error_html_response(
+                StatusCode::BAD_REQUEST,
+                "Identity provider required",
+                "Please choose an identity provider from your invite link and try again.",
+            ));
+        }
+    };
+
+    let discovery = match state.discover_oidc_provider(&provider).await {
+        Ok(doc) => doc,
+        Err(err) => {
+            tracing::error!(
+                invite_id = %preview.invite_id,
+                provider_id = %provider.config.id,
+                error = format!("{err:#}"),
+                "OIDC discovery failed on POST /invite/accept"
+            );
+            return with_cleared_csrf(invite_error_html_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Identity provider unavailable",
+                "Could not reach the identity provider right now. Please try again shortly.",
+            ));
+        }
+    };
+
+    let upstream_state = generate_random_token();
+    let upstream_nonce = generate_random_token();
+    let upstream_code_verifier = generate_random_token();
+    let upstream_code_challenge = compute_pkce_s256(&upstream_code_verifier);
+    let binding_nonce = generate_random_token();
+    let binding_nonce_hash = hash_token(&binding_nonce);
+
+    let Ok(auth_url) = state.build_oidc_authorize_url(
+        &provider.config,
+        &discovery.authorization_endpoint,
+        &upstream_state,
+        &upstream_nonce,
+        &upstream_code_challenge,
+    ) else {
+        return with_cleared_csrf(invite_error_html_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Configuration error",
+            "Invalid OIDC authorization endpoint configuration.",
+        ));
+    };
+
+    state
+        .insert_pending_web_auth(
+            upstream_state,
+            PendingOidcFlow {
+                provider_id: provider.config.id.as_str().to_string(),
+                kind: PendingAuthKind::InviteRedeem {
+                    token_hash,
+                    binding_nonce_hash,
+                },
+                upstream_nonce,
+                upstream_code_verifier,
+                expires_at: Instant::now() + PENDING_AUTH_TTL,
+            },
+        )
+        .await;
+
+    tracing::debug!(
+        invite_id = %preview.invite_id,
+        provider_id = %provider.config.id,
+        "redirecting invitee to OIDC login"
+    );
+
+    let mut resp = redirect_see_other(auth_url.as_str());
+    let web_login_cookie = state.build_web_login_cookie(&binding_nonce);
+    if let Ok(val) = HeaderValue::from_str(&web_login_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    with_cleared_csrf(resp)
+}
+
+fn invite_error_html_response(status: StatusCode, title: &str, message: &str) -> Response {
+    let html = render_invite_error_page(title, message);
+    let mut resp = (
+        status,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        )],
+        html,
+    )
+        .into_response();
+    add_no_store_headers(&mut resp);
+    resp.headers_mut()
+        .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    resp.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONSENT_CSP_FALLBACK),
+    );
+    resp
+}
+
+fn render_invite_page(
+    username: &str,
+    display_name: &str,
+    providers: &[&OidcProviderConfig],
+    raw_token: &str,
+    invite_csrf: &str,
+) -> String {
+    let user_label = if display_name.trim().is_empty() {
+        escape_html(username)
+    } else {
+        format!(
+            "{} (@{})",
+            escape_html(display_name.trim()),
+            escape_html(username)
+        )
+    };
+    let token_esc = escape_html(raw_token);
+    let csrf_esc = escape_html(invite_csrf);
+    let buttons_html = if providers.len() <= 1 {
+        let idp_esc = providers
+            .first()
+            .map(|p| escape_html(&p.display_name))
+            .unwrap_or_else(|| "SSO".to_string());
+        format!(r#"    <button type="submit">Continue with {idp_esc}</button>"#)
+    } else {
+        let mut out = String::from(r#"    <div class="provider-list">"#);
+        for (idx, provider) in providers.iter().enumerate() {
+            let id_esc = escape_html(provider.id.as_str());
+            let label_esc = escape_html(&provider.display_name);
+            let cls = if idx == 0 {
+                "provider-btn primary"
+            } else {
+                "provider-btn"
+            };
+            out.push_str(&format!(
+                "\n      <button type=\"submit\" name=\"provider\" value=\"{id_esc}\" class=\"{cls}\">Continue with {label_esc}</button>"
+            ));
+        }
+        out.push_str("\n    </div>");
+        out
+    };
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Accept Invitation - lifecontext</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#f4f7f8; color:#0f172a; margin:0; padding:24px; display:flex; justify-content:center; align-items:center; min-height:100vh; box-sizing:border-box; }}
+  .card {{ background:#fff; border:1px solid #dbe4ea; border-radius:12px; max-width:460px; width:100%; padding:28px; box-shadow:0 8px 24px rgba(15,23,42,.06); }}
+  h1 {{ font-size:20px; margin:0 0 10px; }}
+  p {{ color:#475569; font-size:14px; line-height:1.5; margin:0 0 20px; }}
+  .provider-list {{ display:flex; flex-direction:column; gap:10px; }}
+  button {{ width:100%; border-radius:8px; padding:11px 18px; font-size:14px; font-weight:600; cursor:pointer; border:1px solid transparent; background:#0d9488; color:#fff; }}
+  button.provider-btn {{ background:#fff; color:#0f172a; border-color:#cbd5e1; }}
+  button.provider-btn.primary {{ background:#0d9488; color:#fff; border-color:transparent; }}
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>Join lifecontext</h1>
+  <p>You have been invited to join lifecontext as <strong>{user_label}</strong>. Continue below to link your identity and sign in.</p>
+  <form method="POST" action="/invite/accept">
+    <input type="hidden" name="token" value="{token_esc}">
+    <input type="hidden" name="invite_csrf" value="{csrf_esc}">
+{buttons_html}
+  </form>
+</main>
+</body>
+</html>"#
+    )
+}
+
+fn provider_chooser_html_response(
+    title: &str,
+    subtitle: &str,
+    options: &[(String, String)],
+) -> Response {
+    let html = render_provider_chooser_page(title, subtitle, options);
+    let mut resp = (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        )],
+        html,
+    )
+        .into_response();
+    add_no_store_headers(&mut resp);
+    resp.headers_mut()
+        .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    resp.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONSENT_CSP_FALLBACK),
+    );
+    resp
+}
+
+fn render_provider_chooser_page(
+    title: &str,
+    subtitle: &str,
+    options: &[(String, String)],
+) -> String {
+    let title_esc = escape_html(title);
+    let subtitle_esc = escape_html(subtitle);
+    let mut links = String::new();
+    for (idx, (display_name, href)) in options.iter().enumerate() {
+        let label_esc = escape_html(display_name);
+        let href_esc = escape_html(href);
+        let cls = if idx == 0 {
+            "provider-btn primary"
+        } else {
+            "provider-btn"
+        };
+        links.push_str(&format!(
+            "    <a class=\"{cls}\" href=\"{href_esc}\">Continue with {label_esc}</a>\n"
+        ));
+    }
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{title_esc} - lifecontext</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#f4f7f8; color:#0f172a; margin:0; padding:24px; display:flex; justify-content:center; align-items:center; min-height:100vh; box-sizing:border-box; }}
+  .card {{ background:#fff; border:1px solid #dbe4ea; border-radius:12px; max-width:460px; width:100%; padding:28px; box-shadow:0 8px 24px rgba(15,23,42,.06); }}
+  h1 {{ font-size:20px; margin:0 0 10px; }}
+  p {{ color:#475569; font-size:14px; line-height:1.5; margin:0 0 20px; }}
+  .provider-list {{ display:flex; flex-direction:column; gap:10px; }}
+  a.provider-btn {{ display:block; box-sizing:border-box; width:100%; text-align:center; text-decoration:none; border-radius:8px; padding:11px 18px; font-size:14px; font-weight:600; border:1px solid #cbd5e1; background:#fff; color:#0f172a; }}
+  a.provider-btn.primary {{ background:#0d9488; color:#fff; border-color:transparent; }}
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>{title_esc}</h1>
+  <p>{subtitle_esc}</p>
+  <div class="provider-list">
+{links}  </div>
+</main>
+</body>
+</html>"#
+    )
+}
+
+fn render_invite_error_page(title: &str, message: &str) -> String {
+    let title_esc = escape_html(title);
+    let msg_esc = escape_html(message);
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{title_esc} - lifecontext</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#f4f7f8; color:#0f172a; margin:0; padding:24px; display:flex; justify-content:center; align-items:center; min-height:100vh; box-sizing:border-box; }}
+  .card {{ background:#fff; border:1px solid #dbe4ea; border-radius:12px; max-width:460px; width:100%; padding:28px; box-shadow:0 8px 24px rgba(15,23,42,.06); }}
+  h1 {{ font-size:20px; margin:0 0 10px; }}
+  p {{ color:#475569; font-size:14px; line-height:1.5; margin:0; }}
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>{title_esc}</h1>
+  <p>{msg_esc}</p>
+</main>
+</body>
+</html>"#
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -2177,6 +4196,61 @@ async fn oauth_consent(
         return resp;
     }
 
+    let identity = match state
+        .lookup_user_identity(pending.user_id, &pending.oidc_issuer, &pending.rauthy_sub)
+        .await
+    {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            let mut resp = redirect_oauth_error(
+                &pending.redirect_uri,
+                "access_denied",
+                "User account is disabled or identity is no longer linked.",
+                pending.client_state.as_deref(),
+                issuer,
+            );
+            if let Ok(val) = HeaderValue::from_str(&clear_consent_cookie) {
+                resp.headers_mut().append(header::SET_COOKIE, val);
+            }
+            return resp;
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "failed verifying user identity on consent");
+            let mut resp = redirect_oauth_error(
+                &pending.redirect_uri,
+                "server_error",
+                "Failed to verify user account.",
+                pending.client_state.as_deref(),
+                issuer,
+            );
+            if let Ok(val) = HeaderValue::from_str(&clear_consent_cookie) {
+                resp.headers_mut().append(header::SET_COOKIE, val);
+            }
+            return resp;
+        }
+    };
+    if identity
+        .user
+        .tokens_valid_after
+        .is_some_and(|cutoff| pending.authenticated_at <= cutoff)
+    {
+        tracing::warn!(
+            user_id = %pending.user_id,
+            "rejected /oauth/consent: login predates tokens_valid_after"
+        );
+        let mut resp = redirect_oauth_error(
+            &pending.redirect_uri,
+            "access_denied",
+            "Session was revoked; please sign in again.",
+            pending.client_state.as_deref(),
+            issuer,
+        );
+        if let Ok(val) = HeaderValue::from_str(&clear_consent_cookie) {
+            resp.headers_mut().append(header::SET_COOKIE, val);
+        }
+        return resp;
+    }
+
     // Mark dynamically registered client as genuinely user-authorized (`last_used_at = now()`).
     if pending.is_dynamic && !state.has_static_test_users() {
         let _ = touch_dynamic_client_last_used(state.pools.main_pool(), &pending.client_id).await;
@@ -2209,8 +4283,10 @@ async fn oauth_consent(
                 client_code_challenge: pending.client_code_challenge,
                 resource: pending.resource,
                 scope: pending.scope,
+                oidc_issuer: pending.oidc_issuer,
                 rauthy_sub: pending.rauthy_sub,
-                db_role: pending.db_role,
+                user_id: pending.user_id,
+                authenticated_at: pending.authenticated_at,
                 expires_at: now + AUTH_CODE_TTL,
             },
         );
@@ -2363,25 +4439,39 @@ pub(crate) fn verify_consent_submission_origin(
 /// Including the validated `redirect_uri`'s exact `http`/`https` origin allows the final
 /// redirect back to the OAuth client (e.g. `https://claude.ai` or `http://127.0.0.1:<port>`)
 /// while keeping every other origin blocked.
-pub(crate) fn build_consent_csp(redirect_uri: &str) -> String {
-    let Ok(parsed) = Url::parse(redirect_uri) else {
-        return CONSENT_CSP_FALLBACK.to_string();
-    };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return CONSENT_CSP_FALLBACK.to_string();
+pub(crate) fn build_multi_origin_csp(redirect_uris: &[String]) -> String {
+    let mut origins: Vec<String> = Vec::new();
+    for raw in redirect_uris {
+        let Ok(parsed) = Url::parse(raw) else {
+            continue;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            continue;
+        }
+        let origin = parsed.origin().ascii_serialization();
+        if origin.is_empty()
+            || origin == "null"
+            || origin
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control() || b == b';' || b == b'\'')
+        {
+            continue;
+        }
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
     }
-    let origin = parsed.origin().ascii_serialization();
-    if origin.is_empty()
-        || origin == "null"
-        || origin
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control() || b == b';' || b == b'\'')
-    {
+    if origins.is_empty() {
         return CONSENT_CSP_FALLBACK.to_string();
     }
     format!(
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' {origin}; frame-ancestors 'none'; base-uri 'none'"
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' {}; frame-ancestors 'none'; base-uri 'none'",
+        origins.join(" ")
     )
+}
+
+pub(crate) fn build_consent_csp(redirect_uri: &str) -> String {
+    build_multi_origin_csp(&[redirect_uri.to_string()])
 }
 
 fn render_consent_page(
@@ -2596,12 +4686,52 @@ async fn handle_authorization_code_grant(state: Arc<OAuthState>, form: TokenForm
         }
     };
 
+    let identity = match state
+        .lookup_user_identity(issued.user_id, &issued.oidc_issuer, &issued.rauthy_sub)
+        .await
+    {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            return oauth_json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "User account is disabled or identity is no longer linked.",
+            );
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "failed verifying user identity on token exchange");
+            return oauth_json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "Failed to verify user account.",
+            );
+        }
+    };
+
+    if identity
+        .user
+        .tokens_valid_after
+        .is_some_and(|cutoff| issued.authenticated_at <= cutoff)
+    {
+        tracing::warn!(
+            user_id = %issued.user_id,
+            "rejected authorization_code grant: login predates tokens_valid_after"
+        );
+        return oauth_json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            "Session was revoked; please sign in again.",
+        );
+    }
+
     let access_token = match state.mint_access_token_with_actor(
-        issued.db_role.as_str(),
+        identity.user.user_id,
+        &issued.oidc_issuer,
         &issued.rauthy_sub,
         &issued.client_id,
         Some(resolved_client.actor.clone()),
         &issued.scope,
+        identity.user.tokens_valid_after,
     ) {
         Ok(t) => t,
         Err(err) => {
@@ -2626,15 +4756,17 @@ async fn handle_authorization_code_grant(state: Arc<OAuthState>, form: TokenForm
         let row = NewRefreshToken {
             token_hash: hash_token(&raw_refresh),
             family_id: Uuid::now_v7(),
-            rauthy_sub: issued.rauthy_sub.clone(),
-            db_role: issued.db_role.as_str().to_string(),
+            oidc_issuer: issued.oidc_issuer.clone(),
+            oidc_subject: issued.rauthy_sub.clone(),
+            user_id: identity.user.user_id,
             client_id: issued.client_id.clone(),
             scope: issued.scope.clone(),
             expires_at: Utc::now()
                 + Duration::seconds(state.config.auth.refresh_token_ttl_secs as i64),
+            created_at: Some(issued.authenticated_at),
         };
         if let Err(err) = insert_refresh_token(state.pools.main_pool(), &row).await {
-            tracing::error!(error = %err, db_role = %issued.db_role, "failed to persist refresh token");
+            tracing::error!(error = %err, user_id = %identity.user.user_id, "failed to persist refresh token");
             return oauth_json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
@@ -2713,10 +4845,13 @@ async fn handle_refresh_token_grant(state: Arc<OAuthState>, form: TokenForm) -> 
     .await
     {
         Ok(RotateOutcome::Rotated {
-            rauthy_sub,
-            db_role,
+            oidc_issuer,
+            oidc_subject,
+            user_id,
+            username: _,
             scope,
             new_refresh_token,
+            tokens_valid_after,
         }) => {
             if resolved_client.is_dynamic
                 && let Err(err) =
@@ -2725,11 +4860,13 @@ async fn handle_refresh_token_grant(state: Arc<OAuthState>, form: TokenForm) -> 
                 tracing::warn!(error = %err, client_id = %client_id, "failed updating DCR client last_used_at on refresh");
             }
             let access_token = match state.mint_access_token_with_actor(
-                &db_role,
-                &rauthy_sub,
+                user_id,
+                &oidc_issuer,
+                &oidc_subject,
                 client_id,
                 Some(resolved_client.actor),
                 &scope,
+                tokens_valid_after,
             ) {
                 Ok(t) => t,
                 Err(err) => {

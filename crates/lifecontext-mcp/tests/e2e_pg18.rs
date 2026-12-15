@@ -25,13 +25,15 @@ use lifecontext_mcp::oauth::{OAuthState, compute_pkce_s256, hash_token};
 use lifecontext_mcp::server::{ServerComponents, build_app};
 use lifecontext_mcp::sources::store::list_due_sources;
 use lifecontext_mcp::sources::{
-    FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
-    ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig, ImapTransport,
-    PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
-    PaperlessDownloadedPdf, PaperlessListResult, PaperlessSourceConfig, PaperlessTestResult,
-    PaperlessTransport, SourceCipher, SourceDraftStore, SourceSyncEngine, SourcesState,
+    EndpointBinding, FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials,
+    ImapCursor, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig, ImapTlsMode,
+    ImapTransport, PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
+    PaperlessDownloadedPdf, PaperlessEndpointBinding, PaperlessListResult, PaperlessSourceConfig,
+    PaperlessTestResult, PaperlessTransport, SourceCipher, SourceDraftStore, SourceSyncEngine,
+    SourcesState,
 };
 use lifecontext_mcp::types::{BlobStore, BoxFuture, CapabilityStore, parse_blob_sha256_uri};
+use lifecontext_mcp::validated::UserId;
 use reqwest::Client;
 use reqwest::redirect::Policy;
 use secrecy::SecretString;
@@ -57,6 +59,13 @@ const MIGRATION_08: &str =
 const MIGRATION_09: &str = include_str!("../../../migrations/20261213000009_item_links.sql");
 const MIGRATION_10: &str = include_str!("../../../migrations/20261214000001_email_triage.sql");
 const MIGRATION_11: &str = include_str!("../../../migrations/20261214000002_paperless_triage.sql");
+const MIGRATION_12: &str =
+    include_str!("../../../migrations/20261214000003_sql_users_and_admin.sql");
+const ROLES_SQL: &str = include_str!("../../../docs/roles.sql");
+const TEST_OIDC_ISSUER: &str = "https://id.ts.example.com/auth/v1";
+const TEST_PROXY_PW: &str = "lifecontext_mcp_e2e_pw";
+static ROLE_BOOTSTRAP_LOCK: std::sync::LazyLock<Mutex<()>> =
+    std::sync::LazyLock::new(|| Mutex::new(()));
 
 struct MockImapTransport;
 
@@ -484,9 +493,24 @@ fn build_multipart_body(
     body
 }
 
+// Ephemeral test-only P-256 (ES256) private key for E2E multi-algorithm OIDC tests.
+const TEST_E2E_ES256_PEM: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgfPYM2W8hk5hhj8TU
+YPjEvkW6eqPqNhPvdiHcVjOO4SKhRANCAAQ0CjVFKtx7h30TK9M+mzzDBkYYP5wE
+6hqgWeZu/MXcHQsIRczj1vMLGt2aHAdu6BY4jmxrRS32HUkx0JEhpHTq
+-----END PRIVATE KEY-----";
+
+struct MockRauthyIdentity {
+    sub: String,
+    email: String,
+    use_es256: bool,
+}
+
 struct MockRauthy {
     addr: std::net::SocketAddr,
     captured_nonce: Arc<Mutex<String>>,
+    next_identity: Arc<Mutex<MockRauthyIdentity>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -496,15 +520,51 @@ impl MockRauthy {
         let rauthy_pub = rauthy_key.verifying_key().to_bytes();
         let x_b64 = B64_URL.encode(rauthy_pub);
         let rauthy_pem = ed25519_pkcs8_pem(&rauthy_key);
+        let es_enc = EncodingKey::from_ec_pem(TEST_E2E_ES256_PEM.as_bytes())?;
+        let mut es_jwk = jsonwebtoken::jwk::Jwk::from_encoding_key(&es_enc, Algorithm::ES256)?;
+        es_jwk.common.key_id = Some("rauthy-es256-kid".to_string());
+        es_jwk.common.public_key_use = Some(jsonwebtoken::jwk::PublicKeyUse::Signature);
+        let es_jwk_json = serde_json::to_value(&es_jwk)?;
+
         let captured_nonce = Arc::new(Mutex::new(String::new()));
+        let next_identity = Arc::new(Mutex::new(MockRauthyIdentity {
+            sub: "rauthy-sub-alice".to_string(),
+            email: "alice@example.com".to_string(),
+            use_es256: false,
+        }));
 
         let app = Router::new()
+            .route(
+                "/auth/v1/.well-known/openid-configuration",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(
+                        headers.get(header::HOST).and_then(|v| v.to_str().ok()),
+                        Some("id.ts.example.com"),
+                        "broker must forward Host: id.ts.example.com to loopback Rauthy discovery"
+                    );
+                    assert_eq!(
+                        headers
+                            .get("x-forwarded-proto")
+                            .and_then(|v| v.to_str().ok()),
+                        Some("https"),
+                        "broker must forward X-Forwarded-Proto: https to loopback Rauthy discovery"
+                    );
+                    Json(json!({
+                        "issuer": "https://id.ts.example.com/auth/v1",
+                        "authorization_endpoint": "https://id.ts.example.com/auth/v1/oidc/authorize",
+                        "token_endpoint": "https://id.ts.example.com/auth/v1/oidc/token",
+                        "jwks_uri": "https://id.ts.example.com/auth/v1/oidc/certs"
+                    }))
+                }),
+            )
             .route(
                 "/auth/v1/oidc/certs",
                 get({
                     let x_b64 = x_b64.clone();
+                    let es_jwk_json = es_jwk_json.clone();
                     move |headers: HeaderMap| {
                         let x_b64 = x_b64.clone();
+                        let es_jwk_json = es_jwk_json.clone();
                         async move {
                             assert_eq!(
                                 headers.get(header::HOST).and_then(|v| v.to_str().ok()),
@@ -519,14 +579,17 @@ impl MockRauthy {
                                 "broker must forward X-Forwarded-Proto: https to loopback Rauthy"
                             );
                             Json(json!({
-                                "keys": [{
-                                    "kty": "OKP",
-                                    "crv": "Ed25519",
-                                    "kid": "rauthy-e2e-kid",
-                                    "alg": "EdDSA",
-                                    "use": "sig",
-                                    "x": x_b64
-                                }]
+                                "keys": [
+                                    {
+                                        "kty": "OKP",
+                                        "crv": "Ed25519",
+                                        "kid": "rauthy-e2e-kid",
+                                        "alg": "EdDSA",
+                                        "use": "sig",
+                                        "x": x_b64
+                                    },
+                                    es_jwk_json
+                                ]
                             }))
                         }
                     }
@@ -536,8 +599,10 @@ impl MockRauthy {
                 "/auth/v1/oidc/token",
                 post({
                     let captured_nonce = captured_nonce.clone();
+                    let next_identity = next_identity.clone();
                     move |headers: HeaderMap, Form(form): Form<HashMap<String, String>>| {
                         let captured_nonce = captured_nonce.clone();
+                        let next_identity = next_identity.clone();
                         let rauthy_pem = rauthy_pem.clone();
                         async move {
                             assert_eq!(
@@ -557,21 +622,34 @@ impl MockRauthy {
                             assert!(form.contains_key("code_verifier"));
 
                             let nonce = captured_nonce.lock().await.clone();
+                            let (sub, email, use_es256) = {
+                                let guard = next_identity.lock().await;
+                                (guard.sub.clone(), guard.email.clone(), guard.use_es256)
+                            };
                             let now = chrono::Utc::now().timestamp();
-                            let mut hdr = Header::new(Algorithm::EdDSA);
-                            hdr.kid = Some("rauthy-e2e-kid".to_string());
-                            let enc = EncodingKey::from_ed_pem(rauthy_pem.as_bytes())
-                                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                            let (hdr, enc) = if use_es256 {
+                                let mut h = Header::new(Algorithm::ES256);
+                                h.kid = Some("rauthy-es256-kid".to_string());
+                                let e = EncodingKey::from_ec_pem(TEST_E2E_ES256_PEM.as_bytes())
+                                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                                (h, e)
+                            } else {
+                                let mut h = Header::new(Algorithm::EdDSA);
+                                h.kid = Some("rauthy-e2e-kid".to_string());
+                                let e = EncodingKey::from_ed_pem(rauthy_pem.as_bytes())
+                                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                                (h, e)
+                            };
                             let id_token = jsonwebtoken::encode(
                                 &hdr,
                                 &json!({
                                     "iss": "https://id.ts.example.com/auth/v1",
-                                    "sub": "rauthy-sub-alice",
+                                    "sub": sub,
                                     "aud": "lifecontext-mcp",
                                     "exp": now + 300,
                                     "iat": now,
                                     "nonce": nonce,
-                                    "email": "alice@example.com",
+                                    "email": email,
                                     "email_verified": true
                                 }),
                                 &enc,
@@ -597,6 +675,7 @@ impl MockRauthy {
         Ok(Self {
             addr,
             captured_nonce,
+            next_identity,
             task,
         })
     }
@@ -606,14 +685,15 @@ struct E2eEnv {
     admin_pool: PgPool,
     ephemeral_admin_pool: PgPool,
     db_name: String,
+    alice_id: UserId,
+    bob_id: UserId,
+    kid_id: UserId,
     alice_role: String,
     bob_role: String,
     kid_role: String,
     alice_space: String,
-    created_proxy_role: bool,
     proxy_url: String,
     context_url: String,
-    alice_url: String,
     blob_dir: PathBuf,
     base_url: String,
     config: Arc<Config>,
@@ -629,16 +709,16 @@ impl E2eEnv {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let suffix = &Uuid::now_v7().simple().to_string()[..10];
+        // Use the random tail of UUIDv7 (not the leading ms timestamp) so concurrent tests never collide.
+        let suffix = &Uuid::now_v7().simple().to_string()[22..];
         let db_name = format!("lifecontext_e2e_{suffix}");
         let alice_role = format!("e2e_alice_{suffix}");
         let bob_role = format!("e2e_bob_{suffix}");
         let kid_role = format!("e2e_kid_{suffix}");
         let alice_space = alice_role.clone();
-        let proxy_pw = format!("e2e_proxy_pw_{suffix}");
-        let alice_pw = format!("e2e_alice_pw_{suffix}");
+        let proxy_pw = TEST_PROXY_PW;
 
-        // Connect to postgres maintenance DB to create the ephemeral database & roles
+        // Connect to postgres maintenance DB to create the ephemeral database & static roles
         let admin_maint_url = replace_db_and_creds(admin_url, None, None, "postgres")?;
         let admin_pool = PgPoolOptions::new()
             .max_connections(4)
@@ -646,15 +726,19 @@ impl E2eEnv {
             .await
             .context("failed to connect to LIFECONTEXT_TEST_ADMIN_URL")?;
 
-        // Ensure `context` owner role exists (already exists in CI & .local-pg)
-        let context_exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'context')")
-                .fetch_one(&admin_pool)
-                .await?;
-        if !context_exists {
-            admin_pool
-                .execute("CREATE ROLE context LOGIN PASSWORD 'context'")
-                .await?;
+        // Serialize cluster-global static role creation (`context`, `lifecontext_*`) across parallel tests.
+        {
+            let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
+            let context_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'context')",
+            )
+            .fetch_one(&admin_pool)
+            .await?;
+            if !context_exists {
+                admin_pool
+                    .execute("CREATE ROLE context LOGIN PASSWORD 'context'")
+                    .await?;
+            }
         }
 
         // Create isolated ephemeral database owned by `context`
@@ -679,7 +763,7 @@ impl E2eEnv {
             .execute("CREATE EXTENSION IF NOT EXISTS unaccent")
             .await?;
 
-        // Apply both migrations as `context` (matching `cargo migrate` ownership!)
+        // Apply all 11 migrations as `context` (matching `lifecontext migrate` ownership!)
         {
             let mut conn = ephemeral_admin_pool.acquire().await?;
             conn.execute("SET ROLE context").await?;
@@ -716,123 +800,84 @@ impl E2eEnv {
             conn.execute(MIGRATION_11)
                 .await
                 .context("failed applying 20261214000002_paperless_triage.sql")?;
+            conn.execute(MIGRATION_12)
+                .await
+                .context("failed applying 20261214000003_sql_users_and_admin.sql")?;
             conn.execute("RESET ROLE").await?;
         }
 
-        // Provision test user roles and `lifecontext_mcp` proxy role (zero `space_*` roles - SQL-managed circles!)
-        let created_proxy_role: bool = !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'lifecontext_mcp')",
-        )
-        .fetch_one(&ephemeral_admin_pool)
-        .await?;
-        if created_proxy_role {
+        // Apply static 4-role bootstrap (`docs/roles.sql`) + set test password on `lifecontext_mcp`.
+        {
+            let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
+            ephemeral_admin_pool
+                .execute(ROLES_SQL)
+                .await
+                .context("failed applying docs/roles.sql")?;
             ephemeral_admin_pool
                 .execute(sqlx::AssertSqlSafe(format!(
-                    "CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS CONNECTION LIMIT 20 PASSWORD '{proxy_pw}'"
-                )))
-                .await?;
-        } else {
-            ephemeral_admin_pool
-                .execute(sqlx::AssertSqlSafe(format!(
-                    "ALTER ROLE lifecontext_mcp PASSWORD '{proxy_pw}'"
+                    "ALTER ROLE lifecontext_mcp PASSWORD '{proxy_pw}' CONNECTION LIMIT 100"
                 )))
                 .await?;
         }
 
-        let setup_roles_sql = format!(
+        // Seed SQL-managed users in `context.users` and OIDC identities in `mcp.user_identities`
+        // (zero per-user PG roles!). Vault granted ONLY to alice & bob (NOT kid!).
+        let alice_id = UserId::from_non_nil(Uuid::now_v7())?;
+        let bob_id = UserId::from_non_nil(Uuid::now_v7())?;
+        let kid_id = UserId::from_non_nil(Uuid::now_v7())?;
+        let seed_users_sql = format!(
             r#"
-            CREATE ROLE {alice_role} LOGIN PASSWORD '{alice_pw}';
-            CREATE ROLE {bob_role}   NOLOGIN;
-            CREATE ROLE {kid_role}   NOLOGIN;
+            INSERT INTO context.users (id, username, display_name, can_access_vault, is_admin, enabled) VALUES
+              ('{alice_id}', '{alice_role}', 'Alice', TRUE,  TRUE,  TRUE),
+              ('{bob_id}',   '{bob_role}',   'Bob',   TRUE,  FALSE, TRUE),
+              ('{kid_id}',   '{kid_role}',   'Kid',   FALSE, FALSE, TRUE);
 
-            GRANT CONNECT ON DATABASE {db_name} TO {alice_role}, {bob_role}, {kid_role}, lifecontext_mcp;
-            REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-
-            GRANT USAGE ON SCHEMA context TO {alice_role}, {bob_role}, {kid_role};
-            GRANT SELECT, INSERT, UPDATE ON context.items, context.circles TO {alice_role}, {bob_role}, {kid_role};
-            GRANT SELECT, INSERT, UPDATE, DELETE ON
-              context.circle_members, context.item_members, context.item_circles, context.item_links
-            TO {alice_role}, {bob_role}, {kid_role};
-            GRANT SELECT ON
-              context.audit_log, context.active_items, context.catalog,
-              context.expiring_soon, context.recent_changes, context.item_versions
-            TO {alice_role}, {bob_role}, {kid_role};
-            GRANT EXECUTE ON FUNCTION
-              context.role_rank(TEXT),
-              context.my_circle_access(TEXT),
-              context.my_circle_access_any(TEXT),
-              context.my_circle_role(TEXT),
-              context.my_circle_member_exists(TEXT),
-              context.my_item_access(UUID),
-              context.my_item_access_name(UUID),
-              context.my_item_from_version(UUID),
-              context.my_secret_from_version(UUID),
-              context.my_item_added_at(UUID),
-              context.item_current_space(UUID),
-              context.my_circles()
-            TO {alice_role}, {bob_role}, {kid_role};
-
-            -- Vault granted ONLY to alice & bob (NOT kid_novault!)
-            GRANT USAGE ON SCHEMA vault TO {alice_role}, {bob_role};
-            GRANT SELECT, INSERT, UPDATE ON vault.secrets, vault.files TO {alice_role}, {bob_role};
-            GRANT SELECT ON vault.active_files, vault.secret_versions TO {alice_role}, {bob_role};
-            GRANT EXECUTE ON FUNCTION vault.log_secret_read(UUID, INTEGER, TEXT, TEXT[]) TO {alice_role}, {bob_role};
-
-            -- Proxy gets ONLY schema mcp (rw refresh_tokens/oauth_clients + ro users) & schema ingest (rw sources/cursors)
-            -- + INHERIT FALSE, SET TRUE, ADMIN FALSE on test users
-            GRANT USAGE ON SCHEMA mcp TO lifecontext_mcp;
-            GRANT SELECT, INSERT, UPDATE, DELETE ON mcp.refresh_tokens, mcp.oauth_clients TO lifecontext_mcp;
-            GRANT SELECT ON mcp.users TO lifecontext_mcp;
-            GRANT USAGE ON SCHEMA ingest TO lifecontext_mcp;
-            GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sources, ingest.imap_cursors TO lifecontext_mcp;
-            GRANT SELECT, INSERT ON ingest.audit_log TO lifecontext_mcp;
-            GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO lifecontext_mcp;
-            GRANT {alice_role} TO lifecontext_mcp WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-            GRANT {bob_role}   TO lifecontext_mcp WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-            GRANT {kid_role}   TO lifecontext_mcp WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-
-            -- Seed enabled user mappings in PostgreSQL mcp.users
-            INSERT INTO mcp.users (rauthy_sub, db_role, enabled) VALUES
-              ('rauthy-sub-alice', '{alice_role}', TRUE),
-              ('rauthy-sub-bob',   '{bob_role}',   TRUE),
-              ('rauthy-sub-kid',   '{kid_role}',   TRUE);
+            INSERT INTO mcp.user_identities (issuer, subject, user_id, email) VALUES
+              ('{TEST_OIDC_ISSUER}', 'rauthy-sub-alice', '{alice_id}', 'alice@example.com'),
+              ('{TEST_OIDC_ISSUER}', 'rauthy-sub-bob',   '{bob_id}',   'bob@example.com'),
+              ('{TEST_OIDC_ISSUER}', 'rauthy-sub-kid',   '{kid_id}',   'kid@example.com');
             "#
         );
         ephemeral_admin_pool
-            .execute(sqlx::AssertSqlSafe(setup_roles_sql))
+            .execute(sqlx::AssertSqlSafe(seed_users_sql))
             .await
-            .context("failed provisioning e2e roles and grants")?;
+            .context("failed seeding context.users and mcp.user_identities")?;
 
-        // Bootstrap starter SQL-managed `family` circle as alice (zero superuser DDL!)
+        // Bootstrap starter SQL-managed `family` circle as alice via static `lifecontext_vault` + GUC.
         {
-            let mut conn = ephemeral_admin_pool.acquire().await?;
-            conn.execute(sqlx::AssertSqlSafe(format!("SET ROLE {alice_role}")))
-                .await?;
-            conn.execute(sqlx::AssertSqlSafe(format!(
-                r#"
-                INSERT INTO context.circles (name, description, auto_co_own)
-                VALUES ('family', 'Shared family circle', FALSE);
-                INSERT INTO context.circle_members (circle, member, role)
-                VALUES
-                  ('family', '{bob_role}', 'owner'),
-                  ('family', '{kid_role}', 'write');
-                "#
-            )))
+            let mut tx = ephemeral_admin_pool.begin().await?;
+            sqlx::query(
+                "SELECT
+                   pg_catalog.set_config('role', 'lifecontext_vault', true),
+                   pg_catalog.set_config('lifecontext.user_id', $1, true),
+                   pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
+            )
+            .bind(alice_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO context.circles (name, description, auto_co_own)
+                 VALUES ('family', 'Shared family circle', FALSE)",
+            )
+            .execute(&mut *tx)
             .await
-            .context("failed bootstrapping SQL-managed family circle")?;
-            conn.execute("RESET ROLE").await?;
+            .context("failed creating starter family circle")?;
+            sqlx::query(
+                "INSERT INTO context.circle_members (circle, user_id, role)
+                 VALUES ('family', $1, 'owner'), ('family', $2, 'write')",
+            )
+            .bind(bob_id.as_uuid())
+            .bind(kid_id.as_uuid())
+            .execute(&mut *tx)
+            .await
+            .context("failed adding starter family circle members")?;
+            tx.commit().await?;
         }
 
-        let proxy_url = replace_db_and_creds(
-            admin_url,
-            Some("lifecontext_mcp"),
-            Some(&proxy_pw),
-            &db_name,
-        )?;
+        let proxy_url =
+            replace_db_and_creds(admin_url, Some("lifecontext_mcp"), Some(proxy_pw), &db_name)?;
         let context_url =
             replace_db_and_creds(admin_url, Some("context"), Some("context"), &db_name)?;
-        let alice_url =
-            replace_db_and_creds(admin_url, Some(&alice_role), Some(&alice_pw), &db_name)?;
 
         let rauthy = MockRauthy::start().await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -887,6 +932,10 @@ max_initial_messages = 25
             db_url: SecretString::from(proxy_url.clone()),
             oauth_signing_key_pem: SecretString::from(broker_pem),
             oauth_signing_key_path: None,
+            oidc_client_secret: None,
+            oidc_client_secret_path: None,
+            oidc_client_secrets: Default::default(),
+            oidc_client_secret_paths: Default::default(),
             sources_key: Some(SecretString::from(sources_key_hex)),
             sources_key_path: None,
         };
@@ -954,14 +1003,15 @@ max_initial_messages = 25
             admin_pool,
             ephemeral_admin_pool,
             db_name,
+            alice_id,
+            bob_id,
+            kid_id,
             alice_role,
             bob_role,
             kid_role,
             alice_space,
-            created_proxy_role,
             proxy_url,
             context_url,
-            alice_url,
             blob_dir,
             base_url,
             config,
@@ -1092,29 +1142,6 @@ max_initial_messages = 25
             )))
             .await;
 
-        let cleanup_roles = format!(
-            r#"
-            REVOKE {alice} FROM lifecontext_mcp;
-            REVOKE {bob}   FROM lifecontext_mcp;
-            REVOKE {kid}   FROM lifecontext_mcp;
-            DROP ROLE IF EXISTS {alice}, {bob}, {kid};
-            "#,
-            alice = self.alice_role,
-            bob = self.bob_role,
-            kid = self.kid_role,
-        );
-        let _ = self
-            .admin_pool
-            .execute(sqlx::AssertSqlSafe(cleanup_roles))
-            .await;
-
-        if self.created_proxy_role {
-            let _ = self
-                .admin_pool
-                .execute("DROP ROLE IF EXISTS lifecontext_mcp")
-                .await;
-        }
-
         self.admin_pool.close().await;
         let _ = std::fs::remove_dir_all(&self.blob_dir);
     }
@@ -1144,6 +1171,207 @@ async fn e2e_lifecontext_mcp_against_postgres_18() -> Result<()> {
     }
 }
 
+#[tokio::test]
+async fn e2e_bootstrap_admin_and_migrator_happy_path() -> Result<()> {
+    let Ok(admin_url) = std::env::var("LIFECONTEXT_TEST_ADMIN_URL") else {
+        eprintln!(
+            "SKIPPED e2e_bootstrap_admin: set LIFECONTEXT_TEST_ADMIN_URL to run live PostgreSQL 18 tests."
+        );
+        return Ok(());
+    };
+    if admin_url.trim().is_empty() {
+        return Ok(());
+    }
+
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let suffix = &Uuid::now_v7().simple().to_string()[22..];
+    let db_name = format!("lifecontext_boot_{suffix}");
+    let maint_url = replace_db_and_creds(&admin_url, None, None, "postgres")?;
+    let admin_pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&maint_url)
+        .await?;
+
+    {
+        let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
+        let context_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'context')")
+                .fetch_one(&admin_pool)
+                .await?;
+        if !context_exists {
+            admin_pool
+                .execute("CREATE ROLE context LOGIN PASSWORD 'context'")
+                .await?;
+        }
+    }
+    admin_pool
+        .execute(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE {db_name} OWNER context"
+        )))
+        .await?;
+
+    let res: Result<()> = async {
+        let eph_admin_url = replace_db_and_creds(&admin_url, None, None, &db_name)?;
+        let eph_admin = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&eph_admin_url)
+            .await?;
+        eph_admin
+            .execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+            .await?;
+        eph_admin
+            .execute("CREATE EXTENSION IF NOT EXISTS unaccent")
+            .await?;
+        {
+            let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
+            eph_admin.execute(ROLES_SQL).await?;
+        }
+        eph_admin.close().await;
+
+        let ctx_url = replace_db_and_creds(&admin_url, Some("context"), Some("context"), &db_name)?;
+        let ctx_pool = lifecontext::connect(&ctx_url).await?;
+
+        // Run embedded sqlx MIGRATOR via unified `lifecontext` library!
+        lifecontext::cmd_migrate(&ctx_pool).await?;
+
+        // Upgraded-DB guard: if a non-admin user already exists with 0 enabled admins,
+        // `bootstrap` must return an actionable error pointing to `users update <user> --admin true`.
+        sqlx::query(
+            "INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+             VALUES ('legacy_existing', 'Legacy User', TRUE, FALSE, TRUE)",
+        )
+        .execute(&ctx_pool)
+        .await?;
+        let upgrade_err = lifecontext::bootstrap_admin(
+            &ctx_pool,
+            &lifecontext::BootstrapArgs {
+                database_url: None,
+                username: "legacy_existing".to_string(),
+                display_name: "Legacy User".to_string(),
+                vault: true,
+                ttl_minutes: 15,
+                public_base_url: None,
+                force_invite: false,
+            },
+        )
+        .await
+        .err()
+        .context("expected bootstrap to fail cleanly for existing non-admin user")?;
+        assert!(
+            upgrade_err
+                .to_string()
+                .contains("users update legacy_existing --admin true"),
+            "unexpected upgrade bootstrap error: {upgrade_err}"
+        );
+
+        // Happy-path Day-1 admin bootstrap on DB with 0 enabled admins.
+        let inv1 = lifecontext::bootstrap_admin(
+            &ctx_pool,
+            &lifecontext::BootstrapArgs {
+                database_url: None,
+                username: "founder".to_string(),
+                display_name: "Founder Admin".to_string(),
+                vault: true,
+                ttl_minutes: 15,
+                public_base_url: None,
+                force_invite: false,
+            },
+        )
+        .await?;
+        assert!(inv1.invite_url.starts_with("/invite/"));
+
+        // Second bootstrap without `--force-invite` MUST fail.
+        assert!(
+            lifecontext::bootstrap_admin(
+                &ctx_pool,
+                &lifecontext::BootstrapArgs {
+                    database_url: None,
+                    username: "founder".to_string(),
+                    display_name: String::new(),
+                    vault: true,
+                    ttl_minutes: 15,
+                    public_base_url: None,
+                    force_invite: false,
+                },
+            )
+            .await
+            .is_err()
+        );
+
+        // `--force-invite` succeeds while founder has 0 linked identities.
+        let inv2 = lifecontext::bootstrap_admin(
+            &ctx_pool,
+            &lifecontext::BootstrapArgs {
+                database_url: None,
+                username: "founder".to_string(),
+                display_name: String::new(),
+                vault: true,
+                ttl_minutes: 15,
+                public_base_url: Some("https://ctx.example.com".to_string()),
+                force_invite: true,
+            },
+        )
+        .await?;
+        assert!(
+            inv2.invite_url
+                .starts_with("https://ctx.example.com/invite/")
+        );
+
+        // Redeem invite -> founder now has 1 linked identity, so `--force-invite` MUST fail.
+        let h2 = hash_token(&inv2.token);
+        let redeemed: (String, String, bool, bool) = sqlx::query_as(
+            "SELECT username, display_name, can_access_vault, is_admin
+             FROM mcp.redeem_invite($1, $2, 'sub-founder', 'founder@example.com')",
+        )
+        .bind(h2.as_slice())
+        .bind(TEST_OIDC_ISSUER)
+        .fetch_one(&ctx_pool)
+        .await?;
+        assert_eq!(redeemed.0, "founder");
+        assert!(redeemed.2);
+        assert!(redeemed.3);
+
+        assert!(
+            lifecontext::bootstrap_admin(
+                &ctx_pool,
+                &lifecontext::BootstrapArgs {
+                    database_url: None,
+                    username: "founder".to_string(),
+                    display_name: String::new(),
+                    vault: true,
+                    ttl_minutes: 15,
+                    public_base_url: None,
+                    force_invite: true,
+                },
+            )
+            .await
+            .is_err(),
+            "--force-invite must refuse once admin already has a linked identity"
+        );
+
+        ctx_pool.close().await;
+        Ok(())
+    }
+    .await;
+
+    let _ = sqlx::query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+    )
+    .bind(&db_name)
+    .execute(&admin_pool)
+    .await;
+    let _ = admin_pool
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {db_name}"
+        )))
+        .await;
+    admin_pool.close().await;
+
+    res
+}
+
 async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     // =========================================================================
     // Flow 1: Boot self-check + /healthz + /readyz proxy guard
@@ -1156,7 +1384,7 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     assert_eq!(
         enabled_users.len(),
         3,
-        "expected 3 enabled users in mcp.users"
+        "expected 3 enabled users in mcp.users_ro"
     );
 
     let hz = env
@@ -1308,7 +1536,7 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
         .await?;
     assert_eq!(token_resp.status(), StatusCode::OK);
     let tok1: Value = token_resp.json().await?;
-    let alice_jwt = tok1["access_token"]
+    let mut alice_jwt = tok1["access_token"]
         .as_str()
         .context("missing access_token in token response")?
         .to_string();
@@ -1407,12 +1635,13 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let rt_revoke = "e2e-direct-revoke-token-value-0123456789abcdef";
     let rt_revoke_hash = hash_token(rt_revoke);
     sqlx::query(
-        "INSERT INTO mcp.refresh_tokens (token_hash, family_id, rauthy_sub, db_role, client_id, scope, expires_at)
-         VALUES ($1, $2, 'rauthy-sub-alice', $3, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '30 days')",
+        "INSERT INTO mcp.refresh_tokens (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at)
+         VALUES ($1, $2, $3, 'rauthy-sub-alice', $4, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '30 days')",
     )
     .bind(rt_revoke_hash.as_slice())
     .bind(Uuid::now_v7())
-    .bind(&env.alice_role)
+    .bind(TEST_OIDC_ISSUER)
+    .bind(env.alice_id.as_uuid())
     .execute(&env.ephemeral_admin_pool)
     .await?;
 
@@ -1665,13 +1894,13 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
 
     // Mint bob & kid JWTs for cross-user RLS checks
     let bob_jwt = env.oauth.mint_access_token(
-        &env.bob_role,
+        env.bob_id,
         "rauthy-sub-bob",
         "claude-lifecontext",
         "lifecontext",
     )?;
     let kid_jwt = env.oauth.mint_access_token(
-        &env.kid_role,
+        env.kid_id,
         "rauthy-sub-kid",
         "claude-lifecontext",
         "lifecontext",
@@ -2664,14 +2893,10 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
         .open(&orphan_path)?
         .set_modified(old_time)?;
 
-    // gc-blobs MUST refuse to run as lifecontext_mcp or alice!
+    // gc-blobs MUST refuse to run as lifecontext_mcp!
     assert!(
         run_gc_blobs(&env.config, &env.proxy_url).await.is_err(),
         "gc-blobs must refuse lifecontext_mcp"
-    );
-    assert!(
-        run_gc_blobs(&env.config, &env.alice_url).await.is_err(),
-        "gc-blobs must refuse non-owner user role"
     );
 
     // gc-blobs as `context` deletes ONLY the old orphan and preserves BOTH active and archived blobs!
@@ -2705,50 +2930,16 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let inline_svg_bytes =
         b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
 
-    let (inline_pdf_id, inline_html_id, inline_svg_id, inline_png_id): (Uuid, Uuid, Uuid, Uuid) = {
-        let mut conn = env.ephemeral_admin_pool.acquire().await?;
-        conn.execute(sqlx::AssertSqlSafe(format!("SET ROLE {}", env.alice_role)))
-            .await?;
-
-        let pdf_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
-             VALUES ($1, 'legacy.pdf', 'Inline PDF', 'application/pdf', $2) RETURNING id",
-        )
-        .bind(priv_item_uuid)
-        .bind(inline_pdf_bytes.as_slice())
-        .fetch_one(&mut *conn)
+    let (inline_pdf_id, inline_html_id, inline_svg_id, inline_png_id) =
+        Box::pin(seed_flow5_inline_files(
+            &env.ephemeral_admin_pool,
+            env.alice_id,
+            priv_item_uuid,
+            inline_pdf_bytes,
+            inline_html_bytes,
+            inline_svg_bytes,
+        ))
         .await?;
-
-        let html_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
-             VALUES ($1, 'xss.html', 'Inline HTML', 'text/html', $2) RETURNING id",
-        )
-        .bind(priv_item_uuid)
-        .bind(inline_html_bytes.as_slice())
-        .fetch_one(&mut *conn)
-        .await?;
-
-        let svg_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
-             VALUES ($1, 'xss.svg', 'Inline SVG', 'image/svg+xml', $2) RETURNING id",
-        )
-        .bind(priv_item_uuid)
-        .bind(inline_svg_bytes.as_slice())
-        .fetch_one(&mut *conn)
-        .await?;
-
-        let png_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
-             VALUES ($1, 'tiny.png', 'Tiny PNG', 'image/png', $2) RETURNING id",
-        )
-        .bind(priv_item_uuid)
-        .bind(TINY_PNG)
-        .fetch_one(&mut *conn)
-        .await?;
-
-        conn.execute("RESET ROLE").await?;
-        (pdf_id, html_id, svg_id, png_id)
-    };
 
     // Helper: mint download link -> POST /f/<tok> -> GET /f/<tok>/raw
     async fn download_raw(env: &E2eEnv, jwt: &str, file_id: Uuid) -> Result<reqwest::Response> {
@@ -2882,7 +3073,7 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     // Flow 9: Per-User Self-Service IMAP Email Sources (Embedded Svelte UI + JSON API + Sync)
     // =========================================================================
     env.pools
-        .verify_ingest_schema(&enabled_users)
+        .verify_ingest_schema()
         .await
         .context("Flow 9: verify_ingest_schema failed")?;
 
@@ -3215,7 +3406,7 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
             .any(|c| c.starts_with("lc_web_login=;") && c.contains("Max-Age=0")),
         "callback must clear lc_web_login cookie, got {cb_set_cookies:?}"
     );
-    let alice_session_cookie = cb_set_cookies
+    let mut alice_session_cookie = cb_set_cookies
         .iter()
         .find(|c| c.starts_with("lc_session="))
         .context("callback must set lc_session cookie")?
@@ -3264,7 +3455,7 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
             .len(),
         0
     );
-    let alice_csrf = alice_me["csrf_token"]
+    let mut alice_csrf = alice_me["csrf_token"]
         .as_str()
         .context("GET /api/me must return csrf_token")?
         .to_string();
@@ -3364,7 +3555,7 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     // Bob logs in and CANNOT see or delete Alice's source
     let bob_web_tok = env
         .oauth
-        .mint_web_session_token(&env.bob_role, "rauthy-sub-bob")?;
+        .mint_web_session_token(env.bob_id, "rauthy-sub-bob")?;
     let bob_session_cookie = format!("lc_session={bob_web_tok}");
     let bob_me: Value = env
         .http
@@ -3751,13 +3942,14 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let fam_1 = Uuid::now_v7();
     let fam_2 = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO mcp.refresh_tokens (token_hash, family_id, rauthy_sub, db_role, client_id, scope, expires_at)
-         VALUES ($1, $2, 'rauthy-sub-alice', $3, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '7 days'),
-                ($4, $5, 'rauthy-sub-alice', $3, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '7 days')",
+        "INSERT INTO mcp.refresh_tokens (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at)
+         VALUES ($1, $2, $3, 'rauthy-sub-alice', $4, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '7 days'),
+                ($5, $6, $3, 'rauthy-sub-alice', $4, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '7 days')",
     )
     .bind(hash_token("alice-auth-tab-session-1").as_slice())
     .bind(fam_1)
-    .bind(&env.alice_role)
+    .bind(TEST_OIDC_ISSUER)
+    .bind(env.alice_id.as_uuid())
     .bind(hash_token("alice-auth-tab-session-2").as_slice())
     .bind(fam_2)
     .execute(&env.ephemeral_admin_pool)
@@ -3836,12 +4028,75 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
         )
         .await?;
     assert_eq!(alice_revoke_all.status(), StatusCode::OK);
+    let revoke_all_json: Value = alice_revoke_all.json().await?;
     assert!(
-        alice_revoke_all.json::<Value>().await?["revoked"]
+        revoke_all_json["revoked"]
             .as_u64()
             .context("missing revoked count in revoke-all response")?
             >= 1
     );
+    assert_eq!(revoke_all_json["signed_out"], true);
+
+    // Persistent `tokens_valid_after` cutoff MUST immediately invalidate both the old
+    // web session cookie and the old MCP Bearer JWT.
+    let stale_me: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &alice_session_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(
+        stale_me["authenticated"], false,
+        "POST /api/auth/sessions/revoke-all must immediately invalidate active web session"
+    );
+    let stale_mcp_resp = env
+        .http
+        .post(format!("{}/mcp", env.base_url))
+        .header(header::AUTHORIZATION, format!("Bearer {alice_jwt}"))
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 910,
+            "method": "tools/call",
+            "params": { "name": "orient", "arguments": {} }
+        }))
+        .send()
+        .await?;
+    assert_eq!(
+        stale_mcp_resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "POST /api/auth/sessions/revoke-all must immediately invalidate active MCP access JWT"
+    );
+
+    // Wait >1s past second-truncated `tokens_valid_after`, then re-mint Alice's session & JWT
+    // so subsequent E2E flows proceed cleanly.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    alice_jwt = env.oauth.mint_access_token(
+        env.alice_id,
+        "rauthy-sub-alice",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+    let fresh_alice_web = env
+        .oauth
+        .mint_web_session_token(env.alice_id, "rauthy-sub-alice")?;
+    alice_session_cookie = format!("lc_session={fresh_alice_web}");
+    let fresh_alice_me: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &alice_session_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(fresh_alice_me["authenticated"], true);
+    alice_csrf = fresh_alice_me["csrf_token"]
+        .as_str()
+        .context("missing csrf_token on re-authenticated alice_me")?
+        .to_string();
 
     // Deleting source removes it cleanly without deleting already-imported items
     let del_resp = env
@@ -6081,44 +6336,13 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     assert!(!bob_dossier_dump.contains("PRIVATE-ALICE-NOTE"));
 
     // Verify context.audit_log hides private link entries from Bob while showing them to Alice
-    {
-        let mut conn = env.ephemeral_admin_pool.acquire().await?;
-        conn.execute(sqlx::AssertSqlSafe(format!("SET ROLE {}", env.bob_role)))
-            .await?;
-        let bob_priv_audit_cnt: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*)::bigint FROM context.audit_log
-             WHERE table_name = 'context.item_links'
-               AND (item_id = $1
-                    OR (new_data->>'to_id')::uuid = $1
-                    OR (old_data->>'to_id')::uuid = $1)",
-        )
-        .bind(alice_priv_link_uuid)
-        .fetch_one(&mut *conn)
-        .await?;
-        assert_eq!(
-            bob_priv_audit_cnt, 0,
-            "Bob must see 0 audit_log rows for links touching Alice's private item"
-        );
-
-        conn.execute("RESET ROLE").await?;
-        conn.execute(sqlx::AssertSqlSafe(format!("SET ROLE {}", env.alice_role)))
-            .await?;
-        let alice_priv_audit_cnt: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*)::bigint FROM context.audit_log
-             WHERE table_name = 'context.item_links'
-               AND (item_id = $1
-                    OR (new_data->>'to_id')::uuid = $1
-                    OR (old_data->>'to_id')::uuid = $1)",
-        )
-        .bind(alice_priv_link_uuid)
-        .fetch_one(&mut *conn)
-        .await?;
-        assert_eq!(
-            alice_priv_audit_cnt, 2,
-            "Alice must see both audit_log rows for her private item links"
-        );
-        conn.execute("RESET ROLE").await?;
-    }
+    Box::pin(verify_private_link_audit_visibility(
+        &env.ephemeral_admin_pool,
+        env.bob_id,
+        env.alice_id,
+        alice_priv_link_uuid,
+    ))
+    .await?;
 
     // 12.4 Read-only enforcement, validation, and unlink
     // Read-only bob on from_id -> WRITE_ACCESS_DENIED
@@ -6275,10 +6499,9 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
 
     // =========================================================================
     // Instant <1ms Kill-Switches:
-    //   1) UPDATE mcp.users SET enabled = FALSE (blocks Bearer middleware with 401 immediately)
-    //   2) REVOKE alice FROM lifecontext_mcp (blocks set_config('role') with 42501 immediately)
+    //   1) UPDATE context.users SET enabled = FALSE (blocks Bearer middleware with 401 immediately)
     // =========================================================================
-    sqlx::query("UPDATE mcp.users SET enabled = FALSE WHERE db_role = $1")
+    sqlx::query("UPDATE context.users SET enabled = FALSE WHERE username = $1")
         .bind(&env.bob_role)
         .execute(&env.ephemeral_admin_pool)
         .await?;
@@ -6300,23 +6523,485 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     assert_eq!(
         bob_disabled_resp.status(),
         StatusCode::UNAUTHORIZED,
-        "valid 15m JWT must be rejected with 401 immediately after UPDATE mcp.users SET enabled = FALSE"
+        "valid 15m JWT must be rejected with 401 immediately after disabling user in context.users"
     );
 
-    env.ephemeral_admin_pool
-        .execute(sqlx::AssertSqlSafe(format!(
-            "REVOKE {} FROM lifecontext_mcp",
-            env.alice_role
-        )))
-        .await?;
+    Ok(())
+}
 
-    let (is_err, killed, _) = env.call_tool(&alice_jwt, "orient", json!({})).await?;
+async fn seed_flow5_inline_files(
+    pool: &PgPool,
+    alice_id: UserId,
+    priv_item_uuid: Uuid,
+    inline_pdf_bytes: &[u8],
+    inline_html_bytes: &[u8],
+    inline_svg_bytes: &[u8],
+) -> Result<(Uuid, Uuid, Uuid, Uuid)> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "SELECT
+           pg_catalog.set_config('role', 'lifecontext_vault', true),
+           pg_catalog.set_config('lifecontext.user_id', $1, true),
+           pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
+    )
+    .bind(alice_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    let pdf_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
+         VALUES ($1, 'legacy.pdf', 'Inline PDF', 'application/pdf', $2) RETURNING id",
+    )
+    .bind(priv_item_uuid)
+    .bind(inline_pdf_bytes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let html_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
+         VALUES ($1, 'xss.html', 'Inline HTML', 'text/html', $2) RETURNING id",
+    )
+    .bind(priv_item_uuid)
+    .bind(inline_html_bytes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let svg_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
+         VALUES ($1, 'xss.svg', 'Inline SVG', 'image/svg+xml', $2) RETURNING id",
+    )
+    .bind(priv_item_uuid)
+    .bind(inline_svg_bytes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let png_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
+         VALUES ($1, 'tiny.png', 'Tiny PNG', 'image/png', $2) RETURNING id",
+    )
+    .bind(priv_item_uuid)
+    .bind(TINY_PNG)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok((pdf_id, html_id, svg_id, png_id))
+}
+
+async fn verify_private_link_audit_visibility(
+    pool: &PgPool,
+    bob_id: UserId,
+    alice_id: UserId,
+    alice_priv_link_uuid: Uuid,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "SELECT
+           pg_catalog.set_config('role', 'lifecontext_vault', true),
+           pg_catalog.set_config('lifecontext.user_id', $1, true),
+           pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
+    )
+    .bind(bob_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+    let bob_priv_audit_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM context.audit_log
+         WHERE table_name = 'context.item_links'
+           AND (item_id = $1
+                OR (new_data->>'to_id')::uuid = $1
+                OR (old_data->>'to_id')::uuid = $1)",
+    )
+    .bind(alice_priv_link_uuid)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(
+        bob_priv_audit_cnt, 0,
+        "Bob must see 0 audit_log rows for links touching Alice's private item"
+    );
+    tx.rollback().await?;
+
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "SELECT
+           pg_catalog.set_config('role', 'lifecontext_vault', true),
+           pg_catalog.set_config('lifecontext.user_id', $1, true),
+           pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
+    )
+    .bind(alice_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+    let alice_priv_audit_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM context.audit_log
+         WHERE table_name = 'context.item_links'
+           AND (item_id = $1
+                OR (new_data->>'to_id')::uuid = $1
+                OR (old_data->>'to_id')::uuid = $1)",
+    )
+    .bind(alice_priv_link_uuid)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(
+        alice_priv_audit_cnt, 2,
+        "Alice must see both audit_log rows for her private item links"
+    );
+    tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_sql_users_cli_and_tokens_valid_after() -> Result<()> {
+    let Ok(admin_url) = std::env::var("LIFECONTEXT_TEST_ADMIN_URL") else {
+        eprintln!(
+            "SKIPPED e2e_sql_users_cli: set LIFECONTEXT_TEST_ADMIN_URL to run live PostgreSQL 18 tests."
+        );
+        return Ok(());
+    };
+    if admin_url.trim().is_empty() {
+        return Ok(());
+    }
+
+    let env = E2eEnv::setup(&admin_url).await?;
+    let alice_jwt = env.oauth.mint_access_token(
+        env.alice_id,
+        "rauthy-sub-alice",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+    let bob_jwt = env.oauth.mint_access_token(
+        env.bob_id,
+        "rauthy-sub-bob",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+    let kid_jwt = env.oauth.mint_access_token(
+        env.kid_id,
+        "rauthy-sub-kid",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+    let outcome = AssertUnwindSafe(Box::pin(run_flow_16_sql_users_and_cli(
+        &env, &alice_jwt, &bob_jwt, &kid_jwt,
+    )))
+    .catch_unwind()
+    .await;
+    env.teardown().await;
+    match outcome {
+        Ok(res) => res,
+        Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+    }
+}
+
+async fn run_flow_16_sql_users_and_cli(
+    env: &E2eEnv,
+    alice_jwt: &str,
+    bob_jwt: &str,
+    kid_jwt: &str,
+) -> Result<()> {
+    let context_pool = lifecontext::connect(&env.context_url).await?;
+    let proxy_pool = lifecontext::connect(&env.proxy_url).await?;
+
+    // 1. Offline owner CLI helpers MUST reject `lifecontext_mcp` proxy connections.
     assert!(
-        is_err,
-        "valid 15m JWT must be blocked immediately after REVOKE FROM lifecontext_mcp"
+        lifecontext::list_users(&proxy_pool).await.is_err(),
+        "users CLI must refuse to run as lifecontext_mcp"
     );
-    assert_eq!(killed["error"]["code"], "SPACE_ACCESS_DENIED");
+    assert!(
+        lifecontext::revoke_user_sessions(&proxy_pool, Some(&env.bob_role))
+            .await
+            .is_err(),
+        "revoke_user_sessions owner helper must refuse lifecontext_mcp"
+    );
+    proxy_pool.close().await;
 
+    // 2. `users list` returns the 3 seeded users with identity counts.
+    let listed = lifecontext::list_users(&context_pool).await?;
+    assert_eq!(listed.len(), 3);
+    assert!(listed.iter().all(|u| u.identity_count == 1));
+
+    // 3. `bootstrap` refuses when an enabled admin (`alice`) already exists.
+    let boot_err = lifecontext::bootstrap_admin(
+        &context_pool,
+        &lifecontext::BootstrapArgs {
+            database_url: None,
+            username: "second_admin".to_string(),
+            display_name: "Second".to_string(),
+            vault: true,
+            ttl_minutes: 15,
+            public_base_url: Some("https://ctx.example.com".to_string()),
+            force_invite: false,
+        },
+    )
+    .await;
+    assert!(
+        boot_err.is_err(),
+        "bootstrap_admin must refuse when an enabled admin already exists"
+    );
+
+    // 4. Last-admin protection in CLI `users update` and `users disable`.
+    assert!(
+        lifecontext::update_user(
+            &context_pool,
+            &lifecontext::UsersUpdateArgs {
+                username: env.alice_role.clone(),
+                rename: None,
+                display_name: None,
+                vault: None,
+                admin: Some(false),
+            },
+        )
+        .await
+        .is_err(),
+        "cannot demote the last enabled admin via CLI"
+    );
+    assert!(
+        lifecontext::disable_user(&context_pool, &env.alice_role)
+            .await
+            .is_err(),
+        "cannot disable the last enabled admin via CLI"
+    );
+
+    // 5. `users add` + `users invite` + `mcp.redeem_invite` + `bind_legacy_issuer`.
+    let guest_user = format!("guest_{}", &Uuid::now_v7().simple().to_string()[24..]);
+    lifecontext::add_user(
+        &context_pool,
+        &lifecontext::UsersAddArgs {
+            username: guest_user.clone(),
+            display_name: "Guest User".to_string(),
+            vault: false,
+            admin: false,
+            oidc_issuer: None,
+            oidc_sub: None,
+        },
+    )
+    .await?;
+
+    let inv = lifecontext::create_user_invite(
+        &context_pool,
+        &lifecontext::UsersInviteArgs {
+            username: guest_user.clone(),
+            circles: vec!["family".to_string()],
+            ttl_hours: 24,
+            public_base_url: Some("https://ctx.example.com".to_string()),
+        },
+    )
+    .await?;
+    assert!(
+        inv.invite_url
+            .starts_with("https://ctx.example.com/invite/"),
+        "unexpected invite URL format: {}",
+        inv.invite_url
+    );
+
+    let inv_hash = hash_token(&inv.token);
+    let redeemed: (Uuid, String, String, bool, bool) = sqlx::query_as(
+        "SELECT user_id, username, display_name, can_access_vault, is_admin
+         FROM mcp.redeem_invite($1, $2, 'rauthy-sub-guest', 'guest@example.com')",
+    )
+    .bind(inv_hash.as_slice())
+    .bind(TEST_OIDC_ISSUER)
+    .fetch_one(env.pools.main_pool())
+    .await?;
+    let guest_user_id = UserId::from_non_nil(redeemed.0)?;
+    assert_eq!(guest_user_id, inv.user_id);
+    assert_eq!(redeemed.1, guest_user);
+    assert_eq!(redeemed.2, "Guest User");
+    assert!(!redeemed.3);
+    assert!(!redeemed.4);
+
+    // Re-redeeming the same single-use invite must fail.
+    assert!(
+        sqlx::query("SELECT * FROM mcp.redeem_invite($1, $2, 'rauthy-sub-guest-2', '')")
+            .bind(inv_hash.as_slice())
+            .bind(TEST_OIDC_ISSUER)
+            .fetch_one(env.pools.main_pool())
+            .await
+            .is_err(),
+        "redeemed invite must not be reusable"
+    );
+
+    // Verify `bind_legacy_issuer` atomically rebinds `'__legacy__'` rows and becomes a no-op.
+    sqlx::query(
+        "INSERT INTO mcp.user_identities (issuer, subject, user_id, email)
+         VALUES ('__legacy__', 'legacy-sub-guest', $1, '')",
+    )
+    .bind(guest_user_id.as_uuid())
+    .execute(&context_pool)
+    .await?;
+    let rebound_first = env.pools.bind_legacy_issuer(TEST_OIDC_ISSUER).await?;
+    assert_eq!(rebound_first, 1);
+    let rebound_second = env.pools.bind_legacy_issuer(TEST_OIDC_ISSUER).await?;
+    assert_eq!(rebound_second, 0);
+
+    // 6. Dynamic vault capability isolation (`lifecontext_user` vs `lifecontext_vault`) via CLI `users update`.
+    // Kid starts with `can_access_vault = false` -> `orient` reports `can_access_vault = false`.
+    let (is_err, kid_orient_before, _) = env.call_tool(kid_jwt, "orient", json!({})).await?;
+    assert!(!is_err);
+    assert_eq!(kid_orient_before["can_access_vault"], false);
+
+    // Grant vault dynamically (zero DDL!), verify `orient` immediately reports `can_access_vault = true`.
+    lifecontext::update_user(
+        &context_pool,
+        &lifecontext::UsersUpdateArgs {
+            username: env.kid_role.clone(),
+            rename: None,
+            display_name: None,
+            vault: Some(true),
+            admin: None,
+        },
+    )
+    .await?;
+    let (is_err, kid_orient_vault, _) = env.call_tool(kid_jwt, "orient", json!({})).await?;
+    assert!(!is_err);
+    assert_eq!(kid_orient_vault["can_access_vault"], true);
+
+    // Revoke vault dynamically, verify `orient` immediately returns `can_access_vault = false`.
+    lifecontext::update_user(
+        &context_pool,
+        &lifecontext::UsersUpdateArgs {
+            username: env.kid_role.clone(),
+            rename: None,
+            display_name: None,
+            vault: Some(false),
+            admin: None,
+        },
+    )
+    .await?;
+    let (is_err, kid_orient_after, _) = env.call_tool(kid_jwt, "orient", json!({})).await?;
+    assert!(!is_err);
+    assert_eq!(kid_orient_after["can_access_vault"], false);
+
+    // 7. `tokens_valid_after` persistent session invalidation via `revoke_user_sessions`.
+    let bob_web_tok = env
+        .oauth
+        .mint_web_session_token(env.bob_id, "rauthy-sub-bob")?;
+    let bob_cookie = format!("lc_session={bob_web_tok}");
+
+    let me_before: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &bob_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(me_before["authenticated"], true);
+
+    let bob_rt = "e2e-flow16-bob-refresh-token-value-1234567890";
+    sqlx::query(
+        "INSERT INTO mcp.refresh_tokens (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at)
+         VALUES ($1, $2, $3, 'rauthy-sub-bob', $4, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '7 days')",
+    )
+    .bind(hash_token(bob_rt).as_slice())
+    .bind(Uuid::now_v7())
+    .bind(TEST_OIDC_ISSUER)
+    .bind(env.bob_id.as_uuid())
+    .execute(&context_pool)
+    .await?;
+
+    let rev = lifecontext::revoke_user_sessions(&context_pool, Some(&env.bob_role)).await?;
+    assert_eq!(rev.users_updated, 1);
+    assert!(rev.refresh_tokens_revoked >= 1);
+
+    // Existing Bearer JWT for Bob must be rejected immediately with 401.
+    let bob_mcp_after = env
+        .http
+        .post(format!("{}/mcp", env.base_url))
+        .header(header::AUTHORIZATION, format!("Bearer {bob_jwt}"))
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1601,
+            "method": "tools/call",
+            "params": { "name": "orient", "arguments": {} }
+        }))
+        .send()
+        .await?;
+    assert_eq!(
+        bob_mcp_after.status(),
+        StatusCode::UNAUTHORIZED,
+        "existing Bearer JWT must be invalidated immediately by tokens_valid_after"
+    );
+
+    // Existing Web Console cookie for Bob must be rejected immediately.
+    let me_after: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &bob_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(
+        me_after["authenticated"], false,
+        "existing web session cookie must be invalidated immediately by tokens_valid_after"
+    );
+
+    // Existing refresh token for Bob must fail with invalid_grant.
+    let rt_after = env
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", bob_rt),
+                ("client_id", "claude-lifecontext"),
+            ],
+        )
+        .await?;
+    assert_eq!(rt_after.status(), StatusCode::BAD_REQUEST);
+
+    // Same-second re-revocation MUST invalidate a fresh token minted with `clamped_iat`!
+    let bob_cutoff_1 = env
+        .pools
+        .lookup_user_by_username(&env.bob_role)
+        .await?
+        .and_then(|u| u.tokens_valid_after);
+    let (bob_web_tok_2, _) = env.oauth.mint_web_session_token_with_cutoff(
+        env.bob_id,
+        TEST_OIDC_ISSUER,
+        "rauthy-sub-bob",
+        bob_cutoff_1,
+    )?;
+    let bob_cookie_2 = format!("lc_session={bob_web_tok_2}");
+    let me_relogged: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &bob_cookie_2)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(
+        me_relogged["authenticated"], true,
+        "clamped_iat session minted after revoke #1 must be accepted"
+    );
+
+    let _ = lifecontext::revoke_user_sessions(&context_pool, Some(&env.bob_role)).await?;
+    let me_after_second_revoke: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &bob_cookie_2)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(
+        me_after_second_revoke["authenticated"], false,
+        "same-second re-revocation must invalidate clamped_iat session token"
+    );
+
+    // Alice's sessions remain unaffected!
+    let (is_err, alice_orient, _) = env.call_tool(alice_jwt, "orient", json!({})).await?;
+    assert!(!is_err);
+    assert_eq!(alice_orient["db_user"], env.alice_role);
+
+    // Disable & re-enable guest user cleanly.
+    let _ = lifecontext::disable_user(&context_pool, &guest_user).await?;
+    assert!(!env.pools.is_user_enabled(&guest_user).await?);
+    lifecontext::enable_user(&context_pool, &guest_user).await?;
+    assert!(env.pools.is_user_enabled(&guest_user).await?);
+
+    context_pool.close().await;
     Ok(())
 }
 
@@ -6330,7 +7015,7 @@ async fn run_flow_13_on_demand_email(
     // Mint a fresh web session for Alice (Flow 9 logged out the earlier browser session)
     let alice_web_tok2 = env
         .oauth
-        .mint_web_session_token(&env.alice_role, "rauthy-sub-alice")?;
+        .mint_web_session_token(env.alice_id, "rauthy-sub-alice")?;
     let alice_session_cookie2 = format!("lc_session={alice_web_tok2}");
     let alice_me2: Value = env
         .http
@@ -7022,7 +7707,7 @@ async fn run_flow_13_on_demand_email(
     // 13.8 Console HTTP Selective Email API (`/api/sources/{id}/emails/{search,preview,import}`)
     let bob_web_tok = env
         .oauth
-        .mint_web_session_token(&env.bob_role, "rauthy-sub-bob")?;
+        .mint_web_session_token(env.bob_id, "rauthy-sub-bob")?;
     let bob_session_cookie = format!("lc_session={bob_web_tok}");
     let bob_me: Value = env
         .http
@@ -7736,7 +8421,7 @@ async fn run_flow_14_archive_restore(
     // Fresh web sessions + CSRF tokens for Alice & Bob
     let alice_tok = env
         .oauth
-        .mint_web_session_token(&env.alice_role, "rauthy-sub-alice")?;
+        .mint_web_session_token(env.alice_id, "rauthy-sub-alice")?;
     let alice_cookie = format!("lc_session={alice_tok}");
     let alice_me: Value = env
         .http
@@ -7753,7 +8438,7 @@ async fn run_flow_14_archive_restore(
 
     let bob_tok = env
         .oauth
-        .mint_web_session_token(&env.bob_role, "rauthy-sub-bob")?;
+        .mint_web_session_token(env.bob_id, "rauthy-sub-bob")?;
     let bob_cookie = format!("lc_session={bob_tok}");
     let bob_me: Value = env
         .http
@@ -8610,13 +9295,13 @@ async fn run_flow_15_circles_and_access_ui(
     kid_jwt: &str,
 ) -> Result<()> {
     // Mint web sessions + CSRF tokens for Alice, Bob, and Kid
-    let mint_session = |role: &str, sub: &str| -> Result<String> {
-        let tok = env.oauth.mint_web_session_token(role, sub)?;
+    let mint_session = |user_id: UserId, sub: &str| -> Result<String> {
+        let tok = env.oauth.mint_web_session_token(user_id, sub)?;
         Ok(format!("lc_session={tok}"))
     };
-    let alice_cookie = mint_session(&env.alice_role, "rauthy-sub-alice")?;
-    let bob_cookie = mint_session(&env.bob_role, "rauthy-sub-bob")?;
-    let kid_cookie = mint_session(&env.kid_role, "rauthy-sub-kid")?;
+    let alice_cookie = mint_session(env.alice_id, "rauthy-sub-alice")?;
+    let bob_cookie = mint_session(env.bob_id, "rauthy-sub-bob")?;
+    let kid_cookie = mint_session(env.kid_id, "rauthy-sub-kid")?;
 
     let fetch_csrf = |cookie: String| async move {
         let me: Value = env
@@ -10840,10 +11525,15 @@ async fn verify_content_preview_api(
     let inline_pdf_bytes = b"%PDF-1.4\n%Legacy inline preview bytes\n%%EOF\n";
     let inline_file_id: Uuid = {
         let mut tx = env.ephemeral_admin_pool.begin().await?;
-        sqlx::query("SELECT set_config('role', $1, true)")
-            .bind(&env.alice_role)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "SELECT
+               pg_catalog.set_config('role', 'lifecontext_vault', true),
+               pg_catalog.set_config('lifecontext.user_id', $1, true),
+               pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
+        )
+        .bind(env.alice_id.to_string())
+        .execute(&mut *tx)
+        .await?;
         let fid: Uuid = sqlx::query_scalar(
             "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
              VALUES ($1, 'family-dossier.pdf', 'Legacy inline scan', 'application/pdf', $2)
@@ -10858,10 +11548,15 @@ async fn verify_content_preview_api(
     };
     let paperless_file_id: Uuid = {
         let mut tx = env.ephemeral_admin_pool.begin().await?;
-        sqlx::query("SELECT set_config('role', $1, true)")
-            .bind(&env.alice_role)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "SELECT
+               pg_catalog.set_config('role', 'lifecontext_vault', true),
+               pg_catalog.set_config('lifecontext.user_id', $1, true),
+               pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
+        )
+        .bind(env.alice_id.to_string())
+        .execute(&mut *tx)
+        .await?;
         let fid: Uuid = sqlx::query_scalar(
             "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, checksum)
              VALUES ($1, 'paperless-archive.pdf', 'External Paperless ref', 'application/pdf', 'paperless:doc/999', 'd41d8cd98f00b204e9800998ecf8427e')
@@ -10911,7 +11606,7 @@ async fn verify_content_preview_api(
     // Mint web session cookie for non-vault role `kid` (`family` circle + own private space, NO vault USAGE)
     let kid_web_tok = env
         .oauth
-        .mint_web_session_token(&env.kid_role, "rauthy-sub-kid")?;
+        .mint_web_session_token(env.kid_id, "rauthy-sub-kid")?;
     let kid_cookie = format!("lc_session={kid_web_tok}");
 
     // 2. GET /api/content/overview (Alice, Bob, Kid + ?space= filter)
@@ -11677,10 +12372,15 @@ async fn verify_content_preview_api(
     let big_text_bytes: Vec<u8> = b"Line of preview text.\n".repeat(3_200); // 70,400 bytes > 65,536
     {
         let mut tx = env.ephemeral_admin_pool.begin().await?;
-        sqlx::query("SELECT set_config('role', $1, true)")
-            .bind(&env.alice_role)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "SELECT
+               pg_catalog.set_config('role', 'lifecontext_vault', true),
+               pg_catalog.set_config('lifecontext.user_id', $1, true),
+               pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
+        )
+        .bind(env.alice_id.to_string())
+        .execute(&mut *tx)
+        .await?;
         spoof_html_pdf_id = sqlx::query_scalar(
             "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
              VALUES ($1, 'spoof.pdf', 'HTML disguised as PDF', 'application/pdf', $2)
@@ -11977,16 +12677,21 @@ async fn verify_content_preview_api(
     // Directly share Alice's personal-space doc with Bob (from_version = 2) and link to `family` circle
     {
         let mut tx = env.ephemeral_admin_pool.begin().await?;
-        sqlx::query("SELECT set_config('role', $1, true)")
-            .bind(&env.alice_role)
-            .execute(&mut *tx)
-            .await?;
         sqlx::query(
-            "INSERT INTO context.item_members (item_id, member, role, from_version)
+            "SELECT
+               pg_catalog.set_config('role', 'lifecontext_vault', true),
+               pg_catalog.set_config('lifecontext.user_id', $1, true),
+               pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
+        )
+        .bind(env.alice_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO context.item_members (item_id, user_id, role, from_version)
              VALUES ($1, $2, 'read', 2)",
         )
         .bind(ver_item_id)
-        .bind(&env.bob_role)
+        .bind(env.bob_id.as_uuid())
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -12918,21 +13623,22 @@ async fn verify_content_preview_api(
         let cross_pl_key = format!("paperless:{}:418", other_source_id.simple());
         let bad_pl_key = format!("paperless:{}:notanumber", pl_source_id.simple());
         sqlx::query(
-            "INSERT INTO ingest.sources (id, owner_role, name, kind, config, credentials_enc, credentials_nonce, key_version)
-             VALUES ($1, $2, 'E2E Paperless Triage Check', 'paperless', '{\"base_url\":\"https://paperless.example.com\"}'::jsonb, $3, $4, 2)",
+            "INSERT INTO ingest.sources (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce, key_version)
+             VALUES ($1, $2, $3, 'E2E Paperless Triage Check', 'paperless', '{\"base_url\":\"https://paperless.example.com\"}'::jsonb, $4, $5, 2)",
         )
         .bind(pl_source_id)
-        .bind(&env.alice_role)
+        .bind(env.alice_id.as_uuid())
+        .bind(env.alice_id.to_string())
         .bind(b"cipher".as_slice())
         .bind([1u8; 12].as_slice())
         .execute(&env.ephemeral_admin_pool)
         .await?;
 
         sqlx::query(
-            "INSERT INTO ingest.email_triage (owner_role, source_id, external_key)
+            "INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
              VALUES ($1, $2, $3)",
         )
-        .bind(&env.alice_role)
+        .bind(env.alice_id.as_uuid())
         .bind(pl_source_id)
         .bind(&valid_pl_key)
         .execute(&env.ephemeral_admin_pool)
@@ -12940,10 +13646,10 @@ async fn verify_content_preview_api(
 
         assert!(
             sqlx::query(
-                "INSERT INTO ingest.email_triage (owner_role, source_id, external_key)
+                "INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
                  VALUES ($1, $2, $3)",
             )
-            .bind(&env.alice_role)
+            .bind(env.alice_id.as_uuid())
             .bind(pl_source_id)
             .bind(&cross_pl_key)
             .execute(&env.ephemeral_admin_pool)
@@ -12953,10 +13659,10 @@ async fn verify_content_preview_api(
         );
         assert!(
             sqlx::query(
-                "INSERT INTO ingest.email_triage (owner_role, source_id, external_key)
+                "INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
                  VALUES ($1, $2, $3)",
             )
-            .bind(&env.alice_role)
+            .bind(env.alice_id.as_uuid())
             .bind(pl_source_id)
             .bind(&bad_pl_key)
             .execute(&env.ephemeral_admin_pool)
@@ -12970,5 +13676,3726 @@ async fn verify_content_preview_api(
             .await?;
     }
 
+    Ok(())
+}
+
+/// Live PG 18.7 E2E test covering:
+/// 1. OIDC Discovery + ES256 ID token login alongside EdDSA.
+/// 2. Full `/invite/{token}` -> `POST /invite/accept` CSRF rejection (403 without consuming invite).
+/// 3. Cross-user `23505` conflict rollback when an already-linked OIDC subject attempts to redeem
+///    another user's invite (invite MUST stay unconsumed in `mcp.user_invites`).
+/// 4. Happy-path invite redemption via `mcp.redeem_invite` with ES256 ID token, setting session
+///    cookie, redirecting `303 /`, applying starter circle `family`, verifying `/api/me`, and
+///    single-use consumption (`404` on second `GET /invite/{token}`).
+#[tokio::test]
+async fn e2e_oidc_discovery_es256_and_invite_flow() -> Result<()> {
+    let Ok(admin_url) = std::env::var("LIFECONTEXT_TEST_ADMIN_URL") else {
+        eprintln!(
+            "SKIPPED e2e_oidc_discovery_es256_and_invite_flow (LIFECONTEXT_TEST_ADMIN_URL not set)"
+        );
+        return Ok(());
+    };
+    if admin_url.trim().is_empty() {
+        return Ok(());
+    }
+
+    let env = E2eEnv::setup(&admin_url).await?;
+    let outcome = AssertUnwindSafe(run_oidc_and_invite_e2e(&env))
+        .catch_unwind()
+        .await;
+    env.teardown().await;
+
+    match outcome {
+        Ok(res) => res,
+        Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+    }
+}
+
+async fn run_oidc_and_invite_e2e(env: &E2eEnv) -> Result<()> {
+    // 1. Verify OIDC Discovery + ES256 login works for existing user Alice.
+    {
+        let mut id = env.rauthy.next_identity.lock().await;
+        id.sub = "rauthy-sub-alice".to_string();
+        id.email = "alice@example.com".to_string();
+        id.use_es256 = true;
+    }
+    let login_resp = env
+        .http
+        .get(format!("{}/login", env.base_url))
+        .send()
+        .await?;
+    assert_eq!(login_resp.status(), StatusCode::FOUND);
+    let login_cookie = login_resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_web_login="))
+        .context("missing lc_web_login cookie")?
+        .split(';')
+        .next()
+        .context("lc_web_login pair")?
+        .to_string();
+    let auth_loc = Url::parse(
+        login_resp
+            .headers()
+            .get(header::LOCATION)
+            .context("Location")?
+            .to_str()?,
+    )?;
+    let qp: HashMap<_, _> = auth_loc.query_pairs().into_owned().collect();
+    let st = qp.get("state").context("state")?.clone();
+    *env.rauthy.captured_nonce.lock().await = qp.get("nonce").context("nonce")?.clone();
+
+    let cb_resp = env
+        .http
+        .get(format!(
+            "{}/oauth/callback?code=es256-alice&state={st}",
+            env.base_url
+        ))
+        .header(header::COOKIE, &login_cookie)
+        .send()
+        .await?;
+    assert_eq!(cb_resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        cb_resp
+            .headers()
+            .get(header::LOCATION)
+            .context("Location")?
+            .to_str()?,
+        "/"
+    );
+
+    // 2. Create a brand-new SQL user + single-use invite with starter circle `family` as `context`.
+    let guest_username = format!("e2e_guest_{}", &Uuid::now_v7().simple().to_string()[22..]);
+    let raw_invite_token = format!("inv_{}", Uuid::now_v7().simple());
+    let token_hash = hash_token(&raw_invite_token);
+    let guest_user_id = UserId::from_non_nil(Uuid::now_v7())?;
+    {
+        let mut conn = env.ephemeral_admin_pool.acquire().await?;
+        conn.execute("SET ROLE context").await?;
+        sqlx::query(
+            "INSERT INTO context.users (id, username, display_name, can_access_vault, is_admin, enabled)
+             VALUES ($1, $2, 'New Guest', FALSE, FALSE, TRUE)",
+        )
+        .bind(guest_user_id.as_uuid())
+        .bind(&guest_username)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            "INSERT INTO mcp.user_invites (token_hash, user_id, created_by, starter_circles, expires_at)
+             VALUES ($1, $2, 'context', ARRAY['family'], now() + interval '1 hour')",
+        )
+        .bind(token_hash.as_slice())
+        .bind(guest_user_id.as_uuid())
+        .execute(&mut *conn)
+        .await?;
+        conn.execute("RESET ROLE").await?;
+    }
+
+    // 3. GET /invite/{token} returns confirmation HTML + lc_invite_csrf cookie (Path=/).
+    let get_inv = env
+        .http
+        .get(format!("{}/invite/{raw_invite_token}", env.base_url))
+        .send()
+        .await?;
+    assert_eq!(get_inv.status(), StatusCode::OK);
+    assert_eq!(
+        get_inv
+            .headers()
+            .get(header::REFERRER_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
+    let invite_csrf_cookie = get_inv
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_invite_csrf="))
+        .context("missing lc_invite_csrf cookie")?
+        .to_string();
+    assert!(
+        invite_csrf_cookie.contains("HttpOnly; SameSite=Lax; Path=/; Max-Age=600"),
+        "unexpected invite CSRF cookie: {invite_csrf_cookie}"
+    );
+    let invite_csrf_pair = invite_csrf_cookie
+        .split(';')
+        .next()
+        .context("csrf pair")?
+        .to_string();
+    let inv_html = get_inv.text().await?;
+    assert!(inv_html.contains("New Guest"));
+    let marker = r#"name="invite_csrf" value=""#;
+    let start = inv_html.find(marker).context("missing invite_csrf")? + marker.len();
+    let end = inv_html[start..].find('"').context("closing quote")? + start;
+    let csrf_val = inv_html[start..end].to_string();
+
+    // 4. POST /invite/accept with mismatched CSRF cookie -> 403 Forbidden (invite NOT consumed).
+    let bad_csrf_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("token", &raw_invite_token)
+        .append_pair("invite_csrf", &csrf_val)
+        .finish();
+    let bad_csrf_resp = env
+        .http
+        .post(format!("{}/invite/accept", env.base_url))
+        .header(header::COOKIE, "lc_invite_csrf=forged-csrf")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(bad_csrf_body.clone())
+        .send()
+        .await?;
+    assert_eq!(bad_csrf_resp.status(), StatusCode::FORBIDDEN);
+
+    // 5. Cross-user 23505 conflict rollback: Alice (already linked!) tries to redeem guest's invite.
+    {
+        let mut id = env.rauthy.next_identity.lock().await;
+        id.sub = "rauthy-sub-alice".to_string();
+        id.email = "alice@example.com".to_string();
+        id.use_es256 = true;
+    }
+    let accept_conflict = env
+        .http
+        .post(format!("{}/invite/accept", env.base_url))
+        .header(header::COOKIE, &invite_csrf_pair)
+        .header(header::ORIGIN, &env.base_url)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(bad_csrf_body)
+        .send()
+        .await?;
+    assert_eq!(accept_conflict.status(), StatusCode::SEE_OTHER);
+    let conflict_web_cookie = accept_conflict
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_web_login=") && !c.contains("Max-Age=0"))
+        .context("missing lc_web_login on invite accept")?
+        .split(';')
+        .next()
+        .context("web_login pair")?
+        .to_string();
+    let conflict_loc = Url::parse(
+        accept_conflict
+            .headers()
+            .get(header::LOCATION)
+            .context("Location")?
+            .to_str()?,
+    )?;
+    let cqp: HashMap<_, _> = conflict_loc.query_pairs().into_owned().collect();
+    let conflict_st = cqp.get("state").context("state")?.clone();
+    *env.rauthy.captured_nonce.lock().await = cqp.get("nonce").context("nonce")?.clone();
+
+    let conflict_cb = env
+        .http
+        .get(format!(
+            "{}/oauth/callback?code=conflict-code&state={conflict_st}",
+            env.base_url
+        ))
+        .header(header::COOKIE, &conflict_web_cookie)
+        .send()
+        .await?;
+    assert_eq!(conflict_cb.status(), StatusCode::SEE_OTHER);
+    let conflict_redir = conflict_cb
+        .headers()
+        .get(header::LOCATION)
+        .context("Location")?
+        .to_str()?;
+    assert!(
+        conflict_redir.starts_with("/?err=") && conflict_redir.contains("already+linked"),
+        "expected cross-user conflict error redirect, got: {conflict_redir}"
+    );
+    // Invite MUST still be unconsumed (`redeemed_at IS NULL`) in PostgreSQL!
+    let still_pending: bool = sqlx::query_scalar(
+        "SELECT redeemed_at IS NULL FROM mcp.user_invites WHERE token_hash = $1",
+    )
+    .bind(token_hash.as_slice())
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(
+        still_pending,
+        "23505 cross-user conflict MUST roll back without consuming the invite"
+    );
+
+    // 6. Happy path: legitimate guest redeems the exact same invite with an ES256 ID token.
+    let get_inv2 = env
+        .http
+        .get(format!("{}/invite/{raw_invite_token}", env.base_url))
+        .send()
+        .await?;
+    assert_eq!(get_inv2.status(), StatusCode::OK);
+    let csrf_pair2 = get_inv2
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_invite_csrf="))
+        .context("missing lc_invite_csrf cookie on retry")?
+        .split(';')
+        .next()
+        .context("csrf pair 2")?
+        .to_string();
+    let inv_html2 = get_inv2.text().await?;
+    let s2 = inv_html2.find(marker).context("missing invite_csrf 2")? + marker.len();
+    let e2 = inv_html2[s2..].find('"').context("closing quote 2")? + s2;
+    let csrf_val2 = inv_html2[s2..e2].to_string();
+
+    {
+        let mut id = env.rauthy.next_identity.lock().await;
+        id.sub = "oidc-sub-new-guest".to_string();
+        id.email = "guest@example.com".to_string();
+        id.use_es256 = true;
+    }
+    let accept_body2 = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("token", &raw_invite_token)
+        .append_pair("invite_csrf", &csrf_val2)
+        .finish();
+    let accept_ok = env
+        .http
+        .post(format!("{}/invite/accept", env.base_url))
+        .header(header::COOKIE, &csrf_pair2)
+        .header(header::ORIGIN, &env.base_url)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(accept_body2)
+        .send()
+        .await?;
+    assert_eq!(accept_ok.status(), StatusCode::SEE_OTHER);
+    let guest_web_cookie = accept_ok
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_web_login=") && !c.contains("Max-Age=0"))
+        .context("missing lc_web_login on happy accept")?
+        .split(';')
+        .next()
+        .context("web_login pair")?
+        .to_string();
+    let ok_loc = Url::parse(
+        accept_ok
+            .headers()
+            .get(header::LOCATION)
+            .context("Location")?
+            .to_str()?,
+    )?;
+    let oqp: HashMap<_, _> = ok_loc.query_pairs().into_owned().collect();
+    let ok_st = oqp.get("state").context("state")?.clone();
+    *env.rauthy.captured_nonce.lock().await = oqp.get("nonce").context("nonce")?.clone();
+
+    let ok_cb = env
+        .http
+        .get(format!(
+            "{}/oauth/callback?code=guest-code&state={ok_st}",
+            env.base_url
+        ))
+        .header(header::COOKIE, &guest_web_cookie)
+        .send()
+        .await?;
+    assert_eq!(ok_cb.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        ok_cb
+            .headers()
+            .get(header::LOCATION)
+            .context("Location")?
+            .to_str()?,
+        "/"
+    );
+    let guest_session_cookie = ok_cb
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_session=") && !c.contains("Max-Age=0"))
+        .context("missing lc_session cookie after invite redemption")?
+        .split(';')
+        .next()
+        .context("guest session pair")?
+        .to_string();
+
+    // 7. Verify guest is signed in on /api/me, added to starter circle `family`, and invite is consumed.
+    let me_resp = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &guest_session_cookie)
+        .send()
+        .await?;
+    assert_eq!(me_resp.status(), StatusCode::OK);
+    let me_json: Value = me_resp.json().await?;
+    assert_eq!(me_json["authenticated"], true);
+    assert_eq!(me_json["user"], guest_username);
+
+    let in_family: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+           SELECT 1 FROM context.circle_members
+           WHERE circle = 'family' AND user_id = $1 AND role = 'write'
+         )",
+    )
+    .bind(guest_user_id.as_uuid())
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(
+        in_family,
+        "redeem_invite must add invitee to starter circle `family`"
+    );
+
+    let replay_get = env
+        .http
+        .get(format!("{}/invite/{raw_invite_token}", env.base_url))
+        .send()
+        .await?;
+    assert_eq!(
+        replay_get.status(),
+        StatusCode::NOT_FOUND,
+        "consumed invite must return 404 on subsequent GET"
+    );
+
+    Ok(())
+}
+
+/// Phase 3B live PG 18.7 Console Admin (`Settings -> People`) E2E test:
+/// - `/api/me` exposes `is_admin`, `can_access_vault`, `admin_ui_enabled`, `display_name`, `oidc_display_name`
+/// - `/api/auth` exposes `oidc_subject`, `oidc_issuer`
+/// - Non-admin 403 (`admin_access_required`) on every `/api/admin/*` endpoint + CSRF 403
+/// - Admin user create (with invite), update, instant `can_access_vault` toggle, disable & re-enable
+/// - Starter circle ownership boundary (`403 owner_access_required` on non-owned circle)
+/// - Iron Admin rules (`409 last_admin_protected`, `403 cannot_modify_co_admin`, valid self-demotion)
+/// - Invite create (both `/api/admin/users/{u}/invites` and `/api/admin/invites`), list (no `token_hash`),
+///   revoke (`DELETE /api/admin/invites/{id}`), and full `/invite/<tok>` redemption
+/// - `POST /api/admin/users/{u}/revoke-sessions` invalidates active JWT + web session + refresh tokens
+/// - `DELETE /api/admin/users/{u}/identities` unlinks OIDC identity
+/// - `[admin] web_ui_enabled = false` returns `404` on `/api/admin/*` and `admin_ui_enabled: false` on `/api/me`
+#[tokio::test]
+async fn e2e_console_admin_people_api() -> Result<()> {
+    let Ok(admin_url) = std::env::var("LIFECONTEXT_TEST_ADMIN_URL") else {
+        eprintln!("SKIPPED e2e_console_admin_people_api (LIFECONTEXT_TEST_ADMIN_URL not set)");
+        return Ok(());
+    };
+    if admin_url.trim().is_empty() {
+        return Ok(());
+    }
+
+    let env = E2eEnv::setup(&admin_url).await?;
+    let outcome = AssertUnwindSafe(run_console_admin_e2e(&env))
+        .catch_unwind()
+        .await;
+    env.teardown().await;
+
+    match outcome {
+        Ok(res) => res,
+        Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+    }
+}
+
+async fn run_console_admin_e2e(env: &E2eEnv) -> Result<()> {
+    use axum::body::{Body, to_bytes};
+    use tower::ServiceExt as _;
+
+    // Helper: mint web session cookie + fetch CSRF token from /api/me
+    async fn web_session_for(
+        env: &E2eEnv,
+        user_id: UserId,
+        sub: &str,
+    ) -> Result<(String, String, Value)> {
+        let tok = env.oauth.mint_web_session_token(user_id, sub)?;
+        let cookie = format!("lc_session={tok}");
+        let resp = env
+            .http
+            .get(format!("{}/api/me", env.base_url))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let me: Value = resp.json().await?;
+        assert_eq!(me["authenticated"], true);
+        let csrf = me["csrf_token"]
+            .as_str()
+            .context("missing csrf_token on /api/me")?
+            .to_string();
+        Ok((cookie, csrf, me))
+    }
+
+    // 1. Signed-out /api/me exposes oidc_display_name
+    let signed_out_me: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(signed_out_me["authenticated"], false);
+    assert_eq!(signed_out_me["oidc_display_name"], "SSO");
+
+    // 2. Signed-in /api/me and /api/auth fields for admin Alice and non-admin Bob
+    let (alice_cookie, alice_csrf, alice_me) =
+        web_session_for(env, env.alice_id, "rauthy-sub-alice").await?;
+    assert_eq!(alice_me["user"], env.alice_role);
+    assert_eq!(alice_me["display_name"], "Alice");
+    assert_eq!(alice_me["is_admin"], true);
+    assert_eq!(alice_me["can_access_vault"], true);
+    assert_eq!(alice_me["admin_ui_enabled"], true);
+    assert_eq!(alice_me["oidc_display_name"], "SSO");
+
+    let alice_auth: Value = env
+        .http
+        .get(format!("{}/api/auth", env.base_url))
+        .header(header::COOKIE, &alice_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(alice_auth["oidc_subject"], "rauthy-sub-alice");
+    assert_eq!(alice_auth["oidc_issuer"], TEST_OIDC_ISSUER);
+
+    let (bob_cookie, bob_csrf, bob_me) = web_session_for(env, env.bob_id, "rauthy-sub-bob").await?;
+    assert_eq!(bob_me["is_admin"], false);
+    assert_eq!(bob_me["can_access_vault"], true);
+    assert_eq!(bob_me["admin_ui_enabled"], true);
+
+    // 3. Non-admin (Bob) gets 403 admin_access_required on EVERY /api/admin/* endpoint
+    let fake_invite_id = Uuid::now_v7();
+    let bob_admin_calls = [
+        (reqwest::Method::GET, "/api/admin/users".to_string(), None),
+        (
+            reqwest::Method::POST,
+            "/api/admin/users".to_string(),
+            Some(json!({ "username": "unauth_user" })),
+        ),
+        (
+            reqwest::Method::PATCH,
+            format!("/api/admin/users/{}", env.bob_role),
+            Some(json!({ "display_name": "Hacked" })),
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/api/admin/users/{}/revoke-sessions", env.bob_role),
+            Some(json!({})),
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/api/admin/users/{}/invites", env.bob_role),
+            Some(json!({})),
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/admin/invites".to_string(),
+            Some(json!({ "username": env.bob_role })),
+        ),
+        (
+            reqwest::Method::DELETE,
+            format!("/api/admin/invites/{fake_invite_id}"),
+            None,
+        ),
+        (
+            reqwest::Method::DELETE,
+            format!("/api/admin/users/{}/identities", env.bob_role),
+            Some(json!({ "issuer": TEST_OIDC_ISSUER, "subject": "rauthy-sub-bob" })),
+        ),
+    ];
+    for (method, path, body) in bob_admin_calls {
+        let resp = env
+            .sources_api(
+                method.clone(),
+                &path,
+                Some(&bob_cookie),
+                Some(&bob_csrf),
+                body,
+            )
+            .await?;
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "non-admin Bob must get 403 on {method} {path}"
+        );
+        let j: Value = resp.json().await?;
+        assert_eq!(j["code"], "admin_access_required");
+    }
+
+    // 4. CSRF guard on admin mutation
+    let bad_csrf = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/admin/users",
+            Some(&alice_cookie),
+            Some("wrong-csrf"),
+            Some(json!({ "username": "csrf_blocked" })),
+        )
+        .await?;
+    assert_eq!(bad_csrf.status(), StatusCode::FORBIDDEN);
+
+    // 5. Admin GET /api/admin/users returns seeded users + owned_circles and NEVER leaks token_hash
+    let list_resp = env
+        .sources_api(
+            reqwest::Method::GET,
+            "/api/admin/users",
+            Some(&alice_cookie),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_text = list_resp.text().await?;
+    assert!(
+        !list_text.contains("token_hash"),
+        "GET /api/admin/users must never expose token_hash"
+    );
+    let list_json: Value = serde_json::from_str(&list_text)?;
+    assert_eq!(list_json["owned_circles"], json!(["family"]));
+    assert!(
+        list_json["users"]
+            .as_array()
+            .context("users array")?
+            .iter()
+            .any(|u| u["username"] == env.alice_role && u["is_admin"] == true)
+    );
+
+    // 6. Admin POST /api/admin/users creates `charlie` + one-time invite with starter circle `family`
+    let charlie_username = format!("charlie_{}", &Uuid::now_v7().simple().to_string()[24..]);
+    let create_resp = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/admin/users",
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({
+                "username": charlie_username,
+                "display_name": "Charlie Guest",
+                "can_access_vault": false,
+                "is_admin": false,
+                "create_invite": true,
+                "starter_circles": ["family"],
+                "ttl_hours": 24
+            })),
+        )
+        .await?;
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created_json: Value = create_resp.json().await?;
+    let charlie_user_id = UserId::parse(
+        created_json["user"]["user_id"]
+            .as_str()
+            .context("missing user_id on created charlie")?,
+    )?;
+    assert_eq!(created_json["user"]["username"], charlie_username);
+    assert_eq!(created_json["user"]["display_name"], "Charlie Guest");
+    assert_eq!(created_json["user"]["can_access_vault"], false);
+    assert_eq!(created_json["user"]["is_admin"], false);
+    assert_eq!(created_json["user"]["enabled"], true);
+    assert_eq!(
+        created_json["user"]["active_invites"]
+            .as_array()
+            .context("active_invites")?
+            .len(),
+        1
+    );
+    let charlie_invite_url = created_json["invite"]["invite_url"]
+        .as_str()
+        .context("missing invite_url")?
+        .to_string();
+    assert!(
+        charlie_invite_url.starts_with(&format!("{}/invite/", env.base_url)),
+        "unexpected invite_url: {charlie_invite_url}"
+    );
+
+    // 7. Starter circle ownership boundary (Iron Admin Rule 4):
+    // Bob creates a circle `bob_only`; Alice (admin, NOT owner of `bob_only`) cannot issue an invite for it.
+    let bob_circle_resp = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/circles",
+            Some(&bob_cookie),
+            Some(&bob_csrf),
+            Some(json!({ "name": "bob_only", "description": "Bob private circle" })),
+        )
+        .await?;
+    assert_eq!(bob_circle_resp.status(), StatusCode::CREATED);
+
+    let sneak_invite = env
+        .sources_api(
+            reqwest::Method::POST,
+            &format!("/api/admin/users/{charlie_username}/invites"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "starter_circles": ["bob_only"], "ttl_hours": 1 })),
+        )
+        .await?;
+    assert_eq!(sneak_invite.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        sneak_invite.json::<Value>().await?["code"],
+        "owner_access_required"
+    );
+
+    // 8. Create an extra invite via POST /api/admin/invites, verify listed, revoke via DELETE /api/admin/invites/{id}
+    let extra_inv_resp = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/admin/invites",
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "username": charlie_username, "ttl_hours": 1 })),
+        )
+        .await?;
+    assert_eq!(extra_inv_resp.status(), StatusCode::CREATED);
+    let extra_inv_json: Value = extra_inv_resp.json().await?;
+    let extra_inv_id = extra_inv_json["invite"]["id"]
+        .as_str()
+        .context("extra invite id")?
+        .to_string();
+    let extra_inv_url = extra_inv_json["invite"]["invite_url"]
+        .as_str()
+        .context("extra invite url")?
+        .to_string();
+
+    let revoke_inv_resp = env
+        .sources_api(
+            reqwest::Method::DELETE,
+            &format!("/api/admin/invites/{extra_inv_id}"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            None,
+        )
+        .await?;
+    assert_eq!(revoke_inv_resp.status(), StatusCode::OK);
+    assert_eq!(revoke_inv_resp.json::<Value>().await?["revoked"], true);
+
+    // Revoked invite returns 404 on GET /invite/<tok> and 404 on second DELETE
+    let revoked_get = env.http.get(&extra_inv_url).send().await?;
+    assert_eq!(revoked_get.status(), StatusCode::NOT_FOUND);
+    let revoke_again = env
+        .sources_api(
+            reqwest::Method::DELETE,
+            &format!("/api/admin/invites/{extra_inv_id}"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            None,
+        )
+        .await?;
+    assert_eq!(revoke_again.status(), StatusCode::NOT_FOUND);
+
+    // 9. Redeem Charlie's first invite through full /invite/<tok> -> /invite/accept -> /oauth/callback flow
+    let charlie_raw_tok = charlie_invite_url
+        .rsplit('/')
+        .next()
+        .context("token segment")?
+        .to_string();
+    let get_inv = env.http.get(&charlie_invite_url).send().await?;
+    assert_eq!(get_inv.status(), StatusCode::OK);
+    let inv_csrf_cookie = get_inv
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_invite_csrf="))
+        .context("lc_invite_csrf")?
+        .split(';')
+        .next()
+        .context("csrf cookie pair")?
+        .to_string();
+    let inv_html = get_inv.text().await?;
+    let marker = r#"name="invite_csrf" value=""#;
+    let s = inv_html.find(marker).context("invite_csrf input")? + marker.len();
+    let e = inv_html[s..].find('"').context("closing quote")? + s;
+    let inv_csrf_val = inv_html[s..e].to_string();
+
+    let charlie_sub = format!("oidc-sub-{charlie_username}");
+    {
+        let mut id = env.rauthy.next_identity.lock().await;
+        id.sub = charlie_sub.clone();
+        id.email = "charlie@example.com".to_string();
+        id.use_es256 = false;
+    }
+    let accept_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("token", &charlie_raw_tok)
+        .append_pair("invite_csrf", &inv_csrf_val)
+        .finish();
+    let accept_resp = env
+        .http
+        .post(format!("{}/invite/accept", env.base_url))
+        .header(header::COOKIE, &inv_csrf_cookie)
+        .header(header::ORIGIN, &env.base_url)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(accept_body)
+        .send()
+        .await?;
+    assert_eq!(accept_resp.status(), StatusCode::SEE_OTHER);
+    let web_login_cookie = accept_resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_web_login=") && !c.contains("Max-Age=0"))
+        .context("lc_web_login")?
+        .split(';')
+        .next()
+        .context("web_login pair")?
+        .to_string();
+    let loc = Url::parse(
+        accept_resp
+            .headers()
+            .get(header::LOCATION)
+            .context("Location")?
+            .to_str()?,
+    )?;
+    let qp: HashMap<_, _> = loc.query_pairs().into_owned().collect();
+    let st = qp.get("state").context("state")?.clone();
+    *env.rauthy.captured_nonce.lock().await = qp.get("nonce").context("nonce")?.clone();
+
+    let cb = env
+        .http
+        .get(format!(
+            "{}/oauth/callback?code=charlie-invite-code&state={st}",
+            env.base_url
+        ))
+        .header(header::COOKIE, &web_login_cookie)
+        .send()
+        .await?;
+    assert_eq!(cb.status(), StatusCode::SEE_OTHER);
+    let charlie_cookie = cb
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_session=") && !c.contains("Max-Age=0"))
+        .context("charlie lc_session")?
+        .split(';')
+        .next()
+        .context("charlie session pair")?
+        .to_string();
+
+    let charlie_me_before: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &charlie_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(charlie_me_before["authenticated"], true);
+    assert_eq!(charlie_me_before["user"], charlie_username);
+    assert_eq!(charlie_me_before["can_access_vault"], false);
+
+    // 10. Instant can_access_vault toggle + display_name update
+    let toggle_vault_on = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{charlie_username}"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "can_access_vault": true, "display_name": "Charlie Vault" })),
+        )
+        .await?;
+    assert_eq!(toggle_vault_on.status(), StatusCode::OK);
+    let toggled_json: Value = toggle_vault_on.json().await?;
+    assert_eq!(toggled_json["user"]["can_access_vault"], true);
+    assert_eq!(toggled_json["user"]["display_name"], "Charlie Vault");
+
+    let charlie_me_after: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &charlie_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(charlie_me_after["can_access_vault"], true);
+    assert_eq!(charlie_me_after["display_name"], "Charlie Vault");
+
+    // 11. Iron Admin Rules:
+    // 11a. Last enabled admin (Alice) cannot self-demote or self-disable -> 409 last_admin_protected
+    let last_admin_demote = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.alice_role),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "is_admin": false })),
+        )
+        .await?;
+    assert_eq!(last_admin_demote.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        last_admin_demote.json::<Value>().await?["code"],
+        "last_admin_protected"
+    );
+
+    let last_admin_disable = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.alice_role),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "enabled": false })),
+        )
+        .await?;
+    assert_eq!(last_admin_disable.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        last_admin_disable.json::<Value>().await?["code"],
+        "last_admin_protected"
+    );
+
+    // 11b. Promote Bob to co-admin -> Bob CANNOT demote/disable/unlink Alice (403 cannot_modify_co_admin)
+    let promote_bob = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.bob_role),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "is_admin": true })),
+        )
+        .await?;
+    assert_eq!(promote_bob.status(), StatusCode::OK);
+
+    let peer_demote = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.alice_role),
+            Some(&bob_cookie),
+            Some(&bob_csrf),
+            Some(json!({ "is_admin": false })),
+        )
+        .await?;
+    assert_eq!(peer_demote.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        peer_demote.json::<Value>().await?["code"],
+        "cannot_modify_co_admin"
+    );
+
+    let peer_disable = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.alice_role),
+            Some(&bob_cookie),
+            Some(&bob_csrf),
+            Some(json!({ "enabled": false })),
+        )
+        .await?;
+    assert_eq!(peer_disable.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        peer_disable.json::<Value>().await?["code"],
+        "cannot_modify_co_admin"
+    );
+
+    let peer_unlink = env
+        .sources_api(
+            reqwest::Method::DELETE,
+            &format!("/api/admin/users/{}/identities", env.alice_role),
+            Some(&bob_cookie),
+            Some(&bob_csrf),
+            Some(json!({ "issuer": TEST_OIDC_ISSUER, "subject": "rauthy-sub-alice" })),
+        )
+        .await?;
+    assert_eq!(peer_unlink.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        peer_unlink.json::<Value>().await?["code"],
+        "cannot_modify_co_admin"
+    );
+
+    // 11c. Valid self-demotion by Bob (Alice remains enabled admin)
+    let bob_self_demote = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.bob_role),
+            Some(&bob_cookie),
+            Some(&bob_csrf),
+            Some(json!({ "is_admin": false })),
+        )
+        .await?;
+    assert_eq!(bob_self_demote.status(), StatusCode::OK);
+    assert_eq!(
+        bob_self_demote.json::<Value>().await?["user"]["is_admin"],
+        false
+    );
+
+    let bob_after_demote = env
+        .sources_api(
+            reqwest::Method::GET,
+            "/api/admin/users",
+            Some(&bob_cookie),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(bob_after_demote.status(), StatusCode::FORBIDDEN);
+
+    // 12. Admin revoke-sessions invalidates Charlie's active MCP JWT + web session + refresh tokens
+    let charlie_jwt = env.oauth.mint_access_token(
+        charlie_user_id,
+        &charlie_sub,
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+    sqlx::query(
+        "INSERT INTO mcp.refresh_tokens (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at)
+         VALUES ($1, $2, $3, $4, $5, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '7 days')",
+    )
+    .bind(hash_token("charlie-admin-revoke-rt").as_slice())
+    .bind(Uuid::now_v7())
+    .bind(TEST_OIDC_ISSUER)
+    .bind(&charlie_sub)
+    .bind(charlie_user_id.as_uuid())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    let (is_err, _, _) = env.call_tool(&charlie_jwt, "orient", json!({})).await?;
+    assert!(!is_err, "charlie JWT should work before revoke-sessions");
+
+    let revoke_charlie = env
+        .sources_api(
+            reqwest::Method::POST,
+            &format!("/api/admin/users/{charlie_username}/revoke-sessions"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({})),
+        )
+        .await?;
+    assert_eq!(revoke_charlie.status(), StatusCode::OK);
+    let revoke_body: Value = revoke_charlie.json().await?;
+    assert_eq!(revoke_body["revoked_refresh_tokens"], 1);
+    assert!(
+        revoke_body["tokens_valid_after"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    let charlie_me_revoked: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &charlie_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(
+        charlie_me_revoked["authenticated"], false,
+        "revoke-sessions must immediately invalidate active web session"
+    );
+    let charlie_mcp_revoked = env
+        .http
+        .post(format!("{}/mcp", env.base_url))
+        .header(header::AUTHORIZATION, format!("Bearer {charlie_jwt}"))
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 911,
+            "method": "tools/call",
+            "params": { "name": "orient", "arguments": {} }
+        }))
+        .send()
+        .await?;
+    assert_eq!(
+        charlie_mcp_revoked.status(),
+        StatusCode::UNAUTHORIZED,
+        "revoke-sessions must immediately invalidate active MCP Bearer JWT"
+    );
+
+    // 13. Disable & re-enable Charlie
+    let disable_charlie = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{charlie_username}"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "enabled": false })),
+        )
+        .await?;
+    assert_eq!(disable_charlie.status(), StatusCode::OK);
+    assert_eq!(
+        disable_charlie.json::<Value>().await?["user"]["enabled"],
+        false
+    );
+
+    // Creating an invite for a disabled user must fail with 403 user_disabled
+    let disabled_inv = env
+        .sources_api(
+            reqwest::Method::POST,
+            &format!("/api/admin/users/{charlie_username}/invites"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({})),
+        )
+        .await?;
+    assert_eq!(disabled_inv.status(), StatusCode::FORBIDDEN);
+    assert_eq!(disabled_inv.json::<Value>().await?["code"], "user_disabled");
+
+    let reenable_charlie = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{charlie_username}"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "enabled": true })),
+        )
+        .await?;
+    assert_eq!(reenable_charlie.status(), StatusCode::OK);
+    assert_eq!(
+        reenable_charlie.json::<Value>().await?["user"]["enabled"],
+        true
+    );
+
+    // 14. Unlink Charlie's OIDC identity
+    let unlink_resp = env
+        .sources_api(
+            reqwest::Method::DELETE,
+            &format!("/api/admin/users/{charlie_username}/identities"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "issuer": TEST_OIDC_ISSUER, "subject": charlie_sub })),
+        )
+        .await?;
+    assert_eq!(unlink_resp.status(), StatusCode::OK);
+    assert_eq!(unlink_resp.json::<Value>().await?["unlinked"], true);
+
+    let unlink_again = env
+        .sources_api(
+            reqwest::Method::DELETE,
+            &format!("/api/admin/users/{charlie_username}/identities"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "issuer": TEST_OIDC_ISSUER, "subject": charlie_sub })),
+        )
+        .await?;
+    assert_eq!(unlink_again.status(), StatusCode::NOT_FOUND);
+
+    // 15. [admin] web_ui_enabled = false escape hatch returns 404 on /api/admin/* and admin_ui_enabled: false on /api/me
+    let mut disabled_admin_cfg = (*env.config).clone();
+    disabled_admin_cfg.admin.web_ui_enabled = false;
+    let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
+    let disabled_admin_app = lifecontext_console::router(Arc::new(SourcesState {
+        config: Arc::new(disabled_admin_cfg),
+        pools: env.pools.clone(),
+        oauth: env.oauth.clone(),
+        sync: None,
+        drafts: None,
+        blobs,
+        transfer_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
+    }));
+
+    let disabled_me = disabled_admin_app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/me")
+                .header(header::COOKIE, &alice_cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(disabled_me.status(), StatusCode::OK);
+    let disabled_me_json: Value =
+        serde_json::from_slice(&to_bytes(disabled_me.into_body(), 16384).await?)?;
+    assert_eq!(disabled_me_json["is_admin"], true);
+    assert_eq!(disabled_me_json["admin_ui_enabled"], false);
+
+    let disabled_users = disabled_admin_app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/admin/users")
+                .header(header::COOKIE, &alice_cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(disabled_users.status(), StatusCode::NOT_FOUND);
+
+    Ok(())
+}
+
+/// Live PG 18.7 E2E test for Multi-Provider OIDC + Per-Provider JIT Auto-Registration:
+/// - 2 live mock OIDC providers:
+///   - Provider A (`alpha`): `auto_provision = true`, `auto_provision_vault = false`,
+///     `auto_provision_circles = ["family"]`, `allowed_email_domains = ["example.com"]`
+///   - Provider B (`beta`): `auto_provision = false`
+/// - Covers:
+///   0. `GET /api/auth/providers`, `/login` & `/oauth/authorize` chooser + unknown `?provider=` 400
+///   1. Auto-registration via Provider A with verified `@example.com` (`is_admin = false`,
+///      `can_access_vault = false`, joins `family`, reads/writes own space + `family`, blocked from vault & `/api/admin/*`)
+///   2. Disallowed email domain or `email_verified = false` on Provider A -> 403, 0 users created
+///   3. Unregistered user on Provider B (`auto_provision = false`) -> 403, 0 users created
+///   4. Existing user links Provider B via `/invite/{token}` -> can sign in via either A or B to same `username`
+///   5. Disabled user logs in via Provider A (`auto_provision = true`) -> 403, NO duplicate account created
+///   6. Username slug collision on Provider A -> allocates `<base>_2` cleanly
+#[tokio::test]
+async fn e2e_multi_provider_oidc_and_jit_provisioning() -> Result<()> {
+    let Ok(admin_url) = std::env::var("LIFECONTEXT_TEST_ADMIN_URL") else {
+        eprintln!(
+            "SKIPPED e2e_multi_provider_oidc_and_jit_provisioning (LIFECONTEXT_TEST_ADMIN_URL not set)"
+        );
+        return Ok(());
+    };
+    if admin_url.trim().is_empty() {
+        return Ok(());
+    }
+
+    let env = E2eEnv::setup(&admin_url).await?;
+    let outcome = AssertUnwindSafe(run_multi_provider_jit_e2e(&env))
+        .catch_unwind()
+        .await;
+    env.teardown().await;
+
+    match outcome {
+        Ok(res) => res,
+        Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+    }
+}
+
+#[derive(Clone)]
+struct MockProviderIdClaims {
+    sub: String,
+    email: Option<String>,
+    email_verified: Option<bool>,
+    preferred_username: Option<String>,
+    name: Option<String>,
+}
+
+struct MockOidcProviderServer {
+    issuer: String,
+    captured_nonce: Arc<Mutex<String>>,
+    next_claims: Arc<Mutex<MockProviderIdClaims>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl MockOidcProviderServer {
+    async fn start(
+        key_seed: [u8; 32],
+        kid: &'static str,
+        expected_client_id: &'static str,
+        expected_client_secret: &'static str,
+    ) -> Result<Self> {
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&key_seed);
+        let pub_x = B64_URL.encode(signing_key.verifying_key().as_bytes());
+        let mut pkcs8 = [0u8; 48];
+        pkcs8[..16].copy_from_slice(&[
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ]);
+        pkcs8[16..].copy_from_slice(&signing_key.to_bytes());
+        let enc_key = Arc::new(EncodingKey::from_ed_der(&pkcs8));
+
+        let captured_nonce = Arc::new(Mutex::new(String::new()));
+        let next_claims = Arc::new(Mutex::new(MockProviderIdClaims {
+            sub: "default-sub".to_string(),
+            email: Some("default@example.com".to_string()),
+            email_verified: Some(true),
+            preferred_username: Some("default".to_string()),
+            name: Some("Default User".to_string()),
+        }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let issuer = format!("http://{addr}");
+
+        let iss_disc = issuer.clone();
+        let iss_tok = issuer.clone();
+        let nonce_tok = captured_nonce.clone();
+        let claims_tok = next_claims.clone();
+        let expected_basic = format!(
+            "Basic {}",
+            B64_STD.encode(format!("{expected_client_id}:{expected_client_secret}"))
+        );
+
+        let app = Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                get(move || {
+                    let iss = iss_disc.clone();
+                    async move {
+                        Json(json!({
+                            "issuer": iss,
+                            "authorization_endpoint": format!("{iss}/authorize"),
+                            "token_endpoint": format!("{iss}/token"),
+                            "jwks_uri": format!("{iss}/jwks"),
+                            "token_endpoint_auth_methods_supported": ["client_secret_basic"]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/jwks",
+                get(move || {
+                    let x = pub_x.clone();
+                    async move {
+                        Json(json!({
+                            "keys": [{
+                                "kty": "OKP",
+                                "crv": "Ed25519",
+                                "alg": "EdDSA",
+                                "use": "sig",
+                                "kid": kid,
+                                "x": x
+                            }]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/token",
+                post(move |headers: HeaderMap, _body: String| {
+                    let iss = iss_tok.clone();
+                    let enc = enc_key.clone();
+                    let nonce_lock = nonce_tok.clone();
+                    let claims_lock = claims_tok.clone();
+                    let expected_auth = expected_basic.clone();
+                    async move {
+                        let got_auth = headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok());
+                        if got_auth != Some(expected_auth.as_str()) {
+                            return Err(StatusCode::UNAUTHORIZED);
+                        }
+                        let nonce = nonce_lock.lock().await.clone();
+                        let c = claims_lock.lock().await.clone();
+                        let now = chrono::Utc::now().timestamp();
+                        let mut hdr = Header::new(Algorithm::EdDSA);
+                        hdr.kid = Some(kid.to_string());
+                        let mut payload = json!({
+                            "iss": iss,
+                            "sub": c.sub,
+                            "aud": expected_client_id,
+                            "exp": now + 300,
+                            "iat": now,
+                            "nonce": nonce,
+                        });
+                        if let Some(email) = c.email {
+                            payload["email"] = Value::String(email);
+                        }
+                        if let Some(ev) = c.email_verified {
+                            payload["email_verified"] = Value::Bool(ev);
+                        }
+                        if let Some(pu) = c.preferred_username {
+                            payload["preferred_username"] = Value::String(pu);
+                        }
+                        if let Some(name) = c.name {
+                            payload["name"] = Value::String(name);
+                        }
+                        let id_token = jsonwebtoken::encode(&hdr, &payload, &enc)
+                            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                        Ok::<_, StatusCode>(Json(json!({
+                            "access_token": "mock-idp-at",
+                            "token_type": "Bearer",
+                            "id_token": id_token
+                        })))
+                    }
+                }),
+            );
+
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        Ok(Self {
+            issuer,
+            captured_nonce,
+            next_claims,
+            task,
+        })
+    }
+}
+
+async fn run_multi_provider_jit_e2e(env: &E2eEnv) -> Result<()> {
+    let provider_a =
+        MockOidcProviderServer::start([11u8; 32], "alpha-ed-1", "alpha-client", "alpha-secret-xyz")
+            .await?;
+    let provider_b =
+        MockOidcProviderServer::start([22u8; 32], "beta-ed-1", "beta-client", "beta-secret-999")
+            .await?;
+    let provider_c =
+        MockOidcProviderServer::start([33u8; 32], "gamma-ed-1", "gamma-client", "gamma-secret-777")
+            .await?;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let bind_addr = listener.local_addr()?;
+    let base_url = format!("http://{bind_addr}");
+
+    let broker_key = ed25519_dalek::SigningKey::from_bytes(&[77u8; 32]);
+    let broker_pem = ed25519_pkcs8_pem(&broker_key);
+    let toml = format!(
+        r#"
+[server]
+bind_addr = "{bind_addr}"
+public_base_url = "{base_url}"
+db_max_connections = 6
+db_file_pool_connections = 2
+
+[auth]
+allowed_origins = ["https://claude.ai", "{base_url}"]
+
+[[auth.oidc.providers]]
+id = "alpha"
+display_name = "Alpha ID"
+issuer = "{alpha_iss}"
+client_id = "alpha-client"
+auto_provision = true
+auto_provision_vault = false
+auto_provision_circles = ["family"]
+allowed_email_domains = ["example.com"]
+require_email_verified = true
+
+[[auth.oidc.providers]]
+id = "beta"
+display_name = "Beta ID"
+issuer = "{beta_iss}"
+client_id = "beta-client"
+auto_provision = false
+require_email_verified = true
+
+[[auth.oidc.providers]]
+id = "gamma"
+display_name = "Gamma Vault ID"
+issuer = "{gamma_iss}"
+client_id = "gamma-client"
+auto_provision = true
+auto_provision_vault = true
+auto_provision_circles = ["family"]
+allowed_emails = ["vip@vault.example"]
+require_email_verified = true
+
+[[auth.clients]]
+client_id = "claude-lifecontext"
+actor = "claude-mcp"
+redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
+
+[files]
+blob_dir = "{blob_dir}"
+
+[sources]
+enabled = false
+
+[admin]
+web_ui_enabled = true
+"#,
+        alpha_iss = provider_a.issuer,
+        beta_iss = provider_b.issuer,
+        gamma_iss = provider_c.issuer,
+        blob_dir = env.blob_dir.display(),
+    );
+
+    let mut oidc_client_secrets = HashMap::new();
+    oidc_client_secrets.insert(
+        "alpha".to_string(),
+        SecretString::from("alpha-secret-xyz".to_string()),
+    );
+    oidc_client_secrets.insert(
+        "beta".to_string(),
+        SecretString::from("beta-secret-999".to_string()),
+    );
+    oidc_client_secrets.insert(
+        "gamma".to_string(),
+        SecretString::from("gamma-secret-777".to_string()),
+    );
+    let secrets = RuntimeSecrets {
+        db_url: SecretString::from(env.proxy_url.clone()),
+        oauth_signing_key_pem: SecretString::from(broker_pem),
+        oauth_signing_key_path: None,
+        oidc_client_secret: None,
+        oidc_client_secret_path: None,
+        oidc_client_secrets,
+        oidc_client_secret_paths: HashMap::new(),
+        sources_key: None,
+        sources_key_path: None,
+    };
+    let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
+    let oauth = Arc::new(OAuthState::new(
+        config.clone(),
+        env.pools.clone(),
+        broker_key,
+    )?);
+    let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
+    let caps: Arc<dyn CapabilityStore> =
+        Arc::new(InMemoryCapabilityStore::from_config(&config.files));
+    let files = Arc::new(FilesState::new(
+        config.clone(),
+        env.pools.clone(),
+        caps.clone(),
+        blobs.clone(),
+    ));
+    let app = build_app(ServerComponents {
+        config,
+        pools: env.pools.clone(),
+        oauth: oauth.clone(),
+        files,
+        caps,
+        blobs,
+        sources: None,
+    })?;
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let http = Client::builder().redirect(Policy::none()).build()?;
+
+    // Helper: execute GET /login?provider=<id> -> /oauth/callback and return the callback response.
+    async fn run_web_login(
+        http: &Client,
+        base_url: &str,
+        provider_id: &str,
+        idp: &MockOidcProviderServer,
+        claims: MockProviderIdClaims,
+    ) -> Result<reqwest::Response> {
+        *idp.next_claims.lock().await = claims;
+        let login_resp = http
+            .get(format!("{base_url}/login?provider={provider_id}"))
+            .send()
+            .await?;
+        assert_eq!(login_resp.status(), StatusCode::FOUND);
+        let login_cookie = login_resp
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|c| c.starts_with("lc_web_login=") && !c.contains("Max-Age=0"))
+            .context("missing lc_web_login cookie")?
+            .split(';')
+            .next()
+            .context("lc_web_login pair")?
+            .to_string();
+        let loc = Url::parse(
+            login_resp
+                .headers()
+                .get(header::LOCATION)
+                .context("missing Location")?
+                .to_str()?,
+        )?;
+        let qp: HashMap<_, _> = loc.query_pairs().into_owned().collect();
+        let st = qp.get("state").context("state")?.clone();
+        *idp.captured_nonce.lock().await = qp.get("nonce").context("nonce")?.clone();
+        let cb_resp = http
+            .get(format!("{base_url}/oauth/callback?code=code-1&state={st}"))
+            .header(header::COOKIE, &login_cookie)
+            .send()
+            .await?;
+        Ok(cb_resp)
+    }
+
+    // 0. Public /api/auth/providers + multi-provider chooser + unknown provider 400
+    let prov_resp = http
+        .get(format!("{base_url}/api/auth/providers"))
+        .send()
+        .await?;
+    assert_eq!(prov_resp.status(), StatusCode::OK);
+    let prov_json: Value = prov_resp.json().await?;
+    assert_eq!(
+        prov_json,
+        json!({
+            "providers": [
+                { "id": "alpha", "display_name": "Alpha ID", "auto_provision": true },
+                { "id": "beta", "display_name": "Beta ID", "auto_provision": false },
+                { "id": "gamma", "display_name": "Gamma Vault ID", "auto_provision": true }
+            ]
+        })
+    );
+    let login_chooser = http.get(format!("{base_url}/login")).send().await?;
+    assert_eq!(login_chooser.status(), StatusCode::OK);
+    let login_chooser_html = login_chooser.text().await?;
+    assert!(login_chooser_html.contains("Continue with Alpha ID"));
+    assert!(login_chooser_html.contains("Continue with Beta ID"));
+
+    let bad_login = http
+        .get(format!("{base_url}/login?provider=nonexistent"))
+        .send()
+        .await?;
+    assert_eq!(bad_login.status(), StatusCode::BAD_REQUEST);
+
+    // 1. Auto-registration via Provider A with verified @example.com
+    let diana_cb = run_web_login(
+        &http,
+        &base_url,
+        "alpha",
+        &provider_a,
+        MockProviderIdClaims {
+            sub: "alpha-sub-diana".to_string(),
+            email: Some("diana@example.com".to_string()),
+            email_verified: Some(true),
+            preferred_username: Some("Diana".to_string()),
+            name: Some("Diana Prince".to_string()),
+        },
+    )
+    .await?;
+    assert_eq!(diana_cb.status(), StatusCode::SEE_OTHER);
+    let diana_cookie = diana_cb
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_session=") && !c.contains("Max-Age=0"))
+        .context("missing lc_session after JIT provisioning")?
+        .split(';')
+        .next()
+        .context("diana lc_session pair")?
+        .to_string();
+
+    let diana_me: Value = http
+        .get(format!("{base_url}/api/me"))
+        .header(header::COOKIE, &diana_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(diana_me["authenticated"], true);
+    let diana_user_id = UserId::parse(
+        diana_me["user_id"]
+            .as_str()
+            .context("missing user_id on JIT-provisioned diana /api/me")?,
+    )?;
+    assert_eq!(diana_me["user"], "diana");
+    assert_eq!(diana_me["display_name"], "Diana Prince");
+    assert_eq!(diana_me["is_admin"], false);
+    assert_eq!(diana_me["can_access_vault"], false);
+
+    // Diana cannot access /api/admin/* (HTTP 403)
+    let diana_admin = http
+        .get(format!("{base_url}/api/admin/users"))
+        .header(header::COOKIE, &diana_cookie)
+        .send()
+        .await?;
+    assert_eq!(diana_admin.status(), StatusCode::FORBIDDEN);
+
+    // Complete OAuth 2.1 PKCE MCP flow via Provider A for Diana to verify MCP spaces + vault denial
+    let pkce_verifier = "jit_e2e_pkce_verifier_0123456789abcdef0123456789abcdef";
+    let pkce_challenge = compute_pkce_s256(pkce_verifier);
+    let auth_chooser = http
+        .get(format!(
+            "{base_url}/oauth/authorize?response_type=code&client_id=claude-lifecontext&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&scope=lifecontext&code_challenge={pkce_challenge}&code_challenge_method=S256&state=jit-st"
+        ))
+        .send()
+        .await?;
+    assert_eq!(auth_chooser.status(), StatusCode::OK);
+    let auth_chooser_html = auth_chooser.text().await?;
+    assert!(auth_chooser_html.contains("provider=alpha"));
+    assert!(auth_chooser_html.contains("provider=beta"));
+
+    let auth_resp = http
+        .get(format!(
+            "{base_url}/oauth/authorize?response_type=code&client_id=claude-lifecontext&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&scope=lifecontext&code_challenge={pkce_challenge}&code_challenge_method=S256&state=jit-st&provider=alpha"
+        ))
+        .send()
+        .await?;
+    assert_eq!(auth_resp.status(), StatusCode::FOUND);
+    let oauth_cookie = auth_resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_oauth_login=") && !c.contains("Max-Age=0"))
+        .context("missing lc_oauth_login")?
+        .split(';')
+        .next()
+        .context("oauth login pair")?
+        .to_string();
+    let auth_loc = Url::parse(
+        auth_resp
+            .headers()
+            .get(header::LOCATION)
+            .context("Location")?
+            .to_str()?,
+    )?;
+    let auth_qp: HashMap<_, _> = auth_loc.query_pairs().into_owned().collect();
+    let up_state = auth_qp.get("state").context("state")?.clone();
+    *provider_a.captured_nonce.lock().await = auth_qp.get("nonce").context("nonce")?.clone();
+
+    let consent_page = http
+        .get(format!(
+            "{base_url}/oauth/callback?code=mcp-code&state={up_state}"
+        ))
+        .header(header::COOKIE, &oauth_cookie)
+        .send()
+        .await?;
+    assert_eq!(consent_page.status(), StatusCode::OK);
+    let consent_cookie = consent_page
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_consent=") && !c.contains("Max-Age=0"))
+        .context("lc_consent")?
+        .split(';')
+        .next()
+        .context("lc_consent pair")?
+        .to_string();
+    let consent_html = consent_page.text().await?;
+    let tok_marker = r#"name="consent_token" value=""#;
+    let tok_start = consent_html.find(tok_marker).context("consent_token")? + tok_marker.len();
+    let tok_end = consent_html[tok_start..].find('"').context("end quote")? + tok_start;
+    let consent_token = consent_html[tok_start..tok_end].to_string();
+
+    let approve_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("consent_token", consent_token.as_str())
+        .append_pair("decision", "approve")
+        .finish();
+    let approve_resp = http
+        .post(format!("{base_url}/oauth/consent"))
+        .header(header::ORIGIN, &base_url)
+        .header(header::COOKIE, &consent_cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(approve_body)
+        .send()
+        .await?;
+    assert_eq!(approve_resp.status(), StatusCode::FOUND);
+    let client_cb_url = Url::parse(
+        approve_resp
+            .headers()
+            .get(header::LOCATION)
+            .context("client Location")?
+            .to_str()?,
+    )?;
+    let mcp_code = client_cb_url
+        .query_pairs()
+        .find_map(|(k, v)| (k == "code").then(|| v.into_owned()))
+        .context("missing code")?;
+
+    let token_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", mcp_code.as_str())
+        .append_pair("redirect_uri", "https://claude.ai/api/mcp/auth_callback")
+        .append_pair("client_id", "claude-lifecontext")
+        .append_pair("code_verifier", pkce_verifier)
+        .finish();
+    let token_resp = http
+        .post(format!("{base_url}/oauth/token"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(token_body)
+        .send()
+        .await?;
+    assert_eq!(token_resp.status(), StatusCode::OK);
+    let token_json: Value = token_resp.json().await?;
+    let diana_jwt = token_json["access_token"]
+        .as_str()
+        .context("missing access_token")?
+        .to_string();
+
+    // MCP helper against our multi-provider server
+    let mcp_call = |id: u64, tool: &'static str, arguments: Value| {
+        let http = http.clone();
+        let base_url = base_url.clone();
+        let jwt = diana_jwt.clone();
+        async move {
+            let resp = http
+                .post(format!("{base_url}/mcp"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header(header::CONTENT_TYPE, "application/json")
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": arguments }
+                }))
+                .send()
+                .await?;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = resp.text().await?;
+            let json_line = body
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap_or(body.as_str());
+            let envelope: Value = serde_json::from_str(json_line)?;
+            let is_error = envelope["result"]["isError"].as_bool().unwrap_or(false);
+            let text = envelope["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("");
+            let parsed: Value =
+                serde_json::from_str(text).unwrap_or_else(|_| json!({ "raw": text }));
+            Ok::<(bool, Value), anyhow::Error>((is_error, parsed))
+        }
+    };
+
+    // Diana orient: sees personal space "diana" + starter circle "family", can_access_vault = false
+    let (orient_err, orient_json) = mcp_call(1, "orient", json!({})).await?;
+    assert!(!orient_err, "orient failed: {orient_json}");
+    assert_eq!(orient_json["can_access_vault"], false);
+    let spaces: Vec<&str> = orient_json["allowed_spaces"]
+        .as_array()
+        .context("allowed_spaces")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(spaces.contains(&"diana"), "missing own space: {spaces:?}");
+    assert!(
+        spaces.contains(&"family"),
+        "missing starter circle family: {spaces:?}"
+    );
+
+    // Diana can write to own space "diana" and starter circle "family"
+    let (own_err, own_saved) = mcp_call(
+        2,
+        "save_item",
+        json!({
+            "space": "diana",
+            "title": "Diana Personal Note",
+            "body": "Auto-provisioned personal note",
+            "reason": "test own space"
+        }),
+    )
+    .await?;
+    assert!(!own_err, "own space write failed: {own_saved}");
+    let own_item_id = own_saved["id"].as_str().context("own item id")?.to_string();
+
+    let (fam_err, fam_saved) = mcp_call(
+        3,
+        "save_item",
+        json!({
+            "space": "family",
+            "title": "Family Grocery List",
+            "body": "Milk and apples",
+            "reason": "test starter circle"
+        }),
+    )
+    .await?;
+    assert!(!fam_err, "family circle write failed: {fam_saved}");
+
+    // Diana cannot access vault (set_secret fails)
+    let (vault_err, _vault_val) = mcp_call(
+        4,
+        "set_secret",
+        json!({
+            "item_id": own_item_id,
+            "secret": "should-fail",
+            "reason": "test vault denied"
+        }),
+    )
+    .await?;
+    assert!(
+        vault_err,
+        "non-vault auto-provisioned user must be denied vault access"
+    );
+
+    // 2. Disallowed domain & email_verified = false on Provider A -> 403, 0 users created
+    let count_before_denials: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM context.users")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+
+    let wrong_domain = run_web_login(
+        &http,
+        &base_url,
+        "alpha",
+        &provider_a,
+        MockProviderIdClaims {
+            sub: "alpha-sub-eve".to_string(),
+            email: Some("eve@other.org".to_string()),
+            email_verified: Some(true),
+            preferred_username: Some("eve".to_string()),
+            name: Some("Eve".to_string()),
+        },
+    )
+    .await?;
+    assert_eq!(wrong_domain.status(), StatusCode::FORBIDDEN);
+
+    let unverified = run_web_login(
+        &http,
+        &base_url,
+        "alpha",
+        &provider_a,
+        MockProviderIdClaims {
+            sub: "alpha-sub-unverified".to_string(),
+            email: Some("unverified@example.com".to_string()),
+            email_verified: Some(false),
+            preferred_username: Some("unverified".to_string()),
+            name: Some("Unverified".to_string()),
+        },
+    )
+    .await?;
+    assert_eq!(unverified.status(), StatusCode::FORBIDDEN);
+
+    // 3. Unregistered user on Provider B (auto_provision = false) -> 403, 0 users created
+    let beta_denied = run_web_login(
+        &http,
+        &base_url,
+        "beta",
+        &provider_b,
+        MockProviderIdClaims {
+            sub: "beta-sub-frank".to_string(),
+            email: Some("frank@example.com".to_string()),
+            email_verified: Some(true),
+            preferred_username: Some("frank".to_string()),
+            name: Some("Frank".to_string()),
+        },
+    )
+    .await?;
+    assert_eq!(beta_denied.status(), StatusCode::FORBIDDEN);
+
+    let count_after_denials: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM context.users")
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(
+        count_after_denials, count_before_denials,
+        "denied auto-registration attempts must create 0 users"
+    );
+
+    // 4. Existing user (diana) links Provider B via /invite/{token} -> signs in via either A or B to same username!
+    let raw_link_token = "relink_diana_beta_token_1234567890abcdef";
+    let link_token_hash = hash_token(raw_link_token);
+    {
+        let mut tx = env.ephemeral_admin_pool.begin().await?;
+        sqlx::query(
+            "SELECT
+               pg_catalog.set_config('role', 'lifecontext_vault', true),
+               pg_catalog.set_config('lifecontext.user_id', $1, true),
+               pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
+        )
+        .bind(env.alice_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("SELECT * FROM context.admin_create_invite($1, $2, '{}'::text[], 3600)")
+            .bind(link_token_hash.as_slice())
+            .bind(diana_user_id.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+
+    let inv_get = http
+        .get(format!("{base_url}/invite/{raw_link_token}"))
+        .send()
+        .await?;
+    assert_eq!(inv_get.status(), StatusCode::OK);
+    let inv_csrf_cookie = inv_get
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_invite_csrf="))
+        .context("lc_invite_csrf")?
+        .split(';')
+        .next()
+        .context("csrf cookie pair")?
+        .to_string();
+    let inv_html = inv_get.text().await?;
+    assert!(inv_html.contains(r#"name="provider" value="alpha""#));
+    assert!(inv_html.contains(r#"name="provider" value="beta""#));
+    let csrf_marker = r#"name="invite_csrf" value=""#;
+    let csrf_start = inv_html.find(csrf_marker).context("csrf input")? + csrf_marker.len();
+    let csrf_end = inv_html[csrf_start..].find('"').context("csrf end")? + csrf_start;
+    let inv_csrf_val = inv_html[csrf_start..csrf_end].to_string();
+
+    *provider_b.next_claims.lock().await = MockProviderIdClaims {
+        sub: "beta-sub-diana".to_string(),
+        email: Some("diana@beta.example".to_string()),
+        email_verified: Some(true),
+        preferred_username: Some("diana_b".to_string()),
+        name: Some("Diana Beta".to_string()),
+    };
+    let accept_beta_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("token", raw_link_token)
+        .append_pair("invite_csrf", inv_csrf_val.as_str())
+        .append_pair("provider", "beta")
+        .finish();
+    let accept_beta = http
+        .post(format!("{base_url}/invite/accept"))
+        .header(header::ORIGIN, &base_url)
+        .header(header::COOKIE, &inv_csrf_cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(accept_beta_body)
+        .send()
+        .await?;
+    assert_eq!(accept_beta.status(), StatusCode::SEE_OTHER);
+    let inv_web_cookie = accept_beta
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_web_login=") && !c.contains("Max-Age=0"))
+        .context("lc_web_login")?
+        .split(';')
+        .next()
+        .context("lc_web_login pair")?
+        .to_string();
+    let inv_loc = Url::parse(
+        accept_beta
+            .headers()
+            .get(header::LOCATION)
+            .context("Location")?
+            .to_str()?,
+    )?;
+    let inv_qp: HashMap<_, _> = inv_loc.query_pairs().into_owned().collect();
+    let inv_st = inv_qp.get("state").context("state")?.clone();
+    *provider_b.captured_nonce.lock().await = inv_qp.get("nonce").context("nonce")?.clone();
+
+    let inv_cb = http
+        .get(format!(
+            "{base_url}/oauth/callback?code=inv-beta&state={inv_st}"
+        ))
+        .header(header::COOKIE, &inv_web_cookie)
+        .send()
+        .await?;
+    assert_eq!(inv_cb.status(), StatusCode::SEE_OTHER);
+
+    // Sign in directly via Provider B (non-invite!) -> resolves to existing "diana"
+    let beta_login_cb = run_web_login(
+        &http,
+        &base_url,
+        "beta",
+        &provider_b,
+        MockProviderIdClaims {
+            sub: "beta-sub-diana".to_string(),
+            email: Some("diana@beta.example".to_string()),
+            email_verified: Some(true),
+            preferred_username: Some("diana_b".to_string()),
+            name: Some("Diana Beta".to_string()),
+        },
+    )
+    .await?;
+    assert_eq!(beta_login_cb.status(), StatusCode::SEE_OTHER);
+    let diana_beta_cookie = beta_login_cb
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_session=") && !c.contains("Max-Age=0"))
+        .context("diana beta lc_session")?
+        .split(';')
+        .next()
+        .context("diana beta cookie pair")?
+        .to_string();
+    let diana_beta_me: Value = http
+        .get(format!("{base_url}/api/me"))
+        .header(header::COOKIE, &diana_beta_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(diana_beta_me["authenticated"], true);
+    assert_eq!(diana_beta_me["user_id"], diana_user_id.to_string());
+    assert_eq!(diana_beta_me["user"], "diana");
+
+    // /api/auth reports Provider B's actual issuer for this session!
+    let diana_beta_auth: Value = http
+        .get(format!("{base_url}/api/auth"))
+        .header(header::COOKIE, &diana_beta_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(diana_beta_auth["oidc_issuer"], provider_b.issuer);
+    assert_eq!(diana_beta_auth["oidc_subject"], "beta-sub-diana");
+
+    // Sign in directly via Provider A again -> still resolves to "diana"
+    let alpha_relogin = run_web_login(
+        &http,
+        &base_url,
+        "alpha",
+        &provider_a,
+        MockProviderIdClaims {
+            sub: "alpha-sub-diana".to_string(),
+            email: Some("diana@example.com".to_string()),
+            email_verified: Some(true),
+            preferred_username: Some("Diana".to_string()),
+            name: Some("Diana Prince".to_string()),
+        },
+    )
+    .await?;
+    assert_eq!(alpha_relogin.status(), StatusCode::SEE_OTHER);
+
+    // 5. Disabled user logs in via Provider A (auto_provision = true) -> 403, NO duplicate account!
+    {
+        let mut tx = env.ephemeral_admin_pool.begin().await?;
+        sqlx::query(
+            "SELECT
+               pg_catalog.set_config('role', 'lifecontext_vault', true),
+               pg_catalog.set_config('lifecontext.user_id', $1, true),
+               pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
+        )
+        .bind(env.alice_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("SELECT * FROM context.admin_update_user($1, NULL, NULL, NULL, FALSE)")
+            .bind(diana_user_id.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+    let count_before_disabled_login: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM context.users")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    let disabled_cb = run_web_login(
+        &http,
+        &base_url,
+        "alpha",
+        &provider_a,
+        MockProviderIdClaims {
+            sub: "alpha-sub-diana".to_string(),
+            email: Some("diana@example.com".to_string()),
+            email_verified: Some(true),
+            preferred_username: Some("Diana".to_string()),
+            name: Some("Diana Prince".to_string()),
+        },
+    )
+    .await?;
+    assert_eq!(disabled_cb.status(), StatusCode::FORBIDDEN);
+    let count_after_disabled_login: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM context.users")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert_eq!(
+        count_after_disabled_login, count_before_disabled_login,
+        "disabled user login via auto_provision=true MUST NOT create a duplicate account"
+    );
+
+    // 6. Username slug collision on Provider A -> allocates "diana_2" cleanly!
+    let diana2_cb = run_web_login(
+        &http,
+        &base_url,
+        "alpha",
+        &provider_a,
+        MockProviderIdClaims {
+            sub: "alpha-sub-diana-two".to_string(),
+            email: Some("diana2@example.com".to_string()),
+            email_verified: Some(true),
+            preferred_username: Some("diana".to_string()),
+            name: Some("Second Diana".to_string()),
+        },
+    )
+    .await?;
+    assert_eq!(diana2_cb.status(), StatusCode::SEE_OTHER);
+    let diana2_cookie = diana2_cb
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_session=") && !c.contains("Max-Age=0"))
+        .context("diana2 lc_session")?
+        .split(';')
+        .next()
+        .context("diana2 cookie pair")?
+        .to_string();
+    let diana2_me: Value = http
+        .get(format!("{base_url}/api/me"))
+        .header(header::COOKIE, &diana2_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(diana2_me["authenticated"], true);
+    assert_eq!(diana2_me["user"], "diana_2");
+    assert_eq!(diana2_me["is_admin"], false);
+    assert_eq!(diana2_me["can_access_vault"], false);
+
+    // 7. Provider C (gamma): `auto_provision_vault = true`, `auto_provision_circles = ["family"]`,
+    //    `allowed_emails = ["vip@vault.example"]`.
+    //    Non-allowlisted email -> 403; allowlisted email -> provisioned with vault=true + `family` circle!
+    let gamma_denied_cb = run_web_login(
+        &http,
+        &base_url,
+        "gamma",
+        &provider_c,
+        MockProviderIdClaims {
+            sub: "gamma-sub-outsider".to_string(),
+            email: Some("outsider@vault.example".to_string()),
+            email_verified: Some(true),
+            preferred_username: Some("outsider".to_string()),
+            name: Some("Outsider".to_string()),
+        },
+    )
+    .await?;
+    assert_eq!(gamma_denied_cb.status(), StatusCode::FORBIDDEN);
+
+    let vip_cb = run_web_login(
+        &http,
+        &base_url,
+        "gamma",
+        &provider_c,
+        MockProviderIdClaims {
+            sub: "gamma-sub-vip".to_string(),
+            email: Some("vip@vault.example".to_string()),
+            email_verified: Some(true),
+            preferred_username: Some("vip_user".to_string()),
+            name: Some("VIP Vault User".to_string()),
+        },
+    )
+    .await?;
+    assert_eq!(vip_cb.status(), StatusCode::SEE_OTHER);
+    let vip_cookie = vip_cb
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_session=") && !c.contains("Max-Age=0"))
+        .context("vip lc_session")?
+        .split(';')
+        .next()
+        .context("vip cookie pair")?
+        .to_string();
+    let vip_me: Value = http
+        .get(format!("{base_url}/api/me"))
+        .header(header::COOKIE, &vip_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(vip_me["authenticated"], true);
+    let vip_user_id = UserId::parse(
+        vip_me["user_id"]
+            .as_str()
+            .context("missing user_id on gamma JIT user")?,
+    )?;
+    assert_eq!(vip_me["user"], "vip_user");
+    assert_eq!(vip_me["is_admin"], false);
+    assert_eq!(
+        vip_me["can_access_vault"], true,
+        "gamma provider with auto_provision_vault=true must grant vault access"
+    );
+
+    // Complete full OAuth 2.1 PKCE MCP flow via Provider C (gamma) and verify `orient` end-to-end!
+    let vip_pkce_verifier = "gamma_vip_pkce_verifier_0123456789abcdef0123456789abcdef";
+    let vip_pkce_challenge = compute_pkce_s256(vip_pkce_verifier);
+    let vip_auth_resp = http
+        .get(format!(
+            "{base_url}/oauth/authorize?response_type=code&client_id=claude-lifecontext&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&scope=lifecontext&code_challenge={vip_pkce_challenge}&code_challenge_method=S256&state=vip-st&provider=gamma"
+        ))
+        .send()
+        .await?;
+    assert_eq!(vip_auth_resp.status(), StatusCode::FOUND);
+    let vip_oauth_cookie = vip_auth_resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_oauth_login=") && !c.contains("Max-Age=0"))
+        .context("missing vip lc_oauth_login")?
+        .split(';')
+        .next()
+        .context("vip oauth login pair")?
+        .to_string();
+    let vip_auth_loc = Url::parse(
+        vip_auth_resp
+            .headers()
+            .get(header::LOCATION)
+            .context("vip auth Location")?
+            .to_str()?,
+    )?;
+    let vip_auth_qp: HashMap<_, _> = vip_auth_loc.query_pairs().into_owned().collect();
+    let vip_up_state = vip_auth_qp.get("state").context("vip state")?.clone();
+    *provider_c.captured_nonce.lock().await =
+        vip_auth_qp.get("nonce").context("vip nonce")?.clone();
+
+    let vip_consent_page = http
+        .get(format!(
+            "{base_url}/oauth/callback?code=vip-mcp-code&state={vip_up_state}"
+        ))
+        .header(header::COOKIE, &vip_oauth_cookie)
+        .send()
+        .await?;
+    assert_eq!(vip_consent_page.status(), StatusCode::OK);
+    let vip_consent_cookie = vip_consent_page
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("lc_consent=") && !c.contains("Max-Age=0"))
+        .context("vip lc_consent")?
+        .split(';')
+        .next()
+        .context("vip lc_consent pair")?
+        .to_string();
+    let vip_consent_html = vip_consent_page.text().await?;
+    let vip_tok_start = vip_consent_html
+        .find(tok_marker)
+        .context("vip consent_token")?
+        + tok_marker.len();
+    let vip_tok_end = vip_consent_html[vip_tok_start..]
+        .find('"')
+        .context("vip end quote")?
+        + vip_tok_start;
+    let vip_consent_token = vip_consent_html[vip_tok_start..vip_tok_end].to_string();
+
+    let vip_approve_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("consent_token", vip_consent_token.as_str())
+        .append_pair("decision", "approve")
+        .finish();
+    let vip_approve_resp = http
+        .post(format!("{base_url}/oauth/consent"))
+        .header(header::ORIGIN, &base_url)
+        .header(header::COOKIE, &vip_consent_cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(vip_approve_body)
+        .send()
+        .await?;
+    assert_eq!(vip_approve_resp.status(), StatusCode::FOUND);
+    let vip_client_cb_url = Url::parse(
+        vip_approve_resp
+            .headers()
+            .get(header::LOCATION)
+            .context("vip client Location")?
+            .to_str()?,
+    )?;
+    let vip_mcp_code = vip_client_cb_url
+        .query_pairs()
+        .find_map(|(k, v)| (k == "code").then(|| v.into_owned()))
+        .context("missing vip code")?;
+
+    let vip_token_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", vip_mcp_code.as_str())
+        .append_pair("redirect_uri", "https://claude.ai/api/mcp/auth_callback")
+        .append_pair("client_id", "claude-lifecontext")
+        .append_pair("code_verifier", vip_pkce_verifier)
+        .finish();
+    let vip_token_resp = http
+        .post(format!("{base_url}/oauth/token"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(vip_token_body)
+        .send()
+        .await?;
+    assert_eq!(vip_token_resp.status(), StatusCode::OK);
+    let vip_token_json: Value = vip_token_resp.json().await?;
+    let vip_jwt = vip_token_json["access_token"]
+        .as_str()
+        .context("missing vip access_token")?
+        .to_string();
+    let _ = vip_user_id;
+    let vip_orient_resp = http
+        .post(format!("{base_url}/mcp"))
+        .header(header::AUTHORIZATION, format!("Bearer {vip_jwt}"))
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 701,
+            "method": "tools/call",
+            "params": { "name": "orient", "arguments": {} }
+        }))
+        .send()
+        .await?;
+    assert_eq!(vip_orient_resp.status(), StatusCode::OK);
+    let vip_orient_rpc: Value = vip_orient_resp.json().await?;
+    let vip_orient_text = vip_orient_rpc["result"]["content"][0]["text"]
+        .as_str()
+        .context("missing orient content text for vip")?;
+    let vip_orient: Value = serde_json::from_str(vip_orient_text)?;
+    assert_eq!(vip_orient["db_user"], "vip_user");
+    assert_eq!(vip_orient["can_access_vault"], true);
+    let vip_spaces: Vec<&str> = vip_orient["allowed_spaces"]
+        .as_array()
+        .context("vip allowed_spaces")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(vip_spaces.contains(&"vip_user"));
+    assert!(vip_spaces.contains(&"family"));
+    assert!(
+        vip_orient["circles"]
+            .as_array()
+            .context("vip circles")?
+            .iter()
+            .any(|c| c["name"] == "family" && c["my_role"] == "write"),
+        "gamma provider must auto-join starter circle `family` with write role"
+    );
+
+    server_task.abort();
+    provider_a.task.abort();
+    provider_b.task.abort();
+    provider_c.task.abort();
+    Ok(())
+}
+
+/// Live PG 18.7 E2E test verifying immutable `user_id UUIDv7` across username renames:
+/// - Renaming Alice (`PATCH /api/admin/users/{user_id}` with `new_username`) keeps her active
+///   MCP Bearer JWT & Web Console session cookie valid immediately without re-login.
+/// - `context.items.space` on personal items auto-syncs to the new username (even with attached
+///   vault secrets!), and `context.item_members` + `context.circle_members` resolve cleanly under
+///   the renamed slug via `context.user_directory`.
+/// - `ingest.sources` preserves BOTH newly created UUID-`aad_owner` sources AND pre-migration
+///   legacy-username-`aad_owner` sources with zero re-encryption, decrypting credentials cleanly
+///   before and after rename (and preserving `aad_owner` on subsequent updates).
+/// - CLI `lifecontext::update_user` with `--rename` renames Bob while keeping his active JWT
+///   and direct item ACL membership valid.
+#[tokio::test]
+async fn e2e_user_rename_preserves_sessions_acls_and_sources() -> Result<()> {
+    let Ok(admin_url) = std::env::var("LIFECONTEXT_TEST_ADMIN_URL") else {
+        eprintln!(
+            "SKIPPED e2e_user_rename_preserves_sessions_acls_and_sources (LIFECONTEXT_TEST_ADMIN_URL not set)"
+        );
+        return Ok(());
+    };
+    if admin_url.trim().is_empty() {
+        return Ok(());
+    }
+
+    let env = E2eEnv::setup(&admin_url).await?;
+    let outcome = AssertUnwindSafe(run_user_rename_e2e(&env))
+        .catch_unwind()
+        .await;
+    env.teardown().await;
+
+    match outcome {
+        Ok(res) => res,
+        Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+    }
+}
+
+async fn run_user_rename_e2e(env: &E2eEnv) -> Result<()> {
+    // 1. Mint active MCP JWTs & Web Session for Alice and Bob BEFORE any rename.
+    let alice_jwt = env.oauth.mint_access_token(
+        env.alice_id,
+        "rauthy-sub-alice",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+    let bob_jwt = env.oauth.mint_access_token(
+        env.bob_id,
+        "rauthy-sub-bob",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+    let alice_web_tok = env
+        .oauth
+        .mint_web_session_token(env.alice_id, "rauthy-sub-alice")?;
+    let alice_cookie = format!("lc_session={alice_web_tok}");
+    let alice_me_before: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &alice_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(alice_me_before["authenticated"], true);
+    assert_eq!(alice_me_before["user_id"], env.alice_id.to_string());
+    assert_eq!(alice_me_before["user"], env.alice_role);
+    let alice_csrf = alice_me_before["csrf_token"]
+        .as_str()
+        .context("missing csrf_token on alice /api/me")?
+        .to_string();
+
+    // 2. Alice creates a personal item with an attached vault secret and shares it with Bob.
+    let (is_err, created_item, _) = env
+        .call_tool(
+            &alice_jwt,
+            "save_item",
+            json!({
+                "space": env.alice_role,
+                "title": "Alice Personal Passport",
+                "body": "Personal document that must follow Alice's renamed personal space.",
+                "tags": ["passport"],
+                "reason": "Seed personal item before rename"
+            }),
+        )
+        .await?;
+    assert!(!is_err, "failed creating personal item: {created_item}");
+    let item_id = created_item["id"]
+        .as_str()
+        .context("missing item id")?
+        .to_string();
+
+    let (is_err, set_sec, _) = env
+        .call_tool(
+            &alice_jwt,
+            "set_secret",
+            json!({
+                "id": item_id,
+                "secret": { "passport_number": "PASS-RENAME-998877" },
+                "reason": "Attach secret before rename"
+            }),
+        )
+        .await?;
+    assert!(!is_err, "failed attaching secret: {set_sec}");
+
+    let (is_err, share_res, _) = env
+        .call_tool(
+            &alice_jwt,
+            "manage_item_access",
+            json!({
+                "id": item_id,
+                "action": "add_member",
+                "member": env.bob_role,
+                "role": "read",
+                "confirm_share_secret": true,
+                "reason": "Share item with Bob before rename"
+            }),
+        )
+        .await?;
+    assert!(!is_err, "failed sharing item with Bob: {share_res}");
+
+    // 3. Create:
+    //    (a) a new UUID-aad_owner IMAP source via Console API (matching MockImapTransport creds + auto mode),
+    //    (b) a simulated pre-migration legacy-username-aad_owner IMAP source in DB,
+    //    (c) a simulated pre-migration legacy-username-aad_owner Paperless source in DB,
+    //    (d) a pre-rename OAuth 2.1 refresh_token for rotation across rename,
+    //    (e) pre-rename file download (/f/<tok>) and upload (/u/<tok>/raw) capability URLs.
+    let new_src_resp = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/sources",
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({
+                "name": "UUID AAD Mail",
+                "host": "imap.example.com",
+                "port": 993,
+                "tls_mode": "implicit",
+                "username": "alice@gmail.com",
+                "password": "super-secret-app-pw",
+                "folders": ["INBOX"],
+                "default_tags": ["email"],
+                "sync_mode": "auto"
+            })),
+        )
+        .await?;
+    assert_eq!(new_src_resp.status(), StatusCode::CREATED);
+    let new_src_json: Value = new_src_resp.json().await?;
+    let uuid_source_id = Uuid::parse_str(
+        new_src_json["source"]["id"]
+            .as_str()
+            .context("missing new source id")?,
+    )?;
+
+    let legacy_source_id = Uuid::now_v7();
+    let cipher = SourceCipher::new(
+        &*env
+            .config
+            .secrets
+            .parse_sources_key()?
+            .context("missing sources key")?,
+    )?;
+    let legacy_binding = EndpointBinding {
+        owner_role: &env.alice_role,
+        source_id: legacy_source_id,
+        host: "imap.legacy.example.com",
+        port: 993,
+        tls_mode: ImapTlsMode::Implicit,
+    };
+    let legacy_enc = cipher.encrypt_for_endpoint(
+        &legacy_binding,
+        &ImapCredentials {
+            username: "alice-legacy@example.com".to_string(),
+            password: "app-password-legacy-5678".to_string(),
+        },
+    )?;
+    sqlx::query(
+        "INSERT INTO ingest.sources
+           (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce, key_version)
+         VALUES ($1, $2, $3, 'Legacy AAD Mail', 'imap', $4, $5, $6, 2)",
+    )
+    .bind(legacy_source_id)
+    .bind(env.alice_id.as_uuid())
+    .bind(&env.alice_role)
+    .bind(json!({
+        "host": "imap.legacy.example.com",
+        "port": 993,
+        "tls_mode": "implicit",
+        "folders": ["INBOX"],
+        "default_tags": ["email"],
+        "sender_rules": [],
+        "only_matching_rules": false,
+        "save_attachments": true,
+        "max_initial_messages": 50,
+        "poll_interval_secs": 300,
+        "sync_mode": "manual"
+    }))
+    .bind(legacy_enc.ciphertext.as_slice())
+    .bind(legacy_enc.nonce.as_slice())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    // (c) Simulated pre-migration legacy-username-aad_owner Paperless source
+    let legacy_pl_id = Uuid::now_v7();
+    let legacy_pl_binding = PaperlessEndpointBinding {
+        owner_role: &env.alice_role,
+        source_id: legacy_pl_id,
+        base_url: "https://paperless.legacy.example.com",
+    };
+    let legacy_pl_enc = cipher.encrypt_paperless_for_endpoint(
+        &legacy_pl_binding,
+        &PaperlessCredentials {
+            api_token: "legacy-paperless-secret-token-xyz".to_string(),
+        },
+    )?;
+    sqlx::query(
+        "INSERT INTO ingest.sources
+           (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce, key_version)
+         VALUES ($1, $2, $3, 'Legacy Paperless', 'paperless', $4, $5, $6, 2)",
+    )
+    .bind(legacy_pl_id)
+    .bind(env.alice_id.as_uuid())
+    .bind(&env.alice_role)
+    .bind(json!({
+        "base_url": "https://paperless.legacy.example.com",
+        "default_tags": ["paperless"],
+        "include_tags": [],
+        "save_pdf": true,
+        "sync_mode": "manual"
+    }))
+    .bind(legacy_pl_enc.ciphertext.as_slice())
+    .bind(legacy_pl_enc.nonce.as_slice())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    // (d) Seed pre-rename OAuth 2.1 refresh token for Alice
+    let pre_rename_rt = "e2e-rename-refresh-token-value-0123456789abcdef";
+    sqlx::query(
+        "INSERT INTO mcp.refresh_tokens (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at)
+         VALUES ($1, $2, $3, 'rauthy-sub-alice', $4, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '7 days')",
+    )
+    .bind(hash_token(pre_rename_rt).as_slice())
+    .bind(Uuid::now_v7())
+    .bind(TEST_OIDC_ISSUER)
+    .bind(env.alice_id.as_uuid())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    // (e) Upload a file & mint BOTH `/f/<tok>` download URL and `/u/<tok>/raw` upload URL BEFORE rename
+    let pre_rename_file_bytes = b"%PDF-1.4\n%Pre-rename capability bytes\n%%EOF\n";
+    let (is_err, uploaded_pre, _) = env
+        .call_tool(
+            &alice_jwt,
+            "upload_file",
+            json!({
+                "item_id": item_id,
+                "filename": "pre-rename.pdf",
+                "mime_type": "application/pdf",
+                "content_base64": B64_STD.encode(pre_rename_file_bytes),
+                "description": "Uploaded before rename",
+                "reason": "Seed pre-rename file"
+            }),
+        )
+        .await?;
+    assert!(!is_err, "upload_file before rename failed: {uploaded_pre}");
+    let pre_file_id = uploaded_pre["id"]
+        .as_str()
+        .context("missing id on pre-rename upload")?
+        .to_string();
+    let (is_err, got_pre_file, _) = env
+        .call_tool(&alice_jwt, "get_file", json!({ "file_id": pre_file_id }))
+        .await?;
+    assert!(!is_err, "get_file before rename failed: {got_pre_file}");
+    let pre_download_url = got_pre_file["download_url"]
+        .as_str()
+        .context("missing download_url before rename")?
+        .to_string();
+
+    let (is_err, pre_upload_link, _) = env
+        .call_tool(
+            &alice_jwt,
+            "create_upload_link",
+            json!({
+                "item_id": item_id,
+                "description": "Uploaded via pre-rename link",
+                "reason": "Mint upload cap before rename"
+            }),
+        )
+        .await?;
+    assert!(
+        !is_err,
+        "create_upload_link before rename failed: {pre_upload_link}"
+    );
+    let pre_raw_upload_url = pre_upload_link["raw_upload_url"]
+        .as_str()
+        .context("missing raw_upload_url before rename")?
+        .to_string();
+
+    // Confirm Alice already has ingest.audit_log entries (from POST /api/sources) BEFORE rename!
+    let alice_auth_before: Value = env
+        .http
+        .get(format!("{}/api/auth", env.base_url))
+        .header(header::COOKIE, &alice_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert!(
+        !alice_auth_before["audit_log"]
+            .as_array()
+            .context("audit_log before rename")?
+            .is_empty(),
+        "Alice must have >=1 ingest.audit_log row before rename"
+    );
+
+    // 4. Alice renames herself via PATCH /api/admin/users/{user_id} with `new_username`.
+    let alice_renamed = format!("{}_new", env.alice_role);
+    let rename_resp = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.alice_id),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({
+                "new_username": alice_renamed,
+                "reason": "E2E user rename test"
+            })),
+        )
+        .await?;
+    assert_eq!(rename_resp.status(), StatusCode::OK);
+    let rename_json: Value = rename_resp.json().await?;
+    assert_eq!(rename_json["user"]["user_id"], env.alice_id.to_string());
+    assert_eq!(rename_json["user"]["username"], alice_renamed);
+
+    // 5. Existing pre-rename Web Session cookie remains valid, returns new username + same user_id,
+    //    preserves ingest.audit_log history, AND decrypts ALL 3 sources cleanly!
+    let alice_me_after: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &alice_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(alice_me_after["authenticated"], true);
+    assert_eq!(alice_me_after["user_id"], env.alice_id.to_string());
+    assert_eq!(alice_me_after["user"], alice_renamed);
+    assert_eq!(alice_me_after["target_space"], alice_renamed);
+
+    let sources = alice_me_after["sources"]
+        .as_array()
+        .context("missing sources array after rename")?;
+    assert_eq!(sources.len(), 3);
+    let uuid_src_view = sources
+        .iter()
+        .find(|s| s["id"] == uuid_source_id.to_string())
+        .context("missing UUID AAD source after rename")?;
+    assert_eq!(uuid_src_view["username"], "alice@gmail.com");
+    let legacy_src_view = sources
+        .iter()
+        .find(|s| s["id"] == legacy_source_id.to_string())
+        .context("missing legacy AAD source after rename")?;
+    assert_eq!(legacy_src_view["username"], "alice-legacy@example.com");
+    assert!(
+        sources
+            .iter()
+            .any(|s| s["id"] == legacy_pl_id.to_string() && s["kind"] == "paperless"),
+        "legacy Paperless source must remain visible after rename"
+    );
+
+    let alice_auth_after: Value = env
+        .http
+        .get(format!("{}/api/auth", env.base_url))
+        .header(header::COOKIE, &alice_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(alice_auth_after["user"], alice_renamed);
+    assert!(
+        !alice_auth_after["audit_log"]
+            .as_array()
+            .context("audit_log after rename")?
+            .is_empty(),
+        "renamed user must retain pre-rename ingest.audit_log history via owner_user_id"
+    );
+
+    // 5b. OAuth 2.1 refresh token minted BEFORE rename rotates cleanly AFTER rename,
+    //     producing a fresh Bearer JWT bound to the same `user_id` and live `alice_renamed`!
+    let rt_rotate_resp = env
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", pre_rename_rt),
+                ("client_id", "claude-lifecontext"),
+            ],
+        )
+        .await?;
+    assert_eq!(rt_rotate_resp.status(), StatusCode::OK);
+    let rt_rotate_json: Value = rt_rotate_resp.json().await?;
+    let rotated_jwt = rt_rotate_json["access_token"]
+        .as_str()
+        .context("missing rotated access_token after rename")?;
+    let (is_err, rotated_orient, _) = env.call_tool(rotated_jwt, "orient", json!({})).await?;
+    assert!(
+        !is_err,
+        "rotated JWT orient failed after rename: {rotated_orient}"
+    );
+    assert_eq!(rotated_orient["db_user"], alice_renamed);
+
+    // 5c. File capability URLs (`/f/<tok>` -> `/f/<tok>/raw` and `/u/<tok>/raw`) minted BEFORE rename work AFTER rename!
+    let dl_post = env
+        .http
+        .post(&pre_download_url)
+        .header(header::ORIGIN, &env.base_url)
+        .send()
+        .await?;
+    assert_eq!(
+        dl_post.status(),
+        StatusCode::SEE_OTHER,
+        "pre-rename POST /f/<tok> must succeed after user rename"
+    );
+    let raw_dl_loc = dl_post
+        .headers()
+        .get(header::LOCATION)
+        .context("missing Location on POST /f/<tok>")?
+        .to_str()?;
+    let dl_cookie = dl_post
+        .headers()
+        .get(header::SET_COOKIE)
+        .context("missing Set-Cookie on POST /f/<tok>")?
+        .to_str()?
+        .split(';')
+        .next()
+        .context("dl cookie pair")?;
+    let dl_after = env
+        .http
+        .get(format!("{}{raw_dl_loc}", env.base_url))
+        .header(header::COOKIE, dl_cookie)
+        .send()
+        .await?;
+    assert_eq!(
+        dl_after.status(),
+        StatusCode::OK,
+        "pre-rename GET /f/<tok>/raw download capability must succeed after user rename"
+    );
+    assert_eq!(dl_after.bytes().await?.as_ref(), pre_rename_file_bytes);
+
+    let post_rename_upload_bytes = b"%PDF-1.4\n%Uploaded after rename\n%%EOF\n";
+    let up_after = env
+        .http
+        .put(&pre_raw_upload_url)
+        .header(header::CONTENT_TYPE, "application/pdf")
+        .header("x-filename", "after-rename.pdf")
+        .body(post_rename_upload_bytes.as_slice())
+        .send()
+        .await?;
+    assert_eq!(
+        up_after.status(),
+        StatusCode::CREATED,
+        "pre-rename /u/<tok>/raw upload capability must succeed after user rename"
+    );
+
+    // 6. Existing pre-rename MCP JWT remains valid immediately:
+    //    - `orient` reflects renamed username, space, and `family` circle membership
+    //    - `get_item` shows personal item's `space` auto-synced to `alice_renamed` + preserved members
+    //    - `get_secret` still reads attached vault secret
+    let (is_err, orient_after, _) = env.call_tool(&alice_jwt, "orient", json!({})).await?;
+    assert!(!is_err, "pre-rename JWT orient failed: {orient_after}");
+    assert_eq!(orient_after["db_user"], alice_renamed);
+    let allowed_spaces: Vec<&str> = orient_after["allowed_spaces"]
+        .as_array()
+        .context("allowed_spaces")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(allowed_spaces.contains(&alice_renamed.as_str()));
+    assert!(!allowed_spaces.contains(&env.alice_role.as_str()));
+    assert!(allowed_spaces.contains(&"family"));
+
+    let family_circle = orient_after["circles"]
+        .as_array()
+        .context("circles")?
+        .iter()
+        .find(|c| c["name"] == "family")
+        .context("family circle missing after rename")?;
+    assert!(
+        family_circle["members"]
+            .as_array()
+            .context("family members")?
+            .iter()
+            .any(|m| m["member"] == alice_renamed && m["role"] == "owner"),
+        "circle_members must reflect renamed username via user_directory"
+    );
+
+    let (is_err, item_after, _) = env
+        .call_tool(&alice_jwt, "get_item", json!({ "id": item_id }))
+        .await?;
+    assert!(!is_err, "get_item failed after rename: {item_after}");
+    assert_eq!(
+        item_after["space"], alice_renamed,
+        "personal context.items.space must auto-sync on user rename"
+    );
+    assert!(
+        item_after["members"]
+            .as_array()
+            .context("item members")?
+            .iter()
+            .any(|m| m["member"] == alice_renamed && m["role"] == "owner"),
+        "item_members must reflect renamed owner via user_directory"
+    );
+
+    let (is_err, sec_after, _) = env
+        .call_tool(
+            &alice_jwt,
+            "get_secret",
+            json!({ "id": item_id, "reason": "Verify secret after rename" }),
+        )
+        .await?;
+    assert!(!is_err, "get_secret failed after rename: {sec_after}");
+    assert_eq!(sec_after["secret"]["passport_number"], "PASS-RENAME-998877");
+
+    // 7. Updating BOTH legacy IMAP and legacy Paperless sources (keeping existing credentials)
+    //    decrypts & re-encrypts cleanly while preserving `aad_owner` verbatim!
+    let update_legacy_resp = env
+        .sources_api(
+            reqwest::Method::PUT,
+            &format!("/api/sources/{legacy_source_id}"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({
+                "name": "Legacy AAD Mail Renamed",
+                "host": "imap.legacy.example.com",
+                "port": 993,
+                "tls_mode": "implicit",
+                "username": "alice-legacy@example.com",
+                "folders": ["INBOX", "Archive"],
+                "default_tags": ["email"],
+                "sync_mode": "manual"
+            })),
+        )
+        .await?;
+    assert_eq!(update_legacy_resp.status(), StatusCode::OK);
+    let updated_legacy_json: Value = update_legacy_resp.json().await?;
+    assert_eq!(
+        updated_legacy_json["source"]["username"],
+        "alice-legacy@example.com"
+    );
+    let stored_aad_owner: String =
+        sqlx::query_scalar("SELECT aad_owner FROM ingest.sources WHERE id = $1")
+            .bind(legacy_source_id)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert_eq!(
+        stored_aad_owner, env.alice_role,
+        "updating a legacy IMAP source must preserve its original aad_owner verbatim"
+    );
+
+    let update_legacy_pl_resp = env
+        .sources_api(
+            reqwest::Method::PUT,
+            &format!("/api/sources/{legacy_pl_id}"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({
+                "kind": "paperless",
+                "name": "Legacy Paperless Updated",
+                "base_url": "https://paperless.legacy.example.com",
+                "default_tags": ["paperless", "updated"],
+                "include_tags": ["taxes"],
+                "save_pdf": true,
+                "sync_mode": "manual"
+            })),
+        )
+        .await?;
+    assert_eq!(update_legacy_pl_resp.status(), StatusCode::OK);
+    let stored_pl_aad_owner: String =
+        sqlx::query_scalar("SELECT aad_owner FROM ingest.sources WHERE id = $1")
+            .bind(legacy_pl_id)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert_eq!(
+        stored_pl_aad_owner, env.alice_role,
+        "updating a legacy Paperless source must preserve its original aad_owner verbatim"
+    );
+
+    // 7b. Running `SourceSyncEngine` sync AFTER owner rename imports emails into `space = alice_renamed`!
+    let sync_after_rename = env
+        .sources_api(
+            reqwest::Method::POST,
+            &format!("/api/sources/{uuid_source_id}/sync"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({})),
+        )
+        .await?;
+    assert_eq!(sync_after_rename.status(), StatusCode::OK);
+    let sync_after_json: Value = sync_after_rename.json().await?;
+    assert_eq!(sync_after_json["outcome"]["owner_role"], alice_renamed);
+    assert!(
+        sync_after_json["outcome"]["imported_items"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1,
+        "post-rename sync must import >=1 email"
+    );
+    let (is_err, synced_items, _) = env
+        .call_tool(
+            &alice_jwt,
+            "search_items",
+            json!({ "space": alice_renamed, "tags": ["email"] }),
+        )
+        .await?;
+    assert!(!is_err, "search_items after post-rename sync failed");
+    assert!(
+        !synced_items["items"]
+            .as_array()
+            .context("synced items")?
+            .is_empty(),
+        "post-rename SourceSyncEngine import must land in renamed personal space `{alice_renamed}`"
+    );
+
+    // 8. Username reuse isolation: create a brand-new user claiming Alice's freed old username!
+    //    The new user must see ZERO items, ZERO context.audit_log rows, ZERO ingest.sources,
+    //    and ZERO ingest.audit_log rows from original Alice!
+    let create_reused_resp = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/admin/users",
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({
+                "username": env.alice_role,
+                "display_name": "Reused Alice",
+                "can_access_vault": true,
+                "is_admin": false
+            })),
+        )
+        .await?;
+    assert_eq!(create_reused_resp.status(), StatusCode::CREATED);
+    let reused_json: Value = create_reused_resp.json().await?;
+    let reused_user_id = UserId::parse(
+        reused_json["user"]["user_id"]
+            .as_str()
+            .context("missing user_id on reused alice")?,
+    )?;
+    assert_ne!(reused_user_id, env.alice_id);
+    sqlx::query(
+        "INSERT INTO mcp.user_identities (issuer, subject, user_id, email)
+         VALUES ($1, 'sub-reused-alice', $2, 'reused@example.com')",
+    )
+    .bind(TEST_OIDC_ISSUER)
+    .bind(reused_user_id.as_uuid())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    let reused_jwt = env.oauth.mint_access_token(
+        reused_user_id,
+        "sub-reused-alice",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+    let reused_web_tok = env
+        .oauth
+        .mint_web_session_token(reused_user_id, "sub-reused-alice")?;
+    let reused_cookie = format!("lc_session={reused_web_tok}");
+
+    let (is_err, reused_search, _) = env
+        .call_tool(&reused_jwt, "search_items", json!({}))
+        .await?;
+    assert!(!is_err);
+    assert_eq!(
+        reused_search["items"]
+            .as_array()
+            .context("reused search items")?
+            .len(),
+        0,
+        "reused username must see 0 items from original user"
+    );
+
+    let reused_me: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &reused_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(reused_me["sources"].as_array().context("sources")?.len(), 0);
+
+    let reused_auth: Value = env
+        .http
+        .get(format!("{}/api/auth", env.base_url))
+        .header(header::COOKIE, &reused_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(
+        reused_auth["audit_log"]
+            .as_array()
+            .context("reused audit_log")?
+            .len(),
+        0,
+        "reused username must see 0 ingest.audit_log rows from original user"
+    );
+
+    let reused_ctx_audit_cnt: i64 = {
+        let mut tx = env.ephemeral_admin_pool.begin().await?;
+        sqlx::query(
+            "SELECT
+               pg_catalog.set_config('role', 'lifecontext_vault', true),
+               pg_catalog.set_config('lifecontext.user_id', $1, true),
+               pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
+        )
+        .bind(reused_user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        let cnt: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint
+             FROM context.audit_log
+             WHERE item_id = $1::uuid
+                OR (new_data->>'user_id') = $2
+                OR (old_data->>'user_id') = $2",
+        )
+        .bind(&item_id)
+        .bind(env.alice_id.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        cnt
+    };
+    assert_eq!(
+        reused_ctx_audit_cnt, 0,
+        "reused username must see 0 context.audit_log rows from original user"
+    );
+
+    // 9. HTTP Admin API rename guards:
+    //    (a) Duplicate user collision -> 409 external_key_conflict
+    let dup_user_resp = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.bob_id),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "new_username": alice_renamed })),
+        )
+        .await?;
+    assert_eq!(dup_user_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        dup_user_resp.json::<Value>().await?["code"],
+        "external_key_conflict"
+    );
+
+    //    (b) Duplicate circle collision -> 409 external_key_conflict
+    let dup_circle_resp = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.bob_id),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "new_username": "family" })),
+        )
+        .await?;
+    assert_eq!(dup_circle_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        dup_circle_resp.json::<Value>().await?["code"],
+        "external_key_conflict"
+    );
+
+    //    (c) Co-admin rename blocked -> 403 cannot_modify_co_admin, AND
+    //    (d) Non-vault admin (`kid`) renaming a vaulted non-admin (`bob`) with vaulted personal items -> 200 OK + space synced!
+    // First Bob creates a personal item with a vault secret.
+    let (is_err, bob_priv_item, _) = env
+        .call_tool(
+            &bob_jwt,
+            "save_item",
+            json!({
+                "space": env.bob_role,
+                "title": "Bob Vaulted Personal Doc",
+                "body": "Owned by Bob with a vault secret.",
+                "tags": ["vault-test"],
+                "reason": "Seed vaulted doc for non-vault admin rename test"
+            }),
+        )
+        .await?;
+    assert!(!is_err, "Bob save_item failed: {bob_priv_item}");
+    let bob_item_id = bob_priv_item["id"]
+        .as_str()
+        .context("missing bob_item_id")?
+        .to_string();
+    let (is_err, bob_sec, _) = env
+        .call_tool(
+            &bob_jwt,
+            "set_secret",
+            json!({
+                "id": bob_item_id,
+                "secret": { "pin": "4321" },
+                "reason": "Attach secret to Bob personal item"
+            }),
+        )
+        .await?;
+    assert!(!is_err, "Bob set_secret failed: {bob_sec}");
+
+    // Promote non-vault `kid` to admin
+    let promote_kid = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.kid_id),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "is_admin": true })),
+        )
+        .await?;
+    assert_eq!(promote_kid.status(), StatusCode::OK);
+
+    let kid_web_tok = env
+        .oauth
+        .mint_web_session_token(env.kid_id, "rauthy-sub-kid")?;
+    let kid_cookie = format!("lc_session={kid_web_tok}");
+    let kid_me: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &kid_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(kid_me["is_admin"], true);
+    assert_eq!(kid_me["can_access_vault"], false);
+    let kid_csrf = kid_me["csrf_token"]
+        .as_str()
+        .context("missing kid csrf_token")?
+        .to_string();
+
+    // Non-vault co-admin Kid CANNOT rename co-admin Alice -> 403 cannot_modify_co_admin
+    let coadmin_rename_resp = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.alice_id),
+            Some(&kid_cookie),
+            Some(&kid_csrf),
+            Some(json!({ "new_username": format!("{}_hijack", env.alice_role) })),
+        )
+        .await?;
+    assert_eq!(coadmin_rename_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        coadmin_rename_resp.json::<Value>().await?["code"],
+        "cannot_modify_co_admin"
+    );
+
+    // Non-vault admin Kid CAN rename vaulted non-admin Bob -> 200 OK + Bob's vaulted item space synced!
+    let bob_http_renamed = format!("{}_http", env.bob_role);
+    let nonvault_rename_bob = env
+        .sources_api(
+            reqwest::Method::PATCH,
+            &format!("/api/admin/users/{}", env.bob_id),
+            Some(&kid_cookie),
+            Some(&kid_csrf),
+            Some(json!({ "new_username": bob_http_renamed })),
+        )
+        .await?;
+    assert_eq!(nonvault_rename_bob.status(), StatusCode::OK);
+    let (is_err, bob_priv_after, _) = env
+        .call_tool(&bob_jwt, "get_item", json!({ "id": bob_item_id }))
+        .await?;
+    assert!(!is_err, "Bob get_item failed after non-vault admin rename");
+    assert_eq!(
+        bob_priv_after["space"], bob_http_renamed,
+        "non-vault admin rename must auto-sync vaulted personal item space without tripping vault guard"
+    );
+
+    // 10. CLI `users update --rename` renames Bob again while preserving Bob's active JWT & item ACL!
+    let context_pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&env.context_url)
+        .await?;
+    let bob_renamed = format!("{}_new", env.bob_role);
+    lifecontext::update_user(
+        &context_pool,
+        &lifecontext::UsersUpdateArgs {
+            username: bob_http_renamed,
+            rename: Some(bob_renamed.clone()),
+            display_name: None,
+            vault: None,
+            admin: None,
+        },
+    )
+    .await?;
+    context_pool.close().await;
+
+    let (is_err, bob_item_after, _) = env
+        .call_tool(&bob_jwt, "get_item", json!({ "id": item_id }))
+        .await?;
+    assert!(
+        !is_err,
+        "Bob's pre-rename JWT must keep access to shared item after CLI rename: {bob_item_after}"
+    );
+    assert!(
+        bob_item_after["members"]
+            .as_array()
+            .context("bob view item members")?
+            .iter()
+            .any(|m| m["member"] == bob_renamed && m["role"] == "read"),
+        "item_members must show Bob's renamed username"
+    );
+
+    Ok(())
+}
+
+/// Live PG 18.7 E2E test covering UUID edge cases across Console Admin API, MCP/Console disabled-user
+/// ACL cleanup, and `lifecontext-mcp` CLI UUID subcommands (`upsert-source`, `revoke`, `sync-sources`).
+#[tokio::test]
+async fn e2e_uuid_admin_disabled_cleanup_and_cli() -> Result<()> {
+    let Ok(admin_url) = std::env::var("LIFECONTEXT_TEST_ADMIN_URL") else {
+        eprintln!(
+            "SKIPPED e2e_uuid_admin_disabled_cleanup_and_cli (LIFECONTEXT_TEST_ADMIN_URL not set)"
+        );
+        return Ok(());
+    };
+    if admin_url.trim().is_empty() {
+        return Ok(());
+    }
+
+    let env = E2eEnv::setup(&admin_url).await?;
+    let outcome = AssertUnwindSafe(run_uuid_admin_disabled_and_cli_e2e(&env))
+        .catch_unwind()
+        .await;
+    env.teardown().await;
+
+    match outcome {
+        Ok(res) => res,
+        Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+    }
+}
+
+async fn run_uuid_admin_disabled_and_cli_e2e(env: &E2eEnv) -> Result<()> {
+    let alice_jwt = env.oauth.mint_access_token(
+        env.alice_id,
+        "rauthy-sub-alice",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+    let alice_web_tok = env
+        .oauth
+        .mint_web_session_token(env.alice_id, "rauthy-sub-alice")?;
+    let alice_cookie = format!("lc_session={alice_web_tok}");
+    let alice_me: Value = env
+        .http
+        .get(format!("{}/api/me", env.base_url))
+        .header(header::COOKIE, &alice_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    let alice_csrf = alice_me["csrf_token"]
+        .as_str()
+        .context("missing csrf_token")?
+        .to_string();
+
+    // 1. `POST /api/admin/invites` matrix: user_id, username, both (400), neither (400)
+    let inv_by_uid = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/admin/invites",
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "user_id": env.bob_id.to_string(), "ttl_hours": 1 })),
+        )
+        .await?;
+    assert_eq!(inv_by_uid.status(), StatusCode::CREATED);
+    let inv_by_uid_json: Value = inv_by_uid.json().await?;
+    assert_eq!(inv_by_uid_json["invite"]["user_id"], env.bob_id.to_string());
+    assert_eq!(inv_by_uid_json["invite"]["username"], env.bob_role);
+
+    let inv_by_name = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/admin/invites",
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "username": env.bob_role, "ttl_hours": 1 })),
+        )
+        .await?;
+    assert_eq!(inv_by_name.status(), StatusCode::CREATED);
+
+    let inv_both = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/admin/invites",
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({
+                "user_id": env.bob_id.to_string(),
+                "username": env.bob_role
+            })),
+        )
+        .await?;
+    assert_eq!(inv_both.status(), StatusCode::BAD_REQUEST);
+
+    let inv_neither = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/admin/invites",
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "ttl_hours": 1 })),
+        )
+        .await?;
+    assert_eq!(inv_neither.status(), StatusCode::BAD_REQUEST);
+
+    // 2. UUID path targets on `/api/admin/users/{user_id}/invites`, `revoke-sessions`, `identities`
+    let inv_path_uid = env
+        .sources_api(
+            reqwest::Method::POST,
+            &format!("/api/admin/users/{}/invites", env.bob_id),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "ttl_hours": 1 })),
+        )
+        .await?;
+    assert_eq!(inv_path_uid.status(), StatusCode::CREATED);
+
+    let rev_path_uid = env
+        .sources_api(
+            reqwest::Method::POST,
+            &format!("/api/admin/users/{}/revoke-sessions", env.bob_id),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({})),
+        )
+        .await?;
+    assert_eq!(rev_path_uid.status(), StatusCode::OK);
+
+    let unlink_path_uid = env
+        .sources_api(
+            reqwest::Method::DELETE,
+            &format!("/api/admin/users/{}/identities", env.bob_id),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({
+                "issuer": TEST_OIDC_ISSUER,
+                "subject": "rauthy-sub-bob"
+            })),
+        )
+        .await?;
+    assert_eq!(unlink_path_uid.status(), StatusCode::OK);
+
+    // 3. MCP & Console `manage_circle` + `manage_item_access` removing a disabled user:
+    //    Create two temp users so we test BOTH MCP removal AND Console HTTP removal on disabled accounts!
+    let mut temp_users = Vec::new();
+    for idx in 1..=2 {
+        let uname = format!(
+            "disabled_cleanup_{idx}_{}",
+            &Uuid::now_v7().simple().to_string()[24..]
+        );
+        let resp = env
+            .sources_api(
+                reqwest::Method::POST,
+                "/api/admin/users",
+                Some(&alice_cookie),
+                Some(&alice_csrf),
+                Some(json!({ "username": uname })),
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let body: Value = resp.json().await?;
+        let uid = UserId::parse(body["user"]["user_id"].as_str().context("temp user_id")?)?;
+        temp_users.push((uid, uname));
+    }
+
+    let (is_err, item_saved, _) = env
+        .call_tool(
+            &alice_jwt,
+            "save_item",
+            json!({
+                "space": env.alice_space,
+                "title": "Disabled Member Cleanup Item",
+                "body": "Testing removal of disabled members.",
+                "tags": ["cleanup"],
+                "reason": "Seed item for disabled member cleanup"
+            }),
+        )
+        .await?;
+    assert!(!is_err);
+    let item_id = item_saved["id"].as_str().context("item_id")?.to_string();
+
+    for (uid, uname) in &temp_users {
+        let (is_err, inv_res, _) = env
+            .call_tool(
+                &alice_jwt,
+                "manage_circle",
+                json!({
+                    "action": "invite",
+                    "circle": "family",
+                    "member": uname,
+                    "role": "read",
+                    "reason": "Add temp member before disable"
+                }),
+            )
+            .await?;
+        assert!(!is_err, "invite temp member failed: {inv_res}");
+
+        let (is_err, add_res, _) = env
+            .call_tool(
+                &alice_jwt,
+                "manage_item_access",
+                json!({
+                    "id": item_id,
+                    "action": "add_member",
+                    "member": uname,
+                    "role": "read",
+                    "reason": "Share item before disable"
+                }),
+            )
+            .await?;
+        assert!(!is_err, "add_member temp failed: {add_res}");
+
+        let dis = env
+            .sources_api(
+                reqwest::Method::PATCH,
+                &format!("/api/admin/users/{uid}"),
+                Some(&alice_cookie),
+                Some(&alice_csrf),
+                Some(json!({ "enabled": false })),
+            )
+            .await?;
+        assert_eq!(dis.status(), StatusCode::OK);
+    }
+
+    // (a) MCP remove succeeds on disabled user #1 via `context.user_directory`; re-add blocked via `resolve_user_id`!
+    let (_, ref mcp_temp) = temp_users[0];
+    let (is_err, mcp_rm_circle, _) = env
+        .call_tool(
+            &alice_jwt,
+            "manage_circle",
+            json!({
+                "action": "remove",
+                "circle": "family",
+                "member": mcp_temp,
+                "reason": "Remove disabled member via MCP"
+            }),
+        )
+        .await?;
+    assert!(
+        !is_err,
+        "MCP manage_circle remove must allow removing disabled member: {mcp_rm_circle}"
+    );
+    let (is_err, mcp_reinvite, _) = env
+        .call_tool(
+            &alice_jwt,
+            "manage_circle",
+            json!({
+                "action": "invite",
+                "circle": "family",
+                "member": mcp_temp,
+                "role": "read",
+                "reason": "Re-invite disabled member must fail"
+            }),
+        )
+        .await?;
+    assert!(is_err, "re-inviting disabled member must fail");
+    assert_eq!(mcp_reinvite["error"]["code"], "INVALID_INPUT");
+
+    let (is_err, mcp_rm_item, _) = env
+        .call_tool(
+            &alice_jwt,
+            "manage_item_access",
+            json!({
+                "id": item_id,
+                "action": "remove_member",
+                "member": mcp_temp,
+                "reason": "Remove disabled item member via MCP"
+            }),
+        )
+        .await?;
+    assert!(
+        !is_err,
+        "MCP manage_item_access remove_member must allow removing disabled member: {mcp_rm_item}"
+    );
+    let (is_err, mcp_readd_item, _) = env
+        .call_tool(
+            &alice_jwt,
+            "manage_item_access",
+            json!({
+                "id": item_id,
+                "action": "add_member",
+                "member": mcp_temp,
+                "role": "read",
+                "reason": "Re-add disabled item member must fail"
+            }),
+        )
+        .await?;
+    assert!(is_err, "re-adding disabled member to item must fail");
+    assert_eq!(mcp_readd_item["error"]["code"], "INVALID_INPUT");
+
+    // (b) Console HTTP remove succeeds on disabled user #2; re-add returns 400!
+    let (_, ref ui_temp) = temp_users[1];
+    let ui_rm_circle = env
+        .sources_api(
+            reqwest::Method::DELETE,
+            &format!("/api/circles/family/members/{ui_temp}"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({})),
+        )
+        .await?;
+    assert_eq!(ui_rm_circle.status(), StatusCode::OK);
+    let ui_readd_circle = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/circles/family/members",
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "member": ui_temp, "role": "read" })),
+        )
+        .await?;
+    assert_eq!(ui_readd_circle.status(), StatusCode::BAD_REQUEST);
+
+    let ui_rm_item = env
+        .sources_api(
+            reqwest::Method::DELETE,
+            &format!("/api/content/items/{item_id}/members/{ui_temp}"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({})),
+        )
+        .await?;
+    assert_eq!(ui_rm_item.status(), StatusCode::OK);
+    let ui_readd_item = env
+        .sources_api(
+            reqwest::Method::POST,
+            &format!("/api/content/items/{item_id}/members"),
+            Some(&alice_cookie),
+            Some(&alice_csrf),
+            Some(json!({ "member": ui_temp, "role": "read" })),
+        )
+        .await?;
+    assert_eq!(ui_readd_item.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Real `lifecontext-mcp` CLI binary subcommands with `--user <uuid>`:
+    //    `upsert-source --user <uuid>`, `revoke --user <uuid>`, and `sync-sources --user <uuid>`!
+    let cli_bin = env!("CARGO_BIN_EXE_lifecontext-mcp");
+    let cfg_dir = std::env::temp_dir().join(format!("lc-cli-uuid-{}", Uuid::now_v7().simple()));
+    std::fs::create_dir_all(&cfg_dir)?;
+    let cfg_path = cfg_dir.join("mcp.toml");
+    let key_path = cfg_dir.join("oauth_ed25519.pem");
+    let cli_key = ed25519_dalek::SigningKey::from_bytes(&[88u8; 32]);
+    std::fs::write(&key_path, ed25519_pkcs8_pem(&cli_key))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let sources_key_hex = "42".repeat(32);
+    let cli_toml = format!(
+        r#"
+[server]
+bind_addr = "127.0.0.1:0"
+public_base_url = "{base_url}"
+
+[auth]
+allowed_origins = ["{base_url}"]
+
+[auth.oidc]
+issuer = "{TEST_OIDC_ISSUER}"
+client_id = "lifecontext-mcp"
+
+[files]
+blob_dir = "{blob_dir}"
+
+[sources]
+enabled = true
+"#,
+        base_url = env.base_url,
+        blob_dir = env.blob_dir.display(),
+    );
+    std::fs::write(&cfg_path, cli_toml)?;
+
+    // (a) `upsert-source --user <bob_uuid> --password-stdin --no-test`
+    let upsert_out = {
+        let cli_bin = cli_bin.to_string();
+        let bob_id_str = env.bob_id.to_string();
+        let cfg_path = cfg_path.clone();
+        let proxy_url = env.proxy_url.clone();
+        let key_path = key_path.clone();
+        let sources_key_hex = sources_key_hex.clone();
+        tokio::task::spawn_blocking(move || -> Result<std::process::Output> {
+            use std::io::Write as _;
+            let mut child = std::process::Command::new(&cli_bin)
+                .args([
+                    "upsert-source",
+                    "--user",
+                    &bob_id_str,
+                    "--name",
+                    "CLI UUID Mail",
+                    "--host",
+                    "imap.example.com",
+                    "--username",
+                    "bob-cli@example.com",
+                    "--password-stdin",
+                    "--no-test",
+                ])
+                .env("LIFECONTEXT_MCP_CONFIG", &cfg_path)
+                .env("LIFECONTEXT_DB_URL", &proxy_url)
+                .env("LIFECONTEXT_OAUTH_SIGNING_KEY_FILE", &key_path)
+                .env("LIFECONTEXT_SOURCES_KEY", &sources_key_hex)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(b"cli-uuid-imap-password\n")?;
+            }
+            Ok(child.wait_with_output()?)
+        })
+        .await??
+    };
+    assert!(
+        upsert_out.status.success(),
+        "CLI upsert-source --user <uuid> failed: {}",
+        String::from_utf8_lossy(&upsert_out.stderr)
+    );
+    let upsert_json: Value = serde_json::from_slice(&upsert_out.stdout)?;
+    assert_eq!(upsert_json["owner_user_id"], env.bob_id.to_string());
+    assert_eq!(upsert_json["owner_role"], env.bob_role);
+    assert_eq!(upsert_json["created"], true);
+
+    // (b) `revoke --user <bob_uuid>` (both as proxy `lifecontext_mcp` and as owner `context`)
+    sqlx::query(
+        "INSERT INTO mcp.refresh_tokens (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at)
+         VALUES ($1, $2, $3, 'rauthy-sub-bob', $4, 'claude-lifecontext', 'lifecontext', now() + interval '7 days')",
+    )
+    .bind(hash_token("cli-uuid-revoke-rt").as_slice())
+    .bind(Uuid::now_v7())
+    .bind(TEST_OIDC_ISSUER)
+    .bind(env.bob_id.as_uuid())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    let revoke_proxy_out = {
+        let cli_bin = cli_bin.to_string();
+        let bob_id_str = env.bob_id.to_string();
+        let cfg_path = cfg_path.clone();
+        let proxy_url = env.proxy_url.clone();
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new(&cli_bin)
+                .args(["revoke", "--user", &bob_id_str])
+                .env("LIFECONTEXT_MCP_CONFIG", &cfg_path)
+                .env("LIFECONTEXT_DB_URL", &proxy_url)
+                .output()
+        })
+        .await??
+    };
+    assert!(
+        revoke_proxy_out.status.success(),
+        "CLI revoke --user <uuid> (proxy) failed: {}",
+        String::from_utf8_lossy(&revoke_proxy_out.stderr)
+    );
+    let active_bob_rts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM mcp.refresh_tokens WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(env.bob_id.as_uuid())
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(active_bob_rts, 0);
+
+    let revoke_owner_out = {
+        let cli_bin = cli_bin.to_string();
+        let bob_id_str = env.bob_id.to_string();
+        let cfg_path = cfg_path.clone();
+        let context_url = env.context_url.clone();
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new(&cli_bin)
+                .args(["revoke", "--user", &bob_id_str])
+                .env("LIFECONTEXT_MCP_CONFIG", &cfg_path)
+                .env("LIFECONTEXT_DB_URL", &context_url)
+                .output()
+        })
+        .await??
+    };
+    assert!(
+        revoke_owner_out.status.success(),
+        "CLI revoke --user <uuid> (owner) failed: {}",
+        String::from_utf8_lossy(&revoke_owner_out.stderr)
+    );
+
+    // (c) `sync-sources --user <kid_uuid>` (0 enabled sources -> resolves UUID cleanly and exits 0)
+    let sync_uuid_out = {
+        let cli_bin = cli_bin.to_string();
+        let kid_id_str = env.kid_id.to_string();
+        let cfg_path = cfg_path.clone();
+        let proxy_url = env.proxy_url.clone();
+        let key_path = key_path.clone();
+        let sources_key_hex = sources_key_hex.clone();
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new(&cli_bin)
+                .args(["sync-sources", "--user", &kid_id_str])
+                .env("LIFECONTEXT_MCP_CONFIG", &cfg_path)
+                .env("LIFECONTEXT_DB_URL", &proxy_url)
+                .env("LIFECONTEXT_OAUTH_SIGNING_KEY_FILE", &key_path)
+                .env("LIFECONTEXT_SOURCES_KEY", &sources_key_hex)
+                .output()
+        })
+        .await??
+    };
+    assert!(
+        sync_uuid_out.status.success(),
+        "CLI sync-sources --user <uuid> failed: {}",
+        String::from_utf8_lossy(&sync_uuid_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&sync_uuid_out.stdout).contains("No enabled email sources found")
+    );
+
+    let _ = std::fs::remove_dir_all(&cfg_dir);
     Ok(())
 }

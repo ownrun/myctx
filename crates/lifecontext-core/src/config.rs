@@ -1,71 +1,26 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use base64::Engine as _;
 use ed25519_dalek::pkcs8::DecodePrivateKey;
+use rand::Rng as _;
 use secrecy::{ExposeSecret, SecretString};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer};
 use url::Url;
 use zeroize::Zeroizing;
 
-const FORBIDDEN_ROLES: &[&str] = &["postgres", "context", "lifecontext_mcp"];
+use crate::validated::{
+    AllowedEmail, CircleName, EmailDomain, OidcIssuer, OidcProviderId, is_loopback_url,
+};
+pub use crate::validated::{DbRole, Username};
 
-/// Boot-validated PostgreSQL user role name (never `postgres`, `context`, `lifecontext_mcp`, or `space_*`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
-#[serde(transparent)]
-pub struct DbRole(String);
-
-impl DbRole {
-    pub fn parse(raw: &str) -> Result<Self> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.len() > 63 {
-            bail!("invalid db_role {raw:?}: length must be 1..=63");
-        }
-        let mut chars = trimmed.chars();
-        let Some(first) = chars.next() else {
-            bail!("invalid db_role {raw:?}: empty");
-        };
-        if !first.is_ascii_lowercase() {
-            bail!("invalid db_role {raw:?}: must start with lowercase ASCII letter");
-        }
-        if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
-            bail!("invalid db_role {raw:?}: must match ^[a-z][a-z0-9_]*$");
-        }
-        if FORBIDDEN_ROLES.contains(&trimmed) || trimmed.starts_with("space_") {
-            bail!("forbidden db_role {trimmed:?}: privileged or space role is not allowed");
-        }
-        Ok(Self(trimmed.to_string()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for DbRole {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl AsRef<str> for DbRole {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl<'de> Deserialize<'de> for DbRole {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let s = String::deserialize(deserializer)?;
-        Self::parse(&s).map_err(serde::de::Error::custom)
-    }
-}
+/// Default OIDC provider identifier used for single-provider `[auth.oidc]` and legacy `[auth].rauthy_*` configs.
+pub const DEFAULT_OIDC_PROVIDER_ID: &str = "default";
 
 /// Secrets loaded strictly from environment variables or `*_FILE` paths (never from TOML).
 #[derive(Clone)]
@@ -73,16 +28,40 @@ pub struct RuntimeSecrets {
     pub db_url: SecretString,
     pub oauth_signing_key_pem: SecretString,
     pub oauth_signing_key_path: Option<PathBuf>,
+    /// Legacy/fallback single-provider OIDC client secret.
+    pub oidc_client_secret: Option<SecretString>,
+    pub oidc_client_secret_path: Option<PathBuf>,
+    /// Per-provider OIDC client secrets keyed by `OidcProviderId` string.
+    pub oidc_client_secrets: HashMap<String, SecretString>,
+    /// File paths for per-provider OIDC client secrets loaded from `*_FILE` (checked for `0600` mode).
+    pub oidc_client_secret_paths: HashMap<String, PathBuf>,
     pub sources_key: Option<SecretString>,
     pub sources_key_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for RuntimeSecrets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut secret_ids: Vec<&str> = self
+            .oidc_client_secrets
+            .keys()
+            .map(String::as_str)
+            .collect();
+        secret_ids.sort_unstable();
+        let redacted_map: Vec<(&str, &str)> = secret_ids
+            .into_iter()
+            .map(|id| (id, "[REDACTED]"))
+            .collect();
         f.debug_struct("RuntimeSecrets")
             .field("db_url", &"[REDACTED]")
             .field("oauth_signing_key_pem", &"[REDACTED]")
             .field("oauth_signing_key_path", &self.oauth_signing_key_path)
+            .field(
+                "oidc_client_secret",
+                &self.oidc_client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("oidc_client_secret_path", &self.oidc_client_secret_path)
+            .field("oidc_client_secrets", &redacted_map)
+            .field("oidc_client_secret_paths", &self.oidc_client_secret_paths)
             .field(
                 "sources_key",
                 &self.sources_key.as_ref().map(|_| "[REDACTED]"),
@@ -94,6 +73,18 @@ impl fmt::Debug for RuntimeSecrets {
 
 impl RuntimeSecrets {
     pub fn load_from_env() -> Result<Self> {
+        Self::load_from_env_for_state_dir(&default_state_dir(), false)
+    }
+
+    pub fn load_from_env_for_state_dir(state_dir: &Path, allow_autogenerate: bool) -> Result<Self> {
+        Self::load_from_env_for_state_dir_and_providers(state_dir, allow_autogenerate, &[])
+    }
+
+    pub fn load_from_env_for_state_dir_and_providers(
+        state_dir: &Path,
+        allow_autogenerate: bool,
+        providers: &[OidcProviderConfig],
+    ) -> Result<Self> {
         let raw_db_url = load_env_or_file("LIFECONTEXT_DB_URL", "LIFECONTEXT_DB_URL_FILE")
             .context("missing LIFECONTEXT_DB_URL or LIFECONTEXT_DB_URL_FILE")?;
         let normalized_db_url = normalize_database_url(&raw_db_url);
@@ -103,11 +94,56 @@ impl RuntimeSecrets {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let key_pem = load_env_or_file(
+        let (key_pem, resolved_key_path) = match load_optional_env_or_file(
             "LIFECONTEXT_OAUTH_SIGNING_KEY",
             "LIFECONTEXT_OAUTH_SIGNING_KEY_FILE",
-        )
-        .context("missing LIFECONTEXT_OAUTH_SIGNING_KEY_FILE or LIFECONTEXT_OAUTH_SIGNING_KEY")?;
+        )? {
+            Some(pem) => (pem, key_path),
+            None => {
+                let (pem, path) = resolve_or_generate_signing_key(state_dir, allow_autogenerate)?;
+                (pem, Some(path))
+            }
+        };
+
+        let mut oidc_client_secrets = HashMap::new();
+        let mut oidc_client_secret_paths = HashMap::new();
+        let mut oidc_client_secret = None;
+        let mut oidc_client_secret_path = None;
+
+        if providers.is_empty() {
+            let (secret, path) =
+                resolve_unscoped_oidc_secret(|k| std::env::var(k).ok(), |p| fs::read_to_string(p))?;
+            oidc_client_secret = secret;
+            oidc_client_secret_path = path;
+        } else {
+            let single_provider = providers.len() == 1;
+            if !single_provider
+                && (env_var_non_empty("LIFECONTEXT_OIDC_CLIENT_SECRET")
+                    || env_var_non_empty("LIFECONTEXT_OIDC_CLIENT_SECRET_FILE"))
+            {
+                tracing::warn!(
+                    "unscoped LIFECONTEXT_OIDC_CLIENT_SECRET(_FILE) is ignored when multiple OIDC providers are configured; use LIFECONTEXT_OIDC_CLIENT_SECRET_<UPPER_ID>(_FILE) or client_secret_env"
+                );
+            }
+            for provider in providers {
+                let (secret, path) = resolve_provider_client_secret(
+                    provider,
+                    single_provider,
+                    |k| std::env::var(k).ok(),
+                    |p| fs::read_to_string(p),
+                )?;
+                if let Some(sec) = secret {
+                    if single_provider {
+                        oidc_client_secret = Some(sec.clone());
+                        oidc_client_secret_path = path.clone();
+                    }
+                    oidc_client_secrets.insert(provider.id.to_string(), sec);
+                    if let Some(p) = path {
+                        oidc_client_secret_paths.insert(provider.id.to_string(), p);
+                    }
+                }
+            }
+        }
 
         let sources_key_path = std::env::var("LIFECONTEXT_SOURCES_KEY_FILE")
             .ok()
@@ -121,10 +157,38 @@ impl RuntimeSecrets {
         Ok(Self {
             db_url: SecretString::from(normalized_db_url),
             oauth_signing_key_pem: SecretString::from(key_pem),
-            oauth_signing_key_path: key_path,
+            oauth_signing_key_path: resolved_key_path,
+            oidc_client_secret,
+            oidc_client_secret_path,
+            oidc_client_secrets,
+            oidc_client_secret_paths,
             sources_key,
             sources_key_path,
         })
+    }
+
+    /// Look up the OIDC client secret for `provider_id`.
+    /// Checks `oidc_client_secrets[provider_id]` first, falling back to unscoped
+    /// `oidc_client_secret` only when `oidc_client_secrets` is empty (single-provider callers/tests).
+    pub fn oidc_client_secret(&self, provider_id: &str) -> Option<&SecretString> {
+        if let Some(secret) = self.oidc_client_secrets.get(provider_id) {
+            Some(secret)
+        } else if self.oidc_client_secrets.is_empty() {
+            self.oidc_client_secret.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// Look up the optional `*_FILE` path from which `provider_id`'s OIDC client secret was loaded.
+    pub fn oidc_client_secret_path(&self, provider_id: &str) -> Option<&PathBuf> {
+        if let Some(path) = self.oidc_client_secret_paths.get(provider_id) {
+            Some(path)
+        } else if self.oidc_client_secret_paths.is_empty() {
+            self.oidc_client_secret_path.as_ref()
+        } else {
+            None
+        }
     }
 
     /// Validate that the PEM parses as a valid PKCS#8 Ed25519 signing key.
@@ -151,6 +215,7 @@ pub struct Config {
     pub auth: AuthConfig,
     pub files: FilesConfig,
     pub sources: SourcesConfig,
+    pub admin: AdminConfig,
     pub secrets: RuntimeSecrets,
 }
 
@@ -158,11 +223,28 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     server: ServerConfig,
-    auth: AuthConfig,
+    auth: RawAuthConfig,
     #[serde(default)]
     files: FilesConfig,
     #[serde(default)]
     sources: SourcesConfig,
+    #[serde(default)]
+    admin: AdminConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminConfig {
+    #[serde(default = "default_true")]
+    pub web_ui_enabled: bool,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Self {
+            web_ui_enabled: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -171,6 +253,8 @@ pub struct ServerConfig {
     #[serde(default = "default_bind_addr")]
     pub bind_addr: SocketAddr,
     pub public_base_url: String,
+    #[serde(default = "default_state_dir")]
+    pub state_dir: PathBuf,
     #[serde(default = "default_db_max_connections")]
     pub db_max_connections: u32,
     #[serde(default = "default_db_file_pool_connections")]
@@ -230,52 +314,279 @@ pub const DEFAULT_ALLOWED_ORIGINS: &[&str] = &[
     "https://antigravity.google",
 ];
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AuthConfig {
-    pub rauthy_public_issuer: String,
-    pub rauthy_internal_url: String,
-    #[serde(default = "default_rauthy_client_id")]
-    pub rauthy_client_id: String,
-    #[serde(default = "default_access_token_ttl_secs")]
-    pub access_token_ttl_secs: u64,
-    #[serde(default = "default_refresh_token_ttl_secs")]
-    pub refresh_token_ttl_secs: u64,
-    #[serde(default = "default_true")]
-    pub dcr_enabled: bool,
-    #[serde(default)]
-    pub dcr_allowed_redirect_uris: Vec<String>,
-    #[serde(default = "default_allowed_origins")]
-    pub allowed_origins: Vec<String>,
-    #[serde(default)]
-    pub extra_allowed_origins: Vec<String>,
-    #[serde(default)]
-    pub extra_dcr_hosts: Vec<String>,
-    #[serde(default)]
-    pub clients: Vec<OAuthClientConfig>,
+/// Generic OIDC identity provider configuration (from `[auth.oidc]` or `[[auth.oidc.providers]]`).
+/// Client secrets are NEVER placed in TOML; configure `LIFECONTEXT_OIDC_CLIENT_SECRET_<UPPER_ID>(_FILE)`
+/// (or `LIFECONTEXT_OIDC_CLIENT_SECRET(_FILE)` for single-provider setups) instead.
+#[derive(Debug, Clone)]
+pub struct OidcProviderConfig {
+    /// Stable provider identifier (`^[a-z0-9][a-z0-9_-]{0,31}$`), defaulting to `"default"`.
+    pub id: OidcProviderId,
+    /// Canonical public OIDC issuer URL (Discovery fetches `<issuer>/.well-known/openid-configuration`).
+    pub issuer: String,
+    /// Optional private/loopback URL for server-to-IdP calls (discovery, JWKS, token exchange).
+    /// Rewrites only `(scheme, host, port)` while preserving path prefixes.
+    pub internal_url: Option<String>,
+    /// OIDC client ID registered with the upstream identity provider.
+    pub client_id: String,
+    /// Optional custom environment variable name holding this provider's client secret (never the secret itself).
+    pub client_secret_env: Option<String>,
+    /// OIDC scopes requested during authorization (must include `openid`).
+    pub scopes: Vec<String>,
+    /// Forward `Host`, `X-Forwarded-Proto`, and `X-Forwarded-For` from `issuer` onto `internal_url`
+    /// (needed for Rauthy `PROXY_MODE=true`). Defaults to `false` for `[auth.oidc]` and `true` when
+    /// using deprecated `[auth].rauthy_*` aliases.
+    pub forward_public_host: bool,
+    /// Human-readable IdP label shown on sign-in & invite buttons (e.g. "Google", "Pocket ID", "SSO").
+    pub display_name: String,
+    /// Enable JIT auto-provisioning for unknown OIDC identities authenticating through this provider.
+    pub auto_provision: bool,
+    /// Grant `can_access_vault = true` to newly auto-provisioned users from this provider.
+    pub auto_provision_vault: bool,
+    /// Active starter circles newly auto-provisioned users automatically join as `write`.
+    pub auto_provision_circles: Vec<CircleName>,
+    /// Optional exact email allowlist for auto-provisioning (empty = no exact-email restriction).
+    pub allowed_emails: Vec<AllowedEmail>,
+    /// Optional email domain allowlist for auto-provisioning (empty = no domain restriction).
+    pub allowed_email_domains: Vec<EmailDomain>,
+    /// Require `email_verified = true` in ID token claims before auto-provisioning (default `true`).
+    pub require_email_verified: bool,
 }
 
-impl AuthConfig {
-    /// Canonical `rauthy_public_issuer` without trailing slash.
-    pub fn rauthy_issuer_trimmed(&self) -> &str {
-        self.rauthy_public_issuer.trim_end_matches('/')
+/// Backwards-compatible alias for `OidcProviderConfig`.
+pub type OidcConfig = OidcProviderConfig;
+
+impl OidcProviderConfig {
+    /// Stable lowercase provider ID string.
+    pub fn id_str(&self) -> &str {
+        self.id.as_str()
     }
 
-    /// Hostname from `rauthy_public_issuer` (e.g. `id.ts.example.com`) sent as `Host` header on loopback calls.
-    pub fn rauthy_public_host(&self) -> Result<String> {
-        let parsed = Url::parse(&self.rauthy_public_issuer).with_context(|| {
-            format!(
-                "invalid auth.rauthy_public_issuer: {}",
-                self.rauthy_public_issuer
-            )
-        })?;
-        let host = parsed
-            .host_str()
-            .context("auth.rauthy_public_issuer missing host")?;
+    /// Canonical public OIDC issuer URL without trailing slash.
+    pub fn issuer_trimmed(&self) -> &str {
+        self.issuer.trim_end_matches('/')
+    }
+
+    /// Host (and optional non-default port) from `issuer` (e.g. `id.example.com`).
+    pub fn public_host(&self) -> Result<String> {
+        let parsed = Url::parse(&self.issuer)
+            .with_context(|| format!("invalid auth.oidc.issuer: {}", self.issuer))?;
+        let host = parsed.host_str().context("auth.oidc.issuer missing host")?;
         Ok(match parsed.port() {
             Some(port) => format!("{host}:{port}"),
             None => host.to_string(),
         })
+    }
+
+    /// Space-delimited OIDC `scope` query parameter value.
+    pub fn scopes_param(&self) -> String {
+        self.scopes.join(" ")
+    }
+
+    /// Check whether an OIDC login with `(email, email_verified)` satisfies this provider's
+    /// auto-provisioning allowlist and email verification policy.
+    pub fn allows_auto_provision_email(
+        &self,
+        email: Option<&str>,
+        email_verified: Option<bool>,
+    ) -> bool {
+        if !self.auto_provision {
+            return false;
+        }
+        if self.require_email_verified && email_verified != Some(true) {
+            return false;
+        }
+        if self.allowed_emails.is_empty() && self.allowed_email_domains.is_empty() {
+            return true;
+        }
+        let Some(raw_email) = email else {
+            return false;
+        };
+        let Ok(parsed_email) = AllowedEmail::try_new(raw_email) else {
+            return false;
+        };
+        if self.allowed_emails.contains(&parsed_email) {
+            return true;
+        }
+        let domain = parsed_email.domain();
+        self.allowed_email_domains
+            .iter()
+            .any(|allowed_domain| allowed_domain.as_str() == domain)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOidcProviderConfig {
+    #[serde(default)]
+    id: Option<String>,
+    issuer: String,
+    #[serde(default)]
+    internal_url: Option<String>,
+    #[serde(default = "default_oidc_client_id")]
+    client_id: String,
+    #[serde(default)]
+    client_secret_env: Option<String>,
+    #[serde(
+        default = "default_oidc_scopes",
+        deserialize_with = "deserialize_oidc_scopes"
+    )]
+    scopes: Vec<String>,
+    #[serde(default)]
+    forward_public_host: bool,
+    #[serde(default = "default_oidc_display_name")]
+    display_name: String,
+    #[serde(default)]
+    auto_provision: bool,
+    #[serde(default)]
+    auto_provision_vault: bool,
+    #[serde(default)]
+    auto_provision_circles: Vec<String>,
+    #[serde(default)]
+    allowed_emails: Vec<String>,
+    #[serde(default)]
+    allowed_email_domains: Vec<String>,
+    #[serde(default = "default_true")]
+    require_email_verified: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOidcSection {
+    #[serde(default)]
+    providers: Option<Vec<RawOidcProviderConfig>>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    issuer: Option<String>,
+    #[serde(default)]
+    internal_url: Option<String>,
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    client_secret_env: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_oidc_scopes")]
+    scopes: Option<Vec<String>>,
+    #[serde(default)]
+    forward_public_host: Option<bool>,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    auto_provision: Option<bool>,
+    #[serde(default)]
+    auto_provision_vault: Option<bool>,
+    #[serde(default)]
+    auto_provision_circles: Option<Vec<String>>,
+    #[serde(default)]
+    allowed_emails: Option<Vec<String>>,
+    #[serde(default)]
+    allowed_email_domains: Option<Vec<String>>,
+    #[serde(default)]
+    require_email_verified: Option<bool>,
+}
+
+impl RawOidcSection {
+    fn has_top_level_fields(&self) -> bool {
+        self.id.is_some()
+            || self.issuer.is_some()
+            || self.internal_url.is_some()
+            || self.client_id.is_some()
+            || self.client_secret_env.is_some()
+            || self.scopes.is_some()
+            || self.forward_public_host.is_some()
+            || self.display_name.is_some()
+            || self.auto_provision.is_some()
+            || self.auto_provision_vault.is_some()
+            || self.auto_provision_circles.is_some()
+            || self.allowed_emails.is_some()
+            || self.allowed_email_domains.is_some()
+            || self.require_email_verified.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAuthConfig {
+    #[serde(default)]
+    oidc: Option<RawOidcSection>,
+    // Deprecated flat Rauthy aliases (kept 100% backwards-compatible when `[auth.oidc]` is omitted).
+    #[serde(default)]
+    rauthy_public_issuer: Option<String>,
+    #[serde(default)]
+    rauthy_internal_url: Option<String>,
+    #[serde(default)]
+    rauthy_client_id: Option<String>,
+    #[serde(default = "default_access_token_ttl_secs")]
+    access_token_ttl_secs: u64,
+    #[serde(default = "default_refresh_token_ttl_secs")]
+    refresh_token_ttl_secs: u64,
+    #[serde(default = "default_true")]
+    dcr_enabled: bool,
+    #[serde(default)]
+    dcr_allowed_redirect_uris: Vec<String>,
+    #[serde(default = "default_allowed_origins")]
+    allowed_origins: Vec<String>,
+    #[serde(default)]
+    extra_allowed_origins: Vec<String>,
+    #[serde(default)]
+    extra_dcr_hosts: Vec<String>,
+    #[serde(default)]
+    clients: Vec<OAuthClientConfig>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthConfig {
+    /// Primary / default OIDC provider (`oidc_providers[0]`), preserved for backwards-compatible single-provider callers.
+    pub oidc: OidcProviderConfig,
+    /// All configured OIDC providers (non-empty, unique `id`, unique canonical `issuer`).
+    pub oidc_providers: Vec<OidcProviderConfig>,
+    pub access_token_ttl_secs: u64,
+    pub refresh_token_ttl_secs: u64,
+    pub dcr_enabled: bool,
+    pub dcr_allowed_redirect_uris: Vec<String>,
+    pub allowed_origins: Vec<String>,
+    pub extra_allowed_origins: Vec<String>,
+    pub extra_dcr_hosts: Vec<String>,
+    pub clients: Vec<OAuthClientConfig>,
+}
+
+impl AuthConfig {
+    /// All configured OIDC identity providers.
+    pub fn oidc_providers(&self) -> &[OidcProviderConfig] {
+        &self.oidc_providers
+    }
+
+    /// Look up an OIDC provider by its canonical lowercase `id`.
+    pub fn oidc_provider(&self, id: &str) -> Option<&OidcProviderConfig> {
+        let needle = id.trim().to_ascii_lowercase();
+        self.oidc_providers.iter().find(|p| p.id.as_str() == needle)
+    }
+
+    /// Look up an OIDC provider by its canonical issuer URL (trailing `/` ignored).
+    pub fn oidc_provider_by_issuer(&self, issuer: &str) -> Option<&OidcProviderConfig> {
+        let canonical = issuer.trim().trim_end_matches('/');
+        self.oidc_providers
+            .iter()
+            .find(|p| p.issuer_trimmed() == canonical)
+    }
+
+    /// Primary / default OIDC provider (first entry in `oidc_providers`).
+    pub fn default_oidc_provider(&self) -> &OidcProviderConfig {
+        &self.oidc_providers[0]
+    }
+
+    /// Canonical public OIDC issuer URL without trailing slash (default provider).
+    pub fn oidc_issuer_trimmed(&self) -> &str {
+        self.oidc.issuer_trimmed()
+    }
+
+    /// Backwards-compatible alias for `oidc_issuer_trimmed()`.
+    pub fn rauthy_issuer_trimmed(&self) -> &str {
+        self.oidc.issuer_trimmed()
+    }
+
+    /// Backwards-compatible alias for `oidc.public_host()`.
+    pub fn rauthy_public_host(&self) -> Result<String> {
+        self.oidc.public_host()
     }
 
     /// Canonical browser origins without default ports (used by `tower-http` CORS).
@@ -295,6 +606,312 @@ impl AuthConfig {
     pub fn find_client(&self, client_id: &str) -> Option<&OAuthClientConfig> {
         self.clients.iter().find(|c| c.client_id == client_id)
     }
+}
+
+fn validate_and_build_oidc_provider(
+    raw: RawOidcProviderConfig,
+    label: &str,
+    require_explicit_id: bool,
+) -> Result<OidcProviderConfig> {
+    let raw_id = match raw.id {
+        Some(id) => id,
+        None if require_explicit_id => {
+            bail!("{label}.id is required when configuring multiple OIDC providers");
+        }
+        None => DEFAULT_OIDC_PROVIDER_ID.to_string(),
+    };
+    let id = OidcProviderId::try_new(&raw_id)
+        .with_context(|| format!("invalid {label}.id: {raw_id:?}"))?;
+
+    let canonical_issuer = OidcIssuer::try_new(&raw.issuer)
+        .with_context(|| format!("invalid {label}.issuer: {}", raw.issuer))?;
+    let issuer = canonical_issuer.into_inner();
+
+    let internal_url = match raw.internal_url {
+        Some(raw_internal) => {
+            let trimmed = raw_internal.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                let parsed = Url::parse(trimmed)
+                    .with_context(|| format!("invalid {label}.internal_url: {trimmed}"))?;
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                    bail!("{label}.internal_url must be http(s) with a host: {trimmed}");
+                }
+                if !parsed.username().is_empty()
+                    || parsed.password().is_some()
+                    || parsed.query().is_some()
+                    || parsed.fragment().is_some()
+                    || (parsed.path() != "/" && !parsed.path().is_empty())
+                {
+                    bail!(
+                        "{label}.internal_url must be an origin (scheme + host[:port]) without path, userinfo, query, or fragment: {trimmed}"
+                    );
+                }
+                Some(trimmed.trim_end_matches('/').to_string())
+            }
+        }
+        None => None,
+    };
+
+    let client_id = raw.client_id.trim().to_string();
+    if client_id.is_empty() {
+        bail!("{label}.client_id must not be empty");
+    }
+
+    let client_secret_env = match raw.client_secret_env {
+        Some(raw_env) => {
+            let trimmed = raw_env.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                if trimmed.len() > 128
+                    || !trimmed
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+                    || !trimmed
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    bail!(
+                        "invalid {label}.client_secret_env {trimmed:?}: must be an ASCII environment variable name (not a secret value)"
+                    );
+                }
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+
+    let mut normalized_scopes = Vec::with_capacity(raw.scopes.len());
+    let mut seen_scopes = HashSet::new();
+    for scope in &raw.scopes {
+        let trimmed = scope.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 64
+            || !trimmed
+                .bytes()
+                .all(|b| (0x21..=0x7E).contains(&b) && b != b'"' && b != b'\\')
+        {
+            bail!("invalid {label}.scopes entry: {scope:?}");
+        }
+        if seen_scopes.insert(trimmed.to_string()) {
+            normalized_scopes.push(trimmed.to_string());
+        }
+    }
+    if !normalized_scopes.iter().any(|s| s == "openid") {
+        bail!("{label}.scopes must include \"openid\"");
+    }
+
+    let trimmed_display = raw.display_name.trim().to_string();
+    if trimmed_display.len() > 64 || trimmed_display.chars().any(char::is_control) {
+        bail!("{label}.display_name must be <= 64 chars without control characters");
+    }
+    let display_name = if trimmed_display.is_empty() {
+        default_oidc_display_name()
+    } else {
+        trimmed_display
+    };
+
+    let mut auto_provision_circles = Vec::with_capacity(raw.auto_provision_circles.len());
+    let mut seen_circles = HashSet::new();
+    for raw_circle in &raw.auto_provision_circles {
+        let circle = CircleName::try_new(raw_circle).with_context(|| {
+            format!("invalid {label}.auto_provision_circles entry: {raw_circle:?}")
+        })?;
+        if seen_circles.insert(circle.clone()) {
+            auto_provision_circles.push(circle);
+        }
+    }
+
+    let mut allowed_emails = Vec::with_capacity(raw.allowed_emails.len());
+    let mut seen_emails = HashSet::new();
+    for raw_email in &raw.allowed_emails {
+        let email = AllowedEmail::try_new(raw_email)
+            .with_context(|| format!("invalid {label}.allowed_emails entry: {raw_email:?}"))?;
+        if seen_emails.insert(email.clone()) {
+            allowed_emails.push(email);
+        }
+    }
+
+    let mut allowed_email_domains = Vec::with_capacity(raw.allowed_email_domains.len());
+    let mut seen_domains = HashSet::new();
+    for raw_domain in &raw.allowed_email_domains {
+        let domain = EmailDomain::try_new(raw_domain).with_context(|| {
+            format!("invalid {label}.allowed_email_domains entry: {raw_domain:?}")
+        })?;
+        if seen_domains.insert(domain.clone()) {
+            allowed_email_domains.push(domain);
+        }
+    }
+
+    let provider = OidcProviderConfig {
+        id,
+        issuer,
+        internal_url,
+        client_id,
+        client_secret_env,
+        scopes: normalized_scopes,
+        forward_public_host: raw.forward_public_host,
+        display_name,
+        auto_provision: raw.auto_provision,
+        auto_provision_vault: raw.auto_provision_vault,
+        auto_provision_circles,
+        allowed_emails,
+        allowed_email_domains,
+        require_email_verified: raw.require_email_verified,
+    };
+    let _ = provider.public_host()?;
+    Ok(provider)
+}
+
+fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
+    let has_legacy = raw.rauthy_public_issuer.is_some()
+        || raw.rauthy_internal_url.is_some()
+        || raw.rauthy_client_id.is_some();
+
+    let oidc_providers = match (raw.oidc, has_legacy) {
+        (Some(_), true) => {
+            bail!(
+                "conflicting OIDC configuration: [auth.oidc] cannot be combined with deprecated [auth].rauthy_* fields"
+            );
+        }
+        (Some(section), false) => {
+            if let Some(raw_providers) = section.providers.clone() {
+                if section.has_top_level_fields() {
+                    bail!(
+                        "conflicting OIDC configuration: [[auth.oidc.providers]] cannot be combined with top-level [auth.oidc] fields"
+                    );
+                }
+                if raw_providers.is_empty() {
+                    bail!("[[auth.oidc.providers]] must configure at least one OIDC provider");
+                }
+                let require_explicit_id = raw_providers.len() > 1;
+                let mut resolved = Vec::with_capacity(raw_providers.len());
+                for (idx, raw_provider) in raw_providers.into_iter().enumerate() {
+                    let label = format!("auth.oidc.providers[{idx}]");
+                    resolved.push(validate_and_build_oidc_provider(
+                        raw_provider,
+                        &label,
+                        require_explicit_id,
+                    )?);
+                }
+                resolved
+            } else {
+                let Some(issuer) = section.issuer else {
+                    bail!("missing [auth.oidc].issuer (or configure [[auth.oidc.providers]])");
+                };
+                let single_raw = RawOidcProviderConfig {
+                    id: section.id,
+                    issuer,
+                    internal_url: section.internal_url,
+                    client_id: section.client_id.unwrap_or_else(default_oidc_client_id),
+                    client_secret_env: section.client_secret_env,
+                    scopes: section.scopes.unwrap_or_else(default_oidc_scopes),
+                    forward_public_host: section.forward_public_host.unwrap_or(false),
+                    display_name: section
+                        .display_name
+                        .unwrap_or_else(default_oidc_display_name),
+                    auto_provision: section.auto_provision.unwrap_or(false),
+                    auto_provision_vault: section.auto_provision_vault.unwrap_or(false),
+                    auto_provision_circles: section.auto_provision_circles.unwrap_or_default(),
+                    allowed_emails: section.allowed_emails.unwrap_or_default(),
+                    allowed_email_domains: section.allowed_email_domains.unwrap_or_default(),
+                    require_email_verified: section.require_email_verified.unwrap_or(true),
+                };
+                vec![validate_and_build_oidc_provider(
+                    single_raw,
+                    "auth.oidc",
+                    false,
+                )?]
+            }
+        }
+        (None, true) => {
+            let Some(issuer) = raw.rauthy_public_issuer else {
+                bail!("missing auth.rauthy_public_issuer (or migrate to [auth.oidc].issuer)");
+            };
+            let internal_url = raw
+                .rauthy_internal_url
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|s| match Url::parse(&s) {
+                    // Legacy v2026.12.15 configs commonly wrote `http://127.0.0.1:8085/auth/v1`;
+                    // strip any legacy path to its origin while keeping new [auth.oidc].internal_url strict.
+                    Ok(mut parsed)
+                        if matches!(parsed.scheme(), "http" | "https")
+                            && parsed.host_str().is_some()
+                            && parsed.username().is_empty()
+                            && parsed.password().is_none()
+                            && parsed.query().is_none()
+                            && parsed.fragment().is_none() =>
+                    {
+                        parsed.set_path("");
+                        parsed.as_str().trim_end_matches('/').to_string()
+                    }
+                    _ => s,
+                });
+            let forward_public_host = internal_url.is_some();
+            tracing::warn!(
+                "deprecated [auth].rauthy_* configuration fields detected; migrate to [auth.oidc]"
+            );
+            let legacy_raw = RawOidcProviderConfig {
+                id: Some(DEFAULT_OIDC_PROVIDER_ID.to_string()),
+                issuer,
+                internal_url,
+                client_id: raw.rauthy_client_id.unwrap_or_else(default_oidc_client_id),
+                client_secret_env: None,
+                scopes: default_oidc_scopes(),
+                forward_public_host,
+                display_name: default_oidc_display_name(),
+                auto_provision: false,
+                auto_provision_vault: false,
+                auto_provision_circles: Vec::new(),
+                allowed_emails: Vec::new(),
+                allowed_email_domains: Vec::new(),
+                require_email_verified: true,
+            };
+            vec![validate_and_build_oidc_provider(
+                legacy_raw,
+                "auth.oidc",
+                false,
+            )?]
+        }
+        (None, false) => {
+            bail!(
+                "missing [auth.oidc] configuration (set [auth.oidc].issuer or [[auth.oidc.providers]])"
+            );
+        }
+    };
+
+    // Enforce unique provider IDs and unique canonical issuers across all configured providers.
+    let mut seen_ids = HashSet::with_capacity(oidc_providers.len());
+    let mut seen_issuers = HashSet::with_capacity(oidc_providers.len());
+    for provider in &oidc_providers {
+        if !seen_ids.insert(provider.id.clone()) {
+            bail!("duplicate OIDC provider id: {}", provider.id);
+        }
+        if !seen_issuers.insert(provider.issuer_trimmed().to_string()) {
+            bail!(
+                "duplicate OIDC provider issuer: {}",
+                provider.issuer_trimmed()
+            );
+        }
+    }
+
+    let oidc = oidc_providers[0].clone();
+    Ok(AuthConfig {
+        oidc,
+        oidc_providers,
+        access_token_ttl_secs: raw.access_token_ttl_secs,
+        refresh_token_ttl_secs: raw.refresh_token_ttl_secs,
+        dcr_enabled: raw.dcr_enabled,
+        dcr_allowed_redirect_uris: raw.dcr_allowed_redirect_uris,
+        allowed_origins: raw.allowed_origins,
+        extra_allowed_origins: raw.extra_allowed_origins,
+        extra_dcr_hosts: raw.extra_dcr_hosts,
+        clients: raw.clients,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -394,22 +1011,79 @@ impl Default for SourcesConfig {
 }
 
 impl Config {
+    /// Load configuration and runtime secrets in strictly read-only mode (never auto-generates keys).
     pub fn load_from_env() -> Result<Self> {
+        Self::load_from_env_with_keygen(false)
+    }
+
+    /// Load `mcp.toml` FIRST (so `server.state_dir` is known), then load runtime secrets.
+    /// When `LIFECONTEXT_OAUTH_SIGNING_KEY(_FILE)` is unset:
+    /// - `allow_autogenerate = true` (`serve`): atomically generates and persists a `0600` PKCS#8
+    ///   Ed25519 signing key at `<state_dir>/oauth_ed25519.pem` if absent.
+    /// - `allow_autogenerate = false` (`doctor` / read-only CLIs): reads an existing key if present
+    ///   or reports a clear error without touching disk.
+    pub fn load_from_env_with_keygen(allow_autogenerate: bool) -> Result<Self> {
         let config_path = std::env::var("LIFECONTEXT_MCP_CONFIG")
             .unwrap_or_else(|_| "/etc/lifecontext/mcp.toml".to_string());
         let toml_str = fs::read_to_string(&config_path)
             .with_context(|| format!("failed to read config file {config_path}"))?;
-        let secrets = RuntimeSecrets::load_from_env()?;
-        Self::from_toml_and_secrets(&toml_str, secrets)
+        let mut raw: RawConfig = toml::from_str(&toml_str).context("failed to parse mcp.toml")?;
+        if let Ok(state_dir) = std::env::var("LIFECONTEXT_STATE_DIR")
+            && !state_dir.trim().is_empty()
+        {
+            raw.server.state_dir = PathBuf::from(state_dir.trim());
+        }
+        let auth = resolve_raw_auth(raw.auth)?;
+        let secrets = RuntimeSecrets::load_from_env_for_state_dir_and_providers(
+            &raw.server.state_dir,
+            allow_autogenerate,
+            &auth.oidc_providers,
+        )?;
+        Self::from_parts(raw.server, auth, raw.files, raw.sources, raw.admin, secrets)
     }
 
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
         let raw: RawConfig = toml::from_str(toml_str).context("failed to parse mcp.toml")?;
+        Self::from_raw_and_secrets(raw, secrets)
+    }
+
+    fn from_raw_and_secrets(raw: RawConfig, secrets: RuntimeSecrets) -> Result<Self> {
+        let auth = resolve_raw_auth(raw.auth)?;
+        Self::from_parts(raw.server, auth, raw.files, raw.sources, raw.admin, secrets)
+    }
+
+    fn from_parts(
+        server: ServerConfig,
+        auth: AuthConfig,
+        files: FilesConfig,
+        sources: SourcesConfig,
+        admin: AdminConfig,
+        mut secrets: RuntimeSecrets,
+    ) -> Result<Self> {
+        if auth.oidc_providers.len() > 1 {
+            // Never allow an unscoped single-provider secret to leak across multiple providers.
+            secrets.oidc_client_secret = None;
+            secrets.oidc_client_secret_path = None;
+        } else if auth.oidc_providers.len() == 1
+            && secrets.oidc_client_secrets.is_empty()
+            && let Some(ref secret) = secrets.oidc_client_secret
+        {
+            let provider_id = auth.oidc_providers[0].id.to_string();
+            secrets
+                .oidc_client_secrets
+                .insert(provider_id.clone(), secret.clone());
+            if let Some(ref path) = secrets.oidc_client_secret_path {
+                secrets
+                    .oidc_client_secret_paths
+                    .insert(provider_id, path.clone());
+            }
+        }
         let mut cfg = Self {
-            server: raw.server,
-            auth: raw.auth,
-            files: raw.files,
-            sources: raw.sources,
+            server,
+            auth,
+            files,
+            sources,
+            admin,
             secrets,
         };
         cfg.validate_and_normalize()?;
@@ -453,33 +1127,6 @@ impl Config {
             );
         }
 
-        // Validate Rauthy URLs
-        let _ = self.auth.rauthy_public_host()?;
-        self.auth.rauthy_public_issuer = self
-            .auth
-            .rauthy_public_issuer
-            .trim_end_matches('/')
-            .to_string();
-        let internal_url = Url::parse(&self.auth.rauthy_internal_url).with_context(|| {
-            format!(
-                "invalid auth.rauthy_internal_url: {}",
-                self.auth.rauthy_internal_url
-            )
-        })?;
-        if !matches!(internal_url.scheme(), "http" | "https") || internal_url.host_str().is_none() {
-            bail!(
-                "auth.rauthy_internal_url must be http(s) with a host: {}",
-                self.auth.rauthy_internal_url
-            );
-        }
-        self.auth.rauthy_internal_url = self
-            .auth
-            .rauthy_internal_url
-            .trim_end_matches('/')
-            .to_string();
-        if self.auth.rauthy_client_id.trim().is_empty() {
-            bail!("auth.rauthy_client_id must not be empty");
-        }
         if !(60..=3600).contains(&self.auth.access_token_ttl_secs) {
             bail!("auth.access_token_ttl_secs must be between 60 and 3600");
         }
@@ -634,6 +1281,17 @@ impl Config {
             check_private_key_file_mode(key_path, "signing key file")?;
         }
 
+        #[cfg(unix)]
+        if let Some(ref secret_path) = self.secrets.oidc_client_secret_path {
+            check_private_key_file_mode(secret_path, "OIDC client secret file")?;
+        }
+
+        #[cfg(unix)]
+        for (provider_id, secret_path) in &self.secrets.oidc_client_secret_paths {
+            let label = format!("OIDC client secret file for provider {provider_id:?}");
+            check_private_key_file_mode(secret_path, &label)?;
+        }
+
         if self.sources.enabled {
             let key = self.secrets.parse_sources_key()?;
             if key.is_none() {
@@ -697,19 +1355,77 @@ fn ensure_private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Strip `sslrootcert=system` (used by `libpq`) so the exact same DSN works in `sqlx` + `rustls-webpki`.
+/// Normalize a PostgreSQL DSN so the same connection string works in both `libpq`/`psql` and
+/// `sqlx`:
+/// 1. Strips `sslrootcert=system` (used by `libpq`, rejected by `sqlx` + `rustls-webpki`).
+/// 2. Rewrites Unix-socket peer URLs of the form `postgres(ql)://<user>[:<pass>]@/<db>?...host=/...`
+///    into `postgres(ql):///<db>?user=<user>&...` because `url::Url` rejects userinfo with an empty host.
 pub fn normalize_database_url(raw: &str) -> String {
     let Some((base, query)) = raw.split_once('?') else {
         return raw.to_string();
     };
-    let kept: Vec<&str> = query
+
+    let mut kept: Vec<String> = query
         .split('&')
         .filter(|kv| *kv != "sslrootcert=system" && !kv.is_empty())
+        .map(ToOwned::to_owned)
         .collect();
-    if kept.is_empty() {
-        base.to_string()
+
+    let has_unix_socket_host = kept.iter().any(|kv| {
+        kv.strip_prefix("host=")
+            .is_some_and(|v| v.starts_with('/') || v.starts_with("%2F") || v.starts_with("%2f"))
+    });
+
+    let rewritten_base = if has_unix_socket_host {
+        let scheme_split = base
+            .strip_prefix("postgresql://")
+            .map(|rest| ("postgresql://", rest))
+            .or_else(|| {
+                base.strip_prefix("postgres://")
+                    .map(|rest| ("postgres://", rest))
+            });
+        if let Some((scheme, rest)) = scheme_split
+            && let Some(slash_idx) = rest.find('/')
+        {
+            let authority = &rest[..slash_idx];
+            let path = &rest[slash_idx..];
+            if let Some(userinfo) = authority.strip_suffix('@')
+                && !userinfo.is_empty()
+            {
+                let (user, pass) = match userinfo.split_once(':') {
+                    Some((u, p)) => (u, Some(p)),
+                    None => (userinfo, None),
+                };
+                let mut prefix = Vec::new();
+                if !user.is_empty() && !kept.iter().any(|kv| kv.starts_with("user=")) {
+                    prefix.push(format!("user={user}"));
+                }
+                if let Some(p) = pass
+                    && !p.is_empty()
+                    && !kept.iter().any(|kv| kv.starts_with("password="))
+                {
+                    prefix.push(format!("password={p}"));
+                }
+                if !prefix.is_empty() {
+                    prefix.extend(kept);
+                    kept = prefix;
+                }
+                Some(format!("{scheme}{path}"))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
     } else {
-        format!("{base}?{}", kept.join("&"))
+        None
+    };
+
+    let final_base = rewritten_base.as_deref().unwrap_or(base);
+    if kept.is_empty() {
+        final_base.to_string()
+    } else {
+        format!("{final_base}?{}", kept.join("&"))
     }
 }
 
@@ -795,6 +1511,107 @@ fn load_env_or_file(var_name: &str, file_var_name: &str) -> Result<String> {
     bail!("neither {file_var_name} nor {var_name} is set")
 }
 
+fn env_var_non_empty(var_name: &str) -> bool {
+    std::env::var(var_name)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
+fn load_optional_var_or_file_with<F, R>(
+    var_name: &str,
+    file_var_name: &str,
+    lookup_var: &F,
+    read_file: &R,
+) -> Result<(Option<SecretString>, Option<PathBuf>)>
+where
+    F: Fn(&str) -> Option<String>,
+    R: Fn(&str) -> io::Result<String>,
+{
+    if let Some(path) = lookup_var(file_var_name)
+        && !path.trim().is_empty()
+    {
+        let path = path.trim();
+        let contents =
+            read_file(path).with_context(|| format!("failed to read {file_var_name} at {path}"))?;
+        let trimmed = contents.trim().to_string();
+        if trimmed.is_empty() {
+            bail!("{file_var_name} at {path} is empty");
+        }
+        return Ok((Some(SecretString::from(trimmed)), Some(PathBuf::from(path))));
+    }
+    if let Some(val) = lookup_var(var_name)
+        && !val.trim().is_empty()
+    {
+        return Ok((Some(SecretString::from(val.trim().to_string())), None));
+    }
+    Ok((None, None))
+}
+
+fn resolve_unscoped_oidc_secret<F, R>(
+    lookup_var: F,
+    read_file: R,
+) -> Result<(Option<SecretString>, Option<PathBuf>)>
+where
+    F: Fn(&str) -> Option<String>,
+    R: Fn(&str) -> io::Result<String>,
+{
+    let primary = load_optional_var_or_file_with(
+        "LIFECONTEXT_OIDC_CLIENT_SECRET",
+        "LIFECONTEXT_OIDC_CLIENT_SECRET_FILE",
+        &lookup_var,
+        &read_file,
+    )?;
+    if primary.0.is_some() {
+        return Ok(primary);
+    }
+    load_optional_var_or_file_with(
+        "LIFECONTEXT_RAUTHY_CLIENT_SECRET",
+        "LIFECONTEXT_RAUTHY_CLIENT_SECRET_FILE",
+        &lookup_var,
+        &read_file,
+    )
+}
+
+fn resolve_provider_client_secret<F, R>(
+    provider: &OidcProviderConfig,
+    single_provider: bool,
+    lookup_var: F,
+    read_file: R,
+) -> Result<(Option<SecretString>, Option<PathBuf>)>
+where
+    F: Fn(&str) -> Option<String>,
+    R: Fn(&str) -> io::Result<String>,
+{
+    if let Some(ref env_name) = provider.client_secret_env {
+        let file_env_name = format!("{env_name}_FILE");
+        let res =
+            load_optional_var_or_file_with(env_name, &file_env_name, &lookup_var, &read_file)?;
+        if res.0.is_none() {
+            tracing::warn!(
+                provider_id = %provider.id,
+                env_var = %env_name,
+                "configured client_secret_env is unset; provider will operate as a public OIDC client"
+            );
+        }
+        return Ok(res);
+    }
+
+    let suffix = provider.id.env_suffix();
+    let scoped_var = format!("LIFECONTEXT_OIDC_CLIENT_SECRET_{suffix}");
+    let scoped_file_var = format!("{scoped_var}_FILE");
+    let scoped =
+        load_optional_var_or_file_with(&scoped_var, &scoped_file_var, &lookup_var, &read_file)?;
+    if scoped.0.is_some() {
+        return Ok(scoped);
+    }
+
+    if single_provider {
+        return resolve_unscoped_oidc_secret(lookup_var, read_file);
+    }
+
+    Ok((None, None))
+}
+
 fn load_optional_env_or_file(var_name: &str, file_var_name: &str) -> Result<Option<String>> {
     if let Ok(path) = std::env::var(file_var_name)
         && !path.trim().is_empty()
@@ -816,9 +1633,233 @@ fn load_optional_env_or_file(var_name: &str, file_var_name: &str) -> Result<Opti
     Ok(None)
 }
 
+/// RFC 8410 ASN.1 DER prefix for Ed25519 PKCS#8 v1 PrivateKeyInfo (16 bytes + 32-byte seed).
+const ED25519_PKCS8_PREFIX: [u8; 16] = [
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+];
+
+fn generate_ed25519_pkcs8_pem() -> Result<Zeroizing<String>> {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rand::rng().fill_bytes(&mut *seed);
+    let mut der = Zeroizing::new([0u8; 48]);
+    der[..16].copy_from_slice(&ED25519_PKCS8_PREFIX);
+    der[16..].copy_from_slice(&*seed);
+    let b64 = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(*der));
+    let pem = Zeroizing::new(format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        b64.as_str()
+    ));
+    let _ = ed25519_dalek::SigningKey::from_pkcs8_pem(&pem)
+        .context("internal error: generated Ed25519 PKCS#8 PEM failed validation")?;
+    Ok(pem)
+}
+
+fn is_readonly_or_permission_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+/// Resolve `<state_dir>/oauth_ed25519.pem`, optionally auto-generating it atomically with `0600`
+/// permissions when `allow_autogenerate` is `true` (`serve`). When `allow_autogenerate` is `false`
+/// (`doctor`), this function is strictly read-only and never touches disk.
+pub fn resolve_or_generate_signing_key(
+    state_dir: &Path,
+    allow_autogenerate: bool,
+) -> Result<(String, PathBuf)> {
+    let key_path = state_dir.join("oauth_ed25519.pem");
+    match fs::read_to_string(&key_path) {
+        Ok(contents) => {
+            let trimmed = contents.trim().to_string();
+            if trimmed.is_empty() {
+                bail!("OAuth signing key file at {} is empty", key_path.display());
+            }
+            return Ok((trimmed, key_path));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!("failed to read OAuth signing key at {}", key_path.display())
+            });
+        }
+    }
+
+    if !allow_autogenerate {
+        bail!(
+            "OAuth signing key not found at {} (and neither LIFECONTEXT_OAUTH_SIGNING_KEY_FILE nor LIFECONTEXT_OAUTH_SIGNING_KEY is set). Start `lifecontext-mcp serve` once to auto-generate it, or provide LIFECONTEXT_OAUTH_SIGNING_KEY_FILE.",
+            key_path.display()
+        );
+    }
+
+    if let Err(err) = fs::create_dir_all(state_dir) {
+        if is_readonly_or_permission_error(&err) {
+            bail!(
+                "cannot create server.state_dir {} ({err}): mount a writable state_dir or set LIFECONTEXT_OAUTH_SIGNING_KEY_FILE",
+                state_dir.display()
+            );
+        }
+        return Err(err)
+            .with_context(|| format!("failed to create server.state_dir {}", state_dir.display()));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = fs::metadata(state_dir)
+            .with_context(|| format!("failed to stat server.state_dir {}", state_dir.display()))?;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0
+            && let Err(err) = fs::set_permissions(state_dir, fs::Permissions::from_mode(0o700))
+        {
+            if is_readonly_or_permission_error(&err) {
+                bail!(
+                    "cannot set mode 0700 on server.state_dir {} ({err}): mount a writable state_dir owned by the service user or set LIFECONTEXT_OAUTH_SIGNING_KEY_FILE",
+                    state_dir.display()
+                );
+            }
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to set mode 0700 on server.state_dir {}",
+                    state_dir.display()
+                )
+            });
+        }
+    }
+
+    let pem = generate_ed25519_pkcs8_pem()?;
+    let mut suffix_bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut suffix_bytes);
+    let suffix = u128::from_le_bytes(suffix_bytes);
+    let tmp_path = state_dir.join(format!(
+        ".oauth-signing-key.{}.{suffix:032x}.tmp",
+        std::process::id()
+    ));
+    let mut open_opts = OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+
+    let mut tmp_file = match open_opts.open(&tmp_path) {
+        Ok(file) => file,
+        Err(err) if is_readonly_or_permission_error(&err) => {
+            bail!(
+                "cannot create auto-generated OAuth signing key at {} ({err}): mount a writable server.state_dir or set LIFECONTEXT_OAUTH_SIGNING_KEY_FILE",
+                key_path.display()
+            );
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to create temporary OAuth signing key file at {}",
+                    tmp_path.display()
+                )
+            });
+        }
+    };
+
+    let write_res = tmp_file
+        .write_all(pem.as_bytes())
+        .and_then(|()| tmp_file.sync_all());
+    drop(tmp_file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        if is_readonly_or_permission_error(&err) {
+            bail!(
+                "cannot write auto-generated OAuth signing key to {} ({err}): mount a writable server.state_dir or set LIFECONTEXT_OAUTH_SIGNING_KEY_FILE",
+                key_path.display()
+            );
+        }
+        return Err(err).with_context(|| {
+            format!(
+                "failed writing auto-generated OAuth signing key to {}",
+                key_path.display()
+            )
+        });
+    }
+
+    let link_res = fs::hard_link(&tmp_path, &key_path);
+    let _ = fs::remove_file(&tmp_path);
+
+    match link_res {
+        Ok(()) => {
+            tracing::info!(
+                path = %key_path.display(),
+                "auto-generated 0600 Ed25519 OAuth signing key"
+            );
+            Ok((pem.trim().to_string(), key_path))
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            let contents = fs::read_to_string(&key_path).with_context(|| {
+                format!(
+                    "failed to read concurrently created OAuth signing key at {}",
+                    key_path.display()
+                )
+            })?;
+            let trimmed = contents.trim().to_string();
+            if trimmed.is_empty() {
+                bail!("OAuth signing key file at {} is empty", key_path.display());
+            }
+            Ok((trimmed, key_path))
+        }
+        Err(err) if is_readonly_or_permission_error(&err) => {
+            bail!(
+                "cannot create auto-generated OAuth signing key at {} ({err}): mount a writable server.state_dir or set LIFECONTEXT_OAUTH_SIGNING_KEY_FILE",
+                key_path.display()
+            );
+        }
+        Err(err) => Err(err).with_context(|| {
+            format!(
+                "failed to publish auto-generated OAuth signing key at {}",
+                key_path.display()
+            )
+        }),
+    }
+}
+
+fn deserialize_oidc_scopes<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ScopesInput {
+        SpaceSeparated(String),
+        List(Vec<String>),
+    }
+
+    match ScopesInput::deserialize(deserializer)? {
+        ScopesInput::SpaceSeparated(s) => Ok(s.split_whitespace().map(str::to_string).collect()),
+        ScopesInput::List(list) => Ok(list),
+    }
+}
+
+fn deserialize_opt_oidc_scopes<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ScopesInput {
+        SpaceSeparated(String),
+        List(Vec<String>),
+    }
+
+    Option::<ScopesInput>::deserialize(deserializer).map(|opt| {
+        opt.map(|val| match val {
+            ScopesInput::SpaceSeparated(s) => s.split_whitespace().map(str::to_string).collect(),
+            ScopesInput::List(list) => list,
+        })
+    })
+}
+
 /// Parse a 32-byte key from either 64 ASCII hex chars or standard/URL-safe base64.
 pub fn parse_32_byte_key(raw: &str) -> Result<Zeroizing<[u8; 32]>> {
-    use base64::Engine as _;
     let trimmed = raw.trim();
     if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
         let mut out = Zeroizing::new([0u8; 32]);
@@ -845,15 +1886,6 @@ pub fn parse_32_byte_key(raw: &str) -> Result<Zeroizing<[u8; 32]>> {
     bail!("key must be 64 hex characters or base64-encoded 32 bytes")
 }
 
-fn is_loopback_url(url: &Url) -> bool {
-    match url.host() {
-        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
-}
-
 fn default_sources_poll_tick_secs() -> u64 {
     30
 }
@@ -875,6 +1907,9 @@ fn default_sources_session_ttl_secs() -> u64 {
 
 fn default_bind_addr() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 8090))
+}
+fn default_state_dir() -> PathBuf {
+    PathBuf::from("/var/lib/lifecontext")
 }
 fn default_db_max_connections() -> u32 {
     8
@@ -903,8 +1938,18 @@ fn default_file_request_timeout_secs() -> u64 {
 fn default_true() -> bool {
     true
 }
-fn default_rauthy_client_id() -> String {
+fn default_oidc_client_id() -> String {
     "lifecontext-mcp".to_string()
+}
+fn default_oidc_scopes() -> Vec<String> {
+    vec![
+        "openid".to_string(),
+        "profile".to_string(),
+        "email".to_string(),
+    ]
+}
+fn default_oidc_display_name() -> String {
+    "SSO".to_string()
 }
 fn default_allowed_origins() -> Vec<String> {
     DEFAULT_ALLOWED_ORIGINS
@@ -957,6 +2002,11 @@ mod tests {
     #[case::rejects_postgres("postgres", false)]
     #[case::rejects_context("context", false)]
     #[case::rejects_proxy_role("lifecontext_mcp", false)]
+    #[case::rejects_static_user_role("lifecontext_user", false)]
+    #[case::rejects_static_vault_role("lifecontext_vault", false)]
+    #[case::rejects_static_app_role("lifecontext_app", false)]
+    #[case::rejects_public_role("public", false)]
+    #[case::rejects_pg_prefix("pg_monitor", false)]
     #[case::rejects_space_prefix("space_family", false)]
     #[case::rejects_uppercase("Alice", false)]
     #[case::rejects_hyphen("alice-1", false)]
@@ -1032,6 +2082,10 @@ mod tests {
             ),
             oauth_signing_key_pem: SecretString::from(pem),
             oauth_signing_key_path: None,
+            oidc_client_secret: None,
+            oidc_client_secret_path: None,
+            oidc_client_secrets: HashMap::new(),
+            oidc_client_secret_paths: HashMap::new(),
             sources_key: None,
             sources_key_path: None,
         }
@@ -1077,7 +2131,10 @@ rauthy_internal_url = "http://127.0.0.1:8085"
             cfg.server.bind_addr,
             SocketAddr::from(([127, 0, 0, 1], 8090))
         );
-        assert_eq!(cfg.auth.rauthy_client_id, "lifecontext-mcp");
+        assert_eq!(cfg.auth.oidc.client_id, "lifecontext-mcp");
+        assert!(cfg.auth.oidc.forward_public_host);
+        assert_eq!(cfg.server.state_dir, PathBuf::from("/var/lib/lifecontext"));
+        assert!(cfg.admin.web_ui_enabled);
         assert!(cfg.auth.clients.is_empty());
         assert_eq!(
             cfg.auth.allowed_origins.len(),
@@ -1277,12 +2334,558 @@ blob_dir = "{}"
                 .contains(&"https://new-ai.example".to_string())
         );
 
+        let multi_toml = fs::read_to_string(deploy_dir.join("config/multi-provider.toml.example"))?;
+        let multi = Config::from_toml_and_secrets(&multi_toml, minimal_secrets())?;
+        assert_eq!(multi.auth.oidc_providers().len(), 2);
+        assert_eq!(multi.auth.oidc_providers()[0].id.as_str(), "google");
+        assert!(multi.auth.oidc_providers()[0].auto_provision);
+        assert_eq!(multi.auth.oidc_providers()[1].id.as_str(), "pocketid");
+        assert!(!multi.auth.oidc_providers()[1].auto_provision);
+
         let rauthy_json = fs::read_to_string(deploy_dir.join("idp/rauthy-client.json.example"))?;
         let parsed: serde_json::Value = serde_json::from_str(&rauthy_json)?;
         assert_eq!(
             parsed["redirect_uris"][0],
             "https://ctx.example.com/oauth/callback"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn oidc_section_parses_defaults_and_rejects_legacy_conflict() -> anyhow::Result<()> {
+        let generic_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+state_dir = "/tmp/lc-state"
+
+[auth.oidc]
+issuer = "https://sso.example.com/realms/family/"
+internal_url = "http://keycloak:8080/"
+client_id = "lifecontext"
+scopes = "openid profile email groups"
+display_name = "Keycloak"
+
+[admin]
+web_ui_enabled = false
+"#;
+        let cfg = Config::from_toml_and_secrets(generic_toml, minimal_secrets())?;
+        assert_eq!(cfg.server.state_dir, PathBuf::from("/tmp/lc-state"));
+        assert_eq!(
+            cfg.auth.oidc.issuer_trimmed(),
+            "https://sso.example.com/realms/family"
+        );
+        assert_eq!(
+            cfg.auth.oidc.internal_url.as_deref(),
+            Some("http://keycloak:8080")
+        );
+        assert_eq!(cfg.auth.oidc.client_id, "lifecontext");
+        assert_eq!(cfg.auth.oidc.scopes_param(), "openid profile email groups");
+        assert!(!cfg.auth.oidc.forward_public_host);
+        assert_eq!(cfg.auth.oidc.display_name, "Keycloak");
+        assert!(!cfg.admin.web_ui_enabled);
+
+        // Array scopes form also works.
+        let array_scopes_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.oidc]
+issuer = "https://id.example.com"
+scopes = ["openid", "email", "openid"]
+"#;
+        let cfg_arr = Config::from_toml_and_secrets(array_scopes_toml, minimal_secrets())?;
+        assert_eq!(cfg_arr.auth.oidc.scopes, vec!["openid", "email"]);
+        assert_eq!(cfg_arr.auth.oidc.display_name, "SSO");
+        assert!(cfg_arr.auth.oidc.internal_url.is_none());
+
+        // Missing `openid` scope is rejected.
+        let missing_openid = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.oidc]
+issuer = "https://id.example.com"
+scopes = ["profile", "email"]
+"#;
+        assert!(Config::from_toml_and_secrets(missing_openid, minimal_secrets()).is_err());
+
+        // Non-loopback HTTP issuer is rejected.
+        let http_issuer = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.oidc]
+issuer = "http://id.example.com"
+"#;
+        assert!(Config::from_toml_and_secrets(http_issuer, minimal_secrets()).is_err());
+
+        // Simultaneous [auth.oidc] and deprecated [auth].rauthy_* fields are rejected.
+        let conflicting = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth]
+rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
+
+[auth.oidc]
+issuer = "https://id.example.com"
+"#;
+        let err = Config::from_toml_and_secrets(conflicting, minimal_secrets())
+            .err()
+            .context("expected conflict error")?;
+        assert!(
+            err.to_string().contains("conflicting OIDC configuration"),
+            "unexpected error: {err}"
+        );
+
+        // Non-root path on auth.oidc.internal_url is rejected.
+        let path_internal = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.oidc]
+issuer = "https://id.example.com/realms/home"
+internal_url = "http://keycloak:8080/realms/home"
+"#;
+        assert!(Config::from_toml_and_secrets(path_internal, minimal_secrets()).is_err());
+
+        // Secrets in TOML are rejected by deny_unknown_fields.
+        let secret_in_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.oidc]
+issuer = "https://id.example.com"
+client_secret = "never-in-toml"
+"#;
+        assert!(Config::from_toml_and_secrets(secret_in_toml, minimal_secrets()).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn auto_keygen_respects_serve_vs_doctor_and_permissions() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("lc-cfg-keygen-{}", uuid::Uuid::now_v7()));
+        let state_dir = dir.join("state");
+
+        // 1. doctor (allow_autogenerate = false) MUST fail cleanly without creating state_dir or key file.
+        let err = resolve_or_generate_signing_key(&state_dir, false)
+            .err()
+            .context("expected doctor read-only failure")?;
+        assert!(
+            err.to_string().contains("not found"),
+            "unexpected doctor error: {err}"
+        );
+        assert!(
+            !state_dir.exists(),
+            "doctor must never create state_dir on disk"
+        );
+
+        // 2. serve (allow_autogenerate = true) atomically creates 0700 state_dir + 0600 valid PKCS#8 Ed25519 key.
+        let (pem1, key_path) = resolve_or_generate_signing_key(&state_dir, true)?;
+        assert_eq!(key_path, state_dir.join("oauth_ed25519.pem"));
+        assert!(key_path.is_file());
+        let dir_mode = fs::metadata(&state_dir)?.permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let key_mode = fs::metadata(&key_path)?.permissions().mode() & 0o777;
+        assert_eq!(key_mode, 0o600);
+        let _parsed = ed25519_dalek::SigningKey::from_pkcs8_pem(&pem1)?;
+
+        // 3. Subsequent calls in both serve and doctor modes return the exact same key.
+        let (pem2, _) = resolve_or_generate_signing_key(&state_dir, true)?;
+        let (pem3, _) = resolve_or_generate_signing_key(&state_dir, false)?;
+        assert_eq!(pem1, pem2);
+        assert_eq!(pem1, pem3);
+
+        // 4. Read-only state_dir gives an actionable error mentioning state_dir & LIFECONTEXT_OAUTH_SIGNING_KEY_FILE.
+        let ro_dir = dir.join("readonly_state");
+        fs::create_dir_all(&ro_dir)?;
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500))?;
+        let ro_err = resolve_or_generate_signing_key(&ro_dir, true)
+            .err()
+            .context("expected error on read-only state_dir")?;
+        let ro_msg = ro_err.to_string();
+        assert!(
+            ro_msg.contains("LIFECONTEXT_OAUTH_SIGNING_KEY_FILE"),
+            "expected actionable hint in error: {ro_msg}"
+        );
+
+        let _ = fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700));
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn normalize_database_url_rewrites_unix_socket_peer_dsns() -> Result<()> {
+        assert_eq!(
+            normalize_database_url("postgresql://context@/context?host=/run/postgresql"),
+            "postgresql:///context?user=context&host=/run/postgresql"
+        );
+        assert_eq!(
+            normalize_database_url(
+                "postgres://lifecontext_mcp@/context?host=/run/postgresql&sslrootcert=system"
+            ),
+            "postgres:///context?user=lifecontext_mcp&host=/run/postgresql"
+        );
+        assert_eq!(
+            normalize_database_url("postgresql://alice@/context?host=%2Frun%2Fpostgresql"),
+            "postgresql:///context?user=alice&host=%2Frun%2Fpostgresql"
+        );
+        assert_eq!(
+            normalize_database_url("postgresql://alice:pw@/context?host=/var/run/postgresql"),
+            "postgresql:///context?user=alice&password=pw&host=/var/run/postgresql"
+        );
+        // Non-socket URLs and explicit TCP hosts stay untouched.
+        assert_eq!(
+            normalize_database_url("postgresql://context@localhost/context?host=/run/postgresql"),
+            "postgresql://context@localhost/context?host=/run/postgresql"
+        );
+        assert_eq!(
+            normalize_database_url("postgresql://context@/context"),
+            "postgresql://context@/context"
+        );
+        // Verify rewritten URL parses cleanly in sqlx PgConnectOptions (no `empty host`).
+        let rewritten =
+            normalize_database_url("postgresql://context@/context?host=/run/postgresql");
+        let opts: sqlx::postgres::PgConnectOptions = rewritten.parse()?;
+        assert_eq!(opts.get_username(), "context");
+        assert_eq!(opts.get_database(), Some("context"));
+        Ok(())
+    }
+
+    #[test]
+    fn single_and_multi_provider_oidc_config_validation_and_accessors() -> anyhow::Result<()> {
+        // 1. Legacy [auth].rauthy_* resolves to id="default", auto_provision=false.
+        let legacy_cfg = Config::from_toml_and_secrets(&base_toml(""), minimal_secrets())?;
+        assert_eq!(legacy_cfg.auth.oidc_providers().len(), 1);
+        assert_eq!(
+            legacy_cfg.auth.default_oidc_provider().id_str(),
+            DEFAULT_OIDC_PROVIDER_ID
+        );
+        assert!(!legacy_cfg.auth.default_oidc_provider().auto_provision);
+        assert!(
+            legacy_cfg
+                .auth
+                .default_oidc_provider()
+                .require_email_verified
+        );
+
+        // 2. Single [auth.oidc] supports optional id and JIT provisioning fields.
+        let single_jit_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.oidc]
+id = "Google-Work"
+issuer = "https://accounts.google.com/"
+client_id = "google-client"
+client_secret_env = "CUSTOM_GOOGLE_SECRET"
+display_name = "Google"
+auto_provision = true
+auto_provision_vault = true
+auto_provision_circles = ["Family", "family", "home-docs"]
+allowed_emails = ["Alice@Example.com", "alice@example.com"]
+allowed_email_domains = ["Corp.Example.COM"]
+require_email_verified = true
+"#;
+        let single_cfg = Config::from_toml_and_secrets(single_jit_toml, minimal_secrets())?;
+        let p = single_cfg.auth.default_oidc_provider();
+        assert_eq!(p.id_str(), "google-work");
+        assert_eq!(p.issuer_trimmed(), "https://accounts.google.com");
+        assert_eq!(p.client_secret_env.as_deref(), Some("CUSTOM_GOOGLE_SECRET"));
+        assert!(p.auto_provision);
+        assert!(p.auto_provision_vault);
+        assert_eq!(
+            p.auto_provision_circles
+                .iter()
+                .map(CircleName::as_str)
+                .collect::<Vec<_>>(),
+            vec!["family", "home-docs"]
+        );
+        assert_eq!(
+            p.allowed_emails
+                .iter()
+                .map(AllowedEmail::as_str)
+                .collect::<Vec<_>>(),
+            vec!["alice@example.com"]
+        );
+        assert_eq!(
+            p.allowed_email_domains
+                .iter()
+                .map(EmailDomain::as_str)
+                .collect::<Vec<_>>(),
+            vec!["corp.example.com"]
+        );
+        assert!(p.allows_auto_provision_email(Some("ALICE@example.com"), Some(true)));
+        assert!(p.allows_auto_provision_email(Some("bob@corp.example.com"), Some(true)));
+        assert!(!p.allows_auto_provision_email(Some("bob@corp.example.com"), Some(false)));
+        assert!(!p.allows_auto_provision_email(Some("bob@corp.example.com"), None));
+        assert!(!p.allows_auto_provision_email(Some("stranger@other.com"), Some(true)));
+
+        // 3. Multi-provider [[auth.oidc.providers]] with distinct policies & accessors.
+        let multi_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[[auth.oidc.providers]]
+id = "google"
+issuer = "https://accounts.google.com"
+client_id = "google-client"
+display_name = "Google"
+auto_provision = true
+allowed_email_domains = ["example.com"]
+
+[[auth.oidc.providers]]
+id = "pocket-id"
+issuer = "https://id.example.com/"
+internal_url = "http://pocket-id:1411"
+client_id = "pocket-client"
+display_name = "Pocket ID"
+auto_provision = false
+"#;
+        let multi_cfg = Config::from_toml_and_secrets(multi_toml, minimal_secrets())?;
+        assert_eq!(multi_cfg.auth.oidc_providers().len(), 2);
+        assert_eq!(multi_cfg.auth.default_oidc_provider().id_str(), "google");
+        assert_eq!(
+            multi_cfg
+                .auth
+                .oidc_provider("POCKET-ID")
+                .map(OidcProviderConfig::issuer_trimmed),
+            Some("https://id.example.com")
+        );
+        assert_eq!(
+            multi_cfg
+                .auth
+                .oidc_provider_by_issuer("https://id.example.com/")
+                .map(OidcProviderConfig::id_str),
+            Some("pocket-id")
+        );
+        assert!(multi_cfg.auth.oidc_provider("unknown").is_none());
+
+        // 4. Reject mixing top-level [auth.oidc] fields with [[auth.oidc.providers]].
+        let mixed_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.oidc]
+issuer = "https://id.example.com"
+
+[[auth.oidc.providers]]
+id = "google"
+issuer = "https://accounts.google.com"
+"#;
+        let err = Config::from_toml_and_secrets(mixed_toml, minimal_secrets())
+            .err()
+            .context("expected mixed OIDC config to fail")?;
+        assert!(
+            err.to_string().contains("conflicting OIDC configuration"),
+            "unexpected error: {err}"
+        );
+
+        // 5. Reject duplicate provider id (case-insensitive) and duplicate canonical issuer.
+        let dup_id_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[[auth.oidc.providers]]
+id = "google"
+issuer = "https://accounts.google.com"
+
+[[auth.oidc.providers]]
+id = "GOOGLE"
+issuer = "https://id.example.com"
+"#;
+        assert!(
+            Config::from_toml_and_secrets(dup_id_toml, minimal_secrets())
+                .err()
+                .is_some_and(|e| e.to_string().contains("duplicate OIDC provider id"))
+        );
+
+        let dup_issuer_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[[auth.oidc.providers]]
+id = "p1"
+issuer = "https://id.example.com/"
+
+[[auth.oidc.providers]]
+id = "p2"
+issuer = "https://id.example.com"
+"#;
+        assert!(
+            Config::from_toml_and_secrets(dup_issuer_toml, minimal_secrets())
+                .err()
+                .is_some_and(|e| e.to_string().contains("duplicate OIDC provider issuer"))
+        );
+
+        // 6. Reject invalid provider fields & client_secret in TOML.
+        for bad_toml in [
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.oidc]
+issuer = "https://id.example.com"
+auto_provision_circles = ["bad circle"]
+"#,
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.oidc]
+issuer = "https://id.example.com"
+allowed_emails = ["not-an-email"]
+"#,
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.oidc]
+issuer = "https://id.example.com"
+allowed_email_domains = ["@example.com"]
+"#,
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.oidc]
+issuer = "https://id.example.com"
+client_secret_env = "bad-env-name=secret"
+"#,
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[[auth.oidc.providers]]
+id = "google"
+issuer = "https://accounts.google.com"
+client_secret = "never-in-toml"
+"#,
+        ] {
+            assert!(
+                Config::from_toml_and_secrets(bad_toml, minimal_secrets()).is_err(),
+                "expected invalid config to fail:\n{bad_toml}"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn per_provider_client_secret_resolution_and_redaction() -> anyhow::Result<()> {
+        let multi_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[[auth.oidc.providers]]
+id = "google-work"
+issuer = "https://accounts.google.com"
+client_id = "google-client"
+
+[[auth.oidc.providers]]
+id = "custom"
+issuer = "https://custom.example.com"
+client_id = "custom-client"
+client_secret_env = "MY_CUSTOM_OIDC_SECRET"
+
+[[auth.oidc.providers]]
+id = "pocketid"
+issuer = "https://id.example.com"
+client_id = "pocket-client"
+"#;
+        let cfg = Config::from_toml_and_secrets(multi_toml, minimal_secrets())?;
+        let google = cfg.auth.oidc_provider("google-work").context("google")?;
+        let custom = cfg.auth.oidc_provider("custom").context("custom")?;
+        let pocket = cfg.auth.oidc_provider("pocketid").context("pocketid")?;
+
+        let env_map: HashMap<&str, &str> = HashMap::from([
+            ("LIFECONTEXT_OIDC_CLIENT_SECRET_GOOGLE_WORK", "google-sec"),
+            ("MY_CUSTOM_OIDC_SECRET_FILE", "/secrets/custom"),
+            ("LIFECONTEXT_OIDC_CLIENT_SECRET", "unscoped-sec"),
+            ("LIFECONTEXT_RAUTHY_CLIENT_SECRET", "legacy-rauthy-sec"),
+        ]);
+        let files: HashMap<&str, &str> = HashMap::from([("/secrets/custom", "custom-file-sec\n")]);
+
+        let lookup = |k: &str| env_map.get(k).map(|v| (*v).to_string());
+        let read_f = |p: &str| {
+            files
+                .get(p)
+                .map(|v| (*v).to_string())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
+        };
+
+        // Multi-provider mode: scoped env works, custom env_FILE works, unscoped fallback NEVER leaks to pocketid!
+        let (g_sec, g_path) = resolve_provider_client_secret(google, false, lookup, read_f)?;
+        assert_eq!(
+            g_sec.as_ref().map(ExposeSecret::expose_secret),
+            Some("google-sec")
+        );
+        assert!(g_path.is_none());
+
+        let (c_sec, c_path) = resolve_provider_client_secret(custom, false, lookup, read_f)?;
+        assert_eq!(
+            c_sec.as_ref().map(ExposeSecret::expose_secret),
+            Some("custom-file-sec")
+        );
+        assert_eq!(c_path, Some(PathBuf::from("/secrets/custom")));
+
+        let (p_sec, p_path) = resolve_provider_client_secret(pocket, false, lookup, read_f)?;
+        assert!(
+            p_sec.is_none(),
+            "unscoped secret must not leak in multi-provider mode"
+        );
+        assert!(p_path.is_none());
+
+        // Single-provider mode: falls back to LIFECONTEXT_OIDC_CLIENT_SECRET, then LIFECONTEXT_RAUTHY_CLIENT_SECRET.
+        let (p_single_sec, _) = resolve_provider_client_secret(pocket, true, lookup, read_f)?;
+        assert_eq!(
+            p_single_sec.as_ref().map(ExposeSecret::expose_secret),
+            Some("unscoped-sec")
+        );
+
+        let legacy_only = |k: &str| {
+            (k == "LIFECONTEXT_RAUTHY_CLIENT_SECRET").then(|| "legacy-rauthy-sec".to_string())
+        };
+        let (p_legacy_sec, _) = resolve_provider_client_secret(pocket, true, legacy_only, read_f)?;
+        assert_eq!(
+            p_legacy_sec.as_ref().map(ExposeSecret::expose_secret),
+            Some("legacy-rauthy-sec")
+        );
+
+        // RuntimeSecrets::oidc_client_secret & Debug redaction.
+        let mut secrets = minimal_secrets();
+        secrets.oidc_client_secrets.insert(
+            "google-work".to_string(),
+            SecretString::from("super-secret-val".to_string()),
+        );
+        assert_eq!(
+            secrets
+                .oidc_client_secret("google-work")
+                .map(ExposeSecret::expose_secret),
+            Some("super-secret-val")
+        );
+        assert!(secrets.oidc_client_secret("pocketid").is_none());
+        let dbg = format!("{secrets:?}");
+        assert!(
+            !dbg.contains("super-secret-val"),
+            "secret leaked into Debug: {dbg}"
+        );
+        assert!(dbg.contains("google-work"));
+
+        // Programmatic Config::from_toml_and_secrets with >1 providers clears unscoped legacy secret
+        // so it can never leak across providers.
+        let mut unscoped_secrets = minimal_secrets();
+        unscoped_secrets.oidc_client_secret =
+            Some(SecretString::from("should-be-cleared".to_string()));
+        unscoped_secrets.oidc_client_secret_path = Some(PathBuf::from("/tmp/unscoped-secret"));
+        let multi_cfg = Config::from_toml_and_secrets(multi_toml, unscoped_secrets)?;
+        assert!(multi_cfg.secrets.oidc_client_secret.is_none());
+        assert!(multi_cfg.secrets.oidc_client_secret_path.is_none());
+        assert!(
+            multi_cfg
+                .secrets
+                .oidc_client_secret("google-work")
+                .is_none()
+        );
+        assert!(multi_cfg.secrets.oidc_client_secret("pocketid").is_none());
         Ok(())
     }
 }

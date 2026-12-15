@@ -3,6 +3,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
 use lifecontext_core::config::Config;
 use lifecontext_core::error::AppError;
+use lifecontext_core::validated::{UserId, Username};
 use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, Row};
@@ -27,21 +28,29 @@ pub use lifecontext_core::types::generate_random_token;
 pub struct NewRefreshToken {
     pub token_hash: [u8; 32],
     pub family_id: Uuid,
-    pub rauthy_sub: String,
-    pub db_role: String,
+    pub oidc_issuer: String,
+    pub oidc_subject: String,
+    pub user_id: UserId,
     pub client_id: String,
     pub scope: String,
     pub expires_at: DateTime<Utc>,
+    /// Optional creation timestamp floor (e.g. clamped `authenticated_at` after same-second
+    /// re-revocation) so a fresh login immediately after revocation is never falsely rejected
+    /// while any subsequent revocation still strictly supersedes it.
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 /// Outcome of a `grant_type=refresh_token` rotation attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RotateOutcome {
     Rotated {
-        rauthy_sub: String,
-        db_role: String,
+        oidc_issuer: String,
+        oidc_subject: String,
+        user_id: UserId,
+        username: Username,
         scope: String,
         new_refresh_token: String,
+        tokens_valid_after: Option<DateTime<Utc>>,
     },
     InvalidGrant,
 }
@@ -50,16 +59,18 @@ pub enum RotateOutcome {
 pub async fn insert_refresh_token(pool: &PgPool, row: &NewRefreshToken) -> Result<(), AppError> {
     sqlx::query(
         "INSERT INTO mcp.refresh_tokens
-           (token_hash, family_id, rauthy_sub, db_role, client_id, scope, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+           (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, GREATEST(now(), COALESCE($9, now())))",
     )
     .bind(row.token_hash.as_slice())
     .bind(row.family_id)
-    .bind(&row.rauthy_sub)
-    .bind(&row.db_role)
+    .bind(&row.oidc_issuer)
+    .bind(&row.oidc_subject)
+    .bind(row.user_id.as_uuid())
     .bind(&row.client_id)
     .bind(&row.scope)
     .bind(row.expires_at)
+    .bind(row.created_at)
     .execute(pool)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -112,10 +123,12 @@ pub async fn rotate_refresh_token(
     let row = sqlx::query(
         "SELECT
            family_id,
-           rauthy_sub,
-           db_role,
+           oidc_issuer,
+           oidc_subject,
+           user_id,
            client_id,
            scope,
+           created_at,
            expires_at,
            replaced_by,
            replaced_at,
@@ -136,10 +149,16 @@ pub async fn rotate_refresh_token(
     };
 
     let family_id: Uuid = row.get("family_id");
-    let rauthy_sub: String = row.get("rauthy_sub");
-    let db_role: String = row.get("db_role");
+    let oidc_issuer: String = row.get("oidc_issuer");
+    let oidc_subject: String = row.get("oidc_subject");
+    let raw_user_id: Uuid = row.get("user_id");
+    let user_id = UserId::from_non_nil(raw_user_id).map_err(|err| {
+        tracing::error!(user_id = %raw_user_id, "invalid user_id in mcp.refresh_tokens");
+        AppError::Internal(err.into())
+    })?;
     let stored_client_id: String = row.get("client_id");
     let scope: String = row.get("scope");
+    let created_at: DateTime<Utc> = row.get("created_at");
     let expires_at: DateTime<Utc> = row.get("expires_at");
     let replaced_by: Option<Vec<u8>> = row.get("replaced_by");
     let replaced_at: Option<DateTime<Utc>> = row.get("replaced_at");
@@ -157,7 +176,7 @@ pub async fn rotate_refresh_token(
         tx.commit().await.map_err(AppError::from_sqlx)?;
         tracing::warn!(
             family_id = %family_id,
-            db_role = %db_role,
+            user_id = %user_id,
             "revoked refresh token presented; ensured family revocation"
         );
         return Ok(RotateOutcome::InvalidGrant);
@@ -175,7 +194,7 @@ pub async fn rotate_refresh_token(
             let _ = tx.rollback().await;
             tracing::info!(
                 family_id = %family_id,
-                db_role = %db_role,
+                user_id = %user_id,
                 "duplicate refresh within 15s grace window; rejecting without revoking family"
             );
             return Ok(RotateOutcome::InvalidGrant);
@@ -185,7 +204,7 @@ pub async fn rotate_refresh_token(
         tx.commit().await.map_err(AppError::from_sqlx)?;
         tracing::warn!(
             family_id = %family_id,
-            db_role = %db_role,
+            user_id = %user_id,
             "refresh token reuse detected past grace window; revoked token family"
         );
         return Ok(RotateOutcome::InvalidGrant);
@@ -196,26 +215,51 @@ pub async fn rotate_refresh_token(
         return Ok(RotateOutcome::InvalidGrant);
     }
 
-    // Verify the user is still enabled in mcp.users and rauthy_sub matches (atomic in same tx).
-    let user_valid: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-           SELECT 1
-           FROM mcp.users
-           WHERE db_role = $1 AND rauthy_sub = $2 AND enabled = TRUE
-         )",
+    // Verify user is still enabled in mcp.users_ro and (oidc_issuer, oidc_subject) is still linked
+    // in mcp.user_identities, and check tokens_valid_after atomically in the same transaction.
+    let user_row = sqlx::query(
+        "SELECT u.username, NULLIF(u.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after
+         FROM mcp.user_identities ui
+         JOIN mcp.users_ro u ON u.user_id = ui.user_id
+         WHERE u.user_id = $1
+           AND ui.issuer = $2
+           AND ui.subject = $3
+           AND u.enabled = TRUE",
     )
-    .bind(&db_role)
-    .bind(&rauthy_sub)
-    .fetch_one(&mut *tx)
+    .bind(user_id.as_uuid())
+    .bind(&oidc_issuer)
+    .bind(&oidc_subject)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
-    if !user_valid {
+
+    let Some(user_row) = user_row else {
         revoke_family_in_tx(&mut tx, family_id).await?;
         tx.commit().await.map_err(AppError::from_sqlx)?;
         tracing::warn!(
             family_id = %family_id,
-            db_role = %db_role,
-            "refresh denied because user is disabled or removed in mcp.users; revoked family"
+            user_id = %user_id,
+            "refresh denied because user is disabled or identity unlinked; revoked family"
+        );
+        return Ok(RotateOutcome::InvalidGrant);
+    };
+
+    let raw_username: String = user_row.get("username");
+    let username = Username::parse(&raw_username).map_err(|err| {
+        tracing::error!(username = %raw_username, "invalid username in mcp.users_ro");
+        AppError::Internal(err.into())
+    })?;
+
+    let tokens_valid_after: Option<DateTime<Utc>> = user_row.get("tokens_valid_after");
+    if let Some(cutoff) = tokens_valid_after
+        && created_at <= cutoff
+    {
+        revoke_family_in_tx(&mut tx, family_id).await?;
+        tx.commit().await.map_err(AppError::from_sqlx)?;
+        tracing::warn!(
+            family_id = %family_id,
+            user_id = %user_id,
+            "refresh denied because token predates tokens_valid_after; revoked family"
         );
         return Ok(RotateOutcome::InvalidGrant);
     }
@@ -238,16 +282,18 @@ pub async fn rotate_refresh_token(
 
     sqlx::query(
         "INSERT INTO mcp.refresh_tokens
-           (token_hash, family_id, rauthy_sub, db_role, client_id, scope, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+           (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, GREATEST(now(), $9))",
     )
     .bind(new_hash.as_slice())
     .bind(family_id)
-    .bind(&rauthy_sub)
-    .bind(&db_role)
+    .bind(&oidc_issuer)
+    .bind(&oidc_subject)
+    .bind(user_id.as_uuid())
     .bind(client_id)
     .bind(&scope)
     .bind(new_expires_at)
+    .bind(created_at)
     .execute(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -260,10 +306,13 @@ pub async fn rotate_refresh_token(
     }
 
     Ok(RotateOutcome::Rotated {
-        rauthy_sub,
-        db_role,
+        oidc_issuer,
+        oidc_subject,
+        user_id,
+        username,
         scope,
         new_refresh_token,
+        tokens_valid_after,
     })
 }
 
@@ -321,9 +370,9 @@ pub async fn revoke_token_by_value(
     Ok(revoked)
 }
 
-/// Revoke all active refresh tokens for a PostgreSQL user role (`lifecontext-mcp revoke --user`).
-pub async fn revoke_user_tokens(pool: &PgPool, db_role: &str) -> Result<u64, AppError> {
-    let (_, tokens) = revoke_all_user_session_families(pool, db_role, None).await?;
+/// Revoke all active refresh tokens for a user UUID (`lifecontext-mcp revoke --user`).
+pub async fn revoke_user_tokens(pool: &PgPool, user_id: UserId) -> Result<u64, AppError> {
+    let (_, tokens) = revoke_all_user_session_families(pool, user_id, "", None).await?;
     Ok(tokens)
 }
 
@@ -339,10 +388,10 @@ pub struct UserMcpSession {
     pub expires_at: DateTime<Utc>,
 }
 
-/// List active (non-revoked, non-expired) OAuth 2.1 refresh-token families for `db_role`.
+/// List active (non-revoked, non-expired) OAuth 2.1 refresh-token families for `user_id`.
 pub async fn list_user_active_sessions(
     pool: &PgPool,
-    db_role: &str,
+    user_id: UserId,
 ) -> Result<Vec<UserMcpSession>, AppError> {
     let rows = sqlx::query(
         "SELECT
@@ -355,14 +404,14 @@ pub async fn list_user_active_sessions(
            MAX(r.expires_at) AS expires_at
          FROM mcp.refresh_tokens r
          LEFT JOIN mcp.oauth_clients c ON c.client_id = r.client_id
-         WHERE r.db_role = $1
+         WHERE r.user_id = $1
            AND r.revoked_at IS NULL
            AND r.expires_at > now()
          GROUP BY r.family_id
          ORDER BY COALESCE(MAX(r.last_used_at), MIN(r.created_at)) DESC
          LIMIT 50",
     )
-    .bind(db_role)
+    .bind(user_id.as_uuid())
     .fetch_all(pool)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -381,12 +430,13 @@ pub async fn list_user_active_sessions(
         .collect())
 }
 
-/// Revoke one refresh-token family owned by `db_role`. Returns the number of token rows revoked
+/// Revoke one refresh-token family owned by `user_id`. Returns the number of token rows revoked
 /// (`0` if the family does not exist, is already revoked, or belongs to a different user).
 /// When `audit_meta` is supplied, appends `mcp_session.revoked` inside the same transaction.
 pub async fn revoke_user_session_family(
     pool: &PgPool,
-    db_role: &str,
+    user_id: UserId,
+    owner_username: &str,
     family_id: Uuid,
     audit_meta: Option<lifecontext_core::audit::SourceAuditMeta<'_>>,
 ) -> Result<u64, AppError> {
@@ -395,9 +445,9 @@ pub async fn revoke_user_session_family(
     let res = sqlx::query(
         "UPDATE mcp.refresh_tokens
          SET revoked_at = now()
-         WHERE db_role = $1 AND family_id = $2 AND revoked_at IS NULL",
+         WHERE user_id = $1 AND family_id = $2 AND revoked_at IS NULL",
     )
-    .bind(db_role)
+    .bind(user_id.as_uuid())
     .bind(family_id)
     .execute(&mut *tx)
     .await
@@ -409,7 +459,8 @@ pub async fn revoke_user_session_family(
         lifecontext_core::audit::insert_audit_event_in_tx(
             &mut tx,
             &lifecontext_core::audit::AuditEvent {
-                owner_role: db_role,
+                owner_user_id: Some(user_id),
+                owner_role: owner_username,
                 source_id: None,
                 action: lifecontext_core::audit::SourceAuditAction::McpSessionRevoked,
                 actor: meta.actor,
@@ -428,21 +479,22 @@ pub async fn revoke_user_session_family(
     Ok(revoked_tokens)
 }
 
-/// Revoke all active refresh-token families for `db_role`, returning `(revoked_families, revoked_tokens)`.
+/// Revoke all active refresh-token families for `user_id`, returning `(revoked_families, revoked_tokens)`.
 /// When `audit_meta` is supplied, records `mcp_session.revoked_all` atomically in the same transaction.
 pub async fn revoke_all_user_session_families(
     pool: &PgPool,
-    db_role: &str,
+    user_id: UserId,
+    owner_username: &str,
     audit_meta: Option<lifecontext_core::audit::SourceAuditMeta<'_>>,
 ) -> Result<(u64, u64), AppError> {
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
     let family_ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT DISTINCT family_id
          FROM mcp.refresh_tokens
-         WHERE db_role = $1 AND revoked_at IS NULL
+         WHERE user_id = $1 AND revoked_at IS NULL
          ORDER BY family_id",
     )
-    .bind(db_role)
+    .bind(user_id.as_uuid())
     .fetch_all(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -455,14 +507,14 @@ pub async fn revoke_all_user_session_families(
         "WITH updated AS (
            UPDATE mcp.refresh_tokens
            SET revoked_at = now()
-           WHERE db_role = $1 AND revoked_at IS NULL
+           WHERE user_id = $1 AND revoked_at IS NULL
            RETURNING family_id
          )
          SELECT COUNT(DISTINCT family_id)::bigint AS families,
                 COUNT(*)::bigint AS tokens
          FROM updated",
     )
-    .bind(db_role)
+    .bind(user_id.as_uuid())
     .fetch_one(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -474,7 +526,8 @@ pub async fn revoke_all_user_session_families(
         lifecontext_core::audit::insert_audit_event_in_tx(
             &mut tx,
             &lifecontext_core::audit::AuditEvent {
-                owner_role: db_role,
+                owner_user_id: Some(user_id),
+                owner_role: owner_username,
                 source_id: None,
                 action: lifecontext_core::audit::SourceAuditAction::McpSessionRevokedAll,
                 actor: meta.actor,

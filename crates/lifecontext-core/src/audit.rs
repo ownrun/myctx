@@ -3,6 +3,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::validated::UserId;
 
 pub const AUDIT_ACTOR_UI: &str = "sources-ui";
 pub const AUDIT_ACTOR_SCHEDULER: &str = "sync-scheduler";
@@ -82,6 +83,7 @@ pub struct SourceAuditMeta<'a> {
 /// Structured audit event appended to `ingest.audit_log` (zero secrets, passwords, cookies, or ciphertext).
 #[derive(Debug, Clone)]
 pub struct AuditEvent<'a> {
+    pub owner_user_id: Option<UserId>,
     pub owner_role: &'a str,
     pub source_id: Option<Uuid>,
     pub action: SourceAuditAction,
@@ -105,6 +107,7 @@ fn log_audit_event(event: &AuditEvent<'_>, details: &serde_json::Value) {
         audit = true,
         action = event.action.as_str(),
         actor = event.actor.as_str(),
+        owner_user_id = ?event.owner_user_id,
         owner_role = event.owner_role,
         source_id = ?event.source_id,
         auth_key_id = ?event.auth_key_id,
@@ -126,10 +129,12 @@ pub async fn insert_audit_event_in_tx(
 
     sqlx::query(
         "INSERT INTO ingest.audit_log (
-           owner_role, source_id, action, actor, auth_key_id, session_jti, enc_key_id, details
+           owner_user_id, owner_role, source_id, action, actor, auth_key_id, session_jti,
+           enc_key_id, details
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
+    .bind(event.owner_user_id.map(UserId::into_uuid))
     .bind(event.owner_role)
     .bind(event.source_id)
     .bind(event.action.as_str())
@@ -152,10 +157,12 @@ pub async fn insert_audit_event(pool: &PgPool, event: &AuditEvent<'_>) {
 
     if let Err(err) = sqlx::query(
         "INSERT INTO ingest.audit_log (
-           owner_role, source_id, action, actor, auth_key_id, session_jti, enc_key_id, details
+           owner_user_id, owner_role, source_id, action, actor, auth_key_id, session_jti,
+           enc_key_id, details
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
+    .bind(event.owner_user_id.map(UserId::into_uuid))
     .bind(event.owner_role)
     .bind(event.source_id)
     .bind(event.action.as_str())
@@ -169,6 +176,7 @@ pub async fn insert_audit_event(pool: &PgPool, event: &AuditEvent<'_>) {
     {
         tracing::warn!(
             action = event.action.as_str(),
+            owner_user_id = ?event.owner_user_id,
             owner_role = event.owner_role,
             error = %err,
             "failed writing ingest.audit_log row"
@@ -190,21 +198,21 @@ pub struct AuditLogRow {
     pub details: serde_json::Value,
 }
 
-/// List recent `ingest.audit_log` entries for a single user role (newest first).
+/// List recent `ingest.audit_log` entries for a single user (newest first, keyed by immutable `owner_user_id`).
 pub async fn list_user_audit_log(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
     limit: i64,
 ) -> Result<Vec<AuditLogRow>, AppError> {
     let clamped = limit.clamp(1, 100);
     let rows = sqlx::query(
         "SELECT id, occurred_at, action, actor, source_id, auth_key_id, session_jti, enc_key_id, details
          FROM ingest.audit_log
-         WHERE owner_role = $1
+         WHERE owner_user_id = $1
          ORDER BY occurred_at DESC, id DESC
          LIMIT $2",
     )
-    .bind(owner_role)
+    .bind(owner_user_id.as_uuid())
     .bind(clamped)
     .fetch_all(pool)
     .await

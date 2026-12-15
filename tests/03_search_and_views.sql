@@ -4,42 +4,38 @@
 
 BEGIN;
 
-CREATE ROLE s_alice NOLOGIN;
+-- Ensure static roles & grants exist inside this rolled-back test transaction
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
+    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
+    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
+    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
+  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  PERFORM context.grant_static_roles();
+END $$;
 
-GRANT USAGE ON SCHEMA context TO s_alice;
-GRANT SELECT, INSERT, UPDATE ON context.items, context.circles TO s_alice;
-GRANT SELECT, INSERT, UPDATE, DELETE ON
-  context.circle_members, context.item_members, context.item_circles
-TO s_alice;
-GRANT SELECT ON
-  context.audit_log, context.active_items, context.catalog,
-  context.expiring_soon, context.recent_changes, context.item_versions
-TO s_alice;
-GRANT EXECUTE ON FUNCTION
-  context.role_rank(TEXT),
-  context.my_circle_access(TEXT),
-  context.my_circle_access_any(TEXT),
-  context.my_circle_role(TEXT),
-  context.my_circle_member_exists(TEXT),
-  context.my_item_access(UUID),
-  context.my_item_access_name(UUID),
-  context.my_item_from_version(UUID),
-  context.my_secret_from_version(UUID),
-  context.my_item_added_at(UUID),
-  context.item_current_space(UUID),
-  context.my_circles()
-TO s_alice;
+INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+VALUES ('s_alice', 'Alice', FALSE, FALSE, TRUE);
 
 INSERT INTO context.circles (name, description, auto_co_own, created_by)
 VALUES ('s_family', 'Search test circle', FALSE, 's_alice')
 ON CONFLICT (name) DO NOTHING;
 
-INSERT INTO context.circle_members (circle, member, role, invited_by)
-VALUES ('s_family', 's_alice', 'owner', 's_alice')
-ON CONFLICT (circle, member) DO NOTHING;
+INSERT INTO context.circle_members (circle, user_id, role, invited_by)
+VALUES ('s_family', context.resolve_user_id('s_alice'), 'owner', 's_alice')
+ON CONFLICT (circle, user_id) DO NOTHING;
 
 DO $$
 DECLARE
+  v_alice_uid    UUID := context.resolve_user_id('s_alice');
   v_top_title    TEXT;
   v_snippet      TEXT;
   v_cnt          INTEGER;
@@ -47,7 +43,8 @@ DECLARE
   v_audit_before INTEGER;
   v_audit_after  INTEGER;
 BEGIN
-  SET LOCAL ROLE s_alice;
+  SET LOCAL ROLE lifecontext_user;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
 
   -- Dedicated short doc whose title matches "Widget Benchmarking"
   INSERT INTO context.items (space, title, body, tags)
@@ -118,7 +115,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: snippet was multiline or >260 chars: %', v_snippet;
   END IF;
 
-  -- 2. Russian stemming + ё/е unaccent + Latin accent unaccent
+  -- 2. Russian stemming + unaccent + Latin accent unaccent
   SELECT count(*) INTO v_cnt FROM context.search('загранпаспорта елка', p_space => 's_family');
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: Russian + unaccent search expected 1 hit, got %', v_cnt; END IF;
 

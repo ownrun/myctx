@@ -9,6 +9,7 @@ use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::{AuthUser, BlobStore};
+use lifecontext_core::validated::{LinkRelation, SpaceName, UserId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::{Connection as _, Row};
@@ -66,6 +67,7 @@ pub struct SyncAuditContext<'a> {
 pub struct SyncOutcome {
     pub source_id: Uuid,
     pub source_name: String,
+    pub owner_user_id: UserId,
     pub owner_role: String,
     pub fetched_messages: u32,
     pub imported_items: u32,
@@ -610,7 +612,7 @@ struct UpsertEmailResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FeedCacheKey {
-    owner_role: String,
+    owner_user_id: UserId,
     source_id: Option<Uuid>,
     kind: Option<SourceKind>,
     folder: Option<String>,
@@ -716,7 +718,7 @@ impl RawFeedHit {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SourceContextCacheKey {
-    owner_role: String,
+    owner_user_id: UserId,
     source_id: Uuid,
     folder: String,
 }
@@ -809,14 +811,14 @@ impl FeedHeaderCache {
         while self
             .entries
             .keys()
-            .filter(|k| k.owner_role == key.owner_role)
+            .filter(|k| k.owner_user_id == key.owner_user_id)
             .count()
             >= self.max_per_owner
         {
             let victim = self
                 .entries
                 .iter()
-                .filter(|(k, _)| k.owner_role == key.owner_role)
+                .filter(|(k, _)| k.owner_user_id == key.owner_user_id)
                 .min_by_key(|(_, e)| e.last_used_seq)
                 .map(|(k, _)| k.clone());
             match victim {
@@ -854,14 +856,14 @@ impl FeedHeaderCache {
 
     fn get_source_context(
         &mut self,
-        owner_role: &str,
+        owner_user_id: UserId,
         source_id: Uuid,
         folder: &str,
         uidvalidity: u32,
         now: Instant,
     ) -> Option<Vec<RawImapMember>> {
         let key = SourceContextCacheKey {
-            owner_role: owner_role.to_string(),
+            owner_user_id,
             source_id,
             folder: folder.to_string(),
         };
@@ -884,7 +886,7 @@ impl FeedHeaderCache {
 
     fn insert_source_context(
         &mut self,
-        owner_role: &str,
+        owner_user_id: UserId,
         source_id: Uuid,
         folder: &str,
         uidvalidity: u32,
@@ -894,7 +896,7 @@ impl FeedHeaderCache {
         self.purge_expired(now);
         let next_seq = self.next_seq();
         let key = SourceContextCacheKey {
-            owner_role: owner_role.to_string(),
+            owner_user_id,
             source_id,
             folder: folder.to_string(),
         };
@@ -910,14 +912,14 @@ impl FeedHeaderCache {
         while self
             .source_contexts
             .keys()
-            .filter(|k| k.owner_role == key.owner_role)
+            .filter(|k| k.owner_user_id == key.owner_user_id)
             .count()
             >= self.max_per_owner
         {
             let victim = self
                 .source_contexts
                 .iter()
-                .filter(|(k, _)| k.owner_role == key.owner_role)
+                .filter(|(k, _)| k.owner_user_id == key.owner_user_id)
                 .min_by_key(|(_, e)| e.last_used_seq)
                 .map(|(k, _)| k.clone());
             match victim {
@@ -953,10 +955,10 @@ impl FeedHeaderCache {
         );
     }
 
-    fn invalidate_owner(&mut self, owner_role: &str) {
-        self.entries.retain(|k, _| k.owner_role != owner_role);
+    fn invalidate_owner(&mut self, owner_user_id: UserId) {
+        self.entries.retain(|k, _| k.owner_user_id != owner_user_id);
         self.source_contexts
-            .retain(|k, _| k.owner_role != owner_role);
+            .retain(|k, _| k.owner_user_id != owner_user_id);
     }
 }
 
@@ -1032,10 +1034,10 @@ impl SourceSyncEngine {
         }
     }
 
-    /// Purge all cached raw header entries for `owner_role` (called on logout and source changes).
-    pub fn invalidate_feed_cache(&self, owner_role: &str) {
+    /// Purge all cached raw header entries for `owner_user_id` (called on logout and source changes).
+    pub fn invalidate_feed_cache(&self, owner_user_id: UserId) {
         let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.invalidate_owner(owner_role);
+        cache.invalidate_owner(owner_user_id);
     }
 
     pub fn transport(&self) -> &dyn ImapTransport {
@@ -1131,7 +1133,7 @@ impl SourceSyncEngine {
                     Ok(Err(err)) => {
                         tracing::warn!(
                             source_id = %source.id,
-                            owner_role = %source.owner_role,
+                            owner_user_id = %source.owner_user_id,
                             error = %format!("{err:#}"),
                             "scheduled email source sync failed"
                         );
@@ -1140,7 +1142,7 @@ impl SourceSyncEngine {
                     Err(_) => {
                         tracing::warn!(
                             source_id = %source.id,
-                            owner_role = %source.owner_role,
+                            owner_user_id = %source.owner_user_id,
                             deadline_secs = PER_SOURCE_DEADLINE.as_secs(),
                             "scheduled email source sync timed out"
                         );
@@ -1159,7 +1161,7 @@ impl SourceSyncEngine {
     /// Sync all enabled sources (used by `lifecontext-mcp sync-sources`).
     pub async fn sync_all_enabled(
         &self,
-        owner_filter: Option<&str>,
+        owner_filter: Option<UserId>,
     ) -> Result<Vec<(SourceRecord, Result<SyncOutcome>)>> {
         let sources = list_all_enabled_sources(self.pools.main_pool(), owner_filter)
             .await
@@ -1223,7 +1225,32 @@ impl SourceSyncEngine {
                 )
             })?;
 
-        let res = self.sync_source_inner(source, shutdown).await;
+        let owner_user = self
+            .pools
+            .lookup_user_by_id(source.owner_user_id)
+            .await
+            .map_err(|e| {
+                anyhow!(
+                    "failed looking up source owner {}: {e}",
+                    source.owner_user_id
+                )
+            })?;
+        let owner_username = owner_user
+            .as_ref()
+            .map(|u| u.username.as_str().to_string())
+            .unwrap_or_else(|| source.owner_user_id.to_string());
+
+        let res = match owner_user {
+            Some(ref u) => {
+                self.sync_source_inner(source, u.username.as_str(), shutdown)
+                    .await
+            }
+            None => Err(anyhow!(
+                "source {:?} owner {} is disabled or not registered",
+                source.name,
+                source.owner_user_id
+            )),
+        };
 
         let out = match res {
             Ok((outcome, completed)) => {
@@ -1239,7 +1266,8 @@ impl SourceSyncEngine {
                 insert_audit_event(
                     self.pools.main_pool(),
                     &AuditEvent {
-                        owner_role: source.owner_role.as_str(),
+                        owner_user_id: Some(source.owner_user_id),
+                        owner_role: owner_username.as_str(),
                         source_id: Some(source.id),
                         action: SourceAuditAction::SourceSynced,
                         actor: audit.actor,
@@ -1257,7 +1285,7 @@ impl SourceSyncEngine {
                     },
                 )
                 .await;
-                self.invalidate_feed_cache(source.owner_role.as_str());
+                self.invalidate_feed_cache(source.owner_user_id);
                 Ok(outcome)
             }
             Err(err) => {
@@ -1274,7 +1302,8 @@ impl SourceSyncEngine {
                 insert_audit_event(
                     self.pools.main_pool(),
                     &AuditEvent {
-                        owner_role: source.owner_role.as_str(),
+                        owner_user_id: Some(source.owner_user_id),
+                        owner_role: owner_username.as_str(),
                         source_id: Some(source.id),
                         action: SourceAuditAction::SourceSyncFailed,
                         actor: audit.actor,
@@ -1296,6 +1325,7 @@ impl SourceSyncEngine {
     async fn sync_source_inner(
         &self,
         source: &SourceRecord,
+        owner_username: &str,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<(SyncOutcome, bool)> {
         let SourceConfig::Imap(imap_cfg) = &source.config else {
@@ -1319,7 +1349,8 @@ impl SourceSyncEngine {
         let mut outcome = SyncOutcome {
             source_id: source.id,
             source_name: source.name.clone(),
-            owner_role: source.owner_role.as_str().to_string(),
+            owner_user_id: source.owner_user_id,
+            owner_role: owner_username.to_string(),
             fetched_messages: 0,
             imported_items: 0,
             attached_files: 0,
@@ -1405,7 +1436,7 @@ impl SourceSyncEngine {
                         parsed,
                     ) {
                         let upsert = self
-                            .upsert_email_item(source, folder, prepared)
+                            .upsert_email_item(source, owner_username, folder, prepared)
                             .await
                             .with_context(|| {
                                 format!(
@@ -1424,7 +1455,7 @@ impl SourceSyncEngine {
                 } else {
                     tracing::warn!(
                         source_id = %source.id,
-                        owner_role = %source.owner_role,
+                        owner_user_id = %source.owner_user_id,
                         folder = %folder,
                         uid = msg.uid,
                         bytes = raw_len,
@@ -1480,7 +1511,7 @@ impl SourceSyncEngine {
     }
 
     /// Idempotently insert one prepared email AND its safe attachments into the owner's userspace
-    /// (`space = owner_role`) under `SET LOCAL ROLE <owner_role>` in a single atomic DB transaction.
+    /// (`space = owner_username`) under `lifecontext.user_id = source.owner_user_id` in a single atomic DB transaction.
     ///
     /// - Read-only preflight checks whether `(space, external_key)` already exists (active or
     ///   soft-archived) and verifies `vault` schema privilege BEFORE writing any blobs to `blob_dir`.
@@ -1490,10 +1521,11 @@ impl SourceSyncEngine {
     async fn upsert_email_item(
         &self,
         source: &SourceRecord,
+        owner_username: &str,
         folder: &str,
         item: PreparedEmailItem,
     ) -> Result<UpsertEmailResult> {
-        let target_space = source.owner_role.as_str().to_string();
+        let target_space = owner_username.to_string();
         let reason = format!("Synced email from {} ({folder})", source.name);
         let has_attachments = !item.attachments.is_empty();
 
@@ -1505,7 +1537,7 @@ impl SourceSyncEngine {
         let attachments = item.attachments;
 
         let preflight_ctx = TxContext::read_only(
-            source.owner_role.clone(),
+            source.owner_user_id,
             "email-sync".to_string(),
             self.pools.default_statement_timeout_ms(),
         );
@@ -1624,7 +1656,7 @@ impl SourceSyncEngine {
             self.pools.default_statement_timeout_ms()
         };
         let write_ctx = TxContext::read_write(
-            source.owner_role.clone(),
+            source.owner_user_id,
             "email-sync".to_string(),
             Some(reason),
             write_timeout_ms,
@@ -1659,7 +1691,7 @@ impl SourceSyncEngine {
         if outcome.inserted
             && let Err(err) = undismiss_email(
                 self.pools.main_pool(),
-                source.owner_role.as_str(),
+                source.owner_user_id,
                 source.id,
                 &triage_clear_key,
             )
@@ -1667,7 +1699,7 @@ impl SourceSyncEngine {
         {
             tracing::warn!(
                 source_id = %source.id,
-                owner_role = %source.owner_role,
+                owner_user_id = %source.owner_user_id,
                 error = %err,
                 "failed auto-clearing dismissed triage row after background email sync"
             );
@@ -1702,8 +1734,7 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         source_id: Uuid,
     ) -> Result<(SourceRecord, store::ImapSourceConfig, ImapCredentials), AppError> {
-        let Some(source) =
-            get_user_source(self.pools.main_pool(), auth.db_role.as_str(), source_id).await?
+        let Some(source) = get_user_source(self.pools.main_pool(), auth.user_id, source_id).await?
         else {
             return Err(AppError::tool(
                 McpErrorCode::NotFound,
@@ -1745,8 +1776,7 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         source_id: Uuid,
     ) -> Result<(SourceRecord, PaperlessSourceConfig, PaperlessCredentials), AppError> {
-        let Some(source) =
-            get_user_source(self.pools.main_pool(), auth.db_role.as_str(), source_id).await?
+        let Some(source) = get_user_source(self.pools.main_pool(), auth.user_id, source_id).await?
         else {
             return Err(AppError::tool(
                 McpErrorCode::NotFound,
@@ -1795,7 +1825,7 @@ impl SourceSyncEngine {
         }
 
         let tx_ctx = TxContext::read_only(
-            auth.db_role.clone(),
+            auth.user_id,
             auth.actor.clone(),
             self.pools.default_statement_timeout_ms(),
         );
@@ -1843,7 +1873,7 @@ impl SourceSyncEngine {
             .await?;
 
         let dismissed_set =
-            list_dismissed_keys(self.pools.main_pool(), auth.db_role.as_str(), unique_keys).await?;
+            list_dismissed_keys(self.pools.main_pool(), auth.user_id, unique_keys).await?;
 
         Ok((existing_map, dismissed_set))
     }
@@ -1926,7 +1956,7 @@ impl SourceSyncEngine {
         // Verify ownership BEFORE checking cache when `source_id` is provided (uniform 404).
         let selected_sources: Vec<SourceRecord> = if let Some(source_id) = req.source_id {
             let Some(src) =
-                get_user_source(self.pools.main_pool(), auth.db_role.as_str(), source_id).await?
+                get_user_source(self.pools.main_pool(), auth.user_id, source_id).await?
             else {
                 return Err(AppError::tool(McpErrorCode::NotFound, "Source not found."));
             };
@@ -1964,7 +1994,7 @@ impl SourceSyncEngine {
                 vec![src]
             }
         } else {
-            list_user_sources(self.pools.main_pool(), auth.db_role.as_str())
+            list_user_sources(self.pools.main_pool(), auth.user_id)
                 .await?
                 .into_iter()
                 .filter(|s| s.enabled && req.kind.is_none_or(|k| s.kind == k))
@@ -1983,7 +2013,7 @@ impl SourceSyncEngine {
         }
 
         let cache_key = FeedCacheKey {
-            owner_role: auth.db_role.as_str().to_string(),
+            owner_user_id: auth.user_id,
             source_id: req.source_id,
             kind: req.kind,
             folder: norm_folder.clone(),
@@ -2143,7 +2173,7 @@ impl SourceSyncEngine {
                                                     .lock()
                                                     .unwrap_or_else(|e| e.into_inner());
                                                 cache.get_source_context(
-                                                    auth.db_role.as_str(),
+                                                    auth.user_id,
                                                     src.id,
                                                     &raw.folder,
                                                     raw.uidvalidity,
@@ -2166,7 +2196,7 @@ impl SourceSyncEngine {
                                                     .lock()
                                                     .unwrap_or_else(|e| e.into_inner());
                                                 cache.insert_source_context(
-                                                    auth.db_role.as_str(),
+                                                    auth.user_id,
                                                     src.id,
                                                     &raw.folder,
                                                     raw.uidvalidity,
@@ -2504,7 +2534,7 @@ impl SourceSyncEngine {
             let cached_siblings = {
                 let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
                 cache.get_source_context(
-                    auth.db_role.as_str(),
+                    auth.user_id,
                     source.id,
                     &raw_result.folder,
                     raw_result.uidvalidity,
@@ -2519,7 +2549,7 @@ impl SourceSyncEngine {
             {
                 let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
                 cache.insert_source_context(
-                    auth.db_role.as_str(),
+                    auth.user_id,
                     source.id,
                     &raw_result.folder,
                     raw_result.uidvalidity,
@@ -2845,7 +2875,7 @@ impl SourceSyncEngine {
 
         let has_attachments = !prepared.attachments.is_empty();
         let preflight_ctx = TxContext::read_only(
-            auth.db_role.clone(),
+            auth.user_id,
             auth.actor.clone(),
             self.pools.default_statement_timeout_ms(),
         );
@@ -2992,7 +3022,7 @@ impl SourceSyncEngine {
             ImportPreflight::Existing { id, space, title } => {
                 let link_added = if let Some(link) = link_spec {
                     let write_ctx = TxContext::read_write(
-                        auth.db_role.clone(),
+                        auth.user_id,
                         auth.actor.clone(),
                         Some(reason),
                         self.pools.default_statement_timeout_ms(),
@@ -3007,7 +3037,7 @@ impl SourceSyncEngine {
                 };
                 if let Err(err) = undismiss_email(
                     self.pools.main_pool(),
-                    auth.db_role.as_str(),
+                    auth.user_id,
                     source.id,
                     &prepared.external_key,
                 )
@@ -3075,7 +3105,7 @@ impl SourceSyncEngine {
                     self.pools.default_statement_timeout_ms()
                 };
                 let write_ctx = TxContext::read_write(
-                    auth.db_role.clone(),
+                    auth.user_id,
                     auth.actor.clone(),
                     Some(reason),
                     write_timeout_ms,
@@ -3110,7 +3140,7 @@ impl SourceSyncEngine {
                     ImportEmailStatus::Created | ImportEmailStatus::Existing
                 ) && let Err(err) = undismiss_email(
                     self.pools.main_pool(),
-                    auth.db_role.as_str(),
+                    auth.user_id,
                     source.id,
                     &outcome.external_key,
                 )
@@ -3128,6 +3158,7 @@ impl SourceSyncEngine {
                     insert_audit_event(
                         self.pools.main_pool(),
                         &AuditEvent {
+                            owner_user_id: Some(auth.user_id),
                             owner_role: auth.db_role.as_str(),
                             source_id: Some(source.id),
                             action: SourceAuditAction::EmailImported,
@@ -3277,7 +3308,7 @@ impl SourceSyncEngine {
 
         let has_attachments = !prepared.item.attachments.is_empty();
         let preflight_ctx = TxContext::read_only(
-            auth.db_role.clone(),
+            auth.user_id,
             auth.actor.clone(),
             self.pools.default_statement_timeout_ms(),
         );
@@ -3449,7 +3480,7 @@ impl SourceSyncEngine {
             ThreadImportPreflight::ExistingUpToDate { id, space, title } => {
                 let link_added = if let Some(link) = link_spec {
                     let write_ctx = TxContext::read_write(
-                        auth.db_role.clone(),
+                        auth.user_id,
                         auth.actor.clone(),
                         Some(reason),
                         self.pools.default_statement_timeout_ms(),
@@ -3462,7 +3493,7 @@ impl SourceSyncEngine {
                 } else {
                     false
                 };
-                self.clear_dismissed_member_keys(auth.db_role.as_str(), source.id, &member_keys)
+                self.clear_dismissed_member_keys(auth.user_id, source.id, &member_keys)
                     .await;
                 Ok(ImportEmailThreadOutcome {
                     outcome: ImportEmailStatus::Existing,
@@ -3491,7 +3522,7 @@ impl SourceSyncEngine {
                     self.pools.default_statement_timeout_ms()
                 };
                 let write_ctx = TxContext::read_write(
-                    auth.db_role.clone(),
+                    auth.user_id,
                     auth.actor.clone(),
                     Some(reason),
                     write_timeout_ms,
@@ -3520,11 +3551,12 @@ impl SourceSyncEngine {
                         })
                         .await?
                 };
-                self.clear_dismissed_member_keys(auth.db_role.as_str(), source.id, &member_keys)
+                self.clear_dismissed_member_keys(auth.user_id, source.id, &member_keys)
                     .await;
                 insert_audit_event(
                     self.pools.main_pool(),
                     &AuditEvent {
+                        owner_user_id: Some(auth.user_id),
                         owner_role: auth.db_role.as_str(),
                         source_id: Some(source.id),
                         action: SourceAuditAction::EmailImported,
@@ -3559,7 +3591,7 @@ impl SourceSyncEngine {
                     self.pools.default_statement_timeout_ms()
                 };
                 let write_ctx = TxContext::read_write(
-                    auth.db_role.clone(),
+                    auth.user_id,
                     auth.actor.clone(),
                     Some(reason),
                     write_timeout_ms,
@@ -3592,12 +3624,8 @@ impl SourceSyncEngine {
                     base_outcome.outcome,
                     ImportEmailStatus::Created | ImportEmailStatus::Existing
                 ) {
-                    self.clear_dismissed_member_keys(
-                        auth.db_role.as_str(),
-                        source.id,
-                        &member_keys,
-                    )
-                    .await;
+                    self.clear_dismissed_member_keys(auth.user_id, source.id, &member_keys)
+                        .await;
                 }
 
                 let messages_imported = if base_outcome.outcome == ImportEmailStatus::Created {
@@ -3620,6 +3648,7 @@ impl SourceSyncEngine {
                     insert_audit_event(
                         self.pools.main_pool(),
                         &AuditEvent {
+                            owner_user_id: Some(auth.user_id),
                             owner_role: auth.db_role.as_str(),
                             source_id: Some(source.id),
                             action: SourceAuditAction::EmailImported,
@@ -3692,17 +3721,17 @@ impl SourceSyncEngine {
 
     async fn clear_dismissed_member_keys(
         &self,
-        owner_role: &str,
+        owner_user_id: UserId,
         source_id: Uuid,
         member_keys: &[String],
     ) {
         for key in member_keys {
             if let Err(err) =
-                undismiss_email(self.pools.main_pool(), owner_role, source_id, key).await
+                undismiss_email(self.pools.main_pool(), owner_user_id, source_id, key).await
             {
                 tracing::warn!(
                     source_id = %source_id,
-                    owner_role = %owner_role,
+                    owner_user_id = %owner_user_id,
                     error = %err,
                     "failed auto-clearing dismissed triage row after email thread import"
                 );
@@ -3836,7 +3865,7 @@ impl SourceSyncEngine {
         let effective_save_pdf = req.save_pdf.unwrap_or(pl_cfg.save_pdf);
 
         let preflight_ctx = TxContext::read_only(
-            auth.db_role.clone(),
+            auth.user_id,
             auth.actor.clone(),
             self.pools.default_statement_timeout_ms(),
         );
@@ -3980,7 +4009,7 @@ impl SourceSyncEngine {
             PaperlessPreflight::Existing { id, space, title } => {
                 let link_added = if let Some(link) = link_spec {
                     let write_ctx = TxContext::read_write(
-                        auth.db_role.clone(),
+                        auth.user_id,
                         auth.actor.clone(),
                         Some(reason),
                         self.pools.default_statement_timeout_ms(),
@@ -3995,7 +4024,7 @@ impl SourceSyncEngine {
                 };
                 if let Err(err) = undismiss_triage_key(
                     self.pools.main_pool(),
-                    auth.db_role.as_str(),
+                    auth.user_id,
                     source.id,
                     &prepared.external_key,
                 )
@@ -4043,7 +4072,7 @@ impl SourceSyncEngine {
                     self.pools.default_statement_timeout_ms()
                 };
                 let write_ctx = TxContext::read_write(
-                    auth.db_role.clone(),
+                    auth.user_id,
                     auth.actor.clone(),
                     Some(reason),
                     write_timeout_ms,
@@ -4081,7 +4110,7 @@ impl SourceSyncEngine {
                     ImportEmailStatus::Created | ImportEmailStatus::Existing
                 ) && let Err(err) = undismiss_triage_key(
                     self.pools.main_pool(),
-                    auth.db_role.as_str(),
+                    auth.user_id,
                     source.id,
                     &outcome.external_key,
                 )
@@ -4099,6 +4128,7 @@ impl SourceSyncEngine {
                     insert_audit_event(
                         self.pools.main_pool(),
                         &AuditEvent {
+                            owner_user_id: Some(auth.user_id),
                             owner_role: auth.db_role.as_str(),
                             source_id: Some(source.id),
                             action: SourceAuditAction::EmailImported,
@@ -4158,8 +4188,7 @@ impl SourceSyncEngine {
         dismiss: bool,
     ) -> Result<PaperlessTriageOutcome, AppError> {
         // Verify source ownership BEFORE validating doc_id so cross-user probes return uniform 404.
-        let Some(src) =
-            get_user_source(self.pools.main_pool(), auth.db_role.as_str(), source_id).await?
+        let Some(src) = get_user_source(self.pools.main_pool(), auth.user_id, source_id).await?
         else {
             return Err(AppError::tool(
                 McpErrorCode::NotFound,
@@ -4178,6 +4207,7 @@ impl SourceSyncEngine {
         if dismiss {
             dismiss_triage_key_with_audit(
                 self.pools.main_pool(),
+                auth.user_id,
                 auth.db_role.as_str(),
                 source_id,
                 &external_key,
@@ -4187,6 +4217,7 @@ impl SourceSyncEngine {
         } else {
             let _ = undismiss_triage_key_with_audit(
                 self.pools.main_pool(),
+                auth.user_id,
                 auth.db_role.as_str(),
                 source_id,
                 &external_key,
@@ -4231,7 +4262,7 @@ pub async fn query_source_import_stats(
     }
 
     let tx_ctx = TxContext::read_only(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         pools.default_statement_timeout_ms(),
     );
@@ -5775,35 +5806,15 @@ fn truncate_preview_body(raw: &str, max_chars: usize) -> (String, usize, bool) {
 }
 
 fn normalize_target_space(raw: &str) -> Result<String, AppError> {
-    let norm = raw.trim().to_ascii_lowercase();
-    let mut bytes = norm.bytes();
-    let valid = !norm.is_empty()
-        && norm.len() <= 63
-        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
-    if !valid {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Invalid space name (expected lowercase identifier such as 'alice', 'home', or 'family').",
-        ));
-    }
-    Ok(norm)
+    SpaceName::try_new(raw)
+        .map(SpaceName::into_inner)
+        .map_err(AppError::from)
 }
 
 fn validate_link_relation(raw: &str) -> Result<String, AppError> {
-    let norm = raw.trim().to_ascii_lowercase();
-    let mut bytes = norm.bytes();
-    let valid = !norm.is_empty()
-        && norm.len() <= 32
-        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if !valid {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Invalid link_relation (expected lowercase slug like 'part_of', 'evidence_for', 'supersedes', or 'related_to').",
-        ));
-    }
-    Ok(norm)
+    LinkRelation::try_new(raw)
+        .map(LinkRelation::into_inner)
+        .map_err(AppError::from)
 }
 
 fn normalize_attachment_indices(indices: &[usize]) -> Result<Vec<usize>, AppError> {
@@ -6113,9 +6124,16 @@ mod tests {
         }
     }
 
-    fn feed_key(owner: &str, query: Option<&str>, limit: usize) -> FeedCacheKey {
+    fn test_owner_id(tag: u128) -> UserId {
+        UserId::from_non_nil(Uuid::from_u128(
+            0x0190_0000_0000_7000_8000_0000_0000_0000 | tag,
+        ))
+        .unwrap_or_else(|_| unreachable!())
+    }
+
+    fn feed_key(owner: UserId, query: Option<&str>, limit: usize) -> FeedCacheKey {
         FeedCacheKey {
-            owner_role: owner.to_string(),
+            owner_user_id: owner,
             source_id: None,
             kind: None,
             folder: None,
@@ -6134,10 +6152,17 @@ mod tests {
         let ttl = Duration::from_secs(45);
         let mut cache = FeedHeaderCache::new(ttl, 64, 16);
         let t0 = Instant::now();
+        let alice = test_owner_id(1);
+        let bob = test_owner_id(2);
+        let u1 = test_owner_id(11);
+        let u2 = test_owner_id(12);
+        let u3 = test_owner_id(13);
+        let u4 = test_owner_id(14);
+        let u5 = test_owner_id(15);
 
         // 1. Tenant isolation: identical query for alice vs bob never collides
-        let alice_k = feed_key("alice", Some("invoice"), 30);
-        let bob_k = feed_key("bob", Some("invoice"), 30);
+        let alice_k = feed_key(alice, Some("invoice"), 30);
+        let bob_k = feed_key(bob, Some("invoice"), 30);
         cache.insert(alice_k.clone(), dummy_cached_payload("alice-src"), t0);
         cache.insert(bob_k.clone(), dummy_cached_payload("bob-src"), t0);
 
@@ -6156,16 +6181,16 @@ mod tests {
 
         // 3. Per-owner cap (<= 16): filling alice's 17th entry evicts alice's LRU ONLY, never bob's!
         let t1 = t0 + Duration::from_secs(50);
-        let bob_keep = feed_key("bob", Some("keep"), 30);
+        let bob_keep = feed_key(bob, Some("keep"), 30);
         cache.insert(bob_keep.clone(), dummy_cached_payload("bob-keep"), t1);
         for i in 0..16 {
-            let k = feed_key("alice", Some(&format!("q{i}")), 30);
+            let k = feed_key(alice, Some(&format!("q{i}")), 30);
             cache.insert(k, dummy_cached_payload(&format!("a{i}")), t1);
         }
         // Touch q0 so q1 becomes Alice's LRU
-        assert!(cache.get(&feed_key("alice", Some("q0"), 30), t1).is_some());
+        assert!(cache.get(&feed_key(alice, Some("q0"), 30), t1).is_some());
         cache.insert(
-            feed_key("alice", Some("q16"), 30),
+            feed_key(alice, Some("q16"), 30),
             dummy_cached_payload("a16"),
             t1,
         );
@@ -6175,31 +6200,31 @@ mod tests {
             "per-owner eviction for alice must never evict bob's entry"
         );
         assert!(
-            cache.get(&feed_key("alice", Some("q0"), 30), t1).is_some(),
+            cache.get(&feed_key(alice, Some("q0"), 30), t1).is_some(),
             "recently accessed q0 must survive per-owner LRU eviction"
         );
         assert!(
-            cache.get(&feed_key("alice", Some("q1"), 30), t1).is_none(),
+            cache.get(&feed_key(alice, Some("q1"), 30), t1).is_none(),
             "least recently used q1 must be evicted when alice exceeds 16 entries"
         );
-        assert!(cache.get(&feed_key("alice", Some("q16"), 30), t1).is_some());
+        assert!(cache.get(&feed_key(alice, Some("q16"), 30), t1).is_some());
 
         // 4. invalidate_owner clears only target owner
-        cache.invalidate_owner("alice");
-        assert!(cache.get(&feed_key("alice", Some("q0"), 30), t1).is_none());
+        cache.invalidate_owner(alice);
+        assert!(cache.get(&feed_key(alice, Some("q0"), 30), t1).is_none());
         assert!(cache.get(&bob_keep, t1).is_some());
 
         // 5. Global cap (<= 64): evicts expired entries first, then global LRU
         let mut small = FeedHeaderCache::new(ttl, 3, 2);
-        let k_exp = feed_key("u1", Some("old"), 30);
+        let k_exp = feed_key(u1, Some("old"), 30);
         small.insert(k_exp.clone(), dummy_cached_payload("old"), t0);
-        let k_u2 = feed_key("u2", Some("a"), 30);
-        let k_u3 = feed_key("u3", Some("a"), 30);
+        let k_u2 = feed_key(u2, Some("a"), 30);
+        let k_u3 = feed_key(u3, Some("a"), 30);
         let t_fresh = t0 + Duration::from_secs(40);
         small.insert(k_u2.clone(), dummy_cached_payload("u2"), t_fresh);
         small.insert(k_u3.clone(), dummy_cached_payload("u3"), t_fresh);
         // At t0 + 46s, k_exp is expired; inserting k_u4 must purge k_exp and keep k_u2 & k_u3!
-        let k_u4 = feed_key("u4", Some("a"), 30);
+        let k_u4 = feed_key(u4, Some("a"), 30);
         let t_after_exp = t0 + Duration::from_secs(46);
         small.insert(k_u4.clone(), dummy_cached_payload("u4"), t_after_exp);
         assert!(small.get(&k_exp, t_after_exp).is_none());
@@ -6207,7 +6232,7 @@ mod tests {
         assert!(small.get(&k_u3, t_after_exp).is_some());
         assert!(small.get(&k_u4, t_after_exp).is_some());
         // Inserting k_u5 with all 3 fresh evicts global LRU (k_u2 was touched above before k_u3/k_u4)
-        let k_u5 = feed_key("u5", Some("a"), 30);
+        let k_u5 = feed_key(u5, Some("a"), 30);
         small.insert(k_u5.clone(), dummy_cached_payload("u5"), t_after_exp);
         assert_eq!(small.entries.len(), 3);
         assert!(small.get(&k_u2, t_after_exp).is_none());

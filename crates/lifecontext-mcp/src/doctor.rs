@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::config::Config;
 use crate::db::DbPools;
-use crate::oauth::probe_rauthy_jwks;
+use crate::oauth::probe_oidc_provider_discovery_and_jwks;
 
 /// Outcome of one diagnostic check in `lifecontext-mcp doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,8 +48,9 @@ impl DoctorReport {
 }
 
 /// Run the full 5-point `lifecontext-mcp doctor` suite from environment configuration.
+/// Strictly read-only: never auto-generates signing keys or writes to `server.state_dir`.
 pub async fn run_doctor() -> DoctorReport {
-    let config = match Config::load_from_env() {
+    let config = match Config::load_from_env_with_keygen(false) {
         Ok(cfg) => cfg,
         Err(err) => {
             return DoctorReport {
@@ -74,7 +75,7 @@ pub async fn run_doctor_with_config(config: &Config) -> DoctorReport {
     checks.push(check_config_and_signing_key(config));
     checks.push(check_postgres_and_rls(config).await);
     checks.push(check_blob_dir(config));
-    checks.push(check_rauthy_jwks(config).await);
+    checks.push(check_oidc_discovery_and_jwks(config).await);
     checks.push(check_oauth_broker_sanity(config));
 
     DoctorReport { checks }
@@ -114,8 +115,23 @@ pub fn check_config_and_signing_key(config: &Config) -> DoctorCheck {
         } else {
             String::new()
         };
+        let mut oidc_secret_parts = Vec::new();
+        for provider in config.auth.oidc_providers() {
+            let pid = provider.id.as_str();
+            if let Some(path) = config.secrets.oidc_client_secret_path(pid) {
+                let perm = check_key_file_permissions(path, "OIDC client secret file")?;
+                oidc_secret_parts.push(format!("{pid}:{perm}"));
+            } else if config.secrets.oidc_client_secret(pid).is_some() {
+                oidc_secret_parts.push(format!("{pid}:env var"));
+            }
+        }
+        let oidc_secret_note = if oidc_secret_parts.is_empty() {
+            String::new()
+        } else {
+            format!("; OIDC client secret ok ({})", oidc_secret_parts.join(", "))
+        };
         Ok(format!(
-            "valid PKCS#8 Ed25519 key ({perm_note}){sources_note}"
+            "valid PKCS#8 Ed25519 key ({perm_note}){oidc_secret_note}{sources_note}"
         ))
     })();
 
@@ -164,28 +180,28 @@ pub fn check_key_file_permissions(path: &Path, label: &str) -> Result<String> {
     }
 }
 
-/// `[2]` Connect PostgreSQL pools and run full fail-closed `boot_self_check` (including `mcp.users`).
+/// `[2]` Connect PostgreSQL pools and run O(1) fail-closed `boot_self_check` (static roles + empty-GUC RLS + `mcp.users_ro`).
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
         let pools = DbPools::connect(config).await?;
         let check_res = async {
             let users = pools.boot_self_check().await?;
             if config.sources.enabled {
-                pools.verify_ingest_schema(&users).await?;
+                pools.verify_ingest_schema().await?;
             }
             Ok::<_, anyhow::Error>(users)
         }
         .await;
         pools.close().await;
         let users = check_res?;
-        let roles: Vec<&str> = users.iter().map(|u| u.db_role.as_str()).collect();
-        let users_summary = if roles.is_empty() {
-            "0 enabled users in mcp.users (insert rows before first login)".to_string()
+        let usernames: Vec<&str> = users.iter().map(|u| u.username.as_str()).collect();
+        let users_summary = if usernames.is_empty() {
+            "0 enabled users in mcp.users_ro (run `lifecontext-mcp bootstrap --username <name>` before first login)".to_string()
         } else {
             format!(
-                "{} enabled user(s) in mcp.users verified via SET LOCAL ROLE + whoami()/circles ACL: [{}]",
-                roles.len(),
-                roles.join(", ")
+                "{} enabled user(s) in mcp.users_ro: [{}]",
+                usernames.len(),
+                usernames.join(", ")
             )
         };
         let ingest_summary = if config.sources.enabled {
@@ -194,7 +210,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
             ""
         };
         Ok::<String, anyhow::Error>(format!(
-            "connected as lifecontext_mcp; zero context/vault grants; mcp.refresh_tokens rw + mcp.users ro ok{ingest_summary}; {users_summary}"
+            "connected as lifecontext_mcp; zero context/vault grants; static roles + empty-GUC fail-closed RLS ok; mcp.users_ro/user_identities/user_invites ro ok{ingest_summary}; {users_summary}"
         ))
     }
     .await;
@@ -275,21 +291,47 @@ pub fn check_blob_dir(config: &Config) -> DoctorCheck {
     }
 }
 
-/// `[4]` Probe Rauthy's `/auth/v1/oidc/certs` JWKS endpoint with loopback proxy headers.
-pub async fn check_rauthy_jwks(config: &Config) -> DoctorCheck {
-    match probe_rauthy_jwks(config).await {
-        Ok(key_count) => DoctorCheck {
+/// `[4]` Probe OIDC Discovery (`/.well-known/openid-configuration`) and JWKS (`EdDSA`/`ES256`/`RS256`)
+/// across all configured OIDC providers.
+pub async fn check_oidc_discovery_and_jwks(config: &Config) -> DoctorCheck {
+    let providers = config.auth.oidc_providers();
+    let mut details = Vec::with_capacity(providers.len());
+    let mut failures = Vec::new();
+    for provider in providers {
+        match probe_oidc_provider_discovery_and_jwks(provider).await {
+            Ok(summary) => {
+                let prefix = if providers.len() > 1 {
+                    format!("[{}] ", provider.id)
+                } else {
+                    String::new()
+                };
+                details.push(format!(
+                    "{prefix}issuer={}; fetched {} JWK(s), {} supported signature key(s) [{}]",
+                    summary.issuer,
+                    summary.total_keys,
+                    summary.supported_sig_keys,
+                    summary.algorithms.join(", ")
+                ));
+            }
+            Err(err) => {
+                failures.push(format!("[{}] {err:#}", provider.id));
+            }
+        }
+    }
+    if failures.is_empty() {
+        DoctorCheck {
             index: 4,
-            name: "Rauthy JWKS reachability",
+            name: "OIDC Discovery & JWKS reachability",
             passed: true,
-            detail: format!("fetched {key_count} JWK key(s)"),
-        },
-        Err(err) => DoctorCheck {
+            detail: details.join(" | "),
+        }
+    } else {
+        DoctorCheck {
             index: 4,
-            name: "Rauthy JWKS reachability",
+            name: "OIDC Discovery & JWKS reachability",
             passed: false,
-            detail: format!("{err:#}"),
-        },
+            detail: failures.join(" | "),
+        }
     }
 }
 
@@ -351,6 +393,7 @@ mod tests {
 
     use super::*;
     use crate::config::RuntimeSecrets;
+    use crate::oauth::probe_oidc_discovery_and_jwks;
 
     fn test_pem_bytes() -> String {
         let key = ed25519_dalek::SigningKey::from_bytes(&[19u8; 32]);
@@ -406,6 +449,10 @@ blob_dir = "{}"
             ),
             oauth_signing_key_pem: SecretString::from(test_pem_bytes()),
             oauth_signing_key_path: key_path,
+            oidc_client_secret: None,
+            oidc_client_secret_path: None,
+            oidc_client_secrets: Default::default(),
+            oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
         };
@@ -413,7 +460,7 @@ blob_dir = "{}"
     }
 
     #[tokio::test]
-    async fn probe_rauthy_jwks_verifies_headers_and_key_count() -> anyhow::Result<()> {
+    async fn probe_oidc_discovery_and_jwks_verifies_headers_and_key_count() -> anyhow::Result<()> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -422,33 +469,58 @@ blob_dir = "{}"
         let x1 = URL_SAFE_NO_PAD.encode(k1.verifying_key().as_bytes());
         let x2 = URL_SAFE_NO_PAD.encode(k2.verifying_key().as_bytes());
 
-        let app = Router::new().route(
-            "/auth/v1/oidc/certs",
-            get(move |headers: HeaderMap| {
-                let x1 = x1.clone();
-                let x2 = x2.clone();
-                async move {
+        let app = Router::new()
+            .route(
+                "/auth/v1/.well-known/openid-configuration",
+                get(|headers: HeaderMap| async move {
                     assert_eq!(
                         headers.get(header::HOST).and_then(|v| v.to_str().ok()),
                         Some("id.ts.example.com")
                     );
                     assert_eq!(
-                        headers.get("X-Forwarded-Proto").and_then(|v| v.to_str().ok()),
+                        headers
+                            .get("X-Forwarded-Proto")
+                            .and_then(|v| v.to_str().ok()),
                         Some("https")
                     );
-                    assert_eq!(
-                        headers.get("X-Forwarded-For").and_then(|v| v.to_str().ok()),
-                        Some("127.0.0.1")
-                    );
                     Json(serde_json::json!({
-                        "keys": [
-                            { "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k1", "x": x1 },
-                            { "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k2", "x": x2 }
-                        ]
+                        "issuer": "https://id.ts.example.com/auth/v1",
+                        "authorization_endpoint": "https://id.ts.example.com/auth/v1/oidc/authorize",
+                        "token_endpoint": "https://id.ts.example.com/auth/v1/oidc/token",
+                        "jwks_uri": "https://id.ts.example.com/auth/v1/oidc/certs"
                     }))
-                }
-            }),
-        );
+                }),
+            )
+            .route(
+                "/auth/v1/oidc/certs",
+                get(move |headers: HeaderMap| {
+                    let x1 = x1.clone();
+                    let x2 = x2.clone();
+                    async move {
+                        assert_eq!(
+                            headers.get(header::HOST).and_then(|v| v.to_str().ok()),
+                            Some("id.ts.example.com")
+                        );
+                        assert_eq!(
+                            headers
+                                .get("X-Forwarded-Proto")
+                                .and_then(|v| v.to_str().ok()),
+                            Some("https")
+                        );
+                        assert_eq!(
+                            headers.get("X-Forwarded-For").and_then(|v| v.to_str().ok()),
+                            Some("127.0.0.1")
+                        );
+                        Json(serde_json::json!({
+                            "keys": [
+                                { "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k1", "x": x1 },
+                                { "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k2", "x": x2 },
+                                { "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "enc", "kid": "k-enc", "x": x2 }
+                            ]
+                        }))
+                    }
+                }),
+            );
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -461,26 +533,57 @@ blob_dir = "{}"
             &blob_dir,
             None,
         )?;
-        let count = probe_rauthy_jwks(&cfg).await?;
-        assert_eq!(count, 2);
+        let summary = probe_oidc_discovery_and_jwks(&cfg).await?;
+        assert_eq!(summary.total_keys, 3);
+        assert_eq!(summary.supported_sig_keys, 2);
+        assert_eq!(summary.algorithms, vec!["EdDSA"]);
 
-        let check = check_rauthy_jwks(&cfg).await;
-        assert!(check.passed);
-        assert!(check.detail.contains("2 JWK key(s)"));
+        let check = check_oidc_discovery_and_jwks(&cfg).await;
+        assert!(check.passed, "expected pass, got: {}", check.detail);
+        assert_eq!(check.name, "OIDC Discovery & JWKS reachability");
+        assert!(
+            check
+                .detail
+                .contains("2 supported signature key(s) [EdDSA]")
+        );
 
         task.abort();
         Ok(())
     }
 
     #[tokio::test]
-    async fn probe_rauthy_jwks_rejects_empty_keyset() -> anyhow::Result<()> {
+    async fn probe_oidc_discovery_and_jwks_rejects_empty_or_enc_only_keyset() -> anyhow::Result<()>
+    {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let app = Router::new().route(
-            "/auth/v1/oidc/certs",
-            get(|| async { Json(serde_json::json!({ "keys": [] })) }),
-        );
+        let k1 = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let x1 = URL_SAFE_NO_PAD.encode(k1.verifying_key().as_bytes());
+        let app = Router::new()
+            .route(
+                "/auth/v1/.well-known/openid-configuration",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "issuer": "https://id.ts.example.com/auth/v1",
+                        "authorization_endpoint": "https://id.ts.example.com/auth/v1/oidc/authorize",
+                        "token_endpoint": "https://id.ts.example.com/auth/v1/oidc/token",
+                        "jwks_uri": "https://id.ts.example.com/auth/v1/oidc/certs"
+                    }))
+                }),
+            )
+            .route(
+                "/auth/v1/oidc/certs",
+                get(move || {
+                    let x1 = x1.clone();
+                    async move {
+                        Json(serde_json::json!({
+                            "keys": [
+                                { "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "enc", "kid": "enc-only", "x": x1 }
+                            ]
+                        }))
+                    }
+                }),
+            );
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let task = tokio::spawn(async move { axum::serve(listener, app).await });
@@ -492,9 +595,9 @@ blob_dir = "{}"
             &blob_dir,
             None,
         )?;
-        assert!(probe_rauthy_jwks(&cfg).await.is_err());
+        assert!(probe_oidc_discovery_and_jwks(&cfg).await.is_err());
 
-        let check = check_rauthy_jwks(&cfg).await;
+        let check = check_oidc_discovery_and_jwks(&cfg).await;
         assert!(!check.passed);
         task.abort();
         Ok(())
@@ -621,6 +724,10 @@ enabled = {enabled}
                 ),
                 oauth_signing_key_pem: SecretString::from(test_pem_bytes()),
                 oauth_signing_key_path: None,
+                oidc_client_secret: None,
+                oidc_client_secret_path: None,
+                oidc_client_secrets: Default::default(),
+                oidc_client_secret_paths: Default::default(),
                 sources_key: sources_key.map(SecretString::from),
                 sources_key_path,
             };

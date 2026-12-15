@@ -18,6 +18,7 @@
     section: 'account' | 'ai' | 'activity';
     data: AuthInfoResponse | null;
     user: string;
+    displayName?: string;
     targetSpace: string;
     sourcesEnabled: boolean;
     loading: boolean;
@@ -37,6 +38,7 @@
     section,
     data,
     user,
+    displayName = '',
     targetSpace,
     sourcesEnabled,
     loading,
@@ -53,7 +55,7 @@
   }: Props = $props();
 
   const userInitial = $derived(
-    (user.trim().charAt(0) || '?').toUpperCase(),
+    ((displayName.trim() || user.trim()).charAt(0) || '?').toUpperCase(),
   );
 
   let copiedKey = $state<string | null>(null);
@@ -94,7 +96,7 @@
   <div class="settings-d2-pane-head">
     <div class="settings-d2-pane-copy">
       <h1>Account</h1>
-      <p class="settings-d2-pane-sub">Identity, personal space, and role isolation.</p>
+      <p class="settings-d2-pane-sub">Identity, personal space, and access isolation.</p>
     </div>
   </div>
 
@@ -104,9 +106,14 @@
         <div class="account-card-id">
           <span class="account-avatar" aria-hidden="true">{userInitial}</span>
           <div class="row-main">
-            <div class="row-title">{user}</div>
+            <div class="row-title-line">
+              <span class="row-title">{displayName.trim() || user}</span>
+              {#if displayName.trim()}
+                <code class="micro-mono">@{user}</code>
+              {/if}
+            </div>
             <div class="row-sub">
-              Personal space: <code>{targetSpace}</code> &middot; Signed in with Passkey
+              Personal space: <code>{targetSpace}</code> &middot; Signed in
             </div>
           </div>
         </div>
@@ -114,9 +121,9 @@
 
       <div class="list-row">
         <div class="row-main">
-          <div class="row-title">Role isolation</div>
+          <div class="row-title">Row-level isolation</div>
           <div class="row-sub">
-            Every query runs under PostgreSQL role <code>{user}</code> with row-level security.
+            Every query runs under account <code>{user}</code> with row-level security.
           </div>
         </div>
       </div>
@@ -421,23 +428,23 @@
         <div class="disclosure-body">
           <div class="detail-row">
             <div class="detail-main">
-              <span class="detail-label">Rauthy Issuer</span>
-              <code class="mono-wrap">{data.rauthy_issuer}</code>
+              <span class="detail-label">Identity Provider Issuer</span>
+              <code class="mono-wrap">{data.oidc_issuer}</code>
             </div>
           </div>
 
           <div class="detail-row">
             <div class="detail-main">
-              <span class="detail-label">Rauthy Subject (sub)</span>
-              <code class="mono-wrap">{data.rauthy_sub}</code>
+              <span class="detail-label">Identity Provider Subject (sub)</span>
+              <code class="mono-wrap">{data.oidc_subject}</code>
             </div>
             <button
               type="button"
-              class="btn btn-sm {copiedKey === 'rauthy_sub' ? 'btn-active-subtle' : ''}"
-              onclick={() => handleCopy('rauthy_sub', data.rauthy_sub)}
+              class="btn btn-sm {copiedKey === 'oidc_subject' ? 'btn-active-subtle' : ''}"
+              onclick={() => handleCopy('oidc_subject', data.oidc_subject)}
             >
-              <Icon name={copiedKey === 'rauthy_sub' ? 'check' : 'copy'} size="sm" />
-              <span>{copiedKey === 'rauthy_sub' ? 'Copied' : 'Copy'}</span>
+              <Icon name={copiedKey === 'oidc_subject' ? 'check' : 'copy'} size="sm" />
+              <span>{copiedKey === 'oidc_subject' ? 'Copied' : 'Copy'}</span>
             </button>
           </div>
 

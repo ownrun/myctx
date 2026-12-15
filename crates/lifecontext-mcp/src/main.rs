@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{ArgAction, Args, Parser, Subcommand};
+use lifecontext::{BootstrapArgs, DatabaseUrlArg, UsersArgs};
 use lifecontext_mcp::config::{Config, DbRole, RuntimeSecrets, normalize_database_url};
 use lifecontext_mcp::db::DbPools;
 use lifecontext_mcp::doctor::run_doctor;
@@ -21,9 +22,12 @@ use lifecontext_mcp::sources::{
     SourceConfig, SourceDraftStore, SourceSyncEngine, SourcesState, SyncMode,
 };
 use lifecontext_mcp::types::{BlobStore, CapabilityStore};
+use lifecontext_mcp::validated::UserId;
 use secrecy::SecretString;
+use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
@@ -40,13 +44,19 @@ struct Cli {
 enum Command {
     /// Start the HTTP MCP server, OAuth 2.1 broker, and file gateway
     Serve,
+    /// Apply all pending sqlx migrations (must run as DB owner `context`)
+    Migrate(DatabaseUrlArg),
+    /// Show applied and pending sqlx migrations
+    Status(DatabaseUrlArg),
+    /// Verify database connection, schema objects, and static 4-role setup
+    Check(DatabaseUrlArg),
+    /// Create the initial admin user and print a one-time /invite/<token> URL (must run as `context`)
+    Bootstrap(BootstrapArgs),
+    /// Manage SQL user accounts, invites, and session revocations (must run as `context`)
+    Users(UsersArgs),
     /// Reap unreferenced orphan blobs older than 24h (must run as DB owner `context`)
-    GcBlobs {
-        /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL)
-        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-        database_url: String,
-    },
-    /// Revoke active OAuth 2.1 refresh tokens in `mcp.refresh_tokens`
+    GcBlobs(DatabaseUrlArg),
+    /// Bump tokens_valid_after and revoke active OAuth 2.1 refresh tokens
     Revoke(RevokeArgs),
     /// Probe local /healthz endpoint (for distroless container healthchecks)
     Healthcheck {
@@ -54,7 +64,7 @@ enum Command {
         #[arg(long, env = "LIFECONTEXT_BIND_ADDR")]
         addr: Option<SocketAddr>,
     },
-    /// Run 5-point startup diagnostics (config, Postgres RLS, blob_dir, Rauthy JWKS, OAuth broker)
+    /// Run 5-point startup diagnostics (config, Postgres RLS, blob_dir, OIDC JWKS, OAuth broker)
     Doctor,
     /// Run a one-shot incremental sync of enabled email sources
     SyncSources(SyncSourcesArgs),
@@ -64,7 +74,7 @@ enum Command {
 
 #[derive(Args)]
 struct UpsertSourceArgs {
-    /// PostgreSQL user role name owning this source (must be enabled in `mcp.users`)
+    /// Username owning this source (must be enabled in `context.users`)
     #[arg(long)]
     user: String,
     /// Human-friendly source name (upsert key per user, case-insensitive)
@@ -133,7 +143,33 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Serve => cmd_serve().await,
-        Command::GcBlobs { database_url } => cmd_gc_blobs(&database_url).await,
+        Command::Migrate(arg) => {
+            let url = lifecontext::resolve_owner_database_url(arg.database_url.as_deref())?;
+            let pool = lifecontext::connect(&url).await?;
+            let res = lifecontext::cmd_migrate(&pool).await;
+            pool.close().await;
+            res
+        }
+        Command::Status(arg) => {
+            let url = lifecontext::resolve_owner_database_url(arg.database_url.as_deref())?;
+            let pool = lifecontext::connect(&url).await?;
+            let res = lifecontext::cmd_status(&pool).await;
+            pool.close().await;
+            res
+        }
+        Command::Check(arg) => {
+            let url = lifecontext::resolve_owner_database_url(arg.database_url.as_deref())?;
+            let pool = lifecontext::connect(&url).await?;
+            let res = lifecontext::cmd_check(&pool).await;
+            pool.close().await;
+            res
+        }
+        Command::Bootstrap(args) => lifecontext::run_bootstrap_cmd(args, None).await,
+        Command::Users(args) => lifecontext::run_users_cmd(args, None).await,
+        Command::GcBlobs(arg) => {
+            let url = lifecontext::resolve_owner_database_url(arg.database_url.as_deref())?;
+            cmd_gc_blobs(&url).await
+        }
         Command::Revoke(args) => cmd_revoke(args).await,
         Command::Healthcheck { addr } => cmd_healthcheck(addr).await,
         Command::Doctor => cmd_doctor().await,
@@ -165,12 +201,12 @@ fn init_tracing() {
 async fn cmd_serve() -> Result<()> {
     init_tracing();
 
-    let config = Arc::new(Config::load_from_env()?);
+    let config = Arc::new(Config::load_from_env_with_keygen(true)?);
     let signing_key = config.verify_runtime_prereqs()?;
     let pools = DbPools::connect(&config).await?;
     let enabled_users = pools.boot_self_check().await?;
     if config.sources.enabled {
-        pools.verify_ingest_schema(&enabled_users).await?;
+        pools.verify_ingest_schema().await?;
     }
 
     let blobs: Arc<dyn BlobStore> =
@@ -178,6 +214,18 @@ async fn cmd_serve() -> Result<()> {
     let caps: Arc<dyn CapabilityStore> =
         Arc::new(InMemoryCapabilityStore::from_config(&config.files));
     let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone(), signing_key)?);
+    // Bind '__legacy__' issuer rows ONLY after OIDC Discovery validates the sole configured issuer.
+    oauth.enable_legacy_issuer_binding();
+    for (provider_id, issuer, res) in oauth.discover_all_oidc_providers().await {
+        if let Err(err) = res {
+            tracing::warn!(
+                provider_id = %provider_id,
+                error = format!("{err:#}"),
+                issuer = %issuer,
+                "OIDC Discovery unavailable at startup; will retry on first login"
+            );
+        }
+    }
     let files = Arc::new(FilesState::new(
         config.clone(),
         pools.clone(),
@@ -284,18 +332,119 @@ async fn cmd_revoke(args: RevokeArgs) -> Result<()> {
         .await
         .context("failed to connect to PostgreSQL for revoke")?;
 
-    let revoked = if args.all {
-        revoke_all_tokens(&pool).await?
+    let current_usr: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&pool)
+        .await
+        .context("failed querying current_user for revoke")?;
+
+    let (users_updated, revoked) = if current_usr == "context" || current_usr == "postgres" {
+        let target_username = if args.all {
+            None
+        } else if let Some(ref raw_user) = args.user {
+            if let Ok(uid) = UserId::parse(raw_user) {
+                let resolved: Option<String> =
+                    sqlx::query_scalar("SELECT username FROM context.users WHERE id = $1")
+                        .bind(uid.as_uuid())
+                        .fetch_optional(&pool)
+                        .await
+                        .context("failed resolving user UUID in context.users")?;
+                let Some(username) = resolved else {
+                    bail!("user {:?} not found", uid.to_string());
+                };
+                Some(DbRole::parse(&username)?)
+            } else {
+                Some(DbRole::parse(raw_user)?)
+            }
+        } else {
+            bail!("either --user <username|uuid> or --all must be specified");
+        };
+        let outcome =
+            lifecontext::revoke_user_sessions(&pool, target_username.as_ref().map(DbRole::as_str))
+                .await?;
+        (outcome.users_updated, outcome.refresh_tokens_revoked)
+    } else if args.all {
+        let enabled_user_ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT user_id FROM mcp.users_ro WHERE enabled = TRUE ORDER BY username ASC",
+        )
+        .fetch_all(&pool)
+        .await
+        .context("failed reading enabled users from mcp.users_ro")?;
+
+        let mut total_revoked = 0u64;
+        for raw_uid in &enabled_user_ids {
+            let user_id =
+                UserId::from_non_nil(*raw_uid).context("invalid/nil user_id in mcp.users_ro")?;
+            total_revoked =
+                total_revoked.saturating_add(revoke_sessions_via_proxy_rpc(&pool, user_id).await?);
+        }
+        // Also sweep any remaining refresh tokens (e.g. for disabled users).
+        total_revoked = total_revoked.saturating_add(revoke_all_tokens(&pool).await?);
+        (enabled_user_ids.len() as u64, total_revoked)
     } else if let Some(raw_user) = args.user {
-        let role = DbRole::parse(&raw_user)?;
-        revoke_user_tokens(&pool, role.as_str()).await?
+        let row = if let Ok(uid) = UserId::parse(&raw_user) {
+            sqlx::query("SELECT user_id, enabled FROM mcp.users_ro WHERE user_id = $1")
+                .bind(uid.as_uuid())
+                .fetch_optional(&pool)
+                .await
+                .context("failed checking user UUID in mcp.users_ro")?
+        } else {
+            let role = DbRole::parse(&raw_user)?;
+            sqlx::query("SELECT user_id, enabled FROM mcp.users_ro WHERE username = $1")
+                .bind(role.as_str())
+                .fetch_optional(&pool)
+                .await
+                .context("failed checking user in mcp.users_ro")?
+        };
+
+        let Some(row) = row else {
+            bail!("user {:?} not found", raw_user.trim());
+        };
+        let raw_uid: Uuid = row.get("user_id");
+        let user_id =
+            UserId::from_non_nil(raw_uid).context("invalid/nil user_id in mcp.users_ro")?;
+        let is_enabled: bool = row.get("enabled");
+
+        let mut revoked_cnt = 0u64;
+        let users_cnt = if is_enabled {
+            revoked_cnt =
+                revoked_cnt.saturating_add(revoke_sessions_via_proxy_rpc(&pool, user_id).await?);
+            1
+        } else {
+            0
+        };
+        revoked_cnt = revoked_cnt.saturating_add(revoke_user_tokens(&pool, user_id).await?);
+        (users_cnt, revoked_cnt)
     } else {
-        bail!("either --user <role> or --all must be specified");
+        bail!("either --user <username|uuid> or --all must be specified");
     };
 
     pool.close().await;
-    println!("Revoked {revoked} active refresh token(s).");
+    println!(
+        "Invalidated sessions for {users_updated} user(s) and revoked {revoked} active refresh token(s)."
+    );
     Ok(())
+}
+
+async fn revoke_sessions_via_proxy_rpc(pool: &sqlx::PgPool, user_id: UserId) -> Result<u64> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "SELECT
+           pg_catalog.set_config('role', 'lifecontext_user', true),
+           pg_catalog.set_config('lifecontext.user_id', $1, true),
+           pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
+           pg_catalog.set_config('lifecontext.actor', 'lifecontext-cli', true),
+           pg_catalog.set_config('lifecontext.reason', 'CLI revoke', true)",
+    )
+    .bind(user_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    let revoked: i64 = sqlx::query_scalar("SELECT context.revoke_user_sessions($1)")
+        .bind(user_id.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(revoked.max(0) as u64)
 }
 
 async fn cmd_healthcheck(addr: Option<SocketAddr>) -> Result<()> {
@@ -342,8 +491,8 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
         .context("sync-sources requires LIFECONTEXT_SOURCES_KEY_FILE or LIFECONTEXT_SOURCES_KEY")?;
     let _ = config.verify_runtime_prereqs()?;
     let pools = DbPools::connect(&config).await?;
-    let enabled_users = pools.boot_self_check().await?;
-    pools.verify_ingest_schema(&enabled_users).await?;
+    let _enabled_users = pools.boot_self_check().await?;
+    pools.verify_ingest_schema().await?;
 
     let blobs: Arc<dyn BlobStore> =
         Arc::new(LocalFsBlobStore::open(config.files.blob_dir.clone())?);
@@ -363,13 +512,29 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
             outcome.skipped_filtered
         );
     } else {
-        let role_filter = match args.user {
-            Some(raw) => Some(DbRole::parse(&raw)?),
+        let user_filter = match args.user {
+            Some(ref raw) => {
+                let db_user = if let Ok(uid) = UserId::parse(raw) {
+                    pools
+                        .lookup_user_by_id(uid)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                } else {
+                    let role = DbRole::parse(raw)?;
+                    pools
+                        .lookup_user_by_username(role.as_str())
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                };
+                let Some(u) = db_user else {
+                    pools.close().await;
+                    bail!("user {:?} not found in mcp.users_ro", raw.trim());
+                };
+                Some(u.user_id)
+            }
             None => None,
         };
-        let results = engine
-            .sync_all_enabled(role_filter.as_ref().map(DbRole::as_str))
-            .await?;
+        let results = engine.sync_all_enabled(user_filter).await?;
         if results.is_empty() {
             println!("No enabled email sources found.");
         }
@@ -386,7 +551,7 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
                 ),
                 Err(err) => {
                     failed += 1;
-                    eprintln!("[FAIL] {} ({}): {err}", src.name, src.owner_role);
+                    eprintln!("[FAIL] {} ({}): {err}", src.name, src.owner_user_id);
                 }
             }
         }
@@ -404,7 +569,13 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         bail!("--password-stdin is required");
     }
 
-    let owner_role = DbRole::parse(&args.user)?;
+    let raw_user = args.user.trim().to_string();
+    let parsed_uid = UserId::parse(&raw_user).ok();
+    let parsed_role = if parsed_uid.is_none() {
+        Some(DbRole::parse(&raw_user)?)
+    } else {
+        None
+    };
     let name = validate_source_name(&args.name).map_err(|e| anyhow::anyhow!("{e}"))?;
     let tls_mode = ImapTlsMode::parse(&args.tls_mode).map_err(|e| anyhow::anyhow!("{e}"))?;
     let sync_mode = SyncMode::parse(&args.sync_mode).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -437,18 +608,22 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     let _ = config.verify_runtime_prereqs()?;
     let pools = DbPools::connect(&config).await?;
     let enabled_users = pools.boot_self_check().await?;
-    pools.verify_ingest_schema(&enabled_users).await?;
+    pools.verify_ingest_schema().await?;
 
-    if !enabled_users
-        .iter()
-        .any(|u| u.db_role.as_str() == owner_role.as_str())
-    {
+    let Some(owner_user) = enabled_users.iter().find(|u| {
+        if let Some(uid) = parsed_uid {
+            u.user_id == uid
+        } else {
+            parsed_role
+                .as_ref()
+                .is_some_and(|r| u.username.as_str() == r.as_str())
+        }
+    }) else {
         pools.close().await;
-        bail!(
-            "user {:?} is not an enabled user in mcp.users",
-            owner_role.as_str()
-        );
-    }
+        bail!("user {raw_user:?} is not an enabled user in mcp.users_ro");
+    };
+    let owner_user_id = owner_user.user_id;
+    let owner_role = owner_user.username.clone();
 
     let mut imap_cfg = ImapSourceConfig {
         host: args.host,
@@ -490,7 +665,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         enc_key_id: Some(cipher.key_id()),
     };
 
-    let existing = list_user_sources(pools.main_pool(), owner_role.as_str())
+    let existing = list_user_sources(pools.main_pool(), owner_user_id)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .into_iter()
@@ -514,6 +689,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         let updated = update_source_tx(
             pools.main_pool(),
             &cipher,
+            owner_user_id,
             owner_role.as_str(),
             prev.id,
             &name,
@@ -529,8 +705,9 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         (updated, false)
     } else {
         let new_id = uuid::Uuid::now_v7();
+        let aad_owner = owner_user_id.to_string();
         let binding = EndpointBinding {
-            owner_role: owner_role.as_str(),
+            owner_role: &aad_owner,
             source_id: new_id,
             host: &imap_cfg.host,
             port: imap_cfg.port,
@@ -541,6 +718,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         let inserted = create_source_with_limit(
             pools.main_pool(),
             new_id,
+            owner_user_id,
             owner_role.as_str(),
             config.sources.max_sources_per_user,
             &name,
@@ -563,7 +741,8 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         "{}",
         serde_json::json!({
             "id": record.id,
-            "owner_role": record.owner_role.as_str(),
+            "owner_user_id": record.owner_user_id,
+            "owner_role": owner_role.as_str(),
             "name": record.name,
             "kind": record.kind.as_str(),
             "host": host,
@@ -584,6 +763,10 @@ fn load_config_without_signing_key(db_url: &str) -> Result<Config> {
         db_url: SecretString::from(normalize_database_url(db_url)),
         oauth_signing_key_pem: SecretString::from(String::new()),
         oauth_signing_key_path: None,
+        oidc_client_secret: None,
+        oidc_client_secret_path: None,
+        oidc_client_secrets: Default::default(),
+        oidc_client_secret_paths: Default::default(),
         sources_key: None,
         sources_key_path: None,
     };
@@ -598,6 +781,10 @@ fn load_bind_addr_from_config() -> Option<SocketAddr> {
         db_url: SecretString::from(String::new()),
         oauth_signing_key_pem: SecretString::from(String::new()),
         oauth_signing_key_path: None,
+        oidc_client_secret: None,
+        oidc_client_secret_path: None,
+        oidc_client_secrets: Default::default(),
+        oidc_client_secret_paths: Default::default(),
         sources_key: None,
         sources_key_path: None,
     };
@@ -653,6 +840,59 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unified_cli_parses_maintenance_and_users_subcommands() -> anyhow::Result<()> {
+        for argv in [
+            vec![
+                "lifecontext-mcp",
+                "migrate",
+                "--database-url",
+                "postgres://context@localhost/context",
+            ],
+            vec![
+                "lifecontext-mcp",
+                "status",
+                "--database-url",
+                "postgres://context@localhost/context",
+            ],
+            vec![
+                "lifecontext-mcp",
+                "check",
+                "--database-url",
+                "postgres://context@localhost/context",
+            ],
+            vec!["lifecontext-mcp", "bootstrap", "--username", "alice"],
+            vec!["lifecontext-mcp", "users", "list", "--json"],
+            vec!["lifecontext-mcp", "users", "add", "bob", "--vault"],
+            vec![
+                "lifecontext-mcp",
+                "users",
+                "update",
+                "bob",
+                "--admin",
+                "true",
+            ],
+            vec!["lifecontext-mcp", "users", "disable", "bob"],
+            vec!["lifecontext-mcp", "users", "enable", "bob"],
+            vec!["lifecontext-mcp", "users", "revoke-sessions", "bob"],
+            vec!["lifecontext-mcp", "users", "revoke-sessions", "--all"],
+            vec![
+                "lifecontext-mcp",
+                "users",
+                "invite",
+                "bob",
+                "--circle",
+                "family",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(&argv).is_ok(),
+                "expected CLI to parse {argv:?}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn sync_sources_user_and_source_flags_conflict() {

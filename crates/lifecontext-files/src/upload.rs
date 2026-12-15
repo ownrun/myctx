@@ -479,7 +479,7 @@ pub async fn store_direct_upload(
 
     // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
     let preflight_ctx = TxContext::read_only(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         pools.default_statement_timeout_ms(),
     );
@@ -521,7 +521,7 @@ pub async fn store_direct_upload(
     };
 
     let write_ctx = TxContext::read_write(
-        auth.db_role.clone(),
+        auth.user_id,
         auth.actor.clone(),
         Some(reason),
         pools.file_statement_timeout_ms(),
@@ -624,11 +624,16 @@ max_direct_upload_bytes = 1024
             ),
             oauth_signing_key_pem: SecretString::from(pem),
             oauth_signing_key_path: None,
+            oidc_client_secret: None,
+            oidc_client_secret_path: None,
+            oidc_client_secrets: Default::default(),
+            oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
         };
         let files_config = Config::from_toml_and_secrets(&toml, secrets)?.files;
         let auth = AuthUser {
+            user_id: lifecontext_core::validated::UserId::from_non_nil(Uuid::now_v7())?,
             rauthy_sub: "sub-alice".to_string(),
             db_role: DbRole::parse("alice")?,
             client_id: "claude-lifecontext".to_string(),

@@ -18,7 +18,7 @@ FROM rust:1-slim-bookworm AS builder
 
 WORKDIR /src
 
-# Copy workspace manifests and crates required to build the lifecontext-mcp package.
+# Copy workspace manifests and crates required to build the unified lifecontext-mcp binary.
 COPY Cargo.toml Cargo.lock ./
 COPY migrations ./migrations
 COPY crates ./crates
@@ -28,11 +28,17 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked -p lifecontext-mcp && \
-    cp /src/target/release/lifecontext-mcp /usr/local/bin/lifecontext-mcp
+    cp /src/target/release/lifecontext-mcp /usr/local/bin/lifecontext-mcp && \
+    ln -sf /usr/local/bin/lifecontext-mcp /usr/local/bin/lifecontext && \
+    mkdir -p /var/lib/lifecontext/blobs/sha256 /var/lib/lifecontext/blobs/.tmp && \
+    chmod 0700 /var/lib/lifecontext /var/lib/lifecontext/blobs /var/lib/lifecontext/blobs/sha256 /var/lib/lifecontext/blobs/.tmp && \
+    chown -R 65532:65532 /var/lib/lifecontext
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 
 COPY --from=builder /usr/local/bin/lifecontext-mcp /usr/local/bin/lifecontext-mcp
+COPY --from=builder /usr/local/bin/lifecontext /usr/local/bin/lifecontext
+COPY --from=builder --chown=65532:65532 /var/lib/lifecontext /var/lib/lifecontext
 
 ENV LIFECONTEXT_MCP_CONFIG=/etc/lifecontext/mcp.toml
 ENV RUST_LOG=info,lifecontext_mcp=info,sqlx=warn

@@ -1,8 +1,8 @@
 use std::collections::{BTreeSet, HashSet};
 
 use chrono::{DateTime, Utc};
-use lifecontext_core::config::DbRole;
 use lifecontext_core::error::AppError;
+use lifecontext_core::validated::{ImapFolder, SourceName, Tag, UserId};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -26,7 +26,6 @@ pub const MAX_ERROR_BACKOFF_SECS: u64 = 21_600;
 const MAX_FOLDERS: usize = 20;
 const MAX_TAGS: usize = 20;
 const MAX_SENDER_RULES: usize = 50;
-const MAX_SOURCE_NAME_CHARS: usize = 120;
 /// Advisory xact lock namespace salt for per-user source quota serialization (`"lcsq"`).
 const SOURCE_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
 
@@ -234,21 +233,10 @@ impl ImapSourceConfig {
         let mut seen_folders = BTreeSet::new();
         let mut clean_folders = Vec::new();
         for raw in &self.folders {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
+            if raw.trim().is_empty() {
                 continue;
             }
-            if trimmed.len() > 200 || trimmed.chars().any(char::is_control) {
-                return Err(AppError::BadRequest(format!(
-                    "Invalid IMAP folder name {trimmed:?}."
-                )));
-            }
-            // RFC 3501: INBOX is case-insensitive; canonicalize so "inbox" & "INBOX" never duplicate.
-            let canonical = if trimmed.eq_ignore_ascii_case("INBOX") {
-                "INBOX".to_string()
-            } else {
-                trimmed.to_string()
-            };
+            let canonical = ImapFolder::try_new(raw)?.into_inner();
             if seen_folders.insert(canonical.clone()) {
                 clean_folders.push(canonical);
             }
@@ -373,16 +361,10 @@ pub fn parse_sender_rules_lines(raw: &str) -> Result<Vec<SenderRule>, AppError> 
 pub fn normalize_tag_list(raw: &[String], max_count: usize) -> Result<Vec<String>, AppError> {
     let mut set = BTreeSet::new();
     for tag in raw {
-        let cleaned = tag.trim().to_lowercase();
-        if cleaned.is_empty() {
+        if tag.trim().is_empty() {
             continue;
         }
-        if cleaned.chars().count() > 64 || cleaned.chars().any(char::is_control) {
-            return Err(AppError::BadRequest(format!(
-                "Invalid tag {cleaned:?}: tags must be <= 64 printable characters."
-            )));
-        }
-        set.insert(cleaned);
+        set.insert(Tag::try_new(tag)?.into_inner());
     }
     if set.len() > max_count {
         return Err(AppError::BadRequest(format!(
@@ -393,18 +375,9 @@ pub fn normalize_tag_list(raw: &[String], max_count: usize) -> Result<Vec<String
 }
 
 pub fn validate_source_name(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::BadRequest(
-            "Source name must not be empty.".to_string(),
-        ));
-    }
-    if trimmed.chars().count() > MAX_SOURCE_NAME_CHARS || trimmed.chars().any(char::is_control) {
-        return Err(AppError::BadRequest(format!(
-            "Source name must be <= {MAX_SOURCE_NAME_CHARS} printable characters."
-        )));
-    }
-    Ok(trimmed.to_string())
+    SourceName::try_new(raw)
+        .map(SourceName::into_inner)
+        .map_err(AppError::from)
 }
 
 /// Non-secret configuration persisted in `ingest.sources.config` for a Paperless-ngx source.
@@ -546,7 +519,12 @@ impl SourceConfig {
 #[derive(Debug, Clone)]
 pub struct SourceRecord {
     pub id: Uuid,
-    pub owner_role: DbRole,
+    /// Immutable owner user UUID (`ingest.sources.owner_user_id -> context.users(id)`).
+    pub owner_user_id: UserId,
+    /// Immutable AES-256-GCM AAD owner identifier (`ingest.sources.aad_owner`):
+    /// preserves legacy pre-migration username slugs (e.g. `'alice'`) or `owner_user_id.to_string()`
+    /// for newly created sources so ciphertexts decrypt seamlessly across username renames.
+    pub aad_owner: String,
     pub name: String,
     pub kind: SourceKind,
     pub config: SourceConfig,
@@ -574,9 +552,10 @@ impl SourceRecord {
     }
 
     /// Typed IMAP endpoint binding used for v2 AES-256-GCM AAD verification.
+    /// Uses `self.aad_owner` verbatim so legacy pre-migration rows decrypt seamlessly.
     pub fn endpoint_binding(&self) -> Option<EndpointBinding<'_>> {
         self.config.as_imap().map(|cfg| EndpointBinding {
-            owner_role: self.owner_role.as_str(),
+            owner_role: self.aad_owner.as_str(),
             source_id: self.id,
             host: &cfg.host,
             port: cfg.port,
@@ -585,11 +564,12 @@ impl SourceRecord {
     }
 
     /// Typed Paperless endpoint binding used for v2 AES-256-GCM AAD verification.
+    /// Uses `self.aad_owner` verbatim so legacy pre-migration rows decrypt seamlessly.
     pub fn paperless_endpoint_binding(&self) -> Option<PaperlessEndpointBinding<'_>> {
         self.config
             .as_paperless()
             .map(|cfg| PaperlessEndpointBinding {
-                owner_role: self.owner_role.as_str(),
+                owner_role: self.aad_owner.as_str(),
                 source_id: self.id,
                 base_url: &cfg.base_url,
             })
@@ -606,8 +586,10 @@ pub struct ImapCursor {
 }
 
 fn parse_source_row(row: sqlx::postgres::PgRow) -> Result<SourceRecord, AppError> {
-    let raw_role: String = row.get("owner_role");
-    let owner_role = DbRole::parse(&raw_role).map_err(AppError::Internal)?;
+    let raw_owner_id: Uuid = row.get("owner_user_id");
+    let owner_user_id =
+        UserId::from_non_nil(raw_owner_id).map_err(|e| AppError::Internal(e.into()))?;
+    let aad_owner: String = row.get("aad_owner");
     let raw_kind: String = row.get("kind");
     let kind = SourceKind::parse(&raw_kind)?;
     let raw_key_version: i16 = row.get("key_version");
@@ -618,7 +600,8 @@ fn parse_source_row(row: sqlx::postgres::PgRow) -> Result<SourceRecord, AppError
 
     Ok(SourceRecord {
         id: row.get("id"),
-        owner_role,
+        owner_user_id,
+        aad_owner,
         name: row.get("name"),
         kind,
         config,
@@ -640,7 +623,7 @@ fn parse_source_row(row: sqlx::postgres::PgRow) -> Result<SourceRecord, AppError
 macro_rules! source_select_sql {
     ($rest:expr) => {
         concat!(
-            "SELECT s.id, s.owner_role, s.name, s.kind, s.config, \
+            "SELECT s.id, s.owner_user_id, s.aad_owner, s.name, s.kind, s.config, \
              s.credentials_enc, s.credentials_nonce, s.key_version, \
              s.enabled, s.last_sync_at, s.last_success_at, s.next_sync_at, \
              s.last_sync_count, s.consecutive_errors, s.last_error, s.created_at, s.updated_at\n",
@@ -651,14 +634,14 @@ macro_rules! source_select_sql {
 
 pub async fn list_user_sources(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
 ) -> Result<Vec<SourceRecord>, AppError> {
     let rows = sqlx::query(source_select_sql!(
         "FROM ingest.sources s
-         WHERE s.owner_role = $1
+         WHERE s.owner_user_id = $1
          ORDER BY s.created_at ASC"
     ))
-    .bind(owner_role)
+    .bind(owner_user_id.as_uuid())
     .fetch_all(pool)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -667,15 +650,15 @@ pub async fn list_user_sources(
 
 pub async fn get_user_source(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
     source_id: Uuid,
 ) -> Result<Option<SourceRecord>, AppError> {
     let row = sqlx::query(source_select_sql!(
         "FROM ingest.sources s
-         WHERE s.id = $1 AND s.owner_role = $2"
+         WHERE s.id = $1 AND s.owner_user_id = $2"
     ))
     .bind(source_id)
-    .bind(owner_role)
+    .bind(owner_user_id.as_uuid())
     .fetch_optional(pool)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -689,7 +672,7 @@ pub async fn get_enabled_source_for_sync(
 ) -> Result<Option<SourceRecord>, AppError> {
     let row = sqlx::query(source_select_sql!(
         "FROM ingest.sources s
-         JOIN mcp.users u ON u.db_role = s.owner_role AND u.enabled = TRUE
+         JOIN mcp.users_ro u ON u.user_id = s.owner_user_id AND u.enabled = TRUE
          WHERE s.id = $1 AND s.enabled = TRUE"
     ))
     .bind(source_id)
@@ -717,12 +700,12 @@ fn collect_valid_source_rows(rows: Vec<sqlx::postgres::PgRow>) -> Vec<SourceReco
     out
 }
 
-/// List all enabled `auto` IMAP sources owned by enabled `mcp.users` that are due for background sync.
+/// List all enabled `auto` IMAP sources owned by enabled users in `mcp.users_ro` that are due for background sync.
 /// Sources with `config->>'sync_mode' = 'manual'` and non-IMAP sources are excluded from background polling.
 pub async fn list_due_sources(pool: &PgPool) -> Result<Vec<SourceRecord>, AppError> {
     let rows = sqlx::query(source_select_sql!(
         "FROM ingest.sources s
-         JOIN mcp.users u ON u.db_role = s.owner_role AND u.enabled = TRUE
+         JOIN mcp.users_ro u ON u.user_id = s.owner_user_id AND u.enabled = TRUE
          WHERE s.enabled = TRUE
            AND s.kind = 'imap'
            AND COALESCE(s.config->>'sync_mode', 'auto') <> 'manual'
@@ -735,42 +718,44 @@ pub async fn list_due_sources(pool: &PgPool) -> Result<Vec<SourceRecord>, AppErr
     Ok(collect_valid_source_rows(rows))
 }
 
-/// List all enabled sources for CLI `sync-sources` (optionally filtered to a single `owner_role`).
+/// List all enabled sources for CLI `sync-sources` (optionally filtered to a single `owner_user_id`).
 pub async fn list_all_enabled_sources(
     pool: &PgPool,
-    owner_role: Option<&str>,
+    owner_user_id: Option<UserId>,
 ) -> Result<Vec<SourceRecord>, AppError> {
     let rows = sqlx::query(source_select_sql!(
         "FROM ingest.sources s
-         JOIN mcp.users u ON u.db_role = s.owner_role AND u.enabled = TRUE
+         JOIN mcp.users_ro u ON u.user_id = s.owner_user_id AND u.enabled = TRUE
          WHERE s.enabled = TRUE
-           AND ($1::text IS NULL OR s.owner_role = $1)
-         ORDER BY s.owner_role ASC, s.created_at ASC"
+           AND ($1::uuid IS NULL OR s.owner_user_id = $1)
+         ORDER BY u.username ASC, s.created_at ASC"
     ))
-    .bind(owner_role)
+    .bind(owner_user_id.map(UserId::into_uuid))
     .fetch_all(pool)
     .await
     .map_err(AppError::from_sqlx)?;
     Ok(collect_valid_source_rows(rows))
 }
 
-pub async fn count_user_sources(pool: &PgPool, owner_role: &str) -> Result<i64, AppError> {
+pub async fn count_user_sources(pool: &PgPool, owner_user_id: UserId) -> Result<i64, AppError> {
     let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM ingest.sources WHERE owner_role = $1")
-            .bind(owner_role)
+        sqlx::query_scalar("SELECT count(*) FROM ingest.sources WHERE owner_user_id = $1")
+            .bind(owner_user_id.as_uuid())
             .fetch_one(pool)
             .await
             .map_err(AppError::from_sqlx)?;
     Ok(count)
 }
 
-/// Atomically enforce `max_sources_per_user`, insert a new connector source, and append `source.created`
-/// to `ingest.audit_log` inside one transaction serialized per `owner_role` via advisory xact lock.
+/// Atomically enforce `max_sources_per_user`, insert a new connector source (setting
+/// `aad_owner = owner_user_id.to_string()`), and append `source.created` to `ingest.audit_log`
+/// inside one transaction serialized per `owner_user_id` via advisory xact lock.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_source_with_limit(
     pool: &PgPool,
     id: Uuid,
-    owner_role: &str,
+    owner_user_id: UserId,
+    owner_username: &str,
     max_sources_per_user: usize,
     name: &str,
     config: &SourceConfig,
@@ -779,18 +764,19 @@ pub async fn create_source_with_limit(
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<SourceRecord, AppError> {
     let config_json = config.to_json_value()?;
+    let aad_owner = owner_user_id.to_string();
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
 
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, $2::bigint))")
-        .bind(owner_role)
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, $2::bigint))")
+        .bind(owner_user_id.as_uuid())
         .bind(SOURCE_QUOTA_LOCK_SALT)
         .execute(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?;
 
     let current_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM ingest.sources WHERE owner_role = $1")
-            .bind(owner_role)
+        sqlx::query_scalar("SELECT count(*) FROM ingest.sources WHERE owner_user_id = $1")
+            .bind(owner_user_id.as_uuid())
             .fetch_one(&mut *tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -802,17 +788,18 @@ pub async fn create_source_with_limit(
     }
 
     let sql = "INSERT INTO ingest.sources (
-           id, owner_role, name, kind, config,
+           id, owner_user_id, aad_owner, name, kind, config,
            credentials_enc, credentials_nonce, key_version, enabled
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING id, owner_role, name, kind, config,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING id, owner_user_id, aad_owner, name, kind, config,
            credentials_enc, credentials_nonce, key_version,
            enabled, last_sync_at, last_success_at, next_sync_at,
            last_sync_count, consecutive_errors, last_error, created_at, updated_at";
     let row = sqlx::query(sql)
         .bind(id)
-        .bind(owner_role)
+        .bind(owner_user_id.as_uuid())
+        .bind(&aad_owner)
         .bind(name)
         .bind(config.kind().as_str())
         .bind(config_json)
@@ -857,7 +844,8 @@ pub async fn create_source_with_limit(
     insert_audit_event_in_tx(
         &mut tx,
         &AuditEvent {
-            owner_role,
+            owner_user_id: Some(owner_user_id),
+            owner_role: owner_username,
             source_id: Some(created.id),
             action: SourceAuditAction::SourceCreated,
             actor: audit_meta.actor,
@@ -874,13 +862,15 @@ pub async fn create_source_with_limit(
 }
 
 /// Atomically lock the source row (`FOR UPDATE`), verify endpoint-swap credential rules against the
-/// locked state, re-encrypt credentials when needed, update the row, reset cursors if IMAP endpoint
-/// or credentials changed, and record `source.updated` in `ingest.audit_log`.
+/// locked state, re-encrypt credentials when needed (preserving `aad_owner` verbatim), update the
+/// row, reset cursors if IMAP endpoint or credentials changed, and record `source.updated` in
+/// `ingest.audit_log`.
 #[allow(clippy::too_many_arguments)]
 pub async fn update_source_tx(
     pool: &PgPool,
     cipher: &SourceCipher,
-    owner_role: &str,
+    owner_user_id: UserId,
+    owner_username: &str,
     source_id: Uuid,
     name: &str,
     config: &SourceConfig,
@@ -891,7 +881,8 @@ pub async fn update_source_tx(
     update_source_tx_with_options(
         pool,
         cipher,
-        owner_role,
+        owner_user_id,
+        owner_username,
         source_id,
         name,
         config,
@@ -910,7 +901,8 @@ pub async fn update_source_tx(
 pub async fn update_source_tx_with_options(
     pool: &PgPool,
     cipher: &SourceCipher,
-    owner_role: &str,
+    owner_user_id: UserId,
+    owner_username: &str,
     source_id: Uuid,
     name: &str,
     config: &SourceConfig,
@@ -922,13 +914,13 @@ pub async fn update_source_tx_with_options(
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
 
     let existing = sqlx::query(
-        "SELECT kind, config, credentials_enc, credentials_nonce, key_version
+        "SELECT aad_owner, kind, config, credentials_enc, credentials_nonce, key_version
          FROM ingest.sources
-         WHERE id = $1 AND owner_role = $2
+         WHERE id = $1 AND owner_user_id = $2
          FOR UPDATE",
     )
     .bind(source_id)
-    .bind(owner_role)
+    .bind(owner_user_id.as_uuid())
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -937,6 +929,7 @@ pub async fn update_source_tx_with_options(
         return Ok(None);
     };
 
+    let existing_aad_owner: String = existing_row.get("aad_owner");
     let existing_kind_raw: String = existing_row.get("kind");
     let existing_kind = SourceKind::parse(&existing_kind_raw)?;
     if existing_kind != config.kind() {
@@ -967,7 +960,7 @@ pub async fn update_source_tx_with_options(
     let (new_creds, final_username, secret_rotated) = match (&effective_config, cred_update) {
         (SourceConfig::Imap(imap_cfg), CredentialUpdate::Replace(creds)) => {
             let new_binding = EndpointBinding {
-                owner_role,
+                owner_role: existing_aad_owner.as_str(),
                 source_id,
                 host: &imap_cfg.host,
                 port: imap_cfg.port,
@@ -1006,7 +999,7 @@ pub async fn update_source_tx_with_options(
                     )
                 })?;
             let prev_binding = EndpointBinding {
-                owner_role,
+                owner_role: existing_aad_owner.as_str(),
                 source_id,
                 host: &prev_cfg.host,
                 port: prev_cfg.port,
@@ -1031,7 +1024,7 @@ pub async fn update_source_tx_with_options(
                 || existing_key_version == CredentialKeyVersion::V1Legacy
             {
                 let new_binding = EndpointBinding {
-                    owner_role,
+                    owner_role: existing_aad_owner.as_str(),
                     source_id,
                     host: &imap_cfg.host,
                     port: imap_cfg.port,
@@ -1053,7 +1046,7 @@ pub async fn update_source_tx_with_options(
         }
         (SourceConfig::Paperless(pl_cfg), CredentialUpdate::ReplacePaperless(creds)) => {
             let new_binding = PaperlessEndpointBinding {
-                owner_role,
+                owner_role: existing_aad_owner.as_str(),
                 source_id,
                 base_url: &pl_cfg.base_url,
             };
@@ -1082,7 +1075,7 @@ pub async fn update_source_tx_with_options(
                     )
                 })?;
             let prev_binding = PaperlessEndpointBinding {
-                owner_role,
+                owner_role: existing_aad_owner.as_str(),
                 source_id,
                 base_url: &prev_cfg.base_url,
             };
@@ -1120,14 +1113,14 @@ pub async fn update_source_tx_with_options(
                  credentials_enc = $5, credentials_nonce = $6, key_version = $7,
                  enabled = $8, last_error = NULL, consecutive_errors = 0,
                  next_sync_at = NULL, updated_at = now()
-             WHERE id = $1 AND owner_role = $2
-             RETURNING id, owner_role, name, kind, config,
+             WHERE id = $1 AND owner_user_id = $2
+             RETURNING id, owner_user_id, aad_owner, name, kind, config,
                credentials_enc, credentials_nonce, key_version,
                enabled, last_sync_at, last_success_at, next_sync_at,
                last_sync_count, consecutive_errors, last_error, created_at, updated_at",
         )
         .bind(source_id)
-        .bind(owner_role)
+        .bind(owner_user_id.as_uuid())
         .bind(name)
         .bind(config_json)
         .bind(&creds.ciphertext)
@@ -1142,14 +1135,14 @@ pub async fn update_source_tx_with_options(
              SET name = $3, config = $4, enabled = $5,
                  last_error = NULL, consecutive_errors = 0,
                  next_sync_at = NULL, updated_at = now()
-             WHERE id = $1 AND owner_role = $2
-             RETURNING id, owner_role, name, kind, config,
+             WHERE id = $1 AND owner_user_id = $2
+             RETURNING id, owner_user_id, aad_owner, name, kind, config,
                credentials_enc, credentials_nonce, key_version,
                enabled, last_sync_at, last_success_at, next_sync_at,
                last_sync_count, consecutive_errors, last_error, created_at, updated_at",
         )
         .bind(source_id)
-        .bind(owner_role)
+        .bind(owner_user_id.as_uuid())
         .bind(name)
         .bind(config_json)
         .bind(enabled)
@@ -1207,7 +1200,8 @@ pub async fn update_source_tx_with_options(
     insert_audit_event_in_tx(
         &mut tx,
         &AuditEvent {
-            owner_role,
+            owner_user_id: Some(owner_user_id),
+            owner_role: owner_username,
             source_id: Some(updated.id),
             action: SourceAuditAction::SourceUpdated,
             actor: audit_meta.actor,
@@ -1225,7 +1219,8 @@ pub async fn update_source_tx_with_options(
 
 pub async fn toggle_source_enabled_with_audit(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
+    owner_username: &str,
     source_id: Uuid,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<Option<bool>, AppError> {
@@ -1235,11 +1230,11 @@ pub async fn toggle_source_enabled_with_audit(
          SET enabled = NOT enabled,
              next_sync_at = CASE WHEN NOT enabled THEN NULL ELSE next_sync_at END,
              updated_at = now()
-         WHERE id = $1 AND owner_role = $2
+         WHERE id = $1 AND owner_user_id = $2
          RETURNING enabled",
     )
     .bind(source_id)
-    .bind(owner_role)
+    .bind(owner_user_id.as_uuid())
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -1251,7 +1246,8 @@ pub async fn toggle_source_enabled_with_audit(
     insert_audit_event_in_tx(
         &mut tx,
         &AuditEvent {
-            owner_role,
+            owner_user_id: Some(owner_user_id),
+            owner_role: owner_username,
             source_id: Some(source_id),
             action: SourceAuditAction::SourceToggled,
             actor: audit_meta.actor,
@@ -1269,14 +1265,15 @@ pub async fn toggle_source_enabled_with_audit(
 
 pub async fn delete_source_with_audit(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
+    owner_username: &str,
     source_id: Uuid,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<bool, AppError> {
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
-    let res = sqlx::query("DELETE FROM ingest.sources WHERE id = $1 AND owner_role = $2")
+    let res = sqlx::query("DELETE FROM ingest.sources WHERE id = $1 AND owner_user_id = $2")
         .bind(source_id)
-        .bind(owner_role)
+        .bind(owner_user_id.as_uuid())
         .execute(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -1288,7 +1285,8 @@ pub async fn delete_source_with_audit(
     insert_audit_event_in_tx(
         &mut tx,
         &AuditEvent {
-            owner_role,
+            owner_user_id: Some(owner_user_id),
+            owner_role: owner_username,
             source_id: Some(source_id),
             action: SourceAuditAction::SourceDeleted,
             actor: audit_meta.actor,
@@ -1521,28 +1519,28 @@ pub fn validate_triage_external_key(source_id: Uuid, external_key: &str) -> Resu
 /// requiring only `INSERT` privilege - zero `UPDATE`).
 pub async fn dismiss_email(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
     source_id: Uuid,
     external_key: &str,
 ) -> Result<(), AppError> {
     validate_email_external_key(source_id, external_key)?;
-    dismiss_triage_key(pool, owner_role, source_id, external_key).await
+    dismiss_triage_key(pool, owner_user_id, source_id, external_key).await
 }
 
 /// Idempotently mark any supported feed item (`email:` or `paperless:`) as `dismissed` in `ingest.email_triage`.
 pub async fn dismiss_triage_key(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
     source_id: Uuid,
     external_key: &str,
 ) -> Result<(), AppError> {
     validate_triage_external_key(source_id, external_key)?;
     sqlx::query(
-        "INSERT INTO ingest.email_triage (owner_role, source_id, external_key, status)
+        "INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key, status)
          VALUES ($1, $2, $3, 'dismissed')
          ON CONFLICT (source_id, external_key) DO NOTHING",
     )
-    .bind(owner_role)
+    .bind(owner_user_id.as_uuid())
     .bind(source_id)
     .bind(external_key)
     .execute(pool)
@@ -1555,20 +1553,30 @@ pub async fn dismiss_triage_key(
 /// `ingest.audit_log` with `{ "external_key": ... }` ONLY (zero subject/sender/body).
 pub async fn dismiss_email_with_audit(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
+    owner_username: &str,
     source_id: Uuid,
     external_key: &str,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<(), AppError> {
     validate_email_external_key(source_id, external_key)?;
-    dismiss_triage_key_with_audit(pool, owner_role, source_id, external_key, audit_meta).await
+    dismiss_triage_key_with_audit(
+        pool,
+        owner_user_id,
+        owner_username,
+        source_id,
+        external_key,
+        audit_meta,
+    )
+    .await
 }
 
 /// Atomically dismiss a supported feed item (`email:` or `paperless:`) in `ingest.email_triage`
 /// and append an audit event with `{ "external_key": ... }` ONLY.
 pub async fn dismiss_triage_key_with_audit(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
+    owner_username: &str,
     source_id: Uuid,
     external_key: &str,
     audit_meta: SourceAuditMeta<'_>,
@@ -1576,11 +1584,11 @@ pub async fn dismiss_triage_key_with_audit(
     validate_triage_external_key(source_id, external_key)?;
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
     sqlx::query(
-        "INSERT INTO ingest.email_triage (owner_role, source_id, external_key, status)
+        "INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key, status)
          VALUES ($1, $2, $3, 'dismissed')
          ON CONFLICT (source_id, external_key) DO NOTHING",
     )
-    .bind(owner_role)
+    .bind(owner_user_id.as_uuid())
     .bind(source_id)
     .bind(external_key)
     .execute(&mut *tx)
@@ -1590,7 +1598,8 @@ pub async fn dismiss_triage_key_with_audit(
     insert_audit_event_in_tx(
         &mut tx,
         &AuditEvent {
-            owner_role,
+            owner_user_id: Some(owner_user_id),
+            owner_role: owner_username,
             source_id: Some(source_id),
             action: SourceAuditAction::EmailDismissed,
             actor: audit_meta.actor,
@@ -1609,27 +1618,27 @@ pub async fn dismiss_triage_key_with_audit(
 /// Remove a dismissed email triage entry from `ingest.email_triage` (idempotent; returns whether a row was deleted).
 pub async fn undismiss_email(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
     source_id: Uuid,
     external_key: &str,
 ) -> Result<bool, AppError> {
     validate_email_external_key(source_id, external_key)?;
-    undismiss_triage_key(pool, owner_role, source_id, external_key).await
+    undismiss_triage_key(pool, owner_user_id, source_id, external_key).await
 }
 
 /// Remove any supported dismissed triage entry (`email:` or `paperless:`) from `ingest.email_triage`.
 pub async fn undismiss_triage_key(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
     source_id: Uuid,
     external_key: &str,
 ) -> Result<bool, AppError> {
     validate_triage_external_key(source_id, external_key)?;
     let res = sqlx::query(
         "DELETE FROM ingest.email_triage
-         WHERE owner_role = $1 AND source_id = $2 AND external_key = $3",
+         WHERE owner_user_id = $1 AND source_id = $2 AND external_key = $3",
     )
-    .bind(owner_role)
+    .bind(owner_user_id.as_uuid())
     .bind(source_id)
     .bind(external_key)
     .execute(pool)
@@ -1642,19 +1651,29 @@ pub async fn undismiss_triage_key(
 /// with `{ "external_key": ... }` ONLY (zero subject/sender/body).
 pub async fn undismiss_email_with_audit(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
+    owner_username: &str,
     source_id: Uuid,
     external_key: &str,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<bool, AppError> {
     validate_email_external_key(source_id, external_key)?;
-    undismiss_triage_key_with_audit(pool, owner_role, source_id, external_key, audit_meta).await
+    undismiss_triage_key_with_audit(
+        pool,
+        owner_user_id,
+        owner_username,
+        source_id,
+        external_key,
+        audit_meta,
+    )
+    .await
 }
 
 /// Atomically remove a supported dismissed triage entry (`email:` or `paperless:`) and record audit.
 pub async fn undismiss_triage_key_with_audit(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
+    owner_username: &str,
     source_id: Uuid,
     external_key: &str,
     audit_meta: SourceAuditMeta<'_>,
@@ -1663,9 +1682,9 @@ pub async fn undismiss_triage_key_with_audit(
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
     let res = sqlx::query(
         "DELETE FROM ingest.email_triage
-         WHERE owner_role = $1 AND source_id = $2 AND external_key = $3",
+         WHERE owner_user_id = $1 AND source_id = $2 AND external_key = $3",
     )
-    .bind(owner_role)
+    .bind(owner_user_id.as_uuid())
     .bind(source_id)
     .bind(external_key)
     .execute(&mut *tx)
@@ -1675,7 +1694,8 @@ pub async fn undismiss_triage_key_with_audit(
     insert_audit_event_in_tx(
         &mut tx,
         &AuditEvent {
-            owner_role,
+            owner_user_id: Some(owner_user_id),
+            owner_role: owner_username,
             source_id: Some(source_id),
             action: SourceAuditAction::EmailUndismissed,
             actor: audit_meta.actor,
@@ -1691,10 +1711,10 @@ pub async fn undismiss_triage_key_with_audit(
     Ok(res.rows_affected() > 0)
 }
 
-/// Batch-lookup dismissed `external_key` values for one `owner_role` in a single indexed query.
+/// Batch-lookup dismissed `external_key` values for one `owner_user_id` in a single indexed query.
 pub async fn list_dismissed_keys(
     pool: &PgPool,
-    owner_role: &str,
+    owner_user_id: UserId,
     keys: &[String],
 ) -> Result<HashSet<String>, AppError> {
     if keys.is_empty() {
@@ -1703,11 +1723,11 @@ pub async fn list_dismissed_keys(
     let rows = sqlx::query(
         "SELECT external_key
          FROM ingest.email_triage
-         WHERE owner_role = $1
+         WHERE owner_user_id = $1
            AND external_key = ANY($2)
            AND status = 'dismissed'",
     )
-    .bind(owner_role)
+    .bind(owner_user_id.as_uuid())
     .bind(keys)
     .fetch_all(pool)
     .await
@@ -1996,5 +2016,127 @@ teacher@school.edu
         assert!(sql.contains("^email:[0-9a-f]{32}:[0-9a-f]{24}$"));
         assert!(sql.contains("^paperless:[0-9a-f]{32}:[0-9]{1,12}$"));
         assert!(sql.contains("replace(source_id::text, '-', '')"));
+    }
+
+    #[test]
+    fn source_record_endpoint_bindings_preserve_legacy_and_uuid_aad_owner() -> anyhow::Result<()> {
+        let cipher = SourceCipher::new(&[0x42u8; 32])?;
+        let owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
+        let now = Utc::now();
+
+        // 1. Legacy pre-migration IMAP row: owner_user_id is UUIDv7, aad_owner is legacy slug "alice".
+        let legacy_id = Uuid::now_v7();
+        let imap_cfg = ImapSourceConfig {
+            host: "imap.example.com".to_string(),
+            port: 993,
+            tls_mode: ImapTlsMode::Implicit,
+            folders: vec!["INBOX".to_string()],
+            default_tags: vec!["email".to_string()],
+            sender_rules: Vec::new(),
+            only_matching_rules: false,
+            save_attachments: true,
+            max_initial_messages: 50,
+            poll_interval_secs: 300,
+            sync_mode: SyncMode::Auto,
+        };
+        let creds = ImapCredentials {
+            username: "alice@example.com".to_string(),
+            password: "legacy-app-password".to_string(),
+        };
+        let enc_legacy = cipher.encrypt_for_endpoint(
+            &EndpointBinding {
+                owner_role: "alice",
+                source_id: legacy_id,
+                host: &imap_cfg.host,
+                port: imap_cfg.port,
+                tls_mode: imap_cfg.tls_mode,
+            },
+            &creds,
+        )?;
+        let legacy_rec = SourceRecord {
+            id: legacy_id,
+            owner_user_id,
+            aad_owner: "alice".to_string(),
+            name: "Legacy Mailbox".to_string(),
+            kind: SourceKind::Imap,
+            config: SourceConfig::Imap(imap_cfg),
+            credentials_enc: enc_legacy.ciphertext,
+            credentials_nonce: enc_legacy.nonce.to_vec(),
+            key_version: enc_legacy.key_version,
+            enabled: true,
+            last_sync_at: None,
+            last_success_at: None,
+            next_sync_at: None,
+            last_sync_count: 0,
+            consecutive_errors: 0,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let legacy_binding = legacy_rec
+            .endpoint_binding()
+            .ok_or_else(|| anyhow::anyhow!("missing IMAP binding"))?;
+        assert_eq!(legacy_binding.owner_role, "alice");
+        let dec_legacy = cipher.decrypt_for_endpoint(
+            &legacy_binding,
+            legacy_rec.key_version,
+            &legacy_rec.credentials_enc,
+            &legacy_rec.credentials_nonce,
+        )?;
+        assert_eq!(dec_legacy.password, "legacy-app-password");
+
+        // 2. Newly created Paperless row: aad_owner = owner_user_id.to_string().
+        let new_id = Uuid::now_v7();
+        let uuid_aad = owner_user_id.to_string();
+        let pl_cfg = PaperlessSourceConfig {
+            base_url: "https://paperless.example.com".to_string(),
+            default_tags: vec!["paperless".to_string()],
+            include_tags: Vec::new(),
+            save_pdf: true,
+            sync_mode: SyncMode::Manual,
+        };
+        let pl_creds = PaperlessCredentials {
+            api_token: "plx-token-uuid".to_string(),
+        };
+        let enc_pl = cipher.encrypt_paperless_for_endpoint(
+            &PaperlessEndpointBinding {
+                owner_role: uuid_aad.as_str(),
+                source_id: new_id,
+                base_url: &pl_cfg.base_url,
+            },
+            &pl_creds,
+        )?;
+        let pl_rec = SourceRecord {
+            id: new_id,
+            owner_user_id,
+            aad_owner: uuid_aad.clone(),
+            name: "Home Paperless".to_string(),
+            kind: SourceKind::Paperless,
+            config: SourceConfig::Paperless(pl_cfg),
+            credentials_enc: enc_pl.ciphertext,
+            credentials_nonce: enc_pl.nonce.to_vec(),
+            key_version: enc_pl.key_version,
+            enabled: true,
+            last_sync_at: None,
+            last_success_at: None,
+            next_sync_at: None,
+            last_sync_count: 0,
+            consecutive_errors: 0,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let pl_binding = pl_rec
+            .paperless_endpoint_binding()
+            .ok_or_else(|| anyhow::anyhow!("missing Paperless binding"))?;
+        assert_eq!(pl_binding.owner_role, uuid_aad);
+        let dec_pl = cipher.decrypt_paperless_for_endpoint(
+            &pl_binding,
+            pl_rec.key_version,
+            &pl_rec.credentials_enc,
+            &pl_rec.credentials_nonce,
+        )?;
+        assert_eq!(dec_pl.api_token, "plx-token-uuid");
+        Ok(())
     }
 }

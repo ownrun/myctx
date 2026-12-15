@@ -1,69 +1,68 @@
--- SQL Test Suite 01: RLS, Circle & Personal Isolation, Vault Inheritance, and Zero-DDL Circles
+-- SQL Test Suite 01: RLS, Circle & Personal Isolation, Vault Capability Roles, and Zero-DDL Circles
 -- Transactional: rolls back cleanly leaving zero rows or roles behind.
 
 BEGIN;
 
-CREATE ROLE t_alice       NOLOGIN;
-CREATE ROLE t_bob         NOLOGIN;
-CREATE ROLE t_kid_novault NOLOGIN;
+-- Ensure static roles & grants exist inside this rolled-back test transaction
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
+    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
+    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
+    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
+  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  PERFORM context.grant_static_roles();
+END $$;
 
-GRANT USAGE ON SCHEMA context TO t_alice, t_bob, t_kid_novault;
-GRANT SELECT, INSERT, UPDATE ON context.items, context.circles TO t_alice, t_bob, t_kid_novault;
-GRANT SELECT, INSERT, UPDATE, DELETE ON
-  context.circle_members, context.item_members, context.item_circles
-TO t_alice, t_bob, t_kid_novault;
-GRANT SELECT ON
-  context.audit_log, context.active_items, context.catalog,
-  context.expiring_soon, context.recent_changes, context.item_versions
-TO t_alice, t_bob, t_kid_novault;
-GRANT EXECUTE ON FUNCTION
-  context.role_rank(TEXT),
-  context.my_circle_access(TEXT),
-  context.my_circle_access_any(TEXT),
-  context.my_circle_role(TEXT),
-  context.my_circle_member_exists(TEXT),
-  context.my_item_access(UUID),
-  context.my_item_access_name(UUID),
-  context.my_item_from_version(UUID),
-  context.my_secret_from_version(UUID),
-  context.my_item_added_at(UUID),
-  context.item_current_space(UUID),
-  context.my_circles()
-TO t_alice, t_bob, t_kid_novault;
-
--- Only parents get vault access (t_kid_novault has NO USAGE on vault)
-GRANT USAGE ON SCHEMA vault TO t_alice, t_bob;
-GRANT SELECT, INSERT, UPDATE ON vault.secrets, vault.files TO t_alice, t_bob;
-GRANT SELECT ON vault.active_files, vault.secret_versions TO t_alice, t_bob;
-GRANT EXECUTE ON FUNCTION vault.log_secret_read(UUID, INTEGER, TEXT, TEXT[]) TO t_alice, t_bob;
+-- Seed SQL-managed users (only parents get vault access; t_kid_novault has can_access_vault = FALSE)
+INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+VALUES
+  ('t_alice',       'Alice', TRUE,  FALSE, TRUE),
+  ('t_bob',         'Bob',   TRUE,  FALSE, TRUE),
+  ('t_kid_novault', 'Kid',   FALSE, FALSE, TRUE);
 
 DO $$
 DECLARE
+  v_alice_uid  UUID := context.resolve_user_id('t_alice');
+  v_bob_uid    UUID := context.resolve_user_id('t_bob');
+  v_kid_uid    UUID := context.resolve_user_id('t_kid_novault');
   v_alice_id   UUID;
   v_fam_id     UUID;
   v_parents_id UUID;
+  v_who_uid    UUID;
+  v_who_name   TEXT;
   v_spaces     TEXT[];
   v_vault      BOOLEAN;
   v_cnt        INTEGER;
   v_blocked    BOOLEAN;
 BEGIN
-  -- 0. Alice creates two SQL-managed circles (ZERO superuser DDL!): t_family and t_parents
-  SET LOCAL ROLE t_alice;
+  -- 0. Alice (vault-enabled) creates two SQL-managed circles (ZERO superuser DDL!): t_family and t_parents
+  SET LOCAL ROLE lifecontext_vault;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
 
   INSERT INTO context.circles (name, description, auto_co_own)
   VALUES ('t_family', 'Test family circle', FALSE);
-  INSERT INTO context.circle_members (circle, member, role)
-  VALUES ('t_family', 't_bob', 'owner'), ('t_family', 't_kid_novault', 'write');
+  INSERT INTO context.circle_members (circle, user_id, role)
+  VALUES ('t_family', v_bob_uid, 'owner'), ('t_family', v_kid_uid, 'write');
 
   INSERT INTO context.circles (name, description, auto_co_own)
   VALUES ('t_parents', 'Test parents circle', TRUE);
-  INSERT INTO context.circle_members (circle, member, role)
-  VALUES ('t_parents', 't_bob', 'owner');
+  INSERT INTO context.circle_members (circle, user_id, role)
+  VALUES ('t_parents', v_bob_uid, 'owner');
 
-  -- 1. Verify whoami() per role
-  SELECT allowed_spaces, can_access_vault INTO v_spaces, v_vault FROM context.whoami();
-  IF v_spaces <> ARRAY['t_alice', 't_family', 't_parents'] OR NOT v_vault THEN
-    RAISE EXCEPTION 'FAIL: unexpected whoami for t_alice: spaces=% vault=%', v_spaces, v_vault;
+  -- 1. Verify whoami() per user
+  SELECT user_id, username, allowed_spaces, can_access_vault
+  INTO v_who_uid, v_who_name, v_spaces, v_vault
+  FROM context.whoami();
+  IF v_who_uid <> v_alice_uid OR v_who_name <> 't_alice' OR v_spaces <> ARRAY['t_alice', 't_family', 't_parents'] OR NOT v_vault THEN
+    RAISE EXCEPTION 'FAIL: unexpected whoami for t_alice: uid=% name=% spaces=% vault=%', v_who_uid, v_who_name, v_spaces, v_vault;
   END IF;
 
   -- Unknown space must be blocked by RLS
@@ -97,9 +96,10 @@ BEGIN
   VALUES ('t_parents', ARRAY['tax'], 'Parents 2025 Taxes', 'Joint filing details')
   RETURNING id INTO v_parents_id;
 
-  -- 2. Bob sees t_family + t_parents + family vault, NOT t_alice (items, vault, audit, search)
+  -- 2. Bob (vault-enabled) sees t_family + t_parents + family vault, NOT t_alice (items, vault, audit, search)
   RESET ROLE;
-  SET LOCAL ROLE t_bob;
+  SET LOCAL ROLE lifecontext_vault;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
 
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice item'; END IF;
@@ -140,13 +140,16 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: bob inserted into t_alice'; END IF;
 
-  -- 3. Kid without vault access sees t_family + personal t_kid_novault ONLY (NOT t_parents, NOT t_alice, NOT vault audit rows!)
+  -- 3. Kid without vault access (lifecontext_user) sees t_family + personal t_kid_novault ONLY
   RESET ROLE;
-  SET LOCAL ROLE t_kid_novault;
+  SET LOCAL ROLE lifecontext_user;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_kid_uid::text, true);
 
-  SELECT allowed_spaces, can_access_vault INTO v_spaces, v_vault FROM context.whoami();
-  IF v_spaces <> ARRAY['t_family', 't_kid_novault'] OR v_vault THEN
-    RAISE EXCEPTION 'FAIL: unexpected whoami for t_kid_novault: spaces=% vault=%', v_spaces, v_vault;
+  SELECT user_id, username, allowed_spaces, can_access_vault
+  INTO v_who_uid, v_who_name, v_spaces, v_vault
+  FROM context.whoami();
+  IF v_who_uid <> v_kid_uid OR v_who_name <> 't_kid_novault' OR v_spaces <> ARRAY['t_family', 't_kid_novault'] OR v_vault THEN
+    RAISE EXCEPTION 'FAIL: unexpected whoami for t_kid_novault: uid=% name=% spaces=% vault=%', v_who_uid, v_who_name, v_spaces, v_vault;
   END IF;
 
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_fam_id;
@@ -156,7 +159,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: kid saw t_alice or t_parents item'; END IF;
 
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE item_id = v_fam_id AND table_name LIKE 'vault.%';
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: non-vault role saw vault audit_log entries'; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: non-vault user saw vault audit_log entries'; END IF;
 
   v_blocked := FALSE;
   BEGIN

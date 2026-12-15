@@ -1,0 +1,51 @@
+# Multi-provider OIDC + per-provider JIT auto-registration example for `lifecontext-mcp`.
+#
+# Copy to `/etc/lifecontext/mcp.toml` and replace `*.example.com` values.
+# Client secrets are NEVER placed in TOML; supply per-provider secrets in `/etc/lifecontext/mcp.env`:
+#   LIFECONTEXT_OIDC_CLIENT_SECRET_GOOGLE_FILE=/etc/lifecontext/oidc_secret_google
+#   LIFECONTEXT_OIDC_CLIENT_SECRET_POCKETID_FILE=/etc/lifecontext/oidc_secret_pocketid
+# (or set `client_secret_env` on a provider to choose a custom env var name).
+
+[server]
+bind_addr = "127.0.0.1:8090"
+public_base_url = "https://ctx.example.com"
+state_dir = "/var/lib/lifecontext"
+
+# Configure multiple OIDC providers with `[[auth.oidc.providers]]`.
+# Note: Do not mix top-level `[auth.oidc]` fields with `[[auth.oidc.providers]]`.
+# When >1 providers are configured:
+#   - `/oauth/authorize` and `/login` render a provider chooser unless `?provider=<id>` is passed.
+#   - `/invite/<token>` renders one button per provider so existing users can also link a second IdP.
+#   - Web Console queries `GET /api/auth/providers` to render one button per configured provider.
+
+[[auth.oidc.providers]]
+id = "google"
+display_name = "Google"
+issuer = "https://accounts.google.com"
+client_id = "your-google-client-id.apps.googleusercontent.com"
+scopes = ["openid", "profile", "email"]
+# Per-provider JIT auto-registration: unknown identities from this provider with a verified
+# email in `allowed_email_domains` (or `allowed_emails`) are auto-created as non-admin users.
+auto_provision = true
+auto_provision_vault = false
+auto_provision_circles = ["family"]
+allowed_email_domains = ["example.com"]
+require_email_verified = true
+
+[[auth.oidc.providers]]
+id = "pocketid"
+display_name = "Pocket ID"
+issuer = "https://id.example.com"
+# Optional private/loopback backend for server-to-IdP Discovery, JWKS, and token exchange.
+internal_url = "http://127.0.0.1:8085"
+client_id = "lifecontext-mcp"
+scopes = ["openid", "profile", "email"]
+forward_public_host = false
+# Invite-only provider: unknown identities are rejected (HTTP 403) until onboarded via `/invite/<token>`.
+auto_provision = false
+
+[files]
+blob_dir = "/var/lib/lifecontext/blobs"
+
+[admin]
+web_ui_enabled = true

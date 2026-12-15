@@ -6,25 +6,33 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::config::DbRole;
 use crate::error::{AppError, McpErrorCode};
 use crate::types::FileLinkInfo;
+use crate::validated::{
+    ExternalKey, ImapFolder, LinkRelation, MAX_EXTERNAL_KEY_CHARS as CORE_MAX_EXTERNAL_KEY_CHARS,
+    MAX_LINK_RELATION_CHARS as CORE_MAX_LINK_RELATION_CHARS,
+    MAX_MCP_AUDIT_REASON_CHARS as CORE_MAX_MCP_AUDIT_REASON_CHARS,
+    MAX_SHORT_DESCRIPTION_CHARS as CORE_MAX_SHORT_DESCRIPTION_CHARS,
+    MAX_TAG_CHARS as CORE_MAX_TAG_CHARS,
+    MAX_UPLOAD_FILENAME_CHARS as CORE_MAX_UPLOAD_FILENAME_CHARS, McpAuditReason, SpaceName, Tag,
+    UploadFilename, Username,
+};
 
 pub use lifecontext_core::types::MAX_QUERY_CHARS;
 pub const MAX_TITLE_CHARS: usize = 300;
 pub const MAX_BODY_CHARS: usize = 250_000;
-pub const MAX_REASON_CHARS: usize = 200;
-pub const MAX_DESCRIPTION_CHARS: usize = 500;
-pub const MAX_EXTERNAL_KEY_CHARS: usize = 200;
+pub const MAX_REASON_CHARS: usize = CORE_MAX_MCP_AUDIT_REASON_CHARS;
+pub const MAX_DESCRIPTION_CHARS: usize = CORE_MAX_SHORT_DESCRIPTION_CHARS;
+pub const MAX_EXTERNAL_KEY_CHARS: usize = CORE_MAX_EXTERNAL_KEY_CHARS;
 pub const MAX_TAGS_COUNT: usize = 50;
 pub const MAX_SEARCH_TAGS_COUNT: usize = 20;
-pub const MAX_TAG_CHARS: usize = 64;
+pub const MAX_TAG_CHARS: usize = CORE_MAX_TAG_CHARS;
 pub const MAX_SECRET_BYTES: usize = 64 * 1024;
 pub const MAX_CREATE_CIRCLES: usize = 10;
 pub const MAX_CREATE_CO_OWNERS: usize = 20;
-pub const MAX_FILENAME_CHARS: usize = 255;
-pub const MAX_LINK_RELATION_CHARS: usize = 32;
-pub const MAX_LINK_NOTE_CHARS: usize = 500;
+pub const MAX_FILENAME_CHARS: usize = CORE_MAX_UPLOAD_FILENAME_CHARS;
+pub const MAX_LINK_RELATION_CHARS: usize = CORE_MAX_LINK_RELATION_CHARS;
+pub const MAX_LINK_NOTE_CHARS: usize = CORE_MAX_SHORT_DESCRIPTION_CHARS;
 pub const MAX_BULK_ARCHIVE_IDS: usize = 50;
 
 pub const DEFAULT_GET_BODY_CHARS: u32 = 12_000;
@@ -1238,24 +1246,9 @@ pub struct ManageSourceTriageOutput {
 
 /// Validate and normalize a space name (`^[a-z][a-z0-9_-]*$`, max 63 chars).
 pub fn normalize_space(raw: &str) -> Result<String, AppError> {
-    let norm = raw.trim().to_ascii_lowercase();
-    if norm.is_empty() || norm.len() > 63 {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Invalid `space`: must be 1..=63 characters matching `^[a-z][a-z0-9_-]*$`.",
-        ));
-    }
-    let mut chars = norm.chars();
-    let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase());
-    let rest_ok =
-        chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'));
-    if !first_ok || !rest_ok {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Invalid `space`: must start with a lowercase letter and contain only a-z, 0-9, `_`, or `-`.",
-        ));
-    }
-    Ok(norm)
+    SpaceName::try_new(raw)
+        .map(SpaceName::into_inner)
+        .map_err(AppError::from)
 }
 
 /// Normalize optional space filter.
@@ -1277,17 +1270,10 @@ pub fn normalize_tags(tags: &[String], max_count: usize) -> Result<Vec<String>, 
     }
     let mut out = Vec::with_capacity(tags.len());
     for raw in tags {
-        let trimmed = raw.trim().to_lowercase();
-        if trimmed.is_empty() {
+        if raw.trim().is_empty() {
             continue;
         }
-        if trimmed.chars().count() > MAX_TAG_CHARS {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
-                format!("Tag exceeds maximum length of {MAX_TAG_CHARS} characters."),
-            ));
-        }
-        out.push(trimmed);
+        out.push(Tag::try_new(raw)?.into_inner());
     }
     out.sort();
     out.dedup();
@@ -1296,30 +1282,19 @@ pub fn normalize_tags(tags: &[String], max_count: usize) -> Result<Vec<String>, 
 
 /// Validate a required non-empty audit reason (`1..=200` chars).
 pub fn validate_reason(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > MAX_REASON_CHARS {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!("`reason` must be 1..={MAX_REASON_CHARS} non-whitespace characters."),
-        ));
-    }
-    Ok(trimmed.to_string())
+    McpAuditReason::try_new(raw)
+        .map(McpAuditReason::into_inner)
+        .map_err(AppError::from)
 }
 
 /// Validate an optional audit reason (`<= 200` chars).
 pub fn validate_opt_reason(raw: Option<&str>) -> Result<String, AppError> {
     match raw {
         None => Ok(String::new()),
-        Some(s) => {
-            let trimmed = s.trim();
-            if trimmed.chars().count() > MAX_REASON_CHARS {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    format!("`reason` exceeds maximum length of {MAX_REASON_CHARS} characters."),
-                ));
-            }
-            Ok(trimmed.to_string())
-        }
+        Some(s) if s.trim().is_empty() => Ok(String::new()),
+        Some(s) => McpAuditReason::try_new(s)
+            .map(McpAuditReason::into_inner)
+            .map_err(AppError::from),
     }
 }
 
@@ -1357,16 +1332,9 @@ pub fn parse_opt_timestamp(
 }
 
 pub fn validate_external_key(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > MAX_EXTERNAL_KEY_CHARS {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!(
-                "`external_key` must be 1..={MAX_EXTERNAL_KEY_CHARS} non-whitespace characters."
-            ),
-        ));
-    }
-    Ok(trimmed.to_string())
+    ExternalKey::try_new(raw)
+        .map(ExternalKey::into_inner)
+        .map_err(AppError::from)
 }
 
 pub fn parse_uuid(raw: &str, field_name: &str) -> Result<Uuid, AppError> {
@@ -1385,15 +1353,14 @@ pub fn parse_opt_uuid(raw: Option<&str>, field_name: &str) -> Result<Option<Uuid
     }
 }
 
-/// Normalize a target member role name (reuses `DbRole` rules: lowercase identifier, never system or `space_*` role).
+/// Normalize a target member role name (reuses `Username` rules: lowercase identifier, never system or `space_*` role).
 pub fn normalize_member_role(raw: &str, field_name: &str) -> Result<String, AppError> {
-    let norm = raw.trim().to_ascii_lowercase();
-    DbRole::parse(&norm)
-        .map(|r| r.as_str().to_string())
-        .map_err(|_| {
+    Username::parse_normalized(raw)
+        .map(Username::into_inner)
+        .map_err(|err| {
             AppError::tool(
                 McpErrorCode::InvalidInput,
-                format!("Invalid `{field_name}`: expected a valid user role name."),
+                format!("Invalid `{field_name}`: {err}."),
             )
         })
 }
@@ -1411,14 +1378,9 @@ pub fn validate_body_offset(body_offset: u32) -> Result<i32, AppError> {
 
 /// Validate a non-empty upload filename (`1..=MAX_FILENAME_CHARS` chars).
 pub fn validate_upload_filename(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > MAX_FILENAME_CHARS {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!("`filename` must be 1..={MAX_FILENAME_CHARS} non-whitespace characters."),
-        ));
-    }
-    Ok(trimmed.to_string())
+    UploadFilename::try_new(raw)
+        .map(UploadFilename::into_inner)
+        .map_err(AppError::from)
 }
 
 /// Parse a strict `YYYY-MM-DD` date filter for IMAP `SINCE` / `BEFORE`.
@@ -1445,15 +1407,9 @@ pub fn parse_opt_imap_date_filter(
 
 /// Validate an IMAP folder name (1..=200 chars, no control characters or CRLF).
 pub fn validate_imap_folder(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 200 || trimmed.chars().any(char::is_control)
-    {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Invalid `folder`: must be 1..=200 printable characters without control characters.",
-        ));
-    }
-    Ok(trimmed.to_string())
+    ImapFolder::try_new(raw)
+        .map(ImapFolder::into_inner)
+        .map_err(AppError::from)
 }
 
 /// Parse optional `search_emails.status` filter (`"all"`, `"new"`, `"imported"`, `"archived"`, `"dismissed"`).
@@ -1510,25 +1466,9 @@ pub fn validate_imap_search_term(
 
 /// Normalize and validate a typed item-link relation slug (`^[a-z][a-z0-9_]{0,31}$`).
 pub fn normalize_link_relation(raw: &str) -> Result<String, AppError> {
-    let norm = raw.trim().to_ascii_lowercase();
-    if norm.is_empty() || norm.len() > MAX_LINK_RELATION_CHARS {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!(
-                "Invalid `relation`: must be 1..={MAX_LINK_RELATION_CHARS} characters matching `^[a-z][a-z0-9_]*$` (e.g. `part_of`, `evidence_for`, `supersedes`, `related_to`)."
-            ),
-        ));
-    }
-    let mut chars = norm.chars();
-    let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase());
-    let rest_ok = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    if !first_ok || !rest_ok {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Invalid `relation`: must start with a lowercase letter and contain only a-z, 0-9, or `_` (e.g. `part_of`, `evidence_for`, `supersedes`, `related_to`).",
-        ));
-    }
-    Ok(norm)
+    LinkRelation::try_new(raw)
+        .map(LinkRelation::into_inner)
+        .map_err(AppError::from)
 }
 
 /// Decode and bound mutually exclusive `content_text` / `content_base64` for direct MCP file uploads.
@@ -2228,6 +2168,59 @@ mod tests {
         );
         assert_eq!(chain_json["thread_messages"][0]["matched"], false);
         assert_eq!(chain_json["thread_messages"][1]["matched"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()> {
+        use crate::validated::{
+            AuditReason, BootstrapTtlMinutes, CircleName, DisplayName, ExternalKey, ImapFolder,
+            InviteTtlHours, InviteTtlSeconds, LinkRelation, McpAuditReason, OidcIssuer,
+            OidcSubject, Sha256Hex, ShortDescription, SourceName, SpaceName, StoredOidcIssuer, Tag,
+            UploadFilename, Username,
+        };
+
+        let string_schemas = [
+            serde_json::to_value(schema_for!(Username))?,
+            serde_json::to_value(schema_for!(DisplayName))?,
+            serde_json::to_value(schema_for!(OidcIssuer))?,
+            serde_json::to_value(schema_for!(StoredOidcIssuer))?,
+            serde_json::to_value(schema_for!(OidcSubject))?,
+            serde_json::to_value(schema_for!(CircleName))?,
+            serde_json::to_value(schema_for!(SpaceName))?,
+            serde_json::to_value(schema_for!(Tag))?,
+            serde_json::to_value(schema_for!(ExternalKey))?,
+            serde_json::to_value(schema_for!(AuditReason))?,
+            serde_json::to_value(schema_for!(McpAuditReason))?,
+            serde_json::to_value(schema_for!(LinkRelation))?,
+            serde_json::to_value(schema_for!(ImapFolder))?,
+            serde_json::to_value(schema_for!(SourceName))?,
+            serde_json::to_value(schema_for!(UploadFilename))?,
+            serde_json::to_value(schema_for!(ShortDescription))?,
+            serde_json::to_value(schema_for!(Sha256Hex))?,
+        ];
+        let expected_string = serde_json::to_value(schema_for!(String))?;
+        for schema in &string_schemas {
+            assert_eq!(schema, &expected_string);
+            assert!(schema.get("$defs").is_none());
+            assert!(schema.get("oneOf").is_none());
+            assert!(schema.get("anyOf").is_none());
+        }
+
+        let expected_u32 = serde_json::to_value(schema_for!(u32))?;
+        let expected_i32 = serde_json::to_value(schema_for!(i32))?;
+        assert_eq!(
+            serde_json::to_value(schema_for!(InviteTtlHours))?,
+            expected_u32
+        );
+        assert_eq!(
+            serde_json::to_value(schema_for!(BootstrapTtlMinutes))?,
+            expected_u32
+        );
+        assert_eq!(
+            serde_json::to_value(schema_for!(InviteTtlSeconds))?,
+            expected_i32
+        );
         Ok(())
     }
 }

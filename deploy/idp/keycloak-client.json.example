@@ -1,0 +1,34 @@
+{
+  "clientId": "lifecontext-mcp",
+  "name": "lifecontext",
+  "description": "Personal and family context vault MCP server & Web Console. Set [auth.oidc] issuer = 'https://id.example.com/realms/family', client_id = 'lifecontext-mcp', display_name = 'Keycloak', and put the client secret in LIFECONTEXT_OIDC_CLIENT_SECRET_FILE (or set publicClient = true).",
+  "enabled": true,
+  "protocol": "openid-connect",
+  "publicClient": false,
+  "standardFlowEnabled": true,
+  "implicitFlowEnabled": false,
+  "directAccessGrantsEnabled": false,
+  "serviceAccountsEnabled": false,
+  "frontchannelLogout": false,
+  "fullScopeAllowed": false,
+  "rootUrl": "https://ctx.example.com",
+  "baseUrl": "https://ctx.example.com",
+  "redirectUris": [
+    "https://ctx.example.com/oauth/callback"
+  ],
+  "webOrigins": [
+    "https://ctx.example.com"
+  ],
+  "defaultClientScopes": [
+    "openid",
+    "profile",
+    "email"
+  ],
+  "attributes": {
+    "pkce.code.challenge.method": "S256",
+    "id.token.signed.response.alg": "RS256",
+    "access.token.signed.response.alg": "RS256",
+    "oauth2.device.authorization.grant.enabled": "false",
+    "oidc.ciba.grant.enabled": "false"
+  }
+}

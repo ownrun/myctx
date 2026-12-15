@@ -1,166 +1,235 @@
 # Setup & Operations
 
-## 1. Server Bootstrap
+This guide covers deploying `lifecontext` from scratch in ~5 minutes using stock **PostgreSQL 18**, the unified **`lifecontext-mcp`** binary (or Docker image), and any standard **OIDC identity provider** (Pocket ID, Authentik, Keycloak, Authelia, Rauthy, and others).
 
-Requires stock **PostgreSQL 18** with built-in `pg_trgm` and `unaccent` extensions (no third-party extensions or `shared_preload_libraries`).
+---
 
-1. **Create owner role, database, and extensions** (as superuser `postgres`):
-   ```sql
-   CREATE ROLE context LOGIN PASSWORD '<strong-password>';
-   CREATE DATABASE context OWNER context;
+## 1. Choose a Deployment Path
+
+- **Docker Compose (fastest):** Follow [deploy/compose/docker-compose.yml.example](../deploy/compose/docker-compose.yml.example) -- it mounts [docs/roles.sql](roles.sql) into `postgres:18`, builds [deploy/Dockerfile](../deploy/Dockerfile), and runs `migrate` + `bootstrap` from the same container image.
+- **Single-Host Linux + `systemd` (zero DB passwords):** Follow Sections 2-6 below using Unix-socket `peer` auth.
+
+---
+
+## 2. PostgreSQL 18 Bootstrap (4 Static Roles)
+
+`lifecontext` requires stock **PostgreSQL 18** with built-in `pg_trgm` and `unaccent` extensions (no third-party extensions or `shared_preload_libraries`). Users live in SQL tables (`context.users`), so you only ever create **4 static non-superuser cluster roles** (`context`, `lifecontext_mcp`, `lifecontext_user`, `lifecontext_vault`) once per cluster.
+
+1. **Create the database, static roles, and extensions** (as superuser `postgres` or a managed-PG `CREATEROLE` admin):
+   ```bash
+   sudo -u postgres psql -v ON_ERROR_STOP=1 <<'SQL'
+   CREATE DATABASE context;
    \c context
-   CREATE EXTENSION pg_trgm;
-   CREATE EXTENSION unaccent;
+   \i docs/roles.sql
+   ALTER DATABASE context OWNER TO context;
+   CREATE EXTENSION IF NOT EXISTS pg_trgm;
+   CREATE EXTENSION IF NOT EXISTS unaccent;
+   SQL
    ```
+   *(For TCP/Docker/managed PG where `peer` auth is unavailable, also set strong random passwords on `context` and `lifecontext_mcp` via `ALTER ROLE ... PASSWORD '...'`.)*
 
-2. **Apply the migration** (as `context`):
+2. **Optional `pg_ident.conf` for passwordless single-host `peer` auth:**
+   If you run the `systemd` unit as OS user `lifecontext_mcp` (default in [deploy/systemd/lifecontext-mcp.service.example](../deploy/systemd/lifecontext-mcp.service.example)), plain `peer` auth works directly with `LIFECONTEXT_DB_URL=postgresql:///context?host=/run/postgresql`. If you prefer custom OS usernames (e.g. `lifecontext-mcp` and `lifecontext-admin`), copy the mappings from [deploy/systemd/pg_ident.conf.example](../deploy/systemd/pg_ident.conf.example).
+
+3. **Apply schema migrations and verify** (as DB owner `context`, NEVER `lifecontext_mcp`):
    ```bash
-   cp .env.example .env    # set DATABASE_URL for the context role
-   cargo migrate
-   cargo db-check
+   export DATABASE_URL="postgresql:///context?user=context&host=/run/postgresql"
+   lifecontext-mcp migrate
+   lifecontext-mcp check
    ```
+   *(In a Docker container or source checkout, `lifecontext` is symlinked to `lifecontext-mcp` and supports the exact same `migrate`, `status`, `check`, `bootstrap`, and `users` subcommands.)*
 
-3. **Create spaces and user roles** (as `postgres`):
-   Edit placeholder names and passwords in [roles.sql](roles.sql), then apply:
+---
+
+## 3. Configure Your OIDC Provider & Server
+
+1. **Register an OIDC client** in your identity provider with:
+   - Redirect URI: `https://ctx.example.com/oauth/callback`
+   - Grant type: `authorization_code` with PKCE `S256`
+   - Scopes: `openid`, `profile`, `email`
+   - ID token signing algorithm: `EdDSA`, `ES256`, or `RS256`
+
+   Ready-to-adapt templates live under [deploy/idp/](../deploy/README.md):
+   - [pocket-id.json.example](../deploy/idp/pocket-id.json.example)
+   - [authentik-provider.json.example](../deploy/idp/authentik-provider.json.example)
+   - [keycloak-client.json.example](../deploy/idp/keycloak-client.json.example)
+   - [authelia-client.yml.example](../deploy/idp/authelia-client.yml.example)
+   - [rauthy-client.json.example](../deploy/idp/rauthy-client.json.example)
+
+2. **Create `/etc/lifecontext/mcp.toml` and `/etc/lifecontext/mcp.env`:**
+   - Start from [deploy/config/mcp.minimal.toml.example](../deploy/config/mcp.minimal.toml.example) (or [deploy/config/mcp.full.toml.example](../deploy/config/mcp.full.toml.example) for all knobs, or [deploy/config/multi-provider.toml.example](../deploy/config/multi-provider.toml.example) for multiple OIDC providers) and set `server.public_base_url` + `[auth.oidc]` (or `[[auth.oidc.providers]]`).
+   - Copy [deploy/config/mcp.env.example](../deploy/config/mcp.env.example) to `/etc/lifecontext/mcp.env` (`chmod 0600`, owned by `lifecontext_mcp`).
+   - **JWT signing key:** No manual `openssl` step is required. When `LIFECONTEXT_OAUTH_SIGNING_KEY(_FILE)` is omitted, `lifecontext-mcp serve` auto-generates a `0600` PKCS#8 Ed25519 key at `<server.state_dir>/oauth_ed25519.pem` on first boot.
+   - **Confidential OIDC clients (Authentik, Keycloak, Authelia, Google):** Put each client secret in a `0600` file and set `LIFECONTEXT_OIDC_CLIENT_SECRET_FILE` (single provider) or `LIFECONTEXT_OIDC_CLIENT_SECRET_<UPPER_ID>_FILE` (multi-provider) in `mcp.env` (never in TOML).
+   - **Multiple OIDC providers (`[[auth.oidc.providers]]`):** When more than one provider is configured, `/oauth/authorize`, `/login`, and `/invite/<token>` present a provider chooser (or accept `?provider=<id>`), and the Web Console fetches `GET /api/auth/providers` to render one sign-in button per provider. Server-side OAuth `state` binds each flow strictly to its chosen `provider_id` (RFC 9207 mix-up protection). Existing users can link a second provider anytime by redeeming a re-link `/invite/<token>` link.
+
+3. **Put HTTPS in front of `:8090`:**
+   Use [deploy/proxy/caddy-local.Caddyfile.example](../deploy/proxy/caddy-local.Caddyfile.example) for a single host or [deploy/proxy/caddy-vps-tailscale.Caddyfile.example](../deploy/proxy/caddy-vps-tailscale.Caddyfile.example) for a public VPS -> Tailscale -> homelab split edge. If you enable proxy access logs, always redact `/f/*`, `/u/*`, `/invite/*`, and `/oauth/callback?code=...`.
+
+---
+
+## 4. Bootstrap Day-1 Admin & Start the Server
+
+1. **Create the first admin user and one-time invite link** (offline, as DB owner `context`):
    ```bash
-   psql -d context -f docs/roles.sql
+   lifecontext-mcp bootstrap \
+     --database-url "postgresql:///context?user=context&host=/run/postgresql" \
+     --username alice \
+     --display-name "Alice" \
+     --public-base-url https://ctx.example.com
    ```
+   This creates `alice` (`is_admin = TRUE`, `can_access_vault = TRUE`) and prints a single-use URL (`https://ctx.example.com/invite/<token>`, default 15-minute TTL).
 
-## 2. Adding Spaces & Users Later
-
-Add a new space (e.g. `parents` or `kid1`) with zero migrations:
-
-```sql
-CREATE ROLE space_parents NOLOGIN;
-GRANT space_parents TO alice, bob;
-```
-
-Add a restricted user **without** vault access (sees `family` items only, blocked from `vault.*` tables and vault audit entries):
-
-```sql
-CREATE ROLE kid1 LOGIN PASSWORD '<strong-password>';
-CREATE ROLE space_kid1 NOLOGIN;
-GRANT space_family, space_kid1 TO kid1;
-
-ALTER ROLE kid1 SET search_path = context, public;
-ALTER ROLE kid1 SET statement_timeout = '10s';
-GRANT CONNECT ON DATABASE context TO kid1;
-GRANT USAGE ON SCHEMA context TO kid1;
-GRANT SELECT, INSERT, UPDATE ON context.items TO kid1;
-GRANT SELECT ON
-  context.audit_log, context.active_items, context.catalog,
-  context.expiring_soon, context.recent_changes, context.item_versions
-TO kid1;
-```
-
-## 3. Connect an AI Agent
-
-Always connect agents under a per-user role (`alice`, `bob`) - **never** `postgres` or `context`.
-
-### Option A: `psql` CLI (recommended)
-
-1. Install `psql`:
+2. **Start `lifecontext-mcp` and run diagnostics:**
    ```bash
-   # macOS
-   brew install libpq && brew link --force libpq
-   # Debian / Ubuntu
-   sudo apt-get install -y postgresql-client
+   sudo systemctl enable --now lifecontext-mcp
+   sudo -u lifecontext_mcp sh -c 'set -a && . /etc/lifecontext/mcp.env && set +a && lifecontext-mcp doctor'
    ```
-2. Save password in `~/.pgpass` and export `LIFECONTEXT_URL` in `~/.zshrc` or `~/.bashrc`:
-   ```bash
-   printf '%s:5432:context:alice:%s\n' '<db-host>' '<alice-password>' >> ~/.pgpass
-   chmod 600 ~/.pgpass
-   export LIFECONTEXT_URL="postgresql://alice@<db-host>:5432/context?sslmode=require"
-   ```
-3. Add a pointer to [AGENTS.md](../AGENTS.md) in your global agent instructions (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, or Cursor rules):
-   ```markdown
-   ## lifecontext DB
-   - Query via: `psql "$LIFECONTEXT_URL" -x`
-   - Follow `/path/to/lifecontext/AGENTS.md`.
-   ```
+   `doctor` runs a read-only 5-point check: config & key permissions, PostgreSQL 4-role + empty-GUC fail-closed RLS, `blob_dir`, OIDC Discovery & JWKS reachability, and OAuth broker wiring.
 
-### Option B: PostgreSQL MCP Server
+3. **Claim your admin account:**
+   Open the printed `/invite/<token>` link in your browser, confirm the prompt, and sign in with your OIDC provider. Your `(issuer, subject)` identity is bound to `alice` and you land signed into the Web Console (`https://ctx.example.com`).
 
-Point any Postgres MCP server at `LIFECONTEXT_URL` (the per-user role) and include [AGENTS.md](../AGENTS.md) in your agent's instructions.
+---
 
-### Verify
+## 5. Onboard Family Members & Manage Users
 
-Ask your agent: *"Who am I in lifecontext and what's in my catalog?"*
-It should run `SELECT * FROM context.whoami();` and `SELECT * FROM context.catalog;`.
+### Web Console (`Settings -> People`)
 
-## 4. Maintenance, Backups & Tests
+Signed-in admins see **`Settings -> People`** (enabled by default via `[admin] web_ui_enabled = true`):
 
-### Maintenance CLI (defined in `.cargo/config.toml`)
+- **Add & Invite Person:** Choose a lowercase `username` slug (e.g. `bob`, `kid1`), optional display name, `Vault access` toggle (OFF by default for kids/restricted users), `Admin` toggle, optional starter circles you own (e.g. `family`), and invite TTL (`1h`, `24h`, `7d`). Each account is keyed by an immutable UUIDv7 `user_id`, so usernames can be renamed later without invalidating sessions, ACLs, or encrypted sources. Send the one-time `/invite/<tok>` link out-of-band; the invitee clicks it, signs into your OIDC provider, and is immediately onboarded with zero SQL or `sub` copy-pasting.
+- **Instant capability & revocation controls:** Rename a user, toggle `Vault access` (`<1ms` effect), disable/re-enable an account, click **"Sign out everywhere"** (bumps `tokens_valid_after` and revokes active refresh tokens persistently across restarts), issue a fresh re-link invite, or unlink an old OIDC identity when migrating IdPs.
+- **Iron Admin protection:** No admin can demote, disable, rename, or unlink a co-admin, and the last enabled admin can never be demoted or disabled.
+
+### Optional Per-Provider Auto-Registration (JIT Provisioning)
+
+By default (`auto_provision = false`), unknown OIDC identities are denied with HTTP 403 until an admin invites them via `/invite/<token>`. On trusted providers (for example a private family IdP or a Google Workspace domain), you can opt in per provider:
+
+- `auto_provision = true`: creates a new non-admin user (`is_admin = false` always) on first verified login, deriving a sanitized unique username slug (appending `_2`, `_3`, ... on collision).
+- `allowed_email_domains` / `allowed_emails`: restrict auto-registration to specific domains or exact addresses (leave both empty only on closed private IdPs).
+- `require_email_verified = true` (default): rejects ID tokens without `email_verified = true`.
+- `auto_provision_vault = false` (default): controls whether newly provisioned users receive `can_access_vault`.
+- `auto_provision_circles = ["family"]`: active starter circles newly provisioned users automatically join with `write` role.
+- **Disabled accounts always fail closed:** If an already-linked `(issuer, subject)` belongs to a disabled user, login is rejected with HTTP 403 and never creates a duplicate account.
+
+### Offline CLI Administration (Optional / High-Paranoia Mode)
+
+Set `[admin] web_ui_enabled = false` in `mcp.toml` to hide `/api/admin/*` completely and manage users solely via the offline `context` owner CLI:
+
 ```bash
-cargo db-check          # Verify connection, PG version, tables, and views
-cargo migrate-status    # List applied and pending sqlx migrations
-cargo migrate           # Apply pending migrations
+export DATABASE_URL="postgresql:///context?user=context&host=/run/postgresql"
+
+lifecontext-mcp users list
+lifecontext-mcp users add bob --display-name "Bob" --vault
+lifecontext-mcp users invite bob --circle family --ttl-hours 24 --public-base-url https://ctx.example.com
+lifecontext-mcp users update kid1 --vault false
+lifecontext-mcp users update bob --rename robert
+lifecontext-mcp users revoke-sessions bob    # or --all
+lifecontext-mcp users disable bob
+lifecontext-mcp users enable bob
 ```
 
-### Backups
-Everything (docs, audit history, secrets, inline scans) lives in one database, so standard encrypted `pg_dump` gives an atomic backup:
+---
+
+## 6. Connect AI Clients (`/mcp`)
+
+All AI clients connect over HTTPS **Streamable HTTP MCP** at `https://ctx.example.com/mcp` using OAuth 2.1 + PKCE + Dynamic Client Registration (zero local DB passwords or `psql` required).
+
+### Claude Code
 ```bash
-pg_dump -Fc -d context -f lifecontext.dump
+claude mcp add --transport http lifecontext https://ctx.example.com/mcp
+```
+Run `/mcp` in Claude Code to complete the one-time browser OIDC login.
+
+### Codex CLI
+```bash
+codex mcp add lifecontext --url https://ctx.example.com/mcp
 ```
 
-### Transactional SQL Test Suite
-Every test file runs inside `BEGIN ... ROLLBACK` (leaves zero rows or roles behind) and runs automatically in CI against stock `postgres:18`:
+### Claude iOS / Web, Grok iOS / Web, ChatGPT, Gemini & Antigravity
+Add a custom remote MCP connector pointing at:
+```text
+https://ctx.example.com/mcp
+```
+Built-in `auth.allowed_origins` and DCR allowlists cover these clients out of the box; sign in through your OIDC provider when prompted.
+
+### Agent Instructions & Smoke Check
+The server automatically sends concise usage instructions during MCP `initialize`, and [AGENTS.md](../AGENTS.md) provides the full MCP agent guide. Verify your connection by asking your assistant:
+
+> *"Orient yourself in lifecontext and tell me what spaces, circles, and tags I have."*
+
+---
+
+## 7. Operations, Backups & Optional Features
+
+### Single-DB Atomic Backups
+Because users, OIDC identities, invites, circles, items, secrets, files, and audit logs all live inside the `context` database, a single `pg_dump -Fc` plus `restic` over `<blob_dir>/sha256` is a complete, zero-lock backup ([deploy/scripts/backup.sh](../deploy/scripts/backup.sh)):
+
 ```bash
+# Restore onto a fresh PostgreSQL 18 host:
+sudo -u postgres psql -v ON_ERROR_STOP=1 <<'SQL'
+CREATE DATABASE context;
+\c context
+\i docs/roles.sql
+ALTER DATABASE context OWNER TO context;
+SQL
+sudo -u postgres pg_restore -d context --no-owner --role=context context.dump
+```
+
+Schedule [deploy/scripts/backup.sh](../deploy/scripts/backup.sh) and offline orphan blob cleanup (`lifecontext-mcp gc-blobs`, run as `context`) on separate timers so they never overlap.
+
+### Optional Per-User IMAP Email Sources
+1. Generate an off-DB 32-byte AES-256-GCM master key (never auto-generated; back it up in your secret store!):
+   ```bash
+   openssl rand -hex 32 > /etc/lifecontext/sources_key && chmod 600 /etc/lifecontext/sources_key
+   ```
+2. Set `LIFECONTEXT_SOURCES_KEY_FILE=/etc/lifecontext/sources_key` in `/etc/lifecontext/mcp.env` and `[sources] enabled = true` in `/etc/lifecontext/mcp.toml`.
+3. Users add/manage their own IMAP accounts in Web Console **`Settings -> Connectors`** (or operators can provision via `lifecontext-mcp upsert-source --password-stdin` and trigger syncs via `lifecontext-mcp sync-sources`).
+
+### Revoking Sessions
+```bash
+# Using the runtime proxy config (`/etc/lifecontext/mcp.env` + `/etc/lifecontext/mcp.toml`):
+sudo -u lifecontext_mcp sh -c 'set -a && . /etc/lifecontext/mcp.env && set +a && lifecontext-mcp revoke --user alice'
+sudo -u lifecontext_mcp sh -c 'set -a && . /etc/lifecontext/mcp.env && set +a && lifecontext-mcp revoke --all'
+```
+
+### Upgrading from v2026.12.15
+1. **Apply static roles** (idempotent, as superuser `postgres`):
+   ```bash
+   sudo -u postgres psql -d context -v ON_ERROR_STOP=1 -f docs/roles.sql
+   ```
+2. **Run schema migrations** (as DB owner `context`):
+   ```bash
+   export DATABASE_URL="postgresql:///context?user=context&host=/run/postgresql"
+   lifecontext-mcp migrate
+   ```
+   Migration 12 backfills existing users into `context.users` with immutable UUIDv7 `id`s and `is_admin = FALSE`, migrates ACL/session/source ownership to `user_id` (preserving legacy `ingest.sources.aad_owner` values verbatim for zero-reencryption credential continuity), and records existing OIDC subjects under a `'__legacy__'` placeholder issuer.
+3. **Promote your first administrator** (do not run `bootstrap` for an already-backfilled user):
+   ```bash
+   lifecontext-mcp users update <username> --admin true
+   ```
+4. **Update `/etc/lifecontext/mcp.toml`** to `[auth.oidc]` (`issuer`, `client_id`, and optional `internal_url` / `forward_public_host`), then restart `lifecontext-mcp`:
+   ```bash
+   sudo systemctl restart lifecontext-mcp
+   ```
+   On startup after OIDC Discovery, `lifecontext-mcp serve` automatically binds `'__legacy__'` identities to your canonical OIDC `issuer`.
+5. **Verify the upgraded deployment:**
+   ```bash
+   sudo -u lifecontext_mcp sh -c 'set -a && . /etc/lifecontext/mcp.env && set +a && lifecontext-mcp doctor'
+   ```
+
+### Local Development & SQL Test Suite
+Contributors running from a source checkout can use the Cargo aliases in `.cargo/config.toml`:
+```bash
+cp .env.example .env            # point DATABASE_URL at local `context` owner role
+cargo migrate                   # apply pending sqlx migrations
+cargo db-check                  # verify schema and static 4-role setup
+cargo mcp doctor                # run 5-point server diagnostics
+cargo mcp serve                 # run server locally
+
+# Run transactional SQL test suites (each wraps in BEGIN ... ROLLBACK):
 for f in tests/*.sql docs/smoke_test.sql; do
   psql -d context -v ON_ERROR_STOP=1 < "$f"
 done
-```
-
-## 5. Remote MCP Server (Mobile & Web Clients)
-
-To query `lifecontext` and view/attach scans from **Claude iOS/Web** and **Grok iOS/Web** while keeping PostgreSQL `:5432` and Rauthy (`https://id.ts.example.com`) strictly on Tailscale, deploy `crates/lifecontext-mcp` behind a public VPS Caddy reverse proxy (`https://ctx.example.com` -> Tailscale -> homelab `:8090`). Full architecture and security details live in [RFC 0001](rfc/0001-remote-mcp-server.md).
-
-### Deployment Templates ([deploy/](../deploy/README.md))
-- [deploy/config/mcp.minimal.toml.example](../deploy/config/mcp.minimal.toml.example) & [deploy/config/mcp.full.toml.example](../deploy/config/mcp.full.toml.example) - minimal quickstart and full annotated reference server configs (`[server]`, `[auth]`, `[files]`, `[sources]`); user `rauthy_sub` -> `db_role` mappings live in PostgreSQL `mcp.users`.
-- [deploy/config/mcp.env.example](../deploy/config/mcp.env.example) - runtime secret environment variables (`LIFECONTEXT_DB_URL`, signing key, optional sources key).
-- [deploy/proxy/caddy-local.Caddyfile.example](../deploy/proxy/caddy-local.Caddyfile.example) & [deploy/proxy/caddy-vps-tailscale.Caddyfile.example](../deploy/proxy/caddy-vps-tailscale.Caddyfile.example) - single-host and split-edge VPS/Tailscale Caddy blocks (`96MB` upload cap, HSTS, `/readyz` blocked with `404`).
-- [deploy/idp/rauthy-client.json.example](../deploy/idp/rauthy-client.json.example) - declarative public PKCE `S256` + `EdDSA` OIDC client for Rauthy.
-- [deploy/systemd/lifecontext-mcp.service.example](../deploy/systemd/lifecontext-mcp.service.example) & [deploy/Dockerfile](../deploy/Dockerfile) - hardened `systemd` unit and distroless container image.
-- [deploy/scripts/backup.sh](../deploy/scripts/backup.sh) - zero-lock nightly `pg_dumpall` + `pg_dump -Fc` + `restic` backup over `blob_dir/sha256` (never run concurrently with `gc-blobs`).
-
-### Quick Operational Commands
-```bash
-# Generate the 0600 Ed25519 JWT signing key (keep off Postgres, e.g. in sops)
-openssl genpkey -algorithm ED25519 -out /etc/lifecontext/oauth_ed25519.pem
-chmod 600 /etc/lifecontext/oauth_ed25519.pem
-
-# Optional: generate the 0600 AES-256-GCM master key for per-user IMAP email sources
-# Back this key up off-DB (e.g. in sops/vault); losing it breaks decryption of stored IMAP credentials!
-openssl rand -hex 32 > /etc/lifecontext/sources_key
-chmod 600 /etc/lifecontext/sources_key
-# Set LIFECONTEXT_SOURCES_KEY_FILE=/etc/lifecontext/sources_key in /etc/lifecontext/mcp.env
-# and set `[sources] enabled = true` in /etc/lifecontext/mcp.toml.
-
-# On existing databases upgrading to email sources, run migrations and apply the `ingest` grants:
-cargo migrate
-psql -d context -c "GRANT USAGE ON SCHEMA ingest TO lifecontext_mcp; GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sources, ingest.imap_cursors TO lifecontext_mcp; GRANT SELECT, INSERT ON ingest.audit_log TO lifecontext_mcp; GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO lifecontext_mcp;"
-
-# Web Console (DB Content Preview, Auth, and optional email sources - requires Tailscale for Rauthy passkey login):
-#   https://ctx.example.com
-
-# Run pre-flight diagnostics (config, Ed25519/sources key perms, PG fail-closed RLS + ingest, blob_dir, Rauthy JWKS)
-cargo mcp doctor        # or: lifecontext-mcp doctor
-
-# Run locally / build release binary
-cargo mcp serve
-cargo build --release -p lifecontext-mcp
-
-# Trigger a one-shot email sources sync (optionally scoped to one user or source UUID)
-lifecontext-mcp sync-sources
-lifecontext-mcp sync-sources --user alice
-
-# Map or instantly disable a user in PostgreSQL `mcp.users` (no server restart needed)
-psql -d context -c "INSERT INTO mcp.users (rauthy_sub, db_role) VALUES ('<rauthy-sub-uuid>', 'alice');"
-psql -d context -c "UPDATE mcp.users SET enabled = FALSE WHERE db_role = 'alice';"
-
-# Revoke a user's mobile refresh tokens (or use `REVOKE alice FROM lifecontext_mcp;` for DB-level cutoff)
-lifecontext-mcp revoke --user alice
-
-# Offline orphan blob GC (MUST connect as DB owner `context`, never `lifecontext_mcp`)
-DATABASE_URL="postgresql://context:<pw>@127.0.0.1:5432/context" lifecontext-mcp gc-blobs
 ```

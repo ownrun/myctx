@@ -11,6 +11,7 @@ use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use futures_util::TryStreamExt;
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::BoxFuture;
+use lifecontext_core::validated::ImapFolder;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -1007,20 +1008,9 @@ impl ImapTransport for LiveImapTransport {
 /// Validate and normalize an IMAP folder name (defaults empty to `"INBOX"`, canonicalizes
 /// `"inbox"` case-insensitively per RFC 3501, rejects control chars & > 200 chars).
 pub fn normalize_imap_folder(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok("INBOX".to_string());
-    }
-    if trimmed.chars().count() > 200 || trimmed.chars().any(char::is_control) {
-        return Err(AppError::BadRequest(format!(
-            "Invalid IMAP folder name {trimmed:?}."
-        )));
-    }
-    if trimmed.eq_ignore_ascii_case("INBOX") {
-        Ok("INBOX".to_string())
-    } else {
-        Ok(trimmed.to_string())
-    }
+    ImapFolder::parse_or_inbox(raw)
+        .map(ImapFolder::into_inner)
+        .map_err(AppError::from)
 }
 
 /// Verify that a mailbox's `UIDVALIDITY` matches the expected value from `search_emails`.

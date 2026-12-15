@@ -8,9 +8,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use chrono::{DateTime, SecondsFormat, Utc};
-use lifecontext_core::config::DbRole;
 use lifecontext_core::db::TxContext;
 use lifecontext_core::error::{AppError, McpErrorCode};
+use lifecontext_core::validated::{
+    AuditReason, CircleName, ShortDescription, SpaceName, UserId, Username,
+};
 use lifecontext_sources::store::AUDIT_ACTOR_UI;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -21,9 +23,6 @@ use crate::content::{ItemCircleAccess, ItemMemberAccess};
 use crate::routes::{
     SourcesState, api_error, api_json, app_error_response, check_api_guards, current_session,
 };
-
-const MAX_DESCRIPTION_CHARS: usize = 500;
-const MAX_REASON_CHARS: usize = 500;
 
 // ============================================================================
 // Request & Response Schemas
@@ -204,44 +203,21 @@ fn parse_opt_bool(raw: Option<&str>, name: &str) -> Result<bool, String> {
 }
 
 fn normalize_circle_name(raw: &str) -> Result<String, AppError> {
-    let norm = raw.trim().to_ascii_lowercase();
-    let mut chars = norm.chars();
-    let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase());
-    let rest_ok =
-        chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'));
-    if norm.is_empty() || norm.len() > 63 || !first_ok || !rest_ok {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Invalid circle name: must be 1..=63 characters matching `^[a-z][a-z0-9_-]*$`.",
-        ));
-    }
-    Ok(norm)
+    CircleName::try_new(raw)
+        .map(CircleName::into_inner)
+        .map_err(AppError::from)
 }
 
 fn normalize_space_slug(raw: &str) -> Result<String, AppError> {
-    let norm = raw.trim().to_ascii_lowercase();
-    let mut chars = norm.chars();
-    let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase());
-    let rest_ok =
-        chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'));
-    if norm.is_empty() || norm.len() > 63 || !first_ok || !rest_ok {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Invalid space name: must be 1..=63 characters matching `^[a-z][a-z0-9_-]*$`.",
-        ));
-    }
-    Ok(norm)
+    SpaceName::try_new(raw)
+        .map(SpaceName::into_inner)
+        .map_err(AppError::from)
 }
 
 fn normalize_member_role(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    let role = DbRole::parse(&trimmed).map_err(|_| {
-        AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Invalid member role name: must be a valid non-reserved lowercase user role.",
-        )
-    })?;
-    Ok(role.as_str().to_string())
+    Username::parse_normalized(raw)
+        .map(Username::into_inner)
+        .map_err(AppError::from)
 }
 
 fn parse_acl_role(raw: &str) -> Result<&'static str, AppError> {
@@ -268,46 +244,15 @@ fn parse_circle_access(raw: &str) -> Result<&'static str, AppError> {
 }
 
 fn validate_description(raw: Option<&str>) -> Result<Option<String>, AppError> {
-    let Some(s) = raw else {
-        return Ok(None);
-    };
-    let trimmed = s.trim();
-    if trimmed.chars().count() > MAX_DESCRIPTION_CHARS {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!("Description exceeds maximum length of {MAX_DESCRIPTION_CHARS} characters."),
-        ));
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Description must not contain control characters.",
-        ));
-    }
-    Ok(Some(trimmed.to_string()))
+    raw.map(|s| ShortDescription::try_new(s).map(ShortDescription::into_inner))
+        .transpose()
+        .map_err(AppError::from)
 }
 
 fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<String, AppError> {
-    let Some(s) = raw else {
-        return Ok(default.to_string());
-    };
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Ok(default.to_string());
-    }
-    if trimmed.chars().count() > MAX_REASON_CHARS {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!("Reason exceeds maximum length of {MAX_REASON_CHARS} characters."),
-        ));
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Reason must not contain control characters.",
-        ));
-    }
-    Ok(trimmed.to_string())
+    AuditReason::parse_or_default(raw, default)
+        .map(AuditReason::into_inner)
+        .map_err(AppError::from)
 }
 
 fn parse_optional_reason_body(body: &Bytes, default: &'static str) -> Result<String, AppError> {
@@ -323,29 +268,23 @@ fn parse_optional_reason_body(body: &Bytes, default: &'static str) -> Result<Str
     validate_reason(parsed.reason.as_deref(), default)
 }
 
-async fn ensure_pg_role_exists(
+async fn resolve_enabled_user_id(
     tx: &mut Transaction<'_, Postgres>,
     member: &str,
-) -> Result<(), AppError> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)")
-            .bind(member)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
-    if !exists {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Target member role does not exist.",
-        ));
-    }
-    Ok(())
+) -> Result<Uuid, AppError> {
+    let user_id: Option<Uuid> = sqlx::query_scalar("SELECT context.resolve_user_id($1)")
+        .bind(member)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    user_id
+        .ok_or_else(|| AppError::tool(McpErrorCode::InvalidInput, "Target member does not exist."))
 }
 
 async fn load_circle_view(
     tx: &mut Transaction<'_, Postgres>,
     circle: &str,
-    caller_role: &str,
+    caller_user_id: UserId,
 ) -> Result<CircleView, AppError> {
     let row = sqlx::query(
         "SELECT name, description, auto_co_own, created_at, archived_at
@@ -359,12 +298,13 @@ async fn load_circle_view(
     .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Circle not found."))?;
 
     let member_rows = sqlx::query(
-        "SELECT member, role, joined_at
-         FROM context.circle_members
-         WHERE circle = $1
+        "SELECT cm.user_id, u.username AS member, cm.role, cm.joined_at
+         FROM context.circle_members cm
+         JOIN context.user_directory u ON u.id = cm.user_id
+         WHERE cm.circle = $1
          ORDER BY
-           CASE role WHEN 'owner' THEN 1 WHEN 'write' THEN 2 ELSE 3 END,
-           member ASC",
+           CASE cm.role WHEN 'owner' THEN 1 WHEN 'write' THEN 2 ELSE 3 END,
+           u.username ASC",
     )
     .bind(circle)
     .fetch_all(&mut **tx)
@@ -374,9 +314,10 @@ async fn load_circle_view(
     let mut members = Vec::with_capacity(member_rows.len());
     let mut my_role = String::new();
     for mr in member_rows {
+        let member_user_id: Uuid = mr.get("user_id");
         let m: String = mr.get("member");
         let role: String = mr.get("role");
-        if m == caller_role {
+        if member_user_id == caller_user_id.as_uuid() {
             my_role = role.clone();
         }
         members.push(CircleMemberView {
@@ -412,7 +353,7 @@ async fn load_circle_view(
 async fn count_detached_items_for_departure(
     tx: &mut Transaction<'_, Postgres>,
     circle: &str,
-    departing_member: &str,
+    departing_user_id: Uuid,
 ) -> Result<i64, AppError> {
     sqlx::query_scalar(
         "SELECT COUNT(*)::bigint
@@ -422,14 +363,14 @@ async fn count_detached_items_for_departure(
              SELECT 1
              FROM context.item_members im
              JOIN context.circle_members cm
-               ON cm.circle = $1 AND cm.member = im.member
+               ON cm.circle = $1 AND cm.user_id = im.user_id
              WHERE im.item_id = ic.item_id
                AND im.role = 'owner'
-               AND im.member <> $2
+               AND im.user_id <> $2
            )",
     )
     .bind(circle)
-    .bind(departing_member)
+    .bind(departing_user_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)
@@ -458,12 +399,13 @@ async fn load_item_acl_response(
     }
 
     let members: Vec<ItemMemberAccess> = sqlx::query(
-        "SELECT member, role, from_version
-         FROM context.item_members
-         WHERE item_id = $1::uuid
+        "SELECT u.username AS member, im.role, im.from_version
+         FROM context.item_members im
+         JOIN context.user_directory u ON u.id = im.user_id
+         WHERE im.item_id = $1::uuid
          ORDER BY
-           CASE role WHEN 'owner' THEN 1 WHEN 'write' THEN 2 ELSE 3 END,
-           member ASC",
+           CASE im.role WHEN 'owner' THEN 1 WHEN 'write' THEN 2 ELSE 3 END,
+           u.username ASC",
     )
     .bind(item_id)
     .fetch_all(&mut **tx)
@@ -529,14 +471,14 @@ pub(crate) async fn get_api_circles(
         Ok(users) => {
             let mut roles: Vec<String> = users
                 .into_iter()
-                .map(|u| u.db_role.as_str().to_string())
+                .map(|u| u.username.as_str().to_string())
                 .collect();
             roles.sort();
             roles.dedup();
             roles
         }
         Err(err) => {
-            tracing::error!(error = %err, "failed listing enabled users from mcp.users");
+            tracing::error!(error = %err, "failed listing enabled users from mcp.users_ro");
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed loading known users.",
@@ -544,9 +486,9 @@ pub(crate) async fn get_api_circles(
         }
     };
 
-    let caller_role = session.db_role.as_str().to_string();
+    let caller_user_id = session.user_id;
     let tx_ctx = TxContext::read_only(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -574,13 +516,14 @@ pub(crate) async fn get_api_circles(
                 let names: Vec<String> = circle_rows.iter().map(|r| r.get("name")).collect();
 
                 let member_rows = sqlx::query(
-                    "SELECT circle, member, role, joined_at
-                     FROM context.circle_members
-                     WHERE circle = ANY($1::text[])
+                    "SELECT cm.circle, cm.user_id, u.username AS member, cm.role, cm.joined_at
+                     FROM context.circle_members cm
+                     JOIN context.user_directory u ON u.id = cm.user_id
+                     WHERE cm.circle = ANY($1::text[])
                      ORDER BY
-                       circle ASC,
-                       CASE role WHEN 'owner' THEN 1 WHEN 'write' THEN 2 ELSE 3 END,
-                       member ASC",
+                       cm.circle ASC,
+                       CASE cm.role WHEN 'owner' THEN 1 WHEN 'write' THEN 2 ELSE 3 END,
+                       u.username ASC",
                 )
                 .bind(&names)
                 .fetch_all(&mut **tx)
@@ -592,9 +535,10 @@ pub(crate) async fn get_api_circles(
                 let mut my_roles: HashMap<String, String> = HashMap::with_capacity(names.len());
                 for mr in member_rows {
                     let circle_name: String = mr.get("circle");
+                    let member_user_id: Uuid = mr.get("user_id");
                     let member: String = mr.get("member");
                     let role: String = mr.get("role");
-                    if member == caller_role {
+                    if member_user_id == caller_user_id.as_uuid() {
                         my_roles.insert(circle_name.clone(), role.clone());
                     }
                     members_by_circle
@@ -696,9 +640,9 @@ pub(crate) async fn post_api_create_circle(
         Err(err) => return app_error_response(err),
     };
 
-    let caller_role = session.db_role.as_str().to_string();
+    let caller_user_id = session.user_id;
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -719,7 +663,7 @@ pub(crate) async fn post_api_create_circle(
                 .await
                 .map_err(AppError::from_sqlx)?;
 
-                load_circle_view(tx, &name, &caller_role).await
+                load_circle_view(tx, &name, caller_user_id).await
             })
         })
         .await;
@@ -771,9 +715,9 @@ pub(crate) async fn put_api_update_circle(
         Err(err) => return app_error_response(err),
     };
 
-    let caller_role = session.db_role.as_str().to_string();
+    let caller_user_id = session.user_id;
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -846,7 +790,7 @@ pub(crate) async fn put_api_update_circle(
                     };
                 }
 
-                load_circle_view(tx, &name, &caller_role).await
+                load_circle_view(tx, &name, caller_user_id).await
             })
         })
         .await;
@@ -902,9 +846,9 @@ async fn mutate_circle_archive_state(
         Err(err) => return app_error_response(err),
     };
 
-    let caller_role = session.db_role.as_str().to_string();
+    let caller_user_id = session.user_id;
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -966,7 +910,7 @@ async fn mutate_circle_archive_state(
                     ));
                 }
 
-                load_circle_view(tx, &name, &caller_role).await
+                load_circle_view(tx, &name, caller_user_id).await
             })
         })
         .await;
@@ -1018,9 +962,9 @@ pub(crate) async fn post_api_invite_circle_member(
         Err(err) => return app_error_response(err),
     };
 
-    let caller_role = session.db_role.as_str().to_string();
+    let caller_user_id = session.user_id;
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -1071,20 +1015,20 @@ pub(crate) async fn post_api_invite_circle_member(
                     ));
                 }
 
-                ensure_pg_role_exists(tx, &member).await?;
+                let target_user_id = resolve_enabled_user_id(tx, &member).await?;
 
                 sqlx::query(
-                    "INSERT INTO context.circle_members (circle, member, role)
+                    "INSERT INTO context.circle_members (circle, user_id, role)
                      VALUES ($1, $2, $3)",
                 )
                 .bind(&name)
-                .bind(&member)
+                .bind(target_user_id)
                 .bind(role)
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
 
-                load_circle_view(tx, &name, &caller_role).await
+                load_circle_view(tx, &name, caller_user_id).await
             })
         })
         .await;
@@ -1136,9 +1080,9 @@ pub(crate) async fn put_api_set_circle_member_role(
         Err(err) => return app_error_response(err),
     };
 
-    let caller_role = session.db_role.as_str().to_string();
+    let caller_user_id = session.user_id;
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -1188,10 +1132,11 @@ pub(crate) async fn put_api_set_circle_member_role(
                     ));
                 }
 
-                let current_role: String = sqlx::query_scalar(
-                    "SELECT role
-                     FROM context.circle_members
-                     WHERE circle = $1 AND member = $2",
+                let member_row = sqlx::query(
+                    "SELECT cm.user_id, cm.role
+                     FROM context.circle_members cm
+                     JOIN context.user_directory u ON u.id = cm.user_id
+                     WHERE cm.circle = $1 AND u.username = $2",
                 )
                 .bind(&name)
                 .bind(&member)
@@ -1202,7 +1147,13 @@ pub(crate) async fn put_api_set_circle_member_role(
                     AppError::tool(McpErrorCode::NotFound, "Member not found in circle.")
                 })?;
 
-                if current_role == "owner" && member != caller_role && new_role != "owner" {
+                let target_user_id: Uuid = member_row.get("user_id");
+                let current_role: String = member_row.get("role");
+
+                if current_role == "owner"
+                    && target_user_id != caller_user_id.as_uuid()
+                    && new_role != "owner"
+                {
                     return Err(AppError::tool(
                         McpErrorCode::CannotModifyCoOwner,
                         "Cannot demote another circle owner; owners can only self-demote.",
@@ -1213,10 +1164,10 @@ pub(crate) async fn put_api_set_circle_member_role(
                     let upd = sqlx::query(
                         "UPDATE context.circle_members
                          SET role = $3
-                         WHERE circle = $1 AND member = $2",
+                         WHERE circle = $1 AND user_id = $2",
                     )
                     .bind(&name)
-                    .bind(&member)
+                    .bind(target_user_id)
                     .bind(new_role)
                     .execute(&mut **tx)
                     .await
@@ -1226,10 +1177,10 @@ pub(crate) async fn put_api_set_circle_member_role(
                         let recheck_role: Option<String> = sqlx::query_scalar(
                             "SELECT role
                              FROM context.circle_members
-                             WHERE circle = $1 AND member = $2",
+                             WHERE circle = $1 AND user_id = $2",
                         )
                         .bind(&name)
-                        .bind(&member)
+                        .bind(target_user_id)
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -1239,10 +1190,12 @@ pub(crate) async fn put_api_set_circle_member_role(
                                 McpErrorCode::NotFound,
                                 "Member not found in circle.",
                             )),
-                            Some("owner") if member != caller_role => Err(AppError::tool(
-                                McpErrorCode::CannotModifyCoOwner,
-                                "Cannot demote another circle owner; owners can only self-demote.",
-                            )),
+                            Some("owner") if target_user_id != caller_user_id.as_uuid() => {
+                                Err(AppError::tool(
+                                    McpErrorCode::CannotModifyCoOwner,
+                                    "Cannot demote another circle owner; owners can only self-demote.",
+                                ))
+                            }
                             Some(_) => Err(AppError::tool(
                                 McpErrorCode::OwnerAccessRequired,
                                 "Only an owner of an active circle can change member roles.",
@@ -1251,7 +1204,7 @@ pub(crate) async fn put_api_set_circle_member_role(
                     }
                 }
 
-                load_circle_view(tx, &name, &caller_role).await
+                load_circle_view(tx, &name, caller_user_id).await
             })
         })
         .await;
@@ -1282,6 +1235,7 @@ pub(crate) async fn delete_api_remove_circle_member(
         Ok(m) => m,
         Err(err) => return app_error_response(err),
     };
+    let caller_user_id = session.user_id;
     let caller_role = session.db_role.as_str().to_string();
     let is_self_leave = member == caller_role;
     let default_reason = if is_self_leave {
@@ -1295,7 +1249,7 @@ pub(crate) async fn delete_api_remove_circle_member(
     };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -1334,12 +1288,16 @@ pub(crate) async fn delete_api_remove_circle_member(
                         })?;
                     }
 
-                    let detached_item_count =
-                        count_detached_items_for_departure(tx, &name, &caller_role).await?;
+                    let detached_item_count = count_detached_items_for_departure(
+                        tx,
+                        &name,
+                        caller_user_id.as_uuid(),
+                    )
+                    .await?;
 
                     let del = sqlx::query(
                         "DELETE FROM context.circle_members
-                         WHERE circle = $1 AND member = current_user",
+                         WHERE circle = $1 AND user_id = context.acting_user_id()",
                     )
                     .bind(&name)
                     .execute(&mut **tx)
@@ -1388,10 +1346,11 @@ pub(crate) async fn delete_api_remove_circle_member(
                     ));
                 }
 
-                let current_role: String = sqlx::query_scalar(
-                    "SELECT role
-                     FROM context.circle_members
-                     WHERE circle = $1 AND member = $2",
+                let member_row = sqlx::query(
+                    "SELECT cm.user_id, cm.role
+                     FROM context.circle_members cm
+                     JOIN context.user_directory u ON u.id = cm.user_id
+                     WHERE cm.circle = $1 AND u.username = $2",
                 )
                 .bind(&name)
                 .bind(&member)
@@ -1402,6 +1361,9 @@ pub(crate) async fn delete_api_remove_circle_member(
                     AppError::tool(McpErrorCode::NotFound, "Member not found in circle.")
                 })?;
 
+                let target_user_id: Uuid = member_row.get("user_id");
+                let current_role: String = member_row.get("role");
+
                 if current_role == "owner" {
                     return Err(AppError::tool(
                         McpErrorCode::CannotModifyCoOwner,
@@ -1410,14 +1372,14 @@ pub(crate) async fn delete_api_remove_circle_member(
                 }
 
                 let detached_item_count =
-                    count_detached_items_for_departure(tx, &name, &member).await?;
+                    count_detached_items_for_departure(tx, &name, target_user_id).await?;
 
                 let del = sqlx::query(
                     "DELETE FROM context.circle_members
-                     WHERE circle = $1 AND member = $2",
+                     WHERE circle = $1 AND user_id = $2",
                 )
                 .bind(&name)
-                .bind(&member)
+                .bind(target_user_id)
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -1426,10 +1388,10 @@ pub(crate) async fn delete_api_remove_circle_member(
                     let recheck_role: Option<String> = sqlx::query_scalar(
                         "SELECT role
                          FROM context.circle_members
-                         WHERE circle = $1 AND member = $2",
+                         WHERE circle = $1 AND user_id = $2",
                     )
                     .bind(&name)
-                    .bind(&member)
+                    .bind(target_user_id)
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -1450,7 +1412,7 @@ pub(crate) async fn delete_api_remove_circle_member(
                     };
                 }
 
-                let circle = load_circle_view(tx, &name, &caller_role).await?;
+                let circle = load_circle_view(tx, &name, caller_user_id).await?;
                 Ok(RemoveCircleMemberResponse {
                     removed: true,
                     detached_item_count,
@@ -1533,7 +1495,7 @@ pub(crate) async fn post_api_add_item_member(
     };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -1572,7 +1534,7 @@ pub(crate) async fn post_api_add_item_member(
                     ));
                 }
 
-                ensure_pg_role_exists(tx, &member).await?;
+                let target_user_id = resolve_enabled_user_id(tx, &member).await?;
 
                 let can_access_vault: bool = item_row.get("can_access_vault");
                 let has_secret = check_item_has_secret(tx, item_id, can_access_vault).await?;
@@ -1592,11 +1554,11 @@ pub(crate) async fn post_api_add_item_member(
                 }
 
                 sqlx::query(
-                    "INSERT INTO context.item_members (item_id, member, role)
+                    "INSERT INTO context.item_members (item_id, user_id, role)
                      VALUES ($1::uuid, $2, $3)",
                 )
                 .bind(item_id)
-                .bind(&member)
+                .bind(target_user_id)
                 .bind(role)
                 .execute(&mut **tx)
                 .await
@@ -1653,9 +1615,9 @@ pub(crate) async fn put_api_set_item_member_role(
         Err(err) => return app_error_response(err),
     };
 
-    let caller_role = session.db_role.as_str().to_string();
+    let caller_user_id = session.user_id;
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -1686,10 +1648,11 @@ pub(crate) async fn put_api_set_item_member_role(
                     ));
                 }
 
-                let current_role: String = sqlx::query_scalar(
-                    "SELECT role
-                     FROM context.item_members
-                     WHERE item_id = $1::uuid AND member = $2",
+                let member_row = sqlx::query(
+                    "SELECT im.user_id, im.role
+                     FROM context.item_members im
+                     JOIN context.user_directory u ON u.id = im.user_id
+                     WHERE im.item_id = $1::uuid AND u.username = $2",
                 )
                 .bind(item_id)
                 .bind(&member)
@@ -1703,7 +1666,13 @@ pub(crate) async fn put_api_set_item_member_role(
                     )
                 })?;
 
-                if current_role == "owner" && member != caller_role && new_role != "owner" {
+                let target_user_id: Uuid = member_row.get("user_id");
+                let current_role: String = member_row.get("role");
+
+                if current_role == "owner"
+                    && target_user_id != caller_user_id.as_uuid()
+                    && new_role != "owner"
+                {
                     return Err(AppError::tool(
                         McpErrorCode::CannotModifyCoOwner,
                         "Cannot demote another document owner; owners can only self-demote.",
@@ -1714,10 +1683,10 @@ pub(crate) async fn put_api_set_item_member_role(
                     let upd = sqlx::query(
                         "UPDATE context.item_members
                          SET role = $3
-                         WHERE item_id = $1::uuid AND member = $2",
+                         WHERE item_id = $1::uuid AND user_id = $2",
                     )
                     .bind(item_id)
-                    .bind(&member)
+                    .bind(target_user_id)
                     .bind(new_role)
                     .execute(&mut **tx)
                     .await
@@ -1727,10 +1696,10 @@ pub(crate) async fn put_api_set_item_member_role(
                         let recheck_role: Option<String> = sqlx::query_scalar(
                             "SELECT role
                              FROM context.item_members
-                             WHERE item_id = $1::uuid AND member = $2",
+                             WHERE item_id = $1::uuid AND user_id = $2",
                         )
                         .bind(item_id)
-                        .bind(&member)
+                        .bind(target_user_id)
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -1740,10 +1709,12 @@ pub(crate) async fn put_api_set_item_member_role(
                                 McpErrorCode::NotFound,
                                 "Member does not have direct access to this item.",
                             )),
-                            Some("owner") if member != caller_role => Err(AppError::tool(
-                                McpErrorCode::CannotModifyCoOwner,
-                                "Cannot demote another document owner; owners can only self-demote.",
-                            )),
+                            Some("owner") if target_user_id != caller_user_id.as_uuid() => {
+                                Err(AppError::tool(
+                                    McpErrorCode::CannotModifyCoOwner,
+                                    "Cannot demote another document owner; owners can only self-demote.",
+                                ))
+                            }
                             Some(_) => Err(AppError::tool(
                                 McpErrorCode::OwnerAccessRequired,
                                 "Only a document owner can change item member roles.",
@@ -1797,7 +1768,7 @@ pub(crate) async fn delete_api_remove_item_member(
     };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -1826,7 +1797,7 @@ pub(crate) async fn delete_api_remove_item_member(
                 if is_self_leave {
                     let del = sqlx::query(
                         "DELETE FROM context.item_members
-                         WHERE item_id = $1::uuid AND member = current_user",
+                         WHERE item_id = $1::uuid AND user_id = context.acting_user_id()",
                     )
                     .bind(item_id)
                     .execute(&mut **tx)
@@ -1847,10 +1818,11 @@ pub(crate) async fn delete_api_remove_item_member(
                         ));
                     }
 
-                    let current_role: String = sqlx::query_scalar(
-                        "SELECT role
-                         FROM context.item_members
-                         WHERE item_id = $1::uuid AND member = $2",
+                    let member_row = sqlx::query(
+                        "SELECT im.user_id, im.role
+                         FROM context.item_members im
+                         JOIN context.user_directory u ON u.id = im.user_id
+                         WHERE im.item_id = $1::uuid AND u.username = $2",
                     )
                     .bind(item_id)
                     .bind(&member)
@@ -1864,6 +1836,9 @@ pub(crate) async fn delete_api_remove_item_member(
                         )
                     })?;
 
+                    let target_user_id: Uuid = member_row.get("user_id");
+                    let current_role: String = member_row.get("role");
+
                     if current_role == "owner" {
                         return Err(AppError::tool(
                             McpErrorCode::CannotModifyCoOwner,
@@ -1873,10 +1848,10 @@ pub(crate) async fn delete_api_remove_item_member(
 
                     let del = sqlx::query(
                         "DELETE FROM context.item_members
-                         WHERE item_id = $1::uuid AND member = $2",
+                         WHERE item_id = $1::uuid AND user_id = $2",
                     )
                     .bind(item_id)
-                    .bind(&member)
+                    .bind(target_user_id)
                     .execute(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -1885,10 +1860,10 @@ pub(crate) async fn delete_api_remove_item_member(
                         let recheck_role: Option<String> = sqlx::query_scalar(
                             "SELECT role
                              FROM context.item_members
-                             WHERE item_id = $1::uuid AND member = $2",
+                             WHERE item_id = $1::uuid AND user_id = $2",
                         )
                         .bind(item_id)
-                        .bind(&member)
+                        .bind(target_user_id)
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -1977,7 +1952,7 @@ pub(crate) async fn post_api_link_item_circle(
     };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -2127,7 +2102,7 @@ pub(crate) async fn put_api_set_item_circle_access(
     };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -2235,7 +2210,7 @@ pub(crate) async fn delete_api_unlink_item_circle(
         };
 
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),
@@ -2392,7 +2367,7 @@ pub(crate) async fn put_api_move_item_space(
 
     let caller_role = session.db_role.as_str().to_string();
     let tx_ctx = TxContext::read_write(
-        session.db_role,
+        session.user_id,
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),

@@ -26,6 +26,7 @@ export interface PermalinkState {
   hmode: HistoryViewMode;
   source: string | null;
   circle: string | null;
+  person: string | null;
   feedStatus: FeedStatusFilter;
   link: string | null;
   audit: AuditFilter;
@@ -35,6 +36,7 @@ export interface PermalinkState {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HEX_PREFIX_RE = /^[0-9a-f]{8,32}$/i;
 const CIRCLE_SLUG_RE = /^[a-z][a-z0-9_-]{0,62}$/;
+const PERSON_SLUG_RE = /^[a-z][a-z0-9_]{0,62}$/;
 const INT_RE = /^\d+$/;
 const MAX_TAGS = 10;
 const MAX_QUERY_LEN = 200;
@@ -100,6 +102,7 @@ export function defaultPermalinkState(): PermalinkState {
     hmode: 'compare',
     source: null,
     circle: null,
+    person: null,
     feedStatus: 'new',
     link: null,
     audit: 'all',
@@ -119,7 +122,8 @@ export function parsePermalink(search: string): PermalinkState {
     rawTab === 'activity' ||
     rawTab === 'items' ||
     rawTab === 'feed' ||
-    rawTab === 'circles'
+    rawTab === 'circles' ||
+    rawTab === 'people'
   ) {
     state.tab = rawTab;
   } else if (rawTab === 'overview') {
@@ -214,6 +218,11 @@ export function parsePermalink(search: string): PermalinkState {
     state.circle = rawCircle;
   }
 
+  const rawPerson = (params.get('person') ?? '').trim().toLowerCase();
+  if (rawPerson === 'new' || PERSON_SLUG_RE.test(rawPerson)) {
+    state.person = rawPerson;
+  }
+
   state.feedStatus = parseFeedStatus(params.get('status'));
   state.link = parseUuid(params.get('link'));
   const rawAuditParam = params.get('audit');
@@ -268,6 +277,14 @@ export function buildPermalink(state: PermalinkState): string {
     params.set('tab', 'circles');
     if (state.circle && (state.circle === 'new' || CIRCLE_SLUG_RE.test(state.circle))) {
       params.set('circle', state.circle);
+    }
+    return `/?${params.toString()}`;
+  }
+
+  if (state.tab === 'people') {
+    params.set('tab', 'people');
+    if (state.person && (state.person === 'new' || PERSON_SLUG_RE.test(state.person))) {
+      params.set('person', state.person);
     }
     return `/?${params.toString()}`;
   }

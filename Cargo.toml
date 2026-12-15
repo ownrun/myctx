@@ -26,16 +26,18 @@ bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
-ed25519-dalek = { version = "3", features = ["pkcs8"] }
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 futures-util = "0.3"
 http = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
+lifecontext = { path = "crates/lifecontext" }
 lifecontext-console = { path = "crates/lifecontext-console" }
 lifecontext-core = { path = "crates/lifecontext-core" }
 lifecontext-files = { path = "crates/lifecontext-files" }
 lifecontext-oauth = { path = "crates/lifecontext-oauth" }
 lifecontext-sources = { path = "crates/lifecontext-sources" }
 mail-parser = "1"
+nutype = { version = "0.8", features = ["serde"] }
 percent-encoding = "2"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2"] }

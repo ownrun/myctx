@@ -4,39 +4,37 @@
 
 BEGIN;
 
-CREATE ROLE c_alice   NOLOGIN;
-CREATE ROLE c_bob     NOLOGIN;
-CREATE ROLE c_carol   NOLOGIN;
-CREATE ROLE c_guest   NOLOGIN;
+-- Ensure static roles & grants exist inside this rolled-back test transaction
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
+    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
+    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
+    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
+  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+  PERFORM context.grant_static_roles();
+END $$;
 
-GRANT USAGE ON SCHEMA context, vault TO c_alice, c_bob, c_carol, c_guest;
-GRANT SELECT, INSERT, UPDATE ON context.items, context.circles, vault.secrets, vault.files TO c_alice, c_bob, c_carol, c_guest;
-GRANT SELECT, INSERT, UPDATE, DELETE ON
-  context.circle_members, context.item_members, context.item_circles
-TO c_alice, c_bob, c_carol, c_guest;
-GRANT SELECT ON
-  context.audit_log, context.active_items, context.catalog,
-  context.expiring_soon, context.recent_changes, context.item_versions,
-  vault.active_files, vault.secret_versions
-TO c_alice, c_bob, c_carol, c_guest;
-GRANT EXECUTE ON FUNCTION
-  context.role_rank(TEXT),
-  context.my_circle_access(TEXT),
-  context.my_circle_access_any(TEXT),
-  context.my_circle_role(TEXT),
-  context.my_circle_member_exists(TEXT),
-  context.my_item_access(UUID),
-  context.my_item_access_name(UUID),
-  context.my_item_from_version(UUID),
-  context.my_secret_from_version(UUID),
-  context.my_item_added_at(UUID),
-  context.item_current_space(UUID),
-  context.my_circles()
-TO c_alice, c_bob, c_carol, c_guest;
-GRANT EXECUTE ON FUNCTION vault.log_secret_read(UUID, INTEGER, TEXT, TEXT[]) TO c_alice, c_bob, c_carol, c_guest;
+INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+VALUES
+  ('c_alice', 'Alice', TRUE, FALSE, TRUE),
+  ('c_bob',   'Bob',   TRUE, FALSE, TRUE),
+  ('c_carol', 'Carol', TRUE, FALSE, TRUE),
+  ('c_guest', 'Guest', TRUE, FALSE, TRUE);
 
 DO $$
 DECLARE
+  v_alice_uid     UUID := context.resolve_user_id('c_alice');
+  v_bob_uid       UUID := context.resolve_user_id('c_bob');
+  v_carol_uid     UUID := context.resolve_user_id('c_carol');
+  v_guest_uid     UUID := context.resolve_user_id('c_guest');
   v_home_doc      UUID;
   v_priv_doc      UUID;
   v_carol_doc     UUID;
@@ -50,20 +48,21 @@ DECLARE
   v_blocked       BOOLEAN;
 BEGIN
   -- ==========================================================================
-  -- 1. Circle CRUD, Role Collision Guard & Iron Ownership Rules on Circles
+  -- 1. Circle CRUD, User Collision Guard & Iron Ownership Rules on Circles
   -- ==========================================================================
-  SET LOCAL ROLE c_alice;
-  PERFORM set_config('lifecontext.actor', 'acl-test', true);
-  PERFORM set_config('lifecontext.reason', 'setup circles', true);
+  SET LOCAL ROLE lifecontext_vault;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.actor', 'acl-test', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'setup circles', true);
 
-  -- Circle name colliding with an existing DB role MUST be rejected (prevents namespace hijack!)
+  -- Circle name colliding with an existing user MUST be rejected (prevents namespace hijack!)
   v_blocked := FALSE;
   BEGIN
     INSERT INTO context.circles (name, description) VALUES ('c_bob', 'Hijack attempt');
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: circle name matching existing role c_bob was allowed'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: circle name matching existing user c_bob was allowed'; END IF;
 
   -- Alice creates c_home (auto_co_own = TRUE) and c_family (auto_co_own = FALSE)
   INSERT INTO context.circles (name, description, auto_co_own)
@@ -77,7 +76,7 @@ BEGIN
   -- Last owner CANNOT self-demote or self-remove
   v_blocked := FALSE;
   BEGIN
-    UPDATE context.circle_members SET role = 'write' WHERE circle = 'c_home' AND member = 'c_alice';
+    UPDATE context.circle_members SET role = 'write' WHERE circle = 'c_home' AND user_id = v_alice_uid;
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
@@ -85,47 +84,46 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    DELETE FROM context.circle_members WHERE circle = 'c_home' AND member = 'c_alice';
+    DELETE FROM context.circle_members WHERE circle = 'c_home' AND user_id = v_alice_uid;
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: last owner was allowed to self-remove from circle'; END IF;
 
   -- Add Bob as co-owner of c_home
-  INSERT INTO context.circle_members (circle, member, role)
-  VALUES ('c_home', 'c_bob', 'owner');
+  INSERT INTO context.circle_members (circle, user_id, role)
+  VALUES ('c_home', v_bob_uid, 'owner');
 
-  -- Non-existent role rejected on circle_members INSERT
+  -- Non-existent user UUID rejected on circle_members INSERT
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.circle_members (circle, member, role)
-    VALUES ('c_home', 'no_such_user_xyz', 'read');
+    INSERT INTO context.circle_members (circle, user_id, role)
+    VALUES ('c_home', uuidv7(), 'read');
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: nonexistent member role was allowed in circle_members'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: nonexistent member user_id was allowed in circle_members'; END IF;
 
   -- Iron Ownership Rule: Alice CANNOT demote or remove co-owner Bob
-  UPDATE context.circle_members SET role = 'write' WHERE circle = 'c_home' AND member = 'c_bob';
+  UPDATE context.circle_members SET role = 'write' WHERE circle = 'c_home' AND user_id = v_bob_uid;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: owner c_alice demoted co-owner c_bob on c_home'; END IF;
 
-  DELETE FROM context.circle_members WHERE circle = 'c_home' AND member = 'c_bob';
+  DELETE FROM context.circle_members WHERE circle = 'c_home' AND user_id = v_bob_uid;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: owner c_alice removed co-owner c_bob from c_home'; END IF;
 
   -- Create c_family: alice=owner, bob=owner, carol=write, guest=read
   INSERT INTO context.circles (name, description, auto_co_own)
   VALUES ('c_family', 'Shared family circle', FALSE);
-  INSERT INTO context.circle_members (circle, member, role) VALUES
-    ('c_family', 'c_bob',   'owner'),
-    ('c_family', 'c_carol', 'write'),
-    ('c_family', 'c_guest', 'read');
+  INSERT INTO context.circle_members (circle, user_id, role) VALUES
+    ('c_family', v_bob_uid,   'owner'),
+    ('c_family', v_carol_uid, 'write'),
+    ('c_family', v_guest_uid, 'read');
 
   -- Non-owner self-promotion blocked (c_carol CANNOT UPDATE own circle_members row to owner!)
-  RESET ROLE;
-  SET LOCAL ROLE c_carol;
-  UPDATE context.circle_members SET role = 'owner' WHERE circle = 'c_family' AND member = 'c_carol';
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_carol_uid::text, true);
+  UPDATE context.circle_members SET role = 'owner' WHERE circle = 'c_family' AND user_id = v_carol_uid;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   IF v_cnt <> 0 OR context.my_circle_role('c_family') <> 'write' THEN
     RAISE EXCEPTION 'FAIL: write member c_carol self-promoted on c_family';
@@ -134,23 +132,22 @@ BEGIN
   -- ==========================================================================
   -- 2. Joint Ownership (auto_co_own = TRUE) & Archiving Circle Preserves Owner Docs
   -- ==========================================================================
-  RESET ROLE;
-  SET LOCAL ROLE c_alice;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('c_home', 'Oak Street Lease', 'Joint household lease', ARRAY['housing'])
   RETURNING id INTO v_home_doc;
 
   -- Both alice & bob were automatically stamped as direct owners in item_members
   SELECT count(*) INTO v_cnt FROM context.item_members
-  WHERE item_id = v_home_doc AND role = 'owner' AND member IN ('c_alice', 'c_bob');
+  WHERE item_id = v_home_doc AND role = 'owner' AND user_id IN (v_alice_uid, v_bob_uid);
   IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: auto_co_own did not stamp both owners (got %)', v_cnt; END IF;
 
   -- Neither co-owner can demote or remove the other on the document
-  UPDATE context.item_members SET role = 'read' WHERE item_id = v_home_doc AND member = 'c_bob';
+  UPDATE context.item_members SET role = 'read' WHERE item_id = v_home_doc AND user_id = v_bob_uid;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: alice demoted co-owner bob on doc'; END IF;
 
-  DELETE FROM context.item_members WHERE item_id = v_home_doc AND member = 'c_bob';
+  DELETE FROM context.item_members WHERE item_id = v_home_doc AND user_id = v_bob_uid;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: alice removed co-owner bob from doc'; END IF;
 
@@ -159,14 +156,13 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.circle_members (circle, member, role) VALUES ('c_home', 'c_carol', 'read');
+    INSERT INTO context.circle_members (circle, user_id, role) VALUES ('c_home', v_carol_uid, 'read');
   EXCEPTION WHEN insufficient_privilege OR check_violation THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: invite into archived circle succeeded'; END IF;
 
-  RESET ROLE;
-  SET LOCAL ROLE c_bob;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
   IF context.my_item_access(v_home_doc) <> 3 THEN
     RAISE EXCEPTION 'FAIL: co-owner bob lost ownership after c_home archived (got %)', context.my_item_access(v_home_doc);
   END IF;
@@ -177,32 +173,30 @@ BEGIN
   -- ==========================================================================
   -- 3. Voluntary Self-Deassign Revokes ALL Ghost Access (created_by grants ZERO access!)
   -- ==========================================================================
-  RESET ROLE;
-  SET LOCAL ROLE c_alice;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
   INSERT INTO context.items (space, title, body)
   VALUES ('c_alice', 'Handover Doc', 'Transferred to bob')
   RETURNING id INTO v_ghost_doc;
 
-  INSERT INTO context.item_members (item_id, member, role)
-  VALUES (v_ghost_doc, 'c_bob', 'owner');
+  INSERT INTO context.item_members (item_id, user_id, role)
+  VALUES (v_ghost_doc, v_bob_uid, 'owner');
 
   -- Alice voluntarily self-removes as owner (allowed since bob is co-owner)
-  DELETE FROM context.item_members WHERE item_id = v_ghost_doc AND member = 'c_alice';
+  DELETE FROM context.item_members WHERE item_id = v_ghost_doc AND user_id = v_alice_uid;
 
   -- Alice must immediately see 0 rows (ZERO ghost access via created_by!)
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_ghost_doc;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: self-deassigned creator retained ghost SELECT access!'; END IF;
 
   -- Bob is now sole owner: acl_ready is TRUE & cannot be forged to FALSE, and he CANNOT self-remove!
-  RESET ROLE;
-  SET LOCAL ROLE c_bob;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
 
   UPDATE context.items SET acl_ready = FALSE WHERE id = v_ghost_doc;
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_ghost_doc AND acl_ready = TRUE;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: user was able to forge acl_ready = FALSE'; END IF;
   v_blocked := FALSE;
   BEGIN
-    DELETE FROM context.item_members WHERE item_id = v_ghost_doc AND member = 'c_bob';
+    DELETE FROM context.item_members WHERE item_id = v_ghost_doc AND user_id = v_bob_uid;
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
@@ -211,32 +205,31 @@ BEGIN
   -- ==========================================================================
   -- 4. Read-Only Enforcement Across Items, Vault Secrets, Vault Files & Read-Capped Circle Link
   -- ==========================================================================
-  RESET ROLE;
-  SET LOCAL ROLE c_alice;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
 
   -- Draft v1..v2 privately + secret v1..v2 privately BEFORE sharing
-  PERFORM set_config('lifecontext.reason', 'private draft v1', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'private draft v1', true);
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('c_alice', 'Private Passport', 'SECRET-PRE-SHARE-DRAFT-V1', ARRAY['passport'])
   RETURNING id INTO v_priv_doc;
 
-  PERFORM set_config('lifecontext.reason', 'clean v2 before share', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'clean v2 before share', true);
   UPDATE context.items SET body = 'Clean public metadata Last 4: 9999' WHERE id = v_priv_doc;
 
-  PERFORM set_config('lifecontext.reason', 'secret v1', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'secret v1', true);
   INSERT INTO vault.secrets (item_id, data)
   VALUES (v_priv_doc, '{"passport":"OLD-V1-NUM"}'::jsonb);
 
-  PERFORM set_config('lifecontext.reason', 'secret v2', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'secret v2', true);
   UPDATE vault.secrets SET data = '{"passport":"CURR-V2-NUM"}'::jsonb WHERE item_id = v_priv_doc;
 
   INSERT INTO vault.files (item_id, filename, mime_type, data)
   VALUES (v_priv_doc, 'scan.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
 
   -- Direct read-only share to c_guest + direct write share to c_bob
-  INSERT INTO context.item_members (item_id, member, role) VALUES
-    (v_priv_doc, 'c_guest', 'read'),
-    (v_priv_doc, 'c_bob',   'write');
+  INSERT INTO context.item_members (item_id, user_id, role) VALUES
+    (v_priv_doc, v_guest_uid, 'read'),
+    (v_priv_doc, v_bob_uid,   'write');
 
   -- Also create a read-capped circle link in c_family (even c_carol 'write' and c_bob 'owner' of c_family are capped to 'read'!)
   INSERT INTO context.items (space, title, body)
@@ -257,9 +250,8 @@ BEGIN
   -- Switch to c_guest (direct 'read' on v_priv_doc):
   --   CAN read item, current vault.secrets, vault.files, and call vault.log_secret_read(v2, 'c_alice')
   --   CANNOT update item, INSERT/UPDATE vault.secrets, INSERT/UPDATE vault.files, or see pre-share history!
-  RESET ROLE;
-  SET LOCAL ROLE c_guest;
-  PERFORM set_config('lifecontext.reason', 'guest read check', true);
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_guest_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'guest read check', true);
 
   IF context.my_item_access_name(v_priv_doc) <> 'read' THEN
     RAISE EXCEPTION 'FAIL: expected read access for c_guest, got %', context.my_item_access_name(v_priv_doc);
@@ -319,8 +311,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user archived vault.files'; END IF;
 
   -- Switch to c_bob (direct 'write' on v_priv_doc; 'read'-capped on v_read_cap_doc):
-  RESET ROLE;
-  SET LOCAL ROLE c_bob;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
 
   -- Verify 'read' link on auto_co_own c_home did NOT promote c_bob to owner!
   IF context.my_item_access_name(v_read_cap_doc) <> 'read' THEN
@@ -328,7 +319,7 @@ BEGIN
   END IF;
 
   -- Direct 'write' member CAN edit body on alice's personal doc (space stays 'c_alice') and update secret (v3)
-  PERFORM set_config('lifecontext.reason', 'post-share edit v3', true);
+  PERFORM pg_catalog.set_config('lifecontext.reason', 'post-share edit v3', true);
   UPDATE context.items SET body = 'Post-share collaborative edit' WHERE id = v_priv_doc
   RETURNING version INTO v_ver;
   IF v_ver <> 3 THEN RAISE EXCEPTION 'FAIL: direct write member could not edit shared personal doc'; END IF;
@@ -355,8 +346,7 @@ BEGIN
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: non-owner write member changed item space'; END IF;
 
   -- Now c_guest sees ONLY post-share v3 in item_versions and v3 in vault.secret_versions (still ZERO pre-share!)
-  RESET ROLE;
-  SET LOCAL ROLE c_guest;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_guest_uid::text, true);
   SELECT count(*) INTO v_cnt FROM context.item_versions WHERE item_id = v_priv_doc;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: guest expected exactly 1 post-share item_version (v3), got %', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE item_id = v_priv_doc AND version = 3;
@@ -365,8 +355,7 @@ BEGIN
   -- ==========================================================================
   -- 5. Removing Circle Member: Owner Retains Access + Auto-Detach + Space Reassignment + Collision Guard
   -- ==========================================================================
-  RESET ROLE;
-  SET LOCAL ROLE c_carol;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_carol_uid::text, true);
 
   -- Seed a colliding external_key in c_carol's personal space first
   INSERT INTO context.items (space, title, body, external_key)
@@ -379,17 +368,15 @@ BEGIN
   RETURNING id INTO v_carol_doc;
 
   -- Alice (owner of c_family) removes c_carol from c_family
-  RESET ROLE;
-  SET LOCAL ROLE c_alice;
-  DELETE FROM context.circle_members WHERE circle = 'c_family' AND member = 'c_carol';
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  DELETE FROM context.circle_members WHERE circle = 'c_family' AND user_id = v_carol_uid;
 
   -- c_carol's sole-owner link in c_family was auto-detached -> alice no longer sees v_carol_doc!
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_carol_doc;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: alice still saw carol sole-owner doc after removing carol from c_family'; END IF;
 
   -- Carol retains 100% ownership, space was reassigned to 'c_carol', and colliding external_key was disambiguated!
-  RESET ROLE;
-  SET LOCAL ROLE c_carol;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_carol_uid::text, true);
   SELECT space, external_key INTO v_space, v_ext FROM context.items WHERE id = v_carol_doc;
   IF v_space <> 'c_carol' THEN
     RAISE EXCEPTION 'FAIL: detached doc space was %, expected c_carol', v_space;
@@ -404,8 +391,7 @@ BEGIN
   -- ==========================================================================
   -- 6. Cross-User Oracle Prevention
   -- ==========================================================================
-  RESET ROLE;
-  SET LOCAL ROLE c_guest;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_guest_uid::text, true);
 
   -- item_current_space returns NULL for unauthorized UUID (v_home_doc)
   IF context.item_current_space(v_home_doc) IS NOT NULL THEN
@@ -416,14 +402,14 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.my_circles() WHERE circle = 'c_home';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: my_circles leaked c_home to non-member c_guest'; END IF;
 
-  -- Internal _item_access_for_role is NOT callable by app roles (42501)
+  -- Internal _item_access_for_user is NOT callable by app roles (42501)
   v_blocked := FALSE;
   BEGIN
-    PERFORM context._item_access_for_role(v_home_doc, 'c_alice');
+    PERFORM context._item_access_for_user(v_home_doc, v_alice_uid);
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: app role was allowed to call internal _item_access_for_role'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: app role was allowed to call internal _item_access_for_user'; END IF;
 
   RAISE NOTICE 'PASS: 05_circles_and_item_acl.sql';
 END $$;

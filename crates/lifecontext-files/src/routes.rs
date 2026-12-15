@@ -19,6 +19,7 @@ use lifecontext_core::error::AppError;
 use lifecontext_core::types::{
     BlobStore, CapabilityStore, DownloadState, UploadState, UploadTarget, parse_blob_sha256_uri,
 };
+use lifecontext_core::validated::UserId;
 use serde::Deserialize;
 use sqlx::Row;
 use subtle::ConstantTimeEq;
@@ -174,10 +175,10 @@ impl<S: Stream + Unpin> Stream for PermitStream<S> {
 /// unfurlers learn nothing sensitive, and offers Open + Download buttons via POST.
 const TRANSFER_SEMAPHORE_WAIT: Duration = Duration::from_secs(5);
 
-/// Fail-closed check that `db_role` is still enabled in `mcp.users` so emergency revocation
-/// (`UPDATE mcp.users SET enabled = FALSE`) immediately blocks active `/f/*` and `/u/*` links.
-async fn is_user_enabled(pools: &DbPools, db_role: &str) -> bool {
-    matches!(pools.lookup_user_by_role(db_role).await, Ok(Some(_)))
+/// Fail-closed check that `user_id` is still enabled in `mcp.users_ro` so emergency revocation
+/// (disabling the user in `context.users`) immediately blocks active `/f/*` and `/u/*` links.
+async fn is_user_enabled(pools: &DbPools, user_id: UserId) -> bool {
+    matches!(pools.is_user_enabled_by_id(user_id).await, Ok(true))
 }
 
 async fn get_download_interstitial(
@@ -195,7 +196,7 @@ async fn get_download_interstitial(
     // Non-destructive RLS verification via vault.active_files (omits BYTEA);
     // `run_user_tx` also atomically enforces `mcp.users.enabled = TRUE`.
     let tx_ctx = TxContext::read_only(
-        cap.db_role.clone(),
+        cap.user_id,
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -292,7 +293,7 @@ async fn post_download_activate(
             "This file link is invalid or has expired. Ask your assistant for a new link.",
         );
     };
-    if !is_user_enabled(&state.pools, cap.db_role.as_str()).await {
+    if !is_user_enabled(&state.pools, cap.user_id).await {
         return html_error_page(
             StatusCode::NOT_FOUND,
             "File unavailable",
@@ -425,7 +426,7 @@ async fn serve_download_raw(
 
     // Re-enforce RLS at download time (reads metadata only on main pool)
     let tx_ctx = TxContext::read_only(
-        cap.db_role.clone(),
+        cap.user_id,
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -602,7 +603,7 @@ async fn serve_download_raw(
         }
 
         let file_tx_ctx = TxContext::read_only(
-            cap.db_role.clone(),
+            cap.user_id,
             cap.actor.clone(),
             state.pools.file_statement_timeout_ms(),
         );
@@ -734,7 +735,7 @@ async fn get_upload_page(
     // under SET LOCAL ROLE (`run_user_tx` also enforces `mcp.users.enabled = TRUE`; omit private
     // title/space/description from unauthenticated GET HTML so link unfurlers learn nothing).
     let tx_ctx = TxContext::read_only(
-        cap.db_role.clone(),
+        cap.user_id,
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -912,7 +913,7 @@ async fn post_upload_file(
     // Pre-flight RLS, item write access (`my_item_access >= 2`), and vault privilege check
     // BEFORE reading multipart bytes or writing to BlobStore::put (prevents orphan blobs on demotion).
     let preflight_ctx = TxContext::read_only(
-        cap.db_role.clone(),
+        cap.user_id,
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -1067,7 +1068,7 @@ async fn post_upload_file(
     };
 
     let write_ctx = TxContext::read_write(
-        cap.db_role.clone(),
+        cap.user_id,
         cap.actor.clone(),
         Some(reason),
         state.pools.file_statement_timeout_ms(),
@@ -1255,7 +1256,7 @@ async fn put_upload_raw(
     // Pre-flight RLS, item write access (`my_item_access >= 2`), vault privileges, and
     // optional `replace_file_id` check BEFORE reading request bytes or writing to BlobStore::put.
     let preflight_ctx = TxContext::read_only(
-        cap.db_role.clone(),
+        cap.user_id,
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -1315,7 +1316,7 @@ async fn put_upload_raw(
     };
 
     let write_ctx = TxContext::read_write(
-        cap.db_role.clone(),
+        cap.user_id,
         cap.actor.clone(),
         Some(reason),
         state.pools.file_statement_timeout_ms(),
@@ -1883,6 +1884,10 @@ max_blob_bytes = 1048576
             ),
             oauth_signing_key_pem: SecretString::from(pem),
             oauth_signing_key_path: None,
+            oidc_client_secret: None,
+            oidc_client_secret_path: None,
+            oidc_client_secrets: Default::default(),
+            oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
         };
@@ -1911,6 +1916,7 @@ max_blob_bytes = 1048576
             item_id: Uuid::now_v7(),
             item_title: "Passport".to_string(),
             space: "alice".to_string(),
+            user_id: UserId::from_non_nil(Uuid::now_v7())?,
             db_role: DbRole::parse("alice")?,
             actor: "claude-mcp".to_string(),
             description: "Scan".to_string(),

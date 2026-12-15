@@ -4,7 +4,7 @@ export type SyncMode = 'manual' | 'auto';
 export type ItemAccessLevel = 'owner' | 'write' | 'read';
 export type AclRole = 'owner' | 'write' | 'read';
 export type CircleLinkAccess = 'write' | 'read';
-export type SettingsTab = 'auth' | 'ai' | 'sources' | 'circles' | 'activity';
+export type SettingsTab = 'auth' | 'ai' | 'sources' | 'circles' | 'people' | 'activity';
 export type ConsoleTab = 'items' | 'feed' | SettingsTab;
 export type FeedStatusFilter = 'new' | 'imported' | 'dismissed' | 'all';
 export type AuditFilter = 'all' | 'auth' | 'sources' | 'errors';
@@ -542,15 +542,33 @@ export interface Source {
   last_error: string | null;
 }
 
+export interface AuthProviderInfo {
+  id: string;
+  display_name: string;
+  auto_provision: boolean;
+}
+
+export interface AuthProvidersResponse {
+  providers: AuthProviderInfo[];
+}
+
 export interface MeSignedOut {
   authenticated: false;
+  sources_enabled?: boolean;
+  oidc_display_name?: string;
 }
 
 export interface MeSignedIn {
   authenticated: true;
+  user_id?: string;
   user: string;
+  display_name?: string;
   target_space: string;
   csrf_token: string;
+  is_admin?: boolean;
+  can_access_vault?: boolean;
+  admin_ui_enabled?: boolean;
+  oidc_display_name?: string;
   sources_enabled?: boolean;
   defaults?: SourceDefaults | null;
   sources: Source[];
@@ -662,12 +680,74 @@ export interface AuditLogEntry {
 export interface AuthInfoResponse {
   user: string;
   target_space: string;
-  rauthy_sub: string;
-  rauthy_issuer: string;
+  oidc_subject: string;
+  oidc_issuer: string;
   mcp_url: string;
   keys: AuthKeysInfo;
   mcp_sessions: McpSessionView[];
   audit_log: AuditLogEntry[];
+}
+
+export interface UserIdentityView {
+  issuer: string;
+  subject: string;
+  email: string;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface PendingInviteView {
+  id: string;
+  created_by: string;
+  starter_circles: string[];
+  expires_at: string;
+  created_at: string;
+}
+
+export interface AdminUserView {
+  user_id: string;
+  username: string;
+  display_name: string;
+  can_access_vault: boolean;
+  is_admin: boolean;
+  enabled: boolean;
+  tokens_valid_after: string | null;
+  created_at: string;
+  updated_at: string;
+  identities: UserIdentityView[];
+  active_invites: PendingInviteView[];
+}
+
+export interface CreatedInviteView {
+  id: string;
+  user_id: string;
+  username: string;
+  starter_circles: string[];
+  expires_at: string;
+  invite_url: string;
+}
+
+export interface AdminUsersListResponse {
+  users: AdminUserView[];
+  owned_circles: string[];
+}
+
+export interface AdminUserEnvelope {
+  user: AdminUserView;
+}
+
+export interface CreateAdminUserResponse {
+  user: AdminUserView;
+  invite: CreatedInviteView | null;
+}
+
+export interface CreatedInviteEnvelope {
+  invite: CreatedInviteView;
+}
+
+export interface RevokeUserSessionsResponse {
+  revoked_refresh_tokens: number;
+  tokens_valid_after: string;
 }
 
 export type ConfirmModalState =
@@ -830,7 +910,7 @@ export class ApiError extends Error {
 export async function apiRequest<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     csrfToken?: string;
   } = {},
@@ -885,17 +965,26 @@ export async function apiRequest<T>(
 }
 
 export async function copyValue(value: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
+  if (navigator.clipboard?.writeText) {
+    try {
       await navigator.clipboard.writeText(value);
       return true;
+    } catch {
+      // Fall through to execCommand fallback (e.g. mobile Safari / denied clipboard permission).
     }
+  }
+  try {
     const ta = document.createElement('textarea');
     ta.value = value;
     ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '-9999px';
     document.body.appendChild(ta);
     try {
+      ta.focus();
       ta.select();
+      ta.setSelectionRange(0, value.length);
       return document.execCommand('copy');
     } finally {
       document.body.removeChild(ta);
@@ -1027,7 +1116,7 @@ export function formatActivitySentence(
 
   switch (entry.action) {
     case 'session.login':
-      return 'Signed in with Passkey';
+      return 'Signed in';
     case 'session.logout':
       return 'Signed out';
     case 'mcp_session.revoked':

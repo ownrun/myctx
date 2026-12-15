@@ -37,9 +37,9 @@
       return 'Syncing will stop and the encrypted credentials for this source will be permanently removed. Previously imported items and attachments will stay in your space.';
     }
     if (modal.kind === 'revoke-session') {
-      return 'This client will be signed out immediately and must re-authenticate via Passkey.';
+      return 'This client will be signed out immediately and must sign in again.';
     }
-    return 'Every connected MCP client will be signed out immediately and will need to sign in again via Passkey.';
+    return 'Every connected MCP client and active browser session will be signed out immediately and will need to sign in again.';
   });
 
   const actionLabel = $derived.by(() => {

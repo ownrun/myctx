@@ -9,6 +9,7 @@
   import ContentTable from './components/ContentTable.svelte';
   import EmailFeed from './components/EmailFeed.svelte';
   import PaperlessEditor from './components/PaperlessEditor.svelte';
+  import PeopleView from './components/PeopleView.svelte';
   import ShortcutsModal from './components/ShortcutsModal.svelte';
   import Icon from './Icon.svelte';
   import SourceEditor from './SourceEditor.svelte';
@@ -25,6 +26,8 @@
     copyValue,
     formatSourceSubtitle,
     getSourceKind,
+    type AdminUserView,
+    type AdminUsersListResponse,
     type AuditFilter,
     type AuthInfoResponse,
     type BusyKind,
@@ -40,6 +43,8 @@
     type ContentMode,
     type ContentOriginFilter,
     type ContentOverviewResponse,
+    type AuthProviderInfo,
+    type AuthProvidersResponse,
     type ContentSort,
     type ContentTagStat,
     type DraftResponse,
@@ -79,10 +84,22 @@
   let circlesIncludeArchived = $state(false);
   let circlesLoaded = $state(false);
   let circlesFetchSeq = 0;
+  let peopleList = $state<AdminUserView[]>([]);
+  let adminOwnedCircles = $state<string[]>([]);
+  let peopleLoading = $state(false);
+  let peopleError = $state<string | null>(null);
+  let peopleLoaded = $state(false);
+  let peopleFetchSeq = 0;
   let authenticated = $state(false);
   let user = $state('');
+  let displayName = $state('');
   let targetSpace = $state('');
   let csrfToken = $state('');
+  let isAdmin = $state(false);
+  let canAccessVault = $state(false);
+  let adminUiEnabled = $state(false);
+  let oidcDisplayName = $state('SSO');
+  let authProviders = $state<AuthProviderInfo[]>([]);
   let sourcesEnabled = $state(true);
   let defaults = $state<SourceDefaults>({
     max_initial_messages: 50,
@@ -108,6 +125,7 @@
   let settingsReturnPermalink = $state<PermalinkState | null>(null);
   let mobileSettingsRoot = $state(false);
   let selectedCircleSlug = $state<string | null>(null);
+  let selectedPersonSlug = $state<string | null>(null);
   let isDesktopRail = $state(
     typeof window !== 'undefined' &&
       window.matchMedia('(min-width: 960px)').matches,
@@ -127,6 +145,7 @@
   let shortcutsOpen = $state(false);
   let lightboxOpen = $state(false);
   let copyMenuOpen = $state(false);
+  let peopleInviteModalOpen = $state(false);
 
   // Live Email Feed state
   let feedSourceId = $state<string | null>(null);
@@ -225,24 +244,33 @@
     isWideTocBase || (railCollapsed && isCollapsedTocWide),
   );
 
+  const showPeopleTab = $derived(isAdmin && adminUiEnabled);
+
   const isSettingsTab = $derived(
     activeTab === 'auth' ||
       activeTab === 'ai' ||
       activeTab === 'sources' ||
       activeTab === 'circles' ||
+      activeTab === 'people' ||
       activeTab === 'activity',
   );
 
   const userInitial = $derived(
-    (user.trim().charAt(0) || '?').toUpperCase(),
+    ((displayName.trim() || user.trim()).charAt(0) || '?').toUpperCase(),
   );
 
   const settingsSectionTitle = $derived.by(() => {
     if (activeTab === 'ai') return 'AI Clients';
     if (activeTab === 'sources') return 'Connectors';
     if (activeTab === 'circles') return 'Circles';
+    if (activeTab === 'people') return 'People';
     if (activeTab === 'activity') return 'Activity & Keys';
     return 'Account';
+  });
+
+  const signInButtonLabel = $derived.by(() => {
+    const label = oidcDisplayName.trim();
+    return label ? `Sign in with ${label}` : 'Sign in';
   });
 
   const mobileAiSubtitle = $derived.by(() => {
@@ -318,6 +346,7 @@
               ? drawerSourceId
               : null,
       circle: activeTab === 'circles' ? selectedCircleSlug : null,
+      person: activeTab === 'people' ? selectedPersonSlug : null,
       feedStatus,
       link: activeTab === 'feed' ? (feedLinkTarget?.id ?? null) : null,
       audit: authAuditFilter,
@@ -375,7 +404,9 @@
       const targetTab: ConsoleTab =
         (st.tab === 'sources' || st.tab === 'feed') && !sourcesEnabled
           ? 'items'
-          : st.tab;
+          : st.tab === 'people' && !showPeopleTab
+            ? 'auth'
+            : st.tab;
       const prevFiltersKey = JSON.stringify([
         contentSpace,
         contentTags,
@@ -470,12 +501,24 @@
         drawerSourceId = null;
         feedLinkTarget = null;
         selectedCircleSlug = st.circle;
+        selectedPersonSlug = null;
         clearActiveItemState();
         if (!contentOverview) void loadContentOverview('', []);
         void loadCircles(circlesIncludeArchived);
+      } else if (targetTab === 'people') {
+        mobileSettingsRoot = false;
+        drawerMode = null;
+        drawerSourceId = null;
+        feedLinkTarget = null;
+        selectedCircleSlug = null;
+        selectedPersonSlug = st.person;
+        clearActiveItemState();
+        if (!contentOverview) void loadContentOverview('', []);
+        void loadPeople();
       } else if (targetTab === 'sources') {
         mobileSettingsRoot = false;
         selectedCircleSlug = null;
+        selectedPersonSlug = null;
         clearActiveItemState();
         if (!contentOverview) void loadContentOverview('', []);
         if (st.source === 'new') {
@@ -506,6 +549,7 @@
       } else if (targetTab === 'auth' || targetTab === 'ai' || targetTab === 'activity') {
         mobileSettingsRoot = false;
         selectedCircleSlug = null;
+        selectedPersonSlug = null;
         clearActiveItemState();
         if (!contentOverview) void loadContentOverview('', []);
         drawerMode = null;
@@ -565,11 +609,25 @@
     return () => window.removeEventListener('popstate', onPopState);
   });
 
-  const loginHref = $derived.by(() => {
+  function loginHrefForProvider(providerId?: string): string {
     const returnTo = buildLoginReturnTo(initialSearchForLogin);
-    if (returnTo === '/') return '/login';
-    return `/login?return_to=${encodeURIComponent(returnTo)}`;
-  });
+    const params = new URLSearchParams();
+    if (providerId) params.set('provider', providerId);
+    if (returnTo !== '/') params.set('return_to', returnTo);
+    const qs = params.toString();
+    return qs ? `/login?${qs}` : '/login';
+  }
+
+  const loginHref = $derived.by(() => loginHrefForProvider());
+
+  async function loadAuthProviders() {
+    try {
+      const data = await request<AuthProvidersResponse>('/api/auth/providers');
+      authProviders = Array.isArray(data.providers) ? data.providers : [];
+    } catch {
+      // Keep fallback single-provider button driven by /api/me oidc_display_name.
+    }
+  }
 
   const drawerSource = $derived(
     drawerSourceId ? sources.find((s) => s.id === drawerSourceId) ?? null : null,
@@ -617,7 +675,7 @@
     flash = null;
   }
 
-  function resetToSignedOut(clearUrl = false) {
+  function resetToSignedOut(clearUrl = false, fetchProviders = true) {
     authenticated = false;
     user = '';
     targetSpace = '';
@@ -630,6 +688,12 @@
     settingsReturnPermalink = null;
     mobileSettingsRoot = false;
     selectedCircleSlug = null;
+    selectedPersonSlug = null;
+    peopleInviteModalOpen = false;
+    displayName = '';
+    isAdmin = false;
+    canAccessVault = false;
+    adminUiEnabled = false;
     overviewFetchSeq++;
     urgentExpiringSeq++;
     expandedSpaces = new Set();
@@ -681,6 +745,12 @@
     circlesIncludeArchived = false;
     circlesLoaded = false;
     circlesFetchSeq++;
+    peopleList = [];
+    adminOwnedCircles = [];
+    peopleLoading = false;
+    peopleError = null;
+    peopleLoaded = false;
+    peopleFetchSeq++;
     confirmModal = null;
     drawerMode = null;
     drawerSourceId = null;
@@ -695,11 +765,14 @@
     } else if (typeof window !== 'undefined') {
       initialSearchForLogin = window.location.search;
     }
+    if (fetchProviders && typeof window !== 'undefined' && authProviders.length === 0) {
+      void loadAuthProviders();
+    }
   }
 
   async function request<T>(
     path: string,
-    options: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown } = {},
+    options: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown } = {},
   ): Promise<T> {
     try {
       return await apiRequest<T>(path, { ...options, csrfToken });
@@ -1633,8 +1706,13 @@
       if (data.authenticated) {
         authenticated = true;
         user = data.user;
+        displayName = data.display_name ?? '';
         targetSpace = data.target_space;
         csrfToken = data.csrf_token;
+        isAdmin = data.is_admin === true;
+        canAccessVault = data.can_access_vault === true;
+        adminUiEnabled = data.admin_ui_enabled === true;
+        oidcDisplayName = data.oidc_display_name ?? 'SSO';
         sourcesEnabled = data.sources_enabled !== false;
         defaults = data.defaults ?? {
           max_initial_messages: 50,
@@ -1659,13 +1737,39 @@
           syncUrl('replace');
         }
       } else {
-        resetToSignedOut(false);
+        oidcDisplayName = data.oidc_display_name ?? 'SSO';
+        resetToSignedOut(false, false);
+        await loadAuthProviders();
       }
     } catch (err) {
       loadError =
         err instanceof Error ? err.message : 'Unable to reach lifecontext.';
     } finally {
       loading = false;
+    }
+  }
+
+  async function refreshMe() {
+    try {
+      const data = await request<MeResponse>('/api/me');
+      if (!data.authenticated) {
+        oidcDisplayName = data.oidc_display_name ?? 'SSO';
+        resetToSignedOut(false);
+        return;
+      }
+      const prevCanAccessVault = canAccessVault;
+      displayName = data.display_name ?? '';
+      isAdmin = data.is_admin === true;
+      canAccessVault = data.can_access_vault === true;
+      adminUiEnabled = data.admin_ui_enabled === true;
+      if (data.csrf_token) {
+        csrfToken = data.csrf_token;
+      }
+      if (canAccessVault !== prevCanAccessVault) {
+        void loadContentOverview(contentSpace, contentTags);
+      }
+    } catch {
+      // Keep current session state on transient refresh failure.
     }
   }
 
@@ -1698,6 +1802,7 @@
   function exitSettings() {
     mobileSettingsRoot = false;
     selectedCircleSlug = null;
+    selectedPersonSlug = null;
     const target = settingsReturnPermalink;
     settingsReturnPermalink = null;
     if (
@@ -1706,6 +1811,7 @@
       target.tab !== 'ai' &&
       target.tab !== 'sources' &&
       target.tab !== 'circles' &&
+      target.tab !== 'people' &&
       target.tab !== 'activity'
     ) {
       applyPermalinkState(target);
@@ -1724,6 +1830,7 @@
     activeTab = 'auth';
     mobileSettingsRoot = !isDesktopRail;
     selectedCircleSlug = null;
+    selectedPersonSlug = null;
     syncUrl('push');
     if (!authData && !authLoading) void loadAuth(true);
     if (!circlesLoaded && !circlesLoading) void loadCircles(circlesIncludeArchived);
@@ -2150,6 +2257,57 @@
     }
   }
 
+  async function loadPeople(force = false) {
+    if (!showPeopleTab) return;
+    if (!force && peopleLoading) return;
+    const seq = ++peopleFetchSeq;
+    peopleLoading = true;
+    peopleError = null;
+    try {
+      const res = await request<AdminUsersListResponse>('/api/admin/users');
+      if (seq !== peopleFetchSeq) return;
+      peopleList = res.users;
+      adminOwnedCircles = res.owned_circles;
+      peopleLoaded = true;
+    } catch (err) {
+      if (seq !== peopleFetchSeq) return;
+      peopleError = err instanceof Error ? err.message : 'Failed to load people.';
+    } finally {
+      if (seq === peopleFetchSeq) peopleLoading = false;
+    }
+  }
+
+  async function handlePeopleMutated(affectsSelf = false) {
+    const tasks: Promise<unknown>[] = [loadPeople(true)];
+    if (circlesLoaded) {
+      tasks.push(loadCircles(circlesIncludeArchived, true));
+    }
+    if (affectsSelf) {
+      tasks.push(refreshMe());
+    }
+    await Promise.all(tasks);
+  }
+
+  async function handleSelfStatusChanged(signedOut: boolean) {
+    if (signedOut) {
+      resetToSignedOut(true);
+      return;
+    }
+    selectedPersonSlug = null;
+    activeTab = 'auth';
+    syncUrl('replace');
+    await refreshMe();
+    if (!authData && !authLoading) {
+      void loadAuth();
+    }
+  }
+
+  function handleSelectPerson(slug: string | null) {
+    selectedPersonSlug = slug;
+    syncUrl('push');
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
+  }
+
   function handleSelectCircle(slug: string | null) {
     selectedCircleSlug = slug;
     syncUrl('push');
@@ -2169,11 +2327,21 @@
       handleSelectCircle(null);
       return;
     }
+    if (tab === 'people' && !showPeopleTab) {
+      return;
+    }
+    if (tab === 'people' && activeTab === 'people' && selectedPersonSlug !== null) {
+      handleSelectPerson(null);
+      return;
+    }
     if (tab !== 'sources' && drawerMode !== null) {
       closeDrawer(false);
     }
     if (tab !== 'circles') {
       selectedCircleSlug = null;
+    }
+    if (tab !== 'people') {
+      selectedPersonSlug = null;
     }
     clearActiveItemState();
     activeTab = tab;
@@ -2186,6 +2354,8 @@
       void loadAuth();
     } else if (tab === 'circles') {
       void loadCircles(circlesIncludeArchived, true);
+    } else if (tab === 'people') {
+      void loadPeople(true);
     }
   }
 
@@ -2220,10 +2390,18 @@
   async function handleRevokeAllSessions() {
     revokingAll = true;
     try {
-      const res = await request<{ revoked: number }>(
+      const res = await request<{ revoked: number; signed_out?: boolean }>(
         '/api/auth/sessions/revoke-all',
         { method: 'POST' },
       );
+      if (res.signed_out) {
+        resetToSignedOut(true);
+        showFlash(
+          'ok',
+          'Signed out everywhere. All MCP clients and browser sessions have been revoked.',
+        );
+        return;
+      }
       if (authData) {
         authData = { ...authData, mcp_sessions: [] };
       }
@@ -2305,7 +2483,7 @@
       event.key.toLowerCase() === 'k'
     ) {
       event.preventDefault();
-      if (confirmModal !== null || lightboxOpen) return;
+      if (confirmModal !== null || lightboxOpen || peopleInviteModalOpen) return;
       if (commandPaletteOpen) {
         commandPaletteOpen = false;
       } else {
@@ -2324,7 +2502,7 @@
       } else if (shortcutsOpen) {
         event.preventDefault();
         shortcutsOpen = false;
-      } else if (lightboxOpen || copyMenuOpen) {
+      } else if (lightboxOpen || copyMenuOpen || peopleInviteModalOpen) {
         return;
       } else if (mobileDrawerOpen) {
         event.preventDefault();
@@ -2336,6 +2514,11 @@
         if (!isTypingTarget(event.target)) {
           event.preventDefault();
           handleSelectCircle(null);
+        }
+      } else if (activeTab === 'people' && selectedPersonSlug !== null) {
+        if (!isTypingTarget(event.target)) {
+          event.preventDefault();
+          handleSelectPerson(null);
         }
       } else if (isSettingsTab) {
         if (!isTypingTarget(event.target)) {
@@ -2362,6 +2545,7 @@
       confirmModal !== null ||
       commandPaletteOpen ||
       lightboxOpen ||
+      peopleInviteModalOpen ||
       event.metaKey ||
       event.ctrlKey ||
       event.altKey ||
@@ -2499,13 +2683,34 @@
             </div>
           {/if}
 
-          <a class="btn btn-primary btn-block" href={loginHref}>
-            <Icon name="key" size="sm" />
-            <span>Sign in with Passkey</span>
-          </a>
+          {#if authProviders.length > 1}
+            <div class="auth-provider-list">
+              {#each authProviders as provider, idx (provider.id)}
+                <a
+                  class="btn {idx === 0 ? 'btn-primary' : ''} btn-block"
+                  href={loginHrefForProvider(provider.id)}
+                >
+                  <Icon name="key" size="sm" />
+                  <span>Sign in with {provider.display_name.trim() || provider.id}</span>
+                </a>
+              {/each}
+            </div>
+          {:else if authProviders.length === 1}
+            <a class="btn btn-primary btn-block" href={loginHref}>
+              <Icon name="key" size="sm" />
+              <span>
+                Sign in with {authProviders[0].display_name.trim() || oidcDisplayName.trim() || 'SSO'}
+              </span>
+            </a>
+          {:else}
+            <a class="btn btn-primary btn-block" href={loginHref}>
+              <Icon name="key" size="sm" />
+              <span>{signInButtonLabel}</span>
+            </a>
+          {/if}
         </section>
         <p class="auth-footer">
-          Per-user RLS &middot; Encrypted credentials &middot; Private vault
+          Row-level security &middot; Encrypted credentials &middot; Private vault
         </p>
       </div>
     </div>
@@ -2579,6 +2784,19 @@
                   <span class="rail-nav-label">Circles</span>
                 </span>
               </button>
+              {#if showPeopleTab}
+                <button
+                  type="button"
+                  class="rail-nav-item {activeTab === 'people' ? 'rail-nav-item-active' : ''}"
+                  aria-current={activeTab === 'people' ? 'page' : undefined}
+                  onclick={() => selectUtilityTab('people')}
+                >
+                  <span class="rail-nav-left">
+                    <Icon name="user" size="sm" />
+                    <span class="rail-nav-label">People</span>
+                  </span>
+                </button>
+              {/if}
               <button
                 type="button"
                 class="rail-nav-item {activeTab === 'activity' ? 'rail-nav-item-active' : ''}"
@@ -2879,6 +3097,19 @@
                       <span class="topbar-crumb-title">
                         {selectedCircleSlug === 'new' ? 'New circle' : selectedCircleSlug}
                       </span>
+                    {:else if activeTab === 'people' && selectedPersonSlug !== null}
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-sm settings-back-btn"
+                        onclick={() => handleSelectPerson(null)}
+                      >
+                        <Icon name="arrow-left" size="sm" />
+                        <span>People</span>
+                      </button>
+                      <span class="topbar-crumb-sep" aria-hidden="true">/</span>
+                      <span class="topbar-crumb-title">
+                        {selectedPersonSlug === 'new' ? 'Add person' : selectedPersonSlug}
+                      </span>
                     {:else if mobileSettingsRoot}
                       <button
                         type="button"
@@ -3028,6 +3259,29 @@
                             <Icon name="chevron" size="sm" />
                           </span>
                         </button>
+
+                        {#if showPeopleTab}
+                          <button
+                            type="button"
+                            class="settings-dir-row"
+                            onclick={() => selectUtilityTab('people')}
+                          >
+                            <span class="settings-dir-left">
+                              <span class="settings-dir-icon" aria-hidden="true">
+                                <Icon name="user" size="sm" />
+                              </span>
+                              <span class="settings-dir-text">
+                                <span class="settings-dir-title">People</span>
+                                <span class="settings-dir-sub">
+                                  Accounts, vault access &amp; invites
+                                </span>
+                              </span>
+                            </span>
+                            <span class="settings-dir-right">
+                              <Icon name="chevron" size="sm" />
+                            </span>
+                          </button>
+                        {/if}
 
                         <button
                           type="button"
@@ -3246,6 +3500,24 @@
                     onRequestConfirm={(modal) => (confirmModal = modal)}
                     onMutated={handleCirclesMutated}
                   />
+                {:else if activeTab === 'people' && showPeopleTab}
+                  <PeopleView
+                    users={peopleList}
+                    ownedCircles={adminOwnedCircles}
+                    currentUser={user}
+                    loading={peopleLoading}
+                    error={peopleError}
+                    {selectedPersonSlug}
+                    {isDesktopRail}
+                    {request}
+                    onSelectPerson={handleSelectPerson}
+                    onRefresh={() => loadPeople(true)}
+                    onFlash={showFlash}
+                    onRequestConfirm={(modal) => (confirmModal = modal)}
+                    onMutated={handlePeopleMutated}
+                    onSelfStatusChanged={handleSelfStatusChanged}
+                    onInviteModalChange={(open) => (peopleInviteModalOpen = open)}
+                  />
                 {:else if activeTab === 'sources'}
                   <section class="section-block" aria-label="Recurring connectors">
                     <div class="settings-d2-pane-head connectors-pane-head">
@@ -3392,6 +3664,7 @@
                         : 'account'}
                     data={authData}
                     {user}
+                    {displayName}
                     {targetSpace}
                     {sourcesEnabled}
                     loading={authLoading}
@@ -3465,6 +3738,7 @@
       overview={contentOverview}
       recentItems={paletteRecentItems}
       {sourcesEnabled}
+      showPeople={showPeopleTab}
       canImport={canImportFromEmail}
       {request}
       onClose={() => (commandPaletteOpen = false)}

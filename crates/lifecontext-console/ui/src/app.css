@@ -150,6 +150,7 @@ code {
 .auth-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; }
 .auth-card h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
 .auth-card p { margin: 0 0 20px; font-size: 13px; color: var(--muted); }
+.auth-provider-list { display: flex; flex-direction: column; gap: 10px; }
 .auth-footer { margin: 0; text-align: center; font-size: 12px; color: var(--subtle); }
 
 .brand-mark { width: 18px; height: 18px; color: var(--fg); flex-shrink: 0; }
@@ -6573,4 +6574,111 @@ input[type="text"].link-note-input {
   .feed-thread-attach-row {
     flex-wrap: wrap;
   }
+}
+
+.people-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.people-view .row-sub {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+.people-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+
+.people-badge-admin {
+  border-color: var(--border-strong);
+  color: var(--fg);
+}
+
+.people-badge-vault {
+  color: var(--fg);
+}
+
+.people-invite-options {
+  border-top: 1px solid var(--border);
+}
+
+.field-label-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.people-create-invite-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--list-bg);
+}
+
+.people-inline-field {
+  margin-top: 2px;
+}
+
+.people-inline-invite-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.people-invite-modal {
+  max-width: 520px;
+}
+
+.people-invite-modal:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.people-invite-url-bar {
+  margin: 14px 0 10px;
+  align-items: flex-end;
+}
+
+.people-invite-url-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+input[type="text"].people-invite-url-input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 9px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-sm);
+}
+
+.people-invite-meta {
+  display: block;
+  margin-bottom: 14px;
 }

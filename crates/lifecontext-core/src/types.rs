@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::config::DbRole;
 use crate::error::AppError;
+use crate::validated::{Sha256Hex, UserId, Username};
 
 /// Convenience boxed future alias for object-safe async traits across `db`, `files`, `oauth`, and `mcp`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -19,11 +20,20 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Authenticated caller extracted from the verified Ed25519 Bearer JWT on `/mcp`.
 #[derive(Debug, Clone)]
 pub struct AuthUser {
+    /// Immutable user UUID (`context.users.id`), bound as `lifecontext.user_id` GUC.
+    pub user_id: UserId,
     pub rauthy_sub: String,
+    /// Current live username (`context.users.username`, synced on verification).
     pub db_role: DbRole,
     pub client_id: String,
     pub actor: String,
     pub scope: String,
+}
+
+impl AuthUser {
+    pub fn username(&self) -> &Username {
+        &self.db_role
+    }
 }
 
 /// Storage backend classification for a `vault.files` attachment.
@@ -61,10 +71,11 @@ pub enum DownloadState {
     Activated { browser_nonce: String },
 }
 
-/// Short-lived download capability bound to a specific file and DB role (`/f/<tok>`).
+/// Short-lived download capability bound to a specific file and user UUID (`/f/<tok>`).
 #[derive(Debug, Clone)]
 pub struct DownloadCap {
     pub file_id: Uuid,
+    pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
     pub state: DownloadState,
@@ -101,6 +112,7 @@ pub struct MintUploadRequest {
     pub item_id: Uuid,
     pub item_title: String,
     pub space: String,
+    pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
     pub description: String,
@@ -114,6 +126,7 @@ pub struct UploadCap {
     pub item_id: Uuid,
     pub item_title: String,
     pub space: String,
+    pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
     pub description: String,
@@ -129,6 +142,7 @@ pub trait CapabilityStore: Send + Sync {
     fn mint_download(
         &self,
         file_id: Uuid,
+        user_id: UserId,
         db_role: DbRole,
         actor: String,
     ) -> Result<(String, DateTime<Utc>), AppError>;
@@ -235,7 +249,7 @@ pub fn parse_blob_sha256_uri(uri: &str) -> Option<&str> {
 
 /// Check that `hex` is exactly 64 lowercase ASCII hex digits `[0-9a-f]`.
 pub fn is_valid_sha256_hex(hex: &str) -> bool {
-    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    Sha256Hex::try_new(hex).is_ok()
 }
 
 #[cfg(test)]

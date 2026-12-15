@@ -13,8 +13,9 @@ chrono = { workspace = true }
 clap = { workspace = true }
 dotenvy = { workspace = true }
 http = { workspace = true }
+lifecontext = { workspace = true }
 lifecontext-console = { workspace = true }
-lifecontext-core = { workspace = true }
+lifecontext-core = { workspace = true, features = ["schemars"] }
 lifecontext-files = { workspace = true }
 lifecontext-oauth = { workspace = true }
 lifecontext-sources = { workspace = true }

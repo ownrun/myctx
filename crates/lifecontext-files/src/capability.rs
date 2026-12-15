@@ -10,6 +10,7 @@ use lifecontext_core::error::AppError;
 use lifecontext_core::types::{
     CapabilityStore, DownloadCap, DownloadState, MintUploadRequest, UploadCap, UploadState,
 };
+use lifecontext_core::validated::UserId;
 use rand::Rng;
 use uuid::Uuid;
 
@@ -44,8 +45,8 @@ pub fn generate_nonce_128() -> String {
 struct StoreInner {
     downloads: HashMap<String, DownloadCap>,
     uploads: HashMap<String, UploadCap>,
-    upload_mints_per_user: HashMap<String, VecDeque<DateTime<Utc>>>,
-    download_mints_per_user: HashMap<String, VecDeque<DateTime<Utc>>>,
+    upload_mints_per_user: HashMap<UserId, VecDeque<DateTime<Utc>>>,
+    download_mints_per_user: HashMap<UserId, VecDeque<DateTime<Utc>>>,
 }
 
 /// Bounded in-memory CSPRNG capability store for `/f/{tok}` and `/u/{tok}`.
@@ -103,6 +104,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
     fn mint_download(
         &self,
         file_id: Uuid,
+        user_id: UserId,
         db_role: DbRole,
         actor: String,
     ) -> Result<(String, DateTime<Utc>), AppError> {
@@ -118,8 +120,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
         Self::prune_expired(&mut inner, now);
 
         // Per-user download mint rate limit: max 60 download links per 60s window
-        let user_key = db_role.as_str().to_string();
-        let dl_history = inner.download_mints_per_user.entry(user_key).or_default();
+        let dl_history = inner.download_mints_per_user.entry(user_id).or_default();
         if dl_history.len() >= MAX_DOWNLOAD_MINTS_PER_MINUTE {
             return Err(AppError::TooManyRequests(
                 "Download link rate limit exceeded. Please wait a moment.".to_string(),
@@ -133,7 +134,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
             let own_oldest = inner
                 .downloads
                 .iter()
-                .filter(|(_, c)| c.db_role == db_role)
+                .filter(|(_, c)| c.user_id == user_id)
                 .min_by_key(|(_, c)| c.expires_at)
                 .map(|(k, _)| k.clone());
             if let Some(evict_key) = own_oldest {
@@ -150,6 +151,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
             token.clone(),
             DownloadCap {
                 file_id,
+                user_id,
                 db_role,
                 actor,
                 state: DownloadState::Pending,
@@ -235,8 +237,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
         }
 
         // Per-user rate limit: max 10 upload links per 60s window
-        let user_key = req.db_role.as_str().to_string();
-        let history = inner.upload_mints_per_user.entry(user_key).or_default();
+        let history = inner.upload_mints_per_user.entry(req.user_id).or_default();
         if history.len() >= MAX_UPLOAD_MINTS_PER_MINUTE {
             return Err(AppError::TooManyRequests(
                 "Upload link rate limit exceeded (max 10 per minute). Please wait a moment."
@@ -252,6 +253,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
                 item_id: req.item_id,
                 item_title: req.item_title,
                 space: req.space,
+                user_id: req.user_id,
                 db_role: req.db_role,
                 actor: req.actor,
                 description: req.description,
@@ -360,11 +362,21 @@ mod tests {
 
     use super::*;
 
+    fn test_user_id(role: &str) -> anyhow::Result<UserId> {
+        let raw = match role {
+            "alice" => "01900000-0000-7000-8000-000000000001",
+            "bob" => "01900000-0000-7000-8000-000000000002",
+            _ => return Ok(UserId::from_non_nil(Uuid::now_v7())?),
+        };
+        Ok(UserId::parse(raw)?)
+    }
+
     fn sample_upload_req(role: &str) -> anyhow::Result<MintUploadRequest> {
         Ok(MintUploadRequest {
             item_id: Uuid::now_v7(),
             item_title: "Alice Passport".to_string(),
             space: "family".to_string(),
+            user_id: test_user_id(role)?,
             db_role: DbRole::parse(role)?,
             actor: "claude-mcp".to_string(),
             description: "Front page".to_string(),
@@ -390,8 +402,9 @@ mod tests {
         let store =
             InMemoryCapabilityStore::new(Duration::from_secs(60), Duration::from_secs(60), 10);
         let file_id = Uuid::now_v7();
+        let alice_id = test_user_id("alice")?;
         let role = DbRole::parse("alice")?;
-        let (tok, _) = store.mint_download(file_id, role, "claude-mcp".to_string())?;
+        let (tok, _) = store.mint_download(file_id, alice_id, role, "claude-mcp".to_string())?;
 
         let cap = store.get_download(&tok).context("download cap missing")?;
         assert_eq!(cap.file_id, file_id);
@@ -417,8 +430,12 @@ mod tests {
         // Zero TTL expires immediately
         let expired_store =
             InMemoryCapabilityStore::new(Duration::from_secs(0), Duration::from_secs(60), 10);
-        let (exp_tok, _) =
-            expired_store.mint_download(file_id, DbRole::parse("alice")?, "a".to_string())?;
+        let (exp_tok, _) = expired_store.mint_download(
+            file_id,
+            alice_id,
+            DbRole::parse("alice")?,
+            "a".to_string(),
+        )?;
         assert!(expired_store.get_download(&exp_tok).is_none());
         assert!(matches!(
             expired_store.activate_download(&exp_tok, "n".to_string()),
@@ -471,16 +488,18 @@ mod tests {
     fn capacity_cap_and_per_user_rate_limit_enforced() -> anyhow::Result<()> {
         let store =
             InMemoryCapabilityStore::new(Duration::from_secs(60), Duration::from_secs(60), 2);
+        let alice_id = test_user_id("alice")?;
+        let bob_id = test_user_id("bob")?;
         let alice = DbRole::parse("alice")?;
         let bob = DbRole::parse("bob")?;
-        let (t1, _) = store.mint_download(Uuid::now_v7(), alice.clone(), "a".into())?;
-        let _ = store.mint_download(Uuid::now_v7(), alice.clone(), "a".into())?;
+        let (t1, _) = store.mint_download(Uuid::now_v7(), alice_id, alice.clone(), "a".into())?;
+        let _ = store.mint_download(Uuid::now_v7(), alice_id, alice.clone(), "a".into())?;
         // Minting a 3rd download for alice evicts alice's own oldest download cleanly...
-        let _ = store.mint_download(Uuid::now_v7(), alice, "a".into())?;
+        let _ = store.mint_download(Uuid::now_v7(), alice_id, alice, "a".into())?;
         assert!(store.get_download(&t1).is_none());
         // ...while bob cannot evict alice's entries when global cap is full.
         assert!(matches!(
-            store.mint_download(Uuid::now_v7(), bob, "b".into()),
+            store.mint_download(Uuid::now_v7(), bob_id, bob, "b".into()),
             Err(AppError::TooManyRequests(_))
         ));
 
