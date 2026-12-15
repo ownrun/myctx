@@ -2674,7 +2674,7 @@ pub(crate) async fn get_api_content_item_relations(
                          FROM context.items
                          WHERE id <> $1::uuid
                            AND archived_at IS NULL
-                           AND search_tsv @@ phraseto_tsquery('simple', $2::text)
+                           AND search_tsv @@ phraseto_tsquery('simple', context.search_norm($2::text))
                          ORDER BY updated_at DESC, id DESC
                          LIMIT $3",
                     )

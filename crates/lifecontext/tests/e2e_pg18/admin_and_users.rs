@@ -11,11 +11,11 @@ use lifecontext::sources::{
 };
 use lifecontext::{
     MergePersonalItemsPolicy, OwnershipTransferCircleArgs, OwnershipTransferItemArgs, RevertArgs,
-    UsersAddArgs, UsersInviteArgs, UsersLinkArgs, UsersMergeArgs, UsersUnlinkArgs, UsersUpdateArgs,
-    add_user, cmd_migrate, cmd_revert, create_user_invite, disable_user, enable_user,
-    link_user_identity, list_user_identities, list_users, merge_users, ownership_inspect,
-    ownership_orphans, ownership_transfer_circle, ownership_transfer_item, revoke_user_sessions,
-    unlink_user_identity, update_user,
+    SearchLanguagesArgs, UsersAddArgs, UsersInviteArgs, UsersLinkArgs, UsersMergeArgs,
+    UsersUnlinkArgs, UsersUpdateArgs, add_user, cmd_migrate, cmd_revert, cmd_search_languages,
+    create_user_invite, disable_user, enable_user, link_user_identity, list_user_identities,
+    list_users, merge_users, ownership_inspect, ownership_orphans, ownership_transfer_circle,
+    ownership_transfer_item, revoke_user_sessions, unlink_user_identity, update_user,
 };
 use serde_json::json;
 use sqlx::Executor;
@@ -75,7 +75,49 @@ pub(crate) async fn run_migrator_and_revert_e2e() -> Result<()> {
         }
         eph_admin.close().await;
 
-        // Dry-run revert on Migration 15 succeeds cleanly.
+        // Search languages are an owner-set deployment setting; `--set` reindexes.
+        cmd_search_languages(
+            &ctx_pool,
+            &SearchLanguagesArgs {
+                database_url: None,
+                set: Some(vec!["english".to_string(), " german ".to_string()]),
+            },
+        )
+        .await?;
+        let languages: Vec<String> = sqlx::query_scalar(
+            "SELECT u.cfg::text FROM context.search_settings s
+             CROSS JOIN LATERAL unnest(s.languages) WITH ORDINALITY AS u(cfg, ord) ORDER BY u.ord",
+        )
+        .fetch_all(&ctx_pool)
+        .await?;
+        assert_eq!(languages, vec!["english".to_string(), "german".to_string()]);
+        cmd_search_languages(
+            &ctx_pool,
+            &SearchLanguagesArgs {
+                database_url: None,
+                set: Some(vec![String::new()]),
+            },
+        )
+        .await?;
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT cardinality(languages)::bigint FROM context.search_settings",
+        )
+        .fetch_one(&ctx_pool)
+        .await?;
+        assert_eq!(remaining, 0);
+        assert!(
+            cmd_search_languages(
+                &ctx_pool,
+                &SearchLanguagesArgs {
+                    database_url: None,
+                    set: Some(vec!["no_such_configuration".to_string()]),
+                },
+            )
+            .await
+            .is_err()
+        );
+
+        // Dry-run revert on Migration 16 succeeds cleanly.
         cmd_revert(
             &ctx_pool,
             &RevertArgs {
@@ -84,6 +126,19 @@ pub(crate) async fn run_migrator_and_revert_e2e() -> Result<()> {
                 to: None,
                 dry_run: true,
                 yes: false,
+            },
+        )
+        .await?;
+
+        // Migration 16 (search ranking rework) is reversible: a real one-step revert succeeds.
+        cmd_revert(
+            &ctx_pool,
+            &RevertArgs {
+                database_url: None,
+                steps: Some(1),
+                to: None,
+                dry_run: false,
+                yes: true,
             },
         )
         .await?;

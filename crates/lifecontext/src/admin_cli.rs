@@ -36,6 +36,17 @@ pub struct DatabaseUrlArg {
 }
 
 #[derive(Debug, Clone, Args)]
+pub struct SearchLanguagesArgs {
+    /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
+    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+    pub database_url: Option<String>,
+    /// Replace the search languages with this comma-separated list of PostgreSQL text search
+    /// configurations and reindex every item (pass an empty value for unstemmed matching only)
+    #[arg(long, value_delimiter = ',')]
+    pub set: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Args)]
 pub struct RevertArgs {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
@@ -668,6 +679,63 @@ pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
         .context("failed to apply sqlx migrations")?;
     println!("Migrations are up to date.");
     cmd_status(pool).await
+}
+
+/// Show the deployment's search languages, or with `--set` replace them and reindex every item.
+pub async fn cmd_search_languages(pool: &PgPool, args: &SearchLanguagesArgs) -> Result<()> {
+    if let Some(set) = &args.set {
+        let names: Vec<String> = set
+            .iter()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let items: i64 = sqlx::query_scalar(
+            "SELECT context.search_set_languages($1::text[]::regconfig[])",
+        )
+        .bind(&names)
+        .fetch_one(pool)
+        .await
+        .context(
+            "failed to set search languages (each must be an existing text search configuration)",
+        )?;
+        sqlx::query("ANALYZE context.search_vocab")
+            .execute(pool)
+            .await
+            .context("failed to analyze context.search_vocab")?;
+        println!("Reindexed {items} items.");
+    }
+
+    let current: Vec<String> = sqlx::query_scalar(
+        "SELECT u.cfg::text
+         FROM context.search_settings s
+         CROSS JOIN LATERAL unnest(s.languages) WITH ORDINALITY AS u(cfg, ord)
+         ORDER BY u.ord",
+    )
+    .fetch_all(pool)
+    .await
+    .context("failed to read context.search_settings")?;
+    if current.is_empty() {
+        println!("Search languages: (none, unstemmed matching only)");
+    } else {
+        println!("Search languages: {}", current.join(", "));
+    }
+
+    if args.set.is_none() {
+        let available: Vec<String> = sqlx::query_scalar(
+            "SELECT c.oid::regconfig::text
+             FROM pg_catalog.pg_ts_config c
+             WHERE c.cfgname <> 'simple'
+             ORDER BY 1",
+        )
+        .fetch_all(pool)
+        .await
+        .context("failed to list text search configurations")?;
+        println!(
+            "Available text search configurations: {}",
+            available.join(", ")
+        );
+    }
+    Ok(())
 }
 
 pub async fn cmd_status(pool: &PgPool) -> Result<()> {

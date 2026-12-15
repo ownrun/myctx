@@ -106,6 +106,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "20261215000003_external_as_scoped_auth.sql",
         include_str!("../../../../migrations/20261215000003_external_as_scoped_auth.up.sql"),
     ),
+    (
+        "20261215000004_search_ranking_rework.sql",
+        include_str!("../../../../migrations/20261215000004_search_ranking_rework.up.sql"),
+    ),
 ];
 
 pub(crate) fn test_admin_url(test_name: &str) -> Option<String> {

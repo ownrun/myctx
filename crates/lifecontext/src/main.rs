@@ -37,7 +37,7 @@ use lifecontext::sources::{
 };
 use lifecontext::types::CapabilityStore;
 use lifecontext::validated::{BlobId, S3Prefix, StoreId, StoreName, UserId};
-use lifecontext::{DatabaseUrlArg, OwnershipArgs, RevertArgs, UsersArgs};
+use lifecontext::{DatabaseUrlArg, OwnershipArgs, RevertArgs, SearchLanguagesArgs, UsersArgs};
 use secrecy::SecretString;
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
@@ -66,6 +66,8 @@ enum Command {
     Status(DatabaseUrlArg),
     /// Verify database connection, schema objects, and static 4-role setup
     Check(DatabaseUrlArg),
+    /// Show or set the search languages (must run as DB owner `context`; `--set` reindexes every item)
+    SearchLanguages(SearchLanguagesArgs),
     /// Manage SQL user accounts, identities, invites, merges, and session revocations (must run as `context`)
     Users(UsersArgs),
     /// Inspect and transfer circle/item ownership and locate orphaned resources (must run as `context`)
@@ -456,6 +458,13 @@ async fn main() -> Result<()> {
             let url = lifecontext::resolve_owner_database_url(arg.database_url.as_deref())?;
             let pool = lifecontext::connect(&url).await?;
             let res = lifecontext::cmd_check(&pool).await;
+            pool.close().await;
+            res
+        }
+        Command::SearchLanguages(args) => {
+            let url = lifecontext::resolve_owner_database_url(args.database_url.as_deref())?;
+            let pool = lifecontext::connect(&url).await?;
+            let res = lifecontext::cmd_search_languages(&pool, &args).await;
             pool.close().await;
             res
         }

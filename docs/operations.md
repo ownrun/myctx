@@ -34,6 +34,12 @@ sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' /u
 
 With the [generated Compose files](setup.md#docker-compose), run `docker compose run --rm admin users list`. For older deployments without `secrets/owner_url`, export the owner `DATABASE_URL` in an administration shell, run `docker compose run --rm -e DATABASE_URL lifecontext users list`, then unset it.
 
+## Choose search languages
+
+Search stems words with the languages configured for the instance. Each language is a PostgreSQL text search configuration, and a new instance starts with the database's default one. Run `lifecontext search-languages` as the database owner to see the current list and the configurations the database offers. Add `--set` with a comma-separated list to replace it. The command reindexes every item in one transaction, so run it while writes are quiet.
+
+A configuration you create yourself, for example with a synonym dictionary, can be listed the same way.
+
 ## Manage people and sessions
 
 There is no runtime admin role inside `lifecontext`: every user on `/mcp` and the Web Console is an isolated flat peer. Manage group membership and login credentials in your external identity provider (e.g. Rauthy Admin UI on a private Tailscale listener), and run offline account/ownership commands (`users`, `ownership`) as the `context` DB owner.
@@ -203,5 +209,7 @@ Test full recovery periodically on an isolated host with the same release (inclu
 2. Stop the application and keep PostgreSQL running. Install the [verified binary](../SECURITY.md#verify-a-linux-binary) or select the new image.
 3. Apply the new binary's `roles-sql` output as a cluster administrator connected to `context`. With Compose, use `docker compose run --rm -T lifecontext roles-sql | docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1`.
 4. Run `lifecontext status`, `lifecontext migrate`, and `lifecontext check` as the database owner. Start the application and repeat the [service checks](#check-the-service).
+
+An upgrade that introduces configurable search languages starts with the database's default configuration only. If your items use other languages, set them with `lifecontext search-languages --set` after migrating.
 
 If the upgrade fails, keep writes paused. Use `lifecontext revert --dry-run` to inspect the proposed rollback. Some migrations are irreversible. In that case, restore the pre-upgrade backup with the matching release.

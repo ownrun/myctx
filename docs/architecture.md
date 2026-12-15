@@ -132,7 +132,7 @@ The [circle and ownership tests](../tests/05_circles_and_item_acl.sql) exercise 
 
 ## Search and version history
 
-`context.search()` ranks title, tags, and body text with PostgreSQL full-text search. It uses English, Russian, and simple dictionaries, normalizes accents with `unaccent`, and falls back to `pg_trgm` similarity when full-text matches are sparse.
+`context.search()` ranks title, tags, and body text with PostgreSQL full-text search. It normalizes accents with `unaccent`, splits URLs, email addresses, and identifiers into words, and stems with each configured search language. A search language is a PostgreSQL text search configuration, so stop words, stemming, and synonyms are chosen per deployment and no language is built in. Each query word counts by how rare it is, and a record that matches more of the query ranks higher. A word that no readable record contains is expanded through `pg_trgm` similarity. Quoted phrases must match exactly and `-word` excludes. [RFC 0009](rfc/0009-search-quality.md) records the design and the measurements behind it.
 
 A client reads the record's version and supplies it as `expected_version` when editing by ID. In this example, both colleagues start with the same ticket note.
 
@@ -183,3 +183,4 @@ For optional [encrypted local](operations.md#operate-encrypted-local-blob-stores
 - [RFC 0006](rfc/0006-s3-blob-store.md) specifies optional post-quantum encrypted S3 blob storage, `LCB2` streaming encryption, and key lifecycle operations.
 - [RFC 0007](rfc/0007-external-as-and-scoped-auth.md) specifies external OAuth 2.1 AS verification, scope-gated PostgreSQL RLS, zero runtime admin, and durable Web Console sessions.
 - [RFC 0008](rfc/0008-local-encrypted-blob-store.md) extends the `LCB2` encrypted blob format and key lifecycle to optional application-encrypted local disk stores.
+- [RFC 0009](rfc/0009-search-quality.md) records how search ranking was measured and reworked.

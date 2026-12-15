@@ -29,6 +29,9 @@ BEGIN
   PERFORM context.grant_static_roles();
 END $$;
 
+-- This suite searches English and Russian text: configure both, whatever the database default is.
+SELECT context.search_set_languages(ARRAY['english', 'russian']::REGCONFIG[]);
+
 INSERT INTO context.users (username, display_name, enabled)
 VALUES
   ('smoke_alice', 'Alice', TRUE),

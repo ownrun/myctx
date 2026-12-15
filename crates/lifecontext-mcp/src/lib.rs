@@ -45,10 +45,10 @@ You are connected to lifecontext, a personal & family context vault on PostgreSQ
 
 Workflow (Orient -> Search -> Inspect):
 1. Call `orient` once at start for spaces, circles, tags, recent items, expirations, and connected `sources`.
-2. Use `search_items` (EN/RU FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_item`; page long bodies with `body_offset=next_body_offset`.
+2. Use `search_items` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_item`; page long bodies with `body_offset=next_body_offset`.
 
 Writing & Lifecycle:
-- Lead `body` with a 1-2 line summary + EN/RU aliases; reuse tags from `orient`; use lowercase `external_key` slugs for `save_item` upserts.
+- Lead `body` with a 1-2 line summary + aliases (synonyms, other languages); reuse tags from `orient`; use lowercase `external_key` slugs for `save_item` upserts.
 - NEVER write raw SSNs, passport/visa/policy numbers, or PINs in `title`/`body` (masked metadata only; use `get_secret`/`set_secret` only when raw values are needed).
 - Pass `expected_version` + `reason` on `save_item` updates and single-item `manage_item` (`archive`, `restore`, `move_space`). Use `manage_item_links` for dossiers & renewed docs.
 
@@ -144,7 +144,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "search_items",
-        description = "Search items (EN/RU FTS + fuzzy), browse by space/tags, or list items expiring within N days.",
+        description = "Search items (stemmed FTS + fuzzy), browse by space/tags, or list items expiring within N days.",
         annotations(
             title = "Search Items",
             read_only_hint = true,
@@ -589,7 +589,7 @@ mod tests {
         assert!(SERVER_INSTRUCTIONS.contains("orient"));
         assert!(SERVER_INSTRUCTIONS.contains("search_items"));
         assert!(SERVER_INSTRUCTIONS.contains("get_item"));
-        assert!(SERVER_INSTRUCTIONS.contains("EN/RU"));
+        assert!(SERVER_INSTRUCTIONS.contains("stemmed FTS"));
         assert!(SERVER_INSTRUCTIONS.contains("external_key"));
         assert!(SERVER_INSTRUCTIONS.contains("NEVER write raw SSNs"));
         assert!(SERVER_INSTRUCTIONS.contains("get_secret"));
