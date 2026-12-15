@@ -1073,6 +1073,19 @@ code {
 .endpoint-url { color: var(--fg); overflow-wrap: anywhere; }
 .key-chip { flex-shrink: 0; padding: 2px 7px; border-radius: var(--radius-sm); background: var(--surface-subtle); border: 1px solid var(--border); color: var(--muted); font-size: 12px; }
 .activity-row, .attachment-row { align-items: center; }
+.activity-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.activity-toggle:hover { color: var(--accent); }
 
 /* Flash Banners */
 .flash {

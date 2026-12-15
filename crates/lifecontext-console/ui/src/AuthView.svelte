@@ -68,6 +68,7 @@
   let copiedKey = $state<string | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let selectedLinkProviderId = $state('');
+  let activityOpen = $state(false);
 
   const providerNameById = $derived.by(() => {
     const map = new Map<string, string>();
@@ -77,23 +78,21 @@
     return map;
   });
 
-  const defaultLinkProviderId = $derived.by(() => {
-    if (providers.length === 0) return '';
+  const unlinkedProviders = $derived.by(() => {
     const linkedIds = new Set(
       (data?.identities ?? [])
         .map((id) => id.provider_id)
         .filter((v): v is string => Boolean(v)),
     );
-    const unlinked = providers.find((p) => !linkedIds.has(p.id));
-    return unlinked?.id ?? providers[0]?.id ?? '';
+    return providers.filter((p) => !linkedIds.has(p.id));
   });
 
   $effect(() => {
     if (
       !selectedLinkProviderId ||
-      !providers.some((p) => p.id === selectedLinkProviderId)
+      !unlinkedProviders.some((p) => p.id === selectedLinkProviderId)
     ) {
-      selectedLinkProviderId = defaultLinkProviderId;
+      selectedLinkProviderId = unlinkedProviders[0]?.id ?? '';
     }
   });
 
@@ -133,19 +132,21 @@
   }
 
   function sessionMetaLine(sess: WebSessionView): string {
+    const active = `Active ${formatRelativePast(sess.last_seen_at)}`;
+    const idle = `Expires ${formatRelativeFuture(sess.idle_expires_at)}`;
+    return `${active} \u00B7 ${idle}`;
+  }
+
+  function sessionTitleTooltip(sess: WebSessionView): string {
     const provider = providerDisplayName(sess.provider_id, sess.issuer);
-    const active = `Last active ${formatRelativePast(sess.last_seen_at)}`;
-    const idle = `Idle expires ${formatRelativeFuture(sess.idle_expires_at)}`;
-    const maxExp = `Max ${formatRelativeFuture(sess.absolute_expires_at)}`;
-    return `${provider} \u00B7 ${active} \u00B7 ${idle} \u00B7 ${maxExp}`;
+    return `${provider} | Created ${sess.created_at} | Max ${formatRelativeFuture(sess.absolute_expires_at)}`;
   }
 
   function identityMetaLine(ident: UserIdentityView): string {
     const parts: string[] = [];
     if (ident.email) {
-      parts.push(ident.email_verified ? `${ident.email} (verified)` : ident.email);
+      parts.push(ident.email);
     }
-    parts.push(`sub: ${shortId(ident.subject, 24)}`);
     if (ident.last_login_at) {
       parts.push(`Last sign-in ${formatRelativePast(ident.last_login_at)}`);
     } else {
@@ -153,14 +154,16 @@
     }
     return parts.join(' \u00B7 ');
   }
+
+  function identityTitleTooltip(ident: UserIdentityView): string {
+    return `${ident.issuer} (sub: ${shortId(ident.subject, 24)})`;
+  }
 </script>
 
 <div class="settings-d2-pane-head">
   <div class="settings-d2-pane-copy">
     <h1>Account</h1>
-    <p class="settings-d2-pane-sub">
-      Identity, MCP connection, linked providers, browser sessions, and security activity.
-    </p>
+    <p class="settings-d2-pane-sub">Profile, MCP endpoint, and active sessions.</p>
   </div>
   <div class="section-head-actions">
     <button type="button" class="btn btn-sm" disabled={loading} onclick={onRefresh}>
@@ -170,7 +173,7 @@
   </div>
 </div>
 
-<section class="section-block" aria-label="Account identity">
+<section class="section-block" aria-label="Account profile and MCP endpoint">
   <div class="surface-box">
     <div class="list-row account-card-row">
       <div class="account-card-id">
@@ -183,25 +186,28 @@
             {/if}
           </div>
           <div class="row-sub">
-            Personal space: <code>{targetSpace}</code> &middot; Signed in
+            Personal space: <code>{targetSpace}</code>
           </div>
         </div>
       </div>
     </div>
 
-    <div class="list-row">
-      <div class="row-main">
-        <div class="row-title">Row-level isolation</div>
-        <div class="row-sub">
-          Every query runs under account <code>{user}</code> with scoped PostgreSQL row-level security.
+    {#if data}
+      <div class="list-row">
+        <div class="row-main">
+          <div class="row-title">MCP endpoint</div>
+          <code class="row-sub endpoint-url" title="OAuth AS: {data.external_as_issuer}">
+            {data.mcp_url}
+          </code>
         </div>
+        {@render copyButton('mcp_url', data.mcp_url)}
       </div>
-    </div>
+    {/if}
   </div>
 </section>
 
 {#if loading && !data}
-  <div class="loading-box" role="status">Loading account security details...</div>
+  <div class="loading-box" role="status">Loading account details...</div>
 {:else if error && !data}
   {@render errorRetryBox()}
 {:else if data}
@@ -209,49 +215,19 @@
     {@render errorFlashBanner()}
   {/if}
 
-  <section class="section-block" aria-label="MCP connection">
+  <section class="section-block" aria-label="Sign-in">
     <div class="section-head">
-      <h2>MCP Endpoint &amp; External Authorization Server</h2>
-    </div>
-
-    <div class="endpoint-bar">
-      <div class="endpoint-copy">
-        <span class="endpoint-label">MCP URL</span>
-        <code class="endpoint-url">{data.mcp_url}</code>
-      </div>
-      {@render copyButton('mcp_url', data.mcp_url)}
-    </div>
-
-    <div class="surface-box">
-      <div class="list-row">
-        <div class="row-main">
-          <div class="row-title-line">
-            <span class="row-title">External Authorization Server</span>
-            <span class="micro-label">OAuth 2.1</span>
-          </div>
-          <code class="row-sub mono-wrap">{data.external_as_issuer}</code>
-          <div class="row-sub">
-            AI assistants authenticate directly with this authorization server and receive scoped access tokens.
-          </div>
-        </div>
-        {@render copyButton('external_as_issuer', data.external_as_issuer)}
-      </div>
-    </div>
-  </section>
-
-  <section class="section-block" aria-label="Linked sign-in identities">
-    <div class="section-head">
-      <h2>Linked Sign-In Identities</h2>
-      {#if providers.length > 0}
+      <h2>Sign-in</h2>
+      {#if unlinkedProviders.length > 0}
         <div class="section-head-actions">
-          {#if providers.length > 1}
+          {#if unlinkedProviders.length > 1}
             <select
               class="input input-sm"
               aria-label="Provider to link"
               bind:value={selectedLinkProviderId}
               disabled={linkingProviderId !== null}
             >
-              {#each providers as p (p.id)}
+              {#each unlinkedProviders as p (p.id)}
                 <option value={p.id}>{p.display_name.trim() || p.id}</option>
               {/each}
             </select>
@@ -263,7 +239,7 @@
             onclick={() => onLinkIdentity(selectedLinkProviderId)}
           >
             <Icon name="plus" size="sm" />
-            <span>{linkingProviderId !== null ? 'Redirecting...' : 'Link another provider'}</span>
+            <span>{linkingProviderId !== null ? 'Redirecting...' : 'Link provider'}</span>
           </button>
         </div>
       {/if}
@@ -281,36 +257,32 @@
                 <span class="row-title">
                   {providerDisplayName(ident.provider_id, ident.issuer)}
                 </span>
-                {#if ident.provider_id}
-                  <code class="micro-mono">{ident.provider_id}</code>
-                {/if}
               </div>
-              <div class="row-sub tabular" title={ident.issuer}>
+              <div class="row-sub tabular" title={identityTitleTooltip(ident)}>
                 {identityMetaLine(ident)}
               </div>
             </div>
 
-            <button
-              type="button"
-              class="btn btn-sm btn-danger"
-              disabled={isLast || unlinkingIdentityId !== null || loggingOutAll}
-              title={isLast
-                ? 'At least one sign-in identity must remain linked.'
-                : 'Unlink this sign-in identity'}
-              onclick={() => onRequestUnlinkIdentity(ident)}
-            >
-              {unlinkingIdentityId === ident.id ? 'Unlinking...' : 'Unlink'}
-            </button>
+            {#if !isLast}
+              <button
+                type="button"
+                class="btn btn-sm btn-danger"
+                disabled={unlinkingIdentityId !== null || loggingOutAll}
+                onclick={() => onRequestUnlinkIdentity(ident)}
+              >
+                {unlinkingIdentityId === ident.id ? 'Unlinking...' : 'Unlink'}
+              </button>
+            {/if}
           </div>
         {/each}
       {/if}
     </div>
   </section>
 
-  <section class="section-block" aria-label="Active browser sessions">
+  <section class="section-block" aria-label="Browser sessions">
     <div class="section-head">
-      <h2>Active Browser Sessions</h2>
-      {#if data.sessions.length > 0}
+      <h2>Sessions</h2>
+      {#if data.sessions.length > 1}
         <div class="section-head-actions">
           <button
             type="button"
@@ -318,7 +290,7 @@
             disabled={loggingOutAll || revokingSessionId !== null}
             onclick={() => onRequestLogoutAll(data.sessions.length)}
           >
-            <span>{loggingOutAll ? 'Signing out...' : 'Sign out all browsers'}</span>
+            <span>{loggingOutAll ? 'Signing out...' : 'Sign out all'}</span>
           </button>
         </div>
       {/if}
@@ -337,14 +309,14 @@
                   <span class="micro-label">Current</span>
                 {/if}
               </div>
-              <div class="row-sub tabular" title="Created {sess.created_at}">
+              <div class="row-sub tabular" title={sessionTitleTooltip(sess)}>
                 {sessionMetaLine(sess)}
               </div>
             </div>
 
             <button
               type="button"
-              class="btn btn-sm btn-danger"
+              class="btn btn-sm"
               disabled={loggingOutAll || revokingSessionId === sess.id}
               onclick={() => onRequestRevokeSession(sess)}
             >
@@ -358,58 +330,74 @@
 
   <section class="section-block" aria-label="Recent security activity">
     <div class="section-head">
-      <h2>Recent Activity</h2>
-      <div class="filter-chips" role="group" aria-label="Filter activity">
-        {#each [
-          ['all', 'All'],
-          ['sessions', 'Sessions'],
-          ['identities', 'Identities'],
-        ] as const as [filterId, filterLabel]}
-          <button
-            type="button"
-            class="filter-chip {auditFilter === filterId ? 'filter-chip-active' : ''}"
-            onclick={() => onAuditFilterChange(filterId)}
-          >
-            <span>{filterLabel}</span>
-          </button>
-        {/each}
-      </div>
-    </div>
+      <button
+        type="button"
+        class="activity-toggle"
+        aria-expanded={activityOpen}
+        onclick={() => {
+          activityOpen = !activityOpen;
+        }}
+      >
+        <Icon name={activityOpen ? 'chevron-down' : 'chevron'} size="sm" />
+        <span>Recent activity</span>
+        <span class="micro-mono">({recentEntries.length})</span>
+      </button>
 
-    <div class="surface-box">
-      {#if filteredEntries.length === 0}
-        <div class="empty-row">
-          {recentEntries.length === 0
-            ? 'No security activity recorded yet.'
-            : 'No activity matches this filter.'}
+      {#if activityOpen && recentEntries.length > 0}
+        <div class="filter-chips" role="group" aria-label="Filter activity">
+          {#each [
+            ['all', 'All'],
+            ['sessions', 'Sessions'],
+            ['identities', 'Identities'],
+          ] as const as [filterId, filterLabel]}
+            <button
+              type="button"
+              class="filter-chip {auditFilter === filterId ? 'filter-chip-active' : ''}"
+              onclick={() => onAuditFilterChange(filterId)}
+            >
+              <span>{filterLabel}</span>
+            </button>
+          {/each}
         </div>
-      {:else}
-        {#each filteredEntries as entry (entry.id)}
-          {@const failed = isAuditError(entry)}
-          <div class="list-row activity-row">
-            <div class="row-main">
-              <div class="row-title-line">
-                {#if failed}
-                  <span class="status-dot status-dot-err" aria-hidden="true"></span>
-                {/if}
-                <span class="row-title {failed ? 'text-danger' : ''}">
-                  {formatActivitySentence(entry)}
-                </span>
-              </div>
-              <div class="row-sub tabular" title={entry.occurred_at}>
-                {formatRelativePast(entry.occurred_at)} &middot; {entry.actor}
-              </div>
-            </div>
-
-            {#if entry.provider_id}
-              <code class="key-chip" title="Provider: {entry.provider_id}">
-                {entry.provider_id}
-              </code>
-            {/if}
-          </div>
-        {/each}
       {/if}
     </div>
+
+    {#if activityOpen}
+      <div class="surface-box">
+        {#if filteredEntries.length === 0}
+          <div class="empty-row">
+            {recentEntries.length === 0
+              ? 'No security activity recorded yet.'
+              : 'No activity matches this filter.'}
+          </div>
+        {:else}
+          {#each filteredEntries as entry (entry.id)}
+            {@const failed = isAuditError(entry)}
+            <div class="list-row activity-row">
+              <div class="row-main">
+                <div class="row-title-line">
+                  {#if failed}
+                    <span class="status-dot status-dot-err" aria-hidden="true"></span>
+                  {/if}
+                  <span class="row-title {failed ? 'text-danger' : ''}">
+                    {formatActivitySentence(entry)}
+                  </span>
+                </div>
+                <div class="row-sub tabular" title={entry.occurred_at}>
+                  {formatRelativePast(entry.occurred_at)} &middot; {entry.actor}
+                </div>
+              </div>
+
+              {#if entry.provider_id}
+                <code class="key-chip" title="Provider: {entry.provider_id}">
+                  {entry.provider_id}
+                </code>
+              {/if}
+            </div>
+          {/each}
+        {/if}
+      </div>
+    {/if}
   </section>
 {/if}
 
