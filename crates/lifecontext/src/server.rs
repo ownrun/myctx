@@ -69,7 +69,7 @@ impl MakeRequestId for UuidV7RequestId {
     }
 }
 
-/// Assemble the complete Axum router for `lifecontext-mcp`:
+/// Assemble the complete Axum router for `lifecontext`:
 /// - `/.well-known/*` (permissive CORS) & `/oauth/*` (30s timeout)
 /// - `/mcp` (`rmcp 3.13` stateless Streamable HTTP + Bearer Ed25519 JWT + strict CORS + 30s timeout + concurrency limit)
 /// - `/f/{tok}`, `/f/{tok}/raw`, `/u/{tok}`, `/u/{tok}/raw` (120s timeout; route-scoped streaming body limit)

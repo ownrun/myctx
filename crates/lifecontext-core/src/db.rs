@@ -815,7 +815,7 @@ impl DbPools {
 
         if enabled_users.is_empty() {
             tracing::warn!(
-                "context.users has 0 enabled users; run `lifecontext-mcp bootstrap --username <name>` before first login"
+                "context.users has 0 enabled users; run `lifecontext bootstrap --username <name>` before first login"
             );
         }
 

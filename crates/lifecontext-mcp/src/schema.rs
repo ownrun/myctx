@@ -2,13 +2,9 @@ use std::fmt;
 
 use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use uuid::Uuid;
-
-use crate::error::{AppError, McpErrorCode};
-use crate::types::FileLinkInfo;
-use crate::validated::{
+use lifecontext_core::error::{AppError, McpErrorCode};
+use lifecontext_core::types::FileLinkInfo;
+use lifecontext_core::validated::{
     ExternalKey, ImapFolder, LinkRelation, MAX_EXTERNAL_KEY_CHARS as CORE_MAX_EXTERNAL_KEY_CHARS,
     MAX_LINK_RELATION_CHARS as CORE_MAX_LINK_RELATION_CHARS,
     MAX_MCP_AUDIT_REASON_CHARS as CORE_MAX_MCP_AUDIT_REASON_CHARS,
@@ -17,6 +13,9 @@ use crate::validated::{
     MAX_UPLOAD_FILENAME_CHARS as CORE_MAX_UPLOAD_FILENAME_CHARS, McpAuditReason, SpaceName, Tag,
     UploadFilename, Username,
 };
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 pub use lifecontext_core::types::MAX_QUERY_CHARS;
 pub const MAX_TITLE_CHARS: usize = 300;
@@ -1415,16 +1414,16 @@ pub fn validate_imap_folder(raw: &str) -> Result<String, AppError> {
 /// Parse optional `search_emails.status` filter (`"all"`, `"new"`, `"imported"`, `"archived"`, `"dismissed"`).
 pub fn parse_email_status_filter(
     raw: Option<&str>,
-) -> Result<Option<crate::sources::EmailImportStatus>, AppError> {
+) -> Result<Option<lifecontext_sources::EmailImportStatus>, AppError> {
     let Some(s) = raw else {
         return Ok(None);
     };
     match s.trim().to_ascii_lowercase().as_str() {
         "" | "all" => Ok(None),
-        "new" => Ok(Some(crate::sources::EmailImportStatus::New)),
-        "imported" => Ok(Some(crate::sources::EmailImportStatus::Imported)),
-        "archived" => Ok(Some(crate::sources::EmailImportStatus::Archived)),
-        "dismissed" => Ok(Some(crate::sources::EmailImportStatus::Dismissed)),
+        "new" => Ok(Some(lifecontext_sources::EmailImportStatus::New)),
+        "imported" => Ok(Some(lifecontext_sources::EmailImportStatus::Imported)),
+        "archived" => Ok(Some(lifecontext_sources::EmailImportStatus::Archived)),
+        "dismissed" => Ok(Some(lifecontext_sources::EmailImportStatus::Dismissed)),
         other => Err(AppError::tool(
             McpErrorCode::InvalidInput,
             format!(
@@ -1922,19 +1921,19 @@ mod tests {
         assert_eq!(parse_email_status_filter(Some("all"))?, None);
         assert_eq!(
             parse_email_status_filter(Some(" NEW "))?,
-            Some(crate::sources::EmailImportStatus::New)
+            Some(lifecontext_sources::EmailImportStatus::New)
         );
         assert_eq!(
             parse_email_status_filter(Some("imported"))?,
-            Some(crate::sources::EmailImportStatus::Imported)
+            Some(lifecontext_sources::EmailImportStatus::Imported)
         );
         assert_eq!(
             parse_email_status_filter(Some("archived"))?,
-            Some(crate::sources::EmailImportStatus::Archived)
+            Some(lifecontext_sources::EmailImportStatus::Archived)
         );
         assert_eq!(
             parse_email_status_filter(Some("dismissed"))?,
-            Some(crate::sources::EmailImportStatus::Dismissed)
+            Some(lifecontext_sources::EmailImportStatus::Dismissed)
         );
         assert!(matches!(
             parse_email_status_filter(Some("bogus")),
@@ -2173,7 +2172,7 @@ mod tests {
 
     #[test]
     fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()> {
-        use crate::validated::{
+        use lifecontext_core::validated::{
             AuditReason, BootstrapTtlMinutes, CircleName, DisplayName, ExternalKey, ImapFolder,
             InviteTtlHours, InviteTtlSeconds, LinkRelation, McpAuditReason, OidcIssuer,
             OidcSubject, Sha256Hex, ShortDescription, SourceName, SpaceName, StoredOidcIssuer, Tag,

@@ -4,17 +4,35 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::{DateTime, SecondsFormat, Utc};
+use lifecontext_console::SourcesState;
+use lifecontext_core::config::Config;
+use lifecontext_core::db::{DbPools, TxContext};
+use lifecontext_core::error::{AppError, McpErrorCode};
+use lifecontext_core::types::{
+    AuthUser, BlobStore, CapabilityStore, FileLinkInfo, FileStorageKind, MintUploadRequest,
+    UploadTarget, parse_blob_sha256_uri,
+};
+use lifecontext_files::{DirectUploadRequest, store_direct_upload};
+use lifecontext_sources::store::{
+    AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
+    SourceConfig, SourceKind, SyncMode, dismiss_triage_key_with_audit, get_user_source,
+    insert_audit_event, list_user_sources, undismiss_triage_key_with_audit,
+    update_source_tx_with_options, validate_email_external_key, validate_paperless_doc_id,
+    validate_paperless_external_key, validate_source_name,
+};
+use lifecontext_sources::{
+    EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImapSearchRequest,
+    ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest, ImportThreadMessageRef,
+    MAX_THREAD_IMPORT_MESSAGES, SourceDraft, SourceDraftStore, SourceSyncEngine, SyncAuditContext,
+    query_source_import_stats, validate_and_normalize_base_url,
+};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::json;
 use sqlx::Row;
 use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
-use crate::config::Config;
-use crate::db::{DbPools, TxContext};
-use crate::error::{AppError, McpErrorCode};
-use crate::files::{DirectUploadRequest, store_direct_upload};
-use crate::mcp::schema::{
+use crate::schema::{
     ACCEPTED_UPLOAD_MIME_TYPES, AclRole, ArchiveItemInput, ArchiveItemOutput, BulkArchiveOutput,
     CatalogEntry, CircleLinkAccess, CircleMemberSummary, CircleSummary, ClearableField,
     CreateUploadLinkInput, CreateUploadLinkOutput, DEFAULT_GET_BODY_CHARS, EmailAttachmentSummary,
@@ -38,23 +56,6 @@ use crate::mcp::schema::{
     normalize_tags, parse_email_status_filter, parse_opt_imap_date_filter, parse_opt_timestamp,
     parse_opt_uuid, parse_uuid, validate_body_offset, validate_external_key, validate_imap_folder,
     validate_imap_search_term, validate_opt_reason, validate_reason, validate_upload_filename,
-};
-use crate::sources::store::{
-    AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
-    SourceConfig, SourceKind, SyncMode, dismiss_triage_key_with_audit, get_user_source,
-    insert_audit_event, list_user_sources, undismiss_triage_key_with_audit,
-    update_source_tx_with_options, validate_email_external_key, validate_paperless_doc_id,
-    validate_paperless_external_key, validate_source_name,
-};
-use crate::sources::{
-    EmailFeedRequest, EmailImportStatus, ImapSearchRequest, ImportEmailRequest,
-    ImportEmailThreadRequest, ImportPaperlessRequest, ImportThreadMessageRef,
-    MAX_THREAD_IMPORT_MESSAGES, SourceDraft, SourcesState, SyncAuditContext,
-    query_source_import_stats, validate_and_normalize_base_url,
-};
-use crate::types::{
-    AuthUser, BlobStore, CapabilityStore, FileLinkInfo, FileStorageKind, MintUploadRequest,
-    parse_blob_sha256_uri,
 };
 
 #[derive(Clone)]
@@ -2826,8 +2827,8 @@ pub async fn create_upload_link(
         actor: auth.actor.clone(),
         description,
         target: match replace_file_id {
-            Some(file_id) => crate::types::UploadTarget::ReplaceExisting { file_id },
-            None => crate::types::UploadTarget::AttachNew,
+            Some(file_id) => UploadTarget::ReplaceExisting { file_id },
+            None => UploadTarget::AttachNew,
         },
         reason: if reason.is_empty() {
             "mobile file upload".to_string()
@@ -3410,8 +3411,8 @@ pub async fn set_secret(
 
 struct EnabledSources<'a> {
     state: &'a Arc<SourcesState>,
-    sync: &'a Arc<crate::sources::SourceSyncEngine>,
-    drafts: &'a Arc<crate::sources::SourceDraftStore>,
+    sync: &'a Arc<SourceSyncEngine>,
+    drafts: &'a Arc<SourceDraftStore>,
 }
 
 fn require_sources(deps: &ToolDeps) -> Result<EnabledSources<'_>, AppError> {
@@ -3434,7 +3435,7 @@ fn require_sources(deps: &ToolDeps) -> Result<EnabledSources<'_>, AppError> {
     })
 }
 
-fn map_thread_member(m: crate::sources::EmailThreadMember) -> EmailSearchThreadMember {
+fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {
     EmailSearchThreadMember {
         uid: m.uid,
         uidvalidity: m.uidvalidity,
@@ -3453,7 +3454,7 @@ fn map_thread_member(m: crate::sources::EmailThreadMember) -> EmailSearchThreadM
     }
 }
 
-fn map_feed_hit(h: crate::sources::EmailFeedHit) -> SourceSearchHit {
+fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
     let date = h
         .date
         .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));

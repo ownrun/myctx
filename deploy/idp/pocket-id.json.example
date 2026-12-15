@@ -1,5 +1,5 @@
 {
-  "_comment": "Pocket ID OIDC client settings for lifecontext-mcp (public PKCE S256 client; no client secret needed). Set [auth.oidc] issuer = 'https://id.example.com', client_id = '<generated-client-id>', display_name = 'Pocket ID'.",
+  "_comment": "Pocket ID OIDC client settings for lifecontext (public PKCE S256 client; no client secret needed). Set [auth.oidc] issuer = 'https://id.example.com', client_id = '<generated-client-id>', display_name = 'Pocket ID'.",
   "name": "lifecontext",
   "isPublic": true,
   "pkceEnabled": true,

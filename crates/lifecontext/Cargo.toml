@@ -3,25 +3,44 @@ name = "lifecontext"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Schema migration, bootstrap, and SQL user management CLI for lifecontext PostgreSQL"
+description = "Personal & family context vault server, OAuth 2.1 broker, Web Console, and PostgreSQL administration CLI"
 
 [dependencies]
 anyhow = { workspace = true }
+axum = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 dotenvy = { workspace = true }
-lifecontext-core = { workspace = true, default-features = false }
+http = { workspace = true }
+lifecontext-console = { workspace = true }
+lifecontext-core = { workspace = true }
+lifecontext-files = { workspace = true }
+lifecontext-mcp = { workspace = true }
+lifecontext-oauth = { workspace = true }
+lifecontext-sources = { workspace = true }
 rand = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-sqlx = { workspace = true, features = ["migrate", "macros", "chrono", "uuid"] }
-tokio = { workspace = true }
+sqlx = { workspace = true, features = ["migrate", "macros", "chrono", "uuid", "json"] }
+tokio = { workspace = true, features = ["fs", "io-util", "signal", "sync", "time"] }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
+ed25519-dalek = { workspace = true }
+futures-util = { workspace = true }
+jsonwebtoken = { workspace = true }
 rstest = { workspace = true }
+url = { workspace = true }
 
 [lints]
 workspace = true

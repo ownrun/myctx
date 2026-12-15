@@ -1,4 +1,4 @@
-# Authelia OIDC client snippet for `lifecontext-mcp`.
+# Authelia OIDC client snippet for `lifecontext`.
 #
 # Place under `identity_providers.oidc.clients` in Authelia's `configuration.yml`.
 # Generate a hashed client secret with:

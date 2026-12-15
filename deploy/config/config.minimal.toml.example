@@ -1,12 +1,12 @@
-# Minimal configuration for `lifecontext-mcp` (`/etc/lifecontext/mcp.toml`).
+# Minimal configuration for `lifecontext` (`/etc/lifecontext/config.toml`).
 #
 # Built-in defaults already cover Claude, Grok, Gemini, ChatGPT, Antigravity,
 # and loopback CLI clients via OAuth 2.1 Dynamic Client Registration (DCR),
 # CORS allowed origins, OIDC scopes (`openid profile email`), and `/var/lib/lifecontext/blobs`.
 #
-# See `deploy/config/mcp.full.toml.example` for every available knob.
+# See `deploy/config/config.full.toml.example` for every available knob.
 # Secrets (DB URL, optional OIDC client secret, optional signing/sources keys) are NEVER
-# stored here; supply them via `deploy/config/mcp.env.example` (env vars or `*_FILE` paths).
+# stored here; supply them via `deploy/config/lifecontext.env.example` (env vars or `*_FILE` paths).
 
 [server]
 # On a host, bind strictly to loopback ("127.0.0.1:8090") or a private mesh interface (e.g. Tailscale IP).
@@ -32,10 +32,10 @@ display_name = "SSO"
 
 [admin]
 # Enable the Web Console `Settings -> People` admin UI and `/api/admin/*` endpoints.
-# Set to false to manage users exclusively via offline CLI (`lifecontext-mcp users ...`).
+# Set to false to manage users exclusively via offline CLI (`lifecontext users ...`).
 web_ui_enabled = true
 
 # User accounts (`context.users`), OIDC bindings (`mcp.user_identities`), and onboarding invites
 # (`mcp.user_invites`) live in PostgreSQL, not in this file.
 # Bootstrap your initial admin once via CLI:
-#   lifecontext-mcp bootstrap --username alice --public-base-url https://ctx.example.com
+#   lifecontext bootstrap --username alice --public-base-url https://ctx.example.com

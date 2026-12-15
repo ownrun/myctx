@@ -7,16 +7,16 @@ Wants=network-online.target
 Type=simple
 # Running as `lifecontext_mcp` matches the PostgreSQL proxy role name so Unix-socket
 # `peer` auth works passwordlessly (`postgresql:///context?host=/run/postgresql`).
-# If you prefer OS user `lifecontext-mcp`, map it via `deploy/systemd/pg_ident.conf.example`.
+# If you prefer OS user `lifecontext`, map it via `deploy/systemd/pg_ident.conf.example`.
 User=lifecontext_mcp
 Group=lifecontext_mcp
 StateDirectory=lifecontext
 StateDirectoryMode=0700
 ConfigurationDirectory=lifecontext
-# Populate /etc/lifecontext/mcp.env from deploy/config/mcp.env.example (chmod 0600, owned by lifecontext_mcp)
-# and /etc/lifecontext/mcp.toml from deploy/config/mcp.minimal.toml.example (or mcp.full.toml.example).
-EnvironmentFile=/etc/lifecontext/mcp.env
-ExecStart=/usr/local/bin/lifecontext-mcp serve
+# Populate /etc/lifecontext/lifecontext.env from deploy/config/lifecontext.env.example (chmod 0600, owned by lifecontext_mcp)
+# and /etc/lifecontext/config.toml from deploy/config/config.minimal.toml.example (or config.full.toml.example).
+EnvironmentFile=/etc/lifecontext/lifecontext.env
+ExecStart=/usr/local/bin/lifecontext serve
 Restart=on-failure
 RestartSec=3s
 KillSignal=SIGTERM

@@ -1,6 +1,6 @@
 # Architecture
 
-`lifecontext` combines a **PostgreSQL 18** database (using built-in `pg_trgm` and `unaccent` only -- zero third-party extensions) with a stateless **Rust** server (`lifecontext-mcp`) that provides a Streamable HTTP MCP endpoint (`/mcp`), an OAuth 2.1 / OIDC broker, a file capability gateway (`/f/*`, `/u/*`), optional encrypted IMAP ingestion, and an embedded Svelte Web Console.
+`lifecontext` combines a **PostgreSQL 18** database (using built-in `pg_trgm` and `unaccent` only -- zero third-party extensions) with a stateless **Rust** server and CLI binary (`lifecontext`) backed by modular workspace library crates (`lifecontext-core`, `lifecontext-mcp` for the Streamable HTTP `/mcp` protocol, `lifecontext-oauth`, `lifecontext-files`, `lifecontext-sources`, and `lifecontext-console` for the embedded Svelte Web Console).
 
 Every authorization boundary is enforced inside PostgreSQL 18 via fail-closed Row-Level Security (RLS) and triggers, not merely in application code.
 
@@ -13,7 +13,7 @@ Instead of creating cluster-global PostgreSQL roles for every person, `lifeconte
 | PostgreSQL Role | Attributes & Purpose | Schema Access |
 | --- | --- | --- |
 | `context` | `LOGIN NOSUPERUSER NOBYPASSRLS`. Offline schema, table, and trigger owner used only by operator CLIs (`migrate`, `bootstrap`, `users`, `gc-blobs`). Never used by `serve`. | Owns `context`, `vault`, `mcp`, `ingest` |
-| `lifecontext_mcp` | `LOGIN NOINHERIT NOBYPASSRLS CONNECTION LIMIT 20`. Runtime proxy used by `lifecontext-mcp serve`. | `USAGE` on `mcp`, `ingest` ONLY; **ZERO `USAGE` on `context` AND `vault`**; `SELECT` only on `mcp.users_ro`, `mcp.user_identities`, `mcp.user_invites` |
+| `lifecontext_mcp` | `LOGIN NOINHERIT NOBYPASSRLS CONNECTION LIMIT 20`. Runtime proxy used by `lifecontext serve`. | `USAGE` on `mcp`, `ingest` ONLY; **ZERO `USAGE` on `context` AND `vault`**; `SELECT` only on `mcp.users_ro`, `mcp.user_identities`, `mcp.user_invites` |
 | `lifecontext_user` | `NOLOGIN NOINHERIT NOBYPASSRLS`. Activated per transaction for standard users. | `USAGE` on `context` only; **ZERO `USAGE` on `vault`, `mcp`, `ingest`**; zero direct grants on `context.users` (`SELECT` only on fail-closed `context.user_directory` view) |
 | `lifecontext_vault` | `NOLOGIN INHERIT NOBYPASSRLS`. Inherits `lifecontext_user` (`WITH INHERIT TRUE, SET FALSE`); activated per transaction for users with `can_access_vault = TRUE`. | `context` + `vault` (`secrets`, `secret_versions`, `files`); **ZERO `USAGE` on `mcp`, `ingest`** |
 
@@ -26,7 +26,7 @@ Instead of creating cluster-global PostgreSQL roles for every person, `lifeconte
    - Sets `lifecontext.user_id` transaction-locally to `u.user_id::text` (plus `search_path`, timeouts, `lifecontext.actor`, and `lifecontext.reason`).
 3. On connection release, the pool executes both `RESET ROLE` and `RESET ALL` (in PostgreSQL, `RESET ALL` does not reset `ROLE`).
 4. **Fail-closed empty/invalid GUC:** `context.acting_user_id()` parses `current_setting('lifecontext.user_id', true)` into a `UUID` (returning `NULL` when unset, empty, or malformed) and never falls back to `current_user`. `context.acting_user()` resolves `acting_user_id()` to `username` only when `enabled = TRUE`. When unset, invalid, or disabled, `context.user_directory` and every RLS `SELECT` return 0 rows and every non-owner write fails closed with `42501`.
-5. **O(1) boot self-check:** On startup, `lifecontext-mcp` verifies proxy isolation (zero `context`/`vault` `USAGE`), capability role grants, and runs rolled-back read/write empty-GUC probes before accepting traffic.
+5. **O(1) boot self-check:** On startup, `lifecontext` verifies proxy isolation (zero `context`/`vault` `USAGE`), capability role grants, and runs rolled-back read/write empty-GUC probes before accepting traffic.
 
 ---
 
@@ -102,15 +102,15 @@ Non-vault users are blocked at two independent layers: `lifecontext_user` trigge
 
 - **Server-owned `blob_dir` (`blob:sha256/<hex>`):** Default MCP file uploads stream at O(1) RAM to `<blob_dir>/.tmp`, fsync and hard-link into `<blob_dir>/sha256` (`0700`), and commit metadata to `vault.files`. Short-lived single-purpose capability tokens serve downloads (`/f/<tok>`) and uploads (`/u/<tok>`), redacted from HTTP logs.
 - **Inline `BYTEA` & external URIs:** `vault.files` also supports inline `BYTEA <= 25 MB` (magic-byte MIME detection, automatic SHA-256 checksum) and external pointers (`paperless:doc/<id>`, `immich:asset/<uuid>`).
-- **Orphan GC & zero-lock backups:** Because blobs are persisted before PostgreSQL commits, taking `pg_dump -Fc` at `T0` followed by `restic` over `<blob_dir>/sha256` at `T1 >= T0` ([deploy/scripts/backup.sh](../deploy/scripts/backup.sh)) guarantees referential consistency with zero locks. Since all users and identities live in SQL tables, `pg_dump -Fc` is a complete single-database backup (recreate the 4 static roles via `docs/roles.sql` before `pg_restore` on a fresh host). Run `lifecontext-mcp gc-blobs` offline as `context` on a separate schedule from backups.
+- **Orphan GC & zero-lock backups:** Because blobs are persisted before PostgreSQL commits, taking `pg_dump -Fc` at `T0` followed by `restic` over `<blob_dir>/sha256` at `T1 >= T0` ([deploy/scripts/backup.sh](../deploy/scripts/backup.sh)) guarantees referential consistency with zero locks. Since all users and identities live in SQL tables, `pg_dump -Fc` is a complete single-database backup (recreate the 4 static roles via `docs/roles.sql` before `pg_restore` on a fresh host). Run `lifecontext gc-blobs` offline as `context` on a separate schedule from backups.
 
 ---
 
 ## 7. OIDC Discovery, OAuth 2.1 Broker & Web Console
 
-- **Generic OIDC Discovery:** On startup and cached hourly, `lifecontext-mcp` fetches `<issuer>/.well-known/openid-configuration` (preserving path prefixes such as `/auth/v1`, `/realms/family`, or `/application/o/lifecontext`), enforces no HTTP redirects, caps responses at 256 KiB, blocks link-local SSRF targets, and optionally rewrites `(scheme, host, port)` to `internal_url` for loopback/mesh hops.
+- **Generic OIDC Discovery:** On startup and cached hourly, `lifecontext` fetches `<issuer>/.well-known/openid-configuration` (preserving path prefixes such as `/auth/v1`, `/realms/family`, or `/application/o/lifecontext`), enforces no HTTP redirects, caps responses at 256 KiB, blocks link-local SSRF targets, and optionally rewrites `(scheme, host, port)` to `internal_url` for loopback/mesh hops.
 - **Multi-algorithm JWKS & client auth:** Verifies ID tokens signed with `EdDSA`, `ES256`, or `RS256` (rejecting `none`/`HS*`, non-signature keys, and `alg` mismatches), validates `iss`, `aud`, multi-`aud` `azp`, `exp`, `nbf`, and `nonce`, and supports both public PKCE `S256` and confidential `client_secret` (`client_secret_basic` / `client_secret_post`) providers.
-- **Auto-managed JWT signing key:** When `LIFECONTEXT_OAUTH_SIGNING_KEY(_FILE)` is omitted, `lifecontext-mcp serve` atomically generates a `0600` PKCS#8 Ed25519 key at `<server.state_dir>/oauth_ed25519.pem` on first boot.
+- **Auto-managed JWT signing key:** When `LIFECONTEXT_OAUTH_SIGNING_KEY(_FILE)` is omitted, `lifecontext serve` atomically generates a `0600` PKCS#8 Ed25519 key at `<server.state_dir>/oauth_ed25519.pem` on first boot.
 - **Persistent revocation:** Setting `context.users.tokens_valid_after` (via Web Console "Sign out everywhere", user disable, or CLI `revoke`) immediately invalidates all prior Bearer JWTs and web session cookies across server restarts alongside revoking `mcp.refresh_tokens`.
 - **Web Console & `/invite/<tok>` onboarding:** Embedded Svelte SPA served at `/` with Content Explorer, Circles, Auth/Sessions, optional Email Sources, and (for admins when `[admin] web_ui_enabled = true`) `Settings -> People`. Invite acceptance uses a two-step `GET /invite/{token}` + double-CSRF `POST /invite/accept` + OIDC login flow (`Referrer-Policy: no-referrer`, `/invite/[REDACTED]` log scrubbing) to bind `(issuer, subject)` without manual `sub` copy-pasting.
 

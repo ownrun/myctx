@@ -20,7 +20,7 @@ pub struct GcStats {
     pub freed_bytes: u64,
 }
 
-/// Offline orphan blob garbage collector (`lifecontext-mcp gc-blobs`).
+/// Offline orphan blob garbage collector (`lifecontext gc-blobs`).
 ///
 /// **CRITICAL RLS DATA-LOSS GUARD (RFC Sec 3.2):**
 /// Connects directly with `db_url` and asserts `current_user == "context"` (the table owner).

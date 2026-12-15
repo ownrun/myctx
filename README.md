@@ -2,12 +2,12 @@
 
 Self-hosted personal and family knowledge base and document vault built on stock PostgreSQL 18.
 
-Keep passports, visas, taxes, leases, medical records, and selected emails in one place you control, with per-person access enforced by PostgreSQL Row-Level Security. Everything goes through `lifecontext-mcp` - PostgreSQL stays private, while you and your AI clients connect through the Web Console or Remote MCP.
+Keep passports, visas, taxes, leases, medical records, and selected emails in one place you control, with per-person access enforced by PostgreSQL Row-Level Security. Everything goes through `lifecontext` - PostgreSQL stays private, while you and your AI clients connect through the Web Console or Remote MCP.
 
 ```text
 Browser (Web Console)    ---+
-AI clients (MCP / OAuth) ---+--> lifecontext-mcp ---> PostgreSQL 18 (RLS, search, vault)
-                                                  +-> local blob storage
+AI clients (MCP / OAuth) ---+--> lifecontext ---> PostgreSQL 18 (RLS, search, vault)
+                                              +-> local blob storage
 ```
 
 ## What it does
@@ -35,15 +35,15 @@ CREATE EXTENSION unaccent;
 
 ```bash
 # 2. Apply migrations and bootstrap your initial admin user (as DB owner `context`):
-lifecontext-mcp migrate --database-url "postgresql:///context?user=context&host=/run/postgresql"
-lifecontext-mcp bootstrap \
+lifecontext migrate --database-url "postgresql:///context?user=context&host=/run/postgresql"
+lifecontext bootstrap \
   --database-url "postgresql:///context?user=context&host=/run/postgresql" \
   --username alice \
   --public-base-url https://ctx.example.com
 
-# 3. Configure lifecontext-mcp from deploy/ (auto-generates 0600 Ed25519 key on first boot):
-lifecontext-mcp serve
-lifecontext-mcp doctor
+# 3. Configure lifecontext from deploy/ (auto-generates 0600 Ed25519 key on first boot):
+lifecontext serve
+lifecontext doctor
 ```
 
 Open the one-time `/invite/<token>` link printed by `bootstrap` to link your OIDC identity, then invite family members anytime from Web Console **`Settings -> People`**. Prebuilt Linux binaries are on GitHub Releases, or build with [deploy/Dockerfile](deploy/Dockerfile).

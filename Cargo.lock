@@ -1667,19 +1667,38 @@ name = "lifecontext"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "base64 0.23.1",
  "chrono",
  "clap",
  "dotenvy",
+ "ed25519-dalek",
+ "futures-util",
+ "http",
+ "jsonwebtoken",
+ "lifecontext-console",
  "lifecontext-core",
+ "lifecontext-files",
+ "lifecontext-mcp",
+ "lifecontext-oauth",
+ "lifecontext-sources",
  "rand",
+ "reqwest",
  "rstest",
+ "rustls",
+ "secrecy",
  "serde",
  "serde_json",
  "sha2",
  "sqlx",
  "tokio",
+ "tower",
+ "tower-http 0.7.1",
+ "tracing",
+ "tracing-subscriber",
+ "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1770,22 +1789,15 @@ name = "lifecontext-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "base64 0.23.1",
  "chrono",
- "clap",
- "dotenvy",
  "ed25519-dalek",
- "futures-util",
  "http",
- "jsonwebtoken",
- "lifecontext",
  "lifecontext-console",
  "lifecontext-core",
  "lifecontext-files",
  "lifecontext-oauth",
  "lifecontext-sources",
- "reqwest",
  "rmcp",
  "rstest",
  "rustls",
@@ -1795,13 +1807,8 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
- "tower",
- "tower-http 0.7.1",
  "tracing",
- "tracing-subscriber",
- "url",
  "uuid",
- "zeroize",
 ]
 
 [[package]]
@@ -3616,9 +3623,9 @@ dependencies = [
 
 [[package]]
 name = "tracing-subscriber"
-version = "0.3.23"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
  "matchers",
  "nu-ansi-term",

@@ -1,5 +1,5 @@
 {
-  "_comment": "Authentik OAuth2/OpenID Provider reference for lifecontext-mcp. Set [auth.oidc] issuer = 'https://id.example.com/application/o/lifecontext/', client_id = 'lifecontext-mcp', display_name = 'Authentik', and store the generated client secret in LIFECONTEXT_OIDC_CLIENT_SECRET_FILE (or switch client_type to 'public' for PKCE-only).",
+  "_comment": "Authentik OAuth2/OpenID Provider reference for lifecontext. Set [auth.oidc] issuer = 'https://id.example.com/application/o/lifecontext/', client_id = 'lifecontext-mcp', display_name = 'Authentik', and store the generated client secret in LIFECONTEXT_OIDC_CLIENT_SECRET_FILE (or switch client_type to 'public' for PKCE-only).",
   "name": "lifecontext",
   "client_type": "confidential",
   "client_id": "lifecontext-mcp",

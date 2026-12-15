@@ -1,4 +1,4 @@
-//! End-to-end live PostgreSQL 18 + Axum HTTP integration test suite for `lifecontext-mcp`.
+//! End-to-end live PostgreSQL 18 + Axum HTTP integration test suite for `lifecontext`.
 //!
 //! Gated on `LIFECONTEXT_TEST_ADMIN_URL` (e.g. `postgresql://postgres:postgres@127.0.0.1:5432/context`).
 //! When unset, prints a skip notice and succeeds cleanly so `cargo test --workspace` works without Postgres.
@@ -17,14 +17,14 @@ use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B6
 use futures_util::FutureExt as _;
 use http::{HeaderMap, StatusCode, header};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use lifecontext_mcp::config::{Config, RuntimeSecrets, normalize_database_url};
-use lifecontext_mcp::db::DbPools;
-use lifecontext_mcp::error::AppError;
-use lifecontext_mcp::files::{FilesState, InMemoryCapabilityStore, LocalFsBlobStore, run_gc_blobs};
-use lifecontext_mcp::oauth::{OAuthState, compute_pkce_s256, hash_token};
-use lifecontext_mcp::server::{ServerComponents, build_app};
-use lifecontext_mcp::sources::store::list_due_sources;
-use lifecontext_mcp::sources::{
+use lifecontext::config::{Config, RuntimeSecrets, normalize_database_url};
+use lifecontext::db::DbPools;
+use lifecontext::error::AppError;
+use lifecontext::files::{FilesState, InMemoryCapabilityStore, LocalFsBlobStore, run_gc_blobs};
+use lifecontext::oauth::{OAuthState, compute_pkce_s256, hash_token};
+use lifecontext::server::{ServerComponents, build_app};
+use lifecontext::sources::store::list_due_sources;
+use lifecontext::sources::{
     EndpointBinding, FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials,
     ImapCursor, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig, ImapTlsMode,
     ImapTransport, PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
@@ -32,8 +32,8 @@ use lifecontext_mcp::sources::{
     PaperlessTestResult, PaperlessTransport, SourceCipher, SourceDraftStore, SourceSyncEngine,
     SourcesState,
 };
-use lifecontext_mcp::types::{BlobStore, BoxFuture, CapabilityStore, parse_blob_sha256_uri};
-use lifecontext_mcp::validated::UserId;
+use lifecontext::types::{BlobStore, BoxFuture, CapabilityStore, parse_blob_sha256_uri};
+use lifecontext::validated::UserId;
 use reqwest::Client;
 use reqwest::redirect::Policy;
 use secrecy::SecretString;
@@ -10577,7 +10577,7 @@ async fn run_flow_15c_secret_reveal(
          LIMIT 1",
     )
     .bind(sec_uuid)
-    .bind(lifecontext_mcp::sources::store::AUDIT_ACTOR_UI)
+    .bind(lifecontext::sources::store::AUDIT_ACTOR_UI)
     .fetch_optional(&env.ephemeral_admin_pool)
     .await?
     .context("expected READ audit_log row with web console actor_app after secret reveal")?;
@@ -10588,7 +10588,7 @@ async fn run_flow_15c_secret_reveal(
     let old_txt: String = sqlx::Row::get(&audit_row, "old_txt");
     let new_txt: String = sqlx::Row::get(&audit_row, "new_txt");
     assert_eq!(changed_by, env.alice_role);
-    assert_eq!(actor_app, lifecontext_mcp::sources::store::AUDIT_ACTOR_UI);
+    assert_eq!(actor_app, lifecontext::sources::store::AUDIT_ACTOR_UI);
     assert_eq!(
         change_reason.as_deref(),
         Some("e2e web console secret reveal")
@@ -16892,7 +16892,7 @@ async fn run_user_rename_e2e(env: &E2eEnv) -> Result<()> {
 }
 
 /// Live PG 18.7 E2E test covering UUID edge cases across Console Admin API, MCP/Console disabled-user
-/// ACL cleanup, and `lifecontext-mcp` CLI UUID subcommands (`upsert-source`, `revoke`, `sync-sources`).
+/// ACL cleanup, and `lifecontext` CLI UUID subcommands (`upsert-source`, `revoke`, `sync-sources`).
 #[tokio::test]
 async fn e2e_uuid_admin_disabled_cleanup_and_cli() -> Result<()> {
     let Ok(admin_url) = std::env::var("LIFECONTEXT_TEST_ADMIN_URL") else {
@@ -17221,12 +17221,12 @@ async fn run_uuid_admin_disabled_and_cli_e2e(env: &E2eEnv) -> Result<()> {
         .await?;
     assert_eq!(ui_readd_item.status(), StatusCode::BAD_REQUEST);
 
-    // 4. Real `lifecontext-mcp` CLI binary subcommands with `--user <uuid>`:
+    // 4. Real `lifecontext` CLI binary subcommands with `--user <uuid>`:
     //    `upsert-source --user <uuid>`, `revoke --user <uuid>`, and `sync-sources --user <uuid>`!
-    let cli_bin = env!("CARGO_BIN_EXE_lifecontext-mcp");
+    let cli_bin = env!("CARGO_BIN_EXE_lifecontext");
     let cfg_dir = std::env::temp_dir().join(format!("lc-cli-uuid-{}", Uuid::now_v7().simple()));
     std::fs::create_dir_all(&cfg_dir)?;
-    let cfg_path = cfg_dir.join("mcp.toml");
+    let cfg_path = cfg_dir.join("config.toml");
     let key_path = cfg_dir.join("oauth_ed25519.pem");
     let cli_key = ed25519_dalek::SigningKey::from_bytes(&[88u8; 32]);
     std::fs::write(&key_path, ed25519_pkcs8_pem(&cli_key))?;
@@ -17284,7 +17284,7 @@ enabled = true
                     "--password-stdin",
                     "--no-test",
                 ])
-                .env("LIFECONTEXT_MCP_CONFIG", &cfg_path)
+                .env("LIFECONTEXT_CONFIG", &cfg_path)
                 .env("LIFECONTEXT_DB_URL", &proxy_url)
                 .env("LIFECONTEXT_OAUTH_SIGNING_KEY_FILE", &key_path)
                 .env("LIFECONTEXT_SOURCES_KEY", &sources_key_hex)
@@ -17329,7 +17329,7 @@ enabled = true
         tokio::task::spawn_blocking(move || {
             std::process::Command::new(&cli_bin)
                 .args(["revoke", "--user", &bob_id_str])
-                .env("LIFECONTEXT_MCP_CONFIG", &cfg_path)
+                .env("LIFECONTEXT_CONFIG", &cfg_path)
                 .env("LIFECONTEXT_DB_URL", &proxy_url)
                 .output()
         })
@@ -17379,7 +17379,7 @@ enabled = true
         tokio::task::spawn_blocking(move || {
             std::process::Command::new(&cli_bin)
                 .args(["sync-sources", "--user", &kid_id_str])
-                .env("LIFECONTEXT_MCP_CONFIG", &cfg_path)
+                .env("LIFECONTEXT_CONFIG", &cfg_path)
                 .env("LIFECONTEXT_DB_URL", &proxy_url)
                 .env("LIFECONTEXT_OAUTH_SIGNING_KEY_FILE", &key_path)
                 .env("LIFECONTEXT_SOURCES_KEY", &sources_key_hex)

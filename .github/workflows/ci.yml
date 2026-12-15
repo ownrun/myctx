@@ -488,16 +488,15 @@ jobs:
           shared-key: ci-release
           cache-on-failure: true
 
-      - name: Build and strip release binaries
+      - name: Build and strip release binary
         run: |
-          cargo build --release --locked --workspace --bin lifecontext-mcp --bin lifecontext
+          cargo build --release --locked -p lifecontext --bin lifecontext
           mkdir -p dist
-          cp target/release/lifecontext-mcp dist/lifecontext-mcp-linux-x86_64
           cp target/release/lifecontext dist/lifecontext-linux-x86_64
-          strip dist/lifecontext-mcp-linux-x86_64 dist/lifecontext-linux-x86_64
-          (cd dist && sha256sum lifecontext-mcp-linux-x86_64 lifecontext-linux-x86_64 > SHA256SUMS)
+          strip dist/lifecontext-linux-x86_64
+          (cd dist && sha256sum lifecontext-linux-x86_64 > SHA256SUMS)
 
-      - name: Upload release binaries
+      - name: Upload release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lifecontext-linux-x86_64

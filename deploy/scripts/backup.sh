@@ -12,7 +12,7 @@
 #     zero downtime and zero locks.
 #
 # IMPORTANT:
-#   - NEVER run this script concurrently with `lifecontext-mcp gc-blobs` (use separate systemd timers
+#   - NEVER run this script concurrently with `lifecontext gc-blobs` (use separate systemd timers
 #     or a shared flock file).
 #   - Do NOT back up `oauth_ed25519.pem` inside Postgres; if omitted from restore, `serve`
 #     auto-generates a fresh key on boot (users simply sign in once to refresh tokens).
@@ -27,7 +27,7 @@
 #   PGDATABASE              Default: context
 #   BACKUP_STAGING_DIR      Default: /var/backups/lifecontext
 #   BLOB_DIR                Default: /var/lib/lifecontext/blobs
-#   MCP_CONFIG_FILE         Default: /etc/lifecontext/mcp.toml
+#   CONFIG_FILE             Default: /etc/lifecontext/config.toml (deprecated alias: MCP_CONFIG_FILE)
 
 set -euo pipefail
 umask 0077
@@ -37,7 +37,7 @@ umask 0077
 PGDATABASE="${PGDATABASE:-context}"
 BACKUP_STAGING_DIR="${BACKUP_STAGING_DIR:-/var/backups/lifecontext}"
 BLOB_DIR="${BLOB_DIR:-/var/lib/lifecontext/blobs}"
-MCP_CONFIG_FILE="${MCP_CONFIG_FILE:-/etc/lifecontext/mcp.toml}"
+CONFIG_FILE="${CONFIG_FILE:-${MCP_CONFIG_FILE:-/etc/lifecontext/config.toml}}"
 
 mkdir -p "${BACKUP_STAGING_DIR}"
 
@@ -50,8 +50,8 @@ BACKUP_PATHS=("${BACKUP_STAGING_DIR}")
 if [[ -d "${BLOB_DIR}/sha256" ]]; then
   BACKUP_PATHS+=("${BLOB_DIR}/sha256")
 fi
-if [[ -f "${MCP_CONFIG_FILE}" ]]; then
-  BACKUP_PATHS+=("${MCP_CONFIG_FILE}")
+if [[ -f "${CONFIG_FILE}" ]]; then
+  BACKUP_PATHS+=("${CONFIG_FILE}")
 fi
 
 restic backup "${BACKUP_PATHS[@]}" \

@@ -30,10 +30,10 @@ ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 futures-util = "0.3"
 http = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
-lifecontext = { path = "crates/lifecontext" }
 lifecontext-console = { path = "crates/lifecontext-console" }
 lifecontext-core = { path = "crates/lifecontext-core" }
 lifecontext-files = { path = "crates/lifecontext-files" }
+lifecontext-mcp = { path = "crates/lifecontext-mcp" }
 lifecontext-oauth = { path = "crates/lifecontext-oauth" }
 lifecontext-sources = { path = "crates/lifecontext-sources" }
 mail-parser = "1"

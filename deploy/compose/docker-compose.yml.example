@@ -1,4 +1,4 @@
-# Ready-to-run Docker Compose stack for lifecontext (stock PostgreSQL 18 + lifecontext-mcp).
+# Ready-to-run Docker Compose stack for lifecontext (stock PostgreSQL 18 + lifecontext).
 #
 # Quick start (from the repo root, copy into `deploy/compose/` so the `../../` paths below resolve):
 #   cp deploy/compose/docker-compose.yml.example deploy/compose/docker-compose.yml
@@ -6,7 +6,7 @@
 #
 # 1. Copy server config, replace `*.example.com` values, and set `bind_addr = "0.0.0.0:8090"`
 #    for Docker bridge networking (the port mapping below keeps host exposure strictly loopback):
-#      cp ../config/mcp.minimal.toml.example ./mcp.toml
+#      cp ../config/config.minimal.toml.example ./config.toml
 #
 # 2. Create a small init script `./init-db.sh` (chmod +x) to install built-in extensions,
 #    transfer DB ownership to `context`, and set passwords on `context` & `lifecontext_mcp`:
@@ -32,14 +32,14 @@
 #      docker compose up -d postgres
 #      docker compose run --rm \
 #        -e DATABASE_URL="postgresql://context:<CONTEXT_OWNER_PASSWORD>@postgres:5432/context" \
-#        lifecontext-mcp migrate
+#        lifecontext migrate
 #      docker compose run --rm \
 #        -e DATABASE_URL="postgresql://context:<CONTEXT_OWNER_PASSWORD>@postgres:5432/context" \
-#        lifecontext-mcp bootstrap --username alice --public-base-url https://ctx.example.com
+#        lifecontext bootstrap --username alice --public-base-url https://ctx.example.com
 #
-# 5. Start `lifecontext-mcp` (auto-generates 0600 Ed25519 JWT signing key in `/var/lib/lifecontext` on first boot):
-#      docker compose up -d lifecontext-mcp
-#      docker compose exec lifecontext-mcp lifecontext-mcp doctor
+# 5. Start `lifecontext` (auto-generates 0600 Ed25519 JWT signing key in `/var/lib/lifecontext` on first boot):
+#      docker compose up -d lifecontext
+#      docker compose exec lifecontext lifecontext doctor
 #
 # 6. Open the printed one-time `/invite/<token>` URL in your browser to link your OIDC identity.
 #    Add household members anytime from Web Console `Settings -> People`.
@@ -67,29 +67,29 @@ services:
     networks:
       - internal
 
-  lifecontext-mcp:
+  lifecontext:
     build:
       context: ../..
       dockerfile: deploy/Dockerfile
-    image: lifecontext-mcp:latest
+    image: lifecontext:latest
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     # Bind host exposure strictly to loopback; terminate TLS with Caddy / Nginx / Traefik in front.
-    # Inside Docker bridge networking, set `bind_addr = "0.0.0.0:8090"` in `./mcp.toml`.
+    # Inside Docker bridge networking, set `bind_addr = "0.0.0.0:8090"` in `./config.toml`.
     ports:
       - "127.0.0.1:8090:8090"
     environment:
-      LIFECONTEXT_MCP_CONFIG: /etc/lifecontext/mcp.toml
+      LIFECONTEXT_CONFIG: /etc/lifecontext/config.toml
       LIFECONTEXT_DB_URL_FILE: /run/secrets/db_url
       # Uncomment for confidential OIDC providers (Authentik, Keycloak, Authelia):
       # LIFECONTEXT_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
-      # Uncomment only when `[sources] enabled = true` in mcp.toml (back up off-DB!):
+      # Uncomment only when `[sources] enabled = true` in config.toml (back up off-DB!):
       # LIFECONTEXT_SOURCES_KEY_FILE: /run/secrets/sources_key
-      RUST_LOG: info,lifecontext_mcp=info,sqlx=warn
+      RUST_LOG: info,lifecontext=info,sqlx=warn
     volumes:
-      - ./mcp.toml:/etc/lifecontext/mcp.toml:ro
+      - ./config.toml:/etc/lifecontext/config.toml:ro
       # Pre-initialized by `deploy/Dockerfile` with 65532:65532 (0700) for `blobs/` + `oauth_ed25519.pem`.
       - lifecontext_state:/var/lib/lifecontext
     secrets:

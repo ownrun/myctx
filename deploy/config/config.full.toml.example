@@ -1,11 +1,11 @@
-# Complete annotated reference configuration for `lifecontext-mcp` (`/etc/lifecontext/mcp.toml`).
+# Complete annotated reference configuration for `lifecontext` (`/etc/lifecontext/config.toml`).
 #
 # Every field below matches the defaults and validation rules in `crates/lifecontext-core/src/config.rs`
 # and is automatically validated by `cargo test`. For a shorter starter file, see
-# `deploy/config/mcp.minimal.toml.example`.
+# `deploy/config/config.minimal.toml.example`.
 #
 # Secrets are NEVER stored here; supply them via environment variables or `*_FILE` paths
-# (see `deploy/config/mcp.env.example`).
+# (see `deploy/config/lifecontext.env.example`).
 
 [server]
 # On a host, bind strictly to loopback ("127.0.0.1:8090") or a private mesh interface (e.g. "100.64.0.10:8090").
@@ -145,5 +145,5 @@ allowed_private_hosts = []
 
 [admin]
 # Set to false to disable `/api/admin/*` routes and hide `Settings -> People` in Web Console.
-# Operators can still manage users offline via `lifecontext-mcp users ...` as the `context` DB owner.
+# Operators can still manage users offline via `lifecontext users ...` as the `context` DB owner.
 web_ui_enabled = true

@@ -337,7 +337,7 @@ pub struct OidcDiscoveryDoc {
     pub authorization_response_iss_parameter_supported: Option<bool>,
 }
 
-/// Summary returned by `probe_oidc_discovery_and_jwks` for `lifecontext-mcp doctor`.
+/// Summary returned by `probe_oidc_discovery_and_jwks` for `lifecontext doctor`.
 #[derive(Debug, Clone)]
 pub struct OidcProbeSummary {
     pub issuer: String,

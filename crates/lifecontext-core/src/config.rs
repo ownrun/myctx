@@ -22,6 +22,71 @@ pub use crate::validated::{DbRole, Username};
 /// Default OIDC provider identifier used for single-provider `[auth.oidc]` and legacy `[auth].rauthy_*` configs.
 pub const DEFAULT_OIDC_PROVIDER_ID: &str = "default";
 
+/// Primary default configuration file path when `LIFECONTEXT_CONFIG` is unset.
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/lifecontext/config.toml";
+
+/// Deprecated fallback configuration file path used only when neither `LIFECONTEXT_CONFIG` nor
+/// `LIFECONTEXT_MCP_CONFIG` is set and `DEFAULT_CONFIG_PATH` does not exist.
+pub const LEGACY_CONFIG_PATH: &str = "/etc/lifecontext/mcp.toml";
+
+/// Resolve the active configuration file path with backwards-compatible fallback:
+/// 1. `LIFECONTEXT_CONFIG` (if set and non-empty).
+/// 2. `LIFECONTEXT_MCP_CONFIG` (deprecated; emits a `tracing::warn!` deprecation notice).
+/// 3. `/etc/lifecontext/config.toml` (primary default).
+/// 4. `/etc/lifecontext/mcp.toml` (deprecated fallback when primary default does not exist while
+///    the legacy path exists; emits a `tracing::warn!` deprecation notice).
+pub fn resolve_config_path() -> String {
+    let (path, deprecation_warning) = resolve_config_path_with(
+        |var| std::env::var(var).ok(),
+        |p| p.exists(),
+        DEFAULT_CONFIG_PATH,
+        LEGACY_CONFIG_PATH,
+    );
+    if let Some(warning) = deprecation_warning {
+        tracing::warn!("{warning}");
+    }
+    path
+}
+
+fn resolve_config_path_with<F, E>(
+    lookup_var: F,
+    path_exists: E,
+    default_path: &str,
+    legacy_path: &str,
+) -> (String, Option<String>)
+where
+    F: Fn(&str) -> Option<String>,
+    E: Fn(&Path) -> bool,
+{
+    if let Some(val) = lookup_var("LIFECONTEXT_CONFIG") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return (trimmed.to_string(), None);
+        }
+    }
+    if let Some(val) = lookup_var("LIFECONTEXT_MCP_CONFIG") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return (
+                trimmed.to_string(),
+                Some(
+                    "LIFECONTEXT_MCP_CONFIG is deprecated; set LIFECONTEXT_CONFIG instead"
+                        .to_string(),
+                ),
+            );
+        }
+    }
+    if !path_exists(Path::new(default_path)) && path_exists(Path::new(legacy_path)) {
+        return (
+            legacy_path.to_string(),
+            Some(format!(
+                "default config path {legacy_path} is deprecated; move it to {default_path}"
+            )),
+        );
+    }
+    (default_path.to_string(), None)
+}
+
 /// Secrets loaded strictly from environment variables or `*_FILE` paths (never from TOML).
 #[derive(Clone)]
 pub struct RuntimeSecrets {
@@ -301,7 +366,7 @@ impl ServerConfig {
 }
 
 /// Built-in browser origins allowed for `/mcp` CORS and `rmcp` Origin validation when
-/// `auth.allowed_origins` is omitted from `mcp.toml`.
+/// `auth.allowed_origins` is omitted from `config.toml`.
 pub const DEFAULT_ALLOWED_ORIGINS: &[&str] = &[
     "https://claude.ai",
     "https://claude.com",
@@ -1016,18 +1081,18 @@ impl Config {
         Self::load_from_env_with_keygen(false)
     }
 
-    /// Load `mcp.toml` FIRST (so `server.state_dir` is known), then load runtime secrets.
+    /// Load `config.toml` FIRST (so `server.state_dir` is known), then load runtime secrets.
     /// When `LIFECONTEXT_OAUTH_SIGNING_KEY(_FILE)` is unset:
     /// - `allow_autogenerate = true` (`serve`): atomically generates and persists a `0600` PKCS#8
     ///   Ed25519 signing key at `<state_dir>/oauth_ed25519.pem` if absent.
     /// - `allow_autogenerate = false` (`doctor` / read-only CLIs): reads an existing key if present
     ///   or reports a clear error without touching disk.
     pub fn load_from_env_with_keygen(allow_autogenerate: bool) -> Result<Self> {
-        let config_path = std::env::var("LIFECONTEXT_MCP_CONFIG")
-            .unwrap_or_else(|_| "/etc/lifecontext/mcp.toml".to_string());
+        let config_path = resolve_config_path();
         let toml_str = fs::read_to_string(&config_path)
             .with_context(|| format!("failed to read config file {config_path}"))?;
-        let mut raw: RawConfig = toml::from_str(&toml_str).context("failed to parse mcp.toml")?;
+        let mut raw: RawConfig = toml::from_str(&toml_str)
+            .with_context(|| format!("failed to parse config file {config_path}"))?;
         if let Ok(state_dir) = std::env::var("LIFECONTEXT_STATE_DIR")
             && !state_dir.trim().is_empty()
         {
@@ -1043,7 +1108,7 @@ impl Config {
     }
 
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
-        let raw: RawConfig = toml::from_str(toml_str).context("failed to parse mcp.toml")?;
+        let raw: RawConfig = toml::from_str(toml_str).context("failed to parse config.toml")?;
         Self::from_raw_and_secrets(raw, secrets)
     }
 
@@ -1687,7 +1752,7 @@ pub fn resolve_or_generate_signing_key(
 
     if !allow_autogenerate {
         bail!(
-            "OAuth signing key not found at {} (and neither LIFECONTEXT_OAUTH_SIGNING_KEY_FILE nor LIFECONTEXT_OAUTH_SIGNING_KEY is set). Start `lifecontext-mcp serve` once to auto-generate it, or provide LIFECONTEXT_OAUTH_SIGNING_KEY_FILE.",
+            "OAuth signing key not found at {} (and neither LIFECONTEXT_OAUTH_SIGNING_KEY_FILE nor LIFECONTEXT_OAUTH_SIGNING_KEY is set). Start `lifecontext serve` once to auto-generate it, or provide LIFECONTEXT_OAUTH_SIGNING_KEY_FILE.",
             key_path.display()
         );
     }
@@ -2319,12 +2384,13 @@ blob_dir = "{}"
     fn deploy_config_examples_parse_and_validate() -> anyhow::Result<()> {
         let deploy_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
 
-        let minimal_toml = fs::read_to_string(deploy_dir.join("config/mcp.minimal.toml.example"))?;
+        let minimal_toml =
+            fs::read_to_string(deploy_dir.join("config/config.minimal.toml.example"))?;
         let minimal = Config::from_toml_and_secrets(&minimal_toml, minimal_secrets())?;
         assert_eq!(minimal.server.public_base_url, "https://ctx.example.com");
         assert!(minimal.auth.dcr_enabled);
 
-        let full_toml = fs::read_to_string(deploy_dir.join("config/mcp.full.toml.example"))?;
+        let full_toml = fs::read_to_string(deploy_dir.join("config/config.full.toml.example"))?;
         let full = Config::from_toml_and_secrets(&full_toml, minimal_secrets())?;
         assert_eq!(full.server.public_base_url, "https://ctx.example.com");
         assert_eq!(full.auth.clients.len(), 2);
@@ -2886,6 +2952,73 @@ client_id = "pocket-client"
                 .is_none()
         );
         assert!(multi_cfg.secrets.oidc_client_secret("pocketid").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn config_path_resolution_precedence_and_legacy_fallback() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("lc-cfg-path-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&dir)?;
+        let primary = dir.join("config.toml");
+        let legacy = dir.join("mcp.toml");
+        let primary_str = primary.to_string_lossy().to_string();
+        let legacy_str = legacy.to_string_lossy().to_string();
+
+        // 1. LIFECONTEXT_CONFIG takes precedence over LIFECONTEXT_MCP_CONFIG with no deprecation warning.
+        let (path, warn) = resolve_config_path_with(
+            |k| match k {
+                "LIFECONTEXT_CONFIG" => Some("  /custom/config.toml  ".to_string()),
+                "LIFECONTEXT_MCP_CONFIG" => Some("/custom/legacy.toml".to_string()),
+                _ => None,
+            },
+            |p| p.exists(),
+            &primary_str,
+            &legacy_str,
+        );
+        assert_eq!(path, "/custom/config.toml");
+        assert!(warn.is_none());
+
+        // 2. Empty/whitespace LIFECONTEXT_CONFIG falls back to LIFECONTEXT_MCP_CONFIG with deprecation warning.
+        let (path, warn) = resolve_config_path_with(
+            |k| match k {
+                "LIFECONTEXT_CONFIG" => Some("   ".to_string()),
+                "LIFECONTEXT_MCP_CONFIG" => Some("/custom/mcp.toml".to_string()),
+                _ => None,
+            },
+            |p| p.exists(),
+            &primary_str,
+            &legacy_str,
+        );
+        assert_eq!(path, "/custom/mcp.toml");
+        assert!(
+            warn.as_deref()
+                .is_some_and(|w| w.contains("LIFECONTEXT_MCP_CONFIG") && w.contains("deprecated"))
+        );
+
+        // 3. Neither env var set and neither default file exists -> primary default, no warning.
+        let (path, warn) =
+            resolve_config_path_with(|_| None, |p| p.exists(), &primary_str, &legacy_str);
+        assert_eq!(path, primary_str);
+        assert!(warn.is_none());
+
+        // 4. Neither env var set; primary absent, legacy exists -> falls back to legacy with warning.
+        fs::write(&legacy, "# legacy")?;
+        let (path, warn) =
+            resolve_config_path_with(|_| None, |p| p.exists(), &primary_str, &legacy_str);
+        assert_eq!(path, legacy_str);
+        assert!(
+            warn.as_deref()
+                .is_some_and(|w| w.contains(&legacy_str) && w.contains("deprecated"))
+        );
+
+        // 5. Neither env var set; both primary and legacy exist -> primary wins without warning.
+        fs::write(&primary, "# primary")?;
+        let (path, warn) =
+            resolve_config_path_with(|_| None, |p| p.exists(), &primary_str, &legacy_str);
+        assert_eq!(path, primary_str);
+        assert!(warn.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }

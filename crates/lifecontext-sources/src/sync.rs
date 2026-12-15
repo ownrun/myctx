@@ -505,7 +505,7 @@ impl Drop for InFlightGuard<'_> {
 }
 
 /// Cross-process PostgreSQL session advisory lock guard preventing races between
-/// `lifecontext-mcp serve` and `lifecontext-mcp sync-sources` for the same source.
+/// `lifecontext serve` and `lifecontext sync-sources` for the same source.
 struct PgAdvisoryLockGuard {
     conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
     key: i64,
@@ -1056,7 +1056,7 @@ impl SourceSyncEngine {
         self.wake.notify_one();
     }
 
-    /// Background polling loop spawned by `lifecontext-mcp serve` when `sources.enabled = true`.
+    /// Background polling loop spawned by `lifecontext serve` when `sources.enabled = true`.
     pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let tick = Duration::from_secs(self.config.sources.poll_tick_secs);
         tracing::info!(
@@ -1158,7 +1158,7 @@ impl SourceSyncEngine {
         Ok(outcomes)
     }
 
-    /// Sync all enabled sources (used by `lifecontext-mcp sync-sources`).
+    /// Sync all enabled sources (used by `lifecontext sync-sources`).
     pub async fn sync_all_enabled(
         &self,
         owner_filter: Option<UserId>,

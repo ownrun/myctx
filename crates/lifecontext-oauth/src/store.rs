@@ -370,7 +370,7 @@ pub async fn revoke_token_by_value(
     Ok(revoked)
 }
 
-/// Revoke all active refresh tokens for a user UUID (`lifecontext-mcp revoke --user`).
+/// Revoke all active refresh tokens for a user UUID (`lifecontext revoke --user`).
 pub async fn revoke_user_tokens(pool: &PgPool, user_id: UserId) -> Result<u64, AppError> {
     let (_, tokens) = revoke_all_user_session_families(pool, user_id, "", None).await?;
     Ok(tokens)
@@ -547,7 +547,7 @@ pub async fn revoke_all_user_session_families(
     Ok((families, tokens))
 }
 
-/// Revoke all active refresh tokens across all users (`lifecontext-mcp revoke --all`).
+/// Revoke all active refresh tokens across all users (`lifecontext revoke --all`).
 pub async fn revoke_all_tokens(pool: &PgPool) -> Result<u64, AppError> {
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
     let family_ids: Vec<Uuid> = sqlx::query_scalar(

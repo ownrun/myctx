@@ -1,7 +1,7 @@
-# Multi-provider OIDC + per-provider JIT auto-registration example for `lifecontext-mcp`.
+# Multi-provider OIDC + per-provider JIT auto-registration example for `lifecontext`.
 #
-# Copy to `/etc/lifecontext/mcp.toml` and replace `*.example.com` values.
-# Client secrets are NEVER placed in TOML; supply per-provider secrets in `/etc/lifecontext/mcp.env`:
+# Copy to `/etc/lifecontext/config.toml` and replace `*.example.com` values.
+# Client secrets are NEVER placed in TOML; supply per-provider secrets in `/etc/lifecontext/lifecontext.env`:
 #   LIFECONTEXT_OIDC_CLIENT_SECRET_GOOGLE_FILE=/etc/lifecontext/oidc_secret_google
 #   LIFECONTEXT_OIDC_CLIENT_SECRET_POCKETID_FILE=/etc/lifecontext/oidc_secret_pocketid
 # (or set `client_secret_env` on a provider to choose a custom env var name).

@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::db::DbPools;
 use crate::oauth::probe_oidc_provider_discovery_and_jwks;
 
-/// Outcome of one diagnostic check in `lifecontext-mcp doctor`.
+/// Outcome of one diagnostic check in `lifecontext doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorCheck {
     pub index: u8,
@@ -18,7 +18,7 @@ pub struct DoctorCheck {
     pub detail: String,
 }
 
-/// Complete 5-point diagnostic report returned by `lifecontext-mcp doctor`.
+/// Complete 5-point diagnostic report returned by `lifecontext doctor`.
 #[derive(Debug, Clone)]
 pub struct DoctorReport {
     pub checks: Vec<DoctorCheck>,
@@ -47,7 +47,7 @@ impl DoctorReport {
     }
 }
 
-/// Run the full 5-point `lifecontext-mcp doctor` suite from environment configuration.
+/// Run the full 5-point `lifecontext doctor` suite from environment configuration.
 /// Strictly read-only: never auto-generates signing keys or writes to `server.state_dir`.
 pub async fn run_doctor() -> DoctorReport {
     let config = match Config::load_from_env_with_keygen(false) {
@@ -196,7 +196,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
         let users = check_res?;
         let usernames: Vec<&str> = users.iter().map(|u| u.username.as_str()).collect();
         let users_summary = if usernames.is_empty() {
-            "0 enabled users in mcp.users_ro (run `lifecontext-mcp bootstrap --username <name>` before first login)".to_string()
+            "0 enabled users in mcp.users_ro (run `lifecontext bootstrap --username <name>` before first login)".to_string()
         } else {
             format!(
                 "{} enabled user(s) in mcp.users_ro: [{}]",
