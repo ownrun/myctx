@@ -130,6 +130,17 @@ pub trait PaperlessTransport: Send + Sync {
 #[derive(Debug, Default)]
 pub struct LivePaperlessTransport;
 
+async fn build_paperless_session(
+    cfg: &PaperlessSourceConfig,
+    creds: &PaperlessCredentials,
+    allowed_private_hosts: &[String],
+) -> Result<(String, reqwest::Client, HeaderValue), AppError> {
+    let base = validate_and_normalize_base_url(&cfg.base_url)?;
+    let client = build_pinned_client(&base, allowed_private_hosts).await?;
+    let auth = build_auth_header(creds)?;
+    Ok((base, client, auth))
+}
+
 impl PaperlessTransport for LivePaperlessTransport {
     fn test_connection<'a>(
         &'a self,
@@ -138,9 +149,8 @@ impl PaperlessTransport for LivePaperlessTransport {
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessTestResult, AppError>> {
         Box::pin(async move {
-            let base = validate_and_normalize_base_url(&cfg.base_url)?;
-            let client = build_pinned_client(&base, allowed_private_hosts).await?;
-            let auth = build_auth_header(creds)?;
+            let (base, client, auth) =
+                build_paperless_session(cfg, creds, allowed_private_hosts).await?;
 
             let docs_url = format!("{base}/api/documents/?page_size=1");
             let docs_bytes = fetch_json_bytes(&client, &docs_url, &auth).await?;
@@ -174,9 +184,8 @@ impl PaperlessTransport for LivePaperlessTransport {
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessListResult, AppError>> {
         Box::pin(async move {
-            let base = validate_and_normalize_base_url(&cfg.base_url)?;
-            let client = build_pinned_client(&base, allowed_private_hosts).await?;
-            let auth = build_auth_header(creds)?;
+            let (base, client, auth) =
+                build_paperless_session(cfg, creds, allowed_private_hosts).await?;
             let bounded_limit = limit.clamp(1, MAX_PAPERLESS_LIST_LIMIT);
 
             let (tags_res, corr_res, types_res) = tokio::join!(
@@ -194,6 +203,12 @@ impl PaperlessTransport for LivePaperlessTransport {
             };
             let corr_map = corr_res.unwrap_or_default();
             let types_map = types_res.unwrap_or_default();
+            let wanted_tags: BTreeSet<String> = cfg
+                .include_tags
+                .iter()
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect();
 
             let mut url = Url::parse(&format!("{base}/api/documents/")).map_err(|_| {
                 AppError::BadRequest("Invalid Paperless-ngx server URL.".to_string())
@@ -206,15 +221,9 @@ impl PaperlessTransport for LivePaperlessTransport {
                     pairs.append_pair("query", q);
                 }
                 if !cfg.include_tags.is_empty() {
-                    let wanted: BTreeSet<String> = cfg
-                        .include_tags
-                        .iter()
-                        .map(|t| t.trim().to_lowercase())
-                        .filter(|t| !t.is_empty())
-                        .collect();
                     let mut matching_ids: Vec<u64> = tags_map
                         .iter()
-                        .filter(|(_, name)| wanted.contains(&name.trim().to_lowercase()))
+                        .filter(|(_, name)| wanted_tags.contains(&name.trim().to_lowercase()))
                         .map(|(&id, _)| id)
                         .collect();
                     matching_ids.sort_unstable();
@@ -241,13 +250,6 @@ impl PaperlessTransport for LivePaperlessTransport {
                         "Paperless-ngx returned an unexpected documents list response.".to_string(),
                     )
                 })?;
-
-            let wanted_tags: BTreeSet<String> = cfg
-                .include_tags
-                .iter()
-                .map(|t| t.trim().to_lowercase())
-                .filter(|t| !t.is_empty())
-                .collect();
 
             let mut documents = Vec::with_capacity(page.results.len());
             for raw in page.results {
@@ -281,9 +283,8 @@ impl PaperlessTransport for LivePaperlessTransport {
     ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, AppError>> {
         Box::pin(async move {
             validate_paperless_doc_id(doc_id)?;
-            let base = validate_and_normalize_base_url(&cfg.base_url)?;
-            let client = build_pinned_client(&base, allowed_private_hosts).await?;
-            let auth = build_auth_header(creds)?;
+            let (base, client, auth) =
+                build_paperless_session(cfg, creds, allowed_private_hosts).await?;
 
             let doc_url = format!("{base}/api/documents/{doc_id}/");
             let (doc_bytes_res, tags_res, corr_res, types_res) = tokio::join!(
@@ -317,9 +318,8 @@ impl PaperlessTransport for LivePaperlessTransport {
     ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, AppError>> {
         Box::pin(async move {
             validate_paperless_doc_id(doc_id)?;
-            let base = validate_and_normalize_base_url(&cfg.base_url)?;
-            let client = build_pinned_client(&base, allowed_private_hosts).await?;
-            let auth = build_auth_header(creds)?;
+            let (base, client, auth) =
+                build_paperless_session(cfg, creds, allowed_private_hosts).await?;
 
             let url = format!("{base}/api/documents/{doc_id}/download/");
             let resp = client

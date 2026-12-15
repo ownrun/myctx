@@ -242,7 +242,7 @@ impl ImapTransport for LiveImapTransport {
             .await
             .context("IMAP LIST timed out")??;
 
-            let _ = timeout(Duration::from_secs(5), session.logout()).await;
+            logout_best_effort(&mut session).await;
 
             let mut folders: Vec<String> =
                 names.into_iter().map(|n| n.name().to_string()).collect();
@@ -280,7 +280,7 @@ impl ImapTransport for LiveImapTransport {
             };
 
             if mailbox.exists == 0 {
-                let _ = timeout(Duration::from_secs(5), session.logout()).await;
+                logout_best_effort(&mut session).await;
                 return Ok(FolderFetchResult {
                     uidvalidity,
                     highest_seen_uid: prev_last_uid,
@@ -323,36 +323,19 @@ impl ImapTransport for LiveImapTransport {
                     );
                     break;
                 }
-                let seq_set = chunk
-                    .iter()
-                    .map(|u| u.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let seq_set = format_uid_seq_set(chunk);
                 let max_responses_per_batch = chunk.len().saturating_mul(2).saturating_add(16);
 
                 // 1. Check RFC822.SIZE first so oversized messages are skipped without buffering them.
-                let size_fetches: Vec<async_imap::types::Fetch> = timeout(IMAP_OP_TIMEOUT, async {
-                    let mut size_stream = session
-                        .uid_fetch(&seq_set, "(UID RFC822.SIZE)")
-                        .await
-                        .with_context(|| format!("IMAP size check in {folder:?} failed"))?;
-                    let mut collected = Vec::with_capacity(chunk.len());
-                    while let Some(item) = size_stream
-                        .try_next()
-                        .await
-                        .context("failed reading IMAP RFC822.SIZE response")?
-                    {
-                        if collected.len() >= max_responses_per_batch {
-                            bail!(
-                                "IMAP RFC822.SIZE returned excessive responses (>{max_responses_per_batch})"
-                            );
-                        }
-                        collected.push(item);
-                    }
-                    Ok::<_, anyhow::Error>(collected)
-                })
-                .await
-                .with_context(|| format!("IMAP size check in {folder:?} timed out"))??;
+                let size_fetches = uid_fetch_bounded(
+                    &mut session,
+                    &seq_set,
+                    "(UID RFC822.SIZE)",
+                    chunk.len(),
+                    max_responses_per_batch,
+                    &format!("IMAP size check in {folder:?}"),
+                )
+                .await?;
 
                 let mut seen_size_uids = HashSet::with_capacity(chunk.len());
                 let mut oversized_uids = HashSet::new();
@@ -386,40 +369,18 @@ impl ImapTransport for LiveImapTransport {
 
                 if !fetchable_uids.is_empty() {
                     let fetchable_set: HashSet<u32> = fetchable_uids.iter().copied().collect();
-                    let body_seq = fetchable_uids
-                        .iter()
-                        .map(|u| u.to_string())
-                        .collect::<Vec<_>>()
-                        .join(",");
+                    let body_seq = format_uid_seq_set(&fetchable_uids);
 
                     // 2. Fetch full RFC822 bytes with BODY.PEEK[] (non-mutating, bounded).
-                    let body_fetches: Vec<async_imap::types::Fetch> =
-                        timeout(IMAP_OP_TIMEOUT, async {
-                            let mut body_stream = session
-                                .uid_fetch(&body_seq, "(UID BODY.PEEK[])")
-                                .await
-                                .with_context(|| {
-                                    format!("IMAP BODY.PEEK[] fetch in {folder:?} failed")
-                                })?;
-                            let mut collected = Vec::with_capacity(fetchable_uids.len());
-                            while let Some(item) = body_stream
-                                .try_next()
-                                .await
-                                .context("failed reading IMAP message bodies")?
-                            {
-                                if collected.len() >= max_responses_per_batch {
-                                    bail!(
-                                        "IMAP BODY.PEEK[] returned excessive responses (>{max_responses_per_batch})"
-                                    );
-                                }
-                                collected.push(item);
-                            }
-                            Ok::<_, anyhow::Error>(collected)
-                        })
-                        .await
-                        .with_context(|| {
-                            format!("IMAP BODY.PEEK[] fetch in {folder:?} timed out")
-                        })??;
+                    let body_fetches = uid_fetch_bounded(
+                        &mut session,
+                        &body_seq,
+                        "(UID BODY.PEEK[])",
+                        fetchable_uids.len(),
+                        max_responses_per_batch,
+                        &format!("IMAP BODY.PEEK[] fetch in {folder:?}"),
+                    )
+                    .await?;
 
                     for f in body_fetches {
                         let Some(uid) = f.uid else { continue };
@@ -462,7 +423,7 @@ impl ImapTransport for LiveImapTransport {
             }
 
             messages.sort_by_key(|m| m.uid);
-            let _ = timeout(Duration::from_secs(5), session.logout()).await;
+            logout_best_effort(&mut session).await;
 
             Ok(FolderFetchResult {
                 uidvalidity,
@@ -493,11 +454,7 @@ impl ImapTransport for LiveImapTransport {
                 let _ = build_imap_search_query(req, false)?;
             }
 
-            let mut session = connect_and_login(cfg, creds, allowed_private_hosts)
-                .await
-                .map_err(|e| {
-                    AppError::ServiceUnavailable(format!("IMAP connection failed: {e}"))
-                })?;
+            let mut session = connect_and_login_app(cfg, creds, allowed_private_hosts).await?;
 
             let supports_utf8_literal = if has_non_ascii {
                 let caps = timeout(IMAP_OP_TIMEOUT, session.capabilities())
@@ -514,18 +471,11 @@ impl ImapTransport for LiveImapTransport {
             let search_query = build_imap_search_query(req, supports_utf8_literal)?;
 
             // Read-only EXAMINE: never mutates \Seen flags in the user's mailbox.
-            let mailbox = timeout(IMAP_OP_TIMEOUT, session.examine(&folder))
-                .await
-                .map_err(|_| {
-                    AppError::ServiceUnavailable(format!("IMAP EXAMINE {folder:?} timed out."))
-                })?
-                .map_err(|e| {
-                    AppError::BadRequest(format!("Unable to open IMAP folder {folder:?}: {e}"))
-                })?;
+            let mailbox = examine_folder_app(&mut session, &folder).await?;
 
             let uidvalidity = mailbox.uid_validity.unwrap_or(0);
             if mailbox.exists == 0 {
-                let _ = timeout(Duration::from_secs(5), session.logout()).await;
+                logout_best_effort(&mut session).await;
                 return Ok(ImapSearchResult {
                     folder,
                     uidvalidity,
@@ -548,7 +498,7 @@ impl ImapTransport for LiveImapTransport {
             matched_uids.truncate(limit);
 
             if matched_uids.is_empty() {
-                let _ = timeout(Duration::from_secs(5), session.logout()).await;
+                logout_best_effort(&mut session).await;
                 return Ok(ImapSearchResult {
                     folder,
                     uidvalidity,
@@ -558,36 +508,20 @@ impl ImapTransport for LiveImapTransport {
             }
 
             let wanted_set: HashSet<u32> = matched_uids.iter().copied().collect();
-            let seq_set = matched_uids
-                .iter()
-                .map(|u| u.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
+            let seq_set = format_uid_seq_set(&matched_uids);
             let max_responses = matched_uids.len().saturating_mul(2).saturating_add(16);
 
-            let fetches: Vec<async_imap::types::Fetch> = timeout(IMAP_OP_TIMEOUT, async {
-                let mut stream = session
-                    .uid_fetch(&seq_set, "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])")
-                    .await
-                    .with_context(|| format!("IMAP header fetch in {folder:?} failed"))?;
-                let mut collected = Vec::with_capacity(matched_uids.len());
-                while let Some(item) = stream
-                    .try_next()
-                    .await
-                    .context("failed reading IMAP header fetch response")?
-                {
-                    if collected.len() >= max_responses {
-                        bail!("IMAP header fetch returned excessive responses (>{max_responses})");
-                    }
-                    collected.push(item);
-                }
-                Ok::<_, anyhow::Error>(collected)
-            })
-            .await
-            .map_err(|_| AppError::ServiceUnavailable("IMAP header fetch timed out.".into()))?
-            .map_err(|e| AppError::ServiceUnavailable(format!("IMAP header fetch failed: {e}")))?;
+            let fetches = uid_fetch_bounded_app(
+                &mut session,
+                &seq_set,
+                "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])",
+                matched_uids.len(),
+                max_responses,
+                "IMAP header fetch",
+            )
+            .await?;
 
-            let _ = timeout(Duration::from_secs(5), session.logout()).await;
+            logout_best_effort(&mut session).await;
 
             let mut seen_uids = HashSet::with_capacity(matched_uids.len());
             let mut hits = Vec::with_capacity(matched_uids.len());
@@ -642,134 +576,24 @@ impl ImapTransport for LiveImapTransport {
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, AppError>> {
         Box::pin(async move {
-            let folder = normalize_imap_folder(folder)?;
-            if uid == 0 {
-                return Err(AppError::BadRequest(
-                    "IMAP message UID must be >= 1.".into(),
-                ));
-            }
-            if expected_uidvalidity == 0 {
-                return Err(AppError::BadRequest(
-                    "IMAP uidvalidity must be >= 1 (pass the uidvalidity returned by search_emails)."
-                        .into(),
-                ));
-            }
-
-            let mut session = connect_and_login(cfg, creds, allowed_private_hosts)
-                .await
-                .map_err(|e| {
-                    AppError::ServiceUnavailable(format!("IMAP connection failed: {e}"))
-                })?;
-
-            // Read-only EXAMINE: never mutates \Seen flags.
-            let mailbox = timeout(IMAP_OP_TIMEOUT, session.examine(&folder))
-                .await
-                .map_err(|_| {
-                    AppError::ServiceUnavailable(format!("IMAP EXAMINE {folder:?} timed out."))
-                })?
-                .map_err(|e| {
-                    AppError::BadRequest(format!("Unable to open IMAP folder {folder:?}: {e}"))
-                })?;
-
-            let actual_uidvalidity = mailbox.uid_validity.unwrap_or(0);
-            if let Err(err) = verify_uidvalidity(&folder, expected_uidvalidity, actual_uidvalidity)
-            {
-                let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                return Err(err);
-            }
-
-            let uid_str = uid.to_string();
-
-            // 1. Check RFC822.SIZE first so oversized messages are rejected without buffering.
-            let size_fetches: Vec<async_imap::types::Fetch> = timeout(IMAP_OP_TIMEOUT, async {
-                let mut stream = session
-                    .uid_fetch(&uid_str, "(UID RFC822.SIZE)")
-                    .await
-                    .with_context(|| format!("IMAP size check for UID {uid} failed"))?;
-                let mut collected = Vec::with_capacity(2);
-                while let Some(item) = stream
-                    .try_next()
-                    .await
-                    .context("failed reading IMAP RFC822.SIZE response")?
-                {
-                    if collected.len() >= 8 {
-                        bail!("IMAP RFC822.SIZE returned excessive responses");
-                    }
-                    collected.push(item);
-                }
-                Ok::<_, anyhow::Error>(collected)
-            })
-            .await
-            .map_err(|_| AppError::ServiceUnavailable("IMAP size check timed out.".into()))?
-            .map_err(|e| AppError::ServiceUnavailable(format!("IMAP size check failed: {e}")))?;
-
-            let Some(declared_size) = size_fetches
-                .into_iter()
-                .find(|f| f.uid == Some(uid))
-                .and_then(|f| f.size)
-            else {
-                let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                return Err(AppError::NotFound(format!(
-                    "Email UID {uid} was not found in folder {folder:?}."
-                )));
-            };
-
-            if (declared_size as usize) > max_message_bytes {
-                let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                return Err(AppError::PayloadTooLarge(format!(
-                    "Email UID {uid} ({declared_size} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes)."
-                )));
-            }
-
-            // 2. Fetch full RFC 5322 bytes with BODY.PEEK[] (non-mutating).
-            let body_fetches: Vec<async_imap::types::Fetch> = timeout(IMAP_OP_TIMEOUT, async {
-                let mut stream = session
-                    .uid_fetch(&uid_str, "(UID BODY.PEEK[])")
-                    .await
-                    .with_context(|| format!("IMAP BODY.PEEK[] fetch for UID {uid} failed"))?;
-                let mut collected = Vec::with_capacity(2);
-                while let Some(item) = stream
-                    .try_next()
-                    .await
-                    .context("failed reading IMAP BODY.PEEK[] response")?
-                {
-                    if collected.len() >= 8 {
-                        bail!("IMAP BODY.PEEK[] returned excessive responses");
-                    }
-                    collected.push(item);
-                }
-                Ok::<_, anyhow::Error>(collected)
-            })
-            .await
-            .map_err(|_| AppError::ServiceUnavailable("IMAP message fetch timed out.".into()))?
-            .map_err(|e| AppError::ServiceUnavailable(format!("IMAP message fetch failed: {e}")))?;
-
-            let _ = timeout(Duration::from_secs(5), session.logout()).await;
-
-            let Some(raw) = body_fetches
-                .into_iter()
-                .find(|f| f.uid == Some(uid))
-                .and_then(|f| f.body().map(|b| b.to_vec()))
-            else {
-                return Err(AppError::NotFound(format!(
-                    "Email UID {uid} body was not returned by IMAP server."
-                )));
-            };
-
-            if raw.len() > max_message_bytes {
-                return Err(AppError::PayloadTooLarge(format!(
-                    "Email UID {uid} ({} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes).",
-                    raw.len()
-                )));
-            }
-
-            let size_bytes = raw.len();
-            Ok(FetchedSingleMessage {
-                folder,
+            let req = [ImapMessageFetchRef {
+                folder: folder.to_string(),
                 uid,
-                uidvalidity: actual_uidvalidity,
-                size_bytes,
-                raw_rfc822: raw,
+                uidvalidity: expected_uidvalidity,
+            }];
+            let mut fetched = fetch_messages_by_uid_inner(
+                cfg,
+                creds,
+                &req,
+                max_message_bytes,
+                allowed_private_hosts,
+                false,
+            )
+            .await?;
+            fetched.pop().ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "Email UID {uid} body was not returned by IMAP server."
+                ))
             })
         })
     }
@@ -783,226 +607,282 @@ impl ImapTransport for LiveImapTransport {
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, AppError>> {
         Box::pin(async move {
-            if refs.is_empty() {
-                return Ok(Vec::new());
-            }
-
-            // Pre-validate and group by `(folder, expected_uidvalidity)` in deterministic order.
-            let mut groups: Vec<(String, u32, Vec<u32>)> = Vec::new();
-            for r in refs {
-                let folder = normalize_imap_folder(&r.folder)?;
-                if r.uid == 0 {
-                    return Err(AppError::BadRequest(
-                        "IMAP message UID must be >= 1.".into(),
-                    ));
-                }
-                if r.uidvalidity == 0 {
-                    return Err(AppError::BadRequest(
-                        "IMAP uidvalidity must be >= 1 (pass the uidvalidity returned by search_emails)."
-                            .into(),
-                    ));
-                }
-                if let Some((_, _, uids)) = groups
-                    .iter_mut()
-                    .find(|(f, uv, _)| *f == folder && *uv == r.uidvalidity)
-                {
-                    if !uids.contains(&r.uid) {
-                        uids.push(r.uid);
-                    }
-                } else {
-                    groups.push((folder, r.uidvalidity, vec![r.uid]));
-                }
-            }
-
-            let mut session = connect_and_login(cfg, creds, allowed_private_hosts)
-                .await
-                .map_err(|e| {
-                    AppError::ServiceUnavailable(format!("IMAP connection failed: {e}"))
-                })?;
-
-            let mut results = Vec::with_capacity(refs.len());
-            let mut total_bytes: usize = 0;
-
-            for (folder, expected_uidvalidity, uids) in groups {
-                let mailbox = match timeout(IMAP_OP_TIMEOUT, session.examine(&folder)).await {
-                    Ok(Ok(mb)) => mb,
-                    Ok(Err(e)) => {
-                        let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                        return Err(AppError::BadRequest(format!(
-                            "Unable to open IMAP folder {folder:?}: {e}"
-                        )));
-                    }
-                    Err(_) => {
-                        let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                        return Err(AppError::ServiceUnavailable(format!(
-                            "IMAP EXAMINE {folder:?} timed out."
-                        )));
-                    }
-                };
-
-                let actual_uidvalidity = mailbox.uid_validity.unwrap_or(0);
-                if let Err(err) =
-                    verify_uidvalidity(&folder, expected_uidvalidity, actual_uidvalidity)
-                {
-                    let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                    return Err(err);
-                }
-
-                for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
-                    let seq_set = chunk
-                        .iter()
-                        .map(|u| u.to_string())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let wanted: HashSet<u32> = chunk.iter().copied().collect();
-                    let max_responses = chunk.len().saturating_mul(2).saturating_add(16);
-
-                    // 1. Check RFC822.SIZE before buffering message bodies.
-                    let size_fetches: Vec<async_imap::types::Fetch> =
-                        match timeout(IMAP_OP_TIMEOUT, async {
-                            let mut stream = session
-                                .uid_fetch(&seq_set, "(UID RFC822.SIZE)")
-                                .await
-                                .with_context(|| format!("IMAP size check in {folder:?} failed"))?;
-                            let mut collected = Vec::with_capacity(chunk.len());
-                            while let Some(item) = stream
-                                .try_next()
-                                .await
-                                .context("failed reading IMAP RFC822.SIZE response")?
-                            {
-                                if collected.len() >= max_responses {
-                                    bail!("IMAP RFC822.SIZE returned excessive responses");
-                                }
-                                collected.push(item);
-                            }
-                            Ok::<_, anyhow::Error>(collected)
-                        })
-                        .await
-                        {
-                            Ok(Ok(v)) => v,
-                            Ok(Err(e)) => {
-                                let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                                return Err(AppError::ServiceUnavailable(format!(
-                                    "IMAP size check failed: {e}"
-                                )));
-                            }
-                            Err(_) => {
-                                let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                                return Err(AppError::ServiceUnavailable(
-                                    "IMAP size check timed out.".into(),
-                                ));
-                            }
-                        };
-
-                    let mut seen_sizes = HashSet::with_capacity(chunk.len());
-                    for f in size_fetches {
-                        let Some(uid) = f.uid else { continue };
-                        if !wanted.contains(&uid) || !seen_sizes.insert(uid) {
-                            continue;
-                        }
-                        if let Some(size) = f.size
-                            && (size as usize) > max_message_bytes
-                        {
-                            let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                            return Err(AppError::PayloadTooLarge(format!(
-                                "Email UID {uid} ({size} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes)."
-                            )));
-                        }
-                    }
-                    for &uid in chunk {
-                        if !seen_sizes.contains(&uid) {
-                            let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                            return Err(AppError::NotFound(format!(
-                                "Email UID {uid} was not found in folder {folder:?}."
-                            )));
-                        }
-                    }
-
-                    // 2. Fetch full RFC 5322 bytes with BODY.PEEK[] (non-mutating).
-                    let body_fetches: Vec<async_imap::types::Fetch> =
-                        match timeout(IMAP_OP_TIMEOUT, async {
-                            let mut stream = session
-                                .uid_fetch(&seq_set, "(UID BODY.PEEK[])")
-                                .await
-                                .with_context(|| {
-                                    format!("IMAP BODY.PEEK[] fetch in {folder:?} failed")
-                                })?;
-                            let mut collected = Vec::with_capacity(chunk.len());
-                            while let Some(item) = stream
-                                .try_next()
-                                .await
-                                .context("failed reading IMAP BODY.PEEK[] response")?
-                            {
-                                if collected.len() >= max_responses {
-                                    bail!("IMAP BODY.PEEK[] returned excessive responses");
-                                }
-                                collected.push(item);
-                            }
-                            Ok::<_, anyhow::Error>(collected)
-                        })
-                        .await
-                        {
-                            Ok(Ok(v)) => v,
-                            Ok(Err(e)) => {
-                                let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                                return Err(AppError::ServiceUnavailable(format!(
-                                    "IMAP message fetch failed: {e}"
-                                )));
-                            }
-                            Err(_) => {
-                                let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                                return Err(AppError::ServiceUnavailable(
-                                    "IMAP message fetch timed out.".into(),
-                                ));
-                            }
-                        };
-
-                    let mut seen_bodies = HashSet::with_capacity(chunk.len());
-                    for f in body_fetches {
-                        let Some(uid) = f.uid else { continue };
-                        if !wanted.contains(&uid) || !seen_bodies.insert(uid) {
-                            continue;
-                        }
-                        let Some(body) = f.body() else { continue };
-                        if body.len() > max_message_bytes {
-                            let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                            return Err(AppError::PayloadTooLarge(format!(
-                                "Email UID {uid} ({} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes).",
-                                body.len()
-                            )));
-                        }
-                        total_bytes = total_bytes.saturating_add(body.len());
-                        if total_bytes > MAX_FOLDER_PASS_BYTES {
-                            let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                            return Err(AppError::PayloadTooLarge(format!(
-                                "Combined email thread size exceeds maximum allowed budget ({MAX_FOLDER_PASS_BYTES} bytes)."
-                            )));
-                        }
-                        let raw = body.to_vec();
-                        let size_bytes = raw.len();
-                        results.push(FetchedSingleMessage {
-                            folder: folder.clone(),
-                            uid,
-                            uidvalidity: actual_uidvalidity,
-                            size_bytes,
-                            raw_rfc822: raw,
-                        });
-                    }
-                    for &uid in chunk {
-                        if !seen_bodies.contains(&uid) {
-                            let _ = timeout(Duration::from_secs(5), session.logout()).await;
-                            return Err(AppError::NotFound(format!(
-                                "Email UID {uid} body was not returned by IMAP server."
-                            )));
-                        }
-                    }
-                }
-            }
-
-            let _ = timeout(Duration::from_secs(5), session.logout()).await;
-            Ok(results)
+            fetch_messages_by_uid_inner(
+                cfg,
+                creds,
+                refs,
+                max_message_bytes,
+                allowed_private_hosts,
+                true,
+            )
+            .await
         })
     }
+}
+
+fn format_uid_seq_set(uids: &[u32]) -> String {
+    uids.iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+async fn logout_best_effort(session: &mut ImapSession) {
+    let _ = timeout(Duration::from_secs(5), session.logout()).await;
+}
+
+async fn connect_and_login_app(
+    cfg: &ImapSourceConfig,
+    creds: &ImapCredentials,
+    allowed_private_hosts: &[String],
+) -> Result<ImapSession, AppError> {
+    connect_and_login(cfg, creds, allowed_private_hosts)
+        .await
+        .map_err(|e| AppError::ServiceUnavailable(format!("IMAP connection failed: {e}")))
+}
+
+async fn examine_folder_app(
+    session: &mut ImapSession,
+    folder: &str,
+) -> Result<async_imap::types::Mailbox, AppError> {
+    match timeout(IMAP_OP_TIMEOUT, session.examine(folder)).await {
+        Ok(Ok(mb)) => Ok(mb),
+        Ok(Err(e)) => {
+            logout_best_effort(session).await;
+            Err(AppError::BadRequest(format!(
+                "Unable to open IMAP folder {folder:?}: {e}"
+            )))
+        }
+        Err(_) => {
+            logout_best_effort(session).await;
+            Err(AppError::ServiceUnavailable(format!(
+                "IMAP EXAMINE {folder:?} timed out."
+            )))
+        }
+    }
+}
+
+async fn collect_uid_fetch_stream(
+    session: &mut ImapSession,
+    seq_set: &str,
+    query: &str,
+    capacity: usize,
+    max_responses: usize,
+    op_label: &str,
+) -> Result<Vec<async_imap::types::Fetch>> {
+    let mut stream = session
+        .uid_fetch(seq_set, query)
+        .await
+        .with_context(|| format!("{op_label} failed"))?;
+    let mut collected = Vec::with_capacity(capacity);
+    while let Some(item) = stream
+        .try_next()
+        .await
+        .with_context(|| format!("failed reading {op_label} response"))?
+    {
+        if collected.len() >= max_responses {
+            bail!("{op_label} returned excessive responses (>{max_responses})");
+        }
+        collected.push(item);
+    }
+    Ok(collected)
+}
+
+async fn uid_fetch_bounded(
+    session: &mut ImapSession,
+    seq_set: &str,
+    query: &str,
+    capacity: usize,
+    max_responses: usize,
+    op_label: &str,
+) -> Result<Vec<async_imap::types::Fetch>> {
+    timeout(
+        IMAP_OP_TIMEOUT,
+        collect_uid_fetch_stream(session, seq_set, query, capacity, max_responses, op_label),
+    )
+    .await
+    .with_context(|| format!("{op_label} timed out"))?
+}
+
+async fn uid_fetch_bounded_app(
+    session: &mut ImapSession,
+    seq_set: &str,
+    query: &str,
+    capacity: usize,
+    max_responses: usize,
+    op_label: &str,
+) -> Result<Vec<async_imap::types::Fetch>, AppError> {
+    match timeout(
+        IMAP_OP_TIMEOUT,
+        collect_uid_fetch_stream(session, seq_set, query, capacity, max_responses, op_label),
+    )
+    .await
+    {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => {
+            logout_best_effort(session).await;
+            Err(AppError::ServiceUnavailable(format!(
+                "{op_label} failed: {e}"
+            )))
+        }
+        Err(_) => {
+            logout_best_effort(session).await;
+            Err(AppError::ServiceUnavailable(format!(
+                "{op_label} timed out."
+            )))
+        }
+    }
+}
+
+async fn fetch_messages_by_uid_inner(
+    cfg: &ImapSourceConfig,
+    creds: &ImapCredentials,
+    refs: &[ImapMessageFetchRef],
+    max_message_bytes: usize,
+    allowed_private_hosts: &[String],
+    enforce_batch_budget: bool,
+) -> Result<Vec<FetchedSingleMessage>, AppError> {
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Pre-validate and group by `(folder, expected_uidvalidity)` in deterministic order.
+    let mut groups: Vec<(String, u32, Vec<u32>)> = Vec::new();
+    for r in refs {
+        let folder = normalize_imap_folder(&r.folder)?;
+        if r.uid == 0 {
+            return Err(AppError::BadRequest(
+                "IMAP message UID must be >= 1.".into(),
+            ));
+        }
+        if r.uidvalidity == 0 {
+            return Err(AppError::BadRequest(
+                "IMAP uidvalidity must be >= 1 (pass the uidvalidity returned by search_emails)."
+                    .into(),
+            ));
+        }
+        if let Some((_, _, uids)) = groups
+            .iter_mut()
+            .find(|(f, uv, _)| *f == folder && *uv == r.uidvalidity)
+        {
+            if !uids.contains(&r.uid) {
+                uids.push(r.uid);
+            }
+        } else {
+            groups.push((folder, r.uidvalidity, vec![r.uid]));
+        }
+    }
+
+    let mut session = connect_and_login_app(cfg, creds, allowed_private_hosts).await?;
+
+    let mut results = Vec::with_capacity(refs.len());
+    let mut total_bytes: usize = 0;
+
+    for (folder, expected_uidvalidity, uids) in groups {
+        let mailbox = examine_folder_app(&mut session, &folder).await?;
+
+        let actual_uidvalidity = mailbox.uid_validity.unwrap_or(0);
+        if let Err(err) = verify_uidvalidity(&folder, expected_uidvalidity, actual_uidvalidity) {
+            logout_best_effort(&mut session).await;
+            return Err(err);
+        }
+
+        for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
+            let seq_set = format_uid_seq_set(chunk);
+            let wanted: HashSet<u32> = chunk.iter().copied().collect();
+            let max_responses = chunk.len().saturating_mul(2).saturating_add(16);
+
+            // 1. Check RFC822.SIZE before buffering message bodies.
+            let size_fetches = uid_fetch_bounded_app(
+                &mut session,
+                &seq_set,
+                "(UID RFC822.SIZE)",
+                chunk.len(),
+                max_responses,
+                "IMAP size check",
+            )
+            .await?;
+
+            let mut seen_sizes = HashSet::with_capacity(chunk.len());
+            for f in size_fetches {
+                let Some(uid) = f.uid else { continue };
+                let Some(size) = f.size else { continue };
+                if !wanted.contains(&uid) || !seen_sizes.insert(uid) {
+                    continue;
+                }
+                if (size as usize) > max_message_bytes {
+                    logout_best_effort(&mut session).await;
+                    return Err(AppError::PayloadTooLarge(format!(
+                        "Email UID {uid} ({size} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes)."
+                    )));
+                }
+            }
+            for &uid in chunk {
+                if !seen_sizes.contains(&uid) {
+                    logout_best_effort(&mut session).await;
+                    return Err(AppError::NotFound(format!(
+                        "Email UID {uid} was not found in folder {folder:?}."
+                    )));
+                }
+            }
+
+            // 2. Fetch full RFC 5322 bytes with BODY.PEEK[] (non-mutating).
+            let body_fetches = uid_fetch_bounded_app(
+                &mut session,
+                &seq_set,
+                "(UID BODY.PEEK[])",
+                chunk.len(),
+                max_responses,
+                "IMAP message fetch",
+            )
+            .await?;
+
+            let mut seen_bodies = HashSet::with_capacity(chunk.len());
+            for f in body_fetches {
+                let Some(uid) = f.uid else { continue };
+                if !wanted.contains(&uid) || !seen_bodies.insert(uid) {
+                    continue;
+                }
+                let Some(body) = f.body() else { continue };
+                if body.len() > max_message_bytes {
+                    logout_best_effort(&mut session).await;
+                    return Err(AppError::PayloadTooLarge(format!(
+                        "Email UID {uid} ({} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes).",
+                        body.len()
+                    )));
+                }
+                if enforce_batch_budget {
+                    total_bytes = total_bytes.saturating_add(body.len());
+                    if total_bytes > MAX_FOLDER_PASS_BYTES {
+                        logout_best_effort(&mut session).await;
+                        return Err(AppError::PayloadTooLarge(format!(
+                            "Combined email thread size exceeds maximum allowed budget ({MAX_FOLDER_PASS_BYTES} bytes)."
+                        )));
+                    }
+                }
+                let raw = body.to_vec();
+                let size_bytes = raw.len();
+                results.push(FetchedSingleMessage {
+                    folder: folder.clone(),
+                    uid,
+                    uidvalidity: actual_uidvalidity,
+                    size_bytes,
+                    raw_rfc822: raw,
+                });
+            }
+            for &uid in chunk {
+                if !seen_bodies.contains(&uid) {
+                    logout_best_effort(&mut session).await;
+                    return Err(AppError::NotFound(format!(
+                        "Email UID {uid} body was not returned by IMAP server."
+                    )));
+                }
+            }
+        }
+    }
+
+    logout_best_effort(&mut session).await;
+    Ok(results)
 }
 
 /// Validate and normalize an IMAP folder name (defaults empty to `"INBOX"`, canonicalizes
@@ -1251,12 +1131,13 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for BoundedStream<S> {
 }
 
 type TlsImapStream = BoundedStream<tokio_rustls::client::TlsStream<TcpStream>>;
+type ImapSession = async_imap::Session<TlsImapStream>;
 
 async fn connect_and_login(
     cfg: &ImapSourceConfig,
     creds: &ImapCredentials,
     allowed_private_hosts: &[String],
-) -> Result<async_imap::Session<TlsImapStream>> {
+) -> Result<ImapSession> {
     let addrs = resolve_and_validate_imap_addr(&cfg.host, cfg.port, allowed_private_hosts).await?;
     let tls_connector = build_tls_connector()?;
     let server_name = ServerName::try_from(cfg.host.clone())

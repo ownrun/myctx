@@ -747,6 +747,97 @@ pub async fn count_user_sources(pool: &PgPool, owner_user_id: UserId) -> Result<
     Ok(count)
 }
 
+macro_rules! source_returning_cols {
+    () => {
+        "id, owner_user_id, aad_owner, name, kind, config, \
+         credentials_enc, credentials_nonce, key_version, \
+         enabled, last_sync_at, last_success_at, next_sync_at, \
+         last_sync_count, consecutive_errors, last_error, created_at, updated_at"
+    };
+}
+
+fn map_source_name_conflict(name: &str, err: sqlx::Error) -> AppError {
+    if let sqlx::Error::Database(ref db_err) = err
+        && db_err.constraint() == Some("uq_ingest_sources_owner_name")
+    {
+        return AppError::Conflict(format!(
+            "A source named {name:?} already exists for your account."
+        ));
+    }
+    AppError::from_sqlx(err)
+}
+
+fn source_audit_details(
+    source: &SourceRecord,
+    update_flags: Option<(bool, bool)>,
+) -> serde_json::Value {
+    let mut details = match &source.config {
+        SourceConfig::Imap(cfg) => serde_json::json!({
+            "name": source.name,
+            "kind": source.kind.as_str(),
+            "host": cfg.host,
+            "port": cfg.port,
+            "tls_mode": cfg.tls_mode.as_str(),
+            "sync_mode": cfg.sync_mode.as_str(),
+            "enabled": source.enabled,
+        }),
+        SourceConfig::Paperless(cfg) => serde_json::json!({
+            "name": source.name,
+            "kind": source.kind.as_str(),
+            "base_url": cfg.base_url,
+            "save_pdf": cfg.save_pdf,
+            "sync_mode": cfg.sync_mode.as_str(),
+            "enabled": source.enabled,
+        }),
+    };
+    if let (Some((secret_rotated, endpoint_changed)), Some(obj)) =
+        (update_flags, details.as_object_mut())
+    {
+        let rotated_key = match source.config {
+            SourceConfig::Imap(_) => "password_rotated",
+            SourceConfig::Paperless(_) => "token_rotated",
+        };
+        obj.insert(rotated_key.to_string(), serde_json::json!(secret_rotated));
+        obj.insert(
+            "endpoint_changed".to_string(),
+            serde_json::json!(endpoint_changed),
+        );
+    }
+    details
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_source_audit_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner_user_id: UserId,
+    owner_username: &str,
+    source_id: Uuid,
+    action: SourceAuditAction,
+    audit_meta: SourceAuditMeta<'_>,
+    include_enc_key_id: bool,
+    details: serde_json::Value,
+) -> Result<(), AppError> {
+    insert_audit_event_in_tx(
+        tx,
+        &AuditEvent {
+            owner_user_id: Some(owner_user_id),
+            owner_role: owner_username,
+            source_id: Some(source_id),
+            action,
+            actor: audit_meta.actor,
+            auth_key_id: audit_meta.auth_key_id,
+            session_jti: audit_meta.session_jti,
+            enc_key_id: if include_enc_key_id {
+                audit_meta.enc_key_id
+            } else {
+                None
+            },
+            details,
+        },
+    )
+    .await
+}
+
 /// Atomically enforce `max_sources_per_user`, insert a new connector source (setting
 /// `aad_owner = owner_user_id.to_string()`), and append `source.created` to `ingest.audit_log`
 /// inside one transaction serialized per `owner_user_id` via advisory xact lock.
@@ -787,15 +878,15 @@ pub async fn create_source_with_limit(
         )));
     }
 
-    let sql = "INSERT INTO ingest.sources (
+    let sql = concat!(
+        "INSERT INTO ingest.sources (
            id, owner_user_id, aad_owner, name, kind, config,
            credentials_enc, credentials_nonce, key_version, enabled
          )
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         RETURNING id, owner_user_id, aad_owner, name, kind, config,
-           credentials_enc, credentials_nonce, key_version,
-           enabled, last_sync_at, last_success_at, next_sync_at,
-           last_sync_count, consecutive_errors, last_error, created_at, updated_at";
+         RETURNING ",
+        source_returning_cols!()
+    );
     let row = sqlx::query(sql)
         .bind(id)
         .bind(owner_user_id.as_uuid())
@@ -809,51 +900,18 @@ pub async fn create_source_with_limit(
         .bind(enabled)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|e| {
-            if let sqlx::Error::Database(ref db_err) = e
-                && db_err.constraint() == Some("uq_ingest_sources_owner_name")
-            {
-                return AppError::Conflict(format!(
-                    "A source named {name:?} already exists for your account."
-                ));
-            }
-            AppError::from_sqlx(e)
-        })?;
+        .map_err(|e| map_source_name_conflict(name, e))?;
     let created = parse_source_row(row)?;
 
-    let details = match &created.config {
-        SourceConfig::Imap(cfg) => serde_json::json!({
-            "name": created.name,
-            "kind": created.kind.as_str(),
-            "host": cfg.host,
-            "port": cfg.port,
-            "tls_mode": cfg.tls_mode.as_str(),
-            "sync_mode": cfg.sync_mode.as_str(),
-            "enabled": created.enabled,
-        }),
-        SourceConfig::Paperless(cfg) => serde_json::json!({
-            "name": created.name,
-            "kind": created.kind.as_str(),
-            "base_url": cfg.base_url,
-            "save_pdf": cfg.save_pdf,
-            "sync_mode": cfg.sync_mode.as_str(),
-            "enabled": created.enabled,
-        }),
-    };
-
-    insert_audit_event_in_tx(
+    insert_source_audit_in_tx(
         &mut tx,
-        &AuditEvent {
-            owner_user_id: Some(owner_user_id),
-            owner_role: owner_username,
-            source_id: Some(created.id),
-            action: SourceAuditAction::SourceCreated,
-            actor: audit_meta.actor,
-            auth_key_id: audit_meta.auth_key_id,
-            session_jti: audit_meta.session_jti,
-            enc_key_id: audit_meta.enc_key_id,
-            details,
-        },
+        owner_user_id,
+        owner_username,
+        created.id,
+        SourceAuditAction::SourceCreated,
+        audit_meta,
+        true,
+        source_audit_details(&created, None),
     )
     .await?;
 
@@ -1106,59 +1164,29 @@ pub async fn update_source_tx_with_options(
         .is_some_and(|c| c.ciphertext != existing_creds_enc);
     let reset_cursors = existing_kind == SourceKind::Imap && (endpoint_changed || creds_changed);
 
-    let row = if let Some(ref creds) = new_creds {
-        sqlx::query(
-            "UPDATE ingest.sources
-             SET name = $3, config = $4,
-                 credentials_enc = $5, credentials_nonce = $6, key_version = $7,
-                 enabled = $8, last_error = NULL, consecutive_errors = 0,
-                 next_sync_at = NULL, updated_at = now()
-             WHERE id = $1 AND owner_user_id = $2
-             RETURNING id, owner_user_id, aad_owner, name, kind, config,
-               credentials_enc, credentials_nonce, key_version,
-               enabled, last_sync_at, last_success_at, next_sync_at,
-               last_sync_count, consecutive_errors, last_error, created_at, updated_at",
-        )
-        .bind(source_id)
-        .bind(owner_user_id.as_uuid())
-        .bind(name)
-        .bind(config_json)
-        .bind(&creds.ciphertext)
-        .bind(creds.nonce.as_slice())
-        .bind(creds.key_version.as_i16())
-        .bind(enabled)
-        .fetch_optional(&mut *tx)
-        .await
-    } else {
-        sqlx::query(
-            "UPDATE ingest.sources
-             SET name = $3, config = $4, enabled = $5,
-                 last_error = NULL, consecutive_errors = 0,
-                 next_sync_at = NULL, updated_at = now()
-             WHERE id = $1 AND owner_user_id = $2
-             RETURNING id, owner_user_id, aad_owner, name, kind, config,
-               credentials_enc, credentials_nonce, key_version,
-               enabled, last_sync_at, last_success_at, next_sync_at,
-               last_sync_count, consecutive_errors, last_error, created_at, updated_at",
-        )
-        .bind(source_id)
-        .bind(owner_user_id.as_uuid())
-        .bind(name)
-        .bind(config_json)
-        .bind(enabled)
-        .fetch_optional(&mut *tx)
-        .await
-    }
-    .map_err(|e| {
-        if let sqlx::Error::Database(ref db_err) = e
-            && db_err.constraint() == Some("uq_ingest_sources_owner_name")
-        {
-            return AppError::Conflict(format!(
-                "A source named {name:?} already exists for your account."
-            ));
-        }
-        AppError::from_sqlx(e)
-    })?;
+    let row = sqlx::query(concat!(
+        "UPDATE ingest.sources
+         SET name = $3, config = $4,
+             credentials_enc = COALESCE($5, credentials_enc),
+             credentials_nonce = COALESCE($6, credentials_nonce),
+             key_version = COALESCE($7, key_version),
+             enabled = $8, last_error = NULL, consecutive_errors = 0,
+             next_sync_at = NULL, updated_at = now()
+         WHERE id = $1 AND owner_user_id = $2
+         RETURNING ",
+        source_returning_cols!()
+    ))
+    .bind(source_id)
+    .bind(owner_user_id.as_uuid())
+    .bind(name)
+    .bind(config_json)
+    .bind(new_creds.as_ref().map(|c| c.ciphertext.as_slice()))
+    .bind(new_creds.as_ref().map(|c| c.nonce.as_slice()))
+    .bind(new_creds.as_ref().map(|c| c.key_version.as_i16()))
+    .bind(enabled)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| map_source_name_conflict(name, e))?;
 
     let Some(updated_row) = row else {
         return Ok(None);
@@ -1173,43 +1201,15 @@ pub async fn update_source_tx_with_options(
             .map_err(AppError::from_sqlx)?;
     }
 
-    let details = match &updated.config {
-        SourceConfig::Imap(cfg) => serde_json::json!({
-            "name": updated.name,
-            "kind": updated.kind.as_str(),
-            "host": cfg.host,
-            "port": cfg.port,
-            "tls_mode": cfg.tls_mode.as_str(),
-            "sync_mode": cfg.sync_mode.as_str(),
-            "enabled": updated.enabled,
-            "password_rotated": secret_rotated,
-            "endpoint_changed": endpoint_changed,
-        }),
-        SourceConfig::Paperless(cfg) => serde_json::json!({
-            "name": updated.name,
-            "kind": updated.kind.as_str(),
-            "base_url": cfg.base_url,
-            "save_pdf": cfg.save_pdf,
-            "sync_mode": cfg.sync_mode.as_str(),
-            "enabled": updated.enabled,
-            "token_rotated": secret_rotated,
-            "endpoint_changed": endpoint_changed,
-        }),
-    };
-
-    insert_audit_event_in_tx(
+    insert_source_audit_in_tx(
         &mut tx,
-        &AuditEvent {
-            owner_user_id: Some(owner_user_id),
-            owner_role: owner_username,
-            source_id: Some(updated.id),
-            action: SourceAuditAction::SourceUpdated,
-            actor: audit_meta.actor,
-            auth_key_id: audit_meta.auth_key_id,
-            session_jti: audit_meta.session_jti,
-            enc_key_id: audit_meta.enc_key_id,
-            details,
-        },
+        owner_user_id,
+        owner_username,
+        updated.id,
+        SourceAuditAction::SourceUpdated,
+        audit_meta,
+        true,
+        source_audit_details(&updated, Some((secret_rotated, endpoint_changed))),
     )
     .await?;
 
@@ -1243,19 +1243,15 @@ pub async fn toggle_source_enabled_with_audit(
         return Ok(None);
     };
 
-    insert_audit_event_in_tx(
+    insert_source_audit_in_tx(
         &mut tx,
-        &AuditEvent {
-            owner_user_id: Some(owner_user_id),
-            owner_role: owner_username,
-            source_id: Some(source_id),
-            action: SourceAuditAction::SourceToggled,
-            actor: audit_meta.actor,
-            auth_key_id: audit_meta.auth_key_id,
-            session_jti: audit_meta.session_jti,
-            enc_key_id: None,
-            details: serde_json::json!({ "enabled": new_enabled }),
-        },
+        owner_user_id,
+        owner_username,
+        source_id,
+        SourceAuditAction::SourceToggled,
+        audit_meta,
+        false,
+        serde_json::json!({ "enabled": new_enabled }),
     )
     .await?;
 
@@ -1282,19 +1278,15 @@ pub async fn delete_source_with_audit(
         return Ok(false);
     }
 
-    insert_audit_event_in_tx(
+    insert_source_audit_in_tx(
         &mut tx,
-        &AuditEvent {
-            owner_user_id: Some(owner_user_id),
-            owner_role: owner_username,
-            source_id: Some(source_id),
-            action: SourceAuditAction::SourceDeleted,
-            actor: audit_meta.actor,
-            auth_key_id: audit_meta.auth_key_id,
-            session_jti: audit_meta.session_jti,
-            enc_key_id: None,
-            details: serde_json::json!({}),
-        },
+        owner_user_id,
+        owner_username,
+        source_id,
+        SourceAuditAction::SourceDeleted,
+        audit_meta,
+        false,
+        serde_json::json!({}),
     )
     .await?;
 
@@ -1427,27 +1419,26 @@ pub async fn upsert_imap_cursor(
 /// `"email:"` (6) + 32 lowercase hex source UUID + `":"` (1) + 24 lowercase hex SHA-256 prefix = 63 bytes.
 pub const EMAIL_EXTERNAL_KEY_LEN: usize = 63;
 
+const INVALID_EMAIL_KEY_MSG: &str =
+    "Invalid `external_key`: expected source-bound `email:<source32>:<hash24>` key.";
+const INVALID_PAPERLESS_KEY_MSG: &str =
+    "Invalid `external_key`: expected source-bound `paperless:<source32>:<doc_id>` key.";
+
 /// Validate that `external_key` strictly matches `email:<source32>:<hash24>` (exact 63 ASCII bytes,
 /// lowercase hex, bound to `source_id`). Rejects raw subjects, cross-source keys, uppercase hex,
 /// whitespace, or control characters before any SQL touches `ingest.email_triage`.
 pub fn validate_email_external_key(source_id: Uuid, external_key: &str) -> Result<(), AppError> {
     let expected_prefix = format!("email:{}:", source_id.simple());
-    if external_key.len() != EMAIL_EXTERNAL_KEY_LEN || !external_key.starts_with(&expected_prefix) {
-        return Err(AppError::BadRequest(
-            "Invalid `external_key`: expected source-bound `email:<source32>:<hash24>` key."
-                .to_string(),
-        ));
-    }
-    let suffix = &external_key[expected_prefix.len()..];
-    if suffix.len() != 24
+    let Some(suffix) = external_key.strip_prefix(&expected_prefix) else {
+        return Err(AppError::BadRequest(INVALID_EMAIL_KEY_MSG.to_string()));
+    };
+    if external_key.len() != EMAIL_EXTERNAL_KEY_LEN
+        || suffix.len() != 24
         || !suffix
             .bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
     {
-        return Err(AppError::BadRequest(
-            "Invalid `external_key`: expected source-bound `email:<source32>:<hash24>` key."
-                .to_string(),
-        ));
+        return Err(AppError::BadRequest(INVALID_EMAIL_KEY_MSG.to_string()));
     }
     Ok(())
 }
@@ -1480,27 +1471,18 @@ pub fn validate_paperless_external_key(
 ) -> Result<u64, AppError> {
     let expected_prefix = format!("paperless:{}:", source_id.simple());
     let Some(suffix) = external_key.strip_prefix(&expected_prefix) else {
-        return Err(AppError::BadRequest(
-            "Invalid `external_key`: expected source-bound `paperless:<source32>:<doc_id>` key."
-                .to_string(),
-        ));
+        return Err(AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()));
     };
     if suffix.is_empty()
         || suffix.len() > 12
         || suffix.starts_with('0')
         || !suffix.bytes().all(|b| b.is_ascii_digit())
     {
-        return Err(AppError::BadRequest(
-            "Invalid `external_key`: expected source-bound `paperless:<source32>:<doc_id>` key."
-                .to_string(),
-        ));
+        return Err(AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()));
     }
-    let doc_id: u64 = suffix.parse().map_err(|_| {
-        AppError::BadRequest(
-            "Invalid `external_key`: expected source-bound `paperless:<source32>:<doc_id>` key."
-                .to_string(),
-        )
-    })?;
+    let doc_id: u64 = suffix
+        .parse()
+        .map_err(|_| AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()))?;
     validate_paperless_doc_id(doc_id)?;
     Ok(doc_id)
 }
@@ -1514,6 +1496,14 @@ pub fn validate_triage_external_key(source_id: Uuid, external_key: &str) -> Resu
         validate_email_external_key(source_id, external_key)
     }
 }
+
+const DISMISS_TRIAGE_SQL: &str =
+    "INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key, status)
+         VALUES ($1, $2, $3, 'dismissed')
+         ON CONFLICT (source_id, external_key) DO NOTHING";
+
+const UNDISMISS_TRIAGE_SQL: &str = "DELETE FROM ingest.email_triage
+         WHERE owner_user_id = $1 AND source_id = $2 AND external_key = $3";
 
 /// Idempotently mark an email as `dismissed` in `ingest.email_triage` (`ON CONFLICT DO NOTHING`,
 /// requiring only `INSERT` privilege - zero `UPDATE`).
@@ -1535,17 +1525,13 @@ pub async fn dismiss_triage_key(
     external_key: &str,
 ) -> Result<(), AppError> {
     validate_triage_external_key(source_id, external_key)?;
-    sqlx::query(
-        "INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key, status)
-         VALUES ($1, $2, $3, 'dismissed')
-         ON CONFLICT (source_id, external_key) DO NOTHING",
-    )
-    .bind(owner_user_id.as_uuid())
-    .bind(source_id)
-    .bind(external_key)
-    .execute(pool)
-    .await
-    .map_err(AppError::from_sqlx)?;
+    sqlx::query(DISMISS_TRIAGE_SQL)
+        .bind(owner_user_id.as_uuid())
+        .bind(source_id)
+        .bind(external_key)
+        .execute(pool)
+        .await
+        .map_err(AppError::from_sqlx)?;
     Ok(())
 }
 
@@ -1583,31 +1569,23 @@ pub async fn dismiss_triage_key_with_audit(
 ) -> Result<(), AppError> {
     validate_triage_external_key(source_id, external_key)?;
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
-    sqlx::query(
-        "INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key, status)
-         VALUES ($1, $2, $3, 'dismissed')
-         ON CONFLICT (source_id, external_key) DO NOTHING",
-    )
-    .bind(owner_user_id.as_uuid())
-    .bind(source_id)
-    .bind(external_key)
-    .execute(&mut *tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
+    sqlx::query(DISMISS_TRIAGE_SQL)
+        .bind(owner_user_id.as_uuid())
+        .bind(source_id)
+        .bind(external_key)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
 
-    insert_audit_event_in_tx(
+    insert_source_audit_in_tx(
         &mut tx,
-        &AuditEvent {
-            owner_user_id: Some(owner_user_id),
-            owner_role: owner_username,
-            source_id: Some(source_id),
-            action: SourceAuditAction::EmailDismissed,
-            actor: audit_meta.actor,
-            auth_key_id: audit_meta.auth_key_id,
-            session_jti: audit_meta.session_jti,
-            enc_key_id: None,
-            details: serde_json::json!({ "external_key": external_key }),
-        },
+        owner_user_id,
+        owner_username,
+        source_id,
+        SourceAuditAction::EmailDismissed,
+        audit_meta,
+        false,
+        serde_json::json!({ "external_key": external_key }),
     )
     .await?;
 
@@ -1634,16 +1612,13 @@ pub async fn undismiss_triage_key(
     external_key: &str,
 ) -> Result<bool, AppError> {
     validate_triage_external_key(source_id, external_key)?;
-    let res = sqlx::query(
-        "DELETE FROM ingest.email_triage
-         WHERE owner_user_id = $1 AND source_id = $2 AND external_key = $3",
-    )
-    .bind(owner_user_id.as_uuid())
-    .bind(source_id)
-    .bind(external_key)
-    .execute(pool)
-    .await
-    .map_err(AppError::from_sqlx)?;
+    let res = sqlx::query(UNDISMISS_TRIAGE_SQL)
+        .bind(owner_user_id.as_uuid())
+        .bind(source_id)
+        .bind(external_key)
+        .execute(pool)
+        .await
+        .map_err(AppError::from_sqlx)?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -1680,30 +1655,23 @@ pub async fn undismiss_triage_key_with_audit(
 ) -> Result<bool, AppError> {
     validate_triage_external_key(source_id, external_key)?;
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
-    let res = sqlx::query(
-        "DELETE FROM ingest.email_triage
-         WHERE owner_user_id = $1 AND source_id = $2 AND external_key = $3",
-    )
-    .bind(owner_user_id.as_uuid())
-    .bind(source_id)
-    .bind(external_key)
-    .execute(&mut *tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
+    let res = sqlx::query(UNDISMISS_TRIAGE_SQL)
+        .bind(owner_user_id.as_uuid())
+        .bind(source_id)
+        .bind(external_key)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
 
-    insert_audit_event_in_tx(
+    insert_source_audit_in_tx(
         &mut tx,
-        &AuditEvent {
-            owner_user_id: Some(owner_user_id),
-            owner_role: owner_username,
-            source_id: Some(source_id),
-            action: SourceAuditAction::EmailUndismissed,
-            actor: audit_meta.actor,
-            auth_key_id: audit_meta.auth_key_id,
-            session_jti: audit_meta.session_jti,
-            enc_key_id: None,
-            details: serde_json::json!({ "external_key": external_key }),
-        },
+        owner_user_id,
+        owner_username,
+        source_id,
+        SourceAuditAction::EmailUndismissed,
+        audit_meta,
+        false,
+        serde_json::json!({ "external_key": external_key }),
     )
     .await?;
 

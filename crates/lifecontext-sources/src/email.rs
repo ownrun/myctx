@@ -144,12 +144,7 @@ pub fn parse_rfc5322_with_selection(
         .parse(raw)
         .ok_or(ParseEmailWithSelectionError::MalformedMessage)?;
 
-    let cleaned_subject = clean_single_line(message.subject().unwrap_or(""), MAX_TITLE_CHARS);
-    let subject = if cleaned_subject.is_empty() {
-        "(No subject)".to_string()
-    } else {
-        cleaned_subject
-    };
+    let subject = extract_subject(message.subject());
 
     let (from_display, from_addr_haystack, from_name_haystack) =
         format_address_list(message.from(), true);
@@ -173,36 +168,16 @@ pub fn parse_rfc5322_with_selection(
         from_name_haystack
     };
 
-    let message_id = message
-        .message_id()
-        .map(|s| s.trim().trim_matches(|c| c == '<' || c == '>').to_string())
-        .filter(|s| !s.is_empty());
-
-    let in_reply_to: Vec<String> = message
+    let message_id = extract_message_id(message.message_id());
+    let in_reply_to = message
         .in_reply_to()
-        .map(|list| {
-            list.iter()
-                .map(|s| clean_single_line(s.trim().trim_matches(|c| c == '<' || c == '>'), 180))
-                .filter(|s| !s.is_empty())
-                .take(5)
-                .collect()
-        })
+        .map(|list| collect_header_ids(list.iter(), 5))
         .unwrap_or_default();
-
-    let references: Vec<String> = message
+    let references = message
         .references()
-        .map(|list| {
-            list.iter()
-                .map(|s| clean_single_line(s.trim().trim_matches(|c| c == '<' || c == '>'), 180))
-                .filter(|s| !s.is_empty())
-                .take(20)
-                .collect()
-        })
+        .map(|list| collect_header_ids(list.iter(), 20))
         .unwrap_or_default();
-
-    let date = message
-        .date()
-        .and_then(|dt| Utc.timestamp_opt(dt.to_timestamp(), 0).single());
+    let date = extract_date(message.date());
 
     let body_text = extract_clean_body(&message);
 
@@ -327,26 +302,24 @@ fn is_inline_part(part: &mail_parser::MessagePart<'_>) -> bool {
     part.is_inline() || part.content_id().is_some_and(|cid| !cid.trim().is_empty())
 }
 
-/// Evaluate sender/subject rules and build the final Markdown item for `context.items`.
-/// Returns `None` when `config.only_matching_rules` is `true` and no rule matched.
-pub fn prepare_email_item(
-    source_id: Uuid,
-    source_name: &str,
-    account_username: &str,
-    folder: &str,
-    config: &ImapSourceConfig,
-    parsed: ParsedEmail,
-) -> Option<PreparedEmailItem> {
+fn init_email_tags(config: &ImapSourceConfig) -> BTreeSet<String> {
     let mut tags: BTreeSet<String> = config
         .default_tags
         .iter()
         .map(|t| t.to_lowercase())
         .collect();
     tags.insert("email".to_string());
+    tags
+}
 
+fn apply_sender_rules(
+    config: &ImapSourceConfig,
+    parsed: &ParsedEmail,
+    tags: &mut BTreeSet<String>,
+    max_tags: usize,
+) -> bool {
     let subject_lower = parsed.subject.to_lowercase();
     let mut any_rule_matched = false;
-
     for rule in &config.sender_rules {
         let from_pattern = rule.from_contains.to_lowercase();
         let from_ok = if from_pattern.is_empty() {
@@ -365,12 +338,36 @@ pub fn prepare_email_item(
         if from_ok && subj_ok {
             any_rule_matched = true;
             for tag in &rule.tags {
-                if tags.len() < 30 {
+                if tags.len() < max_tags {
                     tags.insert(tag.to_lowercase());
                 }
             }
         }
     }
+    any_rule_matched
+}
+
+fn append_extra_tags(extra_tags: &[String], tags: &mut BTreeSet<String>, max_tags: usize) {
+    for tag in extra_tags {
+        let cleaned = tag.trim().to_lowercase();
+        if !cleaned.is_empty() && tags.len() < max_tags {
+            tags.insert(cleaned);
+        }
+    }
+}
+
+/// Evaluate sender/subject rules and build the final Markdown item for `context.items`.
+/// Returns `None` when `config.only_matching_rules` is `true` and no rule matched.
+pub fn prepare_email_item(
+    source_id: Uuid,
+    source_name: &str,
+    account_username: &str,
+    folder: &str,
+    config: &ImapSourceConfig,
+    parsed: ParsedEmail,
+) -> Option<PreparedEmailItem> {
+    let mut tags = init_email_tags(config);
+    let any_rule_matched = apply_sender_rules(config, &parsed, &mut tags, 30);
 
     if config.only_matching_rules && !any_rule_matched {
         return None;
@@ -403,42 +400,9 @@ pub fn prepare_email_item_for_import(
     title_override: Option<&str>,
     extra_tags: &[String],
 ) -> PreparedEmailItem {
-    let mut tags: BTreeSet<String> = config
-        .default_tags
-        .iter()
-        .map(|t| t.to_lowercase())
-        .collect();
-    tags.insert("email".to_string());
-
-    let subject_lower = parsed.subject.to_lowercase();
-    for rule in &config.sender_rules {
-        let from_pattern = rule.from_contains.to_lowercase();
-        let from_ok = if from_pattern.is_empty() {
-            true
-        } else if from_pattern.contains('@') || from_pattern.contains('.') {
-            parsed.from_address_haystack.contains(&from_pattern)
-        } else {
-            parsed.from_address_haystack.contains(&from_pattern)
-                || parsed.from_display_haystack.contains(&from_pattern)
-        };
-        let subj_ok = match &rule.subject_contains {
-            Some(s) => subject_lower.contains(&s.to_lowercase()),
-            None => true,
-        };
-        if from_ok && subj_ok {
-            for tag in &rule.tags {
-                if tags.len() < 50 {
-                    tags.insert(tag.to_lowercase());
-                }
-            }
-        }
-    }
-    for tag in extra_tags {
-        let cleaned = tag.trim().to_lowercase();
-        if !cleaned.is_empty() && tags.len() < 50 {
-            tags.insert(cleaned);
-        }
-    }
+    let mut tags = init_email_tags(config);
+    apply_sender_rules(config, &parsed, &mut tags, 50);
+    append_extra_tags(extra_tags, &mut tags, 50);
 
     let external_key = compute_external_key(source_id, &parsed);
     let body = format_email_markdown(source_id, source_name, account_username, folder, &parsed);
@@ -737,12 +701,7 @@ pub fn prepare_email_thread_item_for_import(
     title_override: Option<&str>,
     extra_tags: &[String],
 ) -> PreparedEmailThreadItem {
-    let mut tags: BTreeSet<String> = config
-        .default_tags
-        .iter()
-        .map(|t| t.to_lowercase())
-        .collect();
-    tags.insert("email".to_string());
+    let mut tags = init_email_tags(config);
 
     let member_external_keys: Vec<String> = messages_oldest_first
         .iter()
@@ -776,38 +735,10 @@ pub fn prepare_email_thread_item_for_import(
         if seen_folders.insert(folder.clone()) {
             folders.push(folder.clone());
         }
-
-        let subject_lower = parsed.subject.to_lowercase();
-        for rule in &config.sender_rules {
-            let from_pattern = rule.from_contains.to_lowercase();
-            let from_ok = if from_pattern.is_empty() {
-                true
-            } else if from_pattern.contains('@') || from_pattern.contains('.') {
-                parsed.from_address_haystack.contains(&from_pattern)
-            } else {
-                parsed.from_address_haystack.contains(&from_pattern)
-                    || parsed.from_display_haystack.contains(&from_pattern)
-            };
-            let subj_ok = match &rule.subject_contains {
-                Some(s) => subject_lower.contains(&s.to_lowercase()),
-                None => true,
-            };
-            if from_ok && subj_ok {
-                for tag in &rule.tags {
-                    if tags.len() < 50 {
-                        tags.insert(tag.to_lowercase());
-                    }
-                }
-            }
-        }
+        apply_sender_rules(config, parsed, &mut tags, 50);
     }
 
-    for tag in extra_tags {
-        let cleaned = tag.trim().to_lowercase();
-        if !cleaned.is_empty() && tags.len() < 50 {
-            tags.insert(cleaned);
-        }
-    }
+    append_extra_tags(extra_tags, &mut tags, 50);
 
     let default_title = messages_oldest_first
         .last()
@@ -907,12 +838,13 @@ fn format_email_thread_markdown(
     } else {
         folders.join(", ")
     };
-    out.push_str(&format!("- **Source:** {source_name} (`{folders_str}`)\n"));
-    out.push_str(&format!("- **Source-ID:** `{source_id}`\n"));
-    out.push_str(&format!(
-        "- **Account:** `{}`\n",
-        clean_single_line(account_username, 180)
-    ));
+    append_source_meta_lines(
+        &mut out,
+        source_id,
+        source_name,
+        account_username,
+        &folders_str,
+    );
     let earliest_date = messages_oldest_first.iter().find_map(|(_, _, p)| p.date);
     let latest_date = messages_oldest_first
         .iter()
@@ -948,13 +880,7 @@ fn format_email_thread_markdown(
             formatted_keys.join(", ")
         ));
     }
-    if !deduped_attachments.is_empty() {
-        let names: Vec<&str> = deduped_attachments
-            .iter()
-            .map(|a| a.filename.as_str())
-            .collect();
-        out.push_str(&format!("- **Attachments:** {}\n", names.join(", ")));
-    }
+    append_attachments_line(&mut out, deduped_attachments);
 
     let mut used_chars = out.chars().count();
     for (idx, (_, _, parsed)) in messages_oldest_first.iter().enumerate() {
@@ -967,16 +893,7 @@ fn format_email_thread_markdown(
         let mut section = String::new();
         section.push_str("\n---\n\n");
         section.push_str(&format!("## {sender} ({date_label})\n\n"));
-        section.push_str(&format!("- **From:** {}\n", parsed.from_display));
-        if let Some(ref reply_to) = parsed.reply_to_display {
-            section.push_str(&format!("- **Reply-To:** {reply_to}\n"));
-        }
-        if !parsed.to_display.is_empty() {
-            section.push_str(&format!("- **To:** {}\n", parsed.to_display));
-        }
-        if let Some(ref cc) = parsed.cc_display {
-            section.push_str(&format!("- **Cc:** {cc}\n"));
-        }
+        append_address_meta_lines(&mut section, parsed);
         if let Some(dt) = parsed.date {
             section.push_str(&format!(
                 "- **Date:** {}\n",
@@ -990,14 +907,7 @@ fn format_email_thread_markdown(
                 clean_single_line(mid, 180)
             ));
         }
-        if !parsed.attachments.is_empty() {
-            let names: Vec<&str> = parsed
-                .attachments
-                .iter()
-                .map(|a| a.filename.as_str())
-                .collect();
-            section.push_str(&format!("- **Attachments:** {}\n", names.join(", ")));
-        }
+        append_attachments_line(&mut section, &parsed.attachments);
 
         let section_header_chars = section.chars().count();
         if used_chars.saturating_add(section_header_chars) >= MAX_THREAD_BODY_CHARS {
@@ -1061,21 +971,11 @@ pub fn parse_rfc5322_header_preview(raw_headers: &[u8]) -> EmailHeaderPreview {
             has_attachments: false,
         };
     };
-    let cleaned_subject = clean_single_line(msg.subject().unwrap_or(""), MAX_TITLE_CHARS);
-    let subject = if cleaned_subject.is_empty() {
-        "(No subject)".to_string()
-    } else {
-        cleaned_subject
-    };
+    let subject = extract_subject(msg.subject());
     let (from, _, _) = format_address_list(msg.from(), true);
     let (to, _, _) = format_address_list(msg.to(), false);
-    let date = msg
-        .date()
-        .and_then(|dt| Utc.timestamp_opt(dt.to_timestamp(), 0).single());
-    let message_id = msg
-        .message_id()
-        .map(|s| s.trim().trim_matches(|c| c == '<' || c == '>').to_string())
-        .filter(|s| !s.is_empty());
+    let date = extract_date(msg.date());
+    let message_id = extract_message_id(msg.message_id());
     let in_reply_to = msg.in_reply_to().and_then(|list| {
         collect_normalized_message_ids(list.iter(), 1)
             .into_iter()
@@ -1103,6 +1003,76 @@ pub fn parse_rfc5322_header_preview(raw_headers: &[u8]) -> EmailHeaderPreview {
     }
 }
 
+fn extract_subject(raw: Option<&str>) -> String {
+    let cleaned = clean_single_line(raw.unwrap_or(""), MAX_TITLE_CHARS);
+    if cleaned.is_empty() {
+        "(No subject)".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn extract_date(raw: Option<mail_parser::DateTime>) -> Option<DateTime<Utc>> {
+    raw.and_then(|dt| Utc.timestamp_opt(dt.to_timestamp(), 0).single())
+}
+
+fn extract_message_id(raw: Option<&str>) -> Option<String> {
+    raw.map(|s| s.trim().trim_matches(|c| c == '<' || c == '>').to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn collect_header_ids<I, S>(iter: I, cap: usize) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    iter.into_iter()
+        .map(|s| {
+            clean_single_line(
+                s.as_ref().trim().trim_matches(|c| c == '<' || c == '>'),
+                180,
+            )
+        })
+        .filter(|s| !s.is_empty())
+        .take(cap)
+        .collect()
+}
+
+fn append_source_meta_lines(
+    out: &mut String,
+    source_id: Uuid,
+    source_name: &str,
+    account_username: &str,
+    folder_label: &str,
+) {
+    out.push_str(&format!("- **Source:** {source_name} (`{folder_label}`)\n"));
+    out.push_str(&format!("- **Source-ID:** `{source_id}`\n"));
+    out.push_str(&format!(
+        "- **Account:** `{}`\n",
+        clean_single_line(account_username, 180)
+    ));
+}
+
+fn append_address_meta_lines(out: &mut String, parsed: &ParsedEmail) {
+    out.push_str(&format!("- **From:** {}\n", parsed.from_display));
+    if let Some(ref reply_to) = parsed.reply_to_display {
+        out.push_str(&format!("- **Reply-To:** {reply_to}\n"));
+    }
+    if !parsed.to_display.is_empty() {
+        out.push_str(&format!("- **To:** {}\n", parsed.to_display));
+    }
+    if let Some(ref cc) = parsed.cc_display {
+        out.push_str(&format!("- **Cc:** {cc}\n"));
+    }
+}
+
+fn append_attachments_line(out: &mut String, attachments: &[EmailAttachment]) {
+    if !attachments.is_empty() {
+        let names: Vec<&str> = attachments.iter().map(|a| a.filename.as_str()).collect();
+        out.push_str(&format!("- **Attachments:** {}\n", names.join(", ")));
+    }
+}
+
 fn format_email_markdown(
     source_id: Uuid,
     source_name: &str,
@@ -1115,22 +1085,8 @@ fn format_email_markdown(
         "Email from {} - {}\n\n",
         parsed.from_display, parsed.subject
     ));
-    out.push_str(&format!("- **Source:** {source_name} (`{folder}`)\n"));
-    out.push_str(&format!("- **Source-ID:** `{source_id}`\n"));
-    out.push_str(&format!(
-        "- **Account:** `{}`\n",
-        clean_single_line(account_username, 180)
-    ));
-    out.push_str(&format!("- **From:** {}\n", parsed.from_display));
-    if let Some(ref reply_to) = parsed.reply_to_display {
-        out.push_str(&format!("- **Reply-To:** {reply_to}\n"));
-    }
-    if !parsed.to_display.is_empty() {
-        out.push_str(&format!("- **To:** {}\n", parsed.to_display));
-    }
-    if let Some(ref cc) = parsed.cc_display {
-        out.push_str(&format!("- **Cc:** {cc}\n"));
-    }
+    append_source_meta_lines(&mut out, source_id, source_name, account_username, folder);
+    append_address_meta_lines(&mut out, parsed);
     if let Some(dt) = parsed.date {
         out.push_str(&format!("- **Date:** {}\n", dt.to_rfc3339()));
     }
@@ -1156,14 +1112,7 @@ fn format_email_markdown(
             .collect();
         out.push_str(&format!("- **References:** `{}`\n", formatted.join(" ")));
     }
-    if !parsed.attachments.is_empty() {
-        let names: Vec<&str> = parsed
-            .attachments
-            .iter()
-            .map(|a| a.filename.as_str())
-            .collect();
-        out.push_str(&format!("- **Attachments:** {}\n", names.join(", ")));
-    }
+    append_attachments_line(&mut out, &parsed.attachments);
 
     let trimmed_body = parsed.body_text.trim();
     if !trimmed_body.is_empty() {

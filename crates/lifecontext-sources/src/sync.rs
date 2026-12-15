@@ -8,7 +8,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::{AppError, McpErrorCode};
-use lifecontext_core::types::{AuthUser, BlobStore};
+use lifecontext_core::types::{AuthUser, BlobStore, BoxFuture};
 use lifecontext_core::validated::{LinkRelation, SpaceName, UserId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -39,8 +39,8 @@ use crate::store::{
     format_paperless_external_key, format_paperless_external_uri, get_enabled_source_for_sync,
     get_imap_cursor, get_user_source, insert_audit_event, list_all_enabled_sources,
     list_dismissed_keys, list_due_sources, list_user_sources, record_sync_error,
-    record_sync_success, undismiss_email, undismiss_triage_key, undismiss_triage_key_with_audit,
-    upsert_imap_cursor, validate_paperless_doc_id,
+    record_sync_success, undismiss_triage_key, undismiss_triage_key_with_audit, upsert_imap_cursor,
+    validate_paperless_doc_id,
 };
 
 const MAX_INLINE_BYTEA_BYTES: u64 = 26_214_400;
@@ -197,6 +197,49 @@ pub struct EmailFeedSourceStatus {
     pub new_count: usize,
 }
 
+impl EmailFeedSourceStatus {
+    fn ok(
+        source_id: Uuid,
+        source_name: String,
+        kind: SourceKind,
+        folder: String,
+        uidvalidity: u32,
+        hit_count: usize,
+    ) -> Self {
+        Self {
+            source_id,
+            source_name,
+            kind,
+            folder,
+            uidvalidity,
+            ok: true,
+            error: None,
+            hit_count,
+            new_count: 0,
+        }
+    }
+
+    fn err(
+        source_id: Uuid,
+        source_name: String,
+        kind: SourceKind,
+        folder: String,
+        error: impl Into<String>,
+    ) -> Self {
+        Self {
+            source_id,
+            source_name,
+            kind,
+            folder,
+            uidvalidity: 0,
+            ok: false,
+            error: Some(error.into()),
+            hit_count: 0,
+            new_count: 0,
+        }
+    }
+}
+
 /// Status breakdown across returned `EmailFeedOutcome.messages`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct EmailFeedCounts {
@@ -258,6 +301,19 @@ pub struct EmailFeedOutcome {
     pub messages: Vec<EmailFeedHit>,
     pub next_before: Option<NaiveDate>,
     pub has_more: bool,
+}
+
+impl EmailFeedOutcome {
+    fn empty(sources: Vec<EmailFeedSourceStatus>) -> Self {
+        Self {
+            cached: false,
+            sources,
+            counts: EmailFeedCounts::default(),
+            messages: Vec::new(),
+            next_before: None,
+            has_more: false,
+        }
+    }
 }
 
 /// Read-only attachment summary returned by `SourceSyncEngine::get_source_email`.
@@ -756,6 +812,39 @@ struct FeedHeaderCache {
     source_contexts: HashMap<SourceContextCacheKey, CachedSourceContext>,
 }
 
+fn evict_lru_caps<K, V>(
+    map: &mut HashMap<K, V>,
+    owner_user_id: UserId,
+    max_per_owner: usize,
+    max_global: usize,
+    key_owner: impl Fn(&K) -> UserId,
+    last_used: impl Fn(&V) -> u64,
+) where
+    K: Eq + std::hash::Hash + Clone,
+{
+    while map.keys().filter(|k| key_owner(k) == owner_user_id).count() >= max_per_owner {
+        let Some(victim) = map
+            .iter()
+            .filter(|(k, _)| key_owner(k) == owner_user_id)
+            .min_by_key(|(_, e)| last_used(e))
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&victim);
+    }
+    while map.len() >= max_global {
+        let Some(victim) = map
+            .iter()
+            .min_by_key(|(_, e)| last_used(e))
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&victim);
+    }
+}
+
 impl FeedHeaderCache {
     fn new(ttl: Duration, max_global: usize, max_per_owner: usize) -> Self {
         Self {
@@ -807,42 +896,14 @@ impl FeedHeaderCache {
             return;
         }
 
-        // Enforce per-owner fairness cap by evicting that owner's own LRU entry first.
-        while self
-            .entries
-            .keys()
-            .filter(|k| k.owner_user_id == key.owner_user_id)
-            .count()
-            >= self.max_per_owner
-        {
-            let victim = self
-                .entries
-                .iter()
-                .filter(|(k, _)| k.owner_user_id == key.owner_user_id)
-                .min_by_key(|(_, e)| e.last_used_seq)
-                .map(|(k, _)| k.clone());
-            match victim {
-                Some(v) => {
-                    self.entries.remove(&v);
-                }
-                None => break,
-            }
-        }
-
-        // Enforce global cap via global LRU eviction.
-        while self.entries.len() >= self.max_global {
-            let victim = self
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.last_used_seq)
-                .map(|(k, _)| k.clone());
-            match victim {
-                Some(v) => {
-                    self.entries.remove(&v);
-                }
-                None => break,
-            }
-        }
+        evict_lru_caps(
+            &mut self.entries,
+            key.owner_user_id,
+            self.max_per_owner,
+            self.max_global,
+            |k| k.owner_user_id,
+            |e| e.last_used_seq,
+        );
 
         self.entries.insert(
             key,
@@ -909,40 +970,14 @@ impl FeedHeaderCache {
             return;
         }
 
-        while self
-            .source_contexts
-            .keys()
-            .filter(|k| k.owner_user_id == key.owner_user_id)
-            .count()
-            >= self.max_per_owner
-        {
-            let victim = self
-                .source_contexts
-                .iter()
-                .filter(|(k, _)| k.owner_user_id == key.owner_user_id)
-                .min_by_key(|(_, e)| e.last_used_seq)
-                .map(|(k, _)| k.clone());
-            match victim {
-                Some(v) => {
-                    self.source_contexts.remove(&v);
-                }
-                None => break,
-            }
-        }
-
-        while self.source_contexts.len() >= self.max_global {
-            let victim = self
-                .source_contexts
-                .iter()
-                .min_by_key(|(_, e)| e.last_used_seq)
-                .map(|(k, _)| k.clone());
-            match victim {
-                Some(v) => {
-                    self.source_contexts.remove(&v);
-                }
-                None => break,
-            }
-        }
+        evict_lru_caps(
+            &mut self.source_contexts,
+            key.owner_user_id,
+            self.max_per_owner,
+            self.max_global,
+            |k| k.owner_user_id,
+            |e| e.last_used_seq,
+        );
 
         self.source_contexts.insert(
             key,
@@ -1263,26 +1298,20 @@ impl SourceSyncEngine {
                     )
                     .await;
                 }
-                insert_audit_event(
-                    self.pools.main_pool(),
-                    &AuditEvent {
-                        owner_user_id: Some(source.owner_user_id),
-                        owner_role: owner_username.as_str(),
-                        source_id: Some(source.id),
-                        action: SourceAuditAction::SourceSynced,
-                        actor: audit.actor,
-                        auth_key_id: audit.auth_key_id,
-                        session_jti: audit.session_jti,
-                        enc_key_id: Some(self.cipher.key_id()),
-                        details: serde_json::json!({
-                            "fetched_messages": outcome.fetched_messages,
-                            "imported_items": outcome.imported_items,
-                            "attached_files": outcome.attached_files,
-                            "skipped_filtered": outcome.skipped_filtered,
-                            "skipped_oversized": outcome.skipped_oversized,
-                            "completed": completed,
-                        }),
-                    },
+                self.record_audit(
+                    source.owner_user_id,
+                    owner_username.as_str(),
+                    source.id,
+                    SourceAuditAction::SourceSynced,
+                    audit,
+                    serde_json::json!({
+                        "fetched_messages": outcome.fetched_messages,
+                        "imported_items": outcome.imported_items,
+                        "attached_files": outcome.attached_files,
+                        "skipped_filtered": outcome.skipped_filtered,
+                        "skipped_oversized": outcome.skipped_oversized,
+                        "completed": completed,
+                    }),
                 )
                 .await;
                 self.invalidate_feed_cache(source.owner_user_id);
@@ -1299,19 +1328,13 @@ impl SourceSyncEngine {
                 )
                 .await;
                 let bounded_err: String = full_err.chars().take(200).collect();
-                insert_audit_event(
-                    self.pools.main_pool(),
-                    &AuditEvent {
-                        owner_user_id: Some(source.owner_user_id),
-                        owner_role: owner_username.as_str(),
-                        source_id: Some(source.id),
-                        action: SourceAuditAction::SourceSyncFailed,
-                        actor: audit.actor,
-                        auth_key_id: audit.auth_key_id,
-                        session_jti: audit.session_jti,
-                        enc_key_id: Some(self.cipher.key_id()),
-                        details: serde_json::json!({ "error": bounded_err }),
-                    },
+                self.record_audit(
+                    source.owner_user_id,
+                    owner_username.as_str(),
+                    source.id,
+                    SourceAuditAction::SourceSyncFailed,
+                    audit,
+                    serde_json::json!({ "error": bounded_err }),
                 )
                 .await;
                 Err(err)
@@ -1358,11 +1381,7 @@ impl SourceSyncEngine {
             skipped_oversized: 0,
         };
 
-        let max_attachment_bytes = self
-            .config
-            .files
-            .max_blob_bytes
-            .min(self.config.sources.max_message_bytes as u64);
+        let max_attachment_bytes = self.max_attachment_bytes();
 
         let mut interrupted = false;
         for folder in &imap_cfg.folders {
@@ -1510,6 +1529,102 @@ impl SourceSyncEngine {
         Ok((outcome, !interrupted))
     }
 
+    fn max_attachment_bytes(&self) -> u64 {
+        self.config
+            .files
+            .max_blob_bytes
+            .min(self.config.sources.max_message_bytes as u64)
+    }
+
+    async fn record_audit(
+        &self,
+        owner_user_id: UserId,
+        owner_role: &str,
+        source_id: Uuid,
+        action: SourceAuditAction,
+        audit: SyncAuditContext<'_>,
+        details: serde_json::Value,
+    ) {
+        insert_audit_event(
+            self.pools.main_pool(),
+            &AuditEvent {
+                owner_user_id: Some(owner_user_id),
+                owner_role,
+                source_id: Some(source_id),
+                action,
+                actor: audit.actor,
+                auth_key_id: audit.auth_key_id,
+                session_jti: audit.session_jti,
+                enc_key_id: Some(self.cipher.key_id()),
+                details,
+            },
+        )
+        .await;
+    }
+
+    async fn run_write_tx<T, F>(
+        &self,
+        user_id: UserId,
+        actor: String,
+        reason: String,
+        use_file_pool: bool,
+        f: F,
+    ) -> Result<T, AppError>
+    where
+        F: for<'c> FnOnce(
+            &'c mut sqlx::Transaction<'_, sqlx::Postgres>,
+        ) -> BoxFuture<'c, Result<T, AppError>>,
+    {
+        let timeout_ms = if use_file_pool {
+            self.pools.file_statement_timeout_ms()
+        } else {
+            self.pools.default_statement_timeout_ms()
+        };
+        let ctx = TxContext::read_write(user_id, actor, Some(reason), timeout_ms);
+        if use_file_pool {
+            self.pools.with_file_user_tx(&ctx, f).await
+        } else {
+            self.pools.with_user_tx(&ctx, f).await
+        }
+    }
+
+    async fn upsert_item_link_if_requested(
+        &self,
+        auth: &AuthUser,
+        item_id: Uuid,
+        link: Option<LinkSpec>,
+        reason: String,
+    ) -> Result<bool, AppError> {
+        let Some(link) = link else {
+            return Ok(false);
+        };
+        self.run_write_tx(auth.user_id, auth.actor.clone(), reason, false, move |tx| {
+            Box::pin(async move { upsert_item_link_in_tx(tx, item_id, &link).await })
+        })
+        .await
+    }
+
+    async fn clear_dismissed_triage_keys(
+        &self,
+        owner_user_id: UserId,
+        source_id: Uuid,
+        keys: &[String],
+        warn_context: &'static str,
+    ) {
+        for key in keys {
+            if let Err(err) =
+                undismiss_triage_key(self.pools.main_pool(), owner_user_id, source_id, key).await
+            {
+                tracing::warn!(
+                    source_id = %source_id,
+                    owner_user_id = %owner_user_id,
+                    error = %err,
+                    "{warn_context}"
+                );
+            }
+        }
+    }
+
     /// Idempotently insert one prepared email AND its safe attachments into the owner's userspace
     /// (`space = owner_username`) under `lifecontext.user_id = source.owner_user_id` in a single atomic DB transaction.
     ///
@@ -1529,20 +1644,13 @@ impl SourceSyncEngine {
         let reason = format!("Synced email from {} ({folder})", source.name);
         let has_attachments = !item.attachments.is_empty();
 
-        let item_title = item.title;
-        let item_body = item.body;
-        let item_tags = item.tags;
-        let item_starts_on = item.starts_on;
-        let item_external_key = item.external_key;
-        let attachments = item.attachments;
-
         let preflight_ctx = TxContext::read_only(
             source.owner_user_id,
             "email-sync".to_string(),
             self.pools.default_statement_timeout_ms(),
         );
         let preflight_space = target_space.clone();
-        let preflight_key = item_external_key.clone();
+        let preflight_key = item.external_key.clone();
         let preflight = self
             .pools
             .with_user_tx(&preflight_ctx, move |tx| {
@@ -1564,27 +1672,8 @@ impl SourceSyncEngine {
                         return Ok(EmailPreflight::AlreadyExists);
                     }
 
-                    // Split vault schema USAGE from `vault.files` table privilege check:
-                    // resolving `'vault.files'` in `has_table_privilege` raises `42501`
-                    // if the role lacks `USAGE` on schema `vault` (e.g. `kid1`).
                     let can_access_vault = if has_attachments {
-                        let has_vault_schema: bool = sqlx::query_scalar(
-                            "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
-                        )
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        if has_vault_schema {
-                            sqlx::query_scalar::<_, bool>(
-                                "SELECT pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT')",
-                            )
-                            .fetch_one(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?
-                        } else {
-                            false
-                        }
+                        check_vault_files_insert_privilege_in_tx(tx).await?
                     } else {
                         false
                     };
@@ -1608,101 +1697,41 @@ impl SourceSyncEngine {
         // Stage attachments only AFTER verifying `can_access_vault == true` and confirming
         // the email is new so restricted roles (e.g. `kid1`) and duplicate messages never create
         // orphan blobs in `blob_dir`.
-        let inline_threshold = self
-            .config
-            .files
-            .inline_threshold_bytes
-            .min(MAX_INLINE_BYTEA_BYTES);
+        let (staged, has_inline_bytea) = self
+            .stage_attachments_for_import(item.attachments, can_access_vault)
+            .await
+            .map_err(|e| anyhow!("failed writing attachment blob: {e}"))?;
 
-        let mut staged = Vec::new();
-        let mut has_inline_bytea = false;
-        if can_access_vault {
-            for att in attachments {
-                let len = att.bytes.len() as u64;
-                if inline_threshold > 0 && len <= inline_threshold {
-                    has_inline_bytea = true;
-                    let checksum = sha256_hex(&att.bytes);
-                    staged.push(StagedAttachment::Inline {
-                        filename: att.filename,
-                        mime_type: att.mime_type,
-                        bytes: att.bytes,
-                        checksum,
-                    });
-                } else {
-                    // Content-addressed blob fsync BEFORE Postgres `vault.files` commit (RFC 0001).
-                    let put = self
-                        .blobs
-                        .put(
-                            Box::pin(Cursor::new(att.bytes)),
-                            self.config.files.max_blob_bytes,
-                        )
-                        .await
-                        .map_err(|e| anyhow!("failed writing attachment blob: {e}"))?;
-                    staged.push(StagedAttachment::Blob {
-                        filename: att.filename,
-                        mime_type: att.mime_type,
-                        external_uri: format!("blob:sha256/{}", put.sha256_hex),
-                        checksum: put.sha256_hex,
-                    });
-                }
-            }
-        }
-
-        // Single atomic transaction: insert `context.items` + all `vault.files` rows together.
-        // Route through the dedicated file pool whenever any attachment uses inline `BYTEA`.
-        let write_timeout_ms = if has_inline_bytea {
-            self.pools.file_statement_timeout_ms()
-        } else {
-            self.pools.default_statement_timeout_ms()
-        };
-        let write_ctx = TxContext::read_write(
-            source.owner_user_id,
-            "email-sync".to_string(),
-            Some(reason),
-            write_timeout_ms,
-        );
-
-        let triage_clear_key = item_external_key.clone();
+        let triage_clear_key = item.external_key.clone();
         let payload = AtomicEmailInsert {
             target_space,
-            title: item_title,
-            body: item_body,
-            tags: item_tags,
-            starts_on: item_starts_on,
-            external_key: item_external_key,
+            title: item.title,
+            body: item.body,
+            tags: item.tags,
+            starts_on: item.starts_on,
+            external_key: item.external_key,
             attachments: staged,
         };
 
-        let result = if has_inline_bytea {
-            self.pools
-                .with_file_user_tx(&write_ctx, move |tx| {
-                    Box::pin(insert_email_and_attachments_in_tx(tx, payload))
-                })
-                .await
-        } else {
-            self.pools
-                .with_user_tx(&write_ctx, move |tx| {
-                    Box::pin(insert_email_and_attachments_in_tx(tx, payload))
-                })
-                .await
-        };
-
-        let outcome = result.map_err(|e| anyhow!("database atomic email upsert failed: {e}"))?;
-        if outcome.inserted
-            && let Err(err) = undismiss_email(
-                self.pools.main_pool(),
+        let outcome = self
+            .run_write_tx(
                 source.owner_user_id,
-                source.id,
-                &triage_clear_key,
+                "email-sync".to_string(),
+                reason,
+                has_inline_bytea,
+                move |tx| Box::pin(insert_email_and_attachments_in_tx(tx, payload)),
             )
             .await
-        {
-            tracing::warn!(
-                source_id = %source.id,
-                owner_user_id = %source.owner_user_id,
-                error = %err,
-                "failed auto-clearing dismissed triage row after background email sync"
-            );
+            .map_err(|e| anyhow!("database atomic email upsert failed: {e}"))?;
+
+        if outcome.inserted {
+            self.clear_dismissed_triage_keys(
+                source.owner_user_id,
+                source.id,
+                std::slice::from_ref(&triage_clear_key),
+                "failed auto-clearing dismissed triage row after background email sync",
+            )
+            .await;
         }
         Ok(outcome)
     }
@@ -1729,30 +1758,51 @@ impl SourceSyncEngine {
             .await
     }
 
+    async fn load_user_source_of_kind(
+        &self,
+        auth: &AuthUser,
+        source_id: Uuid,
+        expected_kind: SourceKind,
+        not_found_msg: &'static str,
+        wrong_kind_msg: &'static str,
+        disabled_msg: Option<&'static str>,
+    ) -> Result<SourceRecord, AppError> {
+        let Some(source) = get_user_source(self.pools.main_pool(), auth.user_id, source_id).await?
+        else {
+            return Err(AppError::tool(McpErrorCode::NotFound, not_found_msg));
+        };
+        if source.kind != expected_kind {
+            return Err(AppError::tool(McpErrorCode::InvalidInput, wrong_kind_msg));
+        }
+        if let Some(msg) = disabled_msg
+            && !source.enabled
+        {
+            return Err(AppError::tool(McpErrorCode::InvalidInput, msg));
+        }
+        Ok(source)
+    }
+
     async fn load_enabled_user_source(
         &self,
         auth: &AuthUser,
         source_id: Uuid,
     ) -> Result<(SourceRecord, store::ImapSourceConfig, ImapCredentials), AppError> {
-        let Some(source) = get_user_source(self.pools.main_pool(), auth.user_id, source_id).await?
-        else {
-            return Err(AppError::tool(
-                McpErrorCode::NotFound,
+        let source = self
+            .load_user_source_of_kind(
+                auth,
+                source_id,
+                SourceKind::Imap,
                 "Email source not found.",
-            ));
-        };
+                "Source is not an IMAP email connector.",
+                Some("Email source is disabled; enable it in /sources before accessing emails."),
+            )
+            .await?;
         let Some(imap_cfg) = source.imap_config().cloned() else {
             return Err(AppError::tool(
                 McpErrorCode::InvalidInput,
                 "Source is not an IMAP email connector.",
             ));
         };
-        if !source.enabled {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
-                "Email source is disabled; enable it in /sources before accessing emails.",
-            ));
-        }
         let binding = source
             .endpoint_binding()
             .ok_or_else(|| AppError::Internal(anyhow!("missing IMAP endpoint binding")))?;
@@ -1776,25 +1826,24 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         source_id: Uuid,
     ) -> Result<(SourceRecord, PaperlessSourceConfig, PaperlessCredentials), AppError> {
-        let Some(source) = get_user_source(self.pools.main_pool(), auth.user_id, source_id).await?
-        else {
-            return Err(AppError::tool(
-                McpErrorCode::NotFound,
+        let source = self
+            .load_user_source_of_kind(
+                auth,
+                source_id,
+                SourceKind::Paperless,
                 "Paperless source not found.",
-            ));
-        };
+                "Source is not a Paperless-ngx connector.",
+                Some(
+                    "Paperless source is paused; enable it in Settings before accessing documents.",
+                ),
+            )
+            .await?;
         let Some(pl_cfg) = source.paperless_config().cloned() else {
             return Err(AppError::tool(
                 McpErrorCode::InvalidInput,
                 "Source is not a Paperless-ngx connector.",
             ));
         };
-        if !source.enabled {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
-                "Paperless source is paused; enable it in Settings before accessing documents.",
-            ));
-        }
         let binding = source
             .paperless_endpoint_binding()
             .ok_or_else(|| AppError::Internal(anyhow!("missing Paperless endpoint binding")))?;
@@ -1901,6 +1950,75 @@ impl SourceSyncEngine {
         self.fetch_email_feed(auth, req).await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn build_grouped_imap_hits(
+        &self,
+        owner_user_id: UserId,
+        source_id: Uuid,
+        source_name: &str,
+        folder: String,
+        uidvalidity: u32,
+        messages: Vec<ImapSearchHit>,
+        query_opt: Option<&str>,
+        has_search_filter: bool,
+        allow_context_read: bool,
+        allow_context_write: bool,
+    ) -> Vec<RawFeedHit> {
+        let fetched_members: Vec<RawImapMember> = messages
+            .into_iter()
+            .map(|hit| {
+                let external_key = hit
+                    .message_id
+                    .as_deref()
+                    .and_then(|m| compute_external_key_from_message_id(source_id, m));
+                RawImapMember {
+                    folder: folder.clone(),
+                    uidvalidity,
+                    hit,
+                    external_key,
+                    matched: has_search_filter,
+                }
+            })
+            .collect();
+
+        let members_for_threading = if has_search_filter {
+            let cached_siblings = if allow_context_read {
+                let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
+                cache.get_source_context(
+                    owner_user_id,
+                    source_id,
+                    &folder,
+                    uidvalidity,
+                    Instant::now(),
+                )
+            } else {
+                None
+            };
+            merge_matched_and_context_members(fetched_members, cached_siblings)
+        } else {
+            if allow_context_write {
+                let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
+                cache.insert_source_context(
+                    owner_user_id,
+                    source_id,
+                    &folder,
+                    uidvalidity,
+                    fetched_members.clone(),
+                    Instant::now(),
+                );
+            }
+            fetched_members
+        };
+
+        group_source_imap_members(
+            source_id,
+            source_name,
+            members_for_threading,
+            query_opt,
+            has_search_filter,
+        )
+    }
+
     /// Unified multi-source live feed (`POST /api/sources/feed`) across IMAP and Paperless-ngx.
     ///
     /// - Caches **raw headers/summaries only** in a bounded, tenant-isolated 45s TTL cache
@@ -1919,31 +2037,13 @@ impl SourceSyncEngine {
         } else {
             req.limit.clamp(1, MAX_FEED_LIMIT)
         };
-        let norm_folder = req
-            .folder
+        let norm_folder = trim_non_empty(req.folder.as_deref())
             .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
             .map(normalize_imap_folder)
             .transpose()?;
-        let norm_query = req
-            .query
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let norm_from = req
-            .from
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let norm_subject = req
-            .subject
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        let norm_query = trim_non_empty(req.query.as_deref());
+        let norm_from = trim_non_empty(req.from.as_deref());
+        let norm_subject = trim_non_empty(req.subject.as_deref());
         if let (Some(s), Some(b)) = (req.since, req.before)
             && s >= b
         {
@@ -1969,27 +2069,13 @@ impl SourceSyncEngine {
                     }
                     SourceConfig::Paperless(_) => String::new(),
                 };
-                return Ok(EmailFeedOutcome {
-                    cached: false,
-                    sources: vec![EmailFeedSourceStatus {
-                        source_id: src.id,
-                        source_name: src.name,
-                        kind: src.kind,
-                        folder,
-                        uidvalidity: 0,
-                        ok: false,
-                        error: Some(
-                            "Source is paused; enable it in Settings to browse live items."
-                                .to_string(),
-                        ),
-                        hit_count: 0,
-                        new_count: 0,
-                    }],
-                    counts: EmailFeedCounts::default(),
-                    messages: Vec::new(),
-                    next_before: None,
-                    has_more: false,
-                });
+                return Ok(EmailFeedOutcome::empty(vec![EmailFeedSourceStatus::err(
+                    src.id,
+                    src.name,
+                    src.kind,
+                    folder,
+                    "Source is paused; enable it in Settings to browse live items.",
+                )]));
             } else {
                 vec![src]
             }
@@ -2002,14 +2088,7 @@ impl SourceSyncEngine {
         };
 
         if selected_sources.is_empty() {
-            return Ok(EmailFeedOutcome {
-                cached: false,
-                sources: Vec::new(),
-                counts: EmailFeedCounts::default(),
-                messages: Vec::new(),
-                next_before: None,
-                has_more: false,
-            });
+            return Ok(EmailFeedOutcome::empty(Vec::new()));
         }
 
         let cache_key = FeedCacheKey {
@@ -2064,32 +2143,14 @@ impl SourceSyncEngine {
                                     folder_opt.unwrap_or(""),
                                     &imap_cfg.folders,
                                 );
-                                let Some(binding) = src.endpoint_binding() else {
-                                    return (
-                                        EmailFeedSourceStatus {
-                                            source_id: src.id,
-                                            source_name: src.name,
-                                            kind: SourceKind::Imap,
-                                            folder,
-                                            uidvalidity: 0,
-                                            ok: false,
-                                            error: Some(
-                                                "Unable to unlock saved mailbox credentials."
-                                                    .to_string(),
-                                            ),
-                                            hit_count: 0,
-                                            new_count: 0,
-                                        },
-                                        Vec::new(),
-                                        false,
-                                    );
-                                };
-                                let creds = match self.cipher.decrypt_for_endpoint(
-                                    &binding,
-                                    src.key_version,
-                                    &src.credentials_enc,
-                                    &src.credentials_nonce,
-                                ) {
+                                let creds = match src.endpoint_binding().ok_or_else(|| anyhow!("missing binding")).and_then(|binding| {
+                                    self.cipher.decrypt_for_endpoint(
+                                        &binding,
+                                        src.key_version,
+                                        &src.credentials_enc,
+                                        &src.credentials_nonce,
+                                    )
+                                }) {
                                     Ok(c) => c,
                                     Err(err) => {
                                         tracing::warn!(
@@ -2099,20 +2160,13 @@ impl SourceSyncEngine {
                                             "feed skipped IMAP source due to credential decryption error"
                                         );
                                         return (
-                                            EmailFeedSourceStatus {
-                                                source_id: src.id,
-                                                source_name: src.name,
-                                                kind: SourceKind::Imap,
+                                            EmailFeedSourceStatus::err(
+                                                src.id,
+                                                src.name,
+                                                SourceKind::Imap,
                                                 folder,
-                                                uidvalidity: 0,
-                                                ok: false,
-                                                error: Some(
-                                                    "Unable to unlock saved mailbox credentials."
-                                                        .to_string(),
-                                                ),
-                                                hit_count: 0,
-                                                new_count: 0,
-                                            },
+                                                "Unable to unlock saved mailbox credentials.",
+                                            ),
                                             Vec::new(),
                                             false,
                                         );
@@ -2146,87 +2200,30 @@ impl SourceSyncEngine {
                                         let has_search_filter = query_opt.is_some()
                                             || from_opt.is_some()
                                             || subject_opt.is_some();
-                                        let fetched_members: Vec<RawImapMember> = raw
-                                            .messages
-                                            .into_iter()
-                                            .map(|hit| {
-                                                let external_key =
-                                                    hit.message_id.as_deref().and_then(|m| {
-                                                        compute_external_key_from_message_id(
-                                                            src.id, m,
-                                                        )
-                                                    });
-                                                RawImapMember {
-                                                    folder: raw.folder.clone(),
-                                                    uidvalidity: raw.uidvalidity,
-                                                    hit,
-                                                    external_key,
-                                                    matched: has_search_filter,
-                                                }
-                                            })
-                                            .collect();
-
-                                        let members_for_threading = if has_search_filter {
-                                            let cached_siblings = if !req.refresh {
-                                                let mut cache = self
-                                                    .feed_cache
-                                                    .lock()
-                                                    .unwrap_or_else(|e| e.into_inner());
-                                                cache.get_source_context(
-                                                    auth.user_id,
-                                                    src.id,
-                                                    &raw.folder,
-                                                    raw.uidvalidity,
-                                                    Instant::now(),
-                                                )
-                                            } else {
-                                                None
-                                            };
-                                            merge_matched_and_context_members(
-                                                fetched_members,
-                                                cached_siblings,
-                                            )
-                                        } else {
-                                            if !unseen_only
-                                                && since_opt.is_none()
-                                                && before_opt.is_none()
-                                            {
-                                                let mut cache = self
-                                                    .feed_cache
-                                                    .lock()
-                                                    .unwrap_or_else(|e| e.into_inner());
-                                                cache.insert_source_context(
-                                                    auth.user_id,
-                                                    src.id,
-                                                    &raw.folder,
-                                                    raw.uidvalidity,
-                                                    fetched_members.clone(),
-                                                    Instant::now(),
-                                                );
-                                            }
-                                            fetched_members
-                                        };
-
-                                        let grouped_hits = group_source_imap_members(
+                                        let grouped_hits = self.build_grouped_imap_hits(
+                                            auth.user_id,
                                             src.id,
                                             &src.name,
-                                            members_for_threading,
+                                            raw.folder.clone(),
+                                            raw.uidvalidity,
+                                            raw.messages,
                                             query_opt,
                                             has_search_filter,
+                                            !req.refresh,
+                                            !unseen_only
+                                                && since_opt.is_none()
+                                                && before_opt.is_none(),
                                         );
                                         let hit_count = grouped_hits.len();
                                         (
-                                            EmailFeedSourceStatus {
-                                                source_id: src.id,
-                                                source_name: src.name,
-                                                kind: SourceKind::Imap,
-                                                folder: raw.folder,
-                                                uidvalidity: raw.uidvalidity,
-                                                ok: true,
-                                                error: None,
+                                            EmailFeedSourceStatus::ok(
+                                                src.id,
+                                                src.name,
+                                                SourceKind::Imap,
+                                                raw.folder,
+                                                raw.uidvalidity,
                                                 hit_count,
-                                                new_count: 0,
-                                            },
+                                            ),
                                             grouped_hits,
                                             source_has_more,
                                         )
@@ -2239,17 +2236,13 @@ impl SourceSyncEngine {
                                             "feed IMAP source fetch failed"
                                         );
                                         (
-                                            EmailFeedSourceStatus {
-                                                source_id: src.id,
-                                                source_name: src.name,
-                                                kind: SourceKind::Imap,
+                                            EmailFeedSourceStatus::err(
+                                                src.id,
+                                                src.name,
+                                                SourceKind::Imap,
                                                 folder,
-                                                uidvalidity: 0,
-                                                ok: false,
-                                                error: Some(sanitize_feed_source_error(&err)),
-                                                hit_count: 0,
-                                                new_count: 0,
-                                            },
+                                                sanitize_feed_source_error(&err),
+                                            ),
                                             Vec::new(),
                                             false,
                                         )
@@ -2257,32 +2250,14 @@ impl SourceSyncEngine {
                                 }
                             }
                             SourceConfig::Paperless(pl_cfg) => {
-                                let Some(binding) = src.paperless_endpoint_binding() else {
-                                    return (
-                                        EmailFeedSourceStatus {
-                                            source_id: src.id,
-                                            source_name: src.name,
-                                            kind: SourceKind::Paperless,
-                                            folder: String::new(),
-                                            uidvalidity: 0,
-                                            ok: false,
-                                            error: Some(
-                                                "Unable to unlock saved Paperless credentials."
-                                                    .to_string(),
-                                            ),
-                                            hit_count: 0,
-                                            new_count: 0,
-                                        },
-                                        Vec::new(),
-                                        false,
-                                    );
-                                };
-                                let creds = match self.cipher.decrypt_paperless_for_endpoint(
-                                    &binding,
-                                    src.key_version,
-                                    &src.credentials_enc,
-                                    &src.credentials_nonce,
-                                ) {
+                                let creds = match src.paperless_endpoint_binding().ok_or_else(|| anyhow!("missing binding")).and_then(|binding| {
+                                    self.cipher.decrypt_paperless_for_endpoint(
+                                        &binding,
+                                        src.key_version,
+                                        &src.credentials_enc,
+                                        &src.credentials_nonce,
+                                    )
+                                }) {
                                     Ok(c) => c,
                                     Err(err) => {
                                         tracing::warn!(
@@ -2292,20 +2267,13 @@ impl SourceSyncEngine {
                                             "feed skipped Paperless source due to credential decryption error"
                                         );
                                         return (
-                                            EmailFeedSourceStatus {
-                                                source_id: src.id,
-                                                source_name: src.name,
-                                                kind: SourceKind::Paperless,
-                                                folder: String::new(),
-                                                uidvalidity: 0,
-                                                ok: false,
-                                                error: Some(
-                                                    "Unable to unlock saved Paperless credentials."
-                                                        .to_string(),
-                                                ),
-                                                hit_count: 0,
-                                                new_count: 0,
-                                            },
+                                            EmailFeedSourceStatus::err(
+                                                src.id,
+                                                src.name,
+                                                SourceKind::Paperless,
+                                                String::new(),
+                                                "Unable to unlock saved Paperless credentials.",
+                                            ),
                                             Vec::new(),
                                             false,
                                         );
@@ -2324,30 +2292,18 @@ impl SourceSyncEngine {
                                     .await
                                 {
                                     Ok(list) => {
-                                        let filtered: Vec<PaperlessDocumentSummary> = list
+                                        let raw_hits: Vec<RawFeedHit> = list
                                             .documents
                                             .into_iter()
                                             .filter(|doc| {
-                                                if let Some(since) = since_opt
-                                                    && doc
-                                                        .created
-                                                        .is_some_and(|dt| dt.date_naive() < since)
-                                                {
-                                                    return false;
-                                                }
-                                                if let Some(before) = before_opt
-                                                    && doc
-                                                        .created
-                                                        .is_some_and(|dt| dt.date_naive() >= before)
-                                                {
-                                                    return false;
-                                                }
-                                                true
+                                                since_opt.is_none_or(|since| {
+                                                    doc.created
+                                                        .is_none_or(|dt| dt.date_naive() >= since)
+                                                }) && before_opt.is_none_or(|before| {
+                                                    doc.created
+                                                        .is_none_or(|dt| dt.date_naive() < before)
+                                                })
                                             })
-                                            .collect();
-                                        let hit_count = filtered.len();
-                                        let raw_hits: Vec<RawFeedHit> = filtered
-                                            .into_iter()
                                             .map(|doc| {
                                                 let external_key = format_paperless_external_key(
                                                     src.id, doc.doc_id,
@@ -2360,18 +2316,16 @@ impl SourceSyncEngine {
                                                 }
                                             })
                                             .collect();
+                                        let hit_count = raw_hits.len();
                                         (
-                                            EmailFeedSourceStatus {
-                                                source_id: src.id,
-                                                source_name: src.name,
-                                                kind: SourceKind::Paperless,
-                                                folder: String::new(),
-                                                uidvalidity: 0,
-                                                ok: true,
-                                                error: None,
+                                            EmailFeedSourceStatus::ok(
+                                                src.id,
+                                                src.name,
+                                                SourceKind::Paperless,
+                                                String::new(),
+                                                0,
                                                 hit_count,
-                                                new_count: 0,
-                                            },
+                                            ),
                                             raw_hits,
                                             list.has_more,
                                         )
@@ -2384,17 +2338,13 @@ impl SourceSyncEngine {
                                             "feed Paperless source fetch failed"
                                         );
                                         (
-                                            EmailFeedSourceStatus {
-                                                source_id: src.id,
-                                                source_name: src.name,
-                                                kind: SourceKind::Paperless,
-                                                folder: String::new(),
-                                                uidvalidity: 0,
-                                                ok: false,
-                                                error: Some(sanitize_paperless_feed_error(&err)),
-                                                hit_count: 0,
-                                                new_count: 0,
-                                            },
+                                            EmailFeedSourceStatus::err(
+                                                src.id,
+                                                src.name,
+                                                SourceKind::Paperless,
+                                                String::new(),
+                                                sanitize_paperless_feed_error(&err),
+                                            ),
                                             Vec::new(),
                                             false,
                                         )
@@ -2413,12 +2363,8 @@ impl SourceSyncEngine {
             let mut all_sources_ok = true;
 
             for (status, src_hits, src_more) in per_source_results {
-                if !status.ok {
-                    all_sources_ok = false;
-                }
-                if src_more {
-                    any_source_has_more = true;
-                }
+                all_sources_ok &= status.ok;
+                any_source_has_more |= src_more;
                 sources.push(status);
                 per_source_hits.push(src_hits);
             }
@@ -2443,15 +2389,7 @@ impl SourceSyncEngine {
         };
 
         // ALWAYS annotate fresh status from Postgres (1 `with_user_tx` + 1 `ingest.email_triage`)
-        let unique_keys: Vec<String> = {
-            let mut seen = HashSet::new();
-            let mut keys = Vec::new();
-            for h in &payload.hits {
-                h.collect_lookup_keys(&mut seen, &mut keys);
-            }
-            keys
-        };
-
+        let unique_keys = collect_unique_lookup_keys(&payload.hits);
         let (existing_map, dismissed_set) = self.resolve_email_statuses(auth, &unique_keys).await?;
         let (sources, counts, messages) =
             annotate_feed_payload(payload.sources, payload.hits, &existing_map, &dismissed_set);
@@ -2494,10 +2432,12 @@ impl SourceSyncEngine {
             )
             .await?;
 
-        let has_search_filter = effective_req
+        let query_opt = effective_req
             .query
             .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let has_search_filter = query_opt.is_some()
             || effective_req
                 .from
                 .as_deref()
@@ -2506,148 +2446,32 @@ impl SourceSyncEngine {
                 .subject
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty());
-        let query_opt = effective_req
-            .query
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
 
-        let fetched_members: Vec<RawImapMember> = raw_result
-            .messages
-            .into_iter()
-            .map(|hit| {
-                let external_key = hit
-                    .message_id
-                    .as_deref()
-                    .and_then(|mid| compute_external_key_from_message_id(source.id, mid));
-                RawImapMember {
-                    folder: raw_result.folder.clone(),
-                    uidvalidity: raw_result.uidvalidity,
-                    hit,
-                    external_key,
-                    matched: has_search_filter,
-                }
-            })
-            .collect();
-
-        let members_for_threading = if has_search_filter {
-            let cached_siblings = {
-                let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
-                cache.get_source_context(
-                    auth.user_id,
-                    source.id,
-                    &raw_result.folder,
-                    raw_result.uidvalidity,
-                    Instant::now(),
-                )
-            };
-            merge_matched_and_context_members(fetched_members, cached_siblings)
-        } else {
-            if !effective_req.unseen_only
-                && effective_req.since.is_none()
-                && effective_req.before.is_none()
-            {
-                let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
-                cache.insert_source_context(
-                    auth.user_id,
-                    source.id,
-                    &raw_result.folder,
-                    raw_result.uidvalidity,
-                    fetched_members.clone(),
-                    Instant::now(),
-                );
-            }
-            fetched_members
-        };
-
-        let grouped_hits = group_source_imap_members(
+        let grouped_hits = self.build_grouped_imap_hits(
+            auth.user_id,
             source.id,
             &source.name,
-            members_for_threading,
+            raw_result.folder.clone(),
+            raw_result.uidvalidity,
+            raw_result.messages,
             query_opt,
             has_search_filter,
+            true,
+            !effective_req.unseen_only
+                && effective_req.since.is_none()
+                && effective_req.before.is_none(),
         );
 
-        let unique_keys: Vec<String> = {
-            let mut seen = HashSet::new();
-            let mut keys = Vec::new();
-            for h in &grouped_hits {
-                h.collect_lookup_keys(&mut seen, &mut keys);
-            }
-            keys
-        };
-
+        let unique_keys = collect_unique_lookup_keys(&grouped_hits);
         let (existing_map, dismissed_set) = self.resolve_email_statuses(auth, &unique_keys).await?;
 
-        let mut messages = Vec::with_capacity(grouped_hits.len());
-        for raw in grouped_hits {
-            match raw.payload {
-                RawFeedHitPayload::Imap { hit, .. } => {
-                    let (import_status, existing_item_id, existing_space) = classify_email_status(
-                        raw.external_key.as_deref(),
-                        &existing_map,
-                        &dismissed_set,
-                    );
-                    messages.push(SearchEmailHit {
-                        uid: hit.uid,
-                        from: hit.from,
-                        to: hit.to,
-                        subject: hit.subject,
-                        date: hit.date,
-                        message_id: hit.message_id,
-                        size_bytes: hit.size_bytes,
-                        unseen: hit.unseen,
-                        has_attachments: hit.has_attachments,
-                        external_key: raw.external_key,
-                        import_status,
-                        existing_item_id,
-                        existing_space,
-                        thread_id: None,
-                        thread_count: 1,
-                        thread_participants: Vec::new(),
-                        thread_messages: Vec::new(),
-                    });
-                }
-                RawFeedHitPayload::ImapThread {
-                    thread_id,
-                    participants,
-                    members,
-                } => {
-                    let annotated = annotate_thread_members(
-                        &thread_id,
-                        &members,
-                        &existing_map,
-                        &dismissed_set,
-                    );
-                    let Some(lead) = members.last() else {
-                        continue;
-                    };
-                    let any_unseen = members.iter().any(|m| m.hit.unseen);
-                    let any_attachments = members.iter().any(|m| m.hit.has_attachments);
-                    let thread_count = annotated.members.len();
-                    messages.push(SearchEmailHit {
-                        uid: lead.hit.uid,
-                        from: lead.hit.from.clone(),
-                        to: lead.hit.to.clone(),
-                        subject: lead.hit.subject.clone(),
-                        date: lead.hit.date,
-                        message_id: lead.hit.message_id.clone(),
-                        size_bytes: lead.hit.size_bytes,
-                        unseen: any_unseen,
-                        has_attachments: any_attachments,
-                        external_key: lead.external_key.clone(),
-                        import_status: annotated.import_status,
-                        existing_item_id: annotated.existing_item_id,
-                        existing_space: annotated.existing_space,
-                        thread_id: Some(thread_id),
-                        thread_count,
-                        thread_participants: participants,
-                        thread_messages: annotated.members,
-                    });
-                }
-                RawFeedHitPayload::Paperless(_) => {}
-            }
-        }
+        let messages = grouped_hits
+            .into_iter()
+            .filter_map(|raw| {
+                annotate_imap_hit(raw.payload, raw.external_key, &existing_map, &dismissed_set)
+                    .map(|(_, _, hit)| hit)
+            })
+            .collect();
 
         Ok(SearchEmailsOutcome {
             source_id: source.id,
@@ -2687,11 +2511,7 @@ impl SourceSyncEngine {
             )
             .await?;
 
-        let max_attachment_bytes = self
-            .config
-            .files
-            .max_blob_bytes
-            .min(self.config.sources.max_message_bytes as u64);
+        let max_attachment_bytes = self.max_attachment_bytes();
         let raw_bytes = fetched.raw_rfc822;
         let parsed_opt = tokio::task::spawn_blocking(move || {
             parse_rfc5322_with_summary(&raw_bytes, false, max_attachment_bytes)
@@ -2784,37 +2604,15 @@ impl SourceSyncEngine {
         audit: SyncAuditContext<'_>,
     ) -> Result<ImportEmailOutcome, AppError> {
         let folder = normalize_imap_folder(&req.folder)?;
-        let target_space = match req.space.as_deref() {
-            Some(raw) => normalize_target_space(raw)?,
-            None => auth.db_role.as_str().to_string(),
-        };
-        let link_spec = match req.link_to_id {
-            Some(to_id) => {
-                let rel = match req.link_relation.as_deref() {
-                    Some(r) => validate_link_relation(r)?,
-                    None => "related_to".to_string(),
-                };
-                let note = match req.link_note.as_deref() {
-                    Some(n) => {
-                        let trimmed = n.trim();
-                        if trimmed.chars().count() > 500 {
-                            return Err(AppError::tool(
-                                McpErrorCode::InvalidInput,
-                                "Link note must be <= 500 characters.",
-                            ));
-                        }
-                        trimmed.to_string()
-                    }
-                    None => String::new(),
-                };
-                Some(LinkSpec {
-                    to_id,
-                    relation: rel,
-                    note,
-                })
-            }
-            None => None,
-        };
+        let common = parse_common_import_params(
+            auth,
+            req.space.as_deref(),
+            req.link_to_id,
+            req.link_relation.as_deref(),
+            req.link_note.as_deref(),
+            &req.reason,
+            "Imported email via MCP",
+        )?;
         let normalized_attachment_indices = req
             .attachment_indices
             .as_deref()
@@ -2823,11 +2621,6 @@ impl SourceSyncEngine {
         let effective_save_attachments = match normalized_attachment_indices.as_deref() {
             Some(indices) => !indices.is_empty(),
             None => req.save_attachments.unwrap_or(true),
-        };
-        let reason = if req.reason.trim().is_empty() {
-            "Imported email via MCP".to_string()
-        } else {
-            req.reason.trim().chars().take(200).collect()
         };
 
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, req.source_id).await?;
@@ -2845,11 +2638,7 @@ impl SourceSyncEngine {
             .await?;
 
         let save_attachments = req.save_attachments;
-        let max_attachment_bytes = self
-            .config
-            .files
-            .max_blob_bytes
-            .min(self.config.sources.max_message_bytes as u64);
+        let max_attachment_bytes = self.max_attachment_bytes();
         let raw_bytes = fetched.raw_rfc822;
         let parsed = tokio::task::spawn_blocking(move || {
             parse_email_for_import(
@@ -2873,140 +2662,16 @@ impl SourceSyncEngine {
             &req.tags,
         );
 
-        let has_attachments = !prepared.attachments.is_empty();
-        let preflight_ctx = TxContext::read_only(
-            auth.user_id,
-            auth.actor.clone(),
-            self.pools.default_statement_timeout_ms(),
-        );
-        let pf_key = prepared.external_key.clone();
-        let pf_space = target_space.clone();
-        let pf_role = auth.db_role.as_str().to_string();
-        let pf_link_to = link_spec.as_ref().map(|l| l.to_id);
-
-        enum ImportPreflight {
-            Archived {
-                id: Uuid,
-                space: String,
-                title: String,
-            },
-            Existing {
-                id: Uuid,
-                space: String,
-                title: String,
-            },
-            ReadyToCreate {
-                can_access_vault: bool,
-            },
-        }
-
         let preflight = self
-            .pools
-            .with_user_tx(&preflight_ctx, move |tx| {
-                Box::pin(async move {
-                    let existing = sqlx::query(
-                        "SELECT id, space, title, (archived_at IS NOT NULL) AS archived, context.my_item_access(id) AS my_access
-                         FROM context.items
-                         WHERE external_key = $1
-                         ORDER BY archived_at NULLS FIRST, updated_at DESC
-                         LIMIT 1",
-                    )
-                    .bind(&pf_key)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    if let Some(row) = existing {
-                        let id: Uuid = row.get("id");
-                        let space: String = row.get("space");
-                        let title: String = row.get("title");
-                        let archived: bool = row.get("archived");
-                        let my_access: i16 = row.get("my_access");
-                        if archived {
-                            return Ok(ImportPreflight::Archived { id, space, title });
-                        }
-                        if let Some(to_id) = pf_link_to {
-                            if to_id == id {
-                                return Err(AppError::tool(
-                                    McpErrorCode::InvalidInput,
-                                    "Cannot link an item to itself.",
-                                ));
-                            }
-                            if my_access < 2 {
-                                return Err(AppError::tool(
-                                    McpErrorCode::WriteAccessDenied,
-                                    "You have read-only access to the existing imported email and cannot add links from it.",
-                                ));
-                            }
-                            let target_ok = sqlx::query("SELECT 1 FROM context.items WHERE id = $1")
-                                .bind(to_id)
-                                .fetch_optional(&mut **tx)
-                                .await
-                                .map_err(AppError::from_sqlx)?;
-                            if target_ok.is_none() {
-                                return Err(AppError::tool(
-                                    McpErrorCode::NotFound,
-                                    "Link target item not found or not accessible.",
-                                ));
-                            }
-                        }
-                        return Ok(ImportPreflight::Existing { id, space, title });
-                    }
-
-                    // New item: verify write permission in target space/circle BEFORE touching BlobStore
-                    if pf_space != pf_role {
-                        let circle_access: i16 =
-                            sqlx::query_scalar("SELECT context.my_circle_access($1)")
-                                .bind(&pf_space)
-                                .fetch_one(&mut **tx)
-                                .await
-                                .map_err(AppError::from_sqlx)?;
-                        if circle_access < 2 {
-                            return Err(AppError::tool(
-                                McpErrorCode::SpaceAccessDenied,
-                                "Target space does not exist or you do not have write access to it.",
-                            ));
-                        }
-                    }
-
-                    if let Some(to_id) = pf_link_to {
-                        let target_ok = sqlx::query("SELECT 1 FROM context.items WHERE id = $1")
-                            .bind(to_id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-                        if target_ok.is_none() {
-                            return Err(AppError::tool(
-                                McpErrorCode::NotFound,
-                                "Link target item not found or not accessible.",
-                            ));
-                        }
-                    }
-
-                    let can_access_vault = if has_attachments {
-                        let has_vault_schema: bool = sqlx::query_scalar(
-                            "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
-                        )
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                        if has_vault_schema {
-                            sqlx::query_scalar::<_, bool>(
-                                "SELECT pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT')",
-                            )
-                            .fetch_one(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
-
-                    Ok(ImportPreflight::ReadyToCreate { can_access_vault })
-                })
-            })
+            .preflight_import(
+                auth,
+                &prepared.external_key,
+                &common.target_space,
+                common.link_spec.as_ref().map(|l| l.to_id),
+                !prepared.attachments.is_empty(),
+                "email",
+                None,
+            )
             .await?;
 
         match preflight {
@@ -3020,36 +2685,16 @@ impl SourceSyncEngine {
                 link_added: false,
             }),
             ImportPreflight::Existing { id, space, title } => {
-                let link_added = if let Some(link) = link_spec {
-                    let write_ctx = TxContext::read_write(
-                        auth.user_id,
-                        auth.actor.clone(),
-                        Some(reason),
-                        self.pools.default_statement_timeout_ms(),
-                    );
-                    self.pools
-                        .with_user_tx(&write_ctx, move |tx| {
-                            Box::pin(async move { upsert_item_link_in_tx(tx, id, &link).await })
-                        })
-                        .await?
-                } else {
-                    false
-                };
-                if let Err(err) = undismiss_email(
-                    self.pools.main_pool(),
+                let link_added = self
+                    .upsert_item_link_if_requested(auth, id, common.link_spec, common.reason)
+                    .await?;
+                self.clear_dismissed_triage_keys(
                     auth.user_id,
                     source.id,
-                    &prepared.external_key,
+                    std::slice::from_ref(&prepared.external_key),
+                    "failed auto-clearing dismissed triage row on existing email import",
                 )
-                .await
-                {
-                    tracing::warn!(
-                        source_id = %source.id,
-                        owner_role = %auth.db_role,
-                        error = %err,
-                        "failed auto-clearing dismissed triage row on existing email import"
-                    );
-                }
+                .await;
                 Ok(ImportEmailOutcome {
                     outcome: ImportEmailStatus::Existing,
                     item_id: id,
@@ -3060,121 +2705,39 @@ impl SourceSyncEngine {
                     link_added,
                 })
             }
-            ImportPreflight::ReadyToCreate { can_access_vault } => {
+            ImportPreflight::ReadyToCreate { can_access_vault }
+            | ImportPreflight::ReadyToUpdate {
+                can_access_vault, ..
+            } => {
                 // Stage attachments AFTER preflight succeeds (zero orphan blobs on denied/existing imports)
-                let inline_threshold = self
-                    .config
-                    .files
-                    .inline_threshold_bytes
-                    .min(MAX_INLINE_BYTEA_BYTES);
-                let mut staged = Vec::new();
-                let mut has_inline_bytea = false;
-                if can_access_vault && effective_save_attachments {
-                    for att in prepared.attachments {
-                        let len = att.bytes.len() as u64;
-                        if inline_threshold > 0 && len <= inline_threshold {
-                            has_inline_bytea = true;
-                            let checksum = sha256_hex(&att.bytes);
-                            staged.push(StagedAttachment::Inline {
-                                filename: att.filename,
-                                mime_type: att.mime_type,
-                                bytes: att.bytes,
-                                checksum,
-                            });
-                        } else {
-                            let put = self
-                                .blobs
-                                .put(
-                                    Box::pin(Cursor::new(att.bytes)),
-                                    self.config.files.max_blob_bytes,
-                                )
-                                .await?;
-                            staged.push(StagedAttachment::Blob {
-                                filename: att.filename,
-                                mime_type: att.mime_type,
-                                external_uri: format!("blob:sha256/{}", put.sha256_hex),
-                                checksum: put.sha256_hex,
-                            });
-                        }
-                    }
-                }
-
-                let write_timeout_ms = if has_inline_bytea {
-                    self.pools.file_statement_timeout_ms()
-                } else {
-                    self.pools.default_statement_timeout_ms()
-                };
-                let write_ctx = TxContext::read_write(
-                    auth.user_id,
-                    auth.actor.clone(),
-                    Some(reason),
-                    write_timeout_ms,
-                );
-                let payload = OnDemandEmailInsert {
-                    target_space,
-                    title: prepared.title,
-                    body: prepared.body,
-                    tags: prepared.tags,
-                    starts_on: prepared.starts_on,
-                    external_key: prepared.external_key,
-                    attachments: staged,
-                    link: link_spec,
-                };
-
-                let outcome = if has_inline_bytea {
-                    self.pools
-                        .with_file_user_tx(&write_ctx, move |tx| {
-                            Box::pin(insert_on_demand_email_in_tx(tx, payload))
-                        })
-                        .await?
-                } else {
-                    self.pools
-                        .with_user_tx(&write_ctx, move |tx| {
-                            Box::pin(insert_on_demand_email_in_tx(tx, payload))
-                        })
-                        .await?
-                };
-
-                if matches!(
-                    outcome.outcome,
-                    ImportEmailStatus::Created | ImportEmailStatus::Existing
-                ) && let Err(err) = undismiss_email(
-                    self.pools.main_pool(),
-                    auth.user_id,
-                    source.id,
-                    &outcome.external_key,
-                )
-                .await
-                {
-                    tracing::warn!(
-                        source_id = %source.id,
-                        owner_role = %auth.db_role,
-                        error = %err,
-                        "failed auto-clearing dismissed triage row after email import"
-                    );
-                }
+                let clear_key = prepared.external_key.clone();
+                let outcome = self
+                    .stage_and_insert_on_demand_email(
+                        auth,
+                        source.id,
+                        common,
+                        prepared,
+                        can_access_vault && effective_save_attachments,
+                        std::slice::from_ref(&clear_key),
+                        "failed auto-clearing dismissed triage row after email import",
+                    )
+                    .await?;
 
                 if outcome.outcome == ImportEmailStatus::Created {
-                    insert_audit_event(
-                        self.pools.main_pool(),
-                        &AuditEvent {
-                            owner_user_id: Some(auth.user_id),
-                            owner_role: auth.db_role.as_str(),
-                            source_id: Some(source.id),
-                            action: SourceAuditAction::EmailImported,
-                            actor: audit.actor,
-                            auth_key_id: audit.auth_key_id,
-                            session_jti: audit.session_jti,
-                            enc_key_id: Some(self.cipher.key_id()),
-                            details: serde_json::json!({
-                                "item_id": outcome.item_id,
-                                "space": outcome.space,
-                                "folder": fetched.folder,
-                                "uid": fetched.uid,
-                                "attachments_saved": outcome.attachments_saved,
-                                "link_added": outcome.link_added,
-                            }),
-                        },
+                    self.record_audit(
+                        auth.user_id,
+                        auth.db_role.as_str(),
+                        source.id,
+                        SourceAuditAction::EmailImported,
+                        audit,
+                        serde_json::json!({
+                            "item_id": outcome.item_id,
+                            "space": outcome.space,
+                            "folder": fetched.folder,
+                            "uid": fetched.uid,
+                            "attachments_saved": outcome.attachments_saved,
+                            "link_added": outcome.link_added,
+                        }),
                     )
                     .await;
                 }
@@ -3212,43 +2775,16 @@ impl SourceSyncEngine {
         audit: SyncAuditContext<'_>,
     ) -> Result<ImportEmailThreadOutcome, AppError> {
         let fetch_refs = normalize_thread_import_refs(&req.messages)?;
-        let target_space = match req.space.as_deref() {
-            Some(raw) => normalize_target_space(raw)?,
-            None => auth.db_role.as_str().to_string(),
-        };
-        let link_spec = match req.link_to_id {
-            Some(to_id) => {
-                let rel = match req.link_relation.as_deref() {
-                    Some(r) => validate_link_relation(r)?,
-                    None => "related_to".to_string(),
-                };
-                let note = match req.link_note.as_deref() {
-                    Some(n) => {
-                        let trimmed = n.trim();
-                        if trimmed.chars().count() > 500 {
-                            return Err(AppError::tool(
-                                McpErrorCode::InvalidInput,
-                                "Link note must be <= 500 characters.",
-                            ));
-                        }
-                        trimmed.to_string()
-                    }
-                    None => String::new(),
-                };
-                Some(LinkSpec {
-                    to_id,
-                    relation: rel,
-                    note,
-                })
-            }
-            None => None,
-        };
+        let common = parse_common_import_params(
+            auth,
+            req.space.as_deref(),
+            req.link_to_id,
+            req.link_relation.as_deref(),
+            req.link_note.as_deref(),
+            &req.reason,
+            "Imported email thread",
+        )?;
         let effective_save_attachments = req.save_attachments.unwrap_or(true);
-        let reason = if req.reason.trim().is_empty() {
-            "Imported email thread".to_string()
-        } else {
-            req.reason.trim().chars().take(200).collect()
-        };
 
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, req.source_id).await?;
         let fetched_messages = self
@@ -3262,13 +2798,9 @@ impl SourceSyncEngine {
             )
             .await?;
 
-        let max_attachment_bytes = self
-            .config
-            .files
-            .max_blob_bytes
-            .min(self.config.sources.max_message_bytes as u64);
+        let max_attachment_bytes = self.max_attachment_bytes();
         let save_attachments = req.save_attachments;
-        let parsed_messages: Vec<(String, u32, ParsedEmail)> =
+        let mut sorted_messages: Vec<(String, u32, ParsedEmail)> =
             tokio::task::spawn_blocking(move || {
                 let mut out = Vec::with_capacity(fetched_messages.len());
                 for msg in fetched_messages {
@@ -3285,15 +2817,8 @@ impl SourceSyncEngine {
             .await
             .map_err(|e| AppError::Internal(anyhow!("email parser task failed: {e}")))??;
 
-        let mut sorted_messages = parsed_messages;
         sorted_messages.sort_by(|(_, uid_a, a), (_, uid_b, b)| {
-            match (a.date, b.date) {
-                (Some(da), Some(db)) => da.cmp(&db),
-                (None, Some(_)) => std::cmp::Ordering::Less,
-                (Some(_), None) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            }
-            .then_with(|| uid_a.cmp(uid_b))
+            cmp_opt_dates_oldest_first(a.date, b.date).then_with(|| uid_a.cmp(uid_b))
         });
 
         let prepared = prepare_email_thread_item_for_import(
@@ -3306,168 +2831,23 @@ impl SourceSyncEngine {
             &req.tags,
         );
 
-        let has_attachments = !prepared.item.attachments.is_empty();
-        let preflight_ctx = TxContext::read_only(
-            auth.user_id,
-            auth.actor.clone(),
-            self.pools.default_statement_timeout_ms(),
-        );
-        let pf_key = prepared.item.external_key.clone();
-        let pf_space = target_space.clone();
-        let pf_role = auth.db_role.as_str().to_string();
-        let pf_link_to = link_spec.as_ref().map(|l| l.to_id);
-        let pf_member_keys = prepared.member_external_keys.clone();
-
-        enum ThreadImportPreflight {
-            Archived {
-                id: Uuid,
-                space: String,
-                title: String,
-            },
-            ExistingUpToDate {
-                id: Uuid,
-                space: String,
-                title: String,
-            },
-            ReadyToUpdate {
-                id: Uuid,
-                can_access_vault: bool,
-            },
-            ReadyToCreate {
-                can_access_vault: bool,
-            },
-        }
-
         let preflight = self
-            .pools
-            .with_user_tx(&preflight_ctx, move |tx| {
-                Box::pin(async move {
-                    let existing = sqlx::query(
-                        "SELECT
-                           id,
-                           space,
-                           title,
-                           (archived_at IS NOT NULL) AS archived,
-                           context.my_item_access(id) AS my_access,
-                           left(body, 4096) AS thread_header
-                         FROM context.items
-                         WHERE external_key = $1
-                         ORDER BY archived_at NULLS FIRST, updated_at DESC
-                         LIMIT 1",
-                    )
-                    .bind(&pf_key)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    if let Some(row) = existing {
-                        let id: Uuid = row.get("id");
-                        let space: String = row.get("space");
-                        let title: String = row.get("title");
-                        let archived: bool = row.get("archived");
-                        let my_access: i16 = row.get("my_access");
-                        let thread_header: String = row.get("thread_header");
-                        if archived {
-                            return Ok(ThreadImportPreflight::Archived { id, space, title });
-                        }
-
-                        let covered = parse_thread_message_keys_from_header(&thread_header);
-                        let has_new_members =
-                            !covered.is_empty() && pf_member_keys.iter().any(|k| !covered.contains(k));
-
-                        if let Some(to_id) = pf_link_to {
-                            if to_id == id {
-                                return Err(AppError::tool(
-                                    McpErrorCode::InvalidInput,
-                                    "Cannot link an item to itself.",
-                                ));
-                            }
-                            if my_access < 2 {
-                                return Err(AppError::tool(
-                                    McpErrorCode::WriteAccessDenied,
-                                    "You have read-only access to the existing imported email thread and cannot add links from it.",
-                                ));
-                            }
-                            let target_ok = sqlx::query("SELECT 1 FROM context.items WHERE id = $1")
-                                .bind(to_id)
-                                .fetch_optional(&mut **tx)
-                                .await
-                                .map_err(AppError::from_sqlx)?;
-                            if target_ok.is_none() {
-                                return Err(AppError::tool(
-                                    McpErrorCode::NotFound,
-                                    "Link target item not found or not accessible.",
-                                ));
-                            }
-                        }
-
-                        if !has_new_members {
-                            return Ok(ThreadImportPreflight::ExistingUpToDate { id, space, title });
-                        }
-
-                        if my_access < 2 {
-                            return Err(AppError::tool(
-                                McpErrorCode::WriteAccessDenied,
-                                "You have read-only access to the existing imported email thread and cannot update it with new replies.",
-                            ));
-                        }
-
-                        let can_access_vault = if has_attachments {
-                            check_vault_files_insert_privilege_in_tx(tx).await?
-                        } else {
-                            false
-                        };
-                        return Ok(ThreadImportPreflight::ReadyToUpdate {
-                            id,
-                            can_access_vault,
-                        });
-                    }
-
-                    if pf_space != pf_role {
-                        let circle_access: i16 =
-                            sqlx::query_scalar("SELECT context.my_circle_access($1)")
-                                .bind(&pf_space)
-                                .fetch_one(&mut **tx)
-                                .await
-                                .map_err(AppError::from_sqlx)?;
-                        if circle_access < 2 {
-                            return Err(AppError::tool(
-                                McpErrorCode::SpaceAccessDenied,
-                                "Target space does not exist or you do not have write access to it.",
-                            ));
-                        }
-                    }
-
-                    if let Some(to_id) = pf_link_to {
-                        let target_ok = sqlx::query("SELECT 1 FROM context.items WHERE id = $1")
-                            .bind(to_id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-                        if target_ok.is_none() {
-                            return Err(AppError::tool(
-                                McpErrorCode::NotFound,
-                                "Link target item not found or not accessible.",
-                            ));
-                        }
-                    }
-
-                    let can_access_vault = if has_attachments {
-                        check_vault_files_insert_privilege_in_tx(tx).await?
-                    } else {
-                        false
-                    };
-
-                    Ok(ThreadImportPreflight::ReadyToCreate { can_access_vault })
-                })
-            })
+            .preflight_import(
+                auth,
+                &prepared.item.external_key,
+                &common.target_space,
+                common.link_spec.as_ref().map(|l| l.to_id),
+                !prepared.item.attachments.is_empty(),
+                "email thread",
+                Some(prepared.member_external_keys.clone()),
+            )
             .await?;
 
         let member_keys = prepared.member_external_keys;
         let message_count = prepared.message_count;
 
         match preflight {
-            ThreadImportPreflight::Archived { id, space, title } => Ok(ImportEmailThreadOutcome {
+            ImportPreflight::Archived { id, space, title } => Ok(ImportEmailThreadOutcome {
                 outcome: ImportEmailStatus::ArchivedSkip,
                 item_id: id,
                 space,
@@ -3477,24 +2857,17 @@ impl SourceSyncEngine {
                 link_added: false,
                 messages_imported: 0,
             }),
-            ThreadImportPreflight::ExistingUpToDate { id, space, title } => {
-                let link_added = if let Some(link) = link_spec {
-                    let write_ctx = TxContext::read_write(
-                        auth.user_id,
-                        auth.actor.clone(),
-                        Some(reason),
-                        self.pools.default_statement_timeout_ms(),
-                    );
-                    self.pools
-                        .with_user_tx(&write_ctx, move |tx| {
-                            Box::pin(async move { upsert_item_link_in_tx(tx, id, &link).await })
-                        })
-                        .await?
-                } else {
-                    false
-                };
-                self.clear_dismissed_member_keys(auth.user_id, source.id, &member_keys)
-                    .await;
+            ImportPreflight::Existing { id, space, title } => {
+                let link_added = self
+                    .upsert_item_link_if_requested(auth, id, common.link_spec, common.reason)
+                    .await?;
+                self.clear_dismissed_triage_keys(
+                    auth.user_id,
+                    source.id,
+                    &member_keys,
+                    "failed auto-clearing dismissed triage row after email thread import",
+                )
+                .await;
                 Ok(ImportEmailThreadOutcome {
                     outcome: ImportEmailStatus::Existing,
                     item_id: id,
@@ -3506,7 +2879,7 @@ impl SourceSyncEngine {
                     messages_imported: 0,
                 })
             }
-            ThreadImportPreflight::ReadyToUpdate {
+            ImportPreflight::ReadyToUpdate {
                 id,
                 can_access_vault,
             } => {
@@ -3516,17 +2889,6 @@ impl SourceSyncEngine {
                         can_access_vault && effective_save_attachments,
                     )
                     .await?;
-                let write_timeout_ms = if has_inline_bytea {
-                    self.pools.file_statement_timeout_ms()
-                } else {
-                    self.pools.default_statement_timeout_ms()
-                };
-                let write_ctx = TxContext::read_write(
-                    auth.user_id,
-                    auth.actor.clone(),
-                    Some(reason),
-                    write_timeout_ms,
-                );
                 let payload = ExistingThreadUpdate {
                     item_id: id,
                     title: prepared.item.title,
@@ -3535,98 +2897,56 @@ impl SourceSyncEngine {
                     starts_on: prepared.item.starts_on,
                     external_key: prepared.item.external_key,
                     attachments: staged,
-                    link: link_spec,
+                    link: common.link_spec,
                     messages_imported: message_count,
                 };
-                let outcome = if has_inline_bytea {
-                    self.pools
-                        .with_file_user_tx(&write_ctx, move |tx| {
-                            Box::pin(update_existing_thread_in_tx(tx, payload))
-                        })
-                        .await?
-                } else {
-                    self.pools
-                        .with_user_tx(&write_ctx, move |tx| {
-                            Box::pin(update_existing_thread_in_tx(tx, payload))
-                        })
-                        .await?
-                };
-                self.clear_dismissed_member_keys(auth.user_id, source.id, &member_keys)
-                    .await;
-                insert_audit_event(
-                    self.pools.main_pool(),
-                    &AuditEvent {
-                        owner_user_id: Some(auth.user_id),
-                        owner_role: auth.db_role.as_str(),
-                        source_id: Some(source.id),
-                        action: SourceAuditAction::EmailImported,
-                        actor: audit.actor,
-                        auth_key_id: audit.auth_key_id,
-                        session_jti: audit.session_jti,
-                        enc_key_id: Some(self.cipher.key_id()),
-                        details: serde_json::json!({
-                            "kind": "email_thread",
-                            "updated": true,
-                            "item_id": outcome.item_id,
-                            "space": outcome.space,
-                            "messages_imported": outcome.messages_imported,
-                            "attachments_saved": outcome.attachments_saved,
-                            "link_added": outcome.link_added,
-                        }),
-                    },
+                let outcome = self
+                    .run_write_tx(
+                        auth.user_id,
+                        auth.actor.clone(),
+                        common.reason,
+                        has_inline_bytea,
+                        move |tx| Box::pin(update_existing_thread_in_tx(tx, payload)),
+                    )
+                    .await?;
+                self.clear_dismissed_triage_keys(
+                    auth.user_id,
+                    source.id,
+                    &member_keys,
+                    "failed auto-clearing dismissed triage row after email thread import",
+                )
+                .await;
+                self.record_audit(
+                    auth.user_id,
+                    auth.db_role.as_str(),
+                    source.id,
+                    SourceAuditAction::EmailImported,
+                    audit,
+                    serde_json::json!({
+                        "kind": "email_thread",
+                        "updated": true,
+                        "item_id": outcome.item_id,
+                        "space": outcome.space,
+                        "messages_imported": outcome.messages_imported,
+                        "attachments_saved": outcome.attachments_saved,
+                        "link_added": outcome.link_added,
+                    }),
                 )
                 .await;
                 Ok(outcome)
             }
-            ThreadImportPreflight::ReadyToCreate { can_access_vault } => {
-                let (staged, has_inline_bytea) = self
-                    .stage_attachments_for_import(
-                        prepared.item.attachments,
+            ImportPreflight::ReadyToCreate { can_access_vault } => {
+                let base_outcome = self
+                    .stage_and_insert_on_demand_email(
+                        auth,
+                        source.id,
+                        common,
+                        prepared.item,
                         can_access_vault && effective_save_attachments,
+                        &member_keys,
+                        "failed auto-clearing dismissed triage row after email thread import",
                     )
                     .await?;
-                let write_timeout_ms = if has_inline_bytea {
-                    self.pools.file_statement_timeout_ms()
-                } else {
-                    self.pools.default_statement_timeout_ms()
-                };
-                let write_ctx = TxContext::read_write(
-                    auth.user_id,
-                    auth.actor.clone(),
-                    Some(reason),
-                    write_timeout_ms,
-                );
-                let payload = OnDemandEmailInsert {
-                    target_space,
-                    title: prepared.item.title,
-                    body: prepared.item.body,
-                    tags: prepared.item.tags,
-                    starts_on: prepared.item.starts_on,
-                    external_key: prepared.item.external_key,
-                    attachments: staged,
-                    link: link_spec,
-                };
-                let base_outcome = if has_inline_bytea {
-                    self.pools
-                        .with_file_user_tx(&write_ctx, move |tx| {
-                            Box::pin(insert_on_demand_email_in_tx(tx, payload))
-                        })
-                        .await?
-                } else {
-                    self.pools
-                        .with_user_tx(&write_ctx, move |tx| {
-                            Box::pin(insert_on_demand_email_in_tx(tx, payload))
-                        })
-                        .await?
-                };
-
-                if matches!(
-                    base_outcome.outcome,
-                    ImportEmailStatus::Created | ImportEmailStatus::Existing
-                ) {
-                    self.clear_dismissed_member_keys(auth.user_id, source.id, &member_keys)
-                        .await;
-                }
 
                 let messages_imported = if base_outcome.outcome == ImportEmailStatus::Created {
                     message_count
@@ -3645,26 +2965,20 @@ impl SourceSyncEngine {
                 };
 
                 if outcome.outcome == ImportEmailStatus::Created {
-                    insert_audit_event(
-                        self.pools.main_pool(),
-                        &AuditEvent {
-                            owner_user_id: Some(auth.user_id),
-                            owner_role: auth.db_role.as_str(),
-                            source_id: Some(source.id),
-                            action: SourceAuditAction::EmailImported,
-                            actor: audit.actor,
-                            auth_key_id: audit.auth_key_id,
-                            session_jti: audit.session_jti,
-                            enc_key_id: Some(self.cipher.key_id()),
-                            details: serde_json::json!({
-                                "kind": "email_thread",
-                                "item_id": outcome.item_id,
-                                "space": outcome.space,
-                                "messages_imported": outcome.messages_imported,
-                                "attachments_saved": outcome.attachments_saved,
-                                "link_added": outcome.link_added,
-                            }),
-                        },
+                    self.record_audit(
+                        auth.user_id,
+                        auth.db_role.as_str(),
+                        source.id,
+                        SourceAuditAction::EmailImported,
+                        audit,
+                        serde_json::json!({
+                            "kind": "email_thread",
+                            "item_id": outcome.item_id,
+                            "space": outcome.space,
+                            "messages_imported": outcome.messages_imported,
+                            "attachments_saved": outcome.attachments_saved,
+                            "link_added": outcome.link_added,
+                        }),
                     )
                     .await;
                 }
@@ -3672,6 +2986,138 @@ impl SourceSyncEngine {
                 Ok(outcome)
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn stage_and_insert_on_demand_email(
+        &self,
+        auth: &AuthUser,
+        source_id: Uuid,
+        common: CommonImportParams,
+        item: PreparedEmailItem,
+        should_stage: bool,
+        clear_keys: &[String],
+        clear_warn_ctx: &'static str,
+    ) -> Result<ImportEmailOutcome, AppError> {
+        let (staged, has_inline_bytea) = self
+            .stage_attachments_for_import(item.attachments, should_stage)
+            .await?;
+        let payload = OnDemandEmailInsert {
+            target_space: common.target_space,
+            title: item.title,
+            body: item.body,
+            tags: item.tags,
+            starts_on: item.starts_on,
+            external_key: item.external_key,
+            attachments: staged,
+            link: common.link_spec,
+        };
+        let outcome = self
+            .run_write_tx(
+                auth.user_id,
+                auth.actor.clone(),
+                common.reason,
+                has_inline_bytea,
+                move |tx| Box::pin(insert_on_demand_email_in_tx(tx, payload)),
+            )
+            .await?;
+
+        if matches!(
+            outcome.outcome,
+            ImportEmailStatus::Created | ImportEmailStatus::Existing
+        ) {
+            self.clear_dismissed_triage_keys(auth.user_id, source_id, clear_keys, clear_warn_ctx)
+                .await;
+        }
+        Ok(outcome)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn preflight_import(
+        &self,
+        auth: &AuthUser,
+        external_key: &str,
+        target_space: &str,
+        link_to_id: Option<Uuid>,
+        check_vault: bool,
+        item_label: &'static str,
+        thread_member_keys: Option<Vec<String>>,
+    ) -> Result<ImportPreflight, AppError> {
+        let preflight_ctx = TxContext::read_only(
+            auth.user_id,
+            auth.actor.clone(),
+            self.pools.default_statement_timeout_ms(),
+        );
+        let pf_key = external_key.to_string();
+        let pf_space = target_space.to_string();
+        let pf_role = auth.db_role.as_str().to_string();
+        self.pools
+            .with_user_tx(&preflight_ctx, move |tx| {
+                Box::pin(async move {
+                    if let Some(existing) =
+                        query_existing_item_in_tx(tx, &pf_key, thread_member_keys.is_some()).await?
+                    {
+                        if existing.archived {
+                            return Ok(ImportPreflight::Archived {
+                                id: existing.id,
+                                space: existing.space,
+                                title: existing.title,
+                            });
+                        }
+                        if let Some(to_id) = link_to_id {
+                            verify_existing_item_link_in_tx(
+                                tx,
+                                existing.id,
+                                existing.my_access,
+                                to_id,
+                                item_label,
+                            )
+                            .await?;
+                        }
+                        if let Some(member_keys) = thread_member_keys {
+                            let covered = existing
+                                .thread_header
+                                .as_deref()
+                                .map(parse_thread_message_keys_from_header)
+                                .unwrap_or_default();
+                            let has_new_members = !covered.is_empty()
+                                && member_keys.iter().any(|k| !covered.contains(k));
+                            if has_new_members {
+                                if existing.my_access < 2 {
+                                    return Err(AppError::tool(
+                                        McpErrorCode::WriteAccessDenied,
+                                        "You have read-only access to the existing imported email thread and cannot update it with new replies.",
+                                    ));
+                                }
+                                let can_access_vault = if check_vault {
+                                    check_vault_files_insert_privilege_in_tx(tx).await?
+                                } else {
+                                    false
+                                };
+                                return Ok(ImportPreflight::ReadyToUpdate {
+                                    id: existing.id,
+                                    can_access_vault,
+                                });
+                            }
+                        }
+                        return Ok(ImportPreflight::Existing {
+                            id: existing.id,
+                            space: existing.space,
+                            title: existing.title,
+                        });
+                    }
+                    let can_access_vault = verify_new_item_preflight_in_tx(
+                        tx,
+                        &pf_space,
+                        &pf_role,
+                        link_to_id,
+                        check_vault,
+                    )
+                    .await?;
+                    Ok(ImportPreflight::ReadyToCreate { can_access_vault })
+                })
+            })
+            .await
     }
 
     async fn stage_attachments_for_import(
@@ -3701,6 +3147,7 @@ impl SourceSyncEngine {
                     checksum,
                 });
             } else {
+                // Content-addressed blob fsync BEFORE Postgres `vault.files` commit (RFC 0001).
                 let put = self
                     .blobs
                     .put(
@@ -3717,26 +3164,6 @@ impl SourceSyncEngine {
             }
         }
         Ok((staged, has_inline_bytea))
-    }
-
-    async fn clear_dismissed_member_keys(
-        &self,
-        owner_user_id: UserId,
-        source_id: Uuid,
-        member_keys: &[String],
-    ) {
-        for key in member_keys {
-            if let Err(err) =
-                undismiss_email(self.pools.main_pool(), owner_user_id, source_id, key).await
-            {
-                tracing::warn!(
-                    source_id = %source_id,
-                    owner_user_id = %owner_user_id,
-                    error = %err,
-                    "failed auto-clearing dismissed triage row after email thread import"
-                );
-            }
-        }
     }
 
     /// Read-only preview of a single Paperless-ngx document (zero DB writes).
@@ -3804,42 +3231,15 @@ impl SourceSyncEngine {
         audit: SyncAuditContext<'_>,
     ) -> Result<ImportPaperlessOutcome, AppError> {
         validate_paperless_doc_id(req.doc_id)?;
-        let target_space = match req.space.as_deref() {
-            Some(raw) => normalize_target_space(raw)?,
-            None => auth.db_role.as_str().to_string(),
-        };
-        let link_spec = match req.link_to_id {
-            Some(to_id) => {
-                let rel = match req.link_relation.as_deref() {
-                    Some(r) => validate_link_relation(r)?,
-                    None => "related_to".to_string(),
-                };
-                let note = match req.link_note.as_deref() {
-                    Some(n) => {
-                        let trimmed = n.trim();
-                        if trimmed.chars().count() > 500 {
-                            return Err(AppError::tool(
-                                McpErrorCode::InvalidInput,
-                                "Link note must be <= 500 characters.",
-                            ));
-                        }
-                        trimmed.to_string()
-                    }
-                    None => String::new(),
-                };
-                Some(LinkSpec {
-                    to_id,
-                    relation: rel,
-                    note,
-                })
-            }
-            None => None,
-        };
-        let reason = if req.reason.trim().is_empty() {
-            "Imported Paperless document via web console".to_string()
-        } else {
-            req.reason.trim().chars().take(200).collect()
-        };
+        let common = parse_common_import_params(
+            auth,
+            req.space.as_deref(),
+            req.link_to_id,
+            req.link_relation.as_deref(),
+            req.link_note.as_deref(),
+            &req.reason,
+            "Imported Paperless document via web console",
+        )?;
 
         let (source, pl_cfg, creds) = self
             .load_enabled_paperless_source(auth, req.source_id)
@@ -3864,138 +3264,20 @@ impl SourceSyncEngine {
         );
         let effective_save_pdf = req.save_pdf.unwrap_or(pl_cfg.save_pdf);
 
-        let preflight_ctx = TxContext::read_only(
-            auth.user_id,
-            auth.actor.clone(),
-            self.pools.default_statement_timeout_ms(),
-        );
-        let pf_key = prepared.external_key.clone();
-        let pf_space = target_space.clone();
-        let pf_role = auth.db_role.as_str().to_string();
-        let pf_link_to = link_spec.as_ref().map(|l| l.to_id);
-
-        enum PaperlessPreflight {
-            Archived {
-                id: Uuid,
-                space: String,
-                title: String,
-            },
-            Existing {
-                id: Uuid,
-                space: String,
-                title: String,
-            },
-            ReadyToCreate {
-                can_access_vault: bool,
-            },
-        }
-
         let preflight = self
-            .pools
-            .with_user_tx(&preflight_ctx, move |tx| {
-                Box::pin(async move {
-                    let existing = sqlx::query(
-                        "SELECT id, space, title, (archived_at IS NOT NULL) AS archived, context.my_item_access(id) AS my_access
-                         FROM context.items
-                         WHERE external_key = $1
-                         ORDER BY archived_at NULLS FIRST, updated_at DESC
-                         LIMIT 1",
-                    )
-                    .bind(&pf_key)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    if let Some(row) = existing {
-                        let id: Uuid = row.get("id");
-                        let space: String = row.get("space");
-                        let title: String = row.get("title");
-                        let archived: bool = row.get("archived");
-                        let my_access: i16 = row.get("my_access");
-                        if archived {
-                            return Ok(PaperlessPreflight::Archived { id, space, title });
-                        }
-                        if let Some(to_id) = pf_link_to {
-                            if to_id == id {
-                                return Err(AppError::tool(
-                                    McpErrorCode::InvalidInput,
-                                    "Cannot link an item to itself.",
-                                ));
-                            }
-                            if my_access < 2 {
-                                return Err(AppError::tool(
-                                    McpErrorCode::WriteAccessDenied,
-                                    "You have read-only access to the existing imported document and cannot add links from it.",
-                                ));
-                            }
-                            let target_ok = sqlx::query("SELECT 1 FROM context.items WHERE id = $1")
-                                .bind(to_id)
-                                .fetch_optional(&mut **tx)
-                                .await
-                                .map_err(AppError::from_sqlx)?;
-                            if target_ok.is_none() {
-                                return Err(AppError::tool(
-                                    McpErrorCode::NotFound,
-                                    "Link target item not found or not accessible.",
-                                ));
-                            }
-                        }
-                        return Ok(PaperlessPreflight::Existing { id, space, title });
-                    }
-
-                    if pf_space != pf_role {
-                        let circle_access: i16 =
-                            sqlx::query_scalar("SELECT context.my_circle_access($1)")
-                                .bind(&pf_space)
-                                .fetch_one(&mut **tx)
-                                .await
-                                .map_err(AppError::from_sqlx)?;
-                        if circle_access < 2 {
-                            return Err(AppError::tool(
-                                McpErrorCode::SpaceAccessDenied,
-                                "Target space does not exist or you do not have write access to it.",
-                            ));
-                        }
-                    }
-
-                    if let Some(to_id) = pf_link_to {
-                        let target_ok = sqlx::query("SELECT 1 FROM context.items WHERE id = $1")
-                            .bind(to_id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-                        if target_ok.is_none() {
-                            return Err(AppError::tool(
-                                McpErrorCode::NotFound,
-                                "Link target item not found or not accessible.",
-                            ));
-                        }
-                    }
-
-                    let has_vault_schema: bool = sqlx::query_scalar(
-                        "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
-                    )
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                    let can_access_vault = if has_vault_schema {
-                        sqlx::query_scalar::<_, bool>(
-                            "SELECT pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT')",
-                        )
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                    } else {
-                        false
-                    };
-
-                    Ok(PaperlessPreflight::ReadyToCreate { can_access_vault })
-                })
-            })
+            .preflight_import(
+                auth,
+                &prepared.external_key,
+                &common.target_space,
+                common.link_spec.as_ref().map(|l| l.to_id),
+                true,
+                "document",
+                None,
+            )
             .await?;
 
         match preflight {
-            PaperlessPreflight::Archived { id, space, title } => Ok(ImportPaperlessOutcome {
+            ImportPreflight::Archived { id, space, title } => Ok(ImportPaperlessOutcome {
                 outcome: ImportEmailStatus::ArchivedSkip,
                 item_id: id,
                 space,
@@ -4006,37 +3288,17 @@ impl SourceSyncEngine {
                 attachments_saved: 0,
                 link_added: false,
             }),
-            PaperlessPreflight::Existing { id, space, title } => {
-                let link_added = if let Some(link) = link_spec {
-                    let write_ctx = TxContext::read_write(
-                        auth.user_id,
-                        auth.actor.clone(),
-                        Some(reason),
-                        self.pools.default_statement_timeout_ms(),
-                    );
-                    self.pools
-                        .with_user_tx(&write_ctx, move |tx| {
-                            Box::pin(async move { upsert_item_link_in_tx(tx, id, &link).await })
-                        })
-                        .await?
-                } else {
-                    false
-                };
-                if let Err(err) = undismiss_triage_key(
-                    self.pools.main_pool(),
+            ImportPreflight::Existing { id, space, title } => {
+                let link_added = self
+                    .upsert_item_link_if_requested(auth, id, common.link_spec, common.reason)
+                    .await?;
+                self.clear_dismissed_triage_keys(
                     auth.user_id,
                     source.id,
-                    &prepared.external_key,
+                    std::slice::from_ref(&prepared.external_key),
+                    "failed auto-clearing dismissed triage row on existing Paperless import",
                 )
-                .await
-                {
-                    tracing::warn!(
-                        source_id = %source.id,
-                        owner_role = %auth.db_role,
-                        error = %err,
-                        "failed auto-clearing dismissed triage row on existing Paperless import"
-                    );
-                }
+                .await;
                 Ok(ImportPaperlessOutcome {
                     outcome: ImportEmailStatus::Existing,
                     item_id: id,
@@ -4049,7 +3311,10 @@ impl SourceSyncEngine {
                     link_added,
                 })
             }
-            PaperlessPreflight::ReadyToCreate { can_access_vault } => {
+            ImportPreflight::ReadyToCreate { can_access_vault }
+            | ImportPreflight::ReadyToUpdate {
+                can_access_vault, ..
+            } => {
                 let (pdf_bytes, filename) = if can_access_vault && effective_save_pdf {
                     let downloaded = self
                         .paperless
@@ -4066,19 +3331,8 @@ impl SourceSyncEngine {
                 };
 
                 let has_inline_pdf = pdf_bytes.is_some();
-                let write_timeout_ms = if has_inline_pdf {
-                    self.pools.file_statement_timeout_ms()
-                } else {
-                    self.pools.default_statement_timeout_ms()
-                };
-                let write_ctx = TxContext::read_write(
-                    auth.user_id,
-                    auth.actor.clone(),
-                    Some(reason),
-                    write_timeout_ms,
-                );
                 let payload = OnDemandPaperlessInsert {
-                    target_space,
+                    target_space: common.target_space,
                     title: prepared.title,
                     body: prepared.body,
                     tags: prepared.tags,
@@ -4088,64 +3342,48 @@ impl SourceSyncEngine {
                     filename,
                     can_access_vault,
                     pdf_bytes,
-                    link: link_spec,
+                    link: common.link_spec,
                 };
 
-                let outcome = if has_inline_pdf {
-                    self.pools
-                        .with_file_user_tx(&write_ctx, move |tx| {
-                            Box::pin(insert_on_demand_paperless_in_tx(tx, payload))
-                        })
-                        .await?
-                } else {
-                    self.pools
-                        .with_user_tx(&write_ctx, move |tx| {
-                            Box::pin(insert_on_demand_paperless_in_tx(tx, payload))
-                        })
-                        .await?
-                };
+                let outcome = self
+                    .run_write_tx(
+                        auth.user_id,
+                        auth.actor.clone(),
+                        common.reason,
+                        has_inline_pdf,
+                        move |tx| Box::pin(insert_on_demand_paperless_in_tx(tx, payload)),
+                    )
+                    .await?;
 
                 if matches!(
                     outcome.outcome,
                     ImportEmailStatus::Created | ImportEmailStatus::Existing
-                ) && let Err(err) = undismiss_triage_key(
-                    self.pools.main_pool(),
-                    auth.user_id,
-                    source.id,
-                    &outcome.external_key,
-                )
-                .await
-                {
-                    tracing::warn!(
-                        source_id = %source.id,
-                        owner_role = %auth.db_role,
-                        error = %err,
-                        "failed auto-clearing dismissed triage row after Paperless import"
-                    );
+                ) {
+                    self.clear_dismissed_triage_keys(
+                        auth.user_id,
+                        source.id,
+                        std::slice::from_ref(&outcome.external_key),
+                        "failed auto-clearing dismissed triage row after Paperless import",
+                    )
+                    .await;
                 }
 
                 if outcome.outcome == ImportEmailStatus::Created {
-                    insert_audit_event(
-                        self.pools.main_pool(),
-                        &AuditEvent {
-                            owner_user_id: Some(auth.user_id),
-                            owner_role: auth.db_role.as_str(),
-                            source_id: Some(source.id),
-                            action: SourceAuditAction::EmailImported,
-                            actor: audit.actor,
-                            auth_key_id: audit.auth_key_id,
-                            session_jti: audit.session_jti,
-                            enc_key_id: Some(self.cipher.key_id()),
-                            details: serde_json::json!({
-                                "kind": "paperless",
-                                "item_id": outcome.item_id,
-                                "space": outcome.space,
-                                "doc_id": req.doc_id,
-                                "pdf_saved": outcome.pdf_saved,
-                                "attachments_saved": outcome.attachments_saved,
-                                "link_added": outcome.link_added,
-                            }),
-                        },
+                    self.record_audit(
+                        auth.user_id,
+                        auth.db_role.as_str(),
+                        source.id,
+                        SourceAuditAction::EmailImported,
+                        audit,
+                        serde_json::json!({
+                            "kind": "paperless",
+                            "item_id": outcome.item_id,
+                            "space": outcome.space,
+                            "doc_id": req.doc_id,
+                            "pdf_saved": outcome.pdf_saved,
+                            "attachments_saved": outcome.attachments_saved,
+                            "link_added": outcome.link_added,
+                        }),
                     )
                     .await;
                 }
@@ -4188,19 +3426,16 @@ impl SourceSyncEngine {
         dismiss: bool,
     ) -> Result<PaperlessTriageOutcome, AppError> {
         // Verify source ownership BEFORE validating doc_id so cross-user probes return uniform 404.
-        let Some(src) = get_user_source(self.pools.main_pool(), auth.user_id, source_id).await?
-        else {
-            return Err(AppError::tool(
-                McpErrorCode::NotFound,
+        let _src = self
+            .load_user_source_of_kind(
+                auth,
+                source_id,
+                SourceKind::Paperless,
                 "Paperless source not found.",
-            ));
-        };
-        if src.kind != SourceKind::Paperless {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
                 "Source is not a Paperless-ngx connector.",
-            ));
-        }
+                None,
+            )
+            .await?;
         validate_paperless_doc_id(doc_id)?;
         let external_key = format_paperless_external_key(source_id, doc_id);
 
@@ -4359,6 +3594,366 @@ struct LinkSpec {
     note: String,
 }
 
+struct CommonImportParams {
+    target_space: String,
+    link_spec: Option<LinkSpec>,
+    reason: String,
+}
+
+enum ImportPreflight {
+    Archived {
+        id: Uuid,
+        space: String,
+        title: String,
+    },
+    Existing {
+        id: Uuid,
+        space: String,
+        title: String,
+    },
+    ReadyToUpdate {
+        id: Uuid,
+        can_access_vault: bool,
+    },
+    ReadyToCreate {
+        can_access_vault: bool,
+    },
+}
+
+struct ExistingItemRow {
+    id: Uuid,
+    space: String,
+    title: String,
+    archived: bool,
+    my_access: i16,
+    thread_header: Option<String>,
+}
+
+struct OnDemandItemMeta<'a> {
+    target_space: &'a str,
+    title: &'a str,
+    body: &'a str,
+    tags: &'a [String],
+    starts_on: Option<DateTime<Utc>>,
+    external_key: &'a str,
+    link: Option<&'a LinkSpec>,
+    existing_item_label: &'static str,
+    concurrent_conflict_msg: &'static str,
+}
+
+enum OnDemandItemUpsert {
+    ArchivedSkip {
+        id: Uuid,
+        space: String,
+        title: String,
+    },
+    Existing {
+        id: Uuid,
+        space: String,
+        title: String,
+        link_added: bool,
+    },
+    Created {
+        id: Uuid,
+        space: String,
+        title: String,
+    },
+}
+
+fn trim_non_empty(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn collect_unique_lookup_keys(hits: &[RawFeedHit]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut keys = Vec::new();
+    for h in hits {
+        h.collect_lookup_keys(&mut seen, &mut keys);
+    }
+    keys
+}
+
+fn cmp_opt_dates_oldest_first(
+    a: Option<DateTime<Utc>>,
+    b: Option<DateTime<Utc>>,
+) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(da), Some(db)) => da.cmp(&db),
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+fn parse_common_import_params(
+    auth: &AuthUser,
+    space: Option<&str>,
+    link_to_id: Option<Uuid>,
+    link_relation: Option<&str>,
+    link_note: Option<&str>,
+    reason: &str,
+    default_reason: &str,
+) -> Result<CommonImportParams, AppError> {
+    let target_space = match space {
+        Some(raw) => normalize_target_space(raw)?,
+        None => auth.db_role.as_str().to_string(),
+    };
+    let link_spec = match link_to_id {
+        Some(to_id) => {
+            let relation = match link_relation {
+                Some(r) => validate_link_relation(r)?,
+                None => "related_to".to_string(),
+            };
+            let note = match link_note {
+                Some(n) => {
+                    let trimmed = n.trim();
+                    if trimmed.chars().count() > 500 {
+                        return Err(AppError::tool(
+                            McpErrorCode::InvalidInput,
+                            "Link note must be <= 500 characters.",
+                        ));
+                    }
+                    trimmed.to_string()
+                }
+                None => String::new(),
+            };
+            Some(LinkSpec {
+                to_id,
+                relation,
+                note,
+            })
+        }
+        None => None,
+    };
+    let reason = if reason.trim().is_empty() {
+        default_reason.to_string()
+    } else {
+        reason.trim().chars().take(200).collect()
+    };
+    Ok(CommonImportParams {
+        target_space,
+        link_spec,
+        reason,
+    })
+}
+
+async fn query_existing_item_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    external_key: &str,
+    include_thread_header: bool,
+) -> Result<Option<ExistingItemRow>, AppError> {
+    let row = sqlx::query(
+        "SELECT
+           id,
+           space,
+           title,
+           (archived_at IS NOT NULL) AS archived,
+           context.my_item_access(id) AS my_access,
+           CASE WHEN $2 THEN left(body, 4096) ELSE NULL END AS thread_header
+         FROM context.items
+         WHERE external_key = $1
+         ORDER BY archived_at NULLS FIRST, updated_at DESC
+         LIMIT 1",
+    )
+    .bind(external_key)
+    .bind(include_thread_header)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    Ok(row.map(|r| ExistingItemRow {
+        id: r.get("id"),
+        space: r.get("space"),
+        title: r.get("title"),
+        archived: r.get("archived"),
+        my_access: r.get("my_access"),
+        thread_header: r.get("thread_header"),
+    }))
+}
+
+async fn verify_link_target_exists_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    to_id: Uuid,
+) -> Result<(), AppError> {
+    let target_ok = sqlx::query("SELECT 1 FROM context.items WHERE id = $1")
+        .bind(to_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    if target_ok.is_none() {
+        return Err(AppError::tool(
+            McpErrorCode::NotFound,
+            "Link target item not found or not accessible.",
+        ));
+    }
+    Ok(())
+}
+
+async fn verify_existing_item_link_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    item_id: Uuid,
+    my_access: i16,
+    to_id: Uuid,
+    item_label: &'static str,
+) -> Result<(), AppError> {
+    if to_id == item_id {
+        return Err(AppError::tool(
+            McpErrorCode::InvalidInput,
+            "Cannot link an item to itself.",
+        ));
+    }
+    if my_access < 2 {
+        return Err(AppError::tool(
+            McpErrorCode::WriteAccessDenied,
+            format!(
+                "You have read-only access to the existing imported {item_label} and cannot add links from it."
+            ),
+        ));
+    }
+    verify_link_target_exists_in_tx(tx, to_id).await
+}
+
+async fn verify_new_item_preflight_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    target_space: &str,
+    caller_role: &str,
+    link_to_id: Option<Uuid>,
+    check_vault: bool,
+) -> Result<bool, AppError> {
+    // Verify write permission in target space/circle BEFORE touching BlobStore.
+    if target_space != caller_role {
+        let circle_access: i16 = sqlx::query_scalar("SELECT context.my_circle_access($1)")
+            .bind(target_space)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+        if circle_access < 2 {
+            return Err(AppError::tool(
+                McpErrorCode::SpaceAccessDenied,
+                "Target space does not exist or you do not have write access to it.",
+            ));
+        }
+    }
+    if let Some(to_id) = link_to_id {
+        verify_link_target_exists_in_tx(tx, to_id).await?;
+    }
+    if check_vault {
+        check_vault_files_insert_privilege_in_tx(tx).await
+    } else {
+        Ok(false)
+    }
+}
+
+async fn apply_link_to_existing_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    item_id: Uuid,
+    my_access: i16,
+    link: Option<&LinkSpec>,
+    item_label: &'static str,
+) -> Result<bool, AppError> {
+    let Some(link) = link else {
+        return Ok(false);
+    };
+    if my_access < 2 {
+        return Err(AppError::tool(
+            McpErrorCode::WriteAccessDenied,
+            format!(
+                "You have read-only access to the existing imported {item_label} and cannot add links from it."
+            ),
+        ));
+    }
+    upsert_item_link_in_tx(tx, item_id, link).await
+}
+
+async fn upsert_on_demand_item_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    meta: &OnDemandItemMeta<'_>,
+) -> Result<OnDemandItemUpsert, AppError> {
+    // Re-check across all visible spaces inside the write tx to handle concurrent imports cleanly.
+    if let Some(existing) = query_existing_item_in_tx(tx, meta.external_key, false).await? {
+        if existing.archived {
+            return Ok(OnDemandItemUpsert::ArchivedSkip {
+                id: existing.id,
+                space: existing.space,
+                title: existing.title,
+            });
+        }
+        let link_added = apply_link_to_existing_in_tx(
+            tx,
+            existing.id,
+            existing.my_access,
+            meta.link,
+            meta.existing_item_label,
+        )
+        .await?;
+        return Ok(OnDemandItemUpsert::Existing {
+            id: existing.id,
+            space: existing.space,
+            title: existing.title,
+            link_added,
+        });
+    }
+
+    let inserted_row = sqlx::query(
+        "INSERT INTO context.items (space, title, body, tags, starts_on, external_key)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (space, external_key)
+           WHERE external_key IS NOT NULL AND archived_at IS NULL
+         DO NOTHING
+         RETURNING id, space, title",
+    )
+    .bind(meta.target_space)
+    .bind(meta.title)
+    .bind(meta.body)
+    .bind(meta.tags)
+    .bind(meta.starts_on)
+    .bind(meta.external_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    let Some(inserted_row) = inserted_row else {
+        // Concurrent import or background sync won the unique active (space, external_key) race.
+        // Re-select the winning visible active row and return idempotent `existing`.
+        let winner = sqlx::query(
+            "SELECT id, space, title, context.my_item_access(id) AS my_access
+             FROM context.items
+             WHERE external_key = $1 AND archived_at IS NULL
+             ORDER BY updated_at DESC
+             LIMIT 1",
+        )
+        .bind(meta.external_key)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        let Some(row) = winner else {
+            return Err(AppError::Conflict(meta.concurrent_conflict_msg.to_string()));
+        };
+        let id: Uuid = row.get("id");
+        let space: String = row.get("space");
+        let title: String = row.get("title");
+        let my_access: i16 = row.get("my_access");
+        let link_added =
+            apply_link_to_existing_in_tx(tx, id, my_access, meta.link, meta.existing_item_label)
+                .await?;
+        return Ok(OnDemandItemUpsert::Existing {
+            id,
+            space,
+            title,
+            link_added,
+        });
+    };
+
+    Ok(OnDemandItemUpsert::Created {
+        id: inserted_row.get("id"),
+        space: inserted_row.get("space"),
+        title: inserted_row.get("title"),
+    })
+}
+
 struct OnDemandEmailInsert {
     target_space: String,
     title: String,
@@ -4411,26 +4006,19 @@ async fn insert_on_demand_email_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     payload: OnDemandEmailInsert,
 ) -> Result<ImportEmailOutcome, AppError> {
-    // Re-check across all visible spaces inside the write tx to handle concurrent imports cleanly.
-    let existing = sqlx::query(
-        "SELECT id, space, title, (archived_at IS NOT NULL) AS archived, context.my_item_access(id) AS my_access
-         FROM context.items
-         WHERE external_key = $1
-         ORDER BY archived_at NULLS FIRST, updated_at DESC
-         LIMIT 1",
-    )
-    .bind(&payload.external_key)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-
-    if let Some(row) = existing {
-        let id: Uuid = row.get("id");
-        let space: String = row.get("space");
-        let title: String = row.get("title");
-        let archived: bool = row.get("archived");
-        let my_access: i16 = row.get("my_access");
-        if archived {
+    let meta = OnDemandItemMeta {
+        target_space: &payload.target_space,
+        title: &payload.title,
+        body: &payload.body,
+        tags: &payload.tags,
+        starts_on: payload.starts_on,
+        external_key: &payload.external_key,
+        link: payload.link.as_ref(),
+        existing_item_label: "email",
+        concurrent_conflict_msg: "Email was concurrently imported in this space; retry to inspect the existing item.",
+    };
+    let (item_id, space, title) = match upsert_on_demand_item_in_tx(tx, &meta).await? {
+        OnDemandItemUpsert::ArchivedSkip { id, space, title } => {
             return Ok(ImportEmailOutcome {
                 outcome: ImportEmailStatus::ArchivedSkip,
                 item_id: id,
@@ -4441,154 +4029,27 @@ async fn insert_on_demand_email_in_tx(
                 link_added: false,
             });
         }
-        let link_added = if let Some(ref link) = payload.link {
-            if my_access < 2 {
-                return Err(AppError::tool(
-                    McpErrorCode::WriteAccessDenied,
-                    "You have read-only access to the existing imported email and cannot add links from it.",
-                ));
-            }
-            upsert_item_link_in_tx(tx, id, link).await?
-        } else {
-            false
-        };
-        return Ok(ImportEmailOutcome {
-            outcome: ImportEmailStatus::Existing,
-            item_id: id,
+        OnDemandItemUpsert::Existing {
+            id,
             space,
             title,
-            external_key: payload.external_key,
-            attachments_saved: 0,
             link_added,
-        });
-    }
-
-    let inserted_row = sqlx::query(
-        "INSERT INTO context.items (space, title, body, tags, starts_on, external_key)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (space, external_key)
-           WHERE external_key IS NOT NULL AND archived_at IS NULL
-         DO NOTHING
-         RETURNING id, space, title",
-    )
-    .bind(&payload.target_space)
-    .bind(&payload.title)
-    .bind(&payload.body)
-    .bind(&payload.tags)
-    .bind(payload.starts_on)
-    .bind(&payload.external_key)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-
-    let Some(inserted_row) = inserted_row else {
-        // Concurrent import or background sync won the unique active (space, external_key) race.
-        // Re-select the winning visible active row and return idempotent `existing` (applying
-        // optional link if caller has write access).
-        let winner = sqlx::query(
-            "SELECT id, space, title, context.my_item_access(id) AS my_access
-             FROM context.items
-             WHERE external_key = $1 AND archived_at IS NULL
-             ORDER BY updated_at DESC
-             LIMIT 1",
-        )
-        .bind(&payload.external_key)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
-
-        let Some(row) = winner else {
-            return Err(AppError::Conflict(
-                "Email was concurrently imported in this space; retry to inspect the existing item."
-                    .to_string(),
-            ));
-        };
-        let id: Uuid = row.get("id");
-        let space: String = row.get("space");
-        let title: String = row.get("title");
-        let my_access: i16 = row.get("my_access");
-        let link_added = if let Some(ref link) = payload.link {
-            if my_access < 2 {
-                return Err(AppError::tool(
-                    McpErrorCode::WriteAccessDenied,
-                    "You have read-only access to the existing imported email and cannot add links from it.",
-                ));
-            }
-            upsert_item_link_in_tx(tx, id, link).await?
-        } else {
-            false
-        };
-        return Ok(ImportEmailOutcome {
-            outcome: ImportEmailStatus::Existing,
-            item_id: id,
-            space,
-            title,
-            external_key: payload.external_key,
-            attachments_saved: 0,
-            link_added,
-        });
+        } => {
+            return Ok(ImportEmailOutcome {
+                outcome: ImportEmailStatus::Existing,
+                item_id: id,
+                space,
+                title,
+                external_key: payload.external_key,
+                attachments_saved: 0,
+                link_added,
+            });
+        }
+        OnDemandItemUpsert::Created { id, space, title } => (id, space, title),
     };
 
-    let item_id: Uuid = inserted_row.get("id");
-    let space: String = inserted_row.get("space");
-    let title: String = inserted_row.get("title");
-
-    let mut attachments_saved = 0u32;
-    for att in payload.attachments {
-        let rows_affected = match att {
-            StagedAttachment::Blob {
-                filename,
-                mime_type,
-                external_uri,
-                checksum,
-            } => sqlx::query(
-                "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, checksum)
-                 VALUES ($1, $2, $3, $4, $5, $6)
-                 ON CONFLICT (item_id, external_uri)
-                   WHERE external_uri IS NOT NULL AND archived_at IS NULL
-                 DO NOTHING",
-            )
-            .bind(item_id)
-            .bind(&filename)
-            .bind("Email attachment")
-            .bind(mime_type)
-            .bind(&external_uri)
-            .bind(&checksum)
-            .execute(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-            .rows_affected(),
-            StagedAttachment::Inline {
-                filename,
-                mime_type,
-                bytes,
-                checksum,
-            } => sqlx::query(
-                "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
-                 SELECT $1::uuid, $2::text, $3::text, $4::text, $5::bytea
-                 WHERE NOT EXISTS (
-                   SELECT 1
-                   FROM vault.files
-                   WHERE item_id = $1
-                     AND checksum = $6
-                     AND archived_at IS NULL
-                 )",
-            )
-            .bind(item_id)
-            .bind(&filename)
-            .bind("Email attachment")
-            .bind(mime_type)
-            .bind(bytes.as_slice())
-            .bind(&checksum)
-            .execute(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-            .rows_affected(),
-        };
-        if rows_affected > 0 {
-            attachments_saved = attachments_saved.saturating_add(1);
-        }
-    }
+    let attachments_saved =
+        insert_staged_attachments_in_tx(tx, item_id, payload.attachments).await?;
 
     let link_added = if let Some(ref link) = payload.link {
         upsert_item_link_in_tx(tx, item_id, link).await?
@@ -4625,25 +4086,19 @@ async fn insert_on_demand_paperless_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     payload: OnDemandPaperlessInsert,
 ) -> Result<ImportPaperlessOutcome, AppError> {
-    let existing = sqlx::query(
-        "SELECT id, space, title, (archived_at IS NOT NULL) AS archived, context.my_item_access(id) AS my_access
-         FROM context.items
-         WHERE external_key = $1
-         ORDER BY archived_at NULLS FIRST, updated_at DESC
-         LIMIT 1",
-    )
-    .bind(&payload.external_key)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-
-    if let Some(row) = existing {
-        let id: Uuid = row.get("id");
-        let space: String = row.get("space");
-        let title: String = row.get("title");
-        let archived: bool = row.get("archived");
-        let my_access: i16 = row.get("my_access");
-        if archived {
+    let meta = OnDemandItemMeta {
+        target_space: &payload.target_space,
+        title: &payload.title,
+        body: &payload.body,
+        tags: &payload.tags,
+        starts_on: payload.starts_on,
+        external_key: &payload.external_key,
+        link: payload.link.as_ref(),
+        existing_item_label: "document",
+        concurrent_conflict_msg: "Paperless document was concurrently imported in this space; retry to inspect the existing item.",
+    };
+    let (item_id, space, title) = match upsert_on_demand_item_in_tx(tx, &meta).await? {
+        OnDemandItemUpsert::ArchivedSkip { id, space, title } => {
             return Ok(ImportPaperlessOutcome {
                 outcome: ImportEmailStatus::ArchivedSkip,
                 item_id: id,
@@ -4656,138 +4111,52 @@ async fn insert_on_demand_paperless_in_tx(
                 link_added: false,
             });
         }
-        let link_added = if let Some(ref link) = payload.link {
-            if my_access < 2 {
-                return Err(AppError::tool(
-                    McpErrorCode::WriteAccessDenied,
-                    "You have read-only access to the existing imported document and cannot add links from it.",
-                ));
-            }
-            upsert_item_link_in_tx(tx, id, link).await?
-        } else {
-            false
-        };
-        return Ok(ImportPaperlessOutcome {
-            outcome: ImportEmailStatus::Existing,
-            item_id: id,
+        OnDemandItemUpsert::Existing {
+            id,
             space,
             title,
-            external_key: payload.external_key,
-            external_uri: payload.external_uri,
-            pdf_saved: false,
-            attachments_saved: 0,
             link_added,
-        });
-    }
-
-    let inserted_row = sqlx::query(
-        "INSERT INTO context.items (space, title, body, tags, starts_on, external_key)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (space, external_key)
-           WHERE external_key IS NOT NULL AND archived_at IS NULL
-         DO NOTHING
-         RETURNING id, space, title",
-    )
-    .bind(&payload.target_space)
-    .bind(&payload.title)
-    .bind(&payload.body)
-    .bind(&payload.tags)
-    .bind(payload.starts_on)
-    .bind(&payload.external_key)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-
-    let Some(inserted_row) = inserted_row else {
-        let winner = sqlx::query(
-            "SELECT id, space, title, context.my_item_access(id) AS my_access
-             FROM context.items
-             WHERE external_key = $1 AND archived_at IS NULL
-             ORDER BY updated_at DESC
-             LIMIT 1",
-        )
-        .bind(&payload.external_key)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
-
-        let Some(row) = winner else {
-            return Err(AppError::Conflict(
-                "Paperless document was concurrently imported in this space; retry to inspect the existing item."
-                    .to_string(),
-            ));
-        };
-        let id: Uuid = row.get("id");
-        let space: String = row.get("space");
-        let title: String = row.get("title");
-        let my_access: i16 = row.get("my_access");
-        let link_added = if let Some(ref link) = payload.link {
-            if my_access < 2 {
-                return Err(AppError::tool(
-                    McpErrorCode::WriteAccessDenied,
-                    "You have read-only access to the existing imported document and cannot add links from it.",
-                ));
-            }
-            upsert_item_link_in_tx(tx, id, link).await?
-        } else {
-            false
-        };
-        return Ok(ImportPaperlessOutcome {
-            outcome: ImportEmailStatus::Existing,
-            item_id: id,
-            space,
-            title,
-            external_key: payload.external_key,
-            external_uri: payload.external_uri,
-            pdf_saved: false,
-            attachments_saved: 0,
-            link_added,
-        });
+        } => {
+            return Ok(ImportPaperlessOutcome {
+                outcome: ImportEmailStatus::Existing,
+                item_id: id,
+                space,
+                title,
+                external_key: payload.external_key,
+                external_uri: payload.external_uri,
+                pdf_saved: false,
+                attachments_saved: 0,
+                link_added,
+            });
+        }
+        OnDemandItemUpsert::Created { id, space, title } => (id, space, title),
     };
-
-    let item_id: Uuid = inserted_row.get("id");
-    let space: String = inserted_row.get("space");
-    let title: String = inserted_row.get("title");
 
     let mut attachments_saved = 0u32;
     let mut pdf_saved = false;
     if payload.can_access_vault {
-        let rows_affected = if let Some(ref bytes) = payload.pdf_bytes {
-            sqlx::query(
-                "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, data)
-                 VALUES ($1, $2, $3, $4, $5, $6)
-                 ON CONFLICT (item_id, external_uri)
-                   WHERE external_uri IS NOT NULL AND archived_at IS NULL
-                 DO NOTHING",
-            )
-            .bind(item_id)
-            .bind(&payload.filename)
-            .bind("Paperless-ngx PDF copy")
-            .bind("application/pdf")
-            .bind(&payload.external_uri)
-            .bind(bytes.as_slice())
-            .execute(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-            .rows_affected()
+        let description = if payload.pdf_bytes.is_some() {
+            "Paperless-ngx PDF copy"
         } else {
-            sqlx::query(
-                "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri)
-                 VALUES ($1, $2, $3, $4, $5)
-                 ON CONFLICT (item_id, external_uri)
-                   WHERE external_uri IS NOT NULL AND archived_at IS NULL
-                 DO NOTHING",
-            )
-            .bind(item_id)
-            .bind(&payload.filename)
-            .bind("Paperless-ngx document reference")
-            .bind("application/pdf")
-            .bind(&payload.external_uri)
-            .execute(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-            .rows_affected()
+            "Paperless-ngx document reference"
         };
+        let rows_affected = sqlx::query(
+            "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, data)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (item_id, external_uri)
+               WHERE external_uri IS NOT NULL AND archived_at IS NULL
+             DO NOTHING",
+        )
+        .bind(item_id)
+        .bind(&payload.filename)
+        .bind(description)
+        .bind("application/pdf")
+        .bind(&payload.external_uri)
+        .bind(payload.pdf_bytes.as_deref())
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .rows_affected();
         if rows_affected > 0 {
             attachments_saved = 1;
             pdf_saved = payload.pdf_bytes.is_some();
@@ -5085,13 +4454,7 @@ impl UnionFind {
 }
 
 fn cmp_imap_members_oldest_first(a: &RawImapMember, b: &RawImapMember) -> std::cmp::Ordering {
-    match (a.hit.date, b.hit.date) {
-        (Some(da), Some(db)) => da.cmp(&db),
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
-    }
-    .then_with(|| a.hit.uid.cmp(&b.hit.uid))
+    cmp_opt_dates_oldest_first(a.hit.date, b.hit.date).then_with(|| a.hit.uid.cmp(&b.hit.uid))
 }
 
 fn header_matches_query(hit: &ImapSearchHit, query: &str) -> bool {
@@ -5543,6 +4906,83 @@ fn merge_feed_hits_with_fair_quota(
     (selected, true)
 }
 
+fn annotate_imap_hit(
+    payload: RawFeedHitPayload,
+    external_key: Option<String>,
+    existing_map: &HashMap<String, ExistingItemInfo>,
+    dismissed_set: &HashSet<String>,
+) -> Option<(String, u32, SearchEmailHit)> {
+    match payload {
+        RawFeedHitPayload::Imap {
+            folder,
+            uidvalidity,
+            hit,
+        } => {
+            let (import_status, existing_item_id, existing_space) =
+                classify_email_status(external_key.as_deref(), existing_map, dismissed_set);
+            Some((
+                folder,
+                uidvalidity,
+                SearchEmailHit {
+                    uid: hit.uid,
+                    from: hit.from,
+                    to: hit.to,
+                    subject: hit.subject,
+                    date: hit.date,
+                    message_id: hit.message_id,
+                    size_bytes: hit.size_bytes,
+                    unseen: hit.unseen,
+                    has_attachments: hit.has_attachments,
+                    external_key,
+                    import_status,
+                    existing_item_id,
+                    existing_space,
+                    thread_id: None,
+                    thread_count: 1,
+                    thread_participants: Vec::new(),
+                    thread_messages: Vec::new(),
+                },
+            ))
+        }
+        RawFeedHitPayload::ImapThread {
+            thread_id,
+            participants,
+            members,
+        } => {
+            let annotated =
+                annotate_thread_members(&thread_id, &members, existing_map, dismissed_set);
+            let lead = members.last()?;
+            let any_unseen = members.iter().any(|m| m.hit.unseen);
+            let any_attachments = members.iter().any(|m| m.hit.has_attachments);
+            let thread_count = annotated.members.len();
+            Some((
+                lead.folder.clone(),
+                lead.uidvalidity,
+                SearchEmailHit {
+                    uid: lead.hit.uid,
+                    from: lead.hit.from.clone(),
+                    to: lead.hit.to.clone(),
+                    subject: lead.hit.subject.clone(),
+                    date: lead.hit.date,
+                    message_id: lead.hit.message_id.clone(),
+                    size_bytes: lead.hit.size_bytes,
+                    unseen: any_unseen,
+                    has_attachments: any_attachments,
+                    external_key: lead.external_key.clone(),
+                    import_status: annotated.import_status,
+                    existing_item_id: annotated.existing_item_id,
+                    existing_space: annotated.existing_space,
+                    thread_id: Some(thread_id),
+                    thread_count,
+                    thread_participants: participants,
+                    thread_messages: annotated.members,
+                },
+            ))
+        }
+        RawFeedHitPayload::Paperless(_) => None,
+    }
+}
+
 /// Annotate merged raw feed hits against live Postgres status maps and compute per-source
 /// `hit_count` and `new_count` alongside overall `EmailFeedCounts`.
 fn annotate_feed_payload(
@@ -5562,90 +5002,6 @@ fn annotate_feed_payload(
 
     for raw in hits {
         let hit = match raw.payload {
-            RawFeedHitPayload::Imap {
-                folder,
-                uidvalidity,
-                hit,
-            } => {
-                let (import_status, existing_item_id, existing_space) =
-                    classify_email_status(raw.external_key.as_deref(), existing_map, dismissed_set);
-                EmailFeedHit {
-                    source_id: raw.source_id,
-                    source_name: raw.source_name,
-                    kind: SourceKind::Imap,
-                    folder,
-                    uidvalidity,
-                    uid: hit.uid,
-                    from: hit.from,
-                    to: hit.to,
-                    subject: hit.subject,
-                    date: hit.date,
-                    message_id: hit.message_id,
-                    size_bytes: hit.size_bytes,
-                    unseen: hit.unseen,
-                    has_attachments: hit.has_attachments,
-                    external_key: raw.external_key,
-                    import_status,
-                    existing_item_id,
-                    existing_space,
-                    doc_id: None,
-                    correspondent: None,
-                    document_type: None,
-                    paperless_tags: None,
-                    original_file_name: None,
-                    external_uri: None,
-                    archive_serial_number: None,
-                    thread_id: None,
-                    thread_count: 1,
-                    thread_participants: Vec::new(),
-                    thread_messages: Vec::new(),
-                }
-            }
-            RawFeedHitPayload::ImapThread {
-                thread_id,
-                participants,
-                members,
-            } => {
-                let annotated =
-                    annotate_thread_members(&thread_id, &members, existing_map, dismissed_set);
-                let Some(lead) = members.last() else {
-                    continue;
-                };
-                let any_unseen = members.iter().any(|m| m.hit.unseen);
-                let any_attachments = members.iter().any(|m| m.hit.has_attachments);
-                let thread_count = annotated.members.len();
-                EmailFeedHit {
-                    source_id: raw.source_id,
-                    source_name: raw.source_name,
-                    kind: SourceKind::Imap,
-                    folder: lead.folder.clone(),
-                    uidvalidity: lead.uidvalidity,
-                    uid: lead.hit.uid,
-                    from: lead.hit.from.clone(),
-                    to: lead.hit.to.clone(),
-                    subject: lead.hit.subject.clone(),
-                    date: lead.hit.date,
-                    message_id: lead.hit.message_id.clone(),
-                    size_bytes: lead.hit.size_bytes,
-                    unseen: any_unseen,
-                    has_attachments: any_attachments,
-                    external_key: lead.external_key.clone(),
-                    import_status: annotated.import_status,
-                    existing_item_id: annotated.existing_item_id,
-                    existing_space: annotated.existing_space,
-                    doc_id: None,
-                    correspondent: None,
-                    document_type: None,
-                    paperless_tags: None,
-                    original_file_name: None,
-                    external_uri: None,
-                    archive_serial_number: None,
-                    thread_id: Some(thread_id),
-                    thread_count,
-                    thread_participants: participants,
-                    thread_messages: annotated.members,
-                }
-            }
             RawFeedHitPayload::Paperless(doc) => {
                 let (import_status, existing_item_id, existing_space) =
                     classify_email_status(raw.external_key.as_deref(), existing_map, dismissed_set);
@@ -5680,6 +5036,44 @@ fn annotate_feed_payload(
                     thread_count: 1,
                     thread_participants: Vec::new(),
                     thread_messages: Vec::new(),
+                }
+            }
+            imap_payload => {
+                let Some((folder, uidvalidity, hit)) =
+                    annotate_imap_hit(imap_payload, raw.external_key, existing_map, dismissed_set)
+                else {
+                    continue;
+                };
+                EmailFeedHit {
+                    source_id: raw.source_id,
+                    source_name: raw.source_name,
+                    kind: SourceKind::Imap,
+                    folder,
+                    uidvalidity,
+                    uid: hit.uid,
+                    from: hit.from,
+                    to: hit.to,
+                    subject: hit.subject,
+                    date: hit.date,
+                    message_id: hit.message_id,
+                    size_bytes: hit.size_bytes,
+                    unseen: hit.unseen,
+                    has_attachments: hit.has_attachments,
+                    external_key: hit.external_key,
+                    import_status: hit.import_status,
+                    existing_item_id: hit.existing_item_id,
+                    existing_space: hit.existing_space,
+                    doc_id: None,
+                    correspondent: None,
+                    document_type: None,
+                    paperless_tags: None,
+                    original_file_name: None,
+                    external_uri: None,
+                    archive_serial_number: None,
+                    thread_id: hit.thread_id,
+                    thread_count: hit.thread_count,
+                    thread_participants: hit.thread_participants,
+                    thread_messages: hit.thread_messages,
                 }
             }
         };
@@ -5918,63 +5312,7 @@ async fn insert_email_and_attachments_in_tx(
         });
     };
     let item_id: Uuid = row.get("id");
-
-    let mut attached_files = 0u32;
-    for att in payload.attachments {
-        let rows_affected = match att {
-            StagedAttachment::Blob {
-                filename,
-                mime_type,
-                external_uri,
-                checksum,
-            } => sqlx::query(
-                "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, checksum)
-                 VALUES ($1, $2, $3, $4, $5, $6)
-                 ON CONFLICT (item_id, external_uri)
-                   WHERE external_uri IS NOT NULL AND archived_at IS NULL
-                 DO NOTHING",
-            )
-            .bind(item_id)
-            .bind(&filename)
-            .bind("Email attachment")
-            .bind(mime_type)
-            .bind(&external_uri)
-            .bind(&checksum)
-            .execute(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-            .rows_affected(),
-            StagedAttachment::Inline {
-                filename,
-                mime_type,
-                bytes,
-                checksum,
-            } => sqlx::query(
-                "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
-                 SELECT $1::uuid, $2::text, $3::text, $4::text, $5::bytea
-                 WHERE NOT EXISTS (
-                   SELECT 1
-                   FROM vault.files
-                   WHERE item_id = $1
-                     AND checksum = $6
-                     AND archived_at IS NULL
-                 )",
-            )
-            .bind(item_id)
-            .bind(&filename)
-            .bind("Email attachment")
-            .bind(mime_type)
-            .bind(bytes.as_slice())
-            .bind(&checksum)
-            .execute(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-            .rows_affected(),
-        };
-        if rows_affected > 0 {
-            attached_files = attached_files.saturating_add(1);
-        }
-    }
+    let attached_files = insert_staged_attachments_in_tx(tx, item_id, payload.attachments).await?;
 
     Ok(UpsertEmailResult {
         inserted: true,
@@ -6107,17 +5445,14 @@ mod tests {
 
     fn dummy_cached_payload(tag: &str) -> CachedFeedPayload {
         CachedFeedPayload {
-            sources: vec![EmailFeedSourceStatus {
-                source_id: Uuid::now_v7(),
-                source_name: tag.to_string(),
-                kind: SourceKind::Imap,
-                folder: "INBOX".to_string(),
-                uidvalidity: 1,
-                ok: true,
-                error: None,
-                hit_count: 0,
-                new_count: 0,
-            }],
+            sources: vec![EmailFeedSourceStatus::ok(
+                Uuid::now_v7(),
+                tag.to_string(),
+                SourceKind::Imap,
+                "INBOX".to_string(),
+                1,
+                0,
+            )],
             hits: Vec::new(),
             any_source_has_more: false,
             truncated_by_limit: false,
@@ -6474,28 +5809,22 @@ mod tests {
         dismissed.insert("noisy-29".to_string());
 
         let initial_sources = vec![
-            EmailFeedSourceStatus {
-                source_id: noisy_id,
-                source_name: "Work".to_string(),
-                kind: SourceKind::Imap,
-                folder: "INBOX".to_string(),
-                uidvalidity: 100,
-                ok: true,
-                error: None,
-                hit_count: 20,
-                new_count: 0,
-            },
-            EmailFeedSourceStatus {
-                source_id: quiet_id,
-                source_name: "Family".to_string(),
-                kind: SourceKind::Imap,
-                folder: "INBOX".to_string(),
-                uidvalidity: 100,
-                ok: true,
-                error: None,
-                hit_count: 2,
-                new_count: 0,
-            },
+            EmailFeedSourceStatus::ok(
+                noisy_id,
+                "Work".to_string(),
+                SourceKind::Imap,
+                "INBOX".to_string(),
+                100,
+                20,
+            ),
+            EmailFeedSourceStatus::ok(
+                quiet_id,
+                "Family".to_string(),
+                SourceKind::Imap,
+                "INBOX".to_string(),
+                100,
+                2,
+            ),
         ];
 
         let (sources, counts, messages) =
@@ -6686,28 +6015,22 @@ mod tests {
         let (merged, _) =
             merge_feed_hits_with_fair_quota(vec![vec![imap_hit], vec![pl_hit]], 10, true);
         let sources = vec![
-            EmailFeedSourceStatus {
-                source_id: imap_id,
-                source_name: "Personal Gmail".to_string(),
-                kind: SourceKind::Imap,
-                folder: "INBOX".to_string(),
-                uidvalidity: 100,
-                ok: true,
-                error: None,
-                hit_count: 1,
-                new_count: 0,
-            },
-            EmailFeedSourceStatus {
-                source_id: pl_id,
-                source_name: "Home Paperless".to_string(),
-                kind: SourceKind::Paperless,
-                folder: String::new(),
-                uidvalidity: 0,
-                ok: true,
-                error: None,
-                hit_count: 1,
-                new_count: 0,
-            },
+            EmailFeedSourceStatus::ok(
+                imap_id,
+                "Personal Gmail".to_string(),
+                SourceKind::Imap,
+                "INBOX".to_string(),
+                100,
+                1,
+            ),
+            EmailFeedSourceStatus::ok(
+                pl_id,
+                "Home Paperless".to_string(),
+                SourceKind::Paperless,
+                String::new(),
+                0,
+                1,
+            ),
         ];
 
         let mut dismissed = HashSet::new();
@@ -6968,39 +6291,30 @@ mod tests {
         );
 
         let sources = vec![
-            EmailFeedSourceStatus {
-                source_id: src_a,
-                source_name: "Gmail A".to_string(),
-                kind: SourceKind::Imap,
-                folder: "INBOX".to_string(),
-                uidvalidity: 9001,
-                ok: true,
-                error: None,
-                hit_count: 0,
-                new_count: 0,
-            },
-            EmailFeedSourceStatus {
-                source_id: src_b,
-                source_name: "Gmail B".to_string(),
-                kind: SourceKind::Imap,
-                folder: "INBOX".to_string(),
-                uidvalidity: 9001,
-                ok: true,
-                error: None,
-                hit_count: 0,
-                new_count: 0,
-            },
-            EmailFeedSourceStatus {
-                source_id: pl_id,
-                source_name: "Paperless".to_string(),
-                kind: SourceKind::Paperless,
-                folder: String::new(),
-                uidvalidity: 0,
-                ok: true,
-                error: None,
-                hit_count: 0,
-                new_count: 0,
-            },
+            EmailFeedSourceStatus::ok(
+                src_a,
+                "Gmail A".to_string(),
+                SourceKind::Imap,
+                "INBOX".to_string(),
+                9001,
+                0,
+            ),
+            EmailFeedSourceStatus::ok(
+                src_b,
+                "Gmail B".to_string(),
+                SourceKind::Imap,
+                "INBOX".to_string(),
+                9001,
+                0,
+            ),
+            EmailFeedSourceStatus::ok(
+                pl_id,
+                "Paperless".to_string(),
+                SourceKind::Paperless,
+                String::new(),
+                0,
+                0,
+            ),
         ];
 
         let (_, _, annotated) =
