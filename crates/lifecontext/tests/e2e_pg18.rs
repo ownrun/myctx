@@ -45,23 +45,25 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
-const MIGRATION_01: &str = include_str!("../../../migrations/20261213000001_init.sql");
-const MIGRATION_02: &str = include_str!("../../../migrations/20261213000002_mcp_oauth.sql");
-const MIGRATION_03: &str = include_str!("../../../migrations/20261213000003_mcp_users.sql");
-const MIGRATION_04: &str = include_str!("../../../migrations/20261213000004_mcp_oauth_clients.sql");
+const MIGRATION_01: &str = include_str!("../../../migrations/20261213000001_init.up.sql");
+const MIGRATION_02: &str = include_str!("../../../migrations/20261213000002_mcp_oauth.up.sql");
+const MIGRATION_03: &str = include_str!("../../../migrations/20261213000003_mcp_users.up.sql");
+const MIGRATION_04: &str =
+    include_str!("../../../migrations/20261213000004_mcp_oauth_clients.up.sql");
 const MIGRATION_05: &str =
-    include_str!("../../../migrations/20261213000005_vault_secret_versions.sql");
-const MIGRATION_06: &str = include_str!("../../../migrations/20261213000006_ingest_sources.sql");
+    include_str!("../../../migrations/20261213000005_vault_secret_versions.up.sql");
+const MIGRATION_06: &str = include_str!("../../../migrations/20261213000006_ingest_sources.up.sql");
 const MIGRATION_07: &str =
-    include_str!("../../../migrations/20261213000007_circles_and_item_acl.sql");
+    include_str!("../../../migrations/20261213000007_circles_and_item_acl.up.sql");
 const MIGRATION_08: &str =
-    include_str!("../../../migrations/20261213000008_security_hardening.sql");
-const MIGRATION_09: &str = include_str!("../../../migrations/20261213000009_item_links.sql");
-const MIGRATION_10: &str = include_str!("../../../migrations/20261214000001_email_triage.sql");
-const MIGRATION_11: &str = include_str!("../../../migrations/20261214000002_paperless_triage.sql");
+    include_str!("../../../migrations/20261213000008_security_hardening.up.sql");
+const MIGRATION_09: &str = include_str!("../../../migrations/20261213000009_item_links.up.sql");
+const MIGRATION_10: &str = include_str!("../../../migrations/20261214000001_email_triage.up.sql");
+const MIGRATION_11: &str =
+    include_str!("../../../migrations/20261214000002_paperless_triage.up.sql");
 const MIGRATION_12: &str =
-    include_str!("../../../migrations/20261214000003_sql_users_and_admin.sql");
-const ROLES_SQL: &str = include_str!("../../../sql/roles.sql");
+    include_str!("../../../migrations/20261214000003_sql_users_and_admin.up.sql");
+const ROLES_SQL: &str = lifecontext::ROLES_SQL;
 const TEST_OIDC_ISSUER: &str = "https://id.ts.example.com/auth/v1";
 const TEST_PROXY_PW: &str = "lifecontext_mcp_e2e_pw";
 static ROLE_BOOTSTRAP_LOCK: std::sync::LazyLock<Mutex<()>> =
@@ -806,13 +808,13 @@ impl E2eEnv {
             conn.execute("RESET ROLE").await?;
         }
 
-        // Apply static 4-role bootstrap (`sql/roles.sql`) + set test password on `lifecontext_mcp`.
+        // Apply static 4-role bootstrap (`lifecontext::ROLES_SQL`) + set test password on `lifecontext_mcp`.
         {
             let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
             ephemeral_admin_pool
                 .execute(ROLES_SQL)
                 .await
-                .context("failed applying sql/roles.sql")?;
+                .context("failed applying lifecontext::ROLES_SQL")?;
             ephemeral_admin_pool
                 .execute(sqlx::AssertSqlSafe(format!(
                     "ALTER ROLE lifecontext_mcp PASSWORD '{proxy_pw}' CONNECTION LIMIT 100"

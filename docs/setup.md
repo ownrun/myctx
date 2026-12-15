@@ -22,11 +22,11 @@ Create the DB, extensions, and 4 static roles as `postgres`, then migrate as `co
 sudo -u postgres psql -v ON_ERROR_STOP=1 <<'SQL'
 CREATE DATABASE context;
 \c context
-\i sql/roles.sql
-ALTER DATABASE context OWNER TO context;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS unaccent;
 SQL
+lifecontext roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
+sudo -u postgres psql -d context -v ON_ERROR_STOP=1 -c "ALTER DATABASE context OWNER TO context;"
 
 export DATABASE_URL="postgresql:///context?user=context&host=/run/postgresql"
 lifecontext migrate && lifecontext check
@@ -56,7 +56,7 @@ Open the printed `/invite/<token>` link (15m TTL) to bind your OIDC login.
 - **AI clients:** See [docs/agent-setup.md](agent-setup.md).
 - **Backups & GC:** Schedule [examples/integrations/restic/backup.sh](../examples/integrations/restic/backup.sh) and `lifecontext gc-blobs` (as `context`) on separate timers; restore via Step 1 (without `migrate`), `sudo -u postgres pg_restore -d context --no-owner --role=context context.dump`, and `lifecontext check`.
 - **Optional connectors:** Set `[sources] enabled = true` + 32-byte `LIFECONTEXT_SOURCES_KEY_FILE` (back up off-DB); manage IMAP/Paperless accounts in `Settings -> Connectors`.
-- **Upgrades & revocation:** Apply `sql/roles.sql`, run `lifecontext migrate`, restart `lifecontext.service`, and verify with `lifecontext doctor` (`mcp.toml` / `LIFECONTEXT_MCP_CONFIG` still load as deprecated fallbacks). Revoke sessions via `lifecontext revoke --user <name>`.
+- **Upgrades & revocation:** Apply `lifecontext roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1`, run `lifecontext migrate`, restart `lifecontext.service`, and verify with `lifecontext doctor` (`mcp.toml` / `LIFECONTEXT_MCP_CONFIG` still load as deprecated fallbacks; inspect rollbacks with `lifecontext revert --dry-run`). Revoke sessions via `lifecontext revoke --user <name>`.
 
 ## Local Dev
 

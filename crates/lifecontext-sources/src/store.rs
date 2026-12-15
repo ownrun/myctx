@@ -2009,7 +2009,7 @@ teacher@school.edu
 
     #[test]
     fn paperless_triage_migration_sql_defines_both_source_bound_check_patterns() {
-        let sql = include_str!("../../../migrations/20261214000002_paperless_triage.sql");
+        let sql = include_str!("../../../migrations/20261214000002_paperless_triage.up.sql");
         assert!(sql.contains("chk_ingest_sources_kind"));
         assert!(sql.contains("CHECK (kind IN ('imap', 'paperless'))"));
         assert!(sql.contains("chk_ingest_triage_external_key"));

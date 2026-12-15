@@ -24,7 +24,7 @@ use lifecontext::sources::{
 };
 use lifecontext::types::{BlobStore, CapabilityStore};
 use lifecontext::validated::UserId;
-use lifecontext::{BootstrapArgs, DatabaseUrlArg, UsersArgs};
+use lifecontext::{BootstrapArgs, DatabaseUrlArg, RevertArgs, UsersArgs};
 use secrecy::SecretString;
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -48,6 +48,10 @@ enum Command {
     Serve,
     /// Apply all pending sqlx migrations (must run as DB owner `context`)
     Migrate(DatabaseUrlArg),
+    /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
+    Revert(RevertArgs),
+    /// Print static 4-role PostgreSQL 18 bootstrap SQL to stdout (pipe to `psql -U postgres`)
+    RolesSql,
     /// Show applied and pending sqlx migrations
     Status(DatabaseUrlArg),
     /// Verify database connection, schema objects, and static 4-role setup
@@ -151,6 +155,17 @@ async fn main() -> Result<()> {
             let res = lifecontext::cmd_migrate(&pool).await;
             pool.close().await;
             res
+        }
+        Command::Revert(args) => {
+            let url = lifecontext::resolve_owner_database_url(args.database_url.as_deref())?;
+            let pool = lifecontext::connect(&url).await?;
+            let res = lifecontext::cmd_revert(&pool, &args).await;
+            pool.close().await;
+            res
+        }
+        Command::RolesSql => {
+            print!("{}", lifecontext::ROLES_SQL);
+            Ok(())
         }
         Command::Status(arg) => {
             let url = lifecontext::resolve_owner_database_url(arg.database_url.as_deref())?;
@@ -1080,6 +1095,47 @@ mod tests {
                 "alice@example.com",
                 "--password",
                 "secret",
+            ])
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn roles_sql_and_revert_cli_parsing() -> Result<()> {
+        let roles_cmd = Cli::try_parse_from(["lifecontext", "roles-sql"])?;
+        assert!(matches!(roles_cmd.command, Command::RolesSql));
+
+        let rev_default = Cli::try_parse_from(["lifecontext", "revert", "--dry-run"])?;
+        match rev_default.command {
+            Command::Revert(args) => {
+                assert_eq!(args.steps, None);
+                assert_eq!(args.to, None);
+                assert!(args.dry_run);
+                assert!(!args.yes);
+            }
+            _ => panic!("expected Revert command"),
+        }
+
+        let rev_to =
+            Cli::try_parse_from(["lifecontext", "revert", "--to", "20261214000003", "--yes"])?;
+        match rev_to.command {
+            Command::Revert(args) => {
+                assert_eq!(args.to, Some(20261214000003));
+                assert!(args.yes);
+            }
+            _ => panic!("expected Revert command"),
+        }
+
+        // --steps and --to conflict
+        assert!(
+            Cli::try_parse_from([
+                "lifecontext",
+                "revert",
+                "--steps",
+                "1",
+                "--to",
+                "20261214000003",
             ])
             .is_err()
         );

@@ -150,8 +150,8 @@ jobs:
           SKIP_EXACT = {
               "crates/lifecontext-console/ui/package-lock.json",
               # Immutable applied sqlx migrations (editing breaks checksums on existing DBs).
-              "migrations/20261213000001_init.sql",
-              "migrations/20261214000001_email_triage.sql",
+              "migrations/20261213000001_init.up.sql",
+              "migrations/20261214000001_email_triage.up.sql",
           }
 
           errors = []
@@ -174,6 +174,33 @@ jobs:
                   print(f"... and {len(errors) - 100} more", file=sys.stderr)
               sys.exit(1)
           print("No non-typeable characters found.")
+          PY
+
+      - name: Check migration up/down pairing
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          files = sorted(os.listdir("migrations"))
+          ups, downs, bad = set(), set(), []
+          pat = re.compile(r"^(\d+_[a-z0-9_]+)\.(up|down)\.sql$")
+          for name in files:
+              m = pat.match(name)
+              if not m:
+                  bad.append(f"migrations/{name}: expected <version>_<desc>.up.sql or .down.sql")
+                  continue
+              stem, kind = m.groups()
+              (ups if kind == "up" else downs).add(stem)
+
+          for stem in sorted(ups - downs):
+              bad.append(f"migrations/{stem}.up.sql: missing paired .down.sql")
+          for stem in sorted(downs - ups):
+              bad.append(f"migrations/{stem}.down.sql: missing paired .up.sql")
+
+          if not ups or bad:
+              print("\n".join(bad or ["migrations/: no migrations found"]), file=sys.stderr)
+              sys.exit(1)
+          print(f"Migration up/down pairing OK ({len(ups)} reversible pairs).")
           PY
 
       - name: Check UI npm licenses (anti-GPL/AGPL)
@@ -293,23 +320,107 @@ jobs:
         env:
           DATABASE_URL: postgresql://context:context@127.0.0.1:5432/context
         run: |
+          set -euo pipefail
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo build --locked -p lifecontext
           ./target/debug/lifecontext migrate
-          ./target/debug/lifecontext status
+          STATUS_OUT=$(./target/debug/lifecontext status)
+          echo "$STATUS_OUT"
+          UP_COUNT=$(ls migrations/*.up.sql | wc -l | tr -d ' ')
+          APPLIED_COUNT=$(printf '%s\n' "$STATUS_OUT" | grep -c '^applied ')
+          test "$APPLIED_COUNT" -eq "$UP_COUNT"
           ./target/debug/lifecontext check
 
-      - name: Verify sql/roles.sql applies cleanly
+      - name: Verify lifecontext roles-sql applies cleanly
         env:
           PGPASSWORD: postgres
         run: |
+          set -euo pipefail
           {
             echo "BEGIN;"
-            cat sql/roles.sql
+            ./target/debug/lifecontext roles-sql
             echo "ROLLBACK;"
           } | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
-          psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < sql/roles.sql
-          psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < sql/roles.sql
+          ./target/debug/lifecontext roles-sql | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
+          ./target/debug/lifecontext roles-sql | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
+
+      - name: Verify revert guardrails and up -> down -> up reversibility
+        env:
+          PGPASSWORD: postgres
+          DATABASE_URL: postgresql://context:context@127.0.0.1:5432/context
+        run: |
+          set -euo pipefail
+          # Guardrail checks: --dry-run succeeds without mutating; missing --yes fails closed.
+          ./target/debug/lifecontext revert --dry-run
+          if ./target/debug/lifecontext revert --steps 1 >/dev/null 2>&1; then
+            echo "FAIL: lifecontext revert without --yes must fail closed" >&2
+            exit 1
+          fi
+
+          # Automatic up -> down -> up verification for any future migrations > 20261214000003 (13+).
+          LATEST_VER=$(ls migrations/*.up.sql | sed 's|.*/||; s|_.*||' | sort | tail -n 1)
+          if [ "$LATEST_VER" -gt 20261214000003 ]; then
+            echo "=== Testing up -> down -> up for migrations > 20261214000003 ==="
+            ./target/debug/lifecontext revert --to 20261214000003 --yes
+            ./target/debug/lifecontext migrate
+            ./target/debug/lifecontext check
+          fi
+
+          # Exercise reversible down migrations 01..06 and 08..11 on a scratch DB.
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE DATABASE context_down_test OWNER context;
+          \c context_down_test
+          CREATE EXTENSION pg_trgm;
+          CREATE EXTENSION unaccent;
+          SQL
+
+          for stem in \
+            20261213000001_init \
+            20261213000002_mcp_oauth \
+            20261213000003_mcp_users \
+            20261213000004_mcp_oauth_clients \
+            20261213000005_vault_secret_versions \
+            20261213000006_ingest_sources; do
+            PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_down_test -v ON_ERROR_STOP=1 -f "migrations/${stem}.up.sql" >/dev/null
+          done
+          for stem in \
+            20261213000006_ingest_sources \
+            20261213000005_vault_secret_versions \
+            20261213000004_mcp_oauth_clients \
+            20261213000003_mcp_users \
+            20261213000002_mcp_oauth \
+            20261213000001_init; do
+            PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_down_test -v ON_ERROR_STOP=1 -f "migrations/${stem}.down.sql" >/dev/null
+          done
+          for stem in \
+            20261213000001_init \
+            20261213000002_mcp_oauth \
+            20261213000003_mcp_users \
+            20261213000004_mcp_oauth_clients \
+            20261213000005_vault_secret_versions \
+            20261213000006_ingest_sources \
+            20261213000007_circles_and_item_acl \
+            20261213000008_security_hardening \
+            20261213000009_item_links \
+            20261214000001_email_triage \
+            20261214000002_paperless_triage; do
+            PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_down_test -v ON_ERROR_STOP=1 -f "migrations/${stem}.up.sql" >/dev/null
+          done
+          for stem in \
+            20261214000002_paperless_triage \
+            20261214000001_email_triage \
+            20261213000009_item_links \
+            20261213000008_security_hardening; do
+            PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_down_test -v ON_ERROR_STOP=1 -f "migrations/${stem}.down.sql" >/dev/null
+          done
+          for stem in \
+            20261213000008_security_hardening \
+            20261213000009_item_links \
+            20261214000001_email_triage \
+            20261214000002_paperless_triage; do
+            PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_down_test -v ON_ERROR_STOP=1 -f "migrations/${stem}.up.sql" >/dev/null
+          done
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE context_down_test;"
 
       - name: Run SQL test suites
         env:
@@ -333,7 +444,7 @@ jobs:
           CREATE EXTENSION unaccent;
           SQL
 
-          for m in $(ls migrations/*.sql | grep -v 20261214000003_sql_users_and_admin.sql | sort); do
+          for m in $(ls migrations/*.up.sql | grep -v 20261214000003_sql_users_and_admin.up.sql | sort); do
             PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_upgrade_test -v ON_ERROR_STOP=1 -f "$m" >/dev/null
           done
 
@@ -399,9 +510,9 @@ jobs:
           PRE_ACL_AUDIT=$(psql -h 127.0.0.1 -U postgres -d context_upgrade_test -tAc \
             "SELECT count(*) FROM context.audit_log WHERE table_name IN ('context.circle_members', 'context.item_members')")
 
-          psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1 -f sql/roles.sql
-          PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_upgrade_test -v ON_ERROR_STOP=1 -f migrations/20261214000003_sql_users_and_admin.sql
-          psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1 -f sql/roles.sql
+          ./target/debug/lifecontext roles-sql | psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1
+          PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_upgrade_test -v ON_ERROR_STOP=1 -f migrations/20261214000003_sql_users_and_admin.up.sql
+          ./target/debug/lifecontext roles-sql | psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1
 
           psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1 -v pre_acl_audit="$PRE_ACL_AUDIT" <<'SQL'
           SELECT pg_catalog.set_config('my.pre_acl_audit', :'pre_acl_audit', false);

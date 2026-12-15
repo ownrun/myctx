@@ -4,7 +4,7 @@
 
 ## 1. 4-Role Security Model & Fail-Closed RLS
 
-Users live in SQL tables (`context.users`) keyed by immutable UUIDv7 `id`s, so the cluster only ever needs 4 static non-superuser roles ([sql/roles.sql](../sql/roles.sql)):
+Users live in SQL tables (`context.users`) keyed by immutable UUIDv7 `id`s, so the cluster only ever needs 4 static non-superuser roles ([crates/lifecontext/sql/roles.sql](../crates/lifecontext/sql/roles.sql), printed by `lifecontext roles-sql`):
 
 | Role | Purpose | Schema Access |
 | --- | --- | --- |

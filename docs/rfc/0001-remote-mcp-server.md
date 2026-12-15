@@ -48,7 +48,7 @@ flowchart TD
 ```
 
 ### Core Design Invariants
-- **Zero changes to `context.*` / `vault.*`:** Reuses `context.items`, `context.audit_log`, `vault.secrets`, `vault.files`, all `security_invoker` views, `context.search()`, and `context.acting_role()` from [20261213000001_init.sql](../../migrations/20261213000001_init.sql) unchanged. Adds one tiny isolated migration (`migrations/<ts>_mcp_oauth.sql`) for `mcp.refresh_tokens` only.
+- **Zero changes to `context.*` / `vault.*`:** Reuses `context.items`, `context.audit_log`, `vault.secrets`, `vault.files`, all `security_invoker` views, `context.search()`, and `context.acting_role()` from [20261213000001_init.up.sql](../../migrations/20261213000001_init.up.sql) unchanged. Adds one tiny isolated migration (`migrations/<ts>_mcp_oauth.sql`) for `mcp.refresh_tokens` only.
 - **Ed25519 signing key stays off Postgres:** `oauth_ed25519.pem` lives strictly on disk (`0600` / `sops`), never in the database, so a DB dump alone cannot forge JWTs.
 - **Rauthy stays 100% Tailscale-only:** Existing `PUB_URL` / `RP_ID` (`id.ts.example.com`) and registered family passkeys are never modified, and Rauthy is never exposed on the public internet.
 - **Fail-closed RLS:** `lifecontext-mcp` connects as `lifecontext_mcp` (`NOINHERIT`, zero schema/table grants) and switches identity strictly inside explicit transactions via `pg_catalog.set_config('role', $1, true)`.
@@ -291,7 +291,7 @@ CREATE INDEX idx_mcp_refresh_active_role ON mcp.refresh_tokens (db_role) WHERE r
 CREATE INDEX idx_mcp_refresh_expires ON mcp.refresh_tokens (expires_at);
 ```
 
-Run `docs/mcp_roles.sql` as superuser `postgres` after `cargo migrate` and [docs/roles.sql](../roles.sql). Existing `alice`/`bob` direct `LOGIN` roles stay untouched for `psql` and receive **zero grants** on `mcp`:
+Run `docs/mcp_roles.sql` as superuser `postgres` after `cargo migrate` and `docs/roles.sql`. Existing `alice`/`bob` direct `LOGIN` roles stay untouched for `psql` and receive **zero grants** on `mcp`:
 
 ```sql
 -- 1. Non-inheriting proxy login role (ZERO grants on context or vault!)

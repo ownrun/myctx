@@ -19,6 +19,9 @@ use uuid::Uuid;
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 
+/// Static 4-role PostgreSQL 18 cluster bootstrap SQL (`crates/lifecontext/sql/roles.sql`).
+pub const ROLES_SQL: &str = include_str!("../sql/roles.sql");
+
 const ADMIN_LOCK_KEY: i64 = 7102;
 const INVITE_LOCK_KEY: i64 = 7103;
 const REFRESH_FAMILY_LOCK_SEED: i64 = 0x6c63_5f72;
@@ -28,6 +31,25 @@ pub struct DatabaseUrlArg {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     pub database_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RevertArgs {
+    /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
+    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+    pub database_url: Option<String>,
+    /// Number of most-recently applied migrations to revert (default: 1; conflicts with --to)
+    #[arg(long, conflicts_with = "to")]
+    pub steps: Option<usize>,
+    /// Target migration version to revert down to (keeps this version applied; 0 reverts all; conflicts with --steps)
+    #[arg(long, conflicts_with = "steps")]
+    pub to: Option<i64>,
+    /// Print planned reversions without modifying the database
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Confirm execution (required to modify the database; take a pg_dump backup first)
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -411,7 +433,7 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
         HashMap::new()
     };
 
-    for m in MIGRATOR.iter() {
+    for m in up_migrations() {
         let state = match applied.get(&m.version) {
             Some(true) => "applied",
             Some(false) => "FAILED",
@@ -420,6 +442,144 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
         println!("{:<8} {}  {}", state, m.version, m.description);
     }
     Ok(())
+}
+
+/// Iterator over embedded forward migrations only (excludes paired `.down.sql` entries).
+pub fn up_migrations() -> impl Iterator<Item = &'static sqlx::migrate::Migration> {
+    MIGRATOR
+        .iter()
+        .filter(|m| m.migration_type.is_up_migration())
+}
+
+/// Compute `(target_version, versions_to_revert_desc)` from ascending applied versions.
+pub fn plan_revert(
+    applied_versions_asc: &[i64],
+    steps: Option<usize>,
+    to: Option<i64>,
+) -> Result<(i64, Vec<i64>)> {
+    if steps.is_some() && to.is_some() {
+        bail!("--steps and --to are mutually exclusive");
+    }
+    if let Some(0) = steps {
+        bail!("--steps must be >= 1");
+    }
+    if let Some(target) = to
+        && target < 0
+    {
+        bail!("--to must be >= 0");
+    }
+    if applied_versions_asc.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+
+    if let Some(target) = to {
+        if target > 0 && !applied_versions_asc.contains(&target) {
+            bail!(
+                "target version {target} is not in applied migrations (pass 0 to revert all, or an applied version from `lifecontext status`)"
+            );
+        }
+        let to_revert: Vec<i64> = applied_versions_asc
+            .iter()
+            .copied()
+            .filter(|&v| v > target)
+            .rev()
+            .collect();
+        return Ok((target, to_revert));
+    }
+
+    let count = steps.unwrap_or(1);
+    if count >= applied_versions_asc.len() {
+        let to_revert: Vec<i64> = applied_versions_asc.iter().copied().rev().collect();
+        Ok((0, to_revert))
+    } else {
+        let keep_len = applied_versions_asc.len() - count;
+        let target = applied_versions_asc[keep_len - 1];
+        let to_revert: Vec<i64> = applied_versions_asc[keep_len..]
+            .iter()
+            .copied()
+            .rev()
+            .collect();
+        Ok((target, to_revert))
+    }
+}
+
+pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
+    let _owner = assert_owner_role(pool).await?;
+
+    let applied_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = '_sqlx_migrations')",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    if !applied_exists {
+        println!("Nothing to revert (_sqlx_migrations table does not exist).");
+        return Ok(());
+    }
+
+    let rows = sqlx::query("SELECT version, success FROM _sqlx_migrations ORDER BY version ASC")
+        .fetch_all(pool)
+        .await?;
+
+    let mut applied_versions = Vec::with_capacity(rows.len());
+    for row in rows {
+        let ver: i64 = row.get("version");
+        let ok: bool = row.get("success");
+        if !ok {
+            bail!(
+                "cannot revert while migration {ver} is recorded as FAILED in _sqlx_migrations; resolve it manually first"
+            );
+        }
+        applied_versions.push(ver);
+    }
+
+    let (target, to_revert) = plan_revert(&applied_versions, args.steps, args.to)?;
+    if to_revert.is_empty() {
+        println!("Nothing to revert.");
+        return Ok(());
+    }
+
+    let down_by_version: HashMap<i64, &sqlx::migrate::Migration> = MIGRATOR
+        .iter()
+        .filter(|m| m.migration_type.is_down_migration())
+        .map(|m| (m.version, m))
+        .collect();
+
+    for &ver in &to_revert {
+        if !down_by_version.contains_key(&ver) {
+            bail!(
+                "cannot revert migration {ver}: no paired .down.sql migration is embedded in this binary"
+            );
+        }
+    }
+
+    println!("Planned migration reversions (newest first):");
+    for &ver in &to_revert {
+        if let Some(m) = down_by_version.get(&ver) {
+            println!("  revert  {}  {}", m.version, m.description);
+        }
+    }
+
+    if args.dry_run {
+        println!("Dry run: no changes made (target version: {target}).");
+        return Ok(());
+    }
+
+    if !args.yes {
+        bail!(
+            "Refusing to revert without --yes. Take a pg_dump backup first, then re-run with --yes."
+        );
+    }
+
+    MIGRATOR
+        .undo(pool, target)
+        .await
+        .context("failed to revert sqlx migrations")?;
+    println!(
+        "Reverted {} migration(s) down to version {target}.",
+        to_revert.len()
+    );
+    cmd_status(pool).await
 }
 
 pub async fn cmd_check(pool: &PgPool) -> Result<()> {
@@ -455,7 +615,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         println!("Roles:    OK (all 4 static roles present)");
     } else {
         println!(
-            "Roles:    MISSING [{}] (apply sql/roles.sql)",
+            "Roles:    MISSING [{}] (run: lifecontext roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1)",
             missing.join(", ")
         );
     }
@@ -1504,5 +1664,74 @@ mod tests {
     #[case::rejects_uppercase("Alice", false)]
     fn validate_username_cases(#[case] raw: &str, #[case] valid: bool) {
         assert_eq!(validate_username(raw).is_ok(), valid);
+    }
+
+    #[test]
+    fn roles_sql_is_embedded_and_non_empty() {
+        assert!(!ROLES_SQL.trim().is_empty());
+        assert!(ROLES_SQL.contains("lifecontext_mcp"));
+        assert!(ROLES_SQL.contains("lifecontext_user"));
+        assert!(ROLES_SQL.contains("lifecontext_vault"));
+    }
+
+    #[test]
+    fn migrator_has_exact_one_to_one_up_and_down_pairs() {
+        let up: Vec<(i64, &str)> = up_migrations()
+            .map(|m| (m.version, m.description.as_ref()))
+            .collect();
+        let down: Vec<(i64, &str)> = MIGRATOR
+            .iter()
+            .filter(|m| m.migration_type.is_down_migration())
+            .map(|m| (m.version, m.description.as_ref()))
+            .collect();
+        assert_eq!(up.len(), 12, "expected 12 forward migrations");
+        assert_eq!(down.len(), 12, "expected 12 paired down migrations");
+        assert_eq!(
+            up, down,
+            "every .up.sql migration must have a matching .down.sql with identical version and description"
+        );
+        assert_eq!(
+            MIGRATOR.iter().count(),
+            up.len() + down.len(),
+            "no unpaired simple .sql migrations allowed"
+        );
+    }
+
+    #[test]
+    fn plan_revert_calculates_target_and_validates_inputs() -> Result<()> {
+        let applied = vec![101, 102, 103];
+
+        // Default steps = 1
+        assert_eq!(plan_revert(&applied, None, None)?, (102, vec![103]));
+        // Explicit steps = 2
+        assert_eq!(plan_revert(&applied, Some(2), None)?, (101, vec![103, 102]));
+        // Steps >= len reverts all (target = 0)
+        assert_eq!(
+            plan_revert(&applied, Some(3), None)?,
+            (0, vec![103, 102, 101])
+        );
+        assert_eq!(
+            plan_revert(&applied, Some(99), None)?,
+            (0, vec![103, 102, 101])
+        );
+        // Explicit --to
+        assert_eq!(
+            plan_revert(&applied, None, Some(101))?,
+            (101, vec![103, 102])
+        );
+        assert_eq!(plan_revert(&applied, None, Some(103))?, (103, Vec::new()));
+        assert_eq!(
+            plan_revert(&applied, None, Some(0))?,
+            (0, vec![103, 102, 101])
+        );
+        // Empty applied list
+        assert_eq!(plan_revert(&[], None, None)?, (0, Vec::new()));
+
+        // Reject invalid inputs
+        assert!(plan_revert(&applied, Some(0), None).is_err());
+        assert!(plan_revert(&applied, None, Some(-1)).is_err());
+        assert!(plan_revert(&applied, None, Some(999)).is_err());
+        assert!(plan_revert(&applied, Some(1), Some(101)).is_err());
+        Ok(())
     }
 }
