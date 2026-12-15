@@ -1,13 +1,17 @@
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
-use crate::config::Config;
+use crate::config::{Config, LocalStoreConfig, RecipientPolicy, S3StoreConfig, StoreConfig};
 use crate::db::DbPools;
+use crate::files::{MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, S3Client, decrypt_gen_kek_envelope};
 use crate::oauth::probe_oidc_provider_discovery_and_jwks;
+use crate::validated::StoreName;
 
 /// Outcome of one diagnostic check in `lifecontext doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +78,7 @@ pub async fn run_doctor_with_config(config: &Config) -> DoctorReport {
 
     checks.push(check_config_and_signing_key(config));
     checks.push(check_postgres_and_rls(config).await);
-    checks.push(check_blob_dir(config));
+    checks.push(check_blob_stores(config).await);
     checks.push(check_oidc_discovery_and_jwks(config).await);
     checks.push(check_oauth_broker_sanity(config));
 
@@ -232,63 +236,237 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     }
 }
 
-/// `[3]` Verify `blob_dir` (`sha256/` and `.tmp/`), `0700` permissions, and writable probe in `.tmp`.
-pub fn check_blob_dir(config: &Config) -> DoctorCheck {
-    let result = (|| -> Result<String> {
-        let root = &config.files.blob_dir;
-        let sha256_dir = root.join("sha256");
-        let tmp_dir = root.join(".tmp");
-
-        for dir in [root, &sha256_dir, &tmp_dir] {
-            if !dir.is_dir() {
-                bail!("directory {} does not exist", dir.display());
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = fs::metadata(dir)
-                    .with_context(|| format!("failed to stat {}", dir.display()))?
-                    .permissions()
-                    .mode()
-                    & 0o777;
-                if mode != 0o700 {
-                    bail!(
-                        "directory {} has mode {:04o}; expected 0700",
-                        dir.display(),
-                        mode
-                    );
-                }
-            }
-        }
-
-        let probe = tmp_dir.join(format!(".doctor-probe-{}", Uuid::now_v7()));
-        fs::write(&probe, b"ok")
-            .with_context(|| format!("failed writing probe file in {}", tmp_dir.display()))?;
-        let data = fs::read(&probe)
-            .with_context(|| format!("failed reading probe file in {}", tmp_dir.display()))?;
-        fs::remove_file(&probe)
-            .with_context(|| format!("failed removing probe file in {}", tmp_dir.display()))?;
-        if data != b"ok" {
-            bail!("probe file round-trip mismatch in {}", tmp_dir.display());
-        }
-
-        Ok(format!("{} (0700, .tmp writable)", root.display()))
-    })();
-
-    match result {
-        Ok(detail) => DoctorCheck {
+/// `[3]` Verify every configured blob store in `config.files.stores`:
+/// - `type = "local"`: `0700` permissions on `root`, `sha256/`, `.tmp/`, and writable probe in `.tmp`.
+///   Skipped cleanly on remote-only S3 configs.
+/// - `type = "s3"`: verifies secret file permissions, executes `ListObjectsV2` on `<prefix>/keys/`,
+///   eagerly decrypts & verifies every generation in `store.generations` against its SHA-256
+///   commitment (immediately zeroizing KEKs), warns on unlisted/retired `gen-<N>.age` or
+///   `N >= min_next_gen`, and reports non-secret store telemetry.
+pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
+    if config.files.stores.is_empty() {
+        return DoctorCheck {
             index: 3,
-            name: "Blob store directory",
-            passed: true,
-            detail,
-        },
-        Err(err) => DoctorCheck {
-            index: 3,
-            name: "Blob store directory",
+            name: "Blob stores",
             passed: false,
-            detail: err.to_string(),
-        },
+            detail: "no blob stores configured in [files.stores]".to_string(),
+        };
     }
+
+    let mut details = Vec::with_capacity(config.files.stores.len());
+    let mut failures = Vec::new();
+
+    for (store_name, store_cfg) in &config.files.stores {
+        let default_tag = if store_name == &config.files.default_store {
+            " (default)"
+        } else {
+            ""
+        };
+        match store_cfg {
+            StoreConfig::Local(local) => match check_local_store(local) {
+                Ok(msg) => details.push(format!("[{store_name}{default_tag}] type=local {msg}")),
+                Err(err) => {
+                    failures.push(format!("[{store_name}{default_tag}] type=local {err:#}"));
+                }
+            },
+            StoreConfig::S3(s3) => match check_s3_store(config, store_name, s3).await {
+                Ok(msg) => details.push(format!("[{store_name}{default_tag}] type=s3 {msg}")),
+                Err(err) => failures.push(format!("[{store_name}{default_tag}] type=s3 {err:#}")),
+            },
+        }
+    }
+
+    if failures.is_empty() {
+        DoctorCheck {
+            index: 3,
+            name: "Blob stores",
+            passed: true,
+            detail: details.join(" | "),
+        }
+    } else {
+        let mut combined = failures;
+        combined.extend(details);
+        DoctorCheck {
+            index: 3,
+            name: "Blob stores",
+            passed: false,
+            detail: combined.join(" | "),
+        }
+    }
+}
+
+fn check_local_store(local: &LocalStoreConfig) -> Result<String> {
+    let root = &local.blob_dir;
+    let sha256_dir = root.join("sha256");
+    let tmp_dir = root.join(".tmp");
+
+    for dir in [root, &sha256_dir, &tmp_dir] {
+        if !dir.is_dir() {
+            bail!("directory {} does not exist", dir.display());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir)
+                .with_context(|| format!("failed to stat {}", dir.display()))?
+                .permissions()
+                .mode()
+                & 0o777;
+            if mode != 0o700 {
+                bail!(
+                    "directory {} has mode {:04o}; expected 0700",
+                    dir.display(),
+                    mode
+                );
+            }
+        }
+    }
+
+    let probe = tmp_dir.join(format!(".doctor-probe-{}", Uuid::now_v7()));
+    fs::write(&probe, b"ok")
+        .with_context(|| format!("failed writing probe file in {}", tmp_dir.display()))?;
+    let data = fs::read(&probe)
+        .with_context(|| format!("failed reading probe file in {}", tmp_dir.display()))?;
+    fs::remove_file(&probe)
+        .with_context(|| format!("failed removing probe file in {}", tmp_dir.display()))?;
+    if data != b"ok" {
+        bail!("probe file round-trip mismatch in {}", tmp_dir.display());
+    }
+
+    Ok(format!("{} (0700, .tmp writable)", root.display()))
+}
+
+async fn check_s3_store(
+    config: &Config,
+    store_name: &StoreName,
+    store_cfg: &S3StoreConfig,
+) -> Result<String> {
+    let creds = config
+        .secrets
+        .s3_credentials(store_name)
+        .with_context(|| format!("missing S3 credentials for store {store_name:?}"))?;
+    if let Some(ref p) = creds.access_key_id_path {
+        let _ = check_key_file_permissions(p, "S3 access key file")?;
+    }
+    if let Some(ref p) = creds.secret_access_key_path {
+        let _ = check_key_file_permissions(p, "S3 secret access key file")?;
+    }
+    if let Some(ref p) = creds.session_token_path {
+        let _ = check_key_file_permissions(p, "S3 session token file")?;
+    }
+    if let Some(p) = config.secrets.store_identities_path(store_name) {
+        let _ = check_key_file_permissions(p, "age identities file")?;
+    }
+
+    let identities_raw = config
+        .secrets
+        .store_identities(store_name)
+        .with_context(|| format!("missing age identities for encrypted S3 store {store_name:?}"))?;
+    let allow_legacy = store_cfg.encryption.recipient_policy == RecipientPolicy::LegacyReadOnly;
+    let identities = ParsedIdentities::parse(identities_raw.expose_secret(), allow_legacy)
+        .with_context(|| format!("failed parsing age identities for store {store_name:?}"))?;
+    let loaded_identity_count = identities.len();
+
+    let store_id = store_cfg.encryption.require_store_id()?;
+    let active_gen = store_cfg.encryption.require_active_gen()?;
+    let min_next_gen = store_cfg.encryption.require_min_next_gen()?;
+
+    let client = S3Client::new(store_cfg, creds)
+        .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
+
+    // 1. List `<prefix>/keys/` to verify endpoint TLS, SigV4 auth, and bucket permissions,
+    //    and scan for unlisted/retired or out-of-range generation envelopes.
+    const MAX_KEYS_LIST_PAGES: usize = 100;
+    let keys_prefix = format!("{}/", store_cfg.prefix.join_key("keys"));
+    let mut listed_gen_ids: Vec<u32> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen_tokens: HashSet<String> = HashSet::new();
+    let mut pages = 0usize;
+    loop {
+        pages += 1;
+        if pages > MAX_KEYS_LIST_PAGES {
+            bail!(
+                "S3 ListObjectsV2 on prefix {keys_prefix:?} exceeded {MAX_KEYS_LIST_PAGES} pages"
+            );
+        }
+        let page = client
+            .list_objects_v2(&keys_prefix, cursor.as_deref(), 100)
+            .await
+            .with_context(|| format!("S3 ListObjectsV2 failed on prefix {keys_prefix:?}"))?;
+        for obj in page.objects {
+            if let Some(rest) = obj.key.strip_prefix(&keys_prefix)
+                && let Some(num_str) = rest
+                    .strip_prefix("gen-")
+                    .and_then(|s| s.strip_suffix(".age"))
+                && let Ok(gen_id) = num_str.parse::<u32>()
+                && rest == format!("gen-{gen_id}.age")
+            {
+                listed_gen_ids.push(gen_id);
+            }
+        }
+        if page.is_truncated {
+            let Some(next_tok) = page.next_continuation_token else {
+                bail!(
+                    "S3 ListObjectsV2 on prefix {keys_prefix:?} returned IsTruncated=true without NextContinuationToken"
+                );
+            };
+            if !seen_tokens.insert(next_tok.clone()) {
+                bail!(
+                    "S3 ListObjectsV2 on prefix {keys_prefix:?} returned duplicate continuation token"
+                );
+            }
+            cursor = Some(next_tok);
+        } else {
+            break;
+        }
+    }
+
+    // 2. Eagerly fetch, decrypt, and verify EVERY configured generation against its SHA-256 commitment.
+    let mut configured_gen_ids: HashSet<u32> =
+        HashSet::with_capacity(store_cfg.encryption.generations.len());
+    for g in &store_cfg.encryption.generations {
+        configured_gen_ids.insert(g.id);
+        let key = store_cfg.gen_key_object_key(g.id);
+        let resp = client
+            .get_object(&key, None, None)
+            .await
+            .with_context(|| format!("failed fetching generation key {key:?} from S3"))?;
+        let ct = resp
+            .into_bytes_bounded(MAX_GEN_ENVELOPE_BYTES)
+            .await
+            .with_context(|| format!("failed reading generation key {key:?} bytes"))?;
+        let kek = decrypt_gen_kek_envelope(&ct, &identities, store_id, g.id, &g.commitment)
+            .with_context(|| format!("generation {} verification failed for key {key:?}", g.id))?;
+        drop(kek);
+    }
+    let verified_gens = configured_gen_ids.len();
+    drop(identities);
+
+    // 3. Warn if any unlisted/retired `gen-<N>.age` or `N >= min_next_gen` exists in S3.
+    listed_gen_ids.sort_unstable();
+    listed_gen_ids.dedup();
+    let mut warnings = Vec::new();
+    for gen_id in listed_gen_ids {
+        if !configured_gen_ids.contains(&gen_id) {
+            warnings.push(format!("unlisted/retired gen-{gen_id}.age present in S3"));
+        }
+        if gen_id >= min_next_gen {
+            warnings.push(format!(
+                "gen-{gen_id}.age in S3 has id >= min_next_gen ({min_next_gen})"
+            ));
+        }
+    }
+
+    let warning_suffix = if warnings.is_empty() {
+        String::new()
+    } else {
+        format!("; WARNING: {}", warnings.join("; "))
+    };
+
+    Ok(format!(
+        "store_id={store_id} active_gen={active_gen} min_next_gen={min_next_gen} verified_gens={verified_gens} identities={loaded_identity_count} recipients={}{warning_suffix}",
+        store_cfg.encryption.recipients.len()
+    ))
 }
 
 /// `[4]` Probe OIDC Discovery (`/.well-known/openid-configuration`) and JWKS (`EdDSA`/`ES256`/`RS256`)
@@ -455,6 +633,7 @@ blob_dir = "{}"
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         Config::from_toml_and_secrets(&toml, secrets)
     }
@@ -730,6 +909,7 @@ enabled = {enabled}
                 oidc_client_secret_paths: Default::default(),
                 sources_key: sources_key.map(SecretString::from),
                 sources_key_path,
+                store_secrets: Default::default(),
             };
             Config::from_toml_and_secrets(&toml, secrets)
         };

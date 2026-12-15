@@ -17,7 +17,7 @@ use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::{
-    BlobStore, CapabilityStore, DownloadState, UploadState, UploadTarget, parse_blob_sha256_uri,
+    BlobRef, BlobStore, CapabilityStore, DownloadState, UploadState, UploadTarget,
 };
 use lifecontext_core::validated::UserId;
 use serde::Deserialize;
@@ -369,7 +369,9 @@ struct FileMetaRow {
     mime_type: String,
     external_uri: Option<String>,
     has_data: bool,
-    size_bytes: Option<i32>,
+    size_bytes: Option<i64>,
+    external_size_bytes: Option<i64>,
+    checksum: String,
 }
 
 async fn serve_download_raw(
@@ -405,25 +407,6 @@ async fn serve_download_raw(
         return AppError::Forbidden("Invalid download session cookie.".to_string()).into_response();
     }
 
-    let permit = match tokio::time::timeout(
-        TRANSFER_SEMAPHORE_WAIT,
-        state.transfer_semaphore.clone().acquire_owned(),
-    )
-    .await
-    {
-        Ok(Ok(permit)) => permit,
-        Ok(Err(_)) => {
-            return AppError::ServiceUnavailable("Server shutting down.".to_string())
-                .into_response();
-        }
-        Err(_) => {
-            return AppError::ServiceUnavailable(
-                "Too many concurrent file transfers; please retry shortly.".to_string(),
-            )
-            .into_response();
-        }
-    };
-
     // Re-enforce RLS at download time (reads metadata only on main pool)
     let tx_ctx = TxContext::read_only(
         cap.user_id,
@@ -436,7 +419,14 @@ async fn serve_download_raw(
         .with_user_tx(&tx_ctx, move |tx| {
             Box::pin(async move {
                 let row = sqlx::query(
-                    "SELECT filename, mime_type, external_uri, (data IS NOT NULL) AS has_data, size_bytes
+                    "SELECT
+                       filename,
+                       mime_type,
+                       external_uri,
+                       (data IS NOT NULL) AS has_data,
+                       size_bytes::BIGINT AS size_bytes,
+                       external_size_bytes,
+                       checksum
                      FROM vault.files
                      WHERE id = $1 AND archived_at IS NULL",
                 )
@@ -454,6 +444,8 @@ async fn serve_download_raw(
                     external_uri: r.get("external_uri"),
                     has_data: r.get("has_data"),
                     size_bytes: r.get("size_bytes"),
+                    external_size_bytes: r.get("external_size_bytes"),
+                    checksum: r.get("checksum"),
                 }))
             })
         })
@@ -474,115 +466,77 @@ async fn serve_download_raw(
         .is_some_and(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"));
     let inline = !force_dl && is_inline_preview_allowed(&file_meta.mime_type);
 
-    // Path 1: Server-owned content-addressed blob_dir (`blob:sha256/<64-hex>`)
+    // Path 1: Server-owned managed blob (`blob:sha256/<64-hex>` or `store:<name>/v1/<uuidv7>`)
     if let Some(uri) = file_meta.external_uri.as_deref()
-        && let Some(sha256_hex) = parse_blob_sha256_uri(uri)
+        && let Some(blob_ref) = BlobRef::parse_uri(uri)
     {
-        let blob_meta = match state.blobs.stat(sha256_hex).await {
-            Ok(Some(m)) => m,
-            Ok(None) => {
-                return AppError::NotFound("File content not found.".to_string()).into_response();
-            }
-            Err(err) => return err.into_response(),
-        };
-        let total_size = blob_meta.size_bytes;
+        let persisted_size = file_meta
+            .external_size_bytes
+            .and_then(|v| u64::try_from(v).ok());
 
-        match parse_byte_range(&req_headers, total_size) {
-            ParsedRange::Unsatisfiable => {
-                let mut resp = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-                if let Ok(cr) = HeaderValue::from_str(&format!("bytes */{total_size}")) {
-                    resp.headers_mut().insert(header::CONTENT_RANGE, cr);
-                }
-                resp.headers_mut()
-                    .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-                resp.headers_mut().insert(
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static("private, no-store"),
-                );
-                return resp;
-            }
-            ParsedRange::Satisfiable {
-                start,
-                end_inclusive,
-            } => {
-                let content_len = end_inclusive - start + 1;
-                let mut resp = if is_head {
-                    StatusCode::PARTIAL_CONTENT.into_response()
-                } else {
-                    let stream = match state
-                        .blobs
-                        .open_range(sha256_hex, start, Some(end_inclusive))
-                        .await
-                    {
-                        Ok(s) => s,
-                        Err(err) => return err.into_response(),
-                    };
-                    let body_stream = PermitStream {
-                        inner: ReaderStream::with_capacity(stream.reader, DOWNLOAD_CHUNK_BYTES),
-                        _permit: permit,
-                    };
-                    (StatusCode::PARTIAL_CONTENT, Body::from_stream(body_stream)).into_response()
-                };
-
-                apply_file_download_headers(
-                    resp.headers_mut(),
-                    &file_meta.filename,
-                    &file_meta.mime_type,
-                    inline,
-                    content_len,
-                    true,
-                );
-                if let Ok(cr) =
-                    HeaderValue::from_str(&format!("bytes {start}-{end_inclusive}/{total_size}"))
-                {
-                    resp.headers_mut().insert(header::CONTENT_RANGE, cr);
-                }
-                tracing::info!(
-                    file_id = %file_id,
-                    db_role = %cap.db_role,
-                    mime_type = %file_meta.mime_type,
-                    size_bytes = content_len,
-                    storage = "blob",
-                    status = 206,
-                    "served file range"
-                );
-                return resp;
-            }
-            ParsedRange::None => {
-                let mut resp = if is_head {
-                    StatusCode::OK.into_response()
-                } else {
-                    let stream = match state.blobs.open_range(sha256_hex, 0, None).await {
-                        Ok(s) => s,
-                        Err(err) => return err.into_response(),
-                    };
-                    let body_stream = PermitStream {
-                        inner: ReaderStream::with_capacity(stream.reader, DOWNLOAD_CHUNK_BYTES),
-                        _permit: permit,
-                    };
-                    (StatusCode::OK, Body::from_stream(body_stream)).into_response()
-                };
-
-                apply_file_download_headers(
-                    resp.headers_mut(),
-                    &file_meta.filename,
-                    &file_meta.mime_type,
-                    inline,
-                    total_size,
-                    true,
-                );
-                tracing::info!(
-                    file_id = %file_id,
-                    db_role = %cap.db_role,
-                    mime_type = %file_meta.mime_type,
-                    size_bytes = total_size,
-                    storage = "blob",
-                    status = 200,
-                    "served file"
-                );
-                return resp;
-            }
+        // Zero-call HEAD short-circuit BEFORE acquiring transfer semaphore:
+        // RFC 9110 Section 14.2 ignores Range on HEAD and answers from persisted PostgreSQL metadata.
+        if is_head && let Some(total_size) = persisted_size {
+            let mut resp = StatusCode::OK.into_response();
+            apply_file_download_headers(
+                resp.headers_mut(),
+                &file_meta.filename,
+                &file_meta.mime_type,
+                inline,
+                total_size,
+                true,
+            );
+            tracing::info!(
+                file_id = %file_id,
+                db_role = %cap.db_role,
+                mime_type = %file_meta.mime_type,
+                size_bytes = total_size,
+                storage = "blob",
+                status = 200,
+                "served file head"
+            );
+            return resp;
         }
+
+        let permit = match tokio::time::timeout(
+            TRANSFER_SEMAPHORE_WAIT,
+            state.transfer_semaphore.clone().acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) => {
+                return AppError::ServiceUnavailable("Server shutting down.".to_string())
+                    .into_response();
+            }
+            Err(_) => {
+                return AppError::ServiceUnavailable(
+                    "Too many concurrent file transfers; please retry shortly.".to_string(),
+                )
+                .into_response();
+            }
+        };
+
+        let expected_sha256 = if file_meta.checksum.trim().is_empty() {
+            None
+        } else {
+            Some(file_meta.checksum.as_str())
+        };
+        return serve_managed_blob_response(
+            &state.blobs,
+            &blob_ref,
+            &file_meta.filename,
+            &file_meta.mime_type,
+            inline,
+            persisted_size,
+            expected_sha256,
+            &req_headers,
+            is_head,
+            permit,
+            file_id,
+            cap.db_role.as_str(),
+        )
+        .await;
     }
 
     // Path 2: Legacy inline `vault.files.data` (BYTEA <= 25 MiB)
@@ -601,6 +555,25 @@ async fn serve_download_raw(
             );
             return resp;
         }
+
+        let permit = match tokio::time::timeout(
+            TRANSFER_SEMAPHORE_WAIT,
+            state.transfer_semaphore.clone().acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) => {
+                return AppError::ServiceUnavailable("Server shutting down.".to_string())
+                    .into_response();
+            }
+            Err(_) => {
+                return AppError::ServiceUnavailable(
+                    "Too many concurrent file transfers; please retry shortly.".to_string(),
+                )
+                .into_response();
+            }
+        };
 
         let file_tx_ctx = TxContext::read_only(
             cap.user_id,
@@ -653,6 +626,161 @@ async fn serve_download_raw(
     }
 
     AppError::NotFound("File has no server-stored content.".to_string()).into_response()
+}
+
+/// Serve a managed blob (`GET` or `HEAD`) with RFC 9110 Section 14.2 compliance:
+/// - `HEAD` ignores any incoming `Range` header, answers from persisted `external_size_bytes`
+///   with zero blob-store calls when present (falling back to `stat` only on legacy rows), and
+///   always returns `200 OK` with `Content-Length: <total_size>` and `Accept-Ranges: bytes`.
+/// - `GET` evaluates `parse_byte_range`, returning `416` without payload calls when unsatisfiable,
+///   `206` with `Content-Range` for satisfiable ranges, and `200` for full reads (including
+///   authenticated empty `200` for nonzero suffix ranges on 0-byte resources).
+#[allow(clippy::too_many_arguments)]
+async fn serve_managed_blob_response(
+    blobs: &Arc<dyn BlobStore>,
+    blob_ref: &BlobRef,
+    filename: &str,
+    mime_type: &str,
+    inline: bool,
+    persisted_size: Option<u64>,
+    expected_sha256: Option<&str>,
+    req_headers: &HeaderMap,
+    is_head: bool,
+    permit: OwnedSemaphorePermit,
+    file_id: uuid::Uuid,
+    db_role: &str,
+) -> Response {
+    let total_size = match persisted_size {
+        Some(size) => size,
+        None => match blobs.stat(blob_ref).await {
+            Ok(Some(m)) => m.size_bytes,
+            Ok(None) => {
+                return AppError::NotFound("File content not found.".to_string()).into_response();
+            }
+            Err(err) => return err.into_response(),
+        },
+    };
+
+    // RFC 9110 Section 14.2: HEAD ignores Range and returns 200 OK with full Content-Length.
+    if is_head {
+        drop(permit);
+        let mut resp = StatusCode::OK.into_response();
+        apply_file_download_headers(
+            resp.headers_mut(),
+            filename,
+            mime_type,
+            inline,
+            total_size,
+            true,
+        );
+        tracing::info!(
+            file_id = %file_id,
+            db_role = %db_role,
+            mime_type = %mime_type,
+            size_bytes = total_size,
+            storage = "blob",
+            status = 200,
+            "served file head"
+        );
+        return resp;
+    }
+
+    match parse_byte_range(req_headers, total_size) {
+        ParsedRange::Unsatisfiable => {
+            drop(permit);
+            let mut resp = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+            if let Ok(cr) = HeaderValue::from_str(&format!("bytes */{total_size}")) {
+                resp.headers_mut().insert(header::CONTENT_RANGE, cr);
+            }
+            resp.headers_mut()
+                .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            resp
+        }
+        ParsedRange::Satisfiable {
+            start,
+            end_inclusive,
+        } => {
+            let content_len = end_inclusive - start + 1;
+            let stream = match blobs
+                .open_range(
+                    blob_ref,
+                    start,
+                    Some(end_inclusive),
+                    persisted_size,
+                    expected_sha256,
+                )
+                .await
+            {
+                Ok(s) => s,
+                Err(err) => return err.into_response(),
+            };
+            let body_stream = PermitStream {
+                inner: ReaderStream::with_capacity(stream.reader, DOWNLOAD_CHUNK_BYTES),
+                _permit: permit,
+            };
+            let mut resp =
+                (StatusCode::PARTIAL_CONTENT, Body::from_stream(body_stream)).into_response();
+            apply_file_download_headers(
+                resp.headers_mut(),
+                filename,
+                mime_type,
+                inline,
+                content_len,
+                true,
+            );
+            if let Ok(cr) =
+                HeaderValue::from_str(&format!("bytes {start}-{end_inclusive}/{total_size}"))
+            {
+                resp.headers_mut().insert(header::CONTENT_RANGE, cr);
+            }
+            tracing::info!(
+                file_id = %file_id,
+                db_role = %db_role,
+                mime_type = %mime_type,
+                size_bytes = content_len,
+                storage = "blob",
+                status = 206,
+                "served file range"
+            );
+            resp
+        }
+        ParsedRange::None => {
+            let stream = match blobs
+                .open_range(blob_ref, 0, None, persisted_size, expected_sha256)
+                .await
+            {
+                Ok(s) => s,
+                Err(err) => return err.into_response(),
+            };
+            let body_stream = PermitStream {
+                inner: ReaderStream::with_capacity(stream.reader, DOWNLOAD_CHUNK_BYTES),
+                _permit: permit,
+            };
+            let mut resp = (StatusCode::OK, Body::from_stream(body_stream)).into_response();
+            apply_file_download_headers(
+                resp.headers_mut(),
+                filename,
+                mime_type,
+                inline,
+                total_size,
+                true,
+            );
+            tracing::info!(
+                file_id = %file_id,
+                db_role = %db_role,
+                mime_type = %mime_type,
+                size_bytes = total_size,
+                storage = "blob",
+                status = 200,
+                "served file"
+            );
+            resp
+        }
+    }
 }
 
 pub fn apply_file_download_headers(
@@ -1491,6 +1619,7 @@ async fn stage_raw_body_stream(
         return Ok((
             resolved_mime,
             StagedUpload::Blob {
+                blob_ref: put.blob_ref,
                 sha256_hex: put.sha256_hex,
                 size_bytes: put.size_bytes,
             },
@@ -1542,6 +1671,7 @@ async fn spill_raw_stream_to_blob_store(
 
     match blobs.put(Box::pin(reader), max_bytes).await {
         Ok(put) => Ok(StagedUpload::Blob {
+            blob_ref: put.blob_ref,
             sha256_hex: put.sha256_hex,
             size_bytes: put.size_bytes,
         }),
@@ -1619,6 +1749,7 @@ async fn stage_upload_stream(
             .put(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
             .await?;
         return Ok(StagedUpload::Blob {
+            blob_ref: put.blob_ref,
             sha256_hex: put.sha256_hex,
             size_bytes: put.size_bytes,
         });
@@ -1664,6 +1795,7 @@ async fn spill_to_blob_store(
     let put = put_res?;
     pump_res?;
     Ok(StagedUpload::Blob {
+        blob_ref: put.blob_ref,
         sha256_hex: put.sha256_hex,
         size_bytes: put.size_bytes,
     })
@@ -1830,7 +1962,7 @@ mod tests {
     type TestFilesRouter = (
         Router,
         Arc<dyn CapabilityStore>,
-        Arc<dyn BlobStore>,
+        Arc<crate::LocalFsBlobStore>,
         std::path::PathBuf,
     );
 
@@ -1890,6 +2022,7 @@ max_blob_bytes = 1048576
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let main_pool = PgPoolOptions::new()
@@ -1899,9 +2032,10 @@ max_blob_bytes = 1048576
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
         let caps: Arc<dyn CapabilityStore> =
             Arc::new(InMemoryCapabilityStore::from_config(&config.files));
-        let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(root.clone())?);
-        let state = Arc::new(FilesState::new(config, pools, caps.clone(), blobs.clone()));
-        Ok((router(state), caps, blobs, root))
+        let local_blobs = Arc::new(LocalFsBlobStore::open(root.clone())?);
+        let blobs: Arc<dyn BlobStore> = local_blobs.clone();
+        let state = Arc::new(FilesState::new(config, pools, caps.clone(), blobs));
+        Ok((router(state), caps, local_blobs, root))
     }
 
     #[tokio::test]
@@ -2015,7 +2149,7 @@ max_blob_bytes = 1048576
             .await?;
         assert_eq!(resp_unknown.status(), StatusCode::NOT_FOUND);
 
-        assert!(blobs.list_all().await?.is_empty());
+        assert!(blobs.list_all_local().await?.is_empty());
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
@@ -2027,7 +2161,8 @@ max_blob_bytes = 1048576
 
         let root =
             std::env::temp_dir().join(format!("lifecontext-rawstream-test-{}", Uuid::now_v7()));
-        let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(root.clone())?);
+        let local_blobs = Arc::new(LocalFsBlobStore::open(root.clone())?);
+        let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
         // 1. 0-byte body -> 400 BadRequest
         let err_empty = stage_raw_body_stream(&blobs, Body::empty(), None, 0, 1024)
@@ -2042,7 +2177,7 @@ max_blob_bytes = 1048576
             .err()
             .context("oversized body must fail")?;
         assert!(matches!(err_big, AppError::PayloadTooLarge(_)));
-        assert!(blobs.list_all().await?.is_empty());
+        assert!(local_blobs.list_all_local().await?.is_empty());
 
         // 3. Valid PDF with curl default Content-Type -> upgrades MIME to application/pdf & stores blob
         let pdf_bytes = b"%PDF-1.7\nraw put stream payload".to_vec();
@@ -2057,11 +2192,12 @@ max_blob_bytes = 1048576
         assert_eq!(mime, "application/pdf");
         match staged {
             StagedUpload::Blob {
-                sha256_hex,
+                blob_ref,
                 size_bytes,
+                ..
             } => {
                 assert_eq!(size_bytes, pdf_bytes.len() as u64);
-                assert!(blobs.stat(&sha256_hex).await?.is_some());
+                assert!(blobs.stat(&blob_ref).await?.is_some());
             }
             StagedUpload::Inline { .. } => {
                 anyhow::bail!("expected Blob storage when inline_threshold=0")
@@ -2097,7 +2233,8 @@ max_blob_bytes = 1048576
 
         let root =
             std::env::temp_dir().join(format!("lifecontext-rawlimit-test-{}", Uuid::now_v7()));
-        let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(root.clone())?);
+        let local_blobs = Arc::new(LocalFsBlobStore::open(root.clone())?);
+        let blobs: Arc<dyn BlobStore> = local_blobs.clone();
         let max_blob_bytes: u64 = 1024;
 
         // Route wired with the exact same DefaultBodyLimit headroom as `router()`.
@@ -2132,7 +2269,7 @@ max_blob_bytes = 1048576
             )
             .await?;
         assert_eq!(resp_plus_one.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        assert!(blobs.list_all().await?.is_empty());
+        assert!(local_blobs.list_all_local().await?.is_empty());
 
         // 2. Exceeds DefaultBodyLimit headroom itself -> still 413 Payload Too Large, zero blobs
         let huge_chunks = futures_util::stream::iter(vec![
@@ -2149,7 +2286,7 @@ max_blob_bytes = 1048576
             )
             .await?;
         assert_eq!(resp_huge.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        assert!(blobs.list_all().await?.is_empty());
+        assert!(local_blobs.list_all_local().await?.is_empty());
 
         // 3. Mid-stream network error after first chunk -> 400 Bad Request, zero partial orphan blobs
         let broken_chunks = futures_util::stream::iter(vec![
@@ -2168,9 +2305,204 @@ max_blob_bytes = 1048576
             )
             .await?;
         assert_eq!(resp_broken.status(), StatusCode::BAD_REQUEST);
-        assert!(blobs.list_all().await?.is_empty());
+        assert!(local_blobs.list_all_local().await?.is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byte_suffix()
+    -> anyhow::Result<()> {
+        use age::secrecy::ExposeSecret as _;
+        use lifecontext_core::config::{
+            DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+            DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
+            FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode,
+            S3StoreConfig, StoreEncryptionConfig,
+        };
+        use lifecontext_core::validated::{
+            AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
+        };
+        use secrecy::SecretString;
+
+        use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
+        use crate::mock_s3::MockS3Server;
+        use crate::s3_store::S3BlobStore;
+
+        let mock = MockS3Server::start("head-test").await?;
+        let pq_id = age::pq::Identity::generate();
+        let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
+        let store_id = StoreId::now_v7();
+        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
+        let env_ct = encrypt_gen_kek_envelope(
+            &env,
+            std::slice::from_ref(&recipient),
+            RecipientPolicy::PqRequired,
+        )?;
+        mock.put_raw_object("keys/gen-1.age", env_ct);
+
+        let store_cfg = S3StoreConfig {
+            endpoint: mock.endpoint(),
+            region: S3Region::try_new("auto")?,
+            bucket: S3Bucket::try_new("head-test")?,
+            prefix: S3Prefix::try_new("")?,
+            path_style: true,
+            allow_insecure_http: true,
+            upload_cutoff_bytes: None,
+            chunks_per_part: None,
+            provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
+            provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+            sse: S3SseMode::None,
+            request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
+            connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+            encryption: StoreEncryptionConfig {
+                mode: EncryptionMode::Encrypted,
+                store_id: Some(store_id),
+                recipient_policy: RecipientPolicy::PqRequired,
+                active_gen: Some(1),
+                min_next_gen: Some(2),
+                generations: vec![GenerationConfig { id: 1, commitment }],
+                recipients: vec![recipient],
+            },
+        };
+        let creds = S3Credentials {
+            access_key_id: SecretString::from("AKIA_HEAD".to_string()),
+            access_key_id_path: None,
+            secret_access_key: SecretString::from("SECRET_HEAD".to_string()),
+            secret_access_key_path: None,
+            session_token: None,
+            session_token_path: None,
+        };
+        let s3 = Arc::new(
+            S3BlobStore::open(
+                StoreName::try_new("myb2")?,
+                store_cfg,
+                &FilesConfig::default(),
+                &creds,
+                &SecretString::from(pq_id.to_string().expose_secret().to_string()),
+            )
+            .await?,
+        );
+        let blobs: Arc<dyn BlobStore> = s3;
+        let sem = Arc::new(Semaphore::new(4));
+
+        // Put non-empty PDF blob
+        let payload = b"%PDF-1.7 test document bytes".to_vec();
+        let put = blobs
+            .put(Box::pin(std::io::Cursor::new(payload.clone())), 4096)
+            .await?;
+
+        // 1. Ranged HEAD with persisted external_size_bytes -> 200 OK (NOT 206!), full Content-Length,
+        //    NO Content-Range, and ZERO S3 calls!
+        mock.reset_request_count();
+        let mut range_headers = HeaderMap::new();
+        range_headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-3"));
+        let head_resp = serve_managed_blob_response(
+            &blobs,
+            &put.blob_ref,
+            "doc.pdf",
+            "application/pdf",
+            true,
+            Some(put.size_bytes),
+            Some(&put.sha256_hex),
+            &range_headers,
+            true,
+            sem.clone().acquire_owned().await?,
+            Uuid::now_v7(),
+            "alice",
+        )
+        .await;
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert_eq!(mock.request_count(), 0);
+        assert_eq!(
+            head_resp.headers().get(header::CONTENT_LENGTH),
+            Some(&HeaderValue::from_str(&payload.len().to_string())?)
+        );
+        assert!(head_resp.headers().get(header::CONTENT_RANGE).is_none());
+        assert_eq!(
+            head_resp.headers().get(header::ACCEPT_RANGES),
+            Some(&HeaderValue::from_static("bytes"))
+        );
+
+        // 2. Ranged GET -> 206 Partial Content with exact slice
+        let get_range_resp = serve_managed_blob_response(
+            &blobs,
+            &put.blob_ref,
+            "doc.pdf",
+            "application/pdf",
+            true,
+            Some(put.size_bytes),
+            Some(&put.sha256_hex),
+            &range_headers,
+            false,
+            sem.clone().acquire_owned().await?,
+            Uuid::now_v7(),
+            "alice",
+        )
+        .await;
+        assert_eq!(get_range_resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            get_range_resp.headers().get(header::CONTENT_RANGE),
+            Some(&HeaderValue::from_str(&format!(
+                "bytes 0-3/{}",
+                payload.len()
+            ))?)
+        );
+        let range_body = axum::body::to_bytes(get_range_resp.into_body(), 1024).await?;
+        assert_eq!(&range_body[..], b"%PDF");
+
+        // 3. 0-byte blob: nonzero suffix range -> authenticated empty 200 OK; bytes=0-0 -> 416
+        let empty_put = blobs
+            .put(Box::pin(std::io::Cursor::new(Vec::new())), 4096)
+            .await?;
+        assert_eq!(empty_put.size_bytes, 0);
+
+        let mut suffix_hdrs = HeaderMap::new();
+        suffix_hdrs.insert(header::RANGE, HeaderValue::from_static("bytes=-100"));
+        let resp_empty_suffix = serve_managed_blob_response(
+            &blobs,
+            &empty_put.blob_ref,
+            "empty.bin",
+            "application/octet-stream",
+            false,
+            Some(0),
+            Some(&empty_put.sha256_hex),
+            &suffix_hdrs,
+            false,
+            sem.clone().acquire_owned().await?,
+            Uuid::now_v7(),
+            "alice",
+        )
+        .await;
+        assert_eq!(resp_empty_suffix.status(), StatusCode::OK);
+        assert_eq!(
+            resp_empty_suffix.headers().get(header::CONTENT_LENGTH),
+            Some(&HeaderValue::from_static("0"))
+        );
+
+        let mut zero_explicit = HeaderMap::new();
+        zero_explicit.insert(header::RANGE, HeaderValue::from_static("bytes=0-0"));
+        let resp_416 = serve_managed_blob_response(
+            &blobs,
+            &empty_put.blob_ref,
+            "empty.bin",
+            "application/octet-stream",
+            false,
+            Some(0),
+            Some(&empty_put.sha256_hex),
+            &zero_explicit,
+            false,
+            sem.clone().acquire_owned().await?,
+            Uuid::now_v7(),
+            "alice",
+        )
+        .await;
+        assert_eq!(resp_416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            resp_416.headers().get(header::CONTENT_RANGE),
+            Some(&HeaderValue::from_static("bytes */0"))
+        );
         Ok(())
     }
 }

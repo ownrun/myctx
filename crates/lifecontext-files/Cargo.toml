@@ -5,30 +5,47 @@ edition = { workspace = true }
 license = { workspace = true }
 description = "Server-owned content-addressed blob storage, capability links, streaming upload/download gateway, and blob GC for lifecontext"
 
+[features]
+test-util = ["tokio/net"]
+
 [dependencies]
+age = { workspace = true }
 anyhow = { workspace = true }
+aws-credential-types = { workspace = true }
+aws-sigv4 = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
+chacha20poly1305 = { workspace = true }
 chrono = { workspace = true }
 futures-util = { workspace = true }
+hkdf = { workspace = true }
+http = { workspace = true }
 lifecontext-core = { workspace = true }
+md-5 = { workspace = true }
 percent-encoding = { workspace = true }
+quick-xml = { workspace = true }
 rand = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+secrecy = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }
 subtle = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 ed25519-dalek = { workspace = true }
 rstest = { workspace = true }
-secrecy = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
 tower = { workspace = true }
 
 [lints]

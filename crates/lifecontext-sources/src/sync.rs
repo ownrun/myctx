@@ -651,6 +651,7 @@ enum StagedAttachment {
         filename: String,
         mime_type: &'static str,
         external_uri: String,
+        external_size_bytes: i64,
         checksum: String,
     },
     Inline {
@@ -3155,10 +3156,14 @@ impl SourceSyncEngine {
                         self.config.files.max_blob_bytes,
                     )
                     .await?;
+                let external_size_bytes = i64::try_from(put.size_bytes).map_err(|_| {
+                    AppError::PayloadTooLarge("Attachment size exceeds BIGINT maximum.".to_string())
+                })?;
                 staged.push(StagedAttachment::Blob {
                     filename: att.filename,
                     mime_type: att.mime_type,
-                    external_uri: format!("blob:sha256/{}", put.sha256_hex),
+                    external_uri: put.blob_ref.to_uri(),
+                    external_size_bytes,
                     checksum: put.sha256_hex,
                 });
             }
@@ -4227,10 +4232,11 @@ async fn insert_staged_attachments_in_tx(
                 filename,
                 mime_type,
                 external_uri,
+                external_size_bytes,
                 checksum,
             } => sqlx::query(
-                "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, checksum)
-                 VALUES ($1, $2, $3, $4, $5, $6)
+                "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, external_size_bytes, checksum)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
                  ON CONFLICT (item_id, external_uri)
                    WHERE external_uri IS NOT NULL AND archived_at IS NULL
                  DO NOTHING",
@@ -4240,6 +4246,7 @@ async fn insert_staged_attachments_in_tx(
             .bind("Email attachment")
             .bind(mime_type)
             .bind(&external_uri)
+            .bind(external_size_bytes)
             .bind(&checksum)
             .execute(&mut **tx)
             .await

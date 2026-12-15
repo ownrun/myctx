@@ -84,6 +84,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "20261214000003_sql_users_and_admin.sql",
         include_str!("../../../../migrations/20261214000003_sql_users_and_admin.up.sql"),
     ),
+    (
+        "20261215000001_s3_blob_store_phase1.sql",
+        include_str!("../../../../migrations/20261215000001_s3_blob_store_phase1.up.sql"),
+    ),
 ];
 
 pub(crate) fn test_admin_url(test_name: &str) -> Option<String> {
@@ -500,6 +504,7 @@ max_initial_messages = 25
             oidc_client_secret_paths: Default::default(),
             sources_key: Some(SecretString::from(sources_key_hex)),
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let verified_key = config.verify_runtime_prereqs()?;

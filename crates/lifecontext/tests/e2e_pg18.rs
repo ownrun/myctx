@@ -15,6 +15,7 @@ use crate::suite::admin_and_users::{
 use crate::suite::core_flows::run_all_flows;
 use crate::suite::harness::run_e2e_test;
 use crate::suite::oidc_and_jit::{run_multi_provider_jit_e2e, run_oidc_and_invite_e2e};
+use crate::suite::s3_blobs::run_s3_blob_store_phase1_e2e;
 
 #[tokio::test]
 async fn e2e_lifecontext_mcp_against_postgres_18() -> Result<()> {
@@ -70,4 +71,9 @@ async fn e2e_uuid_admin_disabled_cleanup_and_cli() -> Result<()> {
         run_uuid_admin_disabled_and_cli_e2e,
     )
     .await
+}
+
+#[tokio::test]
+async fn e2e_s3_blob_store_phase1() -> Result<()> {
+    run_e2e_test("e2e_s3_blob_store_phase1", run_s3_blob_store_phase1_e2e).await
 }

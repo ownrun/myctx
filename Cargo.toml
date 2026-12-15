@@ -18,16 +18,21 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 aes-gcm = { version = "0.11", features = ["zeroize"] }
+age = "0.13"
 anyhow = "1"
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+aws-credential-types = "1"
+aws-sigv4 = "1"
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.23"
 bytes = "1"
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 futures-util = "0.3"
+hkdf = "0.13"
 http = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 lifecontext-console = { path = "crates/lifecontext-console" }
@@ -37,10 +42,12 @@ lifecontext-mcp = { path = "crates/lifecontext-mcp" }
 lifecontext-oauth = { path = "crates/lifecontext-oauth" }
 lifecontext-sources = { path = "crates/lifecontext-sources" }
 mail-parser = "1"
+md-5 = "0.11"
 nutype = { version = "0.8", features = ["serde"] }
 percent-encoding = "2"
+quick-xml = "0.42"
 rand = "0.10"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2", "stream"] }
 rmcp = { version = "3.13", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
 rstest = "0.29"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }

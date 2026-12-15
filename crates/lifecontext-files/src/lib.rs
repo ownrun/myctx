@@ -1,14 +1,43 @@
 pub mod blob_store;
 pub mod capability;
+pub mod crypto;
 pub mod gc;
+#[cfg(any(test, feature = "test-util"))]
+pub mod mock_s3;
+pub mod registry;
 pub mod routes;
+pub mod s3;
+pub mod s3_store;
 pub mod security;
 pub mod upload;
 
 pub use blob_store::LocalFsBlobStore;
 pub use capability::{InMemoryCapabilityStore, generate_nonce_128, generate_token_256};
+pub use crypto::{
+    AuthenticatedLcb2Footer, GEN_KEK_COMMITMENT_DOMAIN, GEN_KEK_ENVELOPE_ALGORITHM,
+    GEN_KEK_ENVELOPE_VERSION, GenKekEnvelope, LCB2_CHUNK_LOG2, LCB2_FLAGS, LCB2_FOOTER_AAD_BYTES,
+    LCB2_FOOTER_MAGIC, LCB2_MAGIC, LCB2_NONCE_BYTES, LCB2_RECORD_AAD_BYTES, LCB2_STREAM_KEY_INFO,
+    LCB2_TAG_BYTES, LCB2_VERSION, LCB2_WRAPPED_DEK_AND_HASH_BYTES, Lcb2FooterHeader, Lcb2RangePlan,
+    MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, RecoveredBlobInfo, StoreKeyRuntime, build_record_aad,
+    compute_gen_kek_commitment, decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_unpinned,
+    decrypt_lcb2_bytes, decrypt_lcb2_reader_to_writer, decrypt_lcb2_record, derive_lcb2_stream_key,
+    encrypt_gen_kek_envelope, encrypt_lcb2_bytes, encrypt_lcb2_record,
+    encrypt_lcb2_record_with_nonce, lcb2_last_record_len, lcb2_num_chunks, open_lcb2_footer,
+    open_lcb2_footer_with_lookup, parse_lcb2_footer_header, plan_lcb2_range, seal_lcb2_footer,
+    seal_lcb2_footer_with_nonce, verify_gen_kek_commitment,
+};
 pub use gc::{GC_GRACE_PERIOD, GcStats, run_gc_blobs, sweep_unreferenced_blobs};
+#[cfg(any(test, feature = "test-util"))]
+pub use mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
+pub use registry::StoreRegistry;
 pub use routes::{FilesState, router};
+pub use s3::{
+    CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectError,
+    DeleteObjectsOutput, GetObjectOutput, HeadObjectOutput, ListObjectsV2Output,
+    MAX_DELETE_OBJECTS_BATCH, PutCondition, PutObjectOutput, S3Client, S3Error, S3ListedObject,
+    normalize_etag, run_s3_provider_qualification,
+};
+pub use s3_store::{S3BlobStore, VerifiedBlobReport};
 pub use security::{
     INLINE_PREVIEW_MIMES, ParsedRange, SniffedMime, build_content_disposition,
     decode_header_filename, escape_html, extract_and_validate_filename, extract_cookie,

@@ -3453,6 +3453,7 @@ enabled = true
             oidc_client_secret_paths: Default::default(),
             sources_key: Some(SecretString::from("0123456789abcdef".repeat(4))),
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         Config::from_toml_and_secrets(toml, secrets)
     }
@@ -4250,9 +4251,11 @@ enabled = true
 
         fn open_range(
             &self,
-            _sha256_hex: &str,
+            _blob_ref: &lifecontext_core::types::BlobRef,
             _start: u64,
             _end_inclusive: Option<u64>,
+            _expected_external_size: Option<u64>,
+            _expected_sha256: Option<&str>,
         ) -> lifecontext_core::types::BoxFuture<
             '_,
             Result<lifecontext_core::types::BlobRangeStream, AppError>,
@@ -4262,7 +4265,7 @@ enabled = true
 
         fn stat(
             &self,
-            _sha256_hex: &str,
+            _blob_ref: &lifecontext_core::types::BlobRef,
         ) -> lifecontext_core::types::BoxFuture<
             '_,
             Result<Option<lifecontext_core::types::BlobMeta>, AppError>,
@@ -4270,18 +4273,9 @@ enabled = true
             Box::pin(async { Ok(None) })
         }
 
-        fn list_all(
-            &self,
-        ) -> lifecontext_core::types::BoxFuture<
-            '_,
-            Result<Vec<lifecontext_core::types::BlobEntry>, AppError>,
-        > {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
         fn delete(
             &self,
-            _sha256_hex: &str,
+            _blob_ref: &lifecontext_core::types::BlobRef,
         ) -> lifecontext_core::types::BoxFuture<'_, Result<bool, AppError>> {
             Box::pin(async { Ok(false) })
         }
@@ -4857,6 +4851,7 @@ blob_dir = "/tmp/lifecontext-console-multi-test"
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         let cfg = Arc::new(Config::from_toml_and_secrets(toml, secrets)?);
         let lazy_pool =

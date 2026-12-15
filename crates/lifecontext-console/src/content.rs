@@ -6,7 +6,7 @@ use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use lifecontext_core::db::TxContext;
@@ -21,7 +21,7 @@ use lifecontext_core::domain::{
     load_active_file_meta, load_item_acl_rows, load_my_circles, load_whoami, resolve_file_size,
 };
 use lifecontext_core::error::AppError;
-use lifecontext_core::types::{MAX_QUERY_CHARS, parse_blob_sha256_uri};
+use lifecontext_core::types::{BlobRef, MAX_QUERY_CHARS};
 use lifecontext_core::validated::{AuditReason, LinkRelation, ShortDescription};
 use lifecontext_files::routes::{DOWNLOAD_CHUNK_BYTES, PermitStream};
 use lifecontext_files::security::{
@@ -1010,15 +1010,20 @@ pub(crate) fn clean_browse_snippet(raw: &str) -> String {
 }
 
 /// Classify a file attachment for JSON presentation:
-/// - `downloadable = has_data || external_uri.starts_with("blob:sha256/<64-hex>")`
-/// - Hide server-internal `blob:sha256/*` URIs from JSON (`external_uri: None`),
-///   keeping external references like `paperless:doc/142` or `immich:asset/...`.
+/// - `downloadable = has_data || is_managed_blob_uri(external_uri)`
+/// - Hide server-internal `blob:sha256/*` and `store:<name>/v1/<uuidv7>` URIs from JSON
+///   (`external_uri: None`), keeping external references like `paperless:doc/142` or `immich:asset/...`.
 fn classify_file_for_ui(
     has_data: bool,
     external_uri: Option<&str>,
-) -> (bool, Option<&str>, Option<String>) {
-    if let Some(sha256_hex) = external_uri.and_then(parse_blob_sha256_uri) {
-        (true, Some(sha256_hex), None)
+) -> (bool, Option<BlobRef>, Option<String>) {
+    if let Some(blob_ref) = external_uri.and_then(BlobRef::parse) {
+        (true, Some(blob_ref), None)
+    } else if let Some(uri) = external_uri
+        && (uri.starts_with("blob:") || uri.starts_with("store:"))
+    {
+        // Defensively hide even malformed internal `blob:` / `store:` URIs from Console JSON.
+        (has_data, None, None)
     } else {
         (has_data, None, external_uri.map(str::to_string))
     }
@@ -1598,7 +1603,7 @@ pub(crate) async fn get_api_content_item(
         Err(err) => return Err(ApiErr::from(err)),
     };
 
-    // Resolve `blob:sha256/*` sizes via BlobStore::stat outside the DB transaction.
+    // Resolve persisted sizes first (zero S3 calls); fall back to BlobStore::stat only for legacy rows.
     let mut files = Vec::with_capacity(raw.files.len());
     for f in raw.files {
         let (downloadable, _, public_uri) =
@@ -1606,6 +1611,7 @@ pub(crate) async fn get_api_content_item(
         let size_bytes = resolve_file_size(
             state.blobs.as_ref(),
             f.size_bytes,
+            f.external_size_bytes,
             f.external_uri.as_deref(),
         )
         .await;
@@ -1675,10 +1681,12 @@ pub(crate) async fn get_api_content_item(
 
 pub(crate) async fn get_api_content_file(
     State(state): State<Arc<SourcesState>>,
+    method: Method,
     Path(raw_id): Path<String>,
     query: Result<Query<FileDownloadQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> ApiResult {
+    let is_head = method == Method::HEAD;
     let session = require_session(&state, &headers).await?;
     let file_id = parse_file_id(&raw_id)?;
     let query = parse_query(query)?;
@@ -1706,10 +1714,58 @@ pub(crate) async fn get_api_content_file(
         Err(err) => return Err(ApiErr::from(err)),
     };
 
-    // Path 1: Server-owned content-addressed blob_dir (`blob:sha256/<64-hex>`)
+    // Path 1: Server-owned managed blob (`blob:sha256/<64-hex>` or `store:<name>/v1/<uuidv7>`)
     if let Some(uri) = file_meta.external_uri.as_deref()
-        && let Some(sha256_hex) = parse_blob_sha256_uri(uri)
+        && let Some(blob_ref) = BlobRef::parse(uri)
     {
+        let persisted_size = file_meta
+            .external_size_bytes
+            .and_then(|v| u64::try_from(v).ok());
+        let expected_sha256 = if file_meta.checksum.trim().is_empty() {
+            None
+        } else {
+            Some(file_meta.checksum.as_str())
+        };
+
+        // Explicit metadata-only HEAD branch BEFORE `stat` + magic sniffing:
+        // - Makes 0 S3 calls whenever `external_size_bytes` is persisted in PostgreSQL.
+        // - Ignores `Range` per RFC 9110 Section 14.2 and returns 200 OK with full Content-Length.
+        // - Uses conservative `attachment` disposition since magic bytes are not sniffed on HEAD.
+        if is_head {
+            let total_size = match persisted_size {
+                Some(size) => size,
+                None => match state.blobs.stat(&blob_ref).await? {
+                    Some(m) => m.size_bytes,
+                    None => {
+                        return Err(ApiErr::from(api_error(
+                            StatusCode::NOT_FOUND,
+                            "File not found.",
+                        )));
+                    }
+                },
+            };
+            let mut resp = StatusCode::OK.into_response();
+            apply_content_file_headers(
+                resp.headers_mut(),
+                &file_meta.filename,
+                &file_meta.mime_type,
+                ContentFileDisposition::Attachment,
+                total_size,
+                true,
+            );
+            tracing::info!(
+                file_id = %file_id,
+                db_role = %session.db_role,
+                mime_type = %file_meta.mime_type,
+                inline_requested,
+                size_bytes = total_size,
+                storage = "blob",
+                status = 200,
+                "served content preview file head"
+            );
+            return Ok(resp);
+        }
+
         let Ok(permit) = state.transfer_semaphore.clone().acquire_owned().await else {
             return Err(ApiErr::from(api_error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1717,20 +1773,35 @@ pub(crate) async fn get_api_content_file(
             )));
         };
 
-        let Some(blob_meta) = state.blobs.stat(sha256_hex).await? else {
-            return Err(ApiErr::from(api_error(
-                StatusCode::NOT_FOUND,
-                "File not found.",
-            )));
+        let total_size = match persisted_size {
+            Some(size) => size,
+            None => match state.blobs.stat(&blob_ref).await? {
+                Some(m) => m.size_bytes,
+                None => {
+                    return Err(ApiErr::from(api_error(
+                        StatusCode::NOT_FOUND,
+                        "File not found.",
+                    )));
+                }
+            },
         };
-        let total_size = blob_meta.size_bytes;
 
         // Mandatory magic-byte defense-in-depth before ANY inline response.
         let head_bytes = if inline_requested && is_inline_preview_allowed(&file_meta.mime_type) {
             if total_size == 0 {
                 Some(Vec::new())
             } else {
-                let head_stream = state.blobs.open_range(sha256_hex, 0, Some(15)).await?;
+                let sniff_end = 15u64.min(total_size - 1);
+                let head_stream = state
+                    .blobs
+                    .open_range(
+                        &blob_ref,
+                        0,
+                        Some(sniff_end),
+                        persisted_size,
+                        expected_sha256,
+                    )
+                    .await?;
                 let mut buf = Vec::with_capacity(16);
                 head_stream
                     .reader
@@ -1782,7 +1853,13 @@ pub(crate) async fn get_api_content_file(
                 let content_len = end_inclusive - start + 1;
                 let stream = state
                     .blobs
-                    .open_range(sha256_hex, start, Some(end_inclusive))
+                    .open_range(
+                        &blob_ref,
+                        start,
+                        Some(end_inclusive),
+                        persisted_size,
+                        expected_sha256,
+                    )
                     .await?;
                 let body_stream = PermitStream {
                     inner: ReaderStream::with_capacity(stream.reader, DOWNLOAD_CHUNK_BYTES),
@@ -1816,7 +1893,10 @@ pub(crate) async fn get_api_content_file(
                 return Ok(resp);
             }
             ParsedRange::None => {
-                let stream = state.blobs.open_range(sha256_hex, 0, None).await?;
+                let stream = state
+                    .blobs
+                    .open_verified_full(&blob_ref, persisted_size, expected_sha256)
+                    .await?;
                 let body_stream = PermitStream {
                     inner: ReaderStream::with_capacity(stream.reader, DOWNLOAD_CHUNK_BYTES),
                     _permit: permit,
@@ -1847,6 +1927,19 @@ pub(crate) async fn get_api_content_file(
 
     // Path 2: Legacy inline `vault.files.data` (BYTEA <= 25 MiB) via dedicated `file` pool.
     if file_meta.has_data {
+        if is_head {
+            let len = file_meta.size_bytes.unwrap_or(0).max(0) as u64;
+            let mut resp = StatusCode::OK.into_response();
+            apply_content_file_headers(
+                resp.headers_mut(),
+                &file_meta.filename,
+                &file_meta.mime_type,
+                ContentFileDisposition::Attachment,
+                len,
+                false,
+            );
+            return Ok(resp);
+        }
         let Ok(permit) = state.transfer_semaphore.clone().acquire_owned().await else {
             return Err(ApiErr::from(api_error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1952,11 +2045,8 @@ pub(crate) async fn get_api_content_file_text(
         Err(err) => return Err(ApiErr::from(err)),
     };
 
-    let blob_sha = file_meta
-        .external_uri
-        .as_deref()
-        .and_then(parse_blob_sha256_uri);
-    if blob_sha.is_none() && !file_meta.has_data {
+    let blob_ref = file_meta.external_uri.as_deref().and_then(BlobRef::parse);
+    if blob_ref.is_none() && !file_meta.has_data {
         return Err(ApiErr::from(api_error(
             StatusCode::NOT_FOUND,
             "File not found.",
@@ -1976,19 +2066,35 @@ pub(crate) async fn get_api_content_file_text(
         )));
     };
 
-    let (raw_bytes, total_bytes) = if let Some(sha256_hex) = blob_sha {
-        let Some(blob_meta) = state.blobs.stat(sha256_hex).await? else {
-            return Err(ApiErr::from(api_error(
-                StatusCode::NOT_FOUND,
-                "File not found.",
-            )));
+    let (raw_bytes, total_bytes) = if let Some(blob_ref) = blob_ref {
+        let persisted_size = file_meta
+            .external_size_bytes
+            .and_then(|v| u64::try_from(v).ok());
+        let expected_sha256 = if file_meta.checksum.trim().is_empty() {
+            None
+        } else {
+            Some(file_meta.checksum.as_str())
         };
-        let total = blob_meta.size_bytes;
+        let total = match persisted_size {
+            Some(size) => size,
+            None => match state.blobs.stat(&blob_ref).await? {
+                Some(m) => m.size_bytes,
+                None => {
+                    return Err(ApiErr::from(api_error(
+                        StatusCode::NOT_FOUND,
+                        "File not found.",
+                    )));
+                }
+            },
+        };
         if total == 0 {
             (Vec::new(), 0)
         } else {
-            let cap_end = (MAX_TEXT_PREVIEW_BYTES as u64) - 1;
-            let stream = state.blobs.open_range(sha256_hex, 0, Some(cap_end)).await?;
+            let cap_end = ((MAX_TEXT_PREVIEW_BYTES as u64) - 1).min(total - 1);
+            let stream = state
+                .blobs
+                .open_range(&blob_ref, 0, Some(cap_end), persisted_size, expected_sha256)
+                .await?;
             let mut buf = Vec::with_capacity(
                 usize::try_from(total.min(MAX_TEXT_PREVIEW_BYTES as u64)).unwrap_or(0),
             );
@@ -3302,24 +3408,40 @@ mod tests {
     fn classify_file_for_ui_hides_blob_uri_and_keeps_external_refs() {
         let hex = "a".repeat(64);
         let blob_uri = format!("blob:sha256/{hex}");
-        let (dl, sha, pub_uri) = classify_file_for_ui(false, Some(&blob_uri));
+        let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some(&blob_uri));
         assert!(dl);
-        assert_eq!(sha, Some(hex.as_str()));
+        assert_eq!(blob_ref.as_ref().map(BlobRef::to_uri), Some(blob_uri));
         assert_eq!(pub_uri, None);
 
-        let (dl, sha, pub_uri) = classify_file_for_ui(true, None);
+        let store_uri = format!("store:myb2/v1/{}", Uuid::now_v7());
+        let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some(&store_uri));
         assert!(dl);
-        assert_eq!(sha, None);
+        assert_eq!(blob_ref.as_ref().map(BlobRef::to_uri), Some(store_uri));
         assert_eq!(pub_uri, None);
 
-        let (dl, sha, pub_uri) = classify_file_for_ui(false, Some("paperless:doc/142"));
+        let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("store:malformed/bad"));
         assert!(!dl);
-        assert_eq!(sha, None);
+        assert_eq!(blob_ref, None);
+        assert_eq!(pub_uri, None);
+
+        let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("blob:sha256/nothex"));
+        assert!(!dl);
+        assert_eq!(blob_ref, None);
+        assert_eq!(pub_uri, None);
+
+        let (dl, blob_ref, pub_uri) = classify_file_for_ui(true, None);
+        assert!(dl);
+        assert_eq!(blob_ref, None);
+        assert_eq!(pub_uri, None);
+
+        let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("paperless:doc/142"));
+        assert!(!dl);
+        assert_eq!(blob_ref, None);
         assert_eq!(pub_uri.as_deref(), Some("paperless:doc/142"));
 
-        let (dl, sha, pub_uri) = classify_file_for_ui(false, Some("immich:asset/1234"));
+        let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("immich:asset/1234"));
         assert!(!dl);
-        assert_eq!(sha, None);
+        assert_eq!(blob_ref, None);
         assert_eq!(pub_uri.as_deref(), Some("immich:asset/1234"));
     }
 

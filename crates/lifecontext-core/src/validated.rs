@@ -34,6 +34,14 @@ pub const MAX_SOURCE_NAME_CHARS: usize = 120;
 pub const MAX_UPLOAD_FILENAME_CHARS: usize = 255;
 pub const MAX_SHORT_DESCRIPTION_CHARS: usize = 500;
 pub const SHA256_HEX_LEN: usize = 64;
+pub const MAX_STORE_NAME_LEN: usize = 32;
+pub const MIN_S3_BUCKET_LEN: usize = 3;
+pub const MAX_S3_BUCKET_LEN: usize = 63;
+pub const MAX_S3_PREFIX_BYTES: usize = 256;
+pub const MAX_S3_REGION_LEN: usize = 64;
+
+/// Reserved store names forbidden in `[files.stores.<name>]` and `store:<name>/v1/<uuidv7>`.
+pub const RESERVED_STORE_NAMES: &[&str] = &["sha256", "inline"];
 
 /// Legacy issuer sentinel persisted in `mcp.user_identities` during schema upgrades before
 /// OIDC Discovery binds the canonical issuer URL.
@@ -1675,6 +1683,971 @@ impl AllowedEmail {
 }
 
 // ============================================================================
+// 16. S3 Blob Store & Encryption Primitives (RFC 0006)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StoreNameError {
+    #[error("store name must not be empty")]
+    Empty,
+    #[error("store name exceeds maximum length of {max} characters (got {actual})")]
+    TooLong { max: usize, actual: usize },
+    #[error("store name must start with a lowercase ASCII letter (a-z)")]
+    InvalidStart,
+    #[error("store name must match ^[a-z][a-z0-9_]*$ (hyphens are forbidden)")]
+    InvalidCharacters,
+    #[error("store name {0:?} is reserved and not allowed")]
+    Reserved(String),
+}
+
+fn validate_store_name(s: &str) -> Result<(), StoreNameError> {
+    if s.is_empty() {
+        return Err(StoreNameError::Empty);
+    }
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return Err(StoreNameError::Empty);
+    };
+    if !first.is_ascii_lowercase() {
+        return Err(StoreNameError::InvalidStart);
+    }
+    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+        return Err(StoreNameError::InvalidCharacters);
+    }
+    let len = s.chars().count();
+    if len > MAX_STORE_NAME_LEN {
+        return Err(StoreNameError::TooLong {
+            max: MAX_STORE_NAME_LEN,
+            actual: len,
+        });
+    }
+    if RESERVED_STORE_NAMES.contains(&s) {
+        return Err(StoreNameError::Reserved(s.to_string()));
+    }
+    Ok(())
+}
+
+/// Validated named blob store identifier (`^[a-z][a-z0-9_]{0,31}$`, trimmed and ASCII-lowercased,
+/// hyphens banned to keep `LIFECONTEXT_STORE_<UPPER_NAME>_*` injective).
+#[nutype(
+    sanitize(trim, with = to_ascii_lowercase_string),
+    validate(with = validate_store_name, error = StoreNameError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct StoreName(String);
+
+impl StoreName {
+    /// Strictly validate a canonical lowercase store name without trimming or lowercasing.
+    pub fn parse_strict(raw: &str) -> Result<Self, StoreNameError> {
+        validate_store_name(raw)?;
+        Self::try_new(raw)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+
+    /// Injective uppercase environment-variable suffix (`my_r2` -> `MY_R2`).
+    pub fn env_suffix(&self) -> String {
+        self.as_str().to_ascii_uppercase()
+    }
+}
+
+fn validate_uuid_v7(id: Uuid) -> Result<(), bool> {
+    if id.is_nil() {
+        return Err(true);
+    }
+    if id.get_version() != Some(uuid::Version::SortRand)
+        || id.get_variant() != uuid::Variant::RFC4122
+    {
+        return Err(false);
+    }
+    Ok(())
+}
+
+fn is_canonical_lowercase_hyphenated_uuid(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (idx, &b) in bytes.iter().enumerate() {
+        let is_hyphen_pos = matches!(idx, 8 | 13 | 18 | 23);
+        if is_hyphen_pos {
+            if b != b'-' {
+                return false;
+            }
+        } else if !matches!(b, b'0'..=b'9' | b'a'..=b'f') {
+            return false;
+        }
+    }
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BlobIdError {
+    #[error("blob_id must not be empty")]
+    Empty,
+    #[error("blob_id must be a valid UUID")]
+    InvalidUuid,
+    #[error("blob_id must not be the nil UUID")]
+    NilUuid,
+    #[error("blob_id must be an RFC 9562 UUIDv7")]
+    NotUuidV7,
+}
+
+/// Validated non-nil RFC 9562 UUIDv7 identifying an immutable object inside a named blob store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct BlobId(Uuid);
+
+impl BlobId {
+    /// Mint a fresh RFC 9562 UUIDv7 `BlobId`.
+    pub fn now_v7() -> Self {
+        Self(Uuid::now_v7())
+    }
+
+    /// Parse a trimmed UUID string into a validated UUIDv7 `BlobId`.
+    pub fn try_new(raw: impl AsRef<str>) -> Result<Self, BlobIdError> {
+        Self::parse(raw.as_ref())
+    }
+
+    /// Parse a trimmed UUID string into a validated UUIDv7 `BlobId`.
+    pub fn parse(raw: &str) -> Result<Self, BlobIdError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(BlobIdError::Empty);
+        }
+        let parsed = Uuid::parse_str(trimmed).map_err(|_| BlobIdError::InvalidUuid)?;
+        Self::from_uuid(parsed)
+    }
+
+    /// Strictly parse a canonical 36-char lowercase hyphenated UUIDv7 string (no trimming or uppercase).
+    pub fn parse_canonical(raw: &str) -> Result<Self, BlobIdError> {
+        if raw.is_empty() {
+            return Err(BlobIdError::Empty);
+        }
+        if !is_canonical_lowercase_hyphenated_uuid(raw) {
+            return Err(BlobIdError::InvalidUuid);
+        }
+        let parsed = Uuid::parse_str(raw).map_err(|_| BlobIdError::InvalidUuid)?;
+        Self::from_uuid(parsed)
+    }
+
+    /// Construct a `BlobId` from a `uuid::Uuid`, rejecting nil and non-UUIDv7 values.
+    pub fn from_uuid(id: Uuid) -> Result<Self, BlobIdError> {
+        match validate_uuid_v7(id) {
+            Ok(()) => Ok(Self(id)),
+            Err(true) => Err(BlobIdError::NilUuid),
+            Err(false) => Err(BlobIdError::NotUuidV7),
+        }
+    }
+
+    pub const fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+
+    pub const fn into_uuid(self) -> Uuid {
+        self.0
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        self.0.as_bytes()
+    }
+}
+
+impl fmt::Display for BlobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for BlobId {
+    type Err = BlobIdError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl TryFrom<Uuid> for BlobId {
+    type Error = BlobIdError;
+
+    fn try_from(value: Uuid) -> Result<Self, Self::Error> {
+        Self::from_uuid(value)
+    }
+}
+
+impl TryFrom<&str> for BlobId {
+    type Error = BlobIdError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+impl TryFrom<String> for BlobId {
+    type Error = BlobIdError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<BlobId> for Uuid {
+    fn from(value: BlobId) -> Self {
+        value.0
+    }
+}
+
+impl AsRef<Uuid> for BlobId {
+    fn as_ref(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for BlobId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StoreIdError {
+    #[error("store_id must not be empty")]
+    Empty,
+    #[error("store_id must be a valid UUID")]
+    InvalidUuid,
+    #[error("store_id must not be the nil UUID")]
+    NilUuid,
+    #[error("store_id must be an RFC 9562 UUIDv7")]
+    NotUuidV7,
+}
+
+/// Validated non-nil RFC 9562 UUIDv7 uniquely identifying an encrypted store's cryptographic domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct StoreId(Uuid);
+
+impl StoreId {
+    /// Mint a fresh immutable RFC 9562 UUIDv7 `StoreId`.
+    pub fn now_v7() -> Self {
+        Self(Uuid::now_v7())
+    }
+
+    /// Parse a trimmed UUID string into a validated UUIDv7 `StoreId`.
+    pub fn try_new(raw: impl AsRef<str>) -> Result<Self, StoreIdError> {
+        Self::parse(raw.as_ref())
+    }
+
+    /// Parse a trimmed UUID string into a validated UUIDv7 `StoreId`.
+    pub fn parse(raw: &str) -> Result<Self, StoreIdError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(StoreIdError::Empty);
+        }
+        let parsed = Uuid::parse_str(trimmed).map_err(|_| StoreIdError::InvalidUuid)?;
+        Self::from_uuid(parsed)
+    }
+
+    /// Construct a `StoreId` from a `uuid::Uuid`, rejecting nil and non-UUIDv7 values.
+    pub fn from_uuid(id: Uuid) -> Result<Self, StoreIdError> {
+        match validate_uuid_v7(id) {
+            Ok(()) => Ok(Self(id)),
+            Err(true) => Err(StoreIdError::NilUuid),
+            Err(false) => Err(StoreIdError::NotUuidV7),
+        }
+    }
+
+    pub const fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+
+    pub const fn into_uuid(self) -> Uuid {
+        self.0
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        self.0.as_bytes()
+    }
+}
+
+impl fmt::Display for StoreId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for StoreId {
+    type Err = StoreIdError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl TryFrom<Uuid> for StoreId {
+    type Error = StoreIdError;
+
+    fn try_from(value: Uuid) -> Result<Self, Self::Error> {
+        Self::from_uuid(value)
+    }
+}
+
+impl TryFrom<&str> for StoreId {
+    type Error = StoreIdError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+impl TryFrom<String> for StoreId {
+    type Error = StoreIdError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<StoreId> for Uuid {
+    fn from(value: StoreId) -> Self {
+        value.0
+    }
+}
+
+impl AsRef<Uuid> for StoreId {
+    fn as_ref(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for StoreId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StoreBlobUriError {
+    #[error("store blob URI must match \"store:<store_name>/v1/<uuidv7>\"")]
+    InvalidPrefix,
+    #[error("invalid store name in store blob URI: {0}")]
+    InvalidStoreName(#[source] StoreNameError),
+    #[error("invalid blob_id in store blob URI: {0}")]
+    InvalidBlobId(#[source] BlobIdError),
+}
+
+/// Strictly validated named-store blob URI of exact canonical form `store:<store_name>/v1/<uuidv7>`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StoreBlobUri {
+    store_name: StoreName,
+    blob_id: BlobId,
+}
+
+impl StoreBlobUri {
+    pub fn new(store_name: StoreName, blob_id: BlobId) -> Self {
+        Self {
+            store_name,
+            blob_id,
+        }
+    }
+
+    pub fn try_new(raw: impl AsRef<str>) -> Result<Self, StoreBlobUriError> {
+        Self::parse(raw.as_ref())
+    }
+
+    /// Strictly parse `store:<store_name>/v1/<uuidv7>` (rejects whitespace, uppercase, traversal,
+    /// extra slashes, and non-UUIDv7 identifiers).
+    pub fn parse(raw: &str) -> Result<Self, StoreBlobUriError> {
+        let Some(rest) = raw.strip_prefix("store:") else {
+            return Err(StoreBlobUriError::InvalidPrefix);
+        };
+        let Some((raw_store, raw_blob_id)) = rest.split_once("/v1/") else {
+            return Err(StoreBlobUriError::InvalidPrefix);
+        };
+        let store_name =
+            StoreName::parse_strict(raw_store).map_err(StoreBlobUriError::InvalidStoreName)?;
+        let blob_id =
+            BlobId::parse_canonical(raw_blob_id).map_err(StoreBlobUriError::InvalidBlobId)?;
+        Ok(Self {
+            store_name,
+            blob_id,
+        })
+    }
+
+    pub fn store_name(&self) -> &StoreName {
+        &self.store_name
+    }
+
+    pub const fn blob_id(&self) -> BlobId {
+        self.blob_id
+    }
+
+    pub fn to_uri(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl fmt::Display for StoreBlobUri {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "store:{}/v1/{}", self.store_name, self.blob_id)
+    }
+}
+
+impl FromStr for StoreBlobUri {
+    type Err = StoreBlobUriError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl TryFrom<&str> for StoreBlobUri {
+    type Error = StoreBlobUriError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+impl TryFrom<String> for StoreBlobUri {
+    type Error = StoreBlobUriError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl Serialize for StoreBlobUri {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for StoreBlobUri {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum S3BucketError {
+    #[error("S3 bucket name must not be empty")]
+    Empty,
+    #[error("S3 bucket name length must be between {min} and {max} characters (got {actual})")]
+    InvalidLength {
+        min: usize,
+        max: usize,
+        actual: usize,
+    },
+    #[error("S3 bucket name must contain only lowercase ASCII letters, digits, '.', and '-'")]
+    InvalidCharacters,
+    #[error(
+        "S3 bucket name must start and end with [a-z0-9], must not contain '..', '.-', or '-.', and must not be an IPv4 literal"
+    )]
+    DisallowedPattern,
+}
+
+fn validate_s3_bucket(s: &str) -> Result<(), S3BucketError> {
+    if s.is_empty() {
+        return Err(S3BucketError::Empty);
+    }
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+    {
+        return Err(S3BucketError::InvalidCharacters);
+    }
+    let len = s.len();
+    if !(MIN_S3_BUCKET_LEN..=MAX_S3_BUCKET_LEN).contains(&len) {
+        return Err(S3BucketError::InvalidLength {
+            min: MIN_S3_BUCKET_LEN,
+            max: MAX_S3_BUCKET_LEN,
+            actual: len,
+        });
+    }
+    let bytes = s.as_bytes();
+    let valid_edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if !valid_edge(bytes[0]) || !valid_edge(bytes[len - 1]) {
+        return Err(S3BucketError::DisallowedPattern);
+    }
+    if s.contains("..")
+        || s.contains(".-")
+        || s.contains("-.")
+        || s.parse::<std::net::Ipv4Addr>().is_ok()
+    {
+        return Err(S3BucketError::DisallowedPattern);
+    }
+    Ok(())
+}
+
+/// Validated S3 bucket name (`3..=63` chars, `^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`, no `..` or IPv4).
+#[nutype(
+    sanitize(trim),
+    validate(with = validate_s3_bucket, error = S3BucketError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct S3Bucket(String);
+
+impl S3Bucket {
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum S3PrefixError {
+    #[error("S3 key prefix exceeds maximum length of {max} UTF-8 bytes (got {actual})")]
+    TooLong { max: usize, actual: usize },
+    #[error("S3 key prefix must not contain '//', '\\\\', control characters, '?', or '#'")]
+    InvalidCharacters,
+    #[error("S3 key prefix must not contain '..' or '.' path segments")]
+    PathTraversal,
+}
+
+fn sanitize_s3_prefix(s: String) -> String {
+    let mut trimmed = s.trim();
+    if !trimmed.starts_with("//") {
+        trimmed = trimmed.strip_prefix('/').unwrap_or(trimmed);
+    }
+    if !trimmed.ends_with("//") {
+        trimmed = trimmed.strip_suffix('/').unwrap_or(trimmed);
+    }
+    trimmed.to_string()
+}
+
+fn validate_s3_prefix(s: &str) -> Result<(), S3PrefixError> {
+    if s.len() > MAX_S3_PREFIX_BYTES {
+        return Err(S3PrefixError::TooLong {
+            max: MAX_S3_PREFIX_BYTES,
+            actual: s.len(),
+        });
+    }
+    if s.chars().any(char::is_control) || s.contains(['\\', '?', '#']) || s.contains("//") {
+        return Err(S3PrefixError::InvalidCharacters);
+    }
+    if s.contains("..") || s.split('/').any(|seg| seg == ".") {
+        return Err(S3PrefixError::PathTraversal);
+    }
+    Ok(())
+}
+
+/// Validated S3 key prefix (`0..=256` UTF-8 bytes, leading/trailing `/` stripped, no traversal or control chars).
+#[nutype(
+    sanitize(with = sanitize_s3_prefix),
+    validate(with = validate_s3_prefix, error = S3PrefixError),
+    default = "",
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Default,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct S3Prefix(String);
+
+impl S3Prefix {
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.as_str().is_empty()
+    }
+
+    /// Join a relative object key suffix (e.g. `keys/gen-1.age` or `blobs/ab/cd/<uuid>`) under this prefix.
+    pub fn join_key(&self, suffix: &str) -> String {
+        let suffix = suffix.trim_start_matches('/');
+        if self.is_empty() {
+            suffix.to_string()
+        } else {
+            format!("{}/{suffix}", self.as_str())
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum S3RegionError {
+    #[error("S3 region must not be empty")]
+    Empty,
+    #[error("S3 region exceeds maximum length of {max} characters (got {actual})")]
+    TooLong { max: usize, actual: usize },
+    #[error("S3 region must match ^[a-z0-9][a-z0-9-]*$")]
+    InvalidCharacters,
+}
+
+fn validate_s3_region(s: &str) -> Result<(), S3RegionError> {
+    if s.is_empty() {
+        return Err(S3RegionError::Empty);
+    }
+    let len = s.chars().count();
+    if len > MAX_S3_REGION_LEN {
+        return Err(S3RegionError::TooLong {
+            max: MAX_S3_REGION_LEN,
+            actual: len,
+        });
+    }
+    let bytes = s.as_bytes();
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return Err(S3RegionError::InvalidCharacters);
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    {
+        return Err(S3RegionError::InvalidCharacters);
+    }
+    Ok(())
+}
+
+/// Validated S3 signing region (`^[a-z0-9][a-z0-9-]{0,63}$`, e.g. `auto`, `us-west-004`, `us-east-1`).
+#[nutype(
+    sanitize(trim, with = to_ascii_lowercase_string),
+    validate(with = validate_s3_region, error = S3RegionError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct S3Region(String);
+
+impl S3Region {
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GenerationCommitmentError {
+    #[error("generation commitment must be exactly {expected} hex characters (got {actual})")]
+    InvalidLength { expected: usize, actual: usize },
+    #[error("generation commitment must contain only lowercase ASCII hex digits (0-9, a-f)")]
+    InvalidHex,
+}
+
+fn validate_generation_commitment(s: &str) -> Result<(), GenerationCommitmentError> {
+    if !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(GenerationCommitmentError::InvalidHex);
+    }
+    let len = s.len();
+    if len != SHA256_HEX_LEN {
+        return Err(GenerationCommitmentError::InvalidLength {
+            expected: SHA256_HEX_LEN,
+            actual: len,
+        });
+    }
+    Ok(())
+}
+
+/// Trusted 64-character lowercase hex SHA-256 KEK commitment pinned in `mcp.toml` (`[0-9a-f]{64}`).
+#[nutype(
+    validate(with = validate_generation_commitment, error = GenerationCommitmentError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct GenerationCommitment(String);
+
+impl GenerationCommitment {
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+
+    pub fn as_hex(&self) -> &str {
+        self.as_ref()
+    }
+
+    /// Decode the validated 64-char lowercase hex commitment into its 32 raw digest bytes.
+    pub fn as_bytes(&self) -> [u8; 32] {
+        fn hex_nibble(b: u8) -> u8 {
+            match b {
+                b'0'..=b'9' => b - b'0',
+                b'a'..=b'f' => b - b'a' + 10,
+                _ => 0,
+            }
+        }
+        let mut out = [0u8; 32];
+        let src = self.as_str().as_bytes();
+        for (dst, pair) in out.iter_mut().zip(src.as_chunks::<2>().0) {
+            *dst = (hex_nibble(pair[0]) << 4) | hex_nibble(pair[1]);
+        }
+        out
+    }
+
+    /// Construct a `GenerationCommitment` from a 32-byte SHA-256 digest.
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut hex = String::with_capacity(SHA256_HEX_LEN);
+        for b in bytes {
+            hex.push(HEX[(b >> 4) as usize] as char);
+            hex.push(HEX[(b & 0x0f) as usize] as char);
+        }
+        // 32 bytes always encode to 64 lowercase ASCII hex digits.
+        match Self::try_new(hex) {
+            Ok(c) => c,
+            Err(_) => unreachable!("32 bytes always produce valid 64-char lowercase hex"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AgeRecipientError {
+    #[error("age recipient must not be empty")]
+    Empty,
+    #[error(
+        "age secret identity (AGE-SECRET-KEY-...) is forbidden in config; use an owner-only identities file instead"
+    )]
+    SecretKeyInConfig,
+    #[error(
+        "classical X25519 age recipient is disallowed under recipient_policy = \"pq-required\""
+    )]
+    ClassicalDisallowed,
+    #[error("invalid age recipient (expected valid Bech32 age1pq1... or age1... public key)")]
+    InvalidRecipient,
+}
+
+const AGE_PQ_PUBLIC_KEY_BYTES: usize = 1216;
+const AGE_X25519_PUBLIC_KEY_BYTES: usize = 32;
+
+/// Pure-Rust BIP-173 Bech32 validator (without the 90/1023-char Bitcoin cap, matching `age` v1 & `age 0.13` PQ).
+/// Returns `Some((hrp, decoded_payload_len))` when the string is strictly lowercase, has a valid
+/// BIP-173 checksum (`polymod == 1`), and converts cleanly from 5-bit groups to 8-bit bytes with zero padding.
+fn decode_age_bech32_len(s: &str) -> Option<(&str, usize)> {
+    const GEN: [u32; 5] = [
+        0x3b6a_57b2,
+        0x2650_8e6d,
+        0x1ea1_19fa,
+        0x3d42_33dd,
+        0x2a14_62b3,
+    ];
+    const CHARSET_REV: [i8; 128] = {
+        let mut table = [-1i8; 128];
+        let charset = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+        let mut i = 0;
+        while i < charset.len() {
+            table[charset[i] as usize] = i as i8;
+            i += 1;
+        }
+        table
+    };
+
+    if !s.is_ascii()
+        || s.bytes()
+            .any(|b| b.is_ascii_uppercase() || b <= 0x20 || b >= 0x7f)
+    {
+        return None;
+    }
+    let sep = s.rfind('1')?;
+    if sep == 0 || sep + 7 > s.len() {
+        return None;
+    }
+    let hrp = &s[..sep];
+    let data_str = &s[sep + 1..];
+
+    let mut chk: u32 = 1;
+    let mut polymod_step = |v: u32| {
+        let b = chk >> 25;
+        chk = ((chk & 0x01ff_ffff) << 5) ^ v;
+        for (i, &g) in GEN.iter().enumerate() {
+            if (b >> i) & 1 != 0 {
+                chk ^= g;
+            }
+        }
+    };
+
+    for b in hrp.bytes() {
+        polymod_step(u32::from(b >> 5));
+    }
+    polymod_step(0);
+    for b in hrp.bytes() {
+        polymod_step(u32::from(b & 31));
+    }
+
+    let data_len = data_str.len();
+    let payload_groups = data_len - 6;
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    let mut payload_bytes: usize = 0;
+
+    for (idx, b) in data_str.bytes().enumerate() {
+        let val = *CHARSET_REV.get(b as usize)?;
+        if val < 0 {
+            return None;
+        }
+        let v = val as u32;
+        polymod_step(v);
+
+        if idx < payload_groups {
+            acc = (acc << 5) | v;
+            bits += 5;
+            while bits >= 8 {
+                bits -= 8;
+                payload_bytes += 1;
+            }
+        }
+    }
+
+    // BIP-173 Bech32 checksum constant is 1; remaining padding bits must be < 5 and all zero.
+    if chk != 1 || bits >= 5 || (bits > 0 && ((acc << (8 - bits)) & 0xff) != 0) {
+        return None;
+    }
+    Some((hrp, payload_bytes))
+}
+
+fn validate_age_recipient(s: &str) -> Result<(), AgeRecipientError> {
+    if s.is_empty() {
+        return Err(AgeRecipientError::Empty);
+    }
+    if s.as_bytes()
+        .get(..15)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"AGE-SECRET-KEY-"))
+    {
+        return Err(AgeRecipientError::SecretKeyInConfig);
+    }
+    match decode_age_bech32_len(s) {
+        Some(("age1pq", AGE_PQ_PUBLIC_KEY_BYTES) | ("age", AGE_X25519_PUBLIC_KEY_BYTES)) => Ok(()),
+        _ => Err(AgeRecipientError::InvalidRecipient),
+    }
+}
+
+/// Validated `age` public recipient (`age1pq1...` hybrid ML-KEM-768+X25519 or classical `age1...`),
+/// strictly rejecting `AGE-SECRET-KEY-...` private identities so secret keys can never enter TOML.
+#[nutype(
+    sanitize(trim),
+    validate(with = validate_age_recipient, error = AgeRecipientError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct AgeRecipient(String);
+
+impl AgeRecipient {
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+
+    /// Returns `true` for hybrid post-quantum recipients (`age1pq1...`, `mlkem768x25519`).
+    pub fn is_post_quantum(&self) -> bool {
+        self.as_str().starts_with("age1pq1")
+    }
+
+    /// Returns `true` for legacy classical X25519 recipients (`age1...`).
+    pub fn is_classical(&self) -> bool {
+        !self.is_post_quantum()
+    }
+
+    /// Enforce `recipient_policy = "pq-required"`, rejecting classical X25519 recipients.
+    pub fn require_post_quantum(&self) -> Result<(), AgeRecipientError> {
+        if self.is_post_quantum() {
+            Ok(())
+        } else {
+            Err(AgeRecipientError::ClassicalDisallowed)
+        }
+    }
+
+    /// Parse and require a hybrid post-quantum (`age1pq1...`) recipient.
+    pub fn try_new_pq(raw: impl Into<String>) -> Result<Self, AgeRecipientError> {
+        let recipient = Self::try_new(raw)?;
+        recipient.require_post_quantum()?;
+        Ok(recipient)
+    }
+}
+
+// ============================================================================
 // OIDC JIT Provisioning Candidate Helpers
 // ============================================================================
 
@@ -1850,6 +2823,24 @@ pub enum ValidationError {
     EmailDomain(#[from] EmailDomainError),
     #[error(transparent)]
     AllowedEmail(#[from] AllowedEmailError),
+    #[error(transparent)]
+    StoreName(#[from] StoreNameError),
+    #[error(transparent)]
+    BlobId(#[from] BlobIdError),
+    #[error(transparent)]
+    StoreId(#[from] StoreIdError),
+    #[error(transparent)]
+    StoreBlobUri(#[from] StoreBlobUriError),
+    #[error(transparent)]
+    S3Bucket(#[from] S3BucketError),
+    #[error(transparent)]
+    S3Prefix(#[from] S3PrefixError),
+    #[error(transparent)]
+    S3Region(#[from] S3RegionError),
+    #[error(transparent)]
+    GenerationCommitment(#[from] GenerationCommitmentError),
+    #[error(transparent)]
+    AgeRecipient(#[from] AgeRecipientError),
 }
 
 // ============================================================================
@@ -1907,6 +2898,98 @@ impl_json_schema_delegate! {
     OidcProviderId => String,
     EmailDomain => String,
     AllowedEmail => String,
+    StoreName => String,
+    BlobId => String,
+    StoreId => String,
+    StoreBlobUri => String,
+    S3Bucket => String,
+    S3Prefix => String,
+    S3Region => String,
+    GenerationCommitment => String,
+    AgeRecipient => String,
+}
+
+#[cfg(test)]
+pub(crate) fn test_encode_bech32(hrp: &str, payload: &[u8]) -> String {
+    const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    const GEN: [u32; 5] = [
+        0x3b6a_57b2,
+        0x2650_8e6d,
+        0x1ea1_19fa,
+        0x3d42_33dd,
+        0x2a14_62b3,
+    ];
+
+    let mut data5 = Vec::with_capacity((payload.len() * 8).div_ceil(5) + 6);
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for &b in payload {
+        acc = (acc << 8) | u32::from(b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            data5.push(((acc >> bits) & 31) as u8);
+        }
+    }
+    if bits > 0 {
+        data5.push(((acc << (5 - bits)) & 31) as u8);
+    }
+
+    let mut chk: u32 = 1;
+    let mut step = |v: u32| {
+        let b = chk >> 25;
+        chk = ((chk & 0x01ff_ffff) << 5) ^ v;
+        for (i, &g) in GEN.iter().enumerate() {
+            if (b >> i) & 1 != 0 {
+                chk ^= g;
+            }
+        }
+    };
+    for b in hrp.bytes() {
+        step(u32::from(b >> 5));
+    }
+    step(0);
+    for b in hrp.bytes() {
+        step(u32::from(b & 31));
+    }
+    for &v in &data5 {
+        step(u32::from(v));
+    }
+    for _ in 0..6 {
+        step(0);
+    }
+    chk ^= 1;
+
+    let mut out = String::with_capacity(hrp.len() + 1 + data5.len() + 6);
+    out.push_str(hrp);
+    out.push('1');
+    for v in data5 {
+        out.push(CHARSET[v as usize] as char);
+    }
+    for i in 0..6 {
+        let v = ((chk >> (5 * (5 - i))) & 31) as usize;
+        out.push(CHARSET[v] as char);
+    }
+    out
+}
+
+#[cfg(test)]
+pub(crate) fn test_pq_age_recipient(seed: u8) -> String {
+    let mut payload = [0u8; AGE_PQ_PUBLIC_KEY_BYTES];
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b = seed.wrapping_add((i % 251) as u8);
+    }
+    test_encode_bech32("age1pq", &payload)
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn test_classical_age_recipient(seed: u8) -> String {
+    let mut payload = [0u8; AGE_X25519_PUBLIC_KEY_BYTES];
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b = seed.wrapping_add(i as u8);
+    }
+    test_encode_bech32("age", &payload)
 }
 
 #[cfg(test)]
@@ -2524,6 +3607,15 @@ mod tests {
     #[case::oidc_provider_id(ValidationError::from(OidcProviderIdError::Empty))]
     #[case::email_domain(ValidationError::from(EmailDomainError::InvalidDomain))]
     #[case::allowed_email(ValidationError::from(AllowedEmailError::InvalidFormat))]
+    #[case::store_name(ValidationError::from(StoreNameError::Empty))]
+    #[case::blob_id(ValidationError::from(BlobIdError::NotUuidV7))]
+    #[case::store_id(ValidationError::from(StoreIdError::NilUuid))]
+    #[case::store_blob_uri(ValidationError::from(StoreBlobUriError::InvalidPrefix))]
+    #[case::s3_bucket(ValidationError::from(S3BucketError::DisallowedPattern))]
+    #[case::s3_prefix(ValidationError::from(S3PrefixError::PathTraversal))]
+    #[case::s3_region(ValidationError::from(S3RegionError::Empty))]
+    #[case::generation_commitment(ValidationError::from(GenerationCommitmentError::InvalidHex))]
+    #[case::age_recipient(ValidationError::from(AgeRecipientError::SecretKeyInConfig))]
     fn validation_error_display_is_non_empty(#[case] err: ValidationError) {
         assert!(!err.to_string().is_empty());
     }
@@ -2750,6 +3842,364 @@ mod tests {
 
         let ve: ValidationError = UserIdError::NilUuid.into();
         assert_eq!(ve.to_string(), "user_id must not be the nil UUID");
+        Ok(())
+    }
+
+    #[test]
+    fn store_name_covers_all_variants_sanitization_and_serde()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let name = StoreName::try_new("  My_R2  ")?;
+        assert_eq!(name.as_str(), "my_r2");
+        assert_eq!(name.env_suffix(), "MY_R2");
+        assert_eq!(StoreName::parse_strict("myb2")?.as_str(), "myb2");
+        assert_eq!(
+            StoreName::try_new("a".repeat(MAX_STORE_NAME_LEN))?.len(),
+            MAX_STORE_NAME_LEN
+        );
+
+        assert_eq!(StoreName::try_new("   "), Err(StoreNameError::Empty));
+        assert_eq!(
+            StoreName::try_new("a".repeat(MAX_STORE_NAME_LEN + 1)),
+            Err(StoreNameError::TooLong {
+                max: MAX_STORE_NAME_LEN,
+                actual: MAX_STORE_NAME_LEN + 1,
+            })
+        );
+        assert_eq!(StoreName::try_new("1b2"), Err(StoreNameError::InvalidStart));
+        assert_eq!(StoreName::try_new("_b2"), Err(StoreNameError::InvalidStart));
+        // Hyphens are strictly forbidden to avoid env-var collisions.
+        assert_eq!(
+            StoreName::try_new("my-r2"),
+            Err(StoreNameError::InvalidCharacters)
+        );
+        assert_eq!(
+            StoreName::parse_strict("MyB2"),
+            Err(StoreNameError::InvalidStart)
+        );
+        assert_eq!(
+            StoreName::parse_strict(" myb2 "),
+            Err(StoreNameError::InvalidStart)
+        );
+        for reserved in RESERVED_STORE_NAMES {
+            assert_eq!(
+                StoreName::try_new(*reserved),
+                Err(StoreNameError::Reserved((*reserved).to_string()))
+            );
+        }
+
+        let json = serde_json::to_string(&name)?;
+        assert_eq!(json, "\"my_r2\"");
+        assert_eq!(serde_json::from_str::<StoreName>(&json)?, name);
+        assert!(serde_json::from_str::<StoreName>("\"my-r2\"").is_err());
+        assert!(serde_json::from_str::<StoreName>("\"sha256\"").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn blob_id_and_store_id_enforce_rfc9562_uuidv7() -> Result<(), Box<dyn std::error::Error>> {
+        let v7 = Uuid::now_v7();
+        let v4 = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000")?;
+
+        let bid = BlobId::from_uuid(v7)?;
+        assert_eq!(bid.as_uuid(), v7);
+        assert_eq!(bid.into_uuid(), v7);
+        assert_eq!(bid.as_bytes(), v7.as_bytes());
+        assert_eq!(BlobId::try_new(format!("  {v7}  "))?, bid);
+        assert_eq!(BlobId::parse_canonical(&v7.to_string())?, bid);
+        assert_eq!(BlobId::try_new("  "), Err(BlobIdError::Empty));
+        assert_eq!(BlobId::try_new("not-a-uuid"), Err(BlobIdError::InvalidUuid));
+        assert_eq!(BlobId::from_uuid(Uuid::nil()), Err(BlobIdError::NilUuid));
+        assert_eq!(BlobId::from_uuid(v4), Err(BlobIdError::NotUuidV7));
+        assert_eq!(
+            BlobId::parse_canonical(&v7.to_string().to_ascii_uppercase()),
+            Err(BlobIdError::InvalidUuid)
+        );
+        assert_eq!(
+            BlobId::parse_canonical(&format!(" {v7}")),
+            Err(BlobIdError::InvalidUuid)
+        );
+        let bjson = serde_json::to_string(&bid)?;
+        assert_eq!(serde_json::from_str::<BlobId>(&bjson)?, bid);
+        assert!(serde_json::from_str::<BlobId>(&format!("\"{v4}\"")).is_err());
+
+        let sid = StoreId::from_uuid(v7)?;
+        assert_eq!(sid.as_uuid(), v7);
+        assert_eq!(sid.into_uuid(), v7);
+        assert_eq!(sid.as_bytes(), v7.as_bytes());
+        assert_eq!(StoreId::try_new(format!(" {v7} "))?, sid);
+        assert_eq!(StoreId::try_new(""), Err(StoreIdError::Empty));
+        assert_eq!(StoreId::try_new("nope"), Err(StoreIdError::InvalidUuid));
+        assert_eq!(StoreId::from_uuid(Uuid::nil()), Err(StoreIdError::NilUuid));
+        assert_eq!(StoreId::from_uuid(v4), Err(StoreIdError::NotUuidV7));
+        let sjson = serde_json::to_string(&sid)?;
+        assert_eq!(serde_json::from_str::<StoreId>(&sjson)?, sid);
+        Ok(())
+    }
+
+    #[test]
+    fn store_blob_uri_strictly_validates_canonical_format() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let bid = BlobId::now_v7();
+        let store = StoreName::try_new("my_r2")?;
+        let uri = StoreBlobUri::new(store.clone(), bid);
+        let rendered = uri.to_uri();
+        assert_eq!(rendered, format!("store:my_r2/v1/{bid}"));
+
+        let parsed = StoreBlobUri::parse(&rendered)?;
+        assert_eq!(parsed, uri);
+        assert_eq!(parsed.store_name(), &store);
+        assert_eq!(parsed.blob_id(), bid);
+
+        assert_eq!(
+            StoreBlobUri::parse(&format!("blob:sha256/{}", "a".repeat(64))),
+            Err(StoreBlobUriError::InvalidPrefix)
+        );
+        assert_eq!(
+            StoreBlobUri::parse(&format!("store:my_r2/v2/{bid}")),
+            Err(StoreBlobUriError::InvalidPrefix)
+        );
+        assert!(matches!(
+            StoreBlobUri::parse(&format!("store:My_R2/v1/{bid}")),
+            Err(StoreBlobUriError::InvalidStoreName(
+                StoreNameError::InvalidStart
+            ))
+        ));
+        assert!(matches!(
+            StoreBlobUri::parse(&format!("store:my-r2/v1/{bid}")),
+            Err(StoreBlobUriError::InvalidStoreName(
+                StoreNameError::InvalidCharacters
+            ))
+        ));
+        assert!(matches!(
+            StoreBlobUri::parse(&format!("store:../v1/{bid}")),
+            Err(StoreBlobUriError::InvalidStoreName(
+                StoreNameError::InvalidStart
+            ))
+        ));
+        assert!(matches!(
+            StoreBlobUri::parse(&format!(
+                "store:my_r2/v1/{}",
+                bid.to_string().to_ascii_uppercase()
+            )),
+            Err(StoreBlobUriError::InvalidBlobId(BlobIdError::InvalidUuid))
+        ));
+        assert!(matches!(
+            StoreBlobUri::parse(&format!("store:my_r2/v1/{bid}/extra")),
+            Err(StoreBlobUriError::InvalidBlobId(BlobIdError::InvalidUuid))
+        ));
+        assert!(matches!(
+            StoreBlobUri::parse("store:my_r2/v1/550e8400-e29b-41d4-a716-446655440000"),
+            Err(StoreBlobUriError::InvalidBlobId(BlobIdError::NotUuidV7))
+        ));
+
+        let json = serde_json::to_string(&uri)?;
+        assert_eq!(serde_json::from_str::<StoreBlobUri>(&json)?, uri);
+        Ok(())
+    }
+
+    #[test]
+    fn s3_bucket_prefix_and_region_cover_all_variants() -> Result<(), Box<dyn std::error::Error>> {
+        let bucket = S3Bucket::try_new("  lifecontext-blobs.01  ")?;
+        assert_eq!(bucket.as_str(), "lifecontext-blobs.01");
+        assert_eq!(S3Bucket::try_new("   "), Err(S3BucketError::Empty));
+        assert_eq!(
+            S3Bucket::try_new("ab"),
+            Err(S3BucketError::InvalidLength {
+                min: 3,
+                max: 63,
+                actual: 2,
+            })
+        );
+        assert_eq!(
+            S3Bucket::try_new("a".repeat(64)),
+            Err(S3BucketError::InvalidLength {
+                min: 3,
+                max: 63,
+                actual: 64,
+            })
+        );
+        assert_eq!(
+            S3Bucket::try_new("MyBucket"),
+            Err(S3BucketError::InvalidCharacters)
+        );
+        assert_eq!(
+            S3Bucket::try_new("bad_bucket"),
+            Err(S3BucketError::InvalidCharacters)
+        );
+        assert_eq!(
+            S3Bucket::try_new("my..bucket"),
+            Err(S3BucketError::DisallowedPattern)
+        );
+        assert_eq!(
+            S3Bucket::try_new("192.168.5.4"),
+            Err(S3BucketError::DisallowedPattern)
+        );
+        assert_eq!(
+            S3Bucket::try_new("-bucket"),
+            Err(S3BucketError::DisallowedPattern)
+        );
+        assert_eq!(
+            S3Bucket::try_new("bucket-"),
+            Err(S3BucketError::DisallowedPattern)
+        );
+
+        let p = S3Prefix::try_new("  /prod/vault/  ")?;
+        assert_eq!(p.as_str(), "prod/vault");
+        assert_eq!(p.join_key("keys/gen-1.age"), "prod/vault/keys/gen-1.age");
+        let empty_p = S3Prefix::try_new(" / ")?;
+        assert!(empty_p.is_empty());
+        assert_eq!(empty_p.join_key("keys/gen-1.age"), "keys/gen-1.age");
+        assert_eq!(S3Prefix::default().as_str(), "");
+        assert_eq!(
+            S3Prefix::try_new("a".repeat(MAX_S3_PREFIX_BYTES + 1)),
+            Err(S3PrefixError::TooLong {
+                max: MAX_S3_PREFIX_BYTES,
+                actual: MAX_S3_PREFIX_BYTES + 1,
+            })
+        );
+        assert_eq!(
+            S3Prefix::try_new("prod//v1"),
+            Err(S3PrefixError::InvalidCharacters)
+        );
+        assert_eq!(
+            S3Prefix::try_new("//prod"),
+            Err(S3PrefixError::InvalidCharacters)
+        );
+        assert_eq!(
+            S3Prefix::try_new("prod\\v1"),
+            Err(S3PrefixError::InvalidCharacters)
+        );
+        assert_eq!(
+            S3Prefix::try_new("prod?foo=1"),
+            Err(S3PrefixError::InvalidCharacters)
+        );
+        assert_eq!(
+            S3Prefix::try_new("prod#frag"),
+            Err(S3PrefixError::InvalidCharacters)
+        );
+        assert_eq!(
+            S3Prefix::try_new("prod\nv1"),
+            Err(S3PrefixError::InvalidCharacters)
+        );
+        assert_eq!(
+            S3Prefix::try_new("prod/../secret"),
+            Err(S3PrefixError::PathTraversal)
+        );
+        assert_eq!(S3Prefix::try_new("."), Err(S3PrefixError::PathTraversal));
+        assert_eq!(
+            S3Prefix::try_new("prod/./v1"),
+            Err(S3PrefixError::PathTraversal)
+        );
+
+        let r = S3Region::try_new("  US-West-004  ")?;
+        assert_eq!(r.as_str(), "us-west-004");
+        assert_eq!(S3Region::try_new("auto")?.as_str(), "auto");
+        assert_eq!(S3Region::try_new("  "), Err(S3RegionError::Empty));
+        assert_eq!(
+            S3Region::try_new("a".repeat(MAX_S3_REGION_LEN + 1)),
+            Err(S3RegionError::TooLong {
+                max: MAX_S3_REGION_LEN,
+                actual: MAX_S3_REGION_LEN + 1,
+            })
+        );
+        assert_eq!(
+            S3Region::try_new("-us-east-1"),
+            Err(S3RegionError::InvalidCharacters)
+        );
+        assert_eq!(
+            S3Region::try_new("us_east_1"),
+            Err(S3RegionError::InvalidCharacters)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn generation_commitment_roundtrips_hex_and_bytes() -> Result<(), Box<dyn std::error::Error>> {
+        let raw_hex = "0123456789abcdef".repeat(4);
+        let c = GenerationCommitment::try_new(&raw_hex)?;
+        assert_eq!(c.as_hex(), raw_hex);
+        let bytes = c.as_bytes();
+        assert_eq!(bytes[0], 0x01);
+        assert_eq!(bytes[7], 0xef);
+        assert_eq!(GenerationCommitment::from_bytes(bytes), c);
+
+        assert_eq!(
+            GenerationCommitment::try_new("a".repeat(63)),
+            Err(GenerationCommitmentError::InvalidLength {
+                expected: 64,
+                actual: 63,
+            })
+        );
+        assert_eq!(
+            GenerationCommitment::try_new("A".repeat(64)),
+            Err(GenerationCommitmentError::InvalidHex)
+        );
+        assert_eq!(
+            GenerationCommitment::try_new(format!("sha256:{raw_hex}")),
+            Err(GenerationCommitmentError::InvalidHex)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn age_recipient_validates_pq_classical_and_rejects_secret_keys()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Real `age-keygen` classical recipient
+        let real_classical = "age1pyhcel9ehjhzuztkfgh0aepk8ld627m2403x2qfts9s3dad5gqjscvjkxu";
+        let classical = AgeRecipient::try_new(format!("  {real_classical}  "))?;
+        assert_eq!(classical.as_str(), real_classical);
+        assert!(!classical.is_post_quantum());
+        assert!(classical.is_classical());
+        assert_eq!(
+            classical.require_post_quantum(),
+            Err(AgeRecipientError::ClassicalDisallowed)
+        );
+        assert_eq!(
+            AgeRecipient::try_new_pq(real_classical),
+            Err(AgeRecipientError::ClassicalDisallowed)
+        );
+
+        // Deterministic valid 1216-byte hybrid PQ recipient (`age1pq1...`, 1959 chars)
+        let pq_str = test_pq_age_recipient(0x42);
+        assert_eq!(pq_str.len(), 1959);
+        let pq = AgeRecipient::try_new_pq(&pq_str)?;
+        assert!(pq.is_post_quantum());
+        assert!(!pq.is_classical());
+        assert!(pq.require_post_quantum().is_ok());
+
+        // Corrupt checksum by flipping one character in the PQ recipient
+        let mut bad_pq = pq_str.clone();
+        bad_pq.pop();
+        bad_pq.push(if pq_str.ends_with('q') { 'p' } else { 'q' });
+        assert_eq!(
+            AgeRecipient::try_new(&bad_pq),
+            Err(AgeRecipientError::InvalidRecipient)
+        );
+
+        // Reject secret keys (both PQ and classical, any casing)
+        assert_eq!(
+            AgeRecipient::try_new("AGE-SECRET-KEY-PQ-1QQQQQQQQQQQQ"),
+            Err(AgeRecipientError::SecretKeyInConfig)
+        );
+        assert_eq!(
+            AgeRecipient::try_new("age-secret-key-1qqqqqqqqqqqq"),
+            Err(AgeRecipientError::SecretKeyInConfig)
+        );
+        assert_eq!(AgeRecipient::try_new("   "), Err(AgeRecipientError::Empty));
+        assert_eq!(
+            AgeRecipient::try_new("Паспорт1234567890"),
+            Err(AgeRecipientError::InvalidRecipient)
+        );
+        assert_eq!(
+            AgeRecipient::try_new(real_classical.to_ascii_uppercase()),
+            Err(AgeRecipientError::InvalidRecipient)
+        );
+        // Wrong payload length for HRP
+        let bad_len_pq = test_encode_bech32("age1pq", &[0u8; 32]);
+        assert_eq!(
+            AgeRecipient::try_new(&bad_len_pq),
+            Err(AgeRecipientError::InvalidRecipient)
+        );
         Ok(())
     }
 }

@@ -359,12 +359,22 @@ pub enum ParsedRange {
 }
 
 /// Parse a single HTTP `Range: bytes=...` header against `total_size`.
-/// Multi-range headers (`bytes=0-1, 4-5`) return `ParsedRange::None` so the server responds
-/// cleanly with `200 OK` (RFC 9110 Section 14.2 permits ignoring unsupported multi-ranges).
+/// - Multi-range headers (`bytes=0-1, 4-5`) return `ParsedRange::None` so the server responds
+///   cleanly with `200 OK` (RFC 9110 Section 14.2 permits ignoring unsupported multi-ranges).
+/// - Any incoming `If-Range` header is treated as non-matching (returning `ParsedRange::None`)
+///   because download routes intentionally omit strong `ETag`/`Last-Modified` validators
+///   (`Cache-Control: private, no-store`, RFC 9110 Section 13.1.5).
+/// - On a 0-byte resource, explicit ranges (`bytes=0-0`) and zero suffix (`bytes=-0`) are
+///   `Unsatisfiable` (`416`), while a nonzero suffix range (`bytes=-100`) selects the entire
+///   empty representation per RFC 9110 Section 14.1.2 and returns `ParsedRange::None` so the
+///   server serves an authenticated empty `200 OK` (RFC 9110 Section 14.2).
 pub fn parse_byte_range(headers: &HeaderMap, total_size: u64) -> ParsedRange {
     let Some(raw) = headers.get(header::RANGE) else {
         return ParsedRange::None;
     };
+    if headers.contains_key(header::IF_RANGE) {
+        return ParsedRange::None;
+    }
     let Ok(spec) = raw.to_str() else {
         return ParsedRange::Unsatisfiable;
     };
@@ -374,9 +384,6 @@ pub fn parse_byte_range(headers: &HeaderMap, total_size: u64) -> ParsedRange {
     let rest = rest.trim();
     if rest.contains(',') {
         return ParsedRange::None;
-    }
-    if total_size == 0 {
-        return ParsedRange::Unsatisfiable;
     }
     let Some((start_s, end_s)) = rest.split_once('-') else {
         return ParsedRange::Unsatisfiable;
@@ -392,11 +399,19 @@ pub fn parse_byte_range(headers: &HeaderMap, total_size: u64) -> ParsedRange {
         if suffix == 0 {
             return ParsedRange::Unsatisfiable;
         }
+        if total_size == 0 {
+            // Nonzero suffix range on 0-byte resource: ignore range and serve empty 200 OK.
+            return ParsedRange::None;
+        }
         let start = total_size.saturating_sub(suffix);
         return ParsedRange::Satisfiable {
             start,
             end_inclusive: total_size - 1,
         };
+    }
+
+    if total_size == 0 {
+        return ParsedRange::Unsatisfiable;
     }
 
     let Ok(start) = start_s.parse::<u64>() else {
@@ -599,7 +614,9 @@ mod tests {
     #[case::out_of_bounds(Some("bytes=100-110"), 100, ParsedRange::Unsatisfiable)]
     #[case::reversed_bounds(Some("bytes=50-10"), 100, ParsedRange::Unsatisfiable)]
     #[case::zero_suffix(Some("bytes=-0"), 100, ParsedRange::Unsatisfiable)]
-    #[case::empty_file(Some("bytes=0-0"), 0, ParsedRange::Unsatisfiable)]
+    #[case::empty_file_explicit(Some("bytes=0-0"), 0, ParsedRange::Unsatisfiable)]
+    #[case::empty_file_zero_suffix(Some("bytes=-0"), 0, ParsedRange::Unsatisfiable)]
+    #[case::empty_file_nonzero_suffix(Some("bytes=-100"), 0, ParsedRange::None)]
     #[case::multi_range_ignored(Some("bytes=0-1, 4-5"), 100, ParsedRange::None)]
     #[case::non_bytes_unit_ignored(Some("items=0-5"), 100, ParsedRange::None)]
     fn parse_byte_range_cases(
@@ -612,6 +629,14 @@ mod tests {
             h.insert(header::RANGE, HeaderValue::from_static(val));
         }
         assert_eq!(parse_byte_range(&h, total_len), expected);
+    }
+
+    #[test]
+    fn parse_byte_range_ignores_range_when_if_range_present() {
+        let mut h = HeaderMap::new();
+        h.insert(header::RANGE, HeaderValue::from_static("bytes=0-10"));
+        h.insert(header::IF_RANGE, HeaderValue::from_static("\"etag-1\""));
+        assert_eq!(parse_byte_range(&h, 100), ParsedRange::None);
     }
 
     #[rstest]

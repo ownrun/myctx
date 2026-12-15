@@ -843,6 +843,7 @@ rauthy_internal_url = "http://127.0.0.1:8085"
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         let config = Arc::new(Config::from_toml_and_secrets(toml, secrets)?);
         let main_pool =
@@ -897,6 +898,7 @@ enabled = true
             oidc_client_secret_paths: Default::default(),
             sources_key: Some(SecretString::from("a5".repeat(32))),
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         let cfg_no_secrets = Arc::new(Config::from_toml_and_secrets(
             &toml_no_secrets,

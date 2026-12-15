@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use lifecontext_core::config::FilesConfig;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::{AppError, McpErrorCode};
-use lifecontext_core::types::{AuthUser, BlobStore, FileLinkInfo, FileStorageKind};
+use lifecontext_core::types::{AuthUser, BlobRef, BlobStore, FileLinkInfo, FileStorageKind};
 use serde::Serialize;
 use sqlx::Row;
 use uuid::Uuid;
@@ -31,8 +31,15 @@ pub struct UploadTargetInfo {
 
 /// Staged file payload ready to be committed into `vault.files`.
 pub enum StagedUpload {
-    Blob { sha256_hex: String, size_bytes: u64 },
-    Inline { bytes: Vec<u8>, size_bytes: u64 },
+    Blob {
+        blob_ref: BlobRef,
+        sha256_hex: String,
+        size_bytes: u64,
+    },
+    Inline {
+        bytes: Vec<u8>,
+        size_bytes: u64,
+    },
 }
 
 /// Input parameters for a direct in-memory MCP file upload (`upload_file` tool).
@@ -305,10 +312,14 @@ pub async fn commit_staged_upload(
 
     match staged {
         StagedUpload::Blob {
+            blob_ref,
             sha256_hex,
             size_bytes,
         } => {
-            let uri = format!("blob:sha256/{sha256_hex}");
+            let uri = blob_ref.to_uri();
+            let external_size_i64 = i64::try_from(size_bytes).map_err(|_| {
+                AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".to_string())
+            })?;
             pools
                 .with_user_tx(write_ctx, move |tx| {
                     Box::pin(async move {
@@ -335,8 +346,8 @@ pub async fn commit_staged_upload(
                         }
 
                         let row = sqlx::query(
-                            "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, checksum)
-                             VALUES ($1, $2, $3, $4, $5, $6)
+                            "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, external_size_bytes, checksum)
+                             VALUES ($1, $2, $3, $4, $5, $6, $7)
                              RETURNING id, filename, description, mime_type, external_uri, checksum, created_by, created_at",
                         )
                         .bind(item_id)
@@ -344,6 +355,7 @@ pub async fn commit_staged_upload(
                         .bind(&description)
                         .bind(&mime_type)
                         .bind(&uri)
+                        .bind(external_size_i64)
                         .bind(&sha256_hex)
                         .fetch_one(&mut **tx)
                         .await
@@ -515,6 +527,7 @@ pub async fn store_direct_upload(
             .put(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
             .await?;
         StagedUpload::Blob {
+            blob_ref: put.blob_ref,
             sha256_hex: put.sha256_hex,
             size_bytes: put.size_bytes,
         }
@@ -568,7 +581,7 @@ mod tests {
 
     type DummyUploadEnv = (
         DbPools,
-        Arc<dyn BlobStore>,
+        Arc<LocalFsBlobStore>,
         FilesConfig,
         AuthUser,
         std::path::PathBuf,
@@ -593,7 +606,7 @@ mod tests {
             .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
         let root = std::env::temp_dir().join(format!("lifecontext-upload-test-{}", Uuid::now_v7()));
-        let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(root.clone())?);
+        let blobs = Arc::new(LocalFsBlobStore::open(root.clone())?);
         let toml = format!(
             r#"
 [server]
@@ -630,6 +643,7 @@ max_direct_upload_bytes = 1024
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         let files_config = Config::from_toml_and_secrets(&toml, secrets)?.files;
         let auth = AuthUser {
@@ -646,7 +660,8 @@ max_direct_upload_bytes = 1024
     #[tokio::test]
     async fn store_direct_upload_validates_inputs_before_touching_db_or_blobs() -> anyhow::Result<()>
     {
-        let (pools, blobs, cfg, auth, root) = dummy_env()?;
+        let (pools, local_blobs, cfg, auth, root) = dummy_env()?;
+        let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
         // 1. Empty bytes -> 400 BadRequest
         let err = store_direct_upload(
@@ -737,7 +752,7 @@ max_direct_upload_bytes = 1024
         assert!(matches!(err, AppError::BadRequest(_)));
 
         // Confirm zero blobs were written to disk
-        assert!(blobs.list_all().await?.is_empty());
+        assert!(local_blobs.list_all_local().await?.is_empty());
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }

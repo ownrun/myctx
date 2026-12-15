@@ -23,8 +23,8 @@ use lifecontext_core::domain::{
 };
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::{
-    AuthUser, BlobStore, CapabilityStore, FileLinkInfo, FileStorageKind, MintUploadRequest,
-    UploadTarget, parse_blob_sha256_uri,
+    AuthUser, BlobRef, BlobStore, CapabilityStore, FileLinkInfo, FileStorageKind,
+    MintUploadRequest, UploadTarget,
 };
 use lifecontext_files::{DirectUploadRequest, store_direct_upload};
 use lifecontext_sources::store::{
@@ -648,13 +648,14 @@ pub async fn get_item(
     )
     .await?;
 
-    // Resolve Tier-2 blob sizes from disk outside the DB transaction.
+    // Resolve blob sizes from persisted metadata first (zero S3 calls); fall back to stat only for legacy rows.
     let mut files = Vec::with_capacity(rec.files.len());
     for rf in rec.files {
         let storage = classify_file_storage(rf.has_data, rf.external_uri.as_deref());
         let size_bytes = resolve_file_size(
             deps.blobs.as_ref(),
             rf.size_bytes,
+            rf.external_size_bytes,
             rf.external_uri.as_deref(),
         )
         .await;
@@ -1699,6 +1700,7 @@ pub async fn get_file(
     let size_bytes = resolve_file_size(
         deps.blobs.as_ref(),
         meta.raw.size_bytes,
+        meta.raw.external_size_bytes,
         meta.raw.external_uri.as_deref(),
     )
     .await;
@@ -1731,13 +1733,22 @@ pub async fn get_file(
         } else {
             let bytes_opt: Option<Vec<u8>> = match storage {
                 FileStorageKind::Blob => {
-                    if let Some(hex) = meta
-                        .raw
-                        .external_uri
-                        .as_deref()
-                        .and_then(parse_blob_sha256_uri)
+                    if let Some(blob_ref) =
+                        meta.raw.external_uri.as_deref().and_then(BlobRef::parse)
                     {
-                        let range = deps.blobs.open_range(hex, 0, None).await?;
+                        let persisted_size = meta
+                            .raw
+                            .external_size_bytes
+                            .and_then(|v| u64::try_from(v).ok());
+                        let expected_sha256 = if meta.raw.checksum.trim().is_empty() {
+                            None
+                        } else {
+                            Some(meta.raw.checksum.as_str())
+                        };
+                        let range = deps
+                            .blobs
+                            .open_verified_full(&blob_ref, persisted_size, expected_sha256)
+                            .await?;
                         if range.total_size > max_bytes as u64 {
                             skipped_reason = Some("exceeds_inline_image_limit");
                             None

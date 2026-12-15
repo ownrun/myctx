@@ -1,17 +1,24 @@
 use std::fs;
 use std::io::Read as _;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{ArgAction, Args, Parser, Subcommand};
+use lifecontext::blobs_cli::{
+    RecoverBlobOfflineOptions, VerifyBlobsOptions, lookup_optional_identities_from_env,
+    run_keys_init, run_keys_rewrap, run_recover_blob_offline, run_verify_blobs,
+};
 use lifecontext::config::{
     Config, DbRole, RuntimeSecrets, normalize_database_url, resolve_config_path,
 };
 use lifecontext::db::DbPools;
 use lifecontext::doctor::run_doctor;
-use lifecontext::files::{FilesState, InMemoryCapabilityStore, LocalFsBlobStore, run_gc_blobs};
+use lifecontext::files::{
+    FilesState, InMemoryCapabilityStore, ParsedIdentities, S3BlobStore, StoreRegistry, run_gc_blobs,
+};
 use lifecontext::oauth::{OAuthState, revoke_all_tokens, revoke_user_tokens};
 use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::sources::store::{
@@ -23,7 +30,7 @@ use lifecontext::sources::{
     SourceConfig, SourceDraftStore, SourceSyncEngine, SourcesState, SyncMode,
 };
 use lifecontext::types::{BlobStore, CapabilityStore};
-use lifecontext::validated::UserId;
+use lifecontext::validated::{BlobId, StoreId, StoreName, UserId};
 use lifecontext::{BootstrapArgs, DatabaseUrlArg, RevertArgs, UsersArgs};
 use secrecy::SecretString;
 use sqlx::Row as _;
@@ -70,12 +77,108 @@ enum Command {
         #[arg(long, env = "LIFECONTEXT_BIND_ADDR")]
         addr: Option<SocketAddr>,
     },
-    /// Run 5-point startup diagnostics (config, Postgres RLS, blob_dir, OIDC JWKS, OAuth broker)
+    /// Run 5-point startup diagnostics (config, Postgres RLS, blob stores, OIDC JWKS, OAuth broker)
     Doctor,
+    /// Manage encrypted S3 store generation keys (`init`, `rewrap`)
+    Keys(KeysArgs),
+    /// Verify encrypted S3 blobs referenced in vault.files (must run as DB owner `context`)
+    VerifyBlobs(VerifyBlobsArgs),
+    /// Standalone offline LCB2 blob decryptor (zero Postgres, zero S3, zero config.toml)
+    RecoverBlob(RecoverBlobArgs),
     /// Run a one-shot incremental sync of enabled email sources
     SyncSources(SyncSourcesArgs),
     /// Create or update an encrypted IMAP email source for a user (password read strictly from stdin)
     UpsertSource(UpsertSourceArgs),
+}
+
+#[derive(Args)]
+struct KeysArgs {
+    /// Configured S3 store name from `[files.stores.<name>]`
+    #[arg(long)]
+    store: String,
+    #[command(subcommand)]
+    action: KeysAction,
+}
+
+#[derive(Subcommand)]
+enum KeysAction {
+    /// Initialize generation 1 in bootstrap mode, upload keys/gen-1.age with If-None-Match: *, and print TOML snippet
+    Init {
+        /// Optional age private identity file (owner-only) for round-trip decryption verification
+        #[arg(long)]
+        identity: Option<PathBuf>,
+        /// Allow minting a fresh store_id even when config.toml already configures store_id or generations
+        #[arg(long)]
+        force: bool,
+    },
+    /// Re-wrap generation key(s) to current PQ recipients using strict If-Match CAS
+    Rewrap(KeysRewrapArgs),
+}
+
+#[derive(Args)]
+struct KeysRewrapArgs {
+    #[command(flatten)]
+    target: KeysRewrapTarget,
+    /// Override age private identity file (owner-only permissions; ignores env identities)
+    #[arg(long)]
+    identity: Option<PathBuf>,
+    /// Skip pre-PUT round-trip decryption check against loaded identities (escape hatch when rotating a separate offline key)
+    #[arg(long)]
+    skip_roundtrip_check: bool,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct KeysRewrapTarget {
+    /// Re-wrap a single generation ID
+    #[arg(long = "gen")]
+    gen_id: Option<u32>,
+    /// Re-wrap every generation listed in `[files.stores.<name>.encryption].generations`
+    #[arg(long)]
+    all: bool,
+}
+
+#[derive(Args)]
+struct VerifyBlobsArgs {
+    /// Configured S3 store name from `[files.stores.<name>]`
+    #[arg(long)]
+    store: String,
+    /// Randomly sample N files in vault.files for this store
+    #[arg(long, conflicts_with = "all")]
+    sample: Option<u64>,
+    /// Verify all files in vault.files for this store (default)
+    #[arg(long, conflicts_with = "sample")]
+    all: bool,
+    /// Authenticate only the 160-byte EOF footer without streaming full encrypted payload
+    #[arg(long)]
+    headers_only: bool,
+    /// Fail if any verified blob still uses the specified generation ID
+    #[arg(long)]
+    forbid_gen: Option<u32>,
+    #[command(flatten)]
+    db: DatabaseUrlArg,
+}
+
+#[derive(Args)]
+struct RecoverBlobArgs {
+    /// Path to generation key envelope file (`gen-<N>.age`)
+    #[arg(long, alias = "gen-file")]
+    key_file: PathBuf,
+    /// Path to owner-only age private identity file
+    #[arg(long)]
+    identity: PathBuf,
+    /// Immutable store UUIDv7 (`store_id`)
+    #[arg(long)]
+    store_id: String,
+    /// Blob UUIDv7 (`blob_id`)
+    #[arg(long)]
+    blob_id: String,
+    /// Path to raw encrypted LCB2 blob file
+    #[arg(long)]
+    input: PathBuf,
+    /// Path where verified plaintext will be written
+    #[arg(long)]
+    output: PathBuf,
 }
 
 #[derive(Args)]
@@ -190,6 +293,9 @@ async fn main() -> Result<()> {
         Command::Revoke(args) => cmd_revoke(args).await,
         Command::Healthcheck { addr } => cmd_healthcheck(addr).await,
         Command::Doctor => cmd_doctor().await,
+        Command::Keys(args) => cmd_keys(args).await,
+        Command::VerifyBlobs(args) => cmd_verify_blobs(args).await,
+        Command::RecoverBlob(args) => cmd_recover_blob(args),
         Command::SyncSources(args) => cmd_sync_sources(args).await,
         Command::UpsertSource(args) => cmd_upsert_source(args).await,
     }
@@ -218,7 +324,7 @@ fn init_tracing() {
 async fn cmd_serve() -> Result<()> {
     init_tracing();
 
-    let config = Arc::new(Config::load_from_env_with_keygen(true)?);
+    let mut config = Config::load_from_env_with_keygen(true)?;
     let signing_key = config.verify_runtime_prereqs()?;
     let pools = DbPools::connect(&config).await?;
     let enabled_users = pools.boot_self_check().await?;
@@ -226,8 +332,10 @@ async fn cmd_serve() -> Result<()> {
         pools.verify_ingest_schema().await?;
     }
 
-    let blobs: Arc<dyn BlobStore> =
-        Arc::new(LocalFsBlobStore::open(config.files.blob_dir.clone())?);
+    let blobs: Arc<dyn BlobStore> = Arc::new(StoreRegistry::open_from_config(&config).await?);
+    // Drop and zeroize all raw age private identities immediately after eager boot validation.
+    config.secrets.drop_store_identities();
+    let config = Arc::new(config);
     let caps: Arc<dyn CapabilityStore> =
         Arc::new(InMemoryCapabilityStore::from_config(&config.files));
     let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone(), signing_key)?);
@@ -498,10 +606,139 @@ async fn cmd_doctor() -> Result<()> {
     Ok(())
 }
 
+async fn cmd_keys(args: KeysArgs) -> Result<()> {
+    let store_name = StoreName::parse_strict(&args.store)
+        .map_err(|e| anyhow::anyhow!("invalid --store {:?}: {e}", args.store))?;
+    match args.action {
+        KeysAction::Init { identity, force } => {
+            let bundle = Config::load_for_keys_init(&store_name)?;
+            let verify_identities = if let Some(ref path) = identity {
+                Some(ParsedIdentities::from_file(path, false).with_context(|| {
+                    format!("failed reading --identity file {}", path.display())
+                })?)
+            } else {
+                lookup_optional_identities_from_env(&store_name)?
+            };
+            let outcome = run_keys_init(&bundle, verify_identities.as_ref(), force).await?;
+            drop(verify_identities);
+            let verify_note = if outcome.roundtrip_verified {
+                "round-trip decryption verified"
+            } else {
+                "round-trip decryption skipped (no identity configured yet)"
+            };
+            eprintln!(
+                "Initialized store {:?}: uploaded {} ({} bytes, etag={}, recipients={}, {verify_note}).",
+                outcome.store_name,
+                outcome.object_key,
+                outcome.envelope_bytes,
+                outcome.etag,
+                outcome.recipient_count
+            );
+            eprintln!("Add the following block to config.toml:\n");
+            print!(
+                "{}",
+                outcome.render_toml_snippet(&bundle.store.encryption.recipients)
+            );
+            Ok(())
+        }
+        KeysAction::Rewrap(rewrap_args) => {
+            let bundle = Config::load_s3_store_for_cli(&store_name)?;
+            let target_gen = if rewrap_args.target.all {
+                None
+            } else {
+                rewrap_args.target.gen_id
+            };
+            let outcome = run_keys_rewrap(
+                &bundle,
+                target_gen,
+                rewrap_args.identity.as_deref(),
+                rewrap_args.skip_roundtrip_check,
+            )
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&outcome)?);
+            Ok(())
+        }
+    }
+}
+
+async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
+    let store_name = StoreName::parse_strict(&args.store)
+        .map_err(|e| anyhow::anyhow!("invalid --store {:?}: {e}", args.store))?;
+    let bundle = Config::load_s3_store_for_cli(&store_name)?;
+    let identities = bundle.identities.as_ref().with_context(|| {
+        format!(
+            "missing age private identities for store {:?} (set LIFECONTEXT_STORE_{}_IDENTITIES_FILE or LIFECONTEXT_BLOBS_IDENTITIES_FILE)",
+            bundle.store_name,
+            bundle.store_name.env_suffix()
+        )
+    })?;
+    let s3_store = S3BlobStore::open(
+        bundle.store_name,
+        bundle.store,
+        &bundle.files,
+        &bundle.credentials,
+        identities,
+    )
+    .await?;
+
+    let db_url = lifecontext::resolve_owner_database_url(args.db.database_url.as_deref())?;
+    let pool = lifecontext::connect(&db_url).await?;
+    let report = run_verify_blobs(
+        &s3_store,
+        &pool,
+        VerifyBlobsOptions {
+            sample: args.sample,
+            headers_only: args.headers_only,
+            forbid_gen: args.forbid_gen,
+        },
+    )
+    .await;
+    pool.close().await;
+
+    let report = report?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if report.failed > 0 {
+        bail!(
+            "verify-blobs failed for {} of {} blob(s) in store {:?}",
+            report.failed,
+            report.checked,
+            report.store_name
+        );
+    }
+    Ok(())
+}
+
+fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
+    let store_id = StoreId::parse(&args.store_id)
+        .map_err(|e| anyhow::anyhow!("invalid --store-id {:?}: {e}", args.store_id))?;
+    let blob_id = BlobId::parse(&args.blob_id)
+        .map_err(|e| anyhow::anyhow!("invalid --blob-id {:?}: {e}", args.blob_id))?;
+
+    let info = run_recover_blob_offline(&RecoverBlobOfflineOptions {
+        key_file: args.key_file,
+        identity_file: args.identity,
+        store_id,
+        blob_id,
+        input_path: args.input,
+        output_path: args.output,
+    })?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "store_id": info.store_id.to_string(),
+            "gen_id": info.gen_id,
+            "blob_id": info.blob_id.to_string(),
+            "plaintext_len": info.plaintext_len,
+            "plaintext_sha256": info.plaintext_sha256_hex,
+        })
+    );
+    Ok(())
+}
+
 async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     init_tracing();
 
-    let config = Arc::new(Config::load_from_env()?);
+    let mut config = Config::load_from_env()?;
     let key = config
         .secrets
         .parse_sources_key()?
@@ -511,8 +748,10 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     let _enabled_users = pools.boot_self_check().await?;
     pools.verify_ingest_schema().await?;
 
-    let blobs: Arc<dyn BlobStore> =
-        Arc::new(LocalFsBlobStore::open(config.files.blob_dir.clone())?);
+    let blobs: Arc<dyn BlobStore> = Arc::new(StoreRegistry::open_from_config(&config).await?);
+    // Drop and zeroize all raw age private identities immediately after eager boot validation.
+    config.secrets.drop_store_identities();
+    let config = Arc::new(config);
     let cipher = Arc::new(SourceCipher::new(&key)?);
     let engine = SourceSyncEngine::new(config.clone(), pools.clone(), blobs, cipher);
 
@@ -785,6 +1024,7 @@ fn load_config_without_signing_key(db_url: &str) -> Result<Config> {
         oidc_client_secret_paths: Default::default(),
         sources_key: None,
         sources_key_path: None,
+        store_secrets: Default::default(),
     };
     Config::from_toml_and_secrets(&toml_str, secrets)
 }
@@ -802,6 +1042,7 @@ fn load_bind_addr_from_config() -> Option<SocketAddr> {
         oidc_client_secret_paths: Default::default(),
         sources_key: None,
         sources_key_path: None,
+        store_secrets: Default::default(),
     };
     Config::from_toml_and_secrets(&toml_str, secrets)
         .ok()
@@ -1136,6 +1377,113 @@ mod tests {
                 "1",
                 "--to",
                 "20261214000003",
+            ])
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn phase1_s3_blob_cli_subcommands_parse_and_validate_flags() -> anyhow::Result<()> {
+        for argv in [
+            vec!["lifecontext", "keys", "--store", "myb2", "init"],
+            vec![
+                "lifecontext",
+                "keys",
+                "--store",
+                "myb2",
+                "init",
+                "--identity",
+                "/tmp/id.key",
+            ],
+            vec!["lifecontext", "keys", "--store", "myb2", "rewrap", "--all"],
+            vec![
+                "lifecontext",
+                "keys",
+                "--store",
+                "myb2",
+                "rewrap",
+                "--gen",
+                "1",
+                "--identity",
+                "/tmp/recovery.key",
+            ],
+            vec!["lifecontext", "verify-blobs", "--store", "myb2", "--all"],
+            vec![
+                "lifecontext",
+                "verify-blobs",
+                "--store",
+                "myb2",
+                "--sample",
+                "25",
+                "--headers-only",
+                "--forbid-gen",
+                "1",
+            ],
+            vec![
+                "lifecontext",
+                "recover-blob",
+                "--key-file",
+                "/tmp/gen-1.age",
+                "--identity",
+                "/tmp/recovery.key",
+                "--store-id",
+                "01950a1b-0000-7000-8000-000000000001",
+                "--blob-id",
+                "01950a1b-0000-7000-8000-000000000002",
+                "--input",
+                "/tmp/blob.lcb2",
+                "--output",
+                "/tmp/out.bin",
+            ],
+            vec![
+                "lifecontext",
+                "recover-blob",
+                "--gen-file",
+                "/tmp/gen-1.age",
+                "--identity",
+                "/tmp/recovery.key",
+                "--store-id",
+                "01950a1b-0000-7000-8000-000000000001",
+                "--blob-id",
+                "01950a1b-0000-7000-8000-000000000002",
+                "--input",
+                "/tmp/blob.lcb2",
+                "--output",
+                "/tmp/out.bin",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(&argv).is_ok(),
+                "expected CLI to parse {argv:?}"
+            );
+        }
+
+        // `keys rewrap` requires exactly one of `--gen` or `--all`
+        assert!(Cli::try_parse_from(["lifecontext", "keys", "--store", "myb2", "rewrap"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "lifecontext",
+                "keys",
+                "--store",
+                "myb2",
+                "rewrap",
+                "--gen",
+                "1",
+                "--all"
+            ])
+            .is_err()
+        );
+        // `verify-blobs` rejects conflicting `--sample` + `--all`
+        assert!(
+            Cli::try_parse_from([
+                "lifecontext",
+                "verify-blobs",
+                "--store",
+                "myb2",
+                "--sample",
+                "10",
+                "--all"
             ])
             .is_err()
         );

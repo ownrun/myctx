@@ -123,6 +123,7 @@ blob_dir = "/tmp/lifecontext-test-blobs"
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         Ok(Arc::new(Config::from_toml_and_secrets(toml, secrets)?))
     }
@@ -687,6 +688,7 @@ blob_dir = "/tmp/lifecontext-test-blobs"
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         let cfg = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let state = Arc::new(OAuthState::with_test_users(
@@ -1276,6 +1278,7 @@ blob_dir = "/tmp/lifecontext-test-blobs"
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         let http_cfg = Arc::new(Config::from_toml_and_secrets(http_toml, secrets)?);
         let http_state = OAuthState::with_test_users(http_cfg, lazy_pools()?, key, test_users()?)?;
@@ -1448,6 +1451,7 @@ blob_dir = "/tmp/lifecontext-test-blobs"
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         let cfg = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let state = Arc::new(OAuthState::with_test_users(
@@ -2159,6 +2163,7 @@ display_name = "Pocket ID"
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         Ok((
             Arc::new(Config::from_toml_and_secrets(&toml, secrets)?),
@@ -3296,6 +3301,7 @@ blob_dir = "/tmp/lifecontext-test-blobs"
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         let cfg = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
 

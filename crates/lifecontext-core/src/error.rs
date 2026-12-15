@@ -6,12 +6,14 @@ use serde_json::Value;
 use sqlx::postgres::PgDatabaseError;
 
 use crate::validated::{
-    AllowedEmailError, AuditReasonError, BootstrapTtlMinutesError, CircleNameError,
-    DisplayNameError, EmailDomainError, ExternalKeyError, ImapFolderError, InviteTtlHoursError,
-    InviteTtlSecondsError, LinkRelationError, McpAuditReasonError, OidcIssuerError,
-    OidcProviderIdError, OidcSubjectError, Sha256HexError, ShortDescriptionError, SourceNameError,
-    SpaceNameError, StoredOidcIssuerError, TagError, UploadFilenameError, UserIdError,
-    UsernameError, ValidationError,
+    AgeRecipientError, AllowedEmailError, AuditReasonError, BlobIdError, BootstrapTtlMinutesError,
+    CircleNameError, DisplayNameError, EmailDomainError, ExternalKeyError,
+    GenerationCommitmentError, ImapFolderError, InviteTtlHoursError, InviteTtlSecondsError,
+    LinkRelationError, McpAuditReasonError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
+    S3BucketError, S3PrefixError, S3RegionError, Sha256HexError, ShortDescriptionError,
+    SourceNameError, SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError,
+    StoredOidcIssuerError, TagError, UploadFilenameError, UserIdError, UsernameError,
+    ValidationError,
 };
 
 /// Machine-readable error codes returned inside MCP tool error JSON payloads.
@@ -473,6 +475,15 @@ impl_from_validation_error!(
     OidcProviderIdError,
     EmailDomainError,
     AllowedEmailError,
+    StoreNameError,
+    BlobIdError,
+    StoreIdError,
+    StoreBlobUriError,
+    S3BucketError,
+    S3PrefixError,
+    S3RegionError,
+    GenerationCommitmentError,
+    AgeRecipientError,
 );
 
 impl IntoResponse for AppError {

@@ -9,7 +9,7 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::error::{AppError, McpErrorCode};
-use crate::types::{BlobStore, FileStorageKind, parse_blob_sha256_uri};
+use crate::types::{BlobRef, BlobStore, FileStorageKind, is_managed_blob_uri};
 
 /// Ordering strategy for member lists (`circle_members` and `item_members`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,8 @@ pub struct RawFileRow {
     pub mime_type: String,
     pub external_uri: Option<String>,
     pub has_data: bool,
-    pub size_bytes: Option<i32>,
+    pub size_bytes: Option<i64>,
+    pub external_size_bytes: Option<i64>,
     pub checksum: String,
     pub created_by: String,
     pub created_at: DateTime<Utc>,
@@ -190,7 +191,7 @@ pub fn access_level_str(level: i16) -> &'static str {
 }
 
 pub fn classify_file_storage(has_data: bool, external_uri: Option<&str>) -> FileStorageKind {
-    if external_uri.and_then(parse_blob_sha256_uri).is_some() {
+    if external_uri.is_some_and(is_managed_blob_uri) {
         FileStorageKind::Blob
     } else if has_data {
         FileStorageKind::Inline
@@ -201,16 +202,17 @@ pub fn classify_file_storage(has_data: bool, external_uri: Option<&str>) -> File
 
 pub async fn resolve_file_size(
     blobs: &dyn BlobStore,
-    sql_size_bytes: Option<i32>,
+    sql_size_bytes: Option<i64>,
+    external_size_bytes: Option<i64>,
     external_uri: Option<&str>,
 ) -> Option<u64> {
-    if let Some(sz) = sql_size_bytes
+    if let Some(sz) = sql_size_bytes.or(external_size_bytes)
         && sz >= 0
     {
         return Some(sz as u64);
     }
-    if let Some(hex) = external_uri.and_then(parse_blob_sha256_uri)
-        && let Ok(Some(meta)) = blobs.stat(hex).await
+    if let Some(blob_ref) = external_uri.and_then(BlobRef::parse)
+        && let Ok(Some(meta)) = blobs.stat(&blob_ref).await
     {
         return Some(meta.size_bytes);
     }
@@ -488,6 +490,7 @@ fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> RawFileRow {
         external_uri: r.get("external_uri"),
         has_data: r.get("has_data"),
         size_bytes: r.get("size_bytes"),
+        external_size_bytes: r.get("external_size_bytes"),
         checksum: r.get("checksum"),
         created_by: r.get("created_by"),
         created_at: r.get("created_at"),
@@ -505,7 +508,8 @@ pub async fn load_item_files(
         ($order:literal) => {
             concat!(
                 "SELECT id, item_id, filename, description, mime_type, external_uri,
-                        has_data, size_bytes, checksum, created_by, created_at
+                        has_data, size_bytes::BIGINT AS size_bytes, external_size_bytes,
+                        checksum, created_by, created_at
                  FROM vault.active_files
                  WHERE item_id = $1::uuid
                  ORDER BY ",
@@ -546,7 +550,8 @@ pub async fn load_active_file_meta(
            f.id, f.item_id, i.space, i.title AS item_title,
            (i.archived_at IS NOT NULL) AS item_archived,
            f.filename, f.description, f.mime_type, f.external_uri,
-           f.has_data, f.size_bytes, f.checksum, f.created_by, f.created_at
+           f.has_data, f.size_bytes::BIGINT AS size_bytes, f.external_size_bytes,
+           f.checksum, f.created_by, f.created_at
          FROM vault.active_files f
          JOIN context.items i ON i.id = f.item_id
          WHERE f.id = $1::uuid",
@@ -623,6 +628,29 @@ mod tests {
                 .error
                 .message
                 .contains("get_item(include_archived=true)")
+        );
+    }
+
+    #[test]
+    fn classify_file_storage_recognizes_local_and_store_blobs() {
+        let sha_uri = format!("blob:sha256/{}", "a".repeat(64));
+        let store_uri = format!("store:myb2/v1/{}", Uuid::now_v7());
+        assert_eq!(
+            classify_file_storage(false, Some(&sha_uri)),
+            FileStorageKind::Blob
+        );
+        assert_eq!(
+            classify_file_storage(false, Some(&store_uri)),
+            FileStorageKind::Blob
+        );
+        assert_eq!(
+            classify_file_storage(false, Some("store:malformed/bad")),
+            FileStorageKind::External
+        );
+        assert_eq!(classify_file_storage(true, None), FileStorageKind::Inline);
+        assert_eq!(
+            classify_file_storage(false, Some("paperless:doc/42")),
+            FileStorageKind::External
         );
     }
 }

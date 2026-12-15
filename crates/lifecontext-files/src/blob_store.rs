@@ -7,9 +7,12 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result};
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::{
-    BlobEntry, BlobMeta, BlobPutResult, BlobRangeStream, BlobStore, BoxFuture, is_valid_sha256_hex,
+    BlobDeleteBatchResult, BlobEntry, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
+    BlobRangeStream, BlobRef, BlobStore, BlobStoreAdmin, BoxFuture, is_valid_sha256_hex,
 };
+use lifecontext_core::validated::Sha256Hex;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
@@ -79,6 +82,24 @@ impl LocalFsBlobStore {
             .join(&sha256_hex[0..2])
             .join(&sha256_hex[2..4])
             .join(sha256_hex))
+    }
+
+    fn extract_local_sha256(blob_ref: &BlobRef) -> Result<&str, AppError> {
+        match blob_ref {
+            BlobRef::LocalSha256(sha) => Ok(sha.as_str()),
+            BlobRef::StoreV1 { store, .. } => Err(AppError::BadRequest(format!(
+                "Remote store blob reference ({store}) cannot be served by LocalFsBlobStore."
+            ))),
+        }
+    }
+
+    /// Enumerate all local blobs on disk (helper retained for local filesystem tooling/tests).
+    pub async fn list_all_local(&self) -> Result<Vec<BlobEntry>, AppError> {
+        let sha_root = self.sha256_dir();
+        let entries = tokio::task::spawn_blocking(move || scan_blobs_sync(&sha_root))
+            .await
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))??;
+        Ok(entries)
     }
 }
 
@@ -161,6 +182,10 @@ impl BlobStore for LocalFsBlobStore {
 
             let digest = hasher.finalize();
             let sha256_hex = encode_hex_lower(&digest);
+            let sha_validated = Sha256Hex::try_new(&sha256_hex).map_err(|e| {
+                AppError::Internal(anyhow::anyhow!("invalid computed sha256 hex: {e}"))
+            })?;
+            let blob_ref = BlobRef::LocalSha256(sha_validated);
             let final_path = self.blob_path(&sha256_hex)?;
 
             let level1 = self.sha256_dir().join(&sha256_hex[0..2]);
@@ -187,8 +212,10 @@ impl BlobStore for LocalFsBlobStore {
                     tmp_guard.disarm();
                     sync_dir_async(level2).await?;
                     return Ok(BlobPutResult {
+                        blob_ref,
                         sha256_hex,
                         size_bytes: total_bytes,
+                        stored_size_bytes: None,
                     });
                 }
                 Err(e) => Err(AppError::Io(e)),
@@ -199,21 +226,35 @@ impl BlobStore for LocalFsBlobStore {
             publish_res?;
 
             Ok(BlobPutResult {
+                blob_ref,
                 sha256_hex,
                 size_bytes: total_bytes,
+                stored_size_bytes: None,
             })
         })
     }
 
     fn open_range(
         &self,
-        sha256_hex: &str,
+        blob_ref: &BlobRef,
         start: u64,
         end_inclusive: Option<u64>,
+        expected_external_size: Option<u64>,
+        expected_sha256: Option<&str>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, AppError>> {
-        let sha256_hex = sha256_hex.to_string();
+        let blob_ref = blob_ref.clone();
+        let expected_sha256 = expected_sha256.map(str::to_string);
         Box::pin(async move {
-            let path = self.blob_path(&sha256_hex)?;
+            let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
+            if let Some(ref exp_sha) = expected_sha256
+                && (!is_valid_sha256_hex(exp_sha)
+                    || !bool::from(sha256_hex.as_bytes().ct_eq(exp_sha.as_bytes())))
+            {
+                return Err(AppError::Internal(anyhow::anyhow!(
+                    "local blob digest does not match expected checksum"
+                )));
+            }
+            let path = self.blob_path(sha256_hex)?;
 
             // Reject symlinks before open (defense-in-depth alongside O_NOFOLLOW)
             let sym_meta = match tokio::fs::symlink_metadata(&path).await {
@@ -250,9 +291,16 @@ impl BlobStore for LocalFsBlobStore {
                 ));
             }
             let total_size = meta.len();
+            if let Some(exp_size) = expected_external_size
+                && total_size != exp_size
+            {
+                return Err(AppError::Internal(anyhow::anyhow!(
+                    "local blob size {total_size} does not match expected_external_size {exp_size}"
+                )));
+            }
 
             if total_size == 0 {
-                if start != 0 {
+                if start != 0 || end_inclusive.is_some() {
                     return Err(AppError::BadRequest("Invalid byte range.".to_string()));
                 }
                 return Ok(BlobRangeStream {
@@ -289,10 +337,11 @@ impl BlobStore for LocalFsBlobStore {
         })
     }
 
-    fn stat(&self, sha256_hex: &str) -> BoxFuture<'_, Result<Option<BlobMeta>, AppError>> {
-        let sha256_hex = sha256_hex.to_string();
+    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, AppError>> {
+        let blob_ref = blob_ref.clone();
         Box::pin(async move {
-            let path = self.blob_path(&sha256_hex)?;
+            let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
+            let path = self.blob_path(sha256_hex)?;
             let meta = match tokio::fs::symlink_metadata(&path).await {
                 Ok(m) => m,
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -311,25 +360,87 @@ impl BlobStore for LocalFsBlobStore {
         })
     }
 
-    fn list_all(&self) -> BoxFuture<'_, Result<Vec<BlobEntry>, AppError>> {
-        let sha_root = self.sha256_dir();
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, AppError>> {
+        let blob_ref = blob_ref.clone();
         Box::pin(async move {
-            let entries = tokio::task::spawn_blocking(move || scan_blobs_sync(&sha_root))
-                .await
-                .map_err(|e| AppError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))??;
-            Ok(entries)
-        })
-    }
-
-    fn delete(&self, sha256_hex: &str) -> BoxFuture<'_, Result<bool, AppError>> {
-        let sha256_hex = sha256_hex.to_string();
-        Box::pin(async move {
-            let path = self.blob_path(&sha256_hex)?;
+            let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
+            let path = self.blob_path(sha256_hex)?;
             match tokio::fs::remove_file(&path).await {
                 Ok(()) => Ok(true),
                 Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
                 Err(e) => Err(AppError::Io(e)),
             }
+        })
+    }
+}
+
+impl BlobStoreAdmin for LocalFsBlobStore {
+    fn list_page(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<BlobListPage, AppError>> {
+        let sha_root = self.sha256_dir();
+        let cursor = cursor.map(str::to_string);
+        let limit = limit.max(1);
+        Box::pin(async move {
+            let mut all = tokio::task::spawn_blocking(move || scan_blobs_sync(&sha_root))
+                .await
+                .map_err(|e| AppError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))??;
+            all.sort_by(|a, b| a.sha256_hex.cmp(&b.sha256_hex));
+
+            let filtered: Vec<BlobEntry> = match cursor {
+                Some(ref after) => all
+                    .into_iter()
+                    .filter(|e| e.sha256_hex.as_str() > after.as_str())
+                    .collect(),
+                None => all,
+            };
+
+            let has_more = filtered.len() > limit;
+            let page_items = filtered.into_iter().take(limit);
+            let mut entries = Vec::new();
+            let mut last_hex = None;
+            for item in page_items {
+                let Ok(sha) = Sha256Hex::try_new(&item.sha256_hex) else {
+                    continue;
+                };
+                let key = format!(
+                    "sha256/{}/{}/{}",
+                    &item.sha256_hex[0..2],
+                    &item.sha256_hex[2..4],
+                    item.sha256_hex
+                );
+                last_hex = Some(item.sha256_hex);
+                entries.push(BlobListEntry {
+                    blob_ref: BlobRef::LocalSha256(sha),
+                    key,
+                    size_bytes: item.size_bytes,
+                    modified_at: item.modified_at,
+                });
+            }
+
+            Ok(BlobListPage {
+                entries,
+                next_cursor: if has_more { last_hex } else { None },
+            })
+        })
+    }
+
+    fn delete_batch(
+        &self,
+        blobs: &[BlobRef],
+    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>> {
+        let blobs = blobs.to_vec();
+        Box::pin(async move {
+            let mut out = BlobDeleteBatchResult::default();
+            for bref in blobs {
+                match self.delete(&bref).await {
+                    Ok(_) => out.deleted.push(bref),
+                    Err(err) => out.failed.push((bref, err.to_string())),
+                }
+            }
+            Ok(out)
         })
     }
 }
@@ -514,27 +625,36 @@ mod tests {
 
         // Stat matches size
         let meta = store
-            .stat(&res1.sha256_hex)
+            .stat(&res1.blob_ref)
             .await?
             .context("stored blob must exist")?;
         assert_eq!(meta.size_bytes, payload.len() as u64);
 
         // Full read & byte range read
-        let mut range = store.open_range(&res1.sha256_hex, 5, Some(14)).await?;
+        let mut range = store
+            .open_range(
+                &res1.blob_ref,
+                5,
+                Some(14),
+                Some(res1.size_bytes),
+                Some(&res1.sha256_hex),
+            )
+            .await?;
         assert_eq!(range.total_size, payload.len() as u64);
         assert_eq!(range.content_length, 10);
         let mut slice = Vec::new();
         range.reader.read_to_end(&mut slice).await?;
         assert_eq!(&slice, &payload[5..=14]);
 
-        // List & delete
-        let listed = store.list_all().await?;
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].sha256_hex, res1.sha256_hex);
+        // List page & delete
+        let page = store.list_page(None, 10).await?;
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].blob_ref, res1.blob_ref);
+        assert!(page.next_cursor.is_none());
 
-        assert!(store.delete(&res1.sha256_hex).await?);
-        assert!(!store.delete(&res1.sha256_hex).await?);
-        assert!(store.stat(&res1.sha256_hex).await?.is_none());
+        assert!(store.delete(&res1.blob_ref).await?);
+        assert!(!store.delete(&res1.blob_ref).await?);
+        assert!(store.stat(&res1.blob_ref).await?.is_none());
 
         let _ = fs::remove_dir_all(&root);
         Ok(())
@@ -566,13 +686,11 @@ mod tests {
         let root = temp_root("security");
         let store = LocalFsBlobStore::open(root.clone())?;
 
-        // Path traversal / invalid hex rejected
+        // Path traversal / invalid hex rejected at BlobRef parse & blob_path boundary
+        assert!(BlobRef::parse("blob:sha256/../../etc/passwd").is_none());
+        assert!(BlobRef::parse(&format!("blob:sha256/{}", "A".repeat(64))).is_none());
         assert!(matches!(
-            store.open_range("../../etc/passwd", 0, None).await,
-            Err(AppError::BadRequest(_))
-        ));
-        assert!(matches!(
-            store.stat(&"A".repeat(64)).await,
+            store.blob_path("../../etc/passwd"),
             Err(AppError::BadRequest(_))
         ));
 
@@ -582,20 +700,21 @@ mod tests {
             let target = root.join("outside.txt");
             fs::write(&target, b"secret")?;
             let fake_hex = "a".repeat(64);
+            let fake_ref = BlobRef::LocalSha256(Sha256Hex::try_new(&fake_hex)?);
             let shard = root.join("sha256").join("aa").join("aa");
             fs::create_dir_all(&shard)?;
             std::os::unix::fs::symlink(&target, shard.join(&fake_hex))?;
 
             assert!(matches!(
-                store.stat(&fake_hex).await,
+                store.stat(&fake_ref).await,
                 Err(AppError::Forbidden(_))
             ));
             assert!(matches!(
-                store.open_range(&fake_hex, 0, None).await,
+                store.open_range(&fake_ref, 0, None, None, None).await,
                 Err(AppError::Forbidden(_))
             ));
-            // list_all skips symlinks
-            assert!(store.list_all().await?.is_empty());
+            // list_page skips symlinks
+            assert!(store.list_page(None, 100).await?.entries.is_empty());
         }
 
         let _ = fs::remove_dir_all(&root);

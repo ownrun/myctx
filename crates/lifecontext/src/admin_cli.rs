@@ -386,6 +386,17 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
     let url = normalize_database_url(database_url);
     PgPoolOptions::new()
         .max_connections(4)
+        // Pin `public` ahead of `"$user"` (`context`) so sqlx's unqualified `_sqlx_migrations`
+        // always resolves to `public._sqlx_migrations` and never creates a shadowing
+        // `context._sqlx_migrations` once schema `context` exists.
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET search_path = public, context")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
         .connect(&url)
         .await
         .context("failed to connect to PostgreSQL")
@@ -423,7 +434,7 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
     .await?;
 
     let applied: HashMap<i64, bool> = if applied_exists {
-        sqlx::query("SELECT version, success FROM _sqlx_migrations ORDER BY version")
+        sqlx::query("SELECT version, success FROM public._sqlx_migrations ORDER BY version")
             .fetch_all(pool)
             .await?
             .into_iter()
@@ -517,9 +528,10 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
         return Ok(());
     }
 
-    let rows = sqlx::query("SELECT version, success FROM _sqlx_migrations ORDER BY version ASC")
-        .fetch_all(pool)
-        .await?;
+    let rows =
+        sqlx::query("SELECT version, success FROM public._sqlx_migrations ORDER BY version ASC")
+            .fetch_all(pool)
+            .await?;
 
     let mut applied_versions = Vec::with_capacity(rows.len());
     for row in rows {
@@ -1684,8 +1696,8 @@ mod tests {
             .filter(|m| m.migration_type.is_down_migration())
             .map(|m| (m.version, m.description.as_ref()))
             .collect();
-        assert_eq!(up.len(), 12, "expected 12 forward migrations");
-        assert_eq!(down.len(), 12, "expected 12 paired down migrations");
+        assert_eq!(up.len(), 13, "expected 13 forward migrations");
+        assert_eq!(down.len(), 13, "expected 13 paired down migrations");
         assert_eq!(
             up, down,
             "every .up.sql migration must have a matching .down.sql with identical version and description"

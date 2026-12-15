@@ -470,6 +470,7 @@ web_ui_enabled = true
         oidc_client_secret_paths: HashMap::new(),
         sources_key: None,
         sources_key_path: None,
+        store_secrets: Default::default(),
     };
     let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
     let oauth = Arc::new(OAuthState::new(

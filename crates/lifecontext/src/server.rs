@@ -357,18 +357,24 @@ async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Respons
     .map(|r| r.is_ok())
     .unwrap_or(false);
 
-    let blob_dir = state.config.files.blob_dir.clone();
-    let blob_ok = tokio::time::timeout(Duration::from_secs(2), async move {
-        let tmp_dir = blob_dir.join(".tmp");
-        let probe = tmp_dir.join(format!(".readyz-{}", Uuid::now_v7()));
-        tokio::fs::write(&probe, b"").await?;
-        let _ = tokio::fs::read(&probe).await?;
-        let _ = tokio::fs::remove_file(&probe).await;
-        Ok::<(), std::io::Error>(())
-    })
-    .await
-    .map(|r| r.is_ok())
-    .unwrap_or(false);
+    let blob_ok = if let Some((_store_name, local_cfg)) = state.config.files.local_store() {
+        let blob_dir = local_cfg.blob_dir.clone();
+        tokio::time::timeout(Duration::from_secs(2), async move {
+            let tmp_dir = blob_dir.join(".tmp");
+            let probe = tmp_dir.join(format!(".readyz-{}", Uuid::now_v7()));
+            tokio::fs::write(&probe, b"").await?;
+            let _ = tokio::fs::read(&probe).await?;
+            let _ = tokio::fs::remove_file(&probe).await;
+            Ok::<(), std::io::Error>(())
+        })
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false)
+    } else {
+        // Remote-only S3 stores are eagerly validated into `StoreRegistry` at startup;
+        // avoid issuing S3 Class A requests on every `/readyz` poll.
+        !state.config.files.stores.is_empty()
+    };
 
     let (status, overall) = if db_ok && blob_ok {
         (StatusCode::OK, "ready")
@@ -460,6 +466,7 @@ blob_dir = "{}"
             oidc_client_secret_paths: Default::default(),
             sources_key: None,
             sources_key_path: None,
+            store_secrets: Default::default(),
         };
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let main_pool = PgPoolOptions::new()
