@@ -1266,7 +1266,13 @@ async fn verify_preview_files_and_inline(
     );
     assert_eq!(
         header_str(&blob_dl, &header::CACHE_CONTROL)?,
-        "private, no-store"
+        "private, no-cache"
+    );
+    assert_eq!(header_str(&blob_dl, &header::VARY)?, "Cookie");
+    let blob_etag = header_str(&blob_dl, &header::ETAG)?.to_string();
+    assert!(
+        blob_etag.starts_with("\"sha256:") && blob_etag.ends_with("-dl\""),
+        "unexpected blob ETag: {blob_etag}"
     );
     assert_eq!(
         header_str(&blob_dl, &header::REFERRER_POLICY)?,

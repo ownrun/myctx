@@ -742,7 +742,59 @@ recipients = [{recipients_toml}]
             .and_then(|v| v.to_str().ok())
             .is_some_and(|cd| cd.starts_with("inline;"))
     );
+    let inline_etag = get_c_inline
+        .headers()
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .context("missing ETag on Console inline file GET")?
+        .to_string();
+    assert_eq!(
+        get_c_inline
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("private, no-cache")
+    );
+    assert_eq!(
+        get_c_inline
+            .headers()
+            .get(header::VARY)
+            .and_then(|v| v.to_str().ok()),
+        Some("Cookie")
+    );
     assert_eq!(get_c_inline.bytes().await?.as_ref(), large_pdf.as_slice());
+
+    // Revalidating with matching If-None-Match MUST return 304 Not Modified with ZERO S3 calls!
+    let s3_before_304 = mock_s3.request_count();
+    let get_c_304 = env
+        .http
+        .get(format!("{console_large_url}?inline=1"))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::IF_NONE_MATCH, &inline_etag)
+        .send()
+        .await?;
+    assert_eq!(get_c_304.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        get_c_304
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok()),
+        Some(inline_etag.as_str())
+    );
+    assert_eq!(
+        mock_s3.request_count(),
+        s3_before_304,
+        "304 Not Modified on Console /api/content/files/{{id}} must make ZERO S3 calls"
+    );
+
+    // Unauthenticated request with valid If-None-Match MUST still fail with 401 (never 304).
+    let unauth_304 = env
+        .http
+        .get(format!("{console_large_url}?inline=1"))
+        .header(header::IF_NONE_MATCH, &inline_etag)
+        .send()
+        .await?;
+    assert_eq!(unauth_304.status(), StatusCode::UNAUTHORIZED);
 
     // (d) Interior `Range 206` crossing 1 MiB chunk boundary (`bytes=1048570-1048590`, 21 bytes)
     let r_start = 1_048_570usize;

@@ -1481,6 +1481,10 @@ async fn post_api_revoke_all_mcp_sessions(
     if let Ok(val) = HeaderValue::from_str(&clear_legacy_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("clear-site-data"),
+        HeaderValue::from_static("\"cache\""),
+    );
     resp
 }
 
@@ -1626,6 +1630,10 @@ async fn post_api_logout(State(state): State<Arc<SourcesState>>, headers: Header
     if let Ok(val) = HeaderValue::from_str(&clear_legacy_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("clear-site-data"),
+        HeaderValue::from_static("\"cache\""),
+    );
     resp
 }
 

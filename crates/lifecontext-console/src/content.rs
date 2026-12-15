@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::io::Cursor;
 use std::sync::Arc;
 
 use axum::Json;
@@ -21,7 +22,7 @@ use lifecontext_core::domain::{
     load_active_file_meta, load_item_acl_rows, load_my_circles, load_whoami, resolve_file_size,
 };
 use lifecontext_core::error::AppError;
-use lifecontext_core::types::{BlobRef, MAX_QUERY_CHARS};
+use lifecontext_core::types::{BlobRef, MAX_QUERY_CHARS, is_valid_sha256_hex};
 use lifecontext_core::validated::{AuditReason, LinkRelation, ShortDescription};
 use lifecontext_files::multipart::{MultipartCaller, MultipartInitInput, multipart_error_response};
 use lifecontext_files::routes::{DOWNLOAD_CHUNK_BYTES, PermitStream};
@@ -846,6 +847,74 @@ fn resolve_content_file_mode(
     )
 }
 
+/// Build a strong ETag for `GET /api/content/files/{id}` bound to the immutable plaintext
+/// SHA-256 checksum and requested disposition mode (`inline` vs `dl`).
+fn build_content_file_etag(checksum: &str, inline_requested: bool) -> Option<String> {
+    let trimmed = checksum.trim();
+    if !is_valid_sha256_hex(trimmed) {
+        return None;
+    }
+    let mode = if inline_requested { "inline" } else { "dl" };
+    Some(format!("\"sha256:{trimmed}-{mode}\""))
+}
+
+/// Evaluate RFC 9110 Section 13.1.2 `If-None-Match` against a strong `etag` using weak comparison.
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers.get_all(header::IF_NONE_MATCH).iter().any(|val| {
+        let Ok(raw) = val.to_str() else {
+            return false;
+        };
+        raw.split(',').any(|candidate| {
+            let trimmed = candidate.trim();
+            if trimmed == "*" {
+                return true;
+            }
+            let normalized = trimmed
+                .strip_prefix("W/")
+                .or_else(|| trimmed.strip_prefix("w/"))
+                .unwrap_or(trimmed);
+            normalized == etag
+        })
+    })
+}
+
+/// Apply RFC 9110 Section 15.4.5 headers for `304 Not Modified` on `GET /api/content/files/{id}`.
+fn apply_content_file_not_modified_headers(headers: &mut HeaderMap, etag: &str) {
+    if let Ok(val) = HeaderValue::from_str(etag) {
+        headers.insert(header::ETAG, val);
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(HEADER_CORP, HeaderValue::from_static("same-origin"));
+}
+
+/// Read up to 16 leading plaintext bytes for magic-byte sniffing without failing on shorter files.
+async fn read_sniff_prefix<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::with_capacity(16);
+    let mut tmp = [0u8; 16];
+    while buf.len() < 16 {
+        let n = reader.read(&mut tmp[..16 - buf.len()]).await?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    Ok(buf)
+}
+
 /// Apply strict security & framing headers for `GET /api/content/files/{id}`.
 fn apply_content_file_headers(
     headers: &mut HeaderMap,
@@ -854,6 +923,7 @@ fn apply_content_file_headers(
     disposition: ContentFileDisposition,
     content_length: u64,
     accept_ranges: bool,
+    etag: Option<&str>,
 ) {
     let (inline, effective_mime, csp, xfo) = match disposition {
         ContentFileDisposition::Attachment => (false, mime_type, CSP_ATTACHMENT_SANDBOX, "DENY"),
@@ -886,11 +956,22 @@ fn apply_content_file_headers(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    if let Some(tag) = etag
+        && let Ok(val) = HeaderValue::from_str(tag)
+    {
+        headers.insert(header::ETAG, val);
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-cache"),
+        );
+        headers.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    } else {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    }
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
@@ -1716,10 +1797,32 @@ pub(crate) async fn get_api_content_file(
         Err(err) => return Err(ApiErr::from(err)),
     };
 
-    // Path 1: Server-owned managed blob (`blob:sha256/<64-hex>` or `store:<name>/v1/<uuidv7>`)
-    if let Some(uri) = file_meta.external_uri.as_deref()
-        && let Some(blob_ref) = BlobRef::parse(uri)
+    let managed_blob_ref = file_meta.external_uri.as_deref().and_then(BlobRef::parse);
+    let etag = if managed_blob_ref.is_some() || file_meta.has_data {
+        build_content_file_etag(&file_meta.checksum, inline_requested)
+    } else {
+        None
+    };
+
+    // Fast 304 Not Modified after PostgreSQL RLS authorization (0 S3 calls, 0 decryption).
+    if !headers.contains_key(header::RANGE)
+        && let Some(ref tag) = etag
+        && if_none_match_matches(&headers, tag)
     {
+        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        apply_content_file_not_modified_headers(resp.headers_mut(), tag);
+        tracing::info!(
+            file_id = %file_id,
+            db_role = %session.db_role,
+            inline_requested,
+            status = 304,
+            "served content preview file not modified"
+        );
+        return Ok(resp);
+    }
+
+    // Path 1: Server-owned managed blob (`blob:sha256/<64-hex>` or `store:<name>/v1/<uuidv7>`)
+    if let Some(blob_ref) = managed_blob_ref {
         let persisted_size = file_meta
             .external_size_bytes
             .and_then(|v| u64::try_from(v).ok());
@@ -1754,6 +1857,7 @@ pub(crate) async fn get_api_content_file(
                 ContentFileDisposition::Attachment,
                 total_size,
                 true,
+                etag.as_deref(),
             );
             tracing::info!(
                 file_id = %file_id,
@@ -1788,40 +1892,6 @@ pub(crate) async fn get_api_content_file(
             },
         };
 
-        // Mandatory magic-byte defense-in-depth before ANY inline response.
-        let head_bytes = if inline_requested && is_inline_preview_allowed(&file_meta.mime_type) {
-            if total_size == 0 {
-                Some(Vec::new())
-            } else {
-                let sniff_end = 15u64.min(total_size - 1);
-                let head_stream = state
-                    .blobs
-                    .open_range(
-                        &blob_ref,
-                        0,
-                        Some(sniff_end),
-                        persisted_size,
-                        expected_sha256,
-                    )
-                    .await?;
-                let mut buf = Vec::with_capacity(16);
-                head_stream
-                    .reader
-                    .take(16)
-                    .read_to_end(&mut buf)
-                    .await
-                    .map_err(AppError::Io)?;
-                Some(buf)
-            }
-        } else {
-            None
-        };
-        let (disposition, effective_mime) = resolve_content_file_mode(
-            inline_requested,
-            &file_meta.mime_type,
-            head_bytes.as_deref(),
-        );
-
         match parse_byte_range(&headers, total_size) {
             ParsedRange::Unsatisfiable => {
                 let mut resp = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
@@ -1852,6 +1922,40 @@ pub(crate) async fn get_api_content_file(
                 start,
                 end_inclusive,
             } => {
+                // Mandatory magic-byte defense-in-depth before ANY inline range response.
+                let head_bytes =
+                    if inline_requested && is_inline_preview_allowed(&file_meta.mime_type) {
+                        if total_size == 0 {
+                            Some(Vec::new())
+                        } else {
+                            let sniff_end = 15u64.min(total_size - 1);
+                            let head_stream = state
+                                .blobs
+                                .open_range(
+                                    &blob_ref,
+                                    0,
+                                    Some(sniff_end),
+                                    persisted_size,
+                                    expected_sha256,
+                                )
+                                .await?;
+                            let mut buf = Vec::with_capacity(16);
+                            head_stream
+                                .reader
+                                .take(16)
+                                .read_to_end(&mut buf)
+                                .await
+                                .map_err(AppError::Io)?;
+                            Some(buf)
+                        }
+                    } else {
+                        None
+                    };
+                let (disposition, effective_mime) = resolve_content_file_mode(
+                    inline_requested,
+                    &file_meta.mime_type,
+                    head_bytes.as_deref(),
+                );
                 let content_len = end_inclusive - start + 1;
                 let stream = state
                     .blobs
@@ -1876,6 +1980,7 @@ pub(crate) async fn get_api_content_file(
                     disposition,
                     content_len,
                     true,
+                    etag.as_deref(),
                 );
                 if let Ok(cr) =
                     HeaderValue::from_str(&format!("bytes {start}-{end_inclusive}/{total_size}"))
@@ -1895,12 +2000,31 @@ pub(crate) async fn get_api_content_file(
                 return Ok(resp);
             }
             ParsedRange::None => {
-                let stream = state
+                // Single-pass verified full stream: sniff leading 16 bytes directly from the open
+                // stream instead of issuing a separate range fetch before the full download.
+                let mut stream = state
                     .blobs
                     .open_verified_full(&blob_ref, persisted_size, expected_sha256)
                     .await?;
+                let head_bytes =
+                    if inline_requested && is_inline_preview_allowed(&file_meta.mime_type) {
+                        Some(
+                            read_sniff_prefix(&mut stream.reader)
+                                .await
+                                .map_err(AppError::Io)?,
+                        )
+                    } else {
+                        None
+                    };
+                let (disposition, effective_mime) = resolve_content_file_mode(
+                    inline_requested,
+                    &file_meta.mime_type,
+                    head_bytes.as_deref(),
+                );
+                let combined_reader =
+                    Cursor::new(head_bytes.unwrap_or_default()).chain(stream.reader);
                 let body_stream = PermitStream {
-                    inner: ReaderStream::with_capacity(stream.reader, DOWNLOAD_CHUNK_BYTES),
+                    inner: ReaderStream::with_capacity(combined_reader, DOWNLOAD_CHUNK_BYTES),
                     _permit: permit,
                 };
                 let mut resp = (StatusCode::OK, Body::from_stream(body_stream)).into_response();
@@ -1911,6 +2035,7 @@ pub(crate) async fn get_api_content_file(
                     disposition,
                     total_size,
                     true,
+                    etag.as_deref(),
                 );
                 tracing::info!(
                     file_id = %file_id,
@@ -1939,6 +2064,7 @@ pub(crate) async fn get_api_content_file(
                 ContentFileDisposition::Attachment,
                 len,
                 false,
+                etag.as_deref(),
             );
             return Ok(resp);
         }
@@ -1995,6 +2121,7 @@ pub(crate) async fn get_api_content_file(
             disposition,
             len,
             false,
+            etag.as_deref(),
         );
         tracing::info!(
             file_id = %file_id,
@@ -3687,6 +3814,7 @@ mod tests {
             ContentFileDisposition::Attachment,
             1234,
             true,
+            None,
         );
         let cd = headers
             .get(header::CONTENT_DISPOSITION)
@@ -3758,7 +3886,7 @@ mod tests {
         assert_eq!(disp, ContentFileDisposition::Attachment);
         assert_eq!(mime, "application/octet-stream");
         let mut h_spoof = HeaderMap::new();
-        apply_content_file_headers(&mut h_spoof, "fake.pdf", &mime, disp, 40, false);
+        apply_content_file_headers(&mut h_spoof, "fake.pdf", &mime, disp, 40, false, None);
         assert!(
             h_spoof
                 .get(header::CONTENT_DISPOSITION)
@@ -3808,7 +3936,7 @@ mod tests {
         assert_eq!(disp_pdf, ContentFileDisposition::InlinePdf);
         assert_eq!(mime_pdf, "application/pdf");
         let mut h_pdf = HeaderMap::new();
-        apply_content_file_headers(&mut h_pdf, "scan.pdf", &mime_pdf, disp_pdf, 100, true);
+        apply_content_file_headers(&mut h_pdf, "scan.pdf", &mime_pdf, disp_pdf, 100, true, None);
         assert!(
             h_pdf
                 .get(header::CONTENT_DISPOSITION)
@@ -3844,7 +3972,15 @@ mod tests {
         assert_eq!(disp_png, ContentFileDisposition::InlineImage("image/png"));
         assert_eq!(mime_png, "image/png");
         let mut h_png = HeaderMap::new();
-        apply_content_file_headers(&mut h_png, "photo.png", &mime_png, disp_png, 100, true);
+        apply_content_file_headers(
+            &mut h_png,
+            "photo.png",
+            &mime_png,
+            disp_png,
+            100,
+            true,
+            None,
+        );
         assert!(
             h_png
                 .get(header::CONTENT_DISPOSITION)
@@ -3874,6 +4010,106 @@ mod tests {
             h_png.get(HEADER_CORP).context("missing corp header")?,
             "same-origin"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn content_file_etag_revalidation_and_headers() -> anyhow::Result<()> {
+        let sha = "a".repeat(64);
+        let etag_inline = build_content_file_etag(&sha, true).context("expected inline etag")?;
+        let etag_dl = build_content_file_etag(&sha, false).context("expected dl etag")?;
+        assert_eq!(etag_inline, format!("\"sha256:{sha}-inline\""));
+        assert_eq!(etag_dl, format!("\"sha256:{sha}-dl\""));
+        assert_ne!(etag_inline, etag_dl);
+        assert!(build_content_file_etag("", true).is_none());
+        assert!(build_content_file_etag("not-a-sha256", true).is_none());
+
+        // If-None-Match matching: exact, weak prefix, comma list, wildcard, mismatch.
+        for (hdr, expected) in [
+            (etag_inline.as_str(), true),
+            (&format!("W/{etag_inline}"), true),
+            (&format!("\"other\", {etag_inline}, \"third\""), true),
+            ("*", true),
+            (etag_dl.as_str(), false),
+            ("\"different\"", false),
+        ] {
+            let mut req_h = HeaderMap::new();
+            req_h.insert(header::IF_NONE_MATCH, HeaderValue::from_str(hdr)?);
+            assert_eq!(
+                if_none_match_matches(&req_h, &etag_inline),
+                expected,
+                "If-None-Match={hdr}"
+            );
+        }
+
+        // 200 headers with ETag use `private, no-cache` + `Vary: Cookie`.
+        let mut ok_h = HeaderMap::new();
+        apply_content_file_headers(
+            &mut ok_h,
+            "passport.jpg",
+            "image/jpeg",
+            ContentFileDisposition::InlineImage("image/jpeg"),
+            4096,
+            true,
+            Some(&etag_inline),
+        );
+        assert_eq!(
+            ok_h.get(header::ETAG).context("missing etag")?,
+            etag_inline.as_str()
+        );
+        assert_eq!(
+            ok_h.get(header::CACHE_CONTROL)
+                .context("missing cache-control")?,
+            "private, no-cache"
+        );
+        assert_eq!(ok_h.get(header::VARY).context("missing vary")?, "Cookie");
+        assert!(ok_h.get(header::PRAGMA).is_none());
+
+        // 304 headers preserve ETag, Cache-Control, Vary, and security headers.
+        let mut nm_h = HeaderMap::new();
+        apply_content_file_not_modified_headers(&mut nm_h, &etag_inline);
+        assert_eq!(
+            nm_h.get(header::ETAG).context("missing 304 etag")?,
+            etag_inline.as_str()
+        );
+        assert_eq!(
+            nm_h.get(header::CACHE_CONTROL)
+                .context("missing 304 cache-control")?,
+            "private, no-cache"
+        );
+        assert_eq!(
+            nm_h.get(header::VARY).context("missing 304 vary")?,
+            "Cookie"
+        );
+        assert_eq!(
+            nm_h.get(header::X_CONTENT_TYPE_OPTIONS)
+                .context("missing nosniff")?,
+            "nosniff"
+        );
+        assert_eq!(
+            nm_h.get(HEADER_CORP).context("missing corp")?,
+            "same-origin"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_sniff_prefix_preserves_exact_stream_bytes_for_all_lengths() -> anyhow::Result<()>
+    {
+        for payload in [
+            Vec::new(),
+            b"short".to_vec(),
+            b"0123456789abcdef".to_vec(),
+            b"%PDF-1.7\nfull payload longer than sixteen bytes!".to_vec(),
+        ] {
+            let mut reader = Cursor::new(payload.clone());
+            let prefix = read_sniff_prefix(&mut reader).await?;
+            assert_eq!(prefix.len(), payload.len().min(16));
+            let mut combined = Cursor::new(prefix).chain(reader);
+            let mut reconstructed = Vec::new();
+            combined.read_to_end(&mut reconstructed).await?;
+            assert_eq!(reconstructed, payload);
+        }
         Ok(())
     }
 
