@@ -23,10 +23,12 @@ use lifecontext_core::domain::{
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::{BlobRef, MAX_QUERY_CHARS};
 use lifecontext_core::validated::{AuditReason, LinkRelation, ShortDescription};
+use lifecontext_files::multipart::{MultipartCaller, MultipartInitInput, multipart_error_response};
 use lifecontext_files::routes::{DOWNLOAD_CHUNK_BYTES, PermitStream};
 use lifecontext_files::security::{
     ParsedRange, build_content_disposition, is_inline_preview_allowed, parse_byte_range, sniff_mime,
 };
+use lifecontext_oauth::WebSessionUser;
 use lifecontext_sources::store::AUDIT_ACTOR_UI;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -3096,6 +3098,215 @@ pub(crate) async fn delete_api_content_item_link(
         StatusCode::OK,
         &DeleteItemLinkResponse { deleted: true },
     ))
+}
+
+// ============================================================================
+// Resumable Multipart File Upload Routes: /api/content/items/{id}/files/multipart/*
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConsoleMultipartInitRequest {
+    filename: String,
+    total_size_bytes: u64,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    expected_sha256: Option<String>,
+    #[serde(default)]
+    replace_file_id: Option<Uuid>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+fn console_multipart_caller(session: &WebSessionUser) -> MultipartCaller {
+    MultipartCaller {
+        user_id: session.user_id,
+        username: session.db_role.clone(),
+        actor: AUDIT_ACTOR_UI.to_string(),
+        capability_token_hash: None,
+    }
+}
+
+fn parse_upload_id(raw: &str) -> Result<Uuid, ApiErr> {
+    Uuid::parse_str(raw)
+        .map_err(|_| ApiErr::from(api_error(StatusCode::BAD_REQUEST, "Invalid upload ID.")))
+}
+
+fn apply_console_security_headers(headers: &mut HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+}
+
+fn console_multipart_err(err: AppError) -> Response {
+    let mut resp = multipart_error_response(err);
+    apply_console_security_headers(resp.headers_mut());
+    resp
+}
+
+/// `POST /api/content/items/{id}/files/multipart/init`:
+/// Initialize a durable resumable S3 multipart upload session for the target item.
+pub(crate) async fn post_api_content_item_file_multipart_init(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<ConsoleMultipartInitRequest>, JsonRejection>,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let req = parse_json(payload)?;
+
+    let caller = console_multipart_caller(&session);
+    let reason = req
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Multipart file upload via web console")
+        .to_string();
+
+    match state
+        .multipart
+        .init_upload(
+            &caller,
+            MultipartInitInput {
+                item_id,
+                filename: req.filename,
+                description: req.description.unwrap_or_default(),
+                declared_mime_type: req.mime_type,
+                total_size_bytes: req.total_size_bytes,
+                expected_sha256: req.expected_sha256,
+                replace_file_id: req.replace_file_id,
+                reason,
+            },
+        )
+        .await
+    {
+        Ok(init_resp) => Ok(api_json(StatusCode::CREATED, &init_resp)),
+        Err(err) => Ok(console_multipart_err(err)),
+    }
+}
+
+/// `PUT /api/content/items/{id}/files/multipart/{upload_id}/parts/{part_number}`:
+/// Stream-encrypt and upload one R2-compliant sequential part for the scoped item upload.
+pub(crate) async fn put_api_content_item_file_multipart_part(
+    State(state): State<Arc<SourcesState>>,
+    Path((raw_id, raw_upload_id, part_number)): Path<(String, String, u32)>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let upload_id = parse_upload_id(&raw_upload_id)?;
+    let caller = console_multipart_caller(&session);
+
+    if let Err(err) = state
+        .multipart
+        .assert_upload_belongs_to_item(&caller, upload_id, item_id)
+        .await
+    {
+        return Ok(console_multipart_err(err));
+    }
+
+    match state
+        .multipart
+        .upload_part(&caller, upload_id, part_number, body)
+        .await
+    {
+        Ok(part_resp) => Ok(api_json(StatusCode::OK, &part_resp)),
+        Err(err) => Ok(console_multipart_err(err)),
+    }
+}
+
+/// `GET /api/content/items/{id}/files/multipart/{upload_id}/status`:
+/// Return the durable upload progress cursor and status for reload/resume recovery.
+pub(crate) async fn get_api_content_item_file_multipart_status(
+    State(state): State<Arc<SourcesState>>,
+    Path((raw_id, raw_upload_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let upload_id = parse_upload_id(&raw_upload_id)?;
+    let caller = console_multipart_caller(&session);
+
+    if let Err(err) = state
+        .multipart
+        .assert_upload_belongs_to_item(&caller, upload_id, item_id)
+        .await
+    {
+        return Ok(console_multipart_err(err));
+    }
+
+    match state.multipart.get_status(&caller, upload_id).await {
+        Ok(status_resp) => Ok(api_json(StatusCode::OK, &status_resp)),
+        Err(err) => Ok(console_multipart_err(err)),
+    }
+}
+
+/// `POST /api/content/items/{id}/files/multipart/{upload_id}/complete`:
+/// Finalize the S3 multipart upload and publish the encrypted attachment row into `vault.files`.
+pub(crate) async fn post_api_content_item_file_multipart_complete(
+    State(state): State<Arc<SourcesState>>,
+    Path((raw_id, raw_upload_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let upload_id = parse_upload_id(&raw_upload_id)?;
+    let caller = console_multipart_caller(&session);
+
+    if let Err(err) = state
+        .multipart
+        .assert_upload_belongs_to_item(&caller, upload_id, item_id)
+        .await
+    {
+        return Ok(console_multipart_err(err));
+    }
+
+    match state.multipart.complete_upload(&caller, upload_id).await {
+        Ok((status, result)) => Ok(api_json(status, &result)),
+        Err(err) => Ok(console_multipart_err(err)),
+    }
+}
+
+/// `DELETE /api/content/items/{id}/files/multipart/{upload_id}`:
+/// Abort an in-progress multipart upload session for the scoped item.
+pub(crate) async fn delete_api_content_item_file_multipart_abort(
+    State(state): State<Arc<SourcesState>>,
+    Path((raw_id, raw_upload_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let upload_id = parse_upload_id(&raw_upload_id)?;
+    let caller = console_multipart_caller(&session);
+
+    if let Err(err) = state
+        .multipart
+        .assert_upload_belongs_to_item(&caller, upload_id, item_id)
+        .await
+    {
+        return Ok(console_multipart_err(err));
+    }
+
+    match state.multipart.abort_upload(&caller, upload_id).await {
+        Ok(status) => {
+            let mut resp = status.into_response();
+            apply_console_security_headers(resp.headers_mut());
+            Ok(resp)
+        }
+        Err(err) => Ok(console_multipart_err(err)),
+    }
 }
 
 // ============================================================================

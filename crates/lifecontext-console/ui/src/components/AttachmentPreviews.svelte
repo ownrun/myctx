@@ -1,11 +1,14 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
+  import AttachmentUploader from './AttachmentUploader.svelte';
   import {
     errorMessage,
     copyValue,
     formatBytes,
     type ContentFile,
     type ContentFileTextResponse,
+    type MultipartCompleteResponse,
+    type UploadCapabilities,
   } from '../types';
 
   interface Props {
@@ -14,6 +17,11 @@
     request: <T>(path: string) => Promise<T>;
     onCopyError: () => void;
     onLightboxChange?: (open: boolean) => void;
+    canUpload?: boolean;
+    csrfToken?: string;
+    uploadCapabilities?: UploadCapabilities | null;
+    onFileUploaded?: (result: MultipartCompleteResponse) => Promise<void> | void;
+    onFlash?: (kind: 'ok' | 'err', text: string) => void;
   }
 
   let {
@@ -22,6 +30,11 @@
     request,
     onCopyError,
     onLightboxChange,
+    canUpload = false,
+    csrfToken = '',
+    uploadCapabilities = null,
+    onFileUploaded,
+    onFlash,
   }: Props = $props();
 
   let copiedId = $state<string | null>(null);
@@ -136,11 +149,25 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-{#if files.length > 0}
+{#if files.length > 0 || (canUpload && uploadCapabilities?.multipart_enabled)}
   <section class="section-block attachments-section">
     <div class="section-head">
       <h2>Attachments</h2>
     </div>
+
+    {#if canUpload && uploadCapabilities?.multipart_enabled}
+      <AttachmentUploader
+        {itemId}
+        {csrfToken}
+        uploads={uploadCapabilities}
+        onUploaded={async (res) => {
+          if (onFileUploaded) await onFileUploaded(res);
+        }}
+        onFlash={(kind, text) => {
+          onFlash?.(kind, text);
+        }}
+      />
+    {/if}
 
     {#if imageFiles.length > 0}
       <div class="image-gallery">

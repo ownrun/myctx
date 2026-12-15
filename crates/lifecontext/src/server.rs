@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -143,14 +144,27 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         ))
         .layer(mcp_cors);
 
-    // 3. Mobile file gateway routes (concurrency limit + 120s timeout; POST /u/{tok} disables Axum's 2 MiB default limit internally).
+    // 3. Mobile file gateway routes (concurrency limit + route-scoped timeouts: standard routes keep
+    // `file_request_timeout_secs`, while `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}`
+    // receives at least 360s so slow uplinks can stream 16-64 MiB parts cleanly).
     let transfer_semaphore = files.transfer_semaphore.clone();
-    let file_router = file_routes::router(files)
+    let multipart = files.multipart.clone();
+    let part_timeout = Duration::from_secs(config.server.file_request_timeout_secs.max(360));
+    let (file_standard, file_multipart_part) = file_routes::split_routers(files);
+    let file_router = file_standard
         .layer(ConcurrencyLimitLayer::new(16))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             file_timeout,
-        ));
+        ))
+        .merge(
+            file_multipart_part
+                .layer(ConcurrencyLimitLayer::new(16))
+                .layer(TimeoutLayer::with_status_code(
+                    StatusCode::REQUEST_TIMEOUT,
+                    part_timeout,
+                )),
+        );
 
     // 4. Health & readiness endpoints.
     let health_state = HealthState {
@@ -178,6 +192,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
             drafts: None,
             blobs,
             transfer_semaphore,
+            multipart,
         })
     });
     let console_routes = sources::router(console_state);
@@ -215,31 +230,37 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
 }
 
 /// Redact capability, draft, and invite token path segments (`/f/<tok>`, `/f/<tok>/raw`, `/u/<tok>`,
-/// `/u/<tok>/raw`, `/api/draft/<tok>`, `/sources/api/draft/<tok>`, `/invite/<tok>`)
-/// before writing structured logs. Query strings are never passed to this function or logged anywhere.
-pub fn redact_log_path(path: &str) -> &str {
+/// `/u/<tok>/raw`, `/u/<tok>/multipart/...`, `/api/draft/<tok>`, `/sources/api/draft/<tok>`,
+/// `/invite/<tok>`) before writing structured logs. Query strings are never passed to this function
+/// or logged anywhere.
+pub fn redact_log_path(path: &str) -> Cow<'_, str> {
     if let Some(rest) = path.strip_prefix("/f/") {
         if rest.ends_with("/raw") {
-            return "/f/[REDACTED]/raw";
+            return Cow::Borrowed("/f/[REDACTED]/raw");
         }
-        return "/f/[REDACTED]";
+        return Cow::Borrowed("/f/[REDACTED]");
     }
     if let Some(rest) = path.strip_prefix("/u/") {
-        if rest.ends_with("/raw") {
-            return "/u/[REDACTED]/raw";
+        if let Some((_, tail)) = rest.split_once('/')
+            && (tail == "multipart" || tail.starts_with("multipart/"))
+        {
+            return Cow::Owned(format!("/u/[REDACTED]/{tail}"));
         }
-        return "/u/[REDACTED]";
+        if rest.ends_with("/raw") {
+            return Cow::Borrowed("/u/[REDACTED]/raw");
+        }
+        return Cow::Borrowed("/u/[REDACTED]");
     }
     if path.starts_with("/api/draft/") {
-        return "/api/draft/[REDACTED]";
+        return Cow::Borrowed("/api/draft/[REDACTED]");
     }
     if path.starts_with("/sources/api/draft/") {
-        return "/sources/api/draft/[REDACTED]";
+        return Cow::Borrowed("/sources/api/draft/[REDACTED]");
     }
     if path.starts_with("/invite/") {
-        return "/invite/[REDACTED]";
+        return Cow::Borrowed("/invite/[REDACTED]");
     }
-    path
+    Cow::Borrowed(path)
 }
 
 fn build_mcp_cors(config: &Config) -> Result<CorsLayer> {
@@ -502,6 +523,23 @@ blob_dir = "{}"
     #[case::file_raw_token("/f/secret-tok/raw", "/f/[REDACTED]/raw")]
     #[case::upload_token("/u/secret-tok", "/u/[REDACTED]")]
     #[case::upload_raw_token("/u/secret-tok/raw", "/u/[REDACTED]/raw")]
+    #[case::upload_multipart_init("/u/secret-tok/multipart/init", "/u/[REDACTED]/multipart/init")]
+    #[case::upload_multipart_part(
+        "/u/secret-tok/multipart/01950a1b-0000-7000-8000-000000000001/parts/3",
+        "/u/[REDACTED]/multipart/01950a1b-0000-7000-8000-000000000001/parts/3"
+    )]
+    #[case::upload_multipart_status(
+        "/u/secret-tok/multipart/01950a1b-0000-7000-8000-000000000001/status",
+        "/u/[REDACTED]/multipart/01950a1b-0000-7000-8000-000000000001/status"
+    )]
+    #[case::upload_multipart_complete(
+        "/u/secret-tok/multipart/01950a1b-0000-7000-8000-000000000001/complete",
+        "/u/[REDACTED]/multipart/01950a1b-0000-7000-8000-000000000001/complete"
+    )]
+    #[case::upload_multipart_abort(
+        "/u/secret-tok/multipart/01950a1b-0000-7000-8000-000000000001",
+        "/u/[REDACTED]/multipart/01950a1b-0000-7000-8000-000000000001"
+    )]
     #[case::api_draft_token("/api/draft/secret-draft-tok", "/api/draft/[REDACTED]")]
     #[case::legacy_draft_token(
         "/sources/api/draft/secret-draft-tok",

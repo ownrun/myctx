@@ -1696,8 +1696,8 @@ mod tests {
             .filter(|m| m.migration_type.is_down_migration())
             .map(|m| (m.version, m.description.as_ref()))
             .collect();
-        assert_eq!(up.len(), 13, "expected 13 forward migrations");
-        assert_eq!(down.len(), 13, "expected 13 paired down migrations");
+        assert_eq!(up.len(), 14, "expected 14 forward migrations");
+        assert_eq!(down.len(), 14, "expected 14 paired down migrations");
         assert_eq!(
             up, down,
             "every .up.sql migration must have a matching .down.sql with identical version and description"

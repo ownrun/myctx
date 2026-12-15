@@ -88,6 +88,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "20261215000001_s3_blob_store_phase1.sql",
         include_str!("../../../../migrations/20261215000001_s3_blob_store_phase1.up.sql"),
     ),
+    (
+        "20261215000002_blob_uploads.sql",
+        include_str!("../../../../migrations/20261215000002_blob_uploads.up.sql"),
+    ),
 ];
 
 pub(crate) fn test_admin_url(test_name: &str) -> Option<String> {
@@ -545,6 +549,7 @@ max_initial_messages = 25
             drafts: Some(Arc::new(SourceDraftStore::new())),
             blobs: blobs.clone(),
             transfer_semaphore: files.transfer_semaphore.clone(),
+            multipart: files.multipart.clone(),
         });
 
         let app = build_app(ServerComponents {

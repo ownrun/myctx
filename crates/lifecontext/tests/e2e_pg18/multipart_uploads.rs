@@ -1,0 +1,2419 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use age::secrecy::ExposeSecret as _;
+use anyhow::{Context, Result};
+use http::{StatusCode, header};
+use lifecontext::blobs_cli::{VerifyBlobsOptions, run_keys_init, run_verify_blobs};
+use lifecontext::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
+use lifecontext::db::TxContext;
+use lifecontext::error::AppError;
+use lifecontext::files::{
+    CommitUploadParams, FilesState, InMemoryCapabilityStore, MockS3Server, MultipartCaller,
+    MultipartUploadService, ParsedIdentities, StagedUpload, StoreRegistry,
+    commit_staged_upload_with_file_id, hash_capability_token,
+};
+use lifecontext::oauth::OAuthState;
+use lifecontext::server::{ServerComponents, build_app};
+use lifecontext::sources::SourcesState;
+use lifecontext::types::{
+    BlobRef, BlobStore, CapabilityStore, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
+};
+use lifecontext::validated::StoreName;
+use secrecy::SecretString;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use sqlx::Row as _;
+use sqlx::postgres::PgPoolOptions;
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+use super::harness::{E2eEnv, TEST_OIDC_ISSUER};
+use super::mocks::ed25519_pkcs8_pem;
+
+const MIB: usize = 1024 * 1024;
+const PART_CHUNKS: u32 = 5;
+const PART_PLAINTEXT_BYTES: usize = (PART_CHUNKS as usize) * MIB;
+const LCB2_NONCE_BYTES: usize = 24;
+
+/// Deterministic PDF-prefixed payload of exact byte length `len` parameterized by `seed`.
+fn make_pdf_payload(len: usize, seed: u8) -> Vec<u8> {
+    let mut out = vec![0u8; len];
+    let prefix = b"%PDF-1.7\n";
+    let head_len = prefix.len().min(len);
+    out[..head_len].copy_from_slice(&prefix[..head_len]);
+    for (idx, b) in out.iter_mut().enumerate().skip(head_len) {
+        *b = seed
+            .wrapping_mul(31)
+            .wrapping_add((idx & 0xFF) as u8)
+            .wrapping_add(((idx >> 8) & 0xFF) as u8)
+            .wrapping_add(((idx >> 16) & 0xFF) as u8);
+    }
+    out
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut s = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+struct LiveS3Server {
+    base_url: String,
+    registry: Arc<StoreRegistry>,
+    oauth: Arc<OAuthState>,
+    multipart: Arc<MultipartUploadService>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for LiveS3Server {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+struct S3ServerOpts<'a> {
+    store_name: &'a StoreName,
+    store_id: Uuid,
+    commitment: &'a str,
+    pub1: &'a str,
+    pub_recovery: &'a str,
+    id1_raw: &'a SecretString,
+    access_key: &'a str,
+    secret_key: &'a str,
+    broker_key_bytes: [u8; 32],
+}
+
+async fn start_s3_server(
+    env: &E2eEnv,
+    mock_s3: &MockS3Server,
+    opts: &S3ServerOpts<'_>,
+) -> Result<LiveS3Server> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let base_url = format!("http://{addr}");
+
+    let broker_key = ed25519_dalek::SigningKey::from_bytes(&opts.broker_key_bytes);
+    let broker_pem = ed25519_pkcs8_pem(&broker_key);
+
+    let mut store_secrets = HashMap::new();
+    store_secrets.insert(
+        opts.store_name.clone(),
+        StoreSecrets {
+            s3: Some(S3Credentials {
+                access_key_id: SecretString::from(opts.access_key.to_string()),
+                access_key_id_path: None,
+                secret_access_key: SecretString::from(opts.secret_key.to_string()),
+                secret_access_key_path: None,
+                session_token: None,
+                session_token_path: None,
+            }),
+            identities: Some(opts.id1_raw.clone()),
+            identities_path: None,
+        },
+    );
+    let secrets = RuntimeSecrets {
+        db_url: SecretString::from(env.proxy_url.clone()),
+        oauth_signing_key_pem: SecretString::from(broker_pem),
+        oauth_signing_key_path: None,
+        oidc_client_secret: None,
+        oidc_client_secret_path: None,
+        oidc_client_secrets: HashMap::new(),
+        oidc_client_secret_paths: HashMap::new(),
+        sources_key: None,
+        sources_key_path: None,
+        store_secrets,
+    };
+
+    let toml = format!(
+        r#"
+[server]
+bind_addr = "{addr}"
+public_base_url = "{base_url}"
+db_max_connections = 8
+db_file_pool_connections = 2
+allow_secrets = true
+
+[auth]
+rauthy_public_issuer = "{TEST_OIDC_ISSUER}"
+rauthy_internal_url = "http://{rauthy_addr}"
+rauthy_client_id = "lifecontext-mcp"
+allowed_origins = ["https://claude.ai"]
+
+[[auth.clients]]
+client_id = "claude-lifecontext"
+actor = "claude-mcp"
+redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
+
+[files]
+default_store = "myb2"
+inline_threshold_bytes = 0
+max_blob_bytes = 33554432
+max_direct_upload_bytes = 1048576
+upload_cutoff_bytes = 2097152
+multipart_chunks_per_part = {PART_CHUNKS}
+max_proxied_chunks_per_part = 16
+download_ttl_secs = 900
+upload_ttl_secs = 600
+max_inline_image_bytes = 1572864
+max_concurrent_transfers = 4
+allow_inline_images = true
+
+[files.stores.myb2]
+type = "s3"
+endpoint = "{endpoint}"
+region = "us-east-1"
+bucket = "{bucket}"
+prefix = "prod"
+path_style = true
+allow_insecure_http = true
+
+[files.stores.myb2.encryption]
+mode = "encrypted"
+store_id = "{store_id}"
+recipient_policy = "pq-required"
+active_gen = 1
+min_next_gen = 2
+generations = [
+  {{ id = 1, commitment = "{commitment}" }},
+]
+recipients = ["{pub1}", "{pub_recovery}"]
+"#,
+        rauthy_addr = env.rauthy.addr,
+        endpoint = mock_s3.endpoint(),
+        bucket = mock_s3.bucket(),
+        store_id = opts.store_id,
+        commitment = opts.commitment,
+        pub1 = opts.pub1,
+        pub_recovery = opts.pub_recovery,
+    );
+
+    let mut cfg_mut = Config::from_toml_and_secrets(&toml, secrets)?;
+    let _ = cfg_mut.verify_runtime_prereqs()?;
+    let registry = Arc::new(StoreRegistry::open_from_config(&cfg_mut).await?);
+    cfg_mut.secrets.drop_store_identities();
+    let config = Arc::new(cfg_mut);
+
+    let blobs: Arc<dyn BlobStore> = registry.clone();
+    let caps: Arc<dyn CapabilityStore> =
+        Arc::new(InMemoryCapabilityStore::from_config(&config.files));
+    let oauth = Arc::new(OAuthState::new(
+        config.clone(),
+        env.pools.clone(),
+        broker_key,
+    )?);
+    let transfer_semaphore = Arc::new(Semaphore::new(config.files.max_concurrent_transfers));
+    let multipart = Arc::new(MultipartUploadService::new(
+        config.clone(),
+        env.pools.clone(),
+        Some(registry.clone()),
+        transfer_semaphore.clone(),
+    ));
+    let files = Arc::new(FilesState::with_multipart(
+        config.clone(),
+        env.pools.clone(),
+        caps.clone(),
+        blobs.clone(),
+        multipart.clone(),
+    ));
+    let console_state = Arc::new(SourcesState {
+        config: config.clone(),
+        pools: env.pools.clone(),
+        oauth: oauth.clone(),
+        sync: None,
+        drafts: None,
+        blobs: blobs.clone(),
+        transfer_semaphore,
+        multipart: multipart.clone(),
+    });
+    let app = build_app(ServerComponents {
+        config: config.clone(),
+        pools: env.pools.clone(),
+        oauth: oauth.clone(),
+        files,
+        caps,
+        blobs,
+        sources: Some(console_state),
+    })?;
+
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    Ok(LiveS3Server {
+        base_url,
+        registry,
+        oauth,
+        multipart,
+        task,
+    })
+}
+
+async fn console_session(
+    http: &reqwest::Client,
+    server: &LiveS3Server,
+    user_id: lifecontext::validated::UserId,
+    sub: &str,
+) -> Result<(String, String, Value)> {
+    let tok = server.oauth.mint_web_session_token(user_id, sub)?;
+    let cookie = format!("lc_session={tok}");
+    let resp = http
+        .get(format!("{}/api/me", server.base_url))
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let me: Value = resp.json().await?;
+    let csrf = me["csrf_token"]
+        .as_str()
+        .context("missing csrf_token in /api/me")?
+        .to_string();
+    Ok((cookie, csrf, me))
+}
+
+async fn mcp_call(
+    http: &reqwest::Client,
+    base_url: &str,
+    jwt: &str,
+    name: &str,
+    args: Value,
+) -> Result<(bool, Value)> {
+    let resp = http
+        .post(format!("{base_url}/mcp"))
+        .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        }))
+        .send()
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let rpc: Value = resp.json().await?;
+    let result = rpc["result"].clone();
+    let is_err = result["isError"].as_bool().unwrap_or(false);
+    let text = result["content"][0]["text"]
+        .as_str()
+        .context("missing MCP text block")?;
+    let payload: Value = serde_json::from_str(text)?;
+    Ok((is_err, payload))
+}
+
+async fn wait_for_in_flight_part(
+    pool: &sqlx::PgPool,
+    upload_id: Uuid,
+    expected_part: i32,
+) -> Result<()> {
+    for _ in 0..80 {
+        let cur: Option<i32> =
+            sqlx::query_scalar("SELECT in_flight_part FROM mcp.blob_uploads WHERE id = $1")
+                .bind(upload_id)
+                .fetch_one(pool)
+                .await?;
+        if cur == Some(expected_part) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("timed out waiting for in_flight_part == {expected_part} on {upload_id}")
+}
+
+/// Comprehensive live PG 18.7 + `MockS3Server` E2E suite for RFC 0006 Phase 2 resumable multipart uploads.
+///
+/// Covers all 8 Phase 2 scenarios:
+/// 1. Multi-part R2 equal-size uploads (`12 MiB` M=3, `10 MiB` exact M=2, `5 MiB` M=1) via Console & `/u/{tok}`,
+///    plus `vault.files` metadata, full `GET`, interior `Range 206`, and `verify-blobs`.
+/// 2. Retry-with-mutated-plaintext nonce uniqueness (zero 24B nonce reuse) + malicious S3 splicing detection.
+/// 3. Server crash/restart resume for BOTH Console AND `/u/{tok}` with brand-new empty `InMemoryCapabilityStore`.
+/// 4. Fenced lease & concurrency (`PART_IN_FLIGHT`, `PART_ALREADY_UPLOADED`, `OUT_OF_ORDER_PART`,
+///    `LEASE_EXPIRED`, and `DELETE` during active part upload clearing lease).
+/// 5. RLS-hidden `mcp.check_file_published` preservation when user is disabled + sweeper-first
+///    `abort_requested` blocking late `commit_staged_upload_with_file_id` (`409 UPLOAD_ABORTED`).
+/// 6. Mid-upload user disable (`403`) & mid-upload item write revocation (`403`).
+/// 7. Transient S3 `503` during `completing` + `NoSuchUpload` authenticated 160B EOF footer reconciliation.
+/// 8. Capability token CSRF (`Origin` rejection vs CLI missing `Origin`), expired `expires_at` (`410`),
+///    and failed `CreateMultipartUpload` during `init` releasing `UploadCap` for clean retry.
+pub(crate) async fn run_multipart_uploads_phase2_e2e(env: &E2eEnv) -> Result<()> {
+    let mock_s3 = MockS3Server::start("lifecontext-e2e-mp").await?;
+    let store_name = StoreName::parse_strict("myb2")?;
+
+    let id1 = age::pq::Identity::generate();
+    let recovery_id = age::pq::Identity::generate();
+    let pub1 = id1.to_public().to_string();
+    let pub_recovery = recovery_id.to_public().to_string();
+    let id1_raw = SecretString::from(id1.to_string().expose_secret().to_string());
+    let access_key = "AKIAE2EPHASE2KEY";
+    let secret_key = "e2e-phase2-super-secret-s3-key";
+
+    let bootstrap_toml = format!(
+        r#"
+[files]
+default_store = "myb2"
+
+[files.stores.myb2]
+type = "s3"
+endpoint = "{endpoint}"
+region = "us-east-1"
+bucket = "{bucket}"
+prefix = "prod"
+path_style = true
+allow_insecure_http = true
+
+[files.stores.myb2.encryption]
+mode = "encrypted"
+recipient_policy = "pq-required"
+recipients = ["{pub1}", "{pub_recovery}"]
+"#,
+        endpoint = mock_s3.endpoint(),
+        bucket = mock_s3.bucket(),
+    );
+    let bootstrap_bundle = Config::from_toml_for_keys_init_with_env(
+        &bootstrap_toml,
+        &store_name,
+        |var| match var {
+            "LIFECONTEXT_STORE_MYB2_ACCESS_KEY_ID" => Some(access_key.to_string()),
+            "LIFECONTEXT_STORE_MYB2_SECRET_ACCESS_KEY" => Some(secret_key.to_string()),
+            _ => None,
+        },
+        |_p| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
+    )?;
+    let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
+    let init_outcome = run_keys_init(&bootstrap_bundle, Some(&parsed_id1), false).await?;
+
+    let server_opts = S3ServerOpts {
+        store_name: &store_name,
+        store_id: init_outcome.store_id.as_uuid(),
+        commitment: init_outcome.commitment.as_str(),
+        pub1: &pub1,
+        pub_recovery: &pub_recovery,
+        id1_raw: &id1_raw,
+        access_key,
+        secret_key,
+        broker_key_bytes: [87u8; 32],
+    };
+    let srv = start_s3_server(env, &mock_s3, &server_opts).await?;
+
+    let (alice_cookie, alice_csrf, alice_me) =
+        console_session(&env.http, &srv, env.alice_id, "rauthy-sub-alice").await?;
+    assert_eq!(alice_me["uploads"]["multipart_enabled"], true);
+    assert_eq!(alice_me["uploads"]["upload_cutoff_bytes"], 2_097_152);
+    assert_eq!(alice_me["uploads"]["max_blob_bytes"], 33_554_432);
+
+    let alice_jwt = srv.oauth.mint_access_token(
+        env.alice_id,
+        "rauthy-sub-alice",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+    let bob_jwt = srv.oauth.mint_access_token(
+        env.bob_id,
+        "rauthy-sub-bob",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+
+    // Create two items for Alice (item_a + item_b for item-scoping tests) and one for Bob.
+    let (is_err, item_a_json) = mcp_call(
+        &env.http,
+        &srv.base_url,
+        &alice_jwt,
+        "save_item",
+        json!({
+            "space": env.alice_space,
+            "title": "Phase 2 Multipart Primary Dossier",
+            "body": "Holds multi-part encrypted S3 attachments.",
+            "tags": ["s3", "phase2"],
+            "reason": "e2e phase2 setup"
+        }),
+    )
+    .await?;
+    assert!(!is_err, "save_item item_a failed: {item_a_json}");
+    let item_a = Uuid::parse_str(item_a_json["id"].as_str().context("missing item_a id")?)?;
+
+    let (is_err, item_b_json) = mcp_call(
+        &env.http,
+        &srv.base_url,
+        &alice_jwt,
+        "save_item",
+        json!({
+            "space": env.alice_space,
+            "title": "Phase 2 Secondary Dossier",
+            "body": "Used to verify upload_id item scoping.",
+            "tags": ["s3"],
+            "reason": "e2e phase2 setup b"
+        }),
+    )
+    .await?;
+    assert!(!is_err, "save_item item_b failed: {item_b_json}");
+    let item_b = Uuid::parse_str(item_b_json["id"].as_str().context("missing item_b id")?)?;
+
+    let (is_err, bob_item_json) = mcp_call(
+        &env.http,
+        &srv.base_url,
+        &bob_jwt,
+        "save_item",
+        json!({
+            "space": env.bob_role,
+            "title": "Bob Multipart Dossier",
+            "body": "Used for sweeper and disable revocation tests.",
+            "tags": ["s3"],
+            "reason": "e2e phase2 bob item"
+        }),
+    )
+    .await?;
+    assert!(!is_err, "save_item bob_item failed: {bob_item_json}");
+    let bob_item = Uuid::parse_str(
+        bob_item_json["id"]
+            .as_str()
+            .context("missing bob_item id")?,
+    )?;
+
+    // ========================================================================
+    // SCENARIO 1: Multi-part R2 equal-size uploads (12 MiB M=3, 10 MiB exact M=2,
+    // 5 MiB M=1) via Console API & `/u/{tok}`, full GET, Range 206, and verify-blobs
+    // ========================================================================
+    let payload_12m = make_pdf_payload(12 * MIB, 0x11);
+    let sha_12m = sha256_hex(&payload_12m);
+
+    let init_12m_resp = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/init",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .json(&json!({
+            "filename": "archive-12m.pdf",
+            "total_size_bytes": payload_12m.len(),
+            "mime_type": "application/pdf",
+            "expected_sha256": sha_12m,
+            "description": "12 MiB 3-part R2 upload"
+        }))
+        .send()
+        .await?;
+    assert_eq!(init_12m_resp.status(), StatusCode::CREATED);
+    let init_12m: Value = init_12m_resp.json().await?;
+    let up_12m = Uuid::parse_str(init_12m["upload_id"].as_str().context("upload_id")?)?;
+    assert_eq!(init_12m["part_size_bytes"], PART_PLAINTEXT_BYTES as u64);
+    assert_eq!(init_12m["total_parts"], 3);
+    assert_eq!(init_12m["chunks_per_part"], PART_CHUNKS);
+    assert_eq!(init_12m["next_part_number"], 1);
+
+    // Verify item scoping (`assert_upload_belongs_to_item`): wrong item_id must return 404.
+    let wrong_item_status = env
+        .http
+        .get(format!(
+            "{}/api/content/items/{item_b}/files/multipart/{up_12m}/status",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .send()
+        .await?;
+    assert_eq!(wrong_item_status.status(), StatusCode::NOT_FOUND);
+
+    let mut non_final_ct_sizes = Vec::new();
+    for part_num in 1u32..=3 {
+        let start = ((part_num - 1) as usize) * PART_PLAINTEXT_BYTES;
+        let end = (start + PART_PLAINTEXT_BYTES).min(payload_12m.len());
+        let resp = env
+            .http
+            .put(format!(
+                "{}/api/content/items/{item_a}/files/multipart/{up_12m}/parts/{part_num}",
+                srv.base_url
+            ))
+            .header(header::COOKIE, &alice_cookie)
+            .header(header::ORIGIN, &srv.base_url)
+            .header("x-csrf-token", &alice_csrf)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(payload_12m[start..end].to_vec())
+            .send()
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = resp.json().await?;
+        assert_eq!(body["next_part_number"], part_num + 1);
+        if part_num < 3 {
+            non_final_ct_sizes.push(body["ciphertext_bytes"].as_u64().context("ct bytes")?);
+        } else {
+            assert_eq!(body["complete_ready"], true);
+            assert_eq!(
+                body["ciphertext_bytes"],
+                2 * LCB2_FULL_RECORD_BYTES + 160,
+                "final 2 MiB part must carry 2 records + 160B EOF footer"
+            );
+        }
+    }
+    assert_eq!(
+        non_final_ct_sizes,
+        vec![
+            u64::from(PART_CHUNKS) * LCB2_FULL_RECORD_BYTES,
+            u64::from(PART_CHUNKS) * LCB2_FULL_RECORD_BYTES
+        ],
+        "R2 requires strictly identical non-final ciphertext part lengths"
+    );
+
+    let comp_12m_resp = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_12m}/complete",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .send()
+        .await?;
+    assert_eq!(comp_12m_resp.status(), StatusCode::CREATED);
+    let comp_12m: Value = comp_12m_resp.json().await?;
+    let file_12m_id = Uuid::parse_str(comp_12m["file_id"].as_str().context("file_12m_id")?)?;
+    assert_eq!(comp_12m["size_bytes"], payload_12m.len() as u64);
+    assert_eq!(comp_12m["checksum"], sha_12m);
+
+    // Idempotent second complete returns 200 OK.
+    let comp_12m_again = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_12m}/complete",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .send()
+        .await?;
+    assert_eq!(comp_12m_again.status(), StatusCode::OK);
+
+    // Verify DB state (`vault.files` + cleared `encrypted_dek` on published `mcp.blob_uploads`).
+    let vf_row = sqlx::query(
+        "SELECT external_uri, external_size_bytes, checksum FROM vault.files WHERE id = $1",
+    )
+    .bind(file_12m_id)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    let uri_12m: String = vf_row.get("external_uri");
+    let ext_sz_12m: i64 = vf_row.get("external_size_bytes");
+    let db_sha_12m: String = vf_row.get("checksum");
+    assert!(uri_12m.starts_with("store:myb2/v1/"));
+    assert_eq!(ext_sz_12m, payload_12m.len() as i64);
+    assert_eq!(db_sha_12m, sha_12m);
+
+    let up_row = sqlx::query(
+        "SELECT status, encrypted_dek IS NULL AS dek_cleared FROM mcp.blob_uploads WHERE id = $1",
+    )
+    .bind(up_12m)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(up_row.get::<String, _>("status"), "published");
+    assert!(up_row.get::<bool, _>("dek_cleared"));
+
+    // Full GET + interior Range 206 straddling the Part 1 / Part 2 boundary.
+    let dl_12m = env
+        .http
+        .get(format!("{}/api/content/files/{file_12m_id}", srv.base_url))
+        .header(header::COOKIE, &alice_cookie)
+        .send()
+        .await?;
+    assert_eq!(dl_12m.status(), StatusCode::OK);
+    let dl_12m_bytes = dl_12m.bytes().await?;
+    assert_eq!(dl_12m_bytes.as_ref(), payload_12m.as_slice());
+
+    let range_start = PART_PLAINTEXT_BYTES - 10;
+    let range_end = PART_PLAINTEXT_BYTES + 19;
+    let range_resp = env
+        .http
+        .get(format!("{}/api/content/files/{file_12m_id}", srv.base_url))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::RANGE, format!("bytes={range_start}-{range_end}"))
+        .send()
+        .await?;
+    assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
+    let range_bytes = range_resp.bytes().await?;
+    assert_eq!(range_bytes.as_ref(), &payload_12m[range_start..=range_end]);
+
+    // 1b. Exact 10 MiB (2 * 5 MiB) boundary via Console API (`M = 2`, no trailing empty record).
+    let payload_10m = make_pdf_payload(10 * MIB, 0x22);
+    let init_10m: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/init",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .json(&json!({
+            "filename": "exact-10m.pdf",
+            "total_size_bytes": payload_10m.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(init_10m["total_parts"], 2);
+    let up_10m = Uuid::parse_str(init_10m["upload_id"].as_str().context("up_10m")?)?;
+    for part_num in 1u32..=2 {
+        let start = ((part_num - 1) as usize) * PART_PLAINTEXT_BYTES;
+        let end = start + PART_PLAINTEXT_BYTES;
+        let r = env
+            .http
+            .put(format!(
+                "{}/api/content/items/{item_a}/files/multipart/{up_10m}/parts/{part_num}",
+                srv.base_url
+            ))
+            .header(header::COOKIE, &alice_cookie)
+            .header(header::ORIGIN, &srv.base_url)
+            .header("x-csrf-token", &alice_csrf)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(payload_10m[start..end].to_vec())
+            .send()
+            .await?;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    let comp_10m_resp = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_10m}/complete",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .send()
+        .await?;
+    assert_eq!(comp_10m_resp.status(), StatusCode::CREATED);
+    let comp_10m: Value = comp_10m_resp.json().await?;
+    let file_10m_id = Uuid::parse_str(comp_10m["file_id"].as_str().context("file_10m_id")?)?;
+    let dl_10m = env
+        .http
+        .get(format!("{}/api/content/files/{file_10m_id}", srv.base_url))
+        .header(header::COOKIE, &alice_cookie)
+        .send()
+        .await?
+        .bytes()
+        .await?;
+    assert_eq!(dl_10m.as_ref(), payload_10m.as_slice());
+
+    // 1c. Exact 5 MiB (`M = 1` single-part MPU) via `/u/{tok}` capability link.
+    let (is_err, cap_5m) = mcp_call(
+        &env.http,
+        &srv.base_url,
+        &alice_jwt,
+        "create_upload_link",
+        json!({
+            "item_id": item_a.to_string(),
+            "description": "5 MiB single-part MPU via /u/{tok}",
+            "reason": "e2e phase2 cap 5m"
+        }),
+    )
+    .await?;
+    assert!(!is_err, "create_upload_link failed: {cap_5m}");
+    let cap_url_5m = cap_5m["upload_url"]
+        .as_str()
+        .context("upload_url")?
+        .to_string();
+
+    // Verify GET /u/{tok} mobile upload HTML includes connect-src 'self' CSP and multipartEnabled = true.
+    let cap_page = env.http.get(&cap_url_5m).send().await?;
+    assert_eq!(cap_page.status(), StatusCode::OK);
+    let csp = cap_page
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(csp.contains("connect-src 'self'"), "missing CSP: {csp}");
+    let cap_html = cap_page.text().await?;
+    assert!(cap_html.contains("multipartEnabled = true"));
+
+    let payload_5m = make_pdf_payload(5 * MIB, 0x33);
+    let init_5m_resp = env
+        .http
+        .post(format!("{cap_url_5m}/multipart/init"))
+        .json(&json!({
+            "filename": "cap-single-5m.pdf",
+            "total_size_bytes": payload_5m.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?;
+    assert_eq!(init_5m_resp.status(), StatusCode::CREATED);
+    let init_5m: Value = init_5m_resp.json().await?;
+    assert_eq!(init_5m["total_parts"], 1);
+    let up_5m = Uuid::parse_str(init_5m["upload_id"].as_str().context("up_5m")?)?;
+
+    let p1_5m = env
+        .http
+        .put(format!("{cap_url_5m}/multipart/{up_5m}/parts/1"))
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_5m.clone())
+        .send()
+        .await?;
+    assert_eq!(p1_5m.status(), StatusCode::OK);
+    let p1_5m_json: Value = p1_5m.json().await?;
+    assert_eq!(p1_5m_json["complete_ready"], true);
+
+    let comp_5m_resp = env
+        .http
+        .post(format!("{cap_url_5m}/multipart/{up_5m}/complete"))
+        .send()
+        .await?;
+    assert_eq!(comp_5m_resp.status(), StatusCode::CREATED);
+    let comp_5m: Value = comp_5m_resp.json().await?;
+    let file_5m_id = Uuid::parse_str(comp_5m["file_id"].as_str().context("file_5m_id")?)?;
+
+    // Download via `/f/{tok}/raw` full GET + interior Range 206.
+    let (is_err, gf_5m) = mcp_call(
+        &env.http,
+        &srv.base_url,
+        &alice_jwt,
+        "get_file",
+        json!({ "file_id": file_5m_id.to_string() }),
+    )
+    .await?;
+    assert!(!is_err, "get_file failed: {gf_5m}");
+    let dl_url_5m = gf_5m["download_url"]
+        .as_str()
+        .context("download_url")?
+        .to_string();
+    let act_5m = env
+        .http
+        .post(&dl_url_5m)
+        .header(header::ORIGIN, &srv.base_url)
+        .send()
+        .await?;
+    assert_eq!(act_5m.status(), StatusCode::SEE_OTHER);
+    let dl_cookie_5m = act_5m
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .context("missing lc_dl Set-Cookie")?
+        .split(';')
+        .next()
+        .context("empty lc_dl cookie")?
+        .to_string();
+    let raw_5m_resp = env
+        .http
+        .get(format!("{dl_url_5m}/raw"))
+        .header(header::COOKIE, &dl_cookie_5m)
+        .send()
+        .await?;
+    assert_eq!(raw_5m_resp.status(), StatusCode::OK);
+    let raw_5m = raw_5m_resp.bytes().await?;
+    assert_eq!(raw_5m.as_ref(), payload_5m.as_slice());
+
+    let raw_5m_range = env
+        .http
+        .get(format!("{dl_url_5m}/raw"))
+        .header(header::COOKIE, &dl_cookie_5m)
+        .header(header::RANGE, "bytes=1048570-1048599")
+        .send()
+        .await?;
+    assert_eq!(raw_5m_range.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        raw_5m_range.bytes().await?.as_ref(),
+        &payload_5m[1_048_570..=1_048_599]
+    );
+
+    // 1d. `verify-blobs` verifies all 3 multipart S3 objects (footers + full streaming decryption + SHA-256).
+    let s3_store = srv
+        .registry
+        .s3_store(&store_name)
+        .context("missing s3 store myb2")?;
+    let owner_pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&env.context_url)
+        .await?;
+    let verify_report =
+        run_verify_blobs(&s3_store, &owner_pool, VerifyBlobsOptions::default()).await?;
+    owner_pool.close().await;
+    assert_eq!(verify_report.checked, 3);
+    assert_eq!(verify_report.verified, 3);
+    assert_eq!(verify_report.failed, 0);
+
+    // ========================================================================
+    // SCENARIO 2: Retry-with-mutated-plaintext nonce uniqueness + full-GET splicing detection
+    // ========================================================================
+    mock_s3.set_record_part_attempts(true);
+    let mut payload_splice = make_pdf_payload(12 * MIB, 0x44);
+    let part2_v1 = payload_splice[PART_PLAINTEXT_BYTES..2 * PART_PLAINTEXT_BYTES].to_vec();
+    let mut part2_v2 = part2_v1.clone();
+    // Mutate bytes across all 5 chunks of Part 2 on retry!
+    for chunk_idx in 0..(PART_CHUNKS as usize) {
+        part2_v2[chunk_idx * MIB + 128] ^= 0xA5;
+    }
+    payload_splice[PART_PLAINTEXT_BYTES..2 * PART_PLAINTEXT_BYTES].copy_from_slice(&part2_v2);
+
+    let init_sp: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/init",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .json(&json!({
+            "filename": "retry-splice-12m.pdf",
+            "total_size_bytes": payload_splice.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_sp = Uuid::parse_str(init_sp["upload_id"].as_str().context("up_sp")?)?;
+
+    // Upload Part 1 cleanly.
+    let p1_sp = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_sp}/parts/1",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_splice[..PART_PLAINTEXT_BYTES].to_vec())
+        .send()
+        .await?;
+    assert_eq!(p1_sp.status(), StatusCode::OK);
+
+    // Fail Part 2 attempt 1 with S3 503 -> verify 503 + Retry-After: 5.
+    mock_s3.inject_next_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "SlowDown",
+        "simulated transient part 2 S3 503",
+    );
+    let p2_fail = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_sp}/parts/2",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(part2_v1)
+        .send()
+        .await?;
+    assert_eq!(p2_fail.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        p2_fail
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+
+    // Retry Part 2 with mutated plaintext -> succeeds with 200 OK.
+    let p2_ok = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_sp}/parts/2",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(part2_v2)
+        .send()
+        .await?;
+    assert_eq!(p2_ok.status(), StatusCode::OK);
+
+    // Inspect both recorded ciphertext attempts for Part 2: assert ZERO 24-byte nonce reuse!
+    let sp_row = sqlx::query("SELECT s3_upload_id, s3_key FROM mcp.blob_uploads WHERE id = $1")
+        .bind(up_sp)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    let s3_up_sp: String = sp_row.get("s3_upload_id");
+    let s3_key_sp: String = sp_row.get("s3_key");
+    let attempts = mock_s3.recorded_part_attempts(&s3_up_sp, 2);
+    assert_eq!(attempts.len(), 2, "expected 2 recorded attempts for Part 2");
+    let expected_part_ct = (PART_CHUNKS as usize) * (LCB2_FULL_RECORD_BYTES as usize);
+    assert_eq!(attempts[0].len(), expected_part_ct);
+    assert_eq!(attempts[1].len(), expected_part_ct);
+
+    let mut nonces: HashSet<[u8; LCB2_NONCE_BYTES]> = HashSet::new();
+    for attempt_ct in &attempts {
+        for chunk_idx in 0..(PART_CHUNKS as usize) {
+            let offset = chunk_idx * (LCB2_FULL_RECORD_BYTES as usize);
+            let mut nonce = [0u8; LCB2_NONCE_BYTES];
+            nonce.copy_from_slice(&attempt_ct[offset..offset + LCB2_NONCE_BYTES]);
+            assert!(
+                nonces.insert(nonce),
+                "AEAD nonce reuse detected on Part 2 retry chunk {chunk_idx}!"
+            );
+        }
+    }
+    assert_eq!(nonces.len(), (PART_CHUNKS as usize) * 2);
+
+    // Finish Part 3 and complete -> intact GET returns exact attempt-2 plaintext.
+    let p3_sp = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_sp}/parts/3",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_splice[2 * PART_PLAINTEXT_BYTES..].to_vec())
+        .send()
+        .await?;
+    assert_eq!(p3_sp.status(), StatusCode::OK);
+
+    let comp_sp: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_sp}/complete",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .send()
+        .await?
+        .json()
+        .await?;
+    let file_sp_id = Uuid::parse_str(comp_sp["file_id"].as_str().context("file_sp_id")?)?;
+    let dl_sp_ok = env
+        .http
+        .get(format!("{}/api/content/files/{file_sp_id}", srv.base_url))
+        .header(header::COOKIE, &alice_cookie)
+        .send()
+        .await?
+        .bytes()
+        .await?;
+    assert_eq!(dl_sp_ok.as_ref(), payload_splice.as_slice());
+
+    // Malicious S3 provider splices validly-MAC'd attempt-1 ciphertext into Part 2 of assembled object!
+    let attempt1_ct = attempts[0].clone();
+    mock_s3.set_record_part_attempts(false);
+    let spliced = mock_s3.mutate_object_bytes(&s3_key_sp, true, |buf| {
+        buf[expected_part_ct..2 * expected_part_ct].copy_from_slice(&attempt1_ct);
+    });
+    assert!(spliced, "failed to splice attempt-1 ciphertext into S3");
+
+    // Full streaming GET MUST detect whole-object SHA-256 mismatch and abort strictly short of Content-Length!
+    let spliced_resp = env
+        .http
+        .get(format!("{}/api/content/files/{file_sp_id}", srv.base_url))
+        .header(header::COOKIE, &alice_cookie)
+        .send()
+        .await?;
+    assert_eq!(spliced_resp.status(), StatusCode::OK);
+    let advertised_len = spliced_resp
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    assert_eq!(advertised_len, payload_splice.len());
+    let body_res = spliced_resp.bytes().await;
+    match body_res {
+        Err(_) => {} // Expected HTTP framing abort short of Content-Length!
+        Ok(b) => {
+            assert!(
+                b.len() < payload_splice.len(),
+                "spliced full GET must abort strictly short of Content-Length (got {} bytes)",
+                b.len()
+            );
+        }
+    }
+
+    // ========================================================================
+    // SCENARIO 3: Crash/restart resume for BOTH Console AND `/u/{tok}`
+    // ========================================================================
+    let payload_res_console = make_pdf_payload(10 * MIB, 0x55);
+    let payload_res_cap = make_pdf_payload(10 * MIB, 0x66);
+
+    // Start Console upload + upload Part 1 against Server #1.
+    let init_rc: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/init",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .json(&json!({
+            "filename": "restart-console-10m.pdf",
+            "total_size_bytes": payload_res_console.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_rc = Uuid::parse_str(init_rc["upload_id"].as_str().context("up_rc")?)?;
+    let p1_rc = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_rc}/parts/1",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_res_console[..PART_PLAINTEXT_BYTES].to_vec())
+        .send()
+        .await?;
+    assert_eq!(p1_rc.status(), StatusCode::OK);
+
+    // Start `/u/{tok}` upload + upload Part 1 against Server #1.
+    let (is_err, cap_res) = mcp_call(
+        &env.http,
+        &srv.base_url,
+        &alice_jwt,
+        "create_upload_link",
+        json!({
+            "item_id": item_a.to_string(),
+            "description": "Restart-resumable /u/{tok} upload",
+            "reason": "e2e phase2 restart cap"
+        }),
+    )
+    .await?;
+    assert!(!is_err);
+    let cap_url_res = cap_res["upload_url"]
+        .as_str()
+        .context("upload_url")?
+        .to_string();
+    let cap_tok_res = cap_url_res
+        .rsplit('/')
+        .next()
+        .context("extract cap token")?
+        .to_string();
+
+    let init_r_cap: Value = env
+        .http
+        .post(format!("{cap_url_res}/multipart/init"))
+        .json(&json!({
+            "filename": "restart-cap-10m.pdf",
+            "total_size_bytes": payload_res_cap.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_r_cap = Uuid::parse_str(init_r_cap["upload_id"].as_str().context("up_r_cap")?)?;
+    let p1_r_cap = env
+        .http
+        .put(format!("{cap_url_res}/multipart/{up_r_cap}/parts/1"))
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_res_cap[..PART_PLAINTEXT_BYTES].to_vec())
+        .send()
+        .await?;
+    assert_eq!(p1_r_cap.status(), StatusCode::OK);
+
+    // Shut down Server #1 and construct Server #2 (brand-new InMemoryCapabilityStore,
+    // StoreRegistry, MultipartUploadService, and Axum app).
+    drop(srv);
+    let srv2 = start_s3_server(env, &mock_s3, &server_opts).await?;
+
+    let (alice_cookie2, alice_csrf2, _) =
+        console_session(&env.http, &srv2, env.alice_id, "rauthy-sub-alice").await?;
+    let (bob_cookie2, bob_csrf2, _) =
+        console_session(&env.http, &srv2, env.bob_id, "rauthy-sub-bob").await?;
+    let alice_jwt2 = srv2.oauth.mint_access_token(
+        env.alice_id,
+        "rauthy-sub-alice",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+    let bob_jwt2 = srv2.oauth.mint_access_token(
+        env.bob_id,
+        "rauthy-sub-bob",
+        "claude-lifecontext",
+        "lifecontext",
+    )?;
+
+    // Resume Console upload on Server #2.
+    let st_rc: Value = env
+        .http
+        .get(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_rc}/status",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(st_rc["status"], "open");
+    assert_eq!(st_rc["next_part_number"], 2);
+
+    let p2_rc = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_rc}/parts/2",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_res_console[PART_PLAINTEXT_BYTES..].to_vec())
+        .send()
+        .await?;
+    assert_eq!(p2_rc.status(), StatusCode::OK);
+
+    let comp_rc: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_rc}/complete",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .send()
+        .await?
+        .json()
+        .await?;
+    let file_rc_id = Uuid::parse_str(comp_rc["file_id"].as_str().context("file_rc_id")?)?;
+    let dl_rc = env
+        .http
+        .get(format!("{}/api/content/files/{file_rc_id}", srv2.base_url))
+        .header(header::COOKIE, &alice_cookie2)
+        .send()
+        .await?
+        .bytes()
+        .await?;
+    assert_eq!(dl_rc.as_ref(), payload_res_console.as_slice());
+
+    // Resume `/u/{tok}` upload on Server #2 (against brand-new EMPTY InMemoryCapabilityStore!).
+    let cap_url_res2 = format!("{}/u/{cap_tok_res}", srv2.base_url);
+    let st_r_cap: Value = env
+        .http
+        .get(format!("{cap_url_res2}/multipart/{up_r_cap}/status"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(st_r_cap["status"], "open");
+    assert_eq!(st_r_cap["next_part_number"], 2);
+
+    let p2_r_cap = env
+        .http
+        .put(format!("{cap_url_res2}/multipart/{up_r_cap}/parts/2"))
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_res_cap[PART_PLAINTEXT_BYTES..].to_vec())
+        .send()
+        .await?;
+    assert_eq!(p2_r_cap.status(), StatusCode::OK);
+
+    let comp_r_cap: Value = env
+        .http
+        .post(format!("{cap_url_res2}/multipart/{up_r_cap}/complete"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let file_r_cap_id = Uuid::parse_str(comp_r_cap["file_id"].as_str().context("file_r_cap_id")?)?;
+    let dl_r_cap = env
+        .http
+        .get(format!(
+            "{}/api/content/files/{file_r_cap_id}",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .send()
+        .await?
+        .bytes()
+        .await?;
+    assert_eq!(dl_r_cap.as_ref(), payload_res_cap.as_slice());
+
+    // ========================================================================
+    // SCENARIO 4: Fenced lease & concurrency (`PART_IN_FLIGHT`, `PART_ALREADY_UPLOADED`,
+    // `OUT_OF_ORDER_PART`, `LEASE_EXPIRED`, and `DELETE` during active upload)
+    // ========================================================================
+    let payload_lease = make_pdf_payload(12 * MIB, 0x77);
+    let init_ls: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/init",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .json(&json!({
+            "filename": "lease-race-12m.pdf",
+            "total_size_bytes": payload_lease.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_ls = Uuid::parse_str(init_ls["upload_id"].as_str().context("up_ls")?)?;
+
+    // 4a. Concurrent PUT .../parts/1 -> 409 PART_IN_FLIGHT.
+    mock_s3.delay_next_upload_part(Duration::from_millis(600));
+    let http_a = env.http.clone();
+    let url_p1 = format!(
+        "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/1",
+        srv2.base_url
+    );
+    let ck_a = alice_cookie2.clone();
+    let orig_a = srv2.base_url.clone();
+    let csrf_a = alice_csrf2.clone();
+    let body_p1 = payload_lease[..PART_PLAINTEXT_BYTES].to_vec();
+    let task_a = tokio::spawn(async move {
+        http_a
+            .put(&url_p1)
+            .header(header::COOKIE, &ck_a)
+            .header(header::ORIGIN, &orig_a)
+            .header("x-csrf-token", &csrf_a)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(body_p1)
+            .send()
+            .await
+    });
+
+    wait_for_in_flight_part(&env.ephemeral_admin_pool, up_ls, 1).await?;
+
+    let dup_inflight = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/1",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_lease[..PART_PLAINTEXT_BYTES].to_vec())
+        .send()
+        .await?;
+    assert_eq!(dup_inflight.status(), StatusCode::CONFLICT);
+    let dup_inflight_json: Value = dup_inflight.json().await?;
+    assert_eq!(dup_inflight_json["code"], "PART_IN_FLIGHT");
+
+    let res_a = task_a.await??;
+    assert_eq!(res_a.status(), StatusCode::OK);
+
+    // 4b. Duplicate PUT .../parts/1 -> 409 PART_ALREADY_UPLOADED with next_part_number == 2.
+    let dup_done = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/1",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_lease[..PART_PLAINTEXT_BYTES].to_vec())
+        .send()
+        .await?;
+    assert_eq!(dup_done.status(), StatusCode::CONFLICT);
+    let dup_done_json: Value = dup_done.json().await?;
+    assert_eq!(dup_done_json["code"], "PART_ALREADY_UPLOADED");
+    assert_eq!(dup_done_json["next_part_number"], 2);
+
+    // 4c. Out-of-order PUT .../parts/3 -> 409 OUT_OF_ORDER_PART.
+    let ooo_resp = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/3",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_lease[2 * PART_PLAINTEXT_BYTES..].to_vec())
+        .send()
+        .await?;
+    assert_eq!(ooo_resp.status(), StatusCode::CONFLICT);
+    let ooo_json: Value = ooo_resp.json().await?;
+    assert_eq!(ooo_json["code"], "OUT_OF_ORDER_PART");
+
+    // 4d. Expired lease during in-flight S3 upload -> 409 LEASE_EXPIRED (zero part 2 row persisted).
+    mock_s3.delay_next_upload_part(Duration::from_millis(600));
+    let http_c = env.http.clone();
+    let url_p2 = format!(
+        "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/2",
+        srv2.base_url
+    );
+    let ck_c = alice_cookie2.clone();
+    let orig_c = srv2.base_url.clone();
+    let csrf_c = alice_csrf2.clone();
+    let body_p2 = payload_lease[PART_PLAINTEXT_BYTES..2 * PART_PLAINTEXT_BYTES].to_vec();
+    let task_c = tokio::spawn(async move {
+        http_c
+            .put(&url_p2)
+            .header(header::COOKIE, &ck_c)
+            .header(header::ORIGIN, &orig_c)
+            .header("x-csrf-token", &csrf_c)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(body_p2)
+            .send()
+            .await
+    });
+
+    wait_for_in_flight_part(&env.ephemeral_admin_pool, up_ls, 2).await?;
+    sqlx::query(
+        "UPDATE mcp.blob_uploads SET in_flight_until = now() - interval '2 seconds' WHERE id = $1",
+    )
+    .bind(up_ls)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    let res_c = task_c.await??;
+    assert_eq!(res_c.status(), StatusCode::CONFLICT);
+    let res_c_json: Value = res_c.json().await?;
+    assert_eq!(res_c_json["code"], "LEASE_EXPIRED");
+    let p2_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mcp.blob_upload_parts WHERE upload_id = $1 AND part_number = 2",
+    )
+    .bind(up_ls)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(p2_count, 0);
+
+    // 4e. DELETE during active upload clears lease so late attempt fails fenced commit.
+    mock_s3.delay_next_upload_part(Duration::from_millis(600));
+    let http_d = env.http.clone();
+    let url_p2_d = format!(
+        "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/2",
+        srv2.base_url
+    );
+    let ck_d = alice_cookie2.clone();
+    let orig_d = srv2.base_url.clone();
+    let csrf_d = alice_csrf2.clone();
+    let body_p2_d = payload_lease[PART_PLAINTEXT_BYTES..2 * PART_PLAINTEXT_BYTES].to_vec();
+    let task_d = tokio::spawn(async move {
+        http_d
+            .put(&url_p2_d)
+            .header(header::COOKIE, &ck_d)
+            .header(header::ORIGIN, &orig_d)
+            .header("x-csrf-token", &csrf_d)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(body_p2_d)
+            .send()
+            .await
+    });
+
+    wait_for_in_flight_part(&env.ephemeral_admin_pool, up_ls, 2).await?;
+    let del_resp = env
+        .http
+        .delete(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_ls}",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .send()
+        .await?;
+    assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
+
+    let res_d = task_d.await??;
+    assert_eq!(res_d.status(), StatusCode::CONFLICT);
+    let post_del_row = sqlx::query(
+        "SELECT status, in_flight_part, in_flight_lease_epoch, encrypted_dek IS NULL AS dek_cleared
+         FROM mcp.blob_uploads WHERE id = $1",
+    )
+    .bind(up_ls)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(post_del_row.get::<String, _>("status"), "aborted");
+    assert!(post_del_row.get::<bool, _>("dek_cleared"));
+    assert_eq!(post_del_row.get::<Option<i32>, _>("in_flight_part"), None);
+    assert!(post_del_row.get::<i64, _>("in_flight_lease_epoch") > 0);
+    let p2_count_after_del: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mcp.blob_upload_parts WHERE upload_id = $1 AND part_number = 2",
+    )
+    .bind(up_ls)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(p2_count_after_del, 0);
+
+    // ========================================================================
+    // SCENARIO 5: RLS-hidden `mcp.check_file_published` & sweeper-first `assert_upload_publishable`
+    // ========================================================================
+    // 5a. Publisher-first + user disabled right after `vault.files` commits while row is `object_committed`:
+    // sweeper sees `mcp.check_file_published == true`, transitions `published`, clears `encrypted_dek`,
+    // and PRESERVES the S3 object!
+    let payload_5a = make_pdf_payload(5 * MIB, 0x81);
+    let init_5a: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{bob_item}/files/multipart/init",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &bob_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &bob_csrf2)
+        .json(&json!({
+            "filename": "bob-rls-preserve.pdf",
+            "total_size_bytes": payload_5a.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_5a = Uuid::parse_str(init_5a["upload_id"].as_str().context("up_5a")?)?;
+    let p1_5a = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{bob_item}/files/multipart/{up_5a}/parts/1",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &bob_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &bob_csrf2)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_5a.clone())
+        .send()
+        .await?;
+    assert_eq!(p1_5a.status(), StatusCode::OK);
+    let comp_5a = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{bob_item}/files/multipart/{up_5a}/complete",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &bob_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &bob_csrf2)
+        .send()
+        .await?;
+    assert_eq!(comp_5a.status(), StatusCode::CREATED);
+
+    let s3_key_5a: String = sqlx::query_scalar("SELECT s3_key FROM mcp.blob_uploads WHERE id = $1")
+        .bind(up_5a)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert!(mock_s3.get_raw_object(&s3_key_5a).is_some());
+
+    // Simulate crash right after vault.files committed while upload row remained expired `object_committed`,
+    // AND disable Bob so RLS hides Bob's vault.files rows!
+    sqlx::query(
+        "UPDATE mcp.blob_uploads
+         SET status = 'object_committed',
+             encrypted_dek = $2,
+             expires_at = now() - interval '1 hour',
+             updated_at = now() - interval '1 hour'
+         WHERE id = $1",
+    )
+    .bind(up_5a)
+    .bind(vec![0xABu8; 72])
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    sqlx::query("UPDATE context.users SET enabled = FALSE WHERE id = $1")
+        .bind(env.bob_id.as_uuid())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+
+    let sweep_5a = srv2.multipart.run_sweeper_once().await?;
+    assert!(
+        sweep_5a.object_committed_published >= 1,
+        "sweeper must reconcile RLS-hidden published file via mcp.check_file_published: {sweep_5a:?}"
+    );
+    let row_5a = sqlx::query(
+        "SELECT status, encrypted_dek IS NULL AS dek_cleared FROM mcp.blob_uploads WHERE id = $1",
+    )
+    .bind(up_5a)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(row_5a.get::<String, _>("status"), "published");
+    assert!(row_5a.get::<bool, _>("dek_cleared"));
+    assert!(
+        mock_s3.get_raw_object(&s3_key_5a).is_some(),
+        "S3 object MUST be preserved when vault.files already published!"
+    );
+
+    // Re-enable Bob for subsequent scenarios.
+    sqlx::query("UPDATE context.users SET enabled = TRUE WHERE id = $1")
+        .bind(env.bob_id.as_uuid())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+
+    // 5b. Sweeper commits `abort_requested` on expired `object_committed` -> late publisher calling
+    // `commit_staged_upload_with_file_id` sees `context.assert_upload_publishable == false` -> rolls back
+    // INSERT with `409 UPLOAD_ABORTED` -> sweeper deletes S3 object cleanly!
+    let payload_5b = make_pdf_payload(5 * MIB, 0x82);
+    let init_5b: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{bob_item}/files/multipart/init",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &bob_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &bob_csrf2)
+        .json(&json!({
+            "filename": "bob-sweeper-first.pdf",
+            "total_size_bytes": payload_5b.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_5b = Uuid::parse_str(init_5b["upload_id"].as_str().context("up_5b")?)?;
+    let file_5b_id = Uuid::parse_str(init_5b["file_id"].as_str().context("file_5b_id")?)?;
+    let p1_5b = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{bob_item}/files/multipart/{up_5b}/parts/1",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &bob_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &bob_csrf2)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_5b.clone())
+        .send()
+        .await?;
+    assert_eq!(p1_5b.status(), StatusCode::OK);
+
+    let row_5b_meta = sqlx::query(
+        "SELECT s3_upload_id, s3_key, store_name, blob_id, computed_sha256 FROM mcp.blob_uploads WHERE id = $1",
+    )
+    .bind(up_5b)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    let s3_up_5b: String = row_5b_meta.get("s3_upload_id");
+    let s3_key_5b: String = row_5b_meta.get("s3_key");
+    let store_5b: String = row_5b_meta.get("store_name");
+    let blob_5b: Uuid = row_5b_meta.get("blob_id");
+    let sha_5b: String = row_5b_meta.get("computed_sha256");
+    let uri_5b = format!("store:{store_5b}/v1/{blob_5b}");
+
+    // Assemble S3 object out-of-band and mark row expired `object_committed` (un-published).
+    assert!(
+        mock_s3
+            .finalize_multipart_upload_out_of_band(&s3_up_5b)
+            .is_some()
+    );
+    assert!(mock_s3.get_raw_object(&s3_key_5b).is_some());
+    sqlx::query(
+        "UPDATE mcp.blob_uploads
+         SET status = 'object_committed',
+             s3_etag = '\"etag-5b\"',
+             expires_at = now() - interval '1 hour',
+             updated_at = now() - interval '1 hour'
+         WHERE id = $1",
+    )
+    .bind(up_5b)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    // Pause S3 DeleteObject on pass 1 so we can race the late publisher right after `abort_requested` commits!
+    // Pass 1 S3 ops for abort_requested: 1) AbortMultipartUpload (tolerate 404), 2) DeleteObject (fail 403 -> defer).
+    mock_s3.inject_next_error(StatusCode::NOT_FOUND, "NoSuchUpload", "already assembled");
+    mock_s3.inject_next_error(
+        StatusCode::FORBIDDEN,
+        "AccessDenied",
+        "pause delete to test late publisher",
+    );
+
+    let sweep_5b_1 = srv2.multipart.run_sweeper_once().await?;
+    assert!(sweep_5b_1.object_committed_expired_to_abort >= 1);
+    assert!(sweep_5b_1.abort_requested_deferred >= 1);
+    let status_5b: String = sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+        .bind(up_5b)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(status_5b, "abort_requested");
+
+    // Late publisher tries to commit `vault.files` with `preallocated_file_id = Some(file_5b_id)` ->
+    // `context.assert_upload_publishable` returns false -> `409 UPLOAD_ABORTED` & INSERT rolled back!
+    let write_ctx = TxContext::read_write(
+        env.bob_id,
+        "console".to_string(),
+        Some("late publisher race test".to_string()),
+        env.pools.default_statement_timeout_ms(),
+    );
+    let late_res = commit_staged_upload_with_file_id(
+        &env.pools,
+        &write_ctx,
+        CommitUploadParams {
+            item_id: bob_item,
+            filename: "bob-sweeper-first.pdf".to_string(),
+            description: String::new(),
+            mime_type: "application/pdf".to_string(),
+            allow_db_mime_autodetect: false,
+            replace_file_id: None,
+        },
+        StagedUpload::Blob {
+            blob_ref: BlobRef::parse(&uri_5b).context("invalid uri_5b")?,
+            sha256_hex: sha_5b,
+            size_bytes: payload_5b.len() as u64,
+        },
+        Some(file_5b_id),
+    )
+    .await;
+    match late_res {
+        Err(AppError::Coded { status, code, .. }) => {
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(code, "UPLOAD_ABORTED");
+        }
+        other => anyhow::bail!("expected 409 UPLOAD_ABORTED for late publisher, got: {other:?}"),
+    }
+    let vf_count_5b: i64 = sqlx::query_scalar("SELECT count(*) FROM vault.files WHERE id = $1")
+        .bind(file_5b_id)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(vf_count_5b, 0, "rolled-back INSERT must leave 0 rows");
+
+    // Pass 2 of sweeper deletes the unreferenced S3 object cleanly and transitions to `aborted`.
+    let sweep_5b_2 = srv2.multipart.run_sweeper_once().await?;
+    assert!(sweep_5b_2.abort_requested_finalized >= 1);
+    let row_5b_final = sqlx::query(
+        "SELECT status, encrypted_dek IS NULL AS dek_cleared FROM mcp.blob_uploads WHERE id = $1",
+    )
+    .bind(up_5b)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(row_5b_final.get::<String, _>("status"), "aborted");
+    assert!(row_5b_final.get::<bool, _>("dek_cleared"));
+    assert!(
+        mock_s3.get_raw_object(&s3_key_5b).is_none(),
+        "sweeper must delete unreferenced S3 object after abort_requested"
+    );
+
+    // ========================================================================
+    // SCENARIO 6: Mid-upload user disable & item write revocation -> 403
+    // ========================================================================
+    // 6a. Mid-upload user disable on `/u/{tok}` -> next PUT part & complete immediately reject with 403.
+    let (is_err, bob_cap1) = mcp_call(
+        &env.http,
+        &srv2.base_url,
+        &bob_jwt2,
+        "create_upload_link",
+        json!({ "item_id": bob_item.to_string(), "reason": "mid-upload disable part test" }),
+    )
+    .await?;
+    assert!(!is_err);
+    let bob_cap1_url = bob_cap1["upload_url"].as_str().context("url")?.to_string();
+
+    let (is_err, bob_cap2) = mcp_call(
+        &env.http,
+        &srv2.base_url,
+        &bob_jwt2,
+        "create_upload_link",
+        json!({ "item_id": bob_item.to_string(), "reason": "mid-upload disable complete test" }),
+    )
+    .await?;
+    assert!(!is_err);
+    let bob_cap2_url = bob_cap2["upload_url"].as_str().context("url")?.to_string();
+
+    let payload_6a = make_pdf_payload(10 * MIB, 0x91);
+    let init_6a_part: Value = env
+        .http
+        .post(format!("{bob_cap1_url}/multipart/init"))
+        .json(&json!({
+            "filename": "bob-disable-part.pdf",
+            "total_size_bytes": payload_6a.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_6a_part = Uuid::parse_str(init_6a_part["upload_id"].as_str().context("up_6a_part")?)?;
+    assert_eq!(
+        env.http
+            .put(format!("{bob_cap1_url}/multipart/{up_6a_part}/parts/1"))
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(payload_6a[..PART_PLAINTEXT_BYTES].to_vec())
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+
+    let payload_6a_comp = make_pdf_payload(5 * MIB, 0x92);
+    let init_6a_comp: Value = env
+        .http
+        .post(format!("{bob_cap2_url}/multipart/init"))
+        .json(&json!({
+            "filename": "bob-disable-complete.pdf",
+            "total_size_bytes": payload_6a_comp.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_6a_comp = Uuid::parse_str(init_6a_comp["upload_id"].as_str().context("up_6a_comp")?)?;
+    assert_eq!(
+        env.http
+            .put(format!("{bob_cap2_url}/multipart/{up_6a_comp}/parts/1"))
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(payload_6a_comp.clone())
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+
+    // Disable Bob mid-upload!
+    sqlx::query("UPDATE context.users SET enabled = FALSE WHERE id = $1")
+        .bind(env.bob_id.as_uuid())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+
+    let disabled_part_resp = env
+        .http
+        .put(format!("{bob_cap1_url}/multipart/{up_6a_part}/parts/2"))
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_6a[PART_PLAINTEXT_BYTES..].to_vec())
+        .send()
+        .await?;
+    assert_eq!(disabled_part_resp.status(), StatusCode::FORBIDDEN);
+
+    let disabled_comp_resp = env
+        .http
+        .post(format!("{bob_cap2_url}/multipart/{up_6a_comp}/complete"))
+        .send()
+        .await?;
+    assert_eq!(disabled_comp_resp.status(), StatusCode::FORBIDDEN);
+
+    // Re-enable Bob.
+    sqlx::query("UPDATE context.users SET enabled = TRUE WHERE id = $1")
+        .bind(env.bob_id.as_uuid())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+
+    // 6b. Mid-upload item write revocation (Alice shares item_a with Bob as `write`, then demotes to `read`).
+    let grant_resp = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/members",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .json(&json!({ "member": env.bob_role, "role": "write" }))
+        .send()
+        .await?;
+    assert!(
+        grant_resp.status().is_success(),
+        "failed granting Bob write on item_a: {}",
+        grant_resp.status()
+    );
+
+    let init_6b_part: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/init",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &bob_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &bob_csrf2)
+        .json(&json!({
+            "filename": "bob-revoke-part.pdf",
+            "total_size_bytes": payload_6a.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_6b_part = Uuid::parse_str(init_6b_part["upload_id"].as_str().context("up_6b_part")?)?;
+    assert_eq!(
+        env.http
+            .put(format!(
+                "{}/api/content/items/{item_a}/files/multipart/{up_6b_part}/parts/1",
+                srv2.base_url
+            ))
+            .header(header::COOKIE, &bob_cookie2)
+            .header(header::ORIGIN, &srv2.base_url)
+            .header("x-csrf-token", &bob_csrf2)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(payload_6a[..PART_PLAINTEXT_BYTES].to_vec())
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+
+    let init_6b_comp: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/init",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &bob_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &bob_csrf2)
+        .json(&json!({
+            "filename": "bob-revoke-complete.pdf",
+            "total_size_bytes": payload_6a_comp.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_6b_comp = Uuid::parse_str(init_6b_comp["upload_id"].as_str().context("up_6b_comp")?)?;
+    assert_eq!(
+        env.http
+            .put(format!(
+                "{}/api/content/items/{item_a}/files/multipart/{up_6b_comp}/parts/1",
+                srv2.base_url
+            ))
+            .header(header::COOKIE, &bob_cookie2)
+            .header(header::ORIGIN, &srv2.base_url)
+            .header("x-csrf-token", &bob_csrf2)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(payload_6a_comp.clone())
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+
+    // Alice demotes Bob from `write` to `read` on item_a!
+    let demote_resp = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/members/{}",
+            srv2.base_url, env.bob_role
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .json(&json!({ "role": "read" }))
+        .send()
+        .await?;
+    assert!(
+        demote_resp.status().is_success(),
+        "failed demoting Bob to read: {}",
+        demote_resp.status()
+    );
+
+    let revoked_part_resp = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_6b_part}/parts/2",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &bob_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &bob_csrf2)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(payload_6a[PART_PLAINTEXT_BYTES..].to_vec())
+        .send()
+        .await?;
+    assert_eq!(revoked_part_resp.status(), StatusCode::FORBIDDEN);
+
+    let revoked_comp_resp = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_6b_comp}/complete",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &bob_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &bob_csrf2)
+        .send()
+        .await?;
+    assert_eq!(revoked_comp_resp.status(), StatusCode::FORBIDDEN);
+
+    // ========================================================================
+    // SCENARIO 7: Transient S3 503 during `completing` + `NoSuchUpload` 160B footer reconciliation
+    // ========================================================================
+    let payload_7 = make_pdf_payload(5 * MIB, 0xA1);
+    let init_7: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/init",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .json(&json!({
+            "filename": "reconcile-footer-5m.pdf",
+            "total_size_bytes": payload_7.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_7 = Uuid::parse_str(init_7["upload_id"].as_str().context("up_7")?)?;
+    assert_eq!(
+        env.http
+            .put(format!(
+                "{}/api/content/items/{item_a}/files/multipart/{up_7}/parts/1",
+                srv2.base_url
+            ))
+            .header(header::COOKIE, &alice_cookie2)
+            .header(header::ORIGIN, &srv2.base_url)
+            .header("x-csrf-token", &alice_csrf2)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(payload_7.clone())
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+
+    // Inject S3 503 on CompleteMultipartUpload -> returns 503 + Retry-After: 5 AND preserves `completing`!
+    mock_s3.inject_next_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "SlowDown",
+        "transient S3 503 during CompleteMultipartUpload",
+    );
+    let comp_7_503 = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_7}/complete",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .send()
+        .await?;
+    assert_eq!(comp_7_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        comp_7_503
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+
+    let row_7 = sqlx::query("SELECT status, s3_upload_id FROM mcp.blob_uploads WHERE id = $1")
+        .bind(up_7)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(row_7.get::<String, _>("status"), "completing");
+    let s3_up_7: String = row_7.get("s3_upload_id");
+
+    // Simulate S3 having completed the MPU out-of-band (so CompleteMultipartUpload returns NoSuchUpload,
+    // while the assembled object with valid 160B authenticated EOF footer exists in S3!).
+    let s3_key_7 = mock_s3
+        .finalize_multipart_upload_out_of_band(&s3_up_7)
+        .context("finalize_multipart_upload_out_of_band")?;
+    let expected_lc_7 = lcb2_ciphertext_len(payload_7.len() as u64).context("lcb2 len")?;
+    assert_eq!(
+        mock_s3.get_raw_object(&s3_key_7).map(|v| v.len() as u64),
+        Some(expected_lc_7)
+    );
+
+    // Mark `completing` stale (> 15m) so sweeper runs NoSuchUpload + 160B EOF footer reconciliation!
+    sqlx::query(
+        "UPDATE mcp.blob_uploads SET updated_at = now() - interval '20 minutes' WHERE id = $1",
+    )
+    .bind(up_7)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    let sweep_7 = srv2.multipart.run_sweeper_once().await?;
+    assert!(
+        sweep_7.completing_reconciled_committed >= 1,
+        "sweeper must reconcile NoSuchUpload via authenticated 160B footer: {sweep_7:?}"
+    );
+    let status_7_reconciled: String =
+        sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+            .bind(up_7)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert_eq!(status_7_reconciled, "object_committed");
+
+    // Retrying POST .../complete now publishes cleanly into vault.files and decrypts identically!
+    let comp_7_ok = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_7}/complete",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .send()
+        .await?;
+    assert_eq!(comp_7_ok.status(), StatusCode::CREATED);
+    let comp_7_json: Value = comp_7_ok.json().await?;
+    let file_7_id = Uuid::parse_str(comp_7_json["file_id"].as_str().context("file_7_id")?)?;
+    let dl_7 = env
+        .http
+        .get(format!("{}/api/content/files/{file_7_id}", srv2.base_url))
+        .header(header::COOKIE, &alice_cookie2)
+        .send()
+        .await?
+        .bytes()
+        .await?;
+    assert_eq!(dl_7.as_ref(), payload_7.as_slice());
+
+    // ========================================================================
+    // SCENARIO 8: Capability token CSRF, expiry & failed-init retry
+    // ========================================================================
+    let (is_err, cap_8) = mcp_call(
+        &env.http,
+        &srv2.base_url,
+        &alice_jwt2,
+        "create_upload_link",
+        json!({ "item_id": item_a.to_string(), "reason": "scenario 8 cap csrf/expiry/retry" }),
+    )
+    .await?;
+    assert!(!is_err);
+    let cap_8_url = cap_8["upload_url"].as_str().context("url")?.to_string();
+    let cap_8_tok = cap_8_url.rsplit('/').next().context("cap_8_tok")?;
+    let cap_8_hash = hash_capability_token(cap_8_tok);
+    let payload_8 = make_pdf_payload(5 * MIB, 0xB2);
+
+    // 8a. Foreign Origin -> 403 Forbidden (UploadCap remains unconsumed).
+    let foreign_resp = env
+        .http
+        .post(format!("{cap_8_url}/multipart/init"))
+        .header(header::ORIGIN, "https://evil.example")
+        .json(&json!({
+            "filename": "cap-csrf-test.pdf",
+            "total_size_bytes": payload_8.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?;
+    assert_eq!(foreign_resp.status(), StatusCode::FORBIDDEN);
+
+    // 8b. Failed CreateMultipartUpload during init (missing Origin / CLI allowed!) ->
+    // marks row `aborted` (encrypted_dek cleared) AND releases UploadCap so retry succeeds!
+    mock_s3.inject_next_error(
+        StatusCode::FORBIDDEN,
+        "AccessDenied",
+        "simulated CreateMultipartUpload denial",
+    );
+    let failed_init = env
+        .http
+        .post(format!("{cap_8_url}/multipart/init"))
+        .json(&json!({
+            "filename": "cap-retry-init.pdf",
+            "total_size_bytes": payload_8.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?;
+    assert!(
+        failed_init.status().is_server_error(),
+        "expected 5xx on S3 CreateMultipartUpload failure, got {}",
+        failed_init.status()
+    );
+    let failed_row = sqlx::query(
+        "SELECT status, encrypted_dek IS NULL AS dek_cleared
+         FROM mcp.blob_uploads
+         WHERE capability_token_hash = $1",
+    )
+    .bind(cap_8_hash.as_slice())
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(failed_row.get::<String, _>("status"), "aborted");
+    assert!(failed_row.get::<bool, _>("dek_cleared"));
+
+    // 8c. Retry init with missing Origin (CLI) succeeds because UploadCap was reverted!
+    let retry_init = env
+        .http
+        .post(format!("{cap_8_url}/multipart/init"))
+        .json(&json!({
+            "filename": "cap-retry-init.pdf",
+            "total_size_bytes": payload_8.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?;
+    assert_eq!(retry_init.status(), StatusCode::CREATED);
+    let retry_init_json: Value = retry_init.json().await?;
+    let up_8 = Uuid::parse_str(retry_init_json["upload_id"].as_str().context("up_8")?)?;
+
+    assert_eq!(
+        env.http
+            .put(format!("{cap_8_url}/multipart/{up_8}/parts/1"))
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(payload_8)
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+
+    // 8d. Expired `expires_at` on capability `complete` -> 410 Gone!
+    sqlx::query(
+        "UPDATE mcp.blob_uploads SET expires_at = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(up_8)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let expired_comp = env
+        .http
+        .post(format!("{cap_8_url}/multipart/{up_8}/complete"))
+        .send()
+        .await?;
+    assert_eq!(expired_comp.status(), StatusCode::GONE);
+
+    // ========================================================================
+    // REGRESSION TESTS FOR REVIEW P1-1, P1-2, & P2-4
+    // ========================================================================
+    // R1 (P1-1): Ambiguous HTTP-200 error preserves `completing` (503 + Retry-After: 5),
+    // while definite S3 400 InvalidPart transitions `completing -> abort_requested` (409 UPLOAD_CONFLICT).
+    let payload_r1 = make_pdf_payload(5 * MIB, 0xC1);
+    let init_r1: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/init",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .json(&json!({
+            "filename": "p1-1-complete-classify.pdf",
+            "total_size_bytes": payload_r1.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_r1 = Uuid::parse_str(init_r1["upload_id"].as_str().context("up_r1")?)?;
+    assert_eq!(
+        env.http
+            .put(format!(
+                "{}/api/content/items/{item_a}/files/multipart/{up_r1}/parts/1",
+                srv2.base_url
+            ))
+            .header(header::COOKIE, &alice_cookie2)
+            .header(header::ORIGIN, &srv2.base_url)
+            .header("x-csrf-token", &alice_csrf2)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(payload_r1.clone())
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+
+    // Non-retryable post-200 error body MUST preserve `completing` and return 503 + Retry-After: 5.
+    mock_s3.inject_complete_http200_error("AmbiguousPost200Code", "uncertain completion after 200");
+    let ambig_resp = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_r1}/complete",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .send()
+        .await?;
+    assert_eq!(ambig_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        ambig_resp
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    let r1_status_after_ambig: String =
+        sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+            .bind(up_r1)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert_eq!(r1_status_after_ambig, "completing");
+
+    // Backdate `completing` > 15m and inject definite S3 400 InvalidPart -> 409 UPLOAD_CONFLICT + abort_requested.
+    sqlx::query(
+        "UPDATE mcp.blob_uploads SET updated_at = now() - interval '20 minutes' WHERE id = $1",
+    )
+    .bind(up_r1)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    mock_s3.inject_next_error(
+        StatusCode::BAD_REQUEST,
+        "InvalidPart",
+        "definite ETag mismatch",
+    );
+    let definite_resp = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_r1}/complete",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .send()
+        .await?;
+    assert_eq!(definite_resp.status(), StatusCode::CONFLICT);
+    let definite_json: Value = definite_resp.json().await?;
+    assert_eq!(definite_json["code"], "UPLOAD_CONFLICT");
+    let r1_status_after_def: String =
+        sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+            .bind(up_r1)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert_eq!(r1_status_after_def, "abort_requested");
+
+    // R2 (P1-2a): Dropped handler future releases fenced lease immediately via RAII LeaseGuard.
+    let init_r2: Value = env
+        .http
+        .post(format!(
+            "{}/api/content/items/{item_a}/files/multipart/init",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .json(&json!({
+            "filename": "p1-2-lease-guard.pdf",
+            "total_size_bytes": payload_r1.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let up_r2 = Uuid::parse_str(init_r2["upload_id"].as_str().context("up_r2")?)?;
+    mock_s3.delay_next_upload_part(Duration::from_millis(800));
+    let mp_clone = srv2.multipart.clone();
+    let alice_caller = MultipartCaller {
+        user_id: env.alice_id,
+        username: lifecontext::validated::Username::parse(&env.alice_role)?,
+        actor: "console".to_string(),
+        capability_token_hash: None,
+    };
+    let drop_body = payload_r1.clone();
+    let drop_task = tokio::spawn(async move {
+        let _ = mp_clone
+            .upload_part(&alice_caller, up_r2, 1, axum::body::Body::from(drop_body))
+            .await;
+    });
+    wait_for_in_flight_part(&env.ephemeral_admin_pool, up_r2, 1).await?;
+    drop_task.abort();
+    let _ = drop_task.await;
+
+    let mut lease_released = false;
+    for _ in 0..80 {
+        let cur: Option<i32> =
+            sqlx::query_scalar("SELECT in_flight_part FROM mcp.blob_uploads WHERE id = $1")
+                .bind(up_r2)
+                .fetch_one(&env.ephemeral_admin_pool)
+                .await?;
+        if cur.is_none() {
+            lease_released = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        lease_released,
+        "RAII LeaseGuard must release fenced lease immediately when handler future is dropped"
+    );
+
+    // R3 (P1-2c): Stale `initializing` row (> 60s) holding capability_token_hash is reclaimed on retry.
+    let (is_err, cap_r3) = mcp_call(
+        &env.http,
+        &srv2.base_url,
+        &alice_jwt2,
+        "create_upload_link",
+        json!({ "item_id": item_a.to_string(), "reason": "stale initializing reclaim test" }),
+    )
+    .await?;
+    assert!(!is_err);
+    let cap_r3_url = cap_r3["upload_url"].as_str().context("url")?.to_string();
+    let cap_r3_tok = cap_r3_url.rsplit('/').next().context("cap_r3_tok")?;
+    let cap_r3_hash = hash_capability_token(cap_r3_tok);
+    let stale_init_id = Uuid::now_v7();
+    let stale_file_id = Uuid::now_v7();
+    let stale_blob_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO mcp.blob_uploads (
+           id, file_id, user_id, actor, item_id, capability_token_hash,
+           store_name, store_id, blob_id, s3_key, s3_upload_id,
+           upload_mode, encryption_mode, format_version, chunk_size_bytes, chunks_per_part,
+           gen_id, gen_commitment, encrypted_dek,
+           filename, description, reason,
+           total_size_bytes, part_size_bytes, total_parts,
+           next_part_number, status, updated_at, expires_at
+         ) VALUES (
+           $1, $2, $3, 'claude-mcp', $4, $5,
+           'myb2', $6, $7, 'prod/blobs/00/00/stale', NULL,
+           'proxied', 'encrypted', 2, 1048576, 5,
+           1, $8, $9,
+           'stale.pdf', '', 'stale test',
+           5242880, 5242880, 1,
+           1, 'initializing', now() - interval '90 seconds', now() + interval '1 hour'
+         )",
+    )
+    .bind(stale_init_id)
+    .bind(stale_file_id)
+    .bind(env.alice_id.as_uuid())
+    .bind(item_a)
+    .bind(cap_r3_hash.as_slice())
+    .bind(init_outcome.store_id.as_uuid())
+    .bind(stale_blob_id)
+    .bind(init_outcome.commitment.as_str())
+    .bind(vec![0x55u8; 72])
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    let reclaim_resp = env
+        .http
+        .post(format!("{cap_r3_url}/multipart/init"))
+        .json(&json!({
+            "filename": "reclaimed-init.pdf",
+            "total_size_bytes": payload_r1.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?;
+    assert_eq!(reclaim_resp.status(), StatusCode::CREATED);
+    let stale_after = sqlx::query(
+        "SELECT status, encrypted_dek IS NULL AS dek_cleared FROM mcp.blob_uploads WHERE id = $1",
+    )
+    .bind(stale_init_id)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(stale_after.get::<String, _>("status"), "aborted");
+    assert!(stale_after.get::<bool, _>("dek_cleared"));
+
+    // R4 (P2-4): Hard raw-body limit (`max_proxied_plaintext_part_bytes() + 64 KiB`) returns 413.
+    let over_limit_len = (16 * MIB) + (128 * 1024);
+    let over_limit_resp = env
+        .http
+        .put(format!(
+            "{}/api/content/items/{item_a}/files/multipart/{up_r2}/parts/1",
+            srv2.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie2)
+        .header(header::ORIGIN, &srv2.base_url)
+        .header("x-csrf-token", &alice_csrf2)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(vec![0u8; over_limit_len])
+        .send()
+        .await?;
+    assert_eq!(over_limit_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    Ok(())
+}

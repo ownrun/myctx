@@ -4677,3 +4677,98 @@ input[type="text"].people-invite-url-input {
 }
 
 .people-invite-meta { display: block; margin-bottom: 14px; }
+
+/* Resumable Multipart Attachment Uploader */
+.upload-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.upload-resume-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.upload-resume-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.upload-resume-text { min-width: 0; overflow-wrap: anywhere; }
+
+.upload-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.upload-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.upload-panel-file {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.upload-meta { font-size: 12px; color: var(--muted); }
+
+.upload-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.upload-progress-bar {
+  width: 100%;
+  height: 7px;
+  border: none;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-subtle);
+  accent-color: var(--focus);
+  appearance: none;
+}
+
+.upload-progress-bar::-webkit-progress-bar {
+  background: var(--surface-subtle);
+  border-radius: 999px;
+}
+
+.upload-progress-bar::-webkit-progress-value {
+  background: var(--focus);
+  border-radius: 999px;
+}
+
+.upload-progress-bar::-moz-progress-bar {
+  background: var(--focus);
+  border-radius: 999px;
+}
+
+.upload-status-note { font-size: 12px; color: var(--muted); }
+.upload-error-note { font-size: 12px; color: var(--danger); }

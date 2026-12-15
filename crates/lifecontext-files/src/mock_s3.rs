@@ -3,7 +3,7 @@ use std::io::Cursor;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
 use axum::Router;
@@ -60,6 +60,9 @@ struct MockS3Inner {
     delete_error_keys: HashSet<String>,
     seen_session_tokens: Vec<String>,
     seen_sse_headers: Vec<String>,
+    record_part_attempts: bool,
+    recorded_parts: HashMap<(String, u32), Vec<Vec<u8>>>,
+    next_upload_part_delay: Option<Duration>,
 }
 
 impl MockS3Inner {
@@ -272,6 +275,61 @@ impl MockS3Server {
             .map(|g| g.seen_sse_headers.clone())
             .unwrap_or_default()
     }
+
+    /// Enable or disable recording raw ciphertext bodies received on every `UploadPart` attempt
+    /// (including attempts rejected by `inject_next_error`), for nonce-uniqueness and splicing tests.
+    pub fn set_record_part_attempts(&self, enable: bool) {
+        if let Ok(mut guard) = self.state.inner.lock() {
+            guard.record_part_attempts = enable;
+            if !enable {
+                guard.recorded_parts.clear();
+            }
+        }
+    }
+
+    /// Retrieve all recorded `UploadPart` ciphertext bodies for `(s3_upload_id, part_number)`.
+    pub fn recorded_part_attempts(&self, s3_upload_id: &str, part_number: u32) -> Vec<Vec<u8>> {
+        self.state
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.recorded_parts
+                    .get(&(s3_upload_id.to_string(), part_number))
+                    .cloned()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Pause the next `UploadPart` request for `delay` after receiving its body (for concurrency/lease tests).
+    pub fn delay_next_upload_part(&self, delay: Duration) {
+        if let Ok(mut guard) = self.state.inner.lock() {
+            guard.next_upload_part_delay = Some(delay);
+        }
+    }
+
+    /// Assemble an in-progress multipart upload directly into `objects` and remove the upload ID,
+    /// simulating an ambiguous `CompleteMultipartUpload` whose HTTP response was lost so subsequent
+    /// S3 `CompleteMultipartUpload` calls return `NoSuchUpload` while the assembled object exists.
+    pub fn finalize_multipart_upload_out_of_band(&self, s3_upload_id: &str) -> Option<String> {
+        let mut guard = self.state.inner.lock().ok()?;
+        let upload = guard.uploads.remove(s3_upload_id)?;
+        let mut assembled = Vec::new();
+        for (_part_num, (bytes, _etag)) in upload.parts {
+            assembled.extend_from_slice(&bytes);
+        }
+        let etag = guard.next_etag(&assembled);
+        let key = upload.key;
+        guard.objects.insert(
+            key.clone(),
+            StoredObject {
+                bytes: assembled,
+                etag,
+                last_modified: SystemTime::now(),
+            },
+        );
+        Some(key)
+    }
 }
 
 fn check_sigv4_and_injected_error(
@@ -361,6 +419,27 @@ async fn handle_object_op(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if method == axum::http::Method::PUT
+        && let (Some(part_s), Some(upload_id)) = (params.get("partNumber"), params.get("uploadId"))
+        && let Ok(part_num) = part_s.parse::<u32>()
+    {
+        let delay = if let Ok(mut guard) = state.inner.lock() {
+            if guard.record_part_attempts {
+                guard
+                    .recorded_parts
+                    .entry((upload_id.clone(), part_num))
+                    .or_default()
+                    .push(body.to_vec());
+            }
+            guard.next_upload_part_delay.take()
+        } else {
+            None
+        };
+        if let Some(d) = delay {
+            tokio::time::sleep(d).await;
+        }
+    }
+
     if let Some(err_resp) = check_sigv4_and_injected_error(&state, &bucket, &headers) {
         return err_resp;
     }

@@ -840,14 +840,22 @@ pub(crate) async fn run_console_admin_e2e(env: &E2eEnv) -> Result<()> {
     let mut disabled_admin_cfg = (*env.config).clone();
     disabled_admin_cfg.admin.web_ui_enabled = false;
     let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
+    let disabled_admin_cfg = Arc::new(disabled_admin_cfg);
+    let disabled_sem = Arc::new(tokio::sync::Semaphore::new(4));
     let disabled_admin_app = lifecontext_console::router(Arc::new(SourcesState {
-        config: Arc::new(disabled_admin_cfg),
+        config: disabled_admin_cfg.clone(),
         pools: env.pools.clone(),
         oauth: env.oauth.clone(),
         sync: None,
         drafts: None,
         blobs,
-        transfer_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
+        transfer_semaphore: disabled_sem.clone(),
+        multipart: Arc::new(lifecontext::files::MultipartUploadService::new(
+            disabled_admin_cfg,
+            env.pools.clone(),
+            None,
+            disabled_sem,
+        )),
     }));
 
     let disabled_me = disabled_admin_app

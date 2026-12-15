@@ -32,11 +32,13 @@
     type HistoryViewMode,
     type ItemAclMutationResponse,
     type MoveSpaceResponse,
+    type MultipartCompleteResponse,
     type PutSecretResponse,
     type ReaderSubTab,
     type SecretRevealResponse,
     type Source,
     type TraversalCrumb,
+    type UploadCapabilities,
   } from '../types';
 
   interface Props {
@@ -99,6 +101,9 @@
     onClearMutationError: () => void;
     onLightboxChange?: (open: boolean) => void;
     onCopyMenuChange?: (open: boolean) => void;
+    csrfToken?: string;
+    uploadCapabilities?: UploadCapabilities | null;
+    onFileUploaded?: (result: MultipartCompleteResponse) => Promise<void> | void;
   }
 
   let {
@@ -151,6 +156,9 @@
     onClearMutationError,
     onLightboxChange,
     onCopyMenuChange,
+    csrfToken = '',
+    uploadCapabilities = null,
+    onFileUploaded,
   }: Props = $props();
 
   let relationsData = $state<ContentRelationsResponse | null>(null);
@@ -1150,7 +1158,7 @@
               {/if}
             </article>
 
-            {#if item.files.length > 0}
+            {#if item.files.length > 0 || (uploadCapabilities?.multipart_enabled && !item.archived_at && (item.my_access === 'owner' || item.my_access === 'write'))}
               <div class="paper-section-divider">
                 <AttachmentPreviews
                   itemId={item.id}
@@ -1158,6 +1166,12 @@
                   {request}
                   {onCopyError}
                   {onLightboxChange}
+                  canUpload={!item.archived_at &&
+                    (item.my_access === 'owner' || item.my_access === 'write')}
+                  {csrfToken}
+                  {uploadCapabilities}
+                  {onFileUploaded}
+                  {onFlash}
                 />
               </div>
             {/if}

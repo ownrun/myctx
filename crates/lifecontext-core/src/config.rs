@@ -14,7 +14,9 @@ use serde::{Deserialize, Deserializer};
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::types::{LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
+use crate::types::{
+    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
+};
 use crate::validated::{
     AgeRecipient, AllowedEmail, BlobId, CircleName, EmailDomain, GenerationCommitment, OidcIssuer,
     OidcProviderId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName, is_loopback_url,
@@ -107,11 +109,21 @@ pub const MAX_UPLOAD_CUTOFF_BYTES: u64 = 16 * 1024 * 1024;
 /// Minimum `LCB2` chunks per non-final multipart part (`5 * 1_048_616 B >= 5 MiB` S3 floor).
 pub const MIN_MULTIPART_CHUNKS_PER_PART: u32 = 5;
 
+/// Structural maximum `LCB2` chunks per multipart part (`5119`, matching AWS 5 GiB part cap
+/// and `mcp.blob_uploads.chunks_per_part` CHECK constraint).
+pub const MAX_MULTIPART_CHUNKS_PER_PART: u32 = 5119;
+
 /// Default `LCB2` chunks per non-final multipart part (`16` -> `16_777_856 B` ciphertext/part).
 pub const DEFAULT_MULTIPART_CHUNKS_PER_PART: u32 = 16;
 
 /// Default ceiling on proxied `LCB2` chunks per part (`64` -> `67_111_584 B`, safe under Cloudflare 100 MiB cap).
 pub const DEFAULT_MAX_PROXIED_CHUNKS_PER_PART: u32 = 64;
+
+/// Minimum configurable resumable multipart session lifetime (`1m`, backwards-compatible with Phase 1).
+pub const MIN_MULTIPART_SESSION_TTL_SECS: u64 = 60;
+
+/// Maximum configurable resumable multipart session lifetime (`7d`).
+pub const MAX_MULTIPART_SESSION_TTL_SECS: u64 = 604_800;
 
 /// Default durable resumable multipart session lifetime (`24h`).
 pub const DEFAULT_MULTIPART_SESSION_TTL_SECS: u64 = 86_400;
@@ -1488,6 +1500,19 @@ impl FilesConfig {
     pub fn default_store_config(&self) -> Option<&StoreConfig> {
         self.stores.get(&self.default_store)
     }
+
+    /// Maximum plaintext byte length accepted in a single proxied multipart part request
+    /// (`max_proxied_chunks_per_part * LCB2_CHUNK_BYTES`, default `64 MiB`).
+    pub fn max_proxied_plaintext_part_bytes(&self) -> u64 {
+        u64::from(self.max_proxied_chunks_per_part) * LCB2_CHUNK_BYTES
+    }
+
+    /// Maximum outbound S3 ciphertext byte length produced by a single proxied multipart part
+    /// including the 160-byte authenticated EOF footer
+    /// (`max_proxied_chunks_per_part * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES`).
+    pub fn max_proxied_ciphertext_part_bytes(&self) -> u64 {
+        u64::from(self.max_proxied_chunks_per_part) * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES
+    }
 }
 
 impl Default for FilesConfig {
@@ -1780,10 +1805,20 @@ fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<F
             raw.upload_cutoff_bytes
         );
     }
-    if raw.multipart_chunks_per_part < MIN_MULTIPART_CHUNKS_PER_PART {
+    if !(MIN_MULTIPART_CHUNKS_PER_PART..=MAX_MULTIPART_CHUNKS_PER_PART)
+        .contains(&raw.multipart_chunks_per_part)
+    {
         bail!(
-            "files.multipart_chunks_per_part ({}) must be >= {MIN_MULTIPART_CHUNKS_PER_PART}",
+            "files.multipart_chunks_per_part ({}) must be between {MIN_MULTIPART_CHUNKS_PER_PART} and {MAX_MULTIPART_CHUNKS_PER_PART}",
             raw.multipart_chunks_per_part
+        );
+    }
+    if !(MIN_MULTIPART_CHUNKS_PER_PART..=MAX_MULTIPART_CHUNKS_PER_PART)
+        .contains(&raw.max_proxied_chunks_per_part)
+    {
+        bail!(
+            "files.max_proxied_chunks_per_part ({}) must be between {MIN_MULTIPART_CHUNKS_PER_PART} and {MAX_MULTIPART_CHUNKS_PER_PART}",
+            raw.max_proxied_chunks_per_part
         );
     }
     if raw.max_proxied_chunks_per_part < raw.multipart_chunks_per_part {
@@ -1793,8 +1828,12 @@ fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<F
             raw.multipart_chunks_per_part
         );
     }
-    if !(60..=604_800).contains(&raw.multipart_session_ttl_secs) {
-        bail!("files.multipart_session_ttl_secs must be between 60 and 604800");
+    if !(MIN_MULTIPART_SESSION_TTL_SECS..=MAX_MULTIPART_SESSION_TTL_SECS)
+        .contains(&raw.multipart_session_ttl_secs)
+    {
+        bail!(
+            "files.multipart_session_ttl_secs must be between {MIN_MULTIPART_SESSION_TTL_SECS} and {MAX_MULTIPART_SESSION_TTL_SECS}"
+        );
     }
     if raw.max_open_uploads_per_user == 0 || raw.max_open_uploads_per_user > 100 {
         bail!("files.max_open_uploads_per_user must be between 1 and 100");
@@ -5115,6 +5154,101 @@ default_store = "myb2"
         );
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn multipart_phase2_config_defaults_helpers_and_validation() -> anyhow::Result<()> {
+        let base = |files_extra: &str| {
+            format!(
+                r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.oidc]
+issuer = "https://id.example.com"
+[files]
+blob_dir = "/tmp/lc-blobs"
+{files_extra}
+"#
+            )
+        };
+
+        // Defaults and byte-limit helpers at K = 64
+        let default_cfg = Config::from_toml_and_secrets(&base(""), minimal_secrets())?;
+        assert_eq!(default_cfg.files.multipart_session_ttl_secs, 86_400);
+        assert!(!default_cfg.files.multipart_strict_mime_allowlist);
+        assert_eq!(default_cfg.files.max_proxied_chunks_per_part, 64);
+        assert_eq!(
+            default_cfg.files.max_proxied_plaintext_part_bytes(),
+            67_108_864
+        );
+        assert_eq!(
+            default_cfg.files.max_proxied_ciphertext_part_bytes(),
+            67_111_584
+        );
+
+        // Explicit valid boundary overrides
+        let custom_cfg = Config::from_toml_and_secrets(
+            &base(
+                "multipart_session_ttl_secs = 60\nmultipart_strict_mime_allowlist = true\nmultipart_chunks_per_part = 5\nmax_proxied_chunks_per_part = 5119\n",
+            ),
+            minimal_secrets(),
+        )?;
+        assert_eq!(custom_cfg.files.multipart_session_ttl_secs, 60);
+        assert!(custom_cfg.files.multipart_strict_mime_allowlist);
+        assert_eq!(custom_cfg.files.max_proxied_chunks_per_part, 5119);
+        assert_eq!(
+            custom_cfg.files.max_proxied_plaintext_part_bytes(),
+            5119 * LCB2_CHUNK_BYTES
+        );
+        assert_eq!(
+            custom_cfg.files.max_proxied_ciphertext_part_bytes(),
+            5119 * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES
+        );
+
+        // Reject out-of-range TTL and chunk bounds
+        for bad in [
+            "multipart_session_ttl_secs = 59\n",
+            "multipart_session_ttl_secs = 604801\n",
+            "multipart_chunks_per_part = 5\nmax_proxied_chunks_per_part = 4\n",
+            "max_proxied_chunks_per_part = 5120\n",
+            "multipart_chunks_per_part = 32\nmax_proxied_chunks_per_part = 16\n",
+        ] {
+            assert!(
+                Config::from_toml_and_secrets(&base(bad), minimal_secrets()).is_err(),
+                "expected config error for: {bad:?}"
+            );
+        }
+
+        // Reject max_proxied_chunks_per_part exceeding S3 store provider_max_chunks_per_part (R2 = 5114)
+        let pq = crate::validated::test_pq_age_recipient(42);
+        let sid = StoreId::now_v7().to_string();
+        let over_r2 = format!(
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.oidc]
+issuer = "https://id.example.com"
+[files]
+default_store = "my_r2"
+max_proxied_chunks_per_part = 5115
+{}
+"#,
+            s3_store_block(
+                "my_r2",
+                "https://acct.r2.cloudflarestorage.com",
+                "bkt",
+                "prod",
+                &sid,
+                &pq
+            )
+        );
+        assert!(
+            Config::from_toml_and_secrets(&over_r2, s3_test_secrets(&["my_r2"]))
+                .err()
+                .is_some_and(|e| e.to_string().contains("provider ceiling"))
+        );
+
         Ok(())
     }
 }

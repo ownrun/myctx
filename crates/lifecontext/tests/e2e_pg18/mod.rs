@@ -5,6 +5,7 @@ pub(crate) mod core_flows;
 pub(crate) mod email_and_archive;
 pub(crate) mod harness;
 pub(crate) mod mocks;
+pub(crate) mod multipart_uploads;
 pub(crate) mod oidc_and_jit;
 pub(crate) mod s3_blobs;
 pub(crate) mod sources_and_preview;

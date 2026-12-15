@@ -161,13 +161,17 @@ pub trait CapabilityStore: Send + Sync {
     /// Look up an unexpired upload capability (for rendering `GET /u/<tok>`).
     fn get_upload(&self, token: &str) -> Option<UploadCap>;
 
-    /// Atomically transition `Idle -> InFlight` on `POST /u/<tok>`.
+    /// Atomically transition `Idle -> InFlight` on `POST /u/<tok>`, `PUT /u/<tok>/raw`,
+    /// or `POST /u/<tok>/multipart/init` to reserve the single-use upload capability.
     fn try_begin_upload(&self, token: &str) -> Result<UploadCap, AppError>;
 
-    /// Revert `InFlight -> Idle` if validation fails (`413`/`415`) or stream drops mid-flight.
+    /// Revert `InFlight -> Idle` (bounded retry budget) if single-shot validation fails
+    /// (`413`/`415`), a stream drops mid-flight, or `POST /u/<tok>/multipart/init` fails
+    /// before transitioning `mcp.blob_uploads` to `open`.
     fn revert_upload(&self, token: &str);
 
-    /// Mark `InFlight -> Consumed` after PostgreSQL transaction commits.
+    /// Mark `InFlight -> Consumed` after a single-shot PostgreSQL transaction commits or
+    /// after `POST /u/<tok>/multipart/init` durably transitions `mcp.blob_uploads` to `open`.
     fn complete_upload(&self, token: &str);
 }
 

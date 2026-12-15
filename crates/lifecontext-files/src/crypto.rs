@@ -23,6 +23,7 @@ use lifecontext_core::types::{
 use lifecontext_core::validated::{AgeRecipient, BlobId, GenerationCommitment, StoreId};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
+use sha2::digest::common::hazmat::{SerializableState, SerializedState};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
@@ -74,6 +75,24 @@ pub const LCB2_FOOTER_AAD_BYTES: usize = 52;
 
 /// Exact EOF footer `wrapped_dek_and_hash` length (`64` B plaintext + `16` B tag = `80` B).
 pub const LCB2_WRAPPED_DEK_AND_HASH_BYTES: usize = 80;
+
+/// 14-byte domain-separated prefix for Phase 2 multipart session DEK AAD (RFC 0006 Section 3.3).
+pub const LCB2_SESSION_DEK_AAD_PREFIX: &[u8; 14] = b"LCB2-UPLOAD-V2";
+
+/// Exact Phase 2 multipart session DEK AAD length (`14 + 16 + 4 + 16 + 8 = 58` bytes).
+pub const LCB2_SESSION_DEK_AAD_BYTES: usize = 58;
+
+/// Exact Phase 2 wrapped session DEK length (`24` B nonce + `32` B DEK + `16` B tag = `72` B).
+pub const LCB2_WRAPPED_SESSION_DEK_BYTES: usize = 72;
+
+/// Version tag (`u16` BE = `1`) prefixed to serialized `sha2::Sha256` checkpoints.
+pub const SHA256_CHECKPOINT_VERSION: u16 = 1;
+
+/// Raw `sha2::Sha256` `SerializableState` byte length (`32` state + `8` block_len + `64` buffer).
+pub const SHA256_SERIALIZED_STATE_BYTES: usize = 104;
+
+/// Exact versioned `Sha256` checkpoint byte length (`2` B version + `104` B state = `106` B).
+pub const SHA256_CHECKPOINT_BYTES: usize = 106;
 
 /// Plaintext JSON envelope encrypted inside `<prefix>/keys/gen-<N>.age`.
 #[derive(Clone, Serialize, Deserialize)]
@@ -1344,6 +1363,170 @@ where
     bail!("LCB2 stream ended without final record")
 }
 
+// ============================================================================
+// Phase 2: Session DEK Wrapping (72 B) & Versioned Sha256 Checkpoint (106 B)
+// ============================================================================
+
+/// Construct the exact 58-byte domain-separated AAD for Phase 2 multipart session DEK wrapping:
+/// `b"LCB2-UPLOAD-V2" || store_id[16] || gen_id_be32 || blob_id[16] || total_size_bytes_be64`.
+pub fn build_session_dek_aad(
+    store_id: StoreId,
+    gen_id: u32,
+    blob_id: BlobId,
+    total_size_bytes: u64,
+) -> [u8; LCB2_SESSION_DEK_AAD_BYTES] {
+    let mut aad = [0u8; LCB2_SESSION_DEK_AAD_BYTES];
+    aad[0..14].copy_from_slice(LCB2_SESSION_DEK_AAD_PREFIX);
+    aad[14..30].copy_from_slice(store_id.as_bytes());
+    aad[30..34].copy_from_slice(&gen_id.to_be_bytes());
+    aad[34..50].copy_from_slice(blob_id.as_bytes());
+    aad[50..58].copy_from_slice(&total_size_bytes.to_be_bytes());
+    aad
+}
+
+/// Wrap a 32-byte `per_blob_dek` under `gen_kek` with an explicit 24-byte nonce and
+/// 58-byte `session_dek_aad`, returning `nonce[24] || wrapped_dek[48]` (exact 72 bytes).
+pub fn wrap_session_dek_with_nonce(
+    gen_kek: &[u8; 32],
+    nonce: &[u8; LCB2_NONCE_BYTES],
+    store_id: StoreId,
+    gen_id: u32,
+    blob_id: BlobId,
+    total_size_bytes: u64,
+    per_blob_dek: &[u8; 32],
+) -> Result<[u8; LCB2_WRAPPED_SESSION_DEK_BYTES]> {
+    if gen_id == 0 {
+        bail!("session DEK gen_id must be >= 1");
+    }
+    if total_size_bytes > LCB2_MAX_PLAINTEXT_BYTES {
+        bail!("session DEK total_size_bytes {total_size_bytes} exceeds LCB2_MAX_PLAINTEXT_BYTES");
+    }
+
+    let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
+    let cipher = XChaCha20Poly1305::new(gen_kek.into());
+    let xnonce = XNonce::from(*nonce);
+    let wrapped = cipher
+        .encrypt(
+            &xnonce,
+            Payload {
+                msg: per_blob_dek.as_slice(),
+                aad: aad.as_slice(),
+            },
+        )
+        .map_err(|_| anyhow::anyhow!("XChaCha20-Poly1305 session DEK encryption failed"))?;
+    if wrapped.len() != 32 + LCB2_TAG_BYTES {
+        bail!(
+            "unexpected wrapped session DEK length {} (expected 48)",
+            wrapped.len()
+        );
+    }
+
+    let mut out = [0u8; LCB2_WRAPPED_SESSION_DEK_BYTES];
+    out[0..LCB2_NONCE_BYTES].copy_from_slice(nonce);
+    out[LCB2_NONCE_BYTES..LCB2_WRAPPED_SESSION_DEK_BYTES].copy_from_slice(&wrapped);
+    Ok(out)
+}
+
+/// Wrap a 32-byte `per_blob_dek` under `gen_kek` with a fresh 24-byte OS CSPRNG nonce and
+/// 58-byte `session_dek_aad`, returning exact 72 bytes (`nonce[24] || wrapped_dek[48]`).
+pub fn wrap_session_dek(
+    gen_kek: &[u8; 32],
+    store_id: StoreId,
+    gen_id: u32,
+    blob_id: BlobId,
+    total_size_bytes: u64,
+    per_blob_dek: &[u8; 32],
+) -> Result<[u8; LCB2_WRAPPED_SESSION_DEK_BYTES]> {
+    let mut nonce = [0u8; LCB2_NONCE_BYTES];
+    rand::rng().fill_bytes(&mut nonce);
+    wrap_session_dek_with_nonce(
+        gen_kek,
+        &nonce,
+        store_id,
+        gen_id,
+        blob_id,
+        total_size_bytes,
+        per_blob_dek,
+    )
+}
+
+/// Unwrap and authenticate a 72-byte `encrypted_dek` (`nonce[24] || wrapped_dek[48]`)
+/// using `gen_kek` and the 58-byte `session_dek_aad`.
+pub fn unwrap_session_dek(
+    gen_kek: &[u8; 32],
+    store_id: StoreId,
+    gen_id: u32,
+    blob_id: BlobId,
+    total_size_bytes: u64,
+    encrypted_dek: &[u8],
+) -> Result<Zeroizing<[u8; 32]>> {
+    if gen_id == 0 {
+        bail!("session DEK gen_id must be >= 1");
+    }
+    if encrypted_dek.len() != LCB2_WRAPPED_SESSION_DEK_BYTES {
+        bail!(
+            "encrypted session DEK must be exactly {LCB2_WRAPPED_SESSION_DEK_BYTES} bytes (got {})",
+            encrypted_dek.len()
+        );
+    }
+
+    let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
+    let cipher = XChaCha20Poly1305::new(gen_kek.into());
+    let nonce = XNonce::try_from(&encrypted_dek[0..LCB2_NONCE_BYTES])
+        .map_err(|_| anyhow::anyhow!("invalid session DEK nonce length"))?;
+    let decrypted = Zeroizing::new(
+        cipher
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: &encrypted_dek[LCB2_NONCE_BYTES..LCB2_WRAPPED_SESSION_DEK_BYTES],
+                    aad: aad.as_slice(),
+                },
+            )
+            .map_err(|_| anyhow::anyhow!("session DEK authentication failed"))?,
+    );
+    if decrypted.len() != 32 {
+        bail!("decrypted session DEK length {} != 32", decrypted.len());
+    }
+
+    let mut dek = Zeroizing::new([0u8; 32]);
+    dek.copy_from_slice(&decrypted);
+    Ok(dek)
+}
+
+/// Serialize a running `sha2::Sha256` into the versioned 106-byte checkpoint format:
+/// `[version: u16 BE = 1] || [sha2::Sha256 SerializableState: 104 B]`.
+pub fn serialize_sha256_checkpoint(hasher: &Sha256) -> [u8; SHA256_CHECKPOINT_BYTES] {
+    let raw = SerializableState::serialize(hasher);
+    debug_assert_eq!(raw.len(), SHA256_SERIALIZED_STATE_BYTES);
+
+    let mut out = [0u8; SHA256_CHECKPOINT_BYTES];
+    out[0..2].copy_from_slice(&SHA256_CHECKPOINT_VERSION.to_be_bytes());
+    out[2..SHA256_CHECKPOINT_BYTES].copy_from_slice(raw.as_slice());
+    out
+}
+
+/// Restore a `sha2::Sha256` from a 106-byte versioned checkpoint, validating length (`106`),
+/// version (`1`), and internal block-buffer state.
+pub fn deserialize_sha256_checkpoint(bytes: &[u8]) -> Result<Sha256> {
+    if bytes.len() != SHA256_CHECKPOINT_BYTES {
+        bail!(
+            "Sha256 checkpoint must be exactly {SHA256_CHECKPOINT_BYTES} bytes (got {})",
+            bytes.len()
+        );
+    }
+    let version = u16::from_be_bytes([bytes[0], bytes[1]]);
+    if version != SHA256_CHECKPOINT_VERSION {
+        bail!(
+            "unsupported Sha256 checkpoint version {version} (expected {SHA256_CHECKPOINT_VERSION})"
+        );
+    }
+    let serialized = SerializedState::<Sha256>::try_from(&bytes[2..SHA256_CHECKPOINT_BYTES])
+        .map_err(|_| anyhow::anyhow!("invalid Sha256 serialized state length"))?;
+    <Sha256 as SerializableState>::deserialize(&serialized)
+        .map_err(|_| anyhow::anyhow!("corrupt Sha256 checkpoint state"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -1706,5 +1889,249 @@ mod tests {
         // Past EOF rejected
         assert!(plan_lcb2_range(2_500_000, 2_500_000, Some(2_500_099)).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn session_dek_wrap_unwrap_and_tamper_aad_rejection() -> Result<()> {
+        let store_id = test_store_id();
+        let blob_id = test_blob_id();
+        let gen_id = 3u32;
+        let gen_kek = [0x3Cu8; 32];
+        let per_blob_dek = [0x9Du8; 32];
+        let total_size_bytes = 33_554_433u64;
+
+        let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
+        assert_eq!(aad.len(), 58);
+        assert_eq!(&aad[0..14], b"LCB2-UPLOAD-V2");
+        assert_eq!(&aad[14..30], store_id.as_bytes());
+        assert_eq!(&aad[30..34], &gen_id.to_be_bytes());
+        assert_eq!(&aad[34..50], blob_id.as_bytes());
+        assert_eq!(&aad[50..58], &total_size_bytes.to_be_bytes());
+
+        let wrapped = wrap_session_dek(
+            &gen_kek,
+            store_id,
+            gen_id,
+            blob_id,
+            total_size_bytes,
+            &per_blob_dek,
+        )?;
+        assert_eq!(wrapped.len(), 72);
+
+        let unwrapped = unwrap_session_dek(
+            &gen_kek,
+            store_id,
+            gen_id,
+            blob_id,
+            total_size_bytes,
+            &wrapped,
+        )?;
+        assert_eq!(&*unwrapped, &per_blob_dek);
+
+        // Two random wraps use distinct nonces
+        let wrapped2 = wrap_session_dek(
+            &gen_kek,
+            store_id,
+            gen_id,
+            blob_id,
+            total_size_bytes,
+            &per_blob_dek,
+        )?;
+        assert_ne!(wrapped[0..24], wrapped2[0..24]);
+
+        // Tamper in nonce, ciphertext, and tag all rejected
+        for idx in [0usize, 23, 24, 55, 56, 71] {
+            let mut tampered = wrapped;
+            tampered[idx] ^= 0x01;
+            assert!(
+                unwrap_session_dek(
+                    &gen_kek,
+                    store_id,
+                    gen_id,
+                    blob_id,
+                    total_size_bytes,
+                    &tampered
+                )
+                .is_err(),
+                "tampered byte at index {idx} must fail"
+            );
+        }
+
+        // Wrong gen_kek or any AAD component rejected
+        let mut wrong_kek = gen_kek;
+        wrong_kek[0] ^= 0xFF;
+        assert!(
+            unwrap_session_dek(
+                &wrong_kek,
+                store_id,
+                gen_id,
+                blob_id,
+                total_size_bytes,
+                &wrapped
+            )
+            .is_err()
+        );
+        assert!(
+            unwrap_session_dek(
+                &gen_kek,
+                StoreId::now_v7(),
+                gen_id,
+                blob_id,
+                total_size_bytes,
+                &wrapped
+            )
+            .is_err()
+        );
+        assert!(
+            unwrap_session_dek(
+                &gen_kek,
+                store_id,
+                gen_id + 1,
+                blob_id,
+                total_size_bytes,
+                &wrapped
+            )
+            .is_err()
+        );
+        assert!(
+            unwrap_session_dek(
+                &gen_kek,
+                store_id,
+                gen_id,
+                BlobId::now_v7(),
+                total_size_bytes,
+                &wrapped
+            )
+            .is_err()
+        );
+        assert!(
+            unwrap_session_dek(
+                &gen_kek,
+                store_id,
+                gen_id,
+                blob_id,
+                total_size_bytes + 1,
+                &wrapped
+            )
+            .is_err()
+        );
+
+        // Wrong lengths and gen_id = 0 rejected
+        assert!(
+            unwrap_session_dek(
+                &gen_kek,
+                store_id,
+                gen_id,
+                blob_id,
+                total_size_bytes,
+                &wrapped[..71]
+            )
+            .is_err()
+        );
+        assert!(
+            unwrap_session_dek(&gen_kek, store_id, 0, blob_id, total_size_bytes, &wrapped).is_err()
+        );
+        assert!(
+            wrap_session_dek(
+                &gen_kek,
+                store_id,
+                0,
+                blob_id,
+                total_size_bytes,
+                &per_blob_dek
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::zero(0)]
+    #[case::block_55(55)]
+    #[case::block_56(56)]
+    #[case::block_63(63)]
+    #[case::block_64(64)]
+    #[case::one_mib_plus_55(1_048_576 + 55)]
+    #[case::one_mib_plus_56(1_048_576 + 56)]
+    #[case::one_mib_plus_63(1_048_576 + 63)]
+    #[case::sixteen_mib(16 * 1_048_576)]
+    #[case::sixteen_mib_plus_1(16 * 1_048_576 + 1)]
+    #[case::thirty_two_mib(32 * 1_048_576)]
+    fn sha256_checkpoint_matches_oneshot_across_boundaries(#[case] split_at: usize) -> Result<()> {
+        let suffix_len = 137usize;
+        let total_len = split_at + suffix_len;
+
+        // Stream deterministically without allocating excessive extra copies
+        let mut oneshot = Sha256::new();
+        let mut first_part = Sha256::new();
+        let mut buf = [0u8; 4096];
+        let mut offset = 0usize;
+
+        while offset < total_len {
+            let chunk_len = (total_len - offset).min(buf.len());
+            for (i, b) in buf[..chunk_len].iter_mut().enumerate() {
+                let pos = offset + i;
+                *b = ((pos.wrapping_mul(131) ^ (pos >> 7) ^ 0x5A) & 0xFF) as u8;
+            }
+            oneshot.update(&buf[..chunk_len]);
+
+            if offset < split_at {
+                let first_take = (split_at - offset).min(chunk_len);
+                first_part.update(&buf[..first_take]);
+            }
+            offset += chunk_len;
+        }
+
+        let checkpoint = serialize_sha256_checkpoint(&first_part);
+        assert_eq!(checkpoint.len(), 106);
+        assert_eq!(&checkpoint[0..2], &1u16.to_be_bytes());
+
+        let mut resumed = deserialize_sha256_checkpoint(&checkpoint)?;
+        // Feed the remaining suffix bytes [split_at..total_len]
+        let mut tail = vec![0u8; suffix_len];
+        for (i, b) in tail.iter_mut().enumerate() {
+            let pos = split_at + i;
+            *b = ((pos.wrapping_mul(131) ^ (pos >> 7) ^ 0x5A) & 0xFF) as u8;
+        }
+        resumed.update(&tail);
+
+        let expected: [u8; 32] = oneshot.finalize().into();
+        let actual: [u8; 32] = resumed.finalize().into();
+        assert_eq!(actual, expected);
+
+        // Also verify finalizing directly at the boundary (0 suffix bytes) matches
+        let exact_oneshot: [u8; 32] = first_part.finalize().into();
+        let exact_resumed: [u8; 32] = deserialize_sha256_checkpoint(&checkpoint)?
+            .finalize()
+            .into();
+        assert_eq!(exact_resumed, exact_oneshot);
+        Ok(())
+    }
+
+    #[test]
+    fn sha256_checkpoint_rejects_invalid_length_version_and_corrupt_state() {
+        let hasher = Sha256::new();
+        let valid = serialize_sha256_checkpoint(&hasher);
+
+        // Wrong lengths
+        assert!(deserialize_sha256_checkpoint(&[]).is_err());
+        assert!(deserialize_sha256_checkpoint(&valid[..105]).is_err());
+        let mut too_long = valid.to_vec();
+        too_long.push(0);
+        assert!(deserialize_sha256_checkpoint(&too_long).is_err());
+
+        // Wrong versions
+        let mut v0 = valid;
+        v0[0..2].copy_from_slice(&0u16.to_be_bytes());
+        assert!(deserialize_sha256_checkpoint(&v0).is_err());
+
+        let mut v2 = valid;
+        v2[0..2].copy_from_slice(&2u16.to_be_bytes());
+        assert!(deserialize_sha256_checkpoint(&v2).is_err());
+
+        // Corrupt buffer position byte (last byte of 104-byte state >= 64)
+        let mut corrupt = valid;
+        corrupt[105] = 0xFF;
+        assert!(deserialize_sha256_checkpoint(&corrupt).is_err());
     }
 }

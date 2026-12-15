@@ -17,7 +17,8 @@ use lifecontext::config::{
 use lifecontext::db::DbPools;
 use lifecontext::doctor::run_doctor;
 use lifecontext::files::{
-    FilesState, InMemoryCapabilityStore, ParsedIdentities, S3BlobStore, StoreRegistry, run_gc_blobs,
+    FilesState, InMemoryCapabilityStore, MultipartUploadService, ParsedIdentities, S3BlobStore,
+    StoreRegistry, run_gc_blobs,
 };
 use lifecontext::oauth::{OAuthState, revoke_all_tokens, revoke_user_tokens};
 use lifecontext::server::{ServerComponents, build_app};
@@ -332,7 +333,8 @@ async fn cmd_serve() -> Result<()> {
         pools.verify_ingest_schema().await?;
     }
 
-    let blobs: Arc<dyn BlobStore> = Arc::new(StoreRegistry::open_from_config(&config).await?);
+    let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
+    let blobs: Arc<dyn BlobStore> = store_registry.clone();
     // Drop and zeroize all raw age private identities immediately after eager boot validation.
     config.secrets.drop_store_identities();
     let config = Arc::new(config);
@@ -351,14 +353,29 @@ async fn cmd_serve() -> Result<()> {
             );
         }
     }
-    let files = Arc::new(FilesState::new(
+    let transfer_semaphore = Arc::new(tokio::sync::Semaphore::new(
+        config.files.max_concurrent_transfers,
+    ));
+    let multipart = Arc::new(MultipartUploadService::new(
+        config.clone(),
+        pools.clone(),
+        Some(store_registry),
+        transfer_semaphore,
+    ));
+    let files = Arc::new(FilesState::with_multipart(
         config.clone(),
         pools.clone(),
         caps.clone(),
         blobs.clone(),
+        multipart.clone(),
     ));
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let sweeper_handle = tokio::spawn(
+        multipart
+            .clone()
+            .run_background_sweeper(Duration::from_secs(3600), shutdown_rx.clone()),
+    );
     let (sources, sync_handle) = if config.sources.enabled {
         let key = config
             .secrets
@@ -379,6 +396,7 @@ async fn cmd_serve() -> Result<()> {
             drafts: Some(Arc::new(SourceDraftStore::new())),
             blobs: blobs.clone(),
             transfer_semaphore: files.transfer_semaphore.clone(),
+            multipart: multipart.clone(),
         });
         let handle = tokio::spawn(sync_engine.run_background_loop(shutdown_rx));
         (Some(sources_state), Some(handle))
@@ -391,6 +409,7 @@ async fn cmd_serve() -> Result<()> {
             drafts: None,
             blobs: blobs.clone(),
             transfer_semaphore: files.transfer_semaphore.clone(),
+            multipart: multipart.clone(),
         });
         (Some(console_state), None)
     };
@@ -424,6 +443,7 @@ async fn cmd_serve() -> Result<()> {
         .context("HTTP server exited with error")?;
 
     let _ = shutdown_tx.send(true);
+    let _ = sweeper_handle.await;
     if let Some(handle) = sync_handle {
         let _ = handle.await;
     }

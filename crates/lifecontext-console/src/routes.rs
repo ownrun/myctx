@@ -17,6 +17,7 @@ use lifecontext_core::types::{AuthUser, BlobStore};
 use lifecontext_core::validated::{
     ImapFolder, LinkRelation, McpAuditReason, ShortDescription, SpaceName, Tag, UserId,
 };
+use lifecontext_files::multipart::MultipartUploadService;
 use lifecontext_files::security::{extract_cookie, verify_same_origin};
 use lifecontext_oauth::{
     OAuthState, WebSessionUser, list_user_active_sessions, revoke_all_user_session_families,
@@ -70,6 +71,7 @@ pub struct SourcesState {
     pub drafts: Option<Arc<SourceDraftStore>>,
     pub blobs: Arc<dyn BlobStore>,
     pub transfer_semaphore: Arc<Semaphore>,
+    pub multipart: Arc<MultipartUploadService>,
 }
 
 impl SourcesState {
@@ -167,6 +169,7 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         .with_state(state.clone());
 
     // Authenticated file preview/download routes get a 120s streaming timeout tier.
+    let file_timeout = Duration::from_secs(state.config.server.file_request_timeout_secs);
     let content_files_api = Router::new()
         .route(
             "/api/content/files/{id}",
@@ -179,7 +182,57 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         .layer(ConcurrencyLimitLayer::new(16))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(120),
+            file_timeout,
+        ))
+        .with_state(state.clone());
+
+    // Resumable multipart upload control routes (init, status, complete, abort).
+    let multipart_control_api = Router::new()
+        .route(
+            "/api/content/items/{id}/files/multipart/init",
+            post(content::post_api_content_item_file_multipart_init),
+        )
+        .route(
+            "/api/content/items/{id}/files/multipart/{upload_id}/status",
+            get(content::get_api_content_item_file_multipart_status),
+        )
+        .route(
+            "/api/content/items/{id}/files/multipart/{upload_id}/complete",
+            post(content::post_api_content_item_file_multipart_complete),
+        )
+        .route(
+            "/api/content/items/{id}/files/multipart/{upload_id}",
+            delete(content::delete_api_content_item_file_multipart_abort),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_web_session_middleware,
+        ))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(ConcurrencyLimitLayer::new(16))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            file_timeout,
+        ))
+        .with_state(state.clone());
+
+    // Resumable multipart upload part body route: extended timeout (>= 360s) for slow uplinks.
+    // Raw-body size ceiling (`max_proxied_plaintext_part_bytes() + 64 KiB`) is enforced directly
+    // inside `MultipartUploadService::upload_part` (Axum 0.8 `DefaultBodyLimit` does not wrap `Body`).
+    let part_timeout = Duration::from_secs(state.config.server.file_request_timeout_secs.max(360));
+    let multipart_part_api = Router::new()
+        .route(
+            "/api/content/items/{id}/files/multipart/{upload_id}/parts/{part_number}",
+            put(content::put_api_content_item_file_multipart_part),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_web_session_middleware,
+        ))
+        .layer(ConcurrencyLimitLayer::new(16))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            part_timeout,
         ))
         .with_state(state.clone());
 
@@ -372,6 +425,8 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         .merge(admin_api)
         .merge(sources_api)
         .merge(content_files_api)
+        .merge(multipart_control_api)
+        .merge(multipart_part_api)
         .merge(slow_api)
 }
 
@@ -912,6 +967,13 @@ struct AuthProvidersResponse {
 }
 
 #[derive(Debug, Serialize)]
+struct UploadCapabilitiesView {
+    multipart_enabled: bool,
+    upload_cutoff_bytes: u64,
+    max_blob_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
 #[serde(untagged)]
 enum MeResponse {
     SignedOut {
@@ -931,6 +993,7 @@ enum MeResponse {
         can_access_vault: bool,
         admin_ui_enabled: bool,
         oidc_display_name: String,
+        uploads: UploadCapabilitiesView,
         defaults: Option<SourceDefaultsView>,
         sources: Vec<SourceView>,
     },
@@ -1506,6 +1569,11 @@ async fn get_api_me(State(state): State<Arc<SourcesState>>, headers: HeaderMap) 
             can_access_vault: db_user.can_access_vault,
             admin_ui_enabled: state.config.admin.web_ui_enabled,
             oidc_display_name,
+            uploads: UploadCapabilitiesView {
+                multipart_enabled: state.multipart.is_s3_default_store(),
+                upload_cutoff_bytes: state.multipart.default_upload_cutoff_bytes(),
+                max_blob_bytes: state.config.files.max_blob_bytes,
+            },
             defaults,
             sources,
         },
@@ -4315,6 +4383,7 @@ enabled = true
         ];
 
         // 1. Disabled sources -> fail-fast 404 before auth or body parsing
+        let disabled_sem = Arc::new(Semaphore::new(4));
         let disabled_state = Arc::new(SourcesState {
             config: cfg.clone(),
             pools: pools.clone(),
@@ -4322,7 +4391,13 @@ enabled = true
             sync: None,
             drafts: None,
             blobs: blobs.clone(),
-            transfer_semaphore: Arc::new(Semaphore::new(4)),
+            transfer_semaphore: disabled_sem.clone(),
+            multipart: Arc::new(MultipartUploadService::new(
+                cfg.clone(),
+                pools.clone(),
+                None,
+                disabled_sem,
+            )),
         });
         let disabled_app = router(disabled_state);
         for path in &paths {
@@ -4351,14 +4426,16 @@ enabled = true
             blobs.clone(),
             cipher,
         ));
+        let enabled_sem = Arc::new(Semaphore::new(4));
         let enabled_state = Arc::new(SourcesState {
-            config: cfg,
-            pools,
+            config: cfg.clone(),
+            pools: pools.clone(),
             oauth,
             sync: Some(sync),
             drafts: Some(Arc::new(SourceDraftStore::new())),
             blobs,
-            transfer_semaphore: Arc::new(Semaphore::new(4)),
+            transfer_semaphore: enabled_sem.clone(),
+            multipart: Arc::new(MultipartUploadService::new(cfg, pools, None, enabled_sem)),
         });
         let enabled_app = router(enabled_state);
         for path in &paths {
@@ -4398,17 +4475,20 @@ enabled = true
         let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone(), signing_key)?);
         let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
 
+        let sem = Arc::new(Semaphore::new(4));
         let state = Arc::new(SourcesState {
-            config: cfg,
-            pools,
+            config: cfg.clone(),
+            pools: pools.clone(),
             oauth,
             sync: None,
             drafts: None,
             blobs,
-            transfer_semaphore: Arc::new(Semaphore::new(4)),
+            transfer_semaphore: sem.clone(),
+            multipart: Arc::new(MultipartUploadService::new(cfg, pools, None, sem)),
         });
         let app = router(state);
         let item_id = Uuid::now_v7();
+        let upload_id = Uuid::now_v7();
 
         for (method, path) in [
             (
@@ -4430,6 +4510,26 @@ enabled = true
             (
                 axum::http::Method::DELETE,
                 format!("/api/content/items/{item_id}/links"),
+            ),
+            (
+                axum::http::Method::POST,
+                format!("/api/content/items/{item_id}/files/multipart/init"),
+            ),
+            (
+                axum::http::Method::PUT,
+                format!("/api/content/items/{item_id}/files/multipart/{upload_id}/parts/1"),
+            ),
+            (
+                axum::http::Method::GET,
+                format!("/api/content/items/{item_id}/files/multipart/{upload_id}/status"),
+            ),
+            (
+                axum::http::Method::POST,
+                format!("/api/content/items/{item_id}/files/multipart/{upload_id}/complete"),
+            ),
+            (
+                axum::http::Method::DELETE,
+                format!("/api/content/items/{item_id}/files/multipart/{upload_id}"),
             ),
         ] {
             let resp = app
@@ -4619,14 +4719,21 @@ enabled = true
             pools.clone(),
             ed25519_dalek::SigningKey::from_bytes(&[41u8; 32]),
         )?);
+        let disabled_sem = Arc::new(Semaphore::new(4));
         let disabled_app = router(Arc::new(SourcesState {
-            config: disabled_cfg,
+            config: disabled_cfg.clone(),
             pools: pools.clone(),
             oauth: disabled_oauth,
             sync: None,
             drafts: None,
             blobs: blobs.clone(),
-            transfer_semaphore: Arc::new(Semaphore::new(4)),
+            transfer_semaphore: disabled_sem.clone(),
+            multipart: Arc::new(MultipartUploadService::new(
+                disabled_cfg,
+                pools.clone(),
+                None,
+                disabled_sem,
+            )),
         }));
 
         for (method, path) in &admin_endpoints {
@@ -4654,14 +4761,21 @@ enabled = true
             pools.clone(),
             ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]),
         )?);
+        let enabled_sem = Arc::new(Semaphore::new(4));
         let enabled_app = router(Arc::new(SourcesState {
-            config: enabled_cfg,
-            pools,
+            config: enabled_cfg.clone(),
+            pools: pools.clone(),
             oauth: enabled_oauth,
             sync: None,
             drafts: None,
             blobs,
-            transfer_semaphore: Arc::new(Semaphore::new(4)),
+            transfer_semaphore: enabled_sem.clone(),
+            multipart: Arc::new(MultipartUploadService::new(
+                enabled_cfg,
+                pools,
+                None,
+                enabled_sem,
+            )),
         }));
 
         for (method, path) in &admin_endpoints {
@@ -4859,14 +4973,16 @@ blob_dir = "/tmp/lifecontext-console-multi-test"
         let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
         let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone(), signing_key)?);
         let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
+        let sem = Arc::new(Semaphore::new(4));
         let app = router(Arc::new(SourcesState {
-            config: cfg,
-            pools,
+            config: cfg.clone(),
+            pools: pools.clone(),
             oauth,
             sync: None,
             drafts: None,
             blobs,
-            transfer_semaphore: Arc::new(Semaphore::new(4)),
+            transfer_semaphore: sem.clone(),
+            multipart: Arc::new(MultipartUploadService::new(cfg, pools, None, sem)),
         }));
 
         // 1. Unauthenticated GET /api/auth/providers returns ordered providers without leaking issuer/client_id/allowlists.

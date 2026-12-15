@@ -731,6 +731,71 @@ export interface AuthProvidersResponse {
   providers: AuthProviderInfo[];
 }
 
+export interface UploadCapabilities {
+  multipart_enabled: boolean;
+  upload_cutoff_bytes: number;
+  max_blob_bytes: number;
+}
+
+export interface MultipartInitResponse {
+  upload_id: string;
+  file_id: string;
+  item_id: string;
+  store_name: string;
+  filename: string;
+  total_size_bytes: number;
+  part_size_bytes: number;
+  total_parts: number;
+  chunks_per_part: number;
+  next_part_number: number;
+  expires_at: string;
+}
+
+export interface MultipartPartResponse {
+  upload_id: string;
+  part_number: number;
+  next_part_number: number;
+  total_parts: number;
+  plaintext_bytes: number;
+  ciphertext_bytes: number;
+  uploaded_bytes: number;
+  total_size_bytes: number;
+  complete_ready: boolean;
+  resolved_mime_type?: string;
+}
+
+export interface MultipartStatusResponse {
+  upload_id: string;
+  file_id: string;
+  item_id: string;
+  store_name: string;
+  filename: string;
+  status: string;
+  total_size_bytes: number;
+  part_size_bytes: number;
+  total_parts: number;
+  next_part_number: number;
+  uploaded_bytes: number;
+  in_flight_part: number | null;
+  complete_ready: boolean;
+  resolved_mime_type?: string;
+  computed_sha256?: string;
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
+}
+
+export interface MultipartCompleteResponse {
+  file_id: string;
+  item_id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  checksum: string;
+  storage: string;
+  replaced_file_id?: string;
+}
+
 export interface MeSignedOut {
   authenticated: false;
   sources_enabled?: boolean;
@@ -749,6 +814,7 @@ export interface MeSignedIn {
   admin_ui_enabled?: boolean;
   oidc_display_name?: string;
   sources_enabled?: boolean;
+  uploads?: UploadCapabilities;
   defaults?: SourceDefaults | null;
   sources: Source[];
 }
@@ -1417,7 +1483,13 @@ export function formatBytes(bytes: number | null): string {
   if (bytes === null || bytes < 0) return '';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function formatMiB(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0.0 MiB';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
 export function formatCharCount(chars: number): string {

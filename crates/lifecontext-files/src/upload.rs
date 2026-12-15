@@ -301,6 +301,24 @@ pub async fn commit_staged_upload(
     params: CommitUploadParams,
     staged: StagedUpload,
 ) -> Result<UploadedFileResult, AppError> {
+    commit_staged_upload_with_file_id(pools, write_ctx, params, staged, None).await
+}
+
+/// Atomically lock the parent item, soft-archive any replaced file, and insert the new
+/// `vault.files` row inside a `ReadWrite` user transaction (`SET LOCAL ROLE` + audit context).
+///
+/// When `preallocated_file_id` is `Some(file_id)` (Phase 2 resumable multipart uploads),
+/// acquires `pg_advisory_xact_lock(hashtextextended('lifecontext:blob_upload:' || file_id, 0))`
+/// and verifies `context.assert_upload_publishable(file_id, external_uri)` inside the same
+/// transaction BEFORE inserting `vault.files` with explicit `id = file_id`, holding the lock
+/// through `COMMIT` so sweeper abort/delete and publication are mutually exclusive.
+pub async fn commit_staged_upload_with_file_id(
+    pools: &DbPools,
+    write_ctx: &TxContext,
+    params: CommitUploadParams,
+    staged: StagedUpload,
+    preallocated_file_id: Option<Uuid>,
+) -> Result<UploadedFileResult, AppError> {
     let CommitUploadParams {
         item_id,
         filename,
@@ -323,6 +341,33 @@ pub async fn commit_staged_upload(
             pools
                 .with_user_tx(write_ctx, move |tx| {
                     Box::pin(async move {
+                        if let Some(file_id) = preallocated_file_id {
+                            sqlx::query(
+                                "SELECT pg_advisory_xact_lock(
+                                   hashtextextended('lifecontext:blob_upload:' || $1::text, 0)
+                                 )",
+                            )
+                            .bind(file_id.to_string())
+                            .execute(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?;
+
+                            let publishable: bool = sqlx::query_scalar(
+                                "SELECT context.assert_upload_publishable($1, $2)",
+                            )
+                            .bind(file_id)
+                            .bind(&uri)
+                            .fetch_one(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?;
+                            if !publishable {
+                                return Err(AppError::conflict_code(
+                                    "UPLOAD_ABORTED",
+                                    "Upload session is no longer publishable.",
+                                ));
+                            }
+                        }
+
                         let space = lock_active_writable_item(tx, item_id).await?;
 
                         if let Some(old_id) = replace_file_id {
@@ -345,21 +390,40 @@ pub async fn commit_staged_upload(
                             }
                         }
 
-                        let row = sqlx::query(
-                            "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, external_size_bytes, checksum)
-                             VALUES ($1, $2, $3, $4, $5, $6, $7)
-                             RETURNING id, filename, description, mime_type, external_uri, checksum, created_by, created_at",
-                        )
-                        .bind(item_id)
-                        .bind(&filename)
-                        .bind(&description)
-                        .bind(&mime_type)
-                        .bind(&uri)
-                        .bind(external_size_i64)
-                        .bind(&sha256_hex)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
+                        let row = if let Some(file_id) = preallocated_file_id {
+                            sqlx::query(
+                                "INSERT INTO vault.files (id, item_id, filename, description, mime_type, external_uri, external_size_bytes, checksum)
+                                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                                 RETURNING id, filename, description, mime_type, external_uri, checksum, created_by, created_at",
+                            )
+                            .bind(file_id)
+                            .bind(item_id)
+                            .bind(&filename)
+                            .bind(&description)
+                            .bind(&mime_type)
+                            .bind(&uri)
+                            .bind(external_size_i64)
+                            .bind(&sha256_hex)
+                            .fetch_one(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?
+                        } else {
+                            sqlx::query(
+                                "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, external_size_bytes, checksum)
+                                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                                 RETURNING id, filename, description, mime_type, external_uri, checksum, created_by, created_at",
+                            )
+                            .bind(item_id)
+                            .bind(&filename)
+                            .bind(&description)
+                            .bind(&mime_type)
+                            .bind(&uri)
+                            .bind(external_size_i64)
+                            .bind(&sha256_hex)
+                            .fetch_one(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?
+                        };
 
                         Ok(UploadedFileResult {
                             file_id: row.get("id"),
@@ -381,6 +445,11 @@ pub async fn commit_staged_upload(
                 .await
         }
         StagedUpload::Inline { bytes, size_bytes } => {
+            if preallocated_file_id.is_some() {
+                return Err(AppError::Internal(anyhow::anyhow!(
+                    "preallocated_file_id is only supported for external blob uploads"
+                )));
+            }
             let mime_arg = if allow_db_mime_autodetect {
                 String::new()
             } else {

@@ -8,7 +8,7 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::handler::Handler;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use bytes::Bytes;
 use chrono::Utc;
@@ -26,8 +26,14 @@ use subtle::ConstantTimeEq;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::io::{ReaderStream, StreamReader};
+use uuid::Uuid;
 
 use crate::capability::generate_nonce_128;
+use crate::multipart::{
+    MultipartCaller, MultipartInitInput, MultipartUploadService, hash_capability_token,
+    multipart_error_response,
+};
+use crate::registry::StoreRegistry;
 use crate::security::{
     ParsedRange, build_content_disposition, decode_header_filename, enforce_mime_extension,
     escape_html, extract_and_validate_filename, extract_cookie, format_bytes,
@@ -56,6 +62,7 @@ pub struct FilesState {
     pub caps: Arc<dyn CapabilityStore>,
     pub blobs: Arc<dyn BlobStore>,
     pub transfer_semaphore: Arc<Semaphore>,
+    pub multipart: Arc<MultipartUploadService>,
 }
 
 impl FilesState {
@@ -66,12 +73,67 @@ impl FilesState {
         blobs: Arc<dyn BlobStore>,
     ) -> Self {
         let concurrency = config.files.max_concurrent_transfers.max(1);
+        let transfer_semaphore = Arc::new(Semaphore::new(concurrency));
+        let multipart = Arc::new(MultipartUploadService::new(
+            config.clone(),
+            pools.clone(),
+            None,
+            transfer_semaphore.clone(),
+        ));
         Self {
             config,
             pools,
             caps,
             blobs,
-            transfer_semaphore: Arc::new(Semaphore::new(concurrency)),
+            transfer_semaphore,
+            multipart,
+        }
+    }
+
+    /// Construct `FilesState` backed by a concrete [`StoreRegistry`] so `/u/{tok}/multipart/*`
+    /// and progressive chunked browser uploads are enabled when `default_store` is S3.
+    pub fn with_registry(
+        config: Arc<Config>,
+        pools: DbPools,
+        caps: Arc<dyn CapabilityStore>,
+        registry: Arc<StoreRegistry>,
+    ) -> Self {
+        let concurrency = config.files.max_concurrent_transfers.max(1);
+        let transfer_semaphore = Arc::new(Semaphore::new(concurrency));
+        let multipart = Arc::new(MultipartUploadService::new(
+            config.clone(),
+            pools.clone(),
+            Some(registry.clone()),
+            transfer_semaphore.clone(),
+        ));
+        let blobs: Arc<dyn BlobStore> = registry;
+        Self {
+            config,
+            pools,
+            caps,
+            blobs,
+            transfer_semaphore,
+            multipart,
+        }
+    }
+
+    /// Construct `FilesState` reusing a shared [`MultipartUploadService`] (sharing the same
+    /// transfer semaphore and in-process upload locks with Console multipart routes and sweeper).
+    pub fn with_multipart(
+        config: Arc<Config>,
+        pools: DbPools,
+        caps: Arc<dyn CapabilityStore>,
+        blobs: Arc<dyn BlobStore>,
+        multipart: Arc<MultipartUploadService>,
+    ) -> Self {
+        let transfer_semaphore = multipart.transfer_semaphore().clone();
+        Self {
+            config,
+            pools,
+            caps,
+            blobs,
+            transfer_semaphore,
+            multipart,
         }
     }
 }
@@ -80,10 +142,19 @@ impl FilesState {
 /// - `GET /f/{tok}`: unfurler-safe 1-tap interstitial page
 /// - `POST /f/{tok}`: human-tap activation setting `lc_dl` cookie + `303` redirect to `/f/{tok}/raw`
 /// - `GET` / `HEAD /f/{tok}/raw`: streaming delivery (`Range`/`206` for `blob_dir`; `200` no-`Range` for legacy `BYTEA`)
-/// - `GET /u/{tok}`: HTML-escaped 1-file upload page with per-request nonce-CSP JS
+/// - `GET /u/{tok}`: HTML-escaped 1-file upload page with per-request nonce-CSP JS (progressive multipart for S3)
 /// - `POST /u/{tok}`: 2-phase locked streaming multipart upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 1 MiB)`)
 /// - `PUT /u/{tok}/raw`: 2-phase locked programmatic raw streaming upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 64 KiB)`, no `Origin`)
+/// - `/u/{tok}/multipart/*`: 5 resumable S3 multipart upload endpoints (init, parts, status, complete, abort)
 pub fn router(state: Arc<FilesState>) -> Router {
+    let (standard, multipart_part) = split_routers(state);
+    standard.merge(multipart_part)
+}
+
+/// Split file gateway routes into `(standard_routes, multipart_part_route)` so callers such as
+/// `server.rs` can attach an extended timeout (`>= max(file_request_timeout_secs, 360)`) to
+/// `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}` without extending non-part routes.
+pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
     let max_raw_body_bytes =
         usize::try_from(state.config.files.max_blob_bytes).unwrap_or(usize::MAX);
     let max_body_bytes = max_raw_body_bytes.saturating_add(MULTIPART_OVERHEAD_BYTES);
@@ -95,7 +166,7 @@ pub fn router(state: Arc<FilesState>) -> Router {
         max_raw_body_bytes.saturating_add(DOWNLOAD_CHUNK_BYTES),
     ));
 
-    Router::new()
+    let standard = Router::new()
         .route(
             "/f/{tok}",
             get(get_download_interstitial).post(post_download_activate),
@@ -106,7 +177,31 @@ pub fn router(state: Arc<FilesState>) -> Router {
         )
         .route("/u/{tok}", get(get_upload_page).post(upload_post))
         .route("/u/{tok}/raw", put(upload_put_raw))
-        .with_state(state)
+        .route("/u/{tok}/multipart/init", post(post_cap_multipart_init))
+        .route(
+            "/u/{tok}/multipart/{upload_id}/status",
+            get(get_cap_multipart_status),
+        )
+        .route(
+            "/u/{tok}/multipart/{upload_id}/complete",
+            post(post_cap_multipart_complete),
+        )
+        .route(
+            "/u/{tok}/multipart/{upload_id}",
+            delete(delete_cap_multipart_abort),
+        )
+        .with_state(state.clone());
+
+    // Raw-body size ceiling (`max_proxied_plaintext_part_bytes() + 64 KiB`) is enforced directly
+    // inside `MultipartUploadService::upload_part` (Axum 0.8 `DefaultBodyLimit` does not wrap `Body`).
+    let multipart_part = Router::new()
+        .route(
+            "/u/{tok}/multipart/{upload_id}/parts/{part_number}",
+            put(put_cap_multipart_part),
+        )
+        .with_state(state);
+
+    (standard, multipart_part)
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -900,6 +995,9 @@ async fn get_upload_page(
     let max_bytes = state.config.files.max_blob_bytes;
     let max_label = format_bytes(max_bytes);
     let remaining_mins = (cap.expires_at - Utc::now()).num_minutes().max(1);
+    let multipart_enabled = state.multipart.is_s3_default_store();
+    let upload_cutoff_bytes = state.multipart.default_upload_cutoff_bytes();
+    let strict_mime = state.config.files.multipart_strict_mime_allowlist;
 
     let escaped_tok = escape_html(&tok);
 
@@ -908,6 +1006,15 @@ async fn get_upload_page(
             r#"<div class="notice">Replacing an existing attachment (the previous file stays archived).</div>"#
         }
         UploadTarget::AttachNew => "",
+    };
+
+    let (accept_attr, format_hint) = if multipart_enabled && !strict_mime {
+        ("", "resumable chunked uploads enabled for large files")
+    } else {
+        (
+            r#" accept="application/pdf,image/*""#,
+            "PDF, JPEG, PNG, GIF, WebP, HEIC",
+        )
     };
 
     let html = format!(
@@ -930,31 +1037,360 @@ button{{width:100%;margin-top:18px;font-size:1rem;font-weight:600;padding:13px;b
 button:disabled{{opacity:.55;cursor:not-allowed}}
 .hint{{font-size:.82rem;color:#6b7280;margin-top:8px}}
 .err{{color:#b91c1c;font-size:.9rem;margin-top:10px;display:none}}
+.mp-panel{{display:none;margin-top:16px;padding:14px;border:1px solid #e5e7eb;border-radius:10px;background:#f9fafb}}
+.mp-track{{width:100%;height:10px;background:#e5e7eb;border-radius:999px;overflow:hidden;margin:8px 0}}
+.mp-bar{{height:100%;width:0%;background:#111827;transition:width .15s ease}}
+.mp-status{{font-size:.86rem;color:#374151;margin:0 0 10px}}
+.mp-actions{{display:flex;gap:8px}}
+.mp-actions button{{margin-top:0;padding:9px 12px;font-size:.9rem}}
+.mp-secondary{{background:#f3f4f6;color:#111827;border:1px solid #d1d5db}}
+.mp-danger{{background:#fee2e2;color:#991b1b;border:1px solid #fecaca}}
+.mp-done{{display:none;margin-top:14px;padding:14px;border:1px solid #d1fae5;border-radius:10px;background:#ecfdf5;color:#065f46;font-size:.9rem;line-height:1.5}}
+code{{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}}
 </style>
 </head>
 <body>
 <div class="card">
 <h1>Attach File</h1>
-<p class="meta">Protected upload link &middot; Expires in ~{remaining_mins} min<br>Max {max_label} (PDF, JPEG, PNG, GIF, WebP, HEIC)</p>
+<p class="meta">Protected upload link &middot; Expires in ~{remaining_mins} min<br>Max {max_label} ({format_hint})</p>
 {replace_notice}
 <form id="upload-form" method="POST" action="/u/{escaped_tok}" enctype="multipart/form-data">
 <label for="file-input">File</label>
-<input id="file-input" type="file" name="file" accept="application/pdf,image/*" required>
+<input id="file-input" type="file" name="file"{accept_attr} required>
 <label for="desc-input">Description (optional)</label>
 <input id="desc-input" type="text" name="description" value="" maxlength="{MAX_DESCRIPTION_CHARS}" placeholder="e.g. Bio page scan">
 <div id="client-err" class="err"></div>
 <button id="submit-btn" type="submit">Upload File</button>
+<div id="mp-panel" class="mp-panel">
+<div id="mp-status" class="mp-status">Preparing upload...</div>
+<div class="mp-track"><div id="mp-bar" class="mp-bar"></div></div>
+<div class="mp-actions">
+<button id="mp-pause" type="button" class="mp-secondary">Pause</button>
+<button id="mp-cancel" type="button" class="mp-danger">Cancel</button>
+</div>
+</div>
+<div id="mp-done" class="mp-done"></div>
 <p class="hint">Uploads stream directly to your lifecontext server.</p>
 </form>
 </div>
 <script nonce="{script_nonce}">
 (function(){{
   var maxBytes = {max_bytes};
+  var multipartEnabled = {multipart_enabled};
+  var uploadCutoffBytes = {upload_cutoff_bytes};
   var form = document.getElementById('upload-form');
+  var baseUrl = form.getAttribute('action');
   var input = document.getElementById('file-input');
+  var descInput = document.getElementById('desc-input');
   var btn = document.getElementById('submit-btn');
   var err = document.getElementById('client-err');
+  var mpPanel = document.getElementById('mp-panel');
+  var mpStatus = document.getElementById('mp-status');
+  var mpBar = document.getElementById('mp-bar');
+  var mpPause = document.getElementById('mp-pause');
+  var mpCancel = document.getElementById('mp-cancel');
+  var mpDone = document.getElementById('mp-done');
+  var session = null;
+  var paused = false;
+  var cancelled = false;
+  var runSeq = 0;
+  var activeController = null;
+  var storageKey = 'lifecontext.cap.multipart:' + baseUrl;
+
+  function loadStored(){{
+    try {{
+      var raw = window.sessionStorage && window.sessionStorage.getItem(storageKey);
+      if (!raw) return null;
+      var obj = JSON.parse(raw);
+      return obj && obj.upload_id ? obj : null;
+    }} catch (_) {{ return null; }}
+  }}
+  function saveStored(rec){{
+    try {{ if (window.sessionStorage) window.sessionStorage.setItem(storageKey, JSON.stringify(rec)); }} catch (_) {{}}
+  }}
+  function clearStored(){{
+    try {{ if (window.sessionStorage) window.sessionStorage.removeItem(storageKey); }} catch (_) {{}}
+  }}
   function showErr(msg){{ err.textContent = msg; err.style.display = msg ? 'block' : 'none'; }}
+  function fmtBytes(n){{
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GiB';
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MiB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KiB';
+    return n + ' B';
+  }}
+  function setProgress(uploaded, total, label){{
+    var pct = total > 0 ? Math.min(100, Math.round((uploaded / total) * 100)) : 0;
+    mpBar.style.width = pct + '%';
+    mpStatus.textContent = label + ' (' + pct + '% - ' + fmtBytes(uploaded) + ' / ' + fmtBytes(total) + ')';
+  }}
+  function sleep(ms){{ return new Promise(function(r){{ setTimeout(r, ms); }}); }}
+  function retryDelayMs(attempt, retryAfter){{
+    var jitter = Math.floor(Math.random() * 500);
+    if (retryAfter) {{
+      var s = parseFloat(retryAfter);
+      if (isFinite(s) && s >= 0) return Math.min(30000, Math.round(s * 1000)) + jitter;
+    }}
+    return Math.min(16000, 1000 * Math.pow(2, attempt)) + jitter;
+  }}
+  function isRetryableStatus(st){{
+    return st === 408 || st === 429 || st === 502 || st === 503 || st === 504;
+  }}
+  function readErrMsg(data, fallback){{
+    if (data && data.error && data.error.message) return data.error.message;
+    if (data && data.message) return data.message;
+    return fallback;
+  }}
+
+  async function waitStatusReady(uploadId, seq){{
+    for (var poll = 0; poll < 6; poll++) {{
+      if (paused || cancelled || seq !== runSeq) return null;
+      var r = await fetch(baseUrl + '/multipart/' + uploadId + '/status');
+      if (seq !== runSeq) return null;
+      var d = await r.json().catch(function(){{ return {{}}; }});
+      if (!r.ok) return {{ ok: false, status: r.status, data: d }};
+      if (!d.in_flight_part) return {{ ok: true, data: d }};
+      mpStatus.textContent = 'Waiting for previous part attempt to finish...';
+      await sleep(retryDelayMs(poll, null));
+    }}
+    return null;
+  }}
+
+  async function runMultipart(file){{
+    var seq = ++runSeq;
+    showErr('');
+    paused = false;
+    cancelled = false;
+    btn.disabled = true;
+    input.disabled = true;
+    descInput.disabled = true;
+    mpPanel.style.display = 'block';
+    mpDone.style.display = 'none';
+    mpPause.disabled = false;
+    mpPause.textContent = 'Pause';
+    mpCancel.disabled = false;
+
+    try {{
+      if (!session) {{
+        var saved = loadStored();
+        if (saved && saved.filename === file.name && saved.size === file.size && saved.lastModified === file.lastModified) {{
+          session = {{
+            file: file,
+            uploadId: saved.upload_id,
+            partSize: saved.part_size_bytes,
+            totalParts: saved.total_parts,
+            nextPart: 1
+          }};
+        }}
+      }}
+
+      if (session) {{
+        mpStatus.textContent = 'Checking upload progress...';
+        var stResp = await fetch(baseUrl + '/multipart/' + session.uploadId + '/status');
+        if (seq !== runSeq) return;
+        var stData = await stResp.json().catch(function(){{ return {{}}; }});
+        if (!stResp.ok) {{
+          if (stResp.status === 404 || stResp.status === 410) {{
+            clearStored();
+            session = null;
+          }} else {{
+            throw new Error(readErrMsg(stData, 'Failed checking upload status (' + stResp.status + '). Tap Resume to retry.'));
+          }}
+        }} else if (stData.status === 'aborted' || stData.status === 'abort_requested') {{
+          clearStored();
+          session = null;
+        }} else {{
+          session.partSize = stData.part_size_bytes || session.partSize;
+          session.totalParts = stData.total_parts || session.totalParts;
+          session.nextPart = stData.next_part_number || session.nextPart;
+        }}
+      }}
+
+      if (!session) {{
+        mpStatus.textContent = 'Initializing resumable upload...';
+        var initResp = await fetch(baseUrl + '/multipart/init', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{
+            filename: file.name,
+            total_size_bytes: file.size,
+            description: descInput.value || '',
+            mime_type: file.type || null
+          }})
+        }});
+        if (seq !== runSeq) return;
+        var initData = await initResp.json().catch(function(){{ return {{}}; }});
+        if (!initResp.ok) {{
+          throw new Error(readErrMsg(initData, 'Failed to initialize upload (' + initResp.status + ').'));
+        }}
+        session = {{
+          file: file,
+          uploadId: initData.upload_id,
+          partSize: initData.part_size_bytes,
+          totalParts: initData.total_parts,
+          nextPart: initData.next_part_number || 1
+        }};
+        saveStored({{
+          upload_id: initData.upload_id,
+          filename: file.name,
+          size: file.size,
+          lastModified: file.lastModified,
+          part_size_bytes: initData.part_size_bytes,
+          total_parts: initData.total_parts
+        }});
+      }}
+
+      while (session.nextPart <= session.totalParts) {{
+        if (paused || cancelled || seq !== runSeq) return;
+        var partNum = session.nextPart;
+        var start = (partNum - 1) * session.partSize;
+        var end = Math.min(session.file.size, start + session.partSize);
+        var blob = session.file.slice(start, end);
+        var uploadedBefore = start;
+        setProgress(uploadedBefore, session.file.size, 'Uploading part ' + partNum + ' of ' + session.totalParts);
+
+        var attempts = 0;
+        while (true) {{
+          if (paused || cancelled || seq !== runSeq) return;
+          activeController = new AbortController();
+          var partResp;
+          try {{
+            partResp = await fetch(baseUrl + '/multipart/' + session.uploadId + '/parts/' + partNum, {{
+              method: 'PUT',
+              headers: {{ 'Content-Type': 'application/octet-stream' }},
+              body: blob,
+              signal: activeController.signal
+            }});
+          }} catch (netErr) {{
+            if (paused || cancelled || seq !== runSeq) return;
+            attempts += 1;
+            if (attempts >= 5) throw new Error('Network error uploading part ' + partNum + '. Tap Resume to retry.');
+            mpStatus.textContent = 'Connection interrupted on part ' + partNum + '; retrying...';
+            await sleep(retryDelayMs(attempts - 1, null));
+            continue;
+          }} finally {{
+            activeController = null;
+          }}
+          if (seq !== runSeq) return;
+
+          var partData = await partResp.json().catch(function(){{ return {{}}; }});
+          if (partResp.ok) {{
+            session.nextPart = partData.next_part_number || (partNum + 1);
+            setProgress(partData.uploaded_bytes || end, session.file.size, 'Uploaded part ' + partNum + ' of ' + session.totalParts);
+            break;
+          }}
+          if (partResp.status === 409 && partData.code === 'PART_ALREADY_UPLOADED' && partData.next_part_number) {{
+            session.nextPart = partData.next_part_number;
+            break;
+          }}
+          var retryLease = partResp.status === 408 || (partResp.status === 409 && (partData.code === 'PART_IN_FLIGHT' || partData.code === 'LEASE_EXPIRED'));
+          if ((isRetryableStatus(partResp.status) || retryLease) && attempts < 5) {{
+            attempts += 1;
+            mpStatus.textContent = 'Server busy on part ' + partNum + '; retrying...';
+            await sleep(retryDelayMs(attempts - 1, partResp.headers.get('Retry-After')));
+            if (retryLease) {{
+              var synced = await waitStatusReady(session.uploadId, seq);
+              if (seq !== runSeq) return;
+              if (synced && synced.ok && synced.data.next_part_number && synced.data.next_part_number > partNum) {{
+                session.nextPart = synced.data.next_part_number;
+                break;
+              }}
+            }}
+            continue;
+          }}
+          if (partResp.status === 404 || partResp.status === 410 || partResp.status === 415 || partResp.status === 422) {{
+            clearStored();
+            session = null;
+          }}
+          throw new Error(readErrMsg(partData, 'Part ' + partNum + ' upload failed (' + partResp.status + ').'));
+        }}
+      }}
+
+      if (paused || cancelled || seq !== runSeq) return;
+      mpPause.disabled = true;
+      mpCancel.disabled = true;
+      mpStatus.textContent = 'Finalizing encrypted upload...';
+      var compAttempts = 0;
+      var compData = null;
+      while (true) {{
+        if (cancelled || seq !== runSeq) return;
+        var compResp = await fetch(baseUrl + '/multipart/' + session.uploadId + '/complete', {{ method: 'POST' }});
+        if (seq !== runSeq) return;
+        compData = await compResp.json().catch(function(){{ return {{}}; }});
+        if (compResp.ok) break;
+        if (isRetryableStatus(compResp.status) && compAttempts < 5) {{
+          compAttempts += 1;
+          mpStatus.textContent = 'Finalizing temporarily busy; retrying...';
+          await sleep(retryDelayMs(compAttempts - 1, compResp.headers.get('Retry-After')));
+          continue;
+        }}
+        if (compResp.status === 404 || compResp.status === 410 || compResp.status === 422) {{
+          clearStored();
+          session = null;
+        }}
+        throw new Error(readErrMsg(compData, 'Failed completing upload (' + compResp.status + ').'));
+      }}
+
+      clearStored();
+      mpBar.style.width = '100%';
+      mpStatus.textContent = 'Upload complete.';
+      mpPanel.style.display = 'none';
+      btn.style.display = 'none';
+      mpDone.textContent = 'Upload complete: ' + (compData.filename || file.name) + ' (' + fmtBytes(compData.size_bytes || file.size) + ', ID ' + (compData.file_id || '') + '). You can close this tab.';
+      mpDone.style.display = 'block';
+      session = null;
+    }} catch (e) {{
+      if (paused || cancelled || seq !== runSeq) return;
+      showErr(e && e.message ? e.message : 'Upload failed.');
+      if (session) {{
+        paused = true;
+        mpPause.disabled = false;
+        mpPause.textContent = 'Resume';
+        mpCancel.disabled = false;
+      }} else {{
+        mpPanel.style.display = 'none';
+        btn.disabled = false;
+        btn.textContent = 'Upload File';
+        input.disabled = false;
+        descInput.disabled = false;
+      }}
+    }}
+  }}
+
+  mpPause.addEventListener('click', function(){{
+    if (!session) return;
+    if (!paused) {{
+      paused = true;
+      runSeq += 1;
+      if (activeController) activeController.abort();
+      mpPause.textContent = 'Resume';
+      mpStatus.textContent = 'Upload paused at part ' + session.nextPart + ' of ' + session.totalParts + '.';
+    }} else {{
+      paused = false;
+      mpPause.textContent = 'Pause';
+      runMultipart(session.file);
+    }}
+  }});
+
+  mpCancel.addEventListener('click', async function(){{
+    cancelled = true;
+    paused = false;
+    runSeq += 1;
+    if (activeController) activeController.abort();
+    var cur = session;
+    session = null;
+    clearStored();
+    if (cur) {{
+      try {{ await fetch(baseUrl + '/multipart/' + cur.uploadId, {{ method: 'DELETE' }}); }} catch (_) {{}}
+    }}
+    mpPanel.style.display = 'none';
+    mpBar.style.width = '0%';
+    showErr('Upload cancelled.');
+    btn.disabled = false;
+    btn.textContent = 'Upload File';
+    input.disabled = false;
+    descInput.disabled = false;
+  }});
+
   input.addEventListener('change', function(){{
     var f = input.files && input.files[0];
     if (f && f.size > maxBytes) {{
@@ -965,10 +1401,16 @@ button:disabled{{opacity:.55;cursor:not-allowed}}
       btn.disabled = false;
     }}
   }});
+
   form.addEventListener('submit', function(e){{
     var f = input.files && input.files[0];
     if (!f) {{ e.preventDefault(); showErr('Please select a file.'); return; }}
     if (f.size > maxBytes) {{ e.preventDefault(); showErr('File is too large (max {max_label}).'); return; }}
+    if (multipartEnabled && f.size > uploadCutoffBytes) {{
+      e.preventDefault();
+      runMultipart(f);
+      return;
+    }}
     btn.disabled = true;
     btn.textContent = 'Uploading...';
   }});
@@ -979,7 +1421,7 @@ button:disabled{{opacity:.55;cursor:not-allowed}}
     );
 
     let csp = format!(
-        "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{script_nonce}'; form-action 'self'; frame-ancestors 'none'"
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{script_nonce}'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'"
     );
     let mut resp = (StatusCode::OK, Html(html)).into_response();
     apply_interstitial_headers(resp.headers_mut(), &csp);
@@ -1483,17 +1925,258 @@ async fn put_upload_raw(
     );
 
     let mut resp = (StatusCode::CREATED, Json(result)).into_response();
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp.headers_mut().insert(
+    apply_json_security_headers(resp.headers_mut());
+    resp
+}
+
+// ============================================================================
+// Resumable Multipart Capability Routes: /u/{tok}/multipart/*
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CapMultipartInitRequest {
+    filename: String,
+    total_size_bytes: u64,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    expected_sha256: Option<String>,
+}
+
+/// CSRF verification for `/u/{tok}/multipart/*`:
+/// - Browser requests carrying `Origin` must strictly match `public_base_url` via `verify_same_origin`.
+/// - Browser requests sending `Sec-Fetch-Site` without `Origin` must be `same-origin` or `none`.
+/// - Programmatic CLI clients sending neither `Origin` nor `Sec-Fetch-Site` are permitted.
+fn verify_capability_multipart_origin(headers: &HeaderMap, public_base_url: &str) -> bool {
+    if headers.contains_key(header::ORIGIN) {
+        return verify_same_origin(headers, public_base_url);
+    }
+    if let Some(sfs_val) = headers.get("sec-fetch-site") {
+        let Ok(sfs) = sfs_val.to_str() else {
+            return false;
+        };
+        let trimmed = sfs.trim();
+        return trimmed.eq_ignore_ascii_case("same-origin") || trimmed.eq_ignore_ascii_case("none");
+    }
+    true
+}
+
+fn apply_json_security_headers(headers: &mut HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    resp.headers_mut().insert(
+    headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    resp
+}
+
+/// `POST /u/{tok}/multipart/init`: reserve `UploadCap`, bind target/caller strictly from `cap`,
+/// create durable `mcp.blob_uploads` session + S3 MPU, and consume `UploadCap` once `open`.
+async fn post_cap_multipart_init(
+    State(state): State<Arc<FilesState>>,
+    Path(tok): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<CapMultipartInitRequest>,
+) -> Response {
+    if !verify_capability_multipart_origin(&headers, state.config.server.public_base_url_trimmed())
+    {
+        return AppError::Forbidden(
+            "Cross-origin requests are not allowed on upload endpoints.".to_string(),
+        )
+        .into_response();
+    }
+
+    let cap = match state.caps.try_begin_upload(&tok) {
+        Ok(c) => c,
+        Err(err) => return multipart_error_response(err),
+    };
+    let guard = UploadLockGuard::new(state.caps.clone(), tok.clone());
+
+    let caller = MultipartCaller {
+        user_id: cap.user_id,
+        username: cap.db_role.clone(),
+        actor: cap.actor.clone(),
+        capability_token_hash: Some(hash_capability_token(&tok)),
+    };
+    let description = req.description.unwrap_or_else(|| cap.description.clone());
+    let reason = if cap.reason.trim().is_empty() {
+        "Multipart capability upload".to_string()
+    } else {
+        cap.reason.clone()
+    };
+
+    match state
+        .multipart
+        .init_upload(
+            &caller,
+            MultipartInitInput {
+                item_id: cap.item_id,
+                filename: req.filename,
+                description,
+                declared_mime_type: req.mime_type,
+                total_size_bytes: req.total_size_bytes,
+                expected_sha256: req.expected_sha256,
+                replace_file_id: cap.target.replace_file_id(),
+                reason,
+            },
+        )
+        .await
+    {
+        Ok(init_resp) => {
+            // Session is now durable in PostgreSQL (`status = 'open'`) -> consume UploadCap.
+            guard.complete();
+            let mut resp = (StatusCode::CREATED, Json(init_resp)).into_response();
+            apply_json_security_headers(resp.headers_mut());
+            resp
+        }
+        Err(err) => {
+            // Guard drop reverts UploadCap back to Idle so caller can retry init cleanly.
+            multipart_error_response(err)
+        }
+    }
+}
+
+/// `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}`: stream-encrypt and upload one part.
+async fn put_cap_multipart_part(
+    State(state): State<Arc<FilesState>>,
+    Path((tok, upload_id, part_number)): Path<(String, Uuid, u32)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if !verify_capability_multipart_origin(&headers, state.config.server.public_base_url_trimmed())
+    {
+        return AppError::Forbidden(
+            "Cross-origin requests are not allowed on upload endpoints.".to_string(),
+        )
+        .into_response();
+    }
+
+    let caller = match state
+        .multipart
+        .authenticate_capability_session(&tok, upload_id)
+        .await
+    {
+        Ok(c) => c,
+        Err(err) => return multipart_error_response(err),
+    };
+
+    match state
+        .multipart
+        .upload_part(&caller, upload_id, part_number, body)
+        .await
+    {
+        Ok(part_resp) => {
+            let mut resp = (StatusCode::OK, Json(part_resp)).into_response();
+            apply_json_security_headers(resp.headers_mut());
+            resp
+        }
+        Err(err) => multipart_error_response(err),
+    }
+}
+
+/// `GET /u/{tok}/multipart/{upload_id}/status`: inspect resumable upload cursor & state.
+async fn get_cap_multipart_status(
+    State(state): State<Arc<FilesState>>,
+    Path((tok, upload_id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_capability_multipart_origin(&headers, state.config.server.public_base_url_trimmed())
+    {
+        return AppError::Forbidden(
+            "Cross-origin requests are not allowed on upload endpoints.".to_string(),
+        )
+        .into_response();
+    }
+
+    let caller = match state
+        .multipart
+        .authenticate_capability_session(&tok, upload_id)
+        .await
+    {
+        Ok(c) => c,
+        Err(err) => return multipart_error_response(err),
+    };
+
+    match state.multipart.get_status(&caller, upload_id).await {
+        Ok(status_resp) => {
+            let mut resp = (StatusCode::OK, Json(status_resp)).into_response();
+            apply_json_security_headers(resp.headers_mut());
+            resp
+        }
+        Err(err) => multipart_error_response(err),
+    }
+}
+
+/// `POST /u/{tok}/multipart/{upload_id}/complete`: finalize S3 MPU and publish into `vault.files`.
+async fn post_cap_multipart_complete(
+    State(state): State<Arc<FilesState>>,
+    Path((tok, upload_id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_capability_multipart_origin(&headers, state.config.server.public_base_url_trimmed())
+    {
+        return AppError::Forbidden(
+            "Cross-origin requests are not allowed on upload endpoints.".to_string(),
+        )
+        .into_response();
+    }
+
+    let caller = match state
+        .multipart
+        .authenticate_capability_session(&tok, upload_id)
+        .await
+    {
+        Ok(c) => c,
+        Err(err) => return multipart_error_response(err),
+    };
+
+    match state.multipart.complete_upload(&caller, upload_id).await {
+        Ok((status, result)) => {
+            let mut resp = (status, Json(result)).into_response();
+            apply_json_security_headers(resp.headers_mut());
+            resp
+        }
+        Err(err) => multipart_error_response(err),
+    }
+}
+
+/// `DELETE /u/{tok}/multipart/{upload_id}`: abort an open/initializing multipart upload.
+async fn delete_cap_multipart_abort(
+    State(state): State<Arc<FilesState>>,
+    Path((tok, upload_id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_capability_multipart_origin(&headers, state.config.server.public_base_url_trimmed())
+    {
+        return AppError::Forbidden(
+            "Cross-origin requests are not allowed on upload endpoints.".to_string(),
+        )
+        .into_response();
+    }
+
+    let caller = match state
+        .multipart
+        .authenticate_capability_session(&tok, upload_id)
+        .await
+    {
+        Ok(c) => c,
+        Err(err) => return multipart_error_response(err),
+    };
+
+    match state.multipart.abort_upload(&caller, upload_id).await {
+        Ok(status) => {
+            let mut resp = status.into_response();
+            apply_json_security_headers(resp.headers_mut());
+            resp
+        }
+        Err(err) => multipart_error_response(err),
+    }
 }
 
 /// Classify an Axum body stream error, mapping `DefaultBodyLimit` / `LengthLimitError`
@@ -2503,6 +3186,145 @@ max_blob_bytes = 1048576
             resp_416.headers().get(header::CONTENT_RANGE),
             Some(&HeaderValue::from_static("bytes */0"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn capability_multipart_origin_allows_cli_and_same_origin_and_blocks_foreign() {
+        let base = "https://ctx.example.com";
+
+        // CLI without Origin or Sec-Fetch-Site -> allowed
+        assert!(verify_capability_multipart_origin(&HeaderMap::new(), base));
+
+        // Same-origin browser Origin -> allowed
+        let mut same = HeaderMap::new();
+        same.insert(header::ORIGIN, HeaderValue::from_static(base));
+        assert!(verify_capability_multipart_origin(&same, base));
+
+        // Foreign browser Origin -> blocked
+        let mut foreign = HeaderMap::new();
+        foreign.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.test"),
+        );
+        assert!(!verify_capability_multipart_origin(&foreign, base));
+
+        // Origin: null -> blocked
+        let mut null_orig = HeaderMap::new();
+        null_orig.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(!verify_capability_multipart_origin(&null_orig, base));
+
+        // Cross-site Sec-Fetch-Site without Origin -> blocked
+        let mut cross_sfs = HeaderMap::new();
+        cross_sfs.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!verify_capability_multipart_origin(&cross_sfs, base));
+
+        // Same-origin Sec-Fetch-Site without Origin -> allowed
+        let mut same_sfs = HeaderMap::new();
+        same_sfs.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(verify_capability_multipart_origin(&same_sfs, base));
+    }
+
+    #[tokio::test]
+    async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_store()
+    -> anyhow::Result<()> {
+        use axum::http::Method;
+        use lifecontext_core::config::DbRole;
+        use lifecontext_core::types::MintUploadRequest;
+        use tower::ServiceExt as _;
+
+        let (app, caps, _blobs, root) = test_files_router()?;
+        let (tok, _) = caps.mint_upload(MintUploadRequest {
+            item_id: Uuid::now_v7(),
+            item_title: "Video".to_string(),
+            space: "alice".to_string(),
+            user_id: UserId::from_non_nil(Uuid::now_v7())?,
+            db_role: DbRole::parse("alice")?,
+            actor: "claude-mcp".to_string(),
+            description: "Clip".to_string(),
+            target: UploadTarget::AttachNew,
+            reason: "Upload".to_string(),
+        })?;
+
+        // 1. Foreign Origin -> 403 Forbidden, capability stays Idle (failed_attempts = 0)
+        let resp_foreign = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/u/{tok}/multipart/init"))
+                    .header(header::ORIGIN, "https://evil.example")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"filename":"clip.mp4","total_size_bytes":20000000}"#,
+                    ))?,
+            )
+            .await?;
+        assert_eq!(resp_foreign.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            caps.get_upload(&tok).context("cap missing")?.state,
+            UploadState::Idle { failed_attempts: 0 }
+        );
+
+        // 2. Spoofed item_id in JSON body -> rejected (deny_unknown_fields), cap untouched
+        let resp_spoof = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/u/{tok}/multipart/init"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"filename":"clip.mp4","total_size_bytes":20000000,"item_id":"{}"}}"#,
+                        Uuid::now_v7()
+                    )))?,
+            )
+            .await?;
+        assert!(resp_spoof.status().is_client_error());
+        assert_eq!(
+            caps.get_upload(&tok).context("cap missing")?.state,
+            UploadState::Idle { failed_attempts: 0 }
+        );
+
+        // 3. Valid CLI request (no Origin) against local default_store -> 400 MULTIPART_UNSUPPORTED_STORE
+        //    and UploadCap reverts cleanly (not permanently Consumed!)
+        let resp_local = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/u/{tok}/multipart/init"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"filename":"clip.mp4","total_size_bytes":20000000}"#,
+                    ))?,
+            )
+            .await?;
+        assert_eq!(resp_local.status(), StatusCode::BAD_REQUEST);
+        let body_bytes = axum::body::to_bytes(resp_local.into_body(), 16 * 1024).await?;
+        let json: serde_json::Value = serde_json::from_slice(&body_bytes)?;
+        assert_eq!(json["code"], "MULTIPART_UNSUPPORTED_STORE");
+        assert_eq!(
+            caps.get_upload(&tok).context("cap missing")?.state,
+            UploadState::Idle { failed_attempts: 1 }
+        );
+
+        // 4. Same-origin browser request against unknown token -> 404 Not Found
+        let resp_unknown = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/u/unknown-token/multipart/init")
+                    .header(header::ORIGIN, "https://ctx.example.com")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"filename":"clip.mp4","total_size_bytes":20000000}"#,
+                    ))?,
+            )
+            .await?;
+        assert_eq!(resp_unknown.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
 }

@@ -922,6 +922,7 @@ enabled = true
             blobs.clone(),
             cipher,
         ));
+        let sem = Arc::new(tokio::sync::Semaphore::new(2));
         let sources_state = Arc::new(SourcesState {
             config: cfg_no_secrets.clone(),
             pools: pools.clone(),
@@ -929,7 +930,13 @@ enabled = true
             sync: Some(sync),
             drafts: Some(Arc::new(lifecontext_sources::SourceDraftStore::new())),
             blobs: blobs.clone(),
-            transfer_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            transfer_semaphore: sem.clone(),
+            multipart: Arc::new(lifecontext_files::MultipartUploadService::new(
+                cfg_no_secrets.clone(),
+                pools.clone(),
+                None,
+                sem,
+            )),
         });
 
         let server_no_secrets = LifecontextMcpServer::new(

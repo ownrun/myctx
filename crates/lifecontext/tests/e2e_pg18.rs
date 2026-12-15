@@ -14,6 +14,7 @@ use crate::suite::admin_and_users::{
 };
 use crate::suite::core_flows::run_all_flows;
 use crate::suite::harness::run_e2e_test;
+use crate::suite::multipart_uploads::run_multipart_uploads_phase2_e2e;
 use crate::suite::oidc_and_jit::{run_multi_provider_jit_e2e, run_oidc_and_invite_e2e};
 use crate::suite::s3_blobs::run_s3_blob_store_phase1_e2e;
 
@@ -76,4 +77,13 @@ async fn e2e_uuid_admin_disabled_cleanup_and_cli() -> Result<()> {
 #[tokio::test]
 async fn e2e_s3_blob_store_phase1() -> Result<()> {
     run_e2e_test("e2e_s3_blob_store_phase1", run_s3_blob_store_phase1_e2e).await
+}
+
+#[tokio::test]
+async fn e2e_multipart_uploads_phase2() -> Result<()> {
+    run_e2e_test(
+        "e2e_multipart_uploads_phase2",
+        run_multipart_uploads_phase2_e2e,
+    )
+    .await
 }

@@ -83,7 +83,18 @@ pub enum AppError {
     NotFound(String),
 
     #[error("{0}")]
+    Gone(String),
+
+    #[error("{0}")]
     Conflict(String),
+
+    #[error("{message}")]
+    Coded {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+        details: Option<Value>,
+    },
 
     #[error("{0}")]
     PayloadTooLarge(String),
@@ -129,6 +140,47 @@ impl AppError {
             message: message.into(),
             details: Some(details),
         }
+    }
+
+    /// Construct an HTTP error with an explicit status code and machine-readable string error code
+    /// (e.g. `409 PART_IN_FLIGHT`, `400 INVALID_PART_NUMBER`, `422 CHECKSUM_MISMATCH`).
+    pub fn coded(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self::Coded {
+            status,
+            code,
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    /// Construct an HTTP error with an explicit status code, machine-readable string error code,
+    /// and structured JSON details (object keys are also surfaced at top level in HTTP responses).
+    pub fn coded_with_details(
+        status: StatusCode,
+        code: &'static str,
+        message: impl Into<String>,
+        details: Value,
+    ) -> Self {
+        Self::Coded {
+            status,
+            code,
+            message: message.into(),
+            details: Some(details),
+        }
+    }
+
+    /// Convenience constructor for a `409 Conflict` with a machine-readable error code.
+    pub fn conflict_code(code: &'static str, message: impl Into<String>) -> Self {
+        Self::coded(StatusCode::CONFLICT, code, message)
+    }
+
+    /// Convenience constructor for a `409 Conflict` with a machine-readable error code and JSON details.
+    pub fn conflict_code_with_details(
+        code: &'static str,
+        message: impl Into<String>,
+        details: Value,
+    ) -> Self {
+        Self::coded_with_details(StatusCode::CONFLICT, code, message, details)
     }
 
     /// Map a `sqlx::Error` into a safe, non-leaking `AppError` using PostgreSQL SQLSTATE codes.
@@ -256,6 +308,11 @@ impl AppError {
                             Self::Conflict(
                                 "This identical file is already attached to the item.".to_string(),
                             )
+                        } else if constraint == "uq_mcp_blob_uploads_cap_hash" {
+                            Self::Conflict(
+                                "An active upload session already exists for this upload link."
+                                    .to_string(),
+                            )
                         } else {
                             Self::Conflict("Resource already exists.".to_string())
                         }
@@ -356,8 +413,30 @@ impl AppError {
             Self::Unauthorized(msg) | Self::Forbidden(msg) => {
                 (McpErrorCode::SpaceAccessDenied, msg.clone(), None)
             }
-            Self::NotFound(msg) => (McpErrorCode::NotFound, msg.clone(), None),
+            Self::NotFound(msg) | Self::Gone(msg) => (McpErrorCode::NotFound, msg.clone(), None),
             Self::Conflict(msg) => (McpErrorCode::ExternalKeyConflict, msg.clone(), None),
+            Self::Coded {
+                status,
+                message,
+                details,
+                ..
+            } => {
+                let code = match *status {
+                    StatusCode::BAD_REQUEST
+                    | StatusCode::PAYLOAD_TOO_LARGE
+                    | StatusCode::UNSUPPORTED_MEDIA_TYPE
+                    | StatusCode::UNPROCESSABLE_ENTITY => McpErrorCode::InvalidInput,
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                        McpErrorCode::SpaceAccessDenied
+                    }
+                    StatusCode::NOT_FOUND | StatusCode::GONE => McpErrorCode::NotFound,
+                    StatusCode::CONFLICT => McpErrorCode::ExternalKeyConflict,
+                    StatusCode::TOO_MANY_REQUESTS => McpErrorCode::LockTimeout,
+                    StatusCode::SERVICE_UNAVAILABLE => McpErrorCode::QueryTimeout,
+                    _ => McpErrorCode::InternalError,
+                };
+                (code, message.clone(), details.clone())
+            }
             Self::PayloadTooLarge(msg) | Self::UnsupportedMediaType(msg) => {
                 (McpErrorCode::InvalidInput, msg.clone(), None)
             }
@@ -419,7 +498,9 @@ impl AppError {
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
+            Self::Gone(_) => StatusCode::GONE,
             Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::Coded { status, .. } => *status,
             Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::UnprocessableEntity(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -489,8 +570,37 @@ impl_from_validation_error!(
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = self.status_code();
-        let payload = self.mcp_error_payload();
-        let mut resp = (status, Json(payload)).into_response();
+        let mut resp = match self {
+            Self::Coded {
+                status,
+                code,
+                message,
+                details,
+            } => {
+                let mut err_obj = serde_json::Map::new();
+                err_obj.insert("code".to_string(), Value::String(code.to_string()));
+                err_obj.insert("message".to_string(), Value::String(message));
+                if let Some(ref det) = details {
+                    err_obj.insert("details".to_string(), det.clone());
+                }
+
+                let mut body = serde_json::Map::new();
+                body.insert("code".to_string(), Value::String(code.to_string()));
+                if let Some(Value::Object(map)) = details {
+                    for (k, v) in map {
+                        if k != "code" && k != "error" {
+                            body.insert(k, v);
+                        }
+                    }
+                }
+                body.insert("error".to_string(), Value::Object(err_obj));
+                (status, Json(Value::Object(body))).into_response()
+            }
+            other => {
+                let payload = other.mcp_error_payload();
+                (status, Json(payload)).into_response()
+            }
+        };
         resp.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         resp.headers_mut().insert(
@@ -585,6 +695,59 @@ mod tests {
         let payload = err.mcp_error_payload();
         assert_eq!(payload.error.code, McpErrorCode::InvalidInput);
         assert!(payload.error.message.contains("postgres"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn coded_and_gone_errors_serialize_status_headers_and_fields() -> anyhow::Result<()> {
+        let gone = AppError::Gone("Upload session has expired.".to_string());
+        assert_eq!(gone.status_code(), StatusCode::GONE);
+        let gone_resp = gone.into_response();
+        assert_eq!(gone_resp.status(), StatusCode::GONE);
+        assert_eq!(
+            gone_resp.headers().get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store"))
+        );
+
+        let conflict = AppError::conflict_code_with_details(
+            "PART_ALREADY_UPLOADED",
+            "Part has already been uploaded.",
+            serde_json::json!({ "next_part_number": 3 }),
+        );
+        assert_eq!(conflict.status_code(), StatusCode::CONFLICT);
+        let resp = conflict.into_response();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            resp.headers().get(header::X_CONTENT_TYPE_OPTIONS),
+            Some(&HeaderValue::from_static("nosniff"))
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await?;
+        let json: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(json["code"].as_str(), Some("PART_ALREADY_UPLOADED"));
+        assert_eq!(json["next_part_number"].as_u64(), Some(3));
+        assert_eq!(
+            json["error"]["code"].as_str(),
+            Some("PART_ALREADY_UPLOADED")
+        );
+        assert_eq!(
+            json["error"]["message"].as_str(),
+            Some("Part has already been uploaded.")
+        );
+        assert_eq!(
+            json["error"]["details"]["next_part_number"].as_u64(),
+            Some(3)
+        );
+
+        let unproc = AppError::coded(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "CHECKSUM_MISMATCH",
+            "Uploaded content SHA-256 does not match expected_sha256.",
+        );
+        assert_eq!(unproc.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            unproc.mcp_error_payload().error.code,
+            McpErrorCode::InvalidInput
+        );
         Ok(())
     }
 }

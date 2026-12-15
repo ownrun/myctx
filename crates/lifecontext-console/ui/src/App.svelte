@@ -60,6 +60,7 @@
     type McpSessionView,
     type MeResponse,
     type MoveSpaceResponse,
+    type MultipartCompleteResponse,
     type PresetId,
     type PutSecretResponse,
     type ReaderSubTab,
@@ -71,6 +72,7 @@
     type SourceTestResponse,
     type SyncOutcome,
     type TraversalCrumb,
+    type UploadCapabilities,
   } from './types';
 
   const MAX_TAGS = 10;
@@ -103,6 +105,7 @@
   let oidcDisplayName = $state('SSO');
   let authProviders = $state<AuthProviderInfo[]>([]);
   let sourcesEnabled = $state(true);
+  let uploadCapabilities = $state<UploadCapabilities | null>(null);
   let defaults = $state<SourceDefaults>({
     max_initial_messages: 50,
     poll_interval_secs: 300,
@@ -696,6 +699,7 @@
     isAdmin = false;
     canAccessVault = false;
     adminUiEnabled = false;
+    uploadCapabilities = null;
     overviewFetchSeq++;
     urgentExpiringSeq++;
     expandedSpaces = new Set();
@@ -1610,6 +1614,7 @@
         adminUiEnabled = data.admin_ui_enabled === true;
         oidcDisplayName = data.oidc_display_name ?? 'SSO';
         sourcesEnabled = data.sources_enabled !== false;
+        uploadCapabilities = data.uploads ?? null;
         defaults = data.defaults ?? {
           max_initial_messages: 50,
           poll_interval_secs: 300,
@@ -1657,6 +1662,7 @@
       isAdmin = data.is_admin === true;
       canAccessVault = data.can_access_vault === true;
       adminUiEnabled = data.admin_ui_enabled === true;
+      uploadCapabilities = data.uploads ?? null;
       if (data.csrf_token) {
         csrfToken = data.csrf_token;
       }
@@ -2130,6 +2136,29 @@
     if (contentLoaded) {
       contentItems = contentItems.map((it) =>
         it.id === resp.item_id ? { ...it, has_secret: true } : it,
+      );
+    }
+  }
+
+  async function handleFileUploaded(result: MultipartCompleteResponse) {
+    const itemId = result.item_id;
+    itemDetailCache.delete(itemId);
+    if (activeItemId === itemId) {
+      try {
+        const detail = await request<ContentItemDetail>(
+          `/api/content/items/${encodeURIComponent(itemId)}?body_offset=0&max_body_chars=50000&include_archived=true`,
+        );
+        if (activeItemId === itemId) {
+          cacheItemDetail(detail);
+          activeItem = detail;
+        }
+      } catch {
+        // Keep current item view if refresh fails transiently.
+      }
+    }
+    if (contentLoaded && !result.replaced_file_id) {
+      contentItems = contentItems.map((it) =>
+        it.id === itemId ? { ...it, file_count: it.file_count + 1 } : it,
       );
     }
   }
@@ -2802,6 +2831,9 @@
                 onClearMutationError={() => (activeItemMutationError = null)}
                 onLightboxChange={(open) => (lightboxOpen = open)}
                 onCopyMenuChange={(open) => (copyMenuOpen = open)}
+                {csrfToken}
+                {uploadCapabilities}
+                onFileUploaded={handleFileUploaded}
               />
             </main>
           {:else}

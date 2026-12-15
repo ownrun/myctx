@@ -564,7 +564,12 @@ impl DbPools {
             bail!("boot self-check failed: proxy role lacks USAGE on schema mcp");
         }
 
-        for tbl in ["mcp.refresh_tokens", "mcp.oauth_clients"] {
+        for tbl in [
+            "mcp.refresh_tokens",
+            "mcp.oauth_clients",
+            "mcp.blob_uploads",
+            "mcp.blob_upload_parts",
+        ] {
             let ok: bool = sqlx::query_scalar(
                 "SELECT pg_catalog.has_table_privilege(current_user, $1, 'SELECT, INSERT, UPDATE, DELETE')",
             )
@@ -577,6 +582,35 @@ impl DbPools {
                     "boot self-check failed: proxy role lacks SELECT/INSERT/UPDATE/DELETE on {tbl}"
                 );
             }
+        }
+
+        let mcp_can_check_pub = self
+            .role_has_function_priv_oid(
+                "lifecontext_mcp",
+                "mcp",
+                "check_file_published",
+                "uuid, text",
+                "EXECUTE",
+            )
+            .await?;
+        if !mcp_can_check_pub {
+            bail!(
+                "boot self-check failed: proxy role lacks EXECUTE on mcp.check_file_published(uuid, text)"
+            );
+        }
+        let mcp_can_assert_pub = self
+            .role_has_function_priv_oid(
+                "lifecontext_mcp",
+                "context",
+                "assert_upload_publishable",
+                "uuid, text",
+                "EXECUTE",
+            )
+            .await?;
+        if mcp_can_assert_pub {
+            bail!(
+                "boot self-check failed: proxy role must NOT have EXECUTE on context.assert_upload_publishable(uuid, text)"
+            );
         }
 
         // Verify lifecontext_mcp has SELECT ONLY on mcp.users_ro, mcp.user_identities, mcp.user_invites.
@@ -688,6 +722,51 @@ impl DbPools {
                         "boot self-check failed: static role {role_name:?} must NOT have direct {priv_name} grant on context.users"
                     );
                 }
+            }
+
+            // Neither capability role may hold direct table grants on `mcp.blob_uploads` /
+            // `mcp.blob_upload_parts` or EXECUTE on `mcp.check_file_published(uuid, text)`.
+            for tbl in ["blob_uploads", "blob_upload_parts"] {
+                for priv_name in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
+                    if self
+                        .role_has_table_priv_oid(role_name, "mcp", tbl, priv_name)
+                        .await?
+                    {
+                        bail!(
+                            "boot self-check failed: static role {role_name:?} must NOT have direct {priv_name} grant on mcp.{tbl}"
+                        );
+                    }
+                }
+            }
+            if self
+                .role_has_function_priv_oid(
+                    role_name,
+                    "mcp",
+                    "check_file_published",
+                    "uuid, text",
+                    "EXECUTE",
+                )
+                .await?
+            {
+                bail!(
+                    "boot self-check failed: static role {role_name:?} must NOT have EXECUTE on mcp.check_file_published(uuid, text)"
+                );
+            }
+
+            // Both capability roles must have EXECUTE on `context.assert_upload_publishable(uuid, text)`.
+            if !self
+                .role_has_function_priv_oid(
+                    role_name,
+                    "context",
+                    "assert_upload_publishable",
+                    "uuid, text",
+                    "EXECUTE",
+                )
+                .await?
+            {
+                bail!(
+                    "boot self-check failed: static role {role_name:?} lacks EXECUTE on context.assert_upload_publishable(uuid, text)"
+                );
             }
 
             // Both capability roles must have SELECT ONLY (no write) on `context.user_directory`.
@@ -851,6 +930,42 @@ impl DbPools {
         res.with_context(|| {
             format!(
                 "boot self-check failed: relation {schema}.{table} or role {role_name} not found"
+            )
+        })
+    }
+
+    async fn role_has_function_priv_oid(
+        &self,
+        role_name: &str,
+        schema: &str,
+        func_name: &str,
+        arg_types: &str,
+        priv_spec: &str,
+    ) -> Result<bool> {
+        let res: Option<bool> = sqlx::query_scalar(
+            "SELECT pg_catalog.has_function_privilege(r.oid, p.oid, $5)
+             FROM pg_catalog.pg_roles r
+             JOIN pg_catalog.pg_namespace n ON n.nspname = $2
+             JOIN pg_catalog.pg_proc p ON p.pronamespace = n.oid AND p.proname = $3
+             WHERE r.rolname = $1
+               AND pg_catalog.oidvectortypes(p.proargtypes) = $4",
+        )
+        .bind(role_name)
+        .bind(schema)
+        .bind(func_name)
+        .bind(arg_types)
+        .bind(priv_spec)
+        .fetch_optional(&self.main)
+        .await
+        .with_context(|| {
+            format!(
+                "boot self-check failed checking {priv_spec} for {role_name} on {schema}.{func_name}({arg_types})"
+            )
+        })?;
+
+        res.with_context(|| {
+            format!(
+                "boot self-check failed: function {schema}.{func_name}({arg_types}) or role {role_name} not found"
             )
         })
     }
