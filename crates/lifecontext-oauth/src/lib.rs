@@ -845,6 +845,219 @@ required_scopes = ["context:read"]
     }
 
     #[tokio::test]
+    async fn external_as_default_scopes_stock_idp_and_no_escalation() -> anyhow::Result<()> {
+        let (ed_enc, mut ed_jwk) = ed25519_test_key(68)?;
+        ed_jwk.common.key_id = Some("rauthy-ed-def".to_string());
+        let public_issuer = "http://localhost:8085/auth/v1";
+        let jwks_json = serde_json::json!({ "keys": [ed_jwk] });
+
+        let mock_rauthy = Router::new()
+            .route(
+                "/auth/v1/.well-known/openid-configuration",
+                get(move || async move {
+                    Json(serde_json::json!({
+                        "issuer": public_issuer,
+                        "authorization_endpoint": format!("{public_issuer}/oidc/authorize"),
+                        "token_endpoint": format!("{public_issuer}/oidc/token"),
+                        "jwks_uri": format!("{public_issuer}/oidc/certs")
+                    }))
+                }),
+            )
+            .route(
+                "/auth/v1/oidc/certs",
+                get(move || {
+                    let body = jwks_json.clone();
+                    async move { Json(body) }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server_task = tokio::spawn(async move { axum::serve(listener, mock_rauthy).await });
+
+        let toml = format!(
+            r#"
+[server]
+public_base_url = "http://localhost:8090"
+
+[auth.provider]
+id = "rauthy"
+issuer = "{public_issuer}"
+internal_url = "http://{addr}"
+client_id = "lifecontext-console"
+forward_public_host = true
+registration = "group"
+groups_claim = "groups"
+allowed_groups = ["family"]
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "email", "groups"]
+required_scopes = ["openid", "email", "groups"]
+default_scopes = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
+"#
+        );
+        let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
+        let initial_users = vec![UserIdentity {
+            issuer: public_issuer.to_string(),
+            subject: "sub-alice".to_string(),
+            email: "alice@example.com".to_string(),
+            email_verified: true,
+            tokens_valid_after: None,
+            user: DbUser {
+                user_id: test_alice_id()?,
+                username: DbRole::parse("alice")?,
+                display_name: "Alice".to_string(),
+                enabled: true,
+                tokens_valid_after: None,
+                merged_into_user_id: None,
+            },
+        }];
+        let state = Arc::new(OAuthState::with_test_users(
+            cfg,
+            lazy_pools()?,
+            initial_users,
+        )?);
+        let protected = Router::new()
+            .route(
+                "/mcp",
+                get(|Extension(u): Extension<AuthUser>| async move { u.scopes.to_guc_value() }),
+            )
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                bearer_auth_middleware,
+            ));
+
+        let now = Utc::now().timestamp();
+
+        // 1. Stock OIDC token (`openid email groups`, zero custom scopes) receives default_scopes.
+        let tok_stock = sign_jwt(
+            Algorithm::EdDSA,
+            "rauthy-ed-def",
+            Some("at+jwt"),
+            &ed_enc,
+            &serde_json::json!({
+                "iss": public_issuer, "sub": "sub-alice", "aud": "http://localhost:8090/mcp",
+                "exp": now + 300, "iat": now, "scope": "openid email groups",
+                "groups": ["family"]
+            }),
+        )?;
+        let resp = protected
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_stock}"))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let scopes_body = String::from_utf8(to_bytes(resp.into_body(), 1024).await?.to_vec())?;
+        assert_eq!(
+            scopes_body,
+            "context:read,context:write,sharing:write,vault:read,vault:write"
+        );
+
+        // 2. Explicitly restricted token (`context:read`) is NEVER escalated to default_scopes.
+        let tok_narrow = sign_jwt(
+            Algorithm::EdDSA,
+            "rauthy-ed-def",
+            Some("at+jwt"),
+            &ed_enc,
+            &serde_json::json!({
+                "iss": public_issuer, "sub": "sub-alice", "aud": "http://localhost:8090/mcp",
+                "exp": now + 300, "iat": now, "scope": "openid email groups context:read",
+                "groups": ["family"]
+            }),
+        )?;
+        let resp = protected
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_narrow}"))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let narrow_body = String::from_utf8(to_bytes(resp.into_body(), 1024).await?.to_vec())?;
+        assert_eq!(narrow_body, "context:read");
+
+        // 3. Wrong group is still denied even when default_scopes is set.
+        let tok_wrong_grp = sign_jwt(
+            Algorithm::EdDSA,
+            "rauthy-ed-def",
+            Some("at+jwt"),
+            &ed_enc,
+            &serde_json::json!({
+                "iss": public_issuer, "sub": "sub-alice", "aud": "http://localhost:8090/mcp",
+                "exp": now + 300, "iat": now, "scope": "openid email groups",
+                "groups": ["other"]
+            }),
+        )?;
+        let resp = protected
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_wrong_grp}"))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(!resp.headers().contains_key(header::WWW_AUTHENTICATE));
+
+        // 4. Token missing required OIDC scope (`groups`) gets 403 insufficient_scope when group passes.
+        let tok_missing_scope = sign_jwt(
+            Algorithm::EdDSA,
+            "rauthy-ed-def",
+            Some("at+jwt"),
+            &ed_enc,
+            &serde_json::json!({
+                "iss": public_issuer, "sub": "sub-alice", "aud": "http://localhost:8090/mcp",
+                "exp": now + 300, "iat": now, "scope": "openid email",
+                "groups": ["family"]
+            }),
+        )?;
+        let resp = protected
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_missing_scope}"))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(resp.headers().contains_key(header::WWW_AUTHENTICATE));
+
+        // 5. Forbidden console:full still fails closed with AccessDenied.
+        let tok_console = sign_jwt(
+            Algorithm::EdDSA,
+            "rauthy-ed-def",
+            Some("at+jwt"),
+            &ed_enc,
+            &serde_json::json!({
+                "iss": public_issuer, "sub": "sub-alice", "aud": "http://localhost:8090/mcp",
+                "exp": now + 300, "iat": now, "scope": "openid email groups console:full",
+                "groups": ["family"]
+            }),
+        )?;
+        let resp = protected
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_console}"))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(!resp.headers().contains_key(header::WWW_AUTHENTICATE));
+
+        server_task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn console_bff_sessions_fresh_auth_link_unlink_bcl_and_invites() -> anyhow::Result<()> {
         let (ed_enc, mut ed_jwk) = ed25519_test_key(77)?;
         ed_jwk.common.key_id = Some("web-ed-1".to_string());

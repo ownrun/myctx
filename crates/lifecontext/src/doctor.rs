@@ -661,8 +661,16 @@ pub fn check_external_as_sanity(config: &Config) -> DoctorCheck {
             ProviderRegistrationMode::Group => "group",
             ProviderRegistrationMode::Anyone => "anyone",
         };
+        let default_scopes_note = if ext.default_scopes.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", default_scopes=[{}]",
+                ext.default_scopes.to_strings().join(", ")
+            )
+        };
         Ok(format!(
-            "provider={}, issuer={}, registration={reg_str}, required_scopes=[{}], introspect={}, allow_secrets={}, host={host} ({https_note}), origins={}",
+            "provider={}, issuer={}, registration={reg_str}, required_scopes=[{}]{default_scopes_note}, introspect={}, allow_secrets={}, host={host} ({https_note}), origins={}",
             ext.provider_id,
             ext.issuer,
             ext.required_scopes.join(", "),
@@ -940,6 +948,37 @@ blob_dir = "{}"
         assert!(c_https.detail.contains("provider=rauthy"));
         assert!(c_https.detail.contains("registration=group"));
         assert!(c_https.detail.contains("required_scopes=[context:read]"));
+        assert!(!c_https.detail.contains("default_scopes="));
+
+        let toml_with_defaults = r#"
+[server]
+bind_addr = "127.0.0.1:8090"
+public_base_url = "https://ctx.example.com"
+
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "email", "groups"]
+required_scopes = ["openid", "email", "groups"]
+default_scopes = ["context:read", "context:write"]
+"#;
+        let cfg_with_defaults = Config::from_toml_and_secrets(
+            toml_with_defaults,
+            RuntimeSecrets::empty_for_db_url(
+                "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
+            ),
+        )?;
+        let c_defaults = check_external_as_sanity(&cfg_with_defaults);
+        assert!(c_defaults.passed);
+        assert!(
+            c_defaults
+                .detail
+                .contains("default_scopes=[context:read, context:write]")
+        );
 
         let http_cfg =
             build_test_config("http://127.0.0.1:8090", "http://127.0.0.1:8085", &dir, "")?;

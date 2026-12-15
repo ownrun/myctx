@@ -36,6 +36,9 @@ rp_initiated_logout = false          # set true to return IdP end_session_endpoi
 provider = "rauthy"                  # optional when a single provider is configured
 scopes_supported = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
 required_scopes = ["context:read"]   # initial 401 WWW-Authenticate scopes (keep vault:* opt-in)
+# For stock OIDC IdPs without custom scopes, set scopes_supported/required_scopes to standard
+# OIDC scopes (e.g. ["openid", "email", "groups"]) and grant canonical capabilities via:
+# default_scopes = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
 # introspect = false                 # optional RFC 7662 token introspection
 # introspection_url = "https://auth.example.com/auth/v1/oidc/introspect"
 # introspection_client_id = "lifecontext-rs"

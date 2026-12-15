@@ -1241,7 +1241,7 @@ impl OAuthState {
 
         let token_scope =
             extract_external_token_scope(claims.scope.as_deref(), claims.scp.as_deref());
-        let effective_scopes = match EffectiveScopes::from_external_scope_str(&token_scope) {
+        let token_effective_scopes = match EffectiveScopes::from_external_scope_str(&token_scope) {
             Ok(s) => s,
             Err(InvalidScopeCombination::InternalScopeForbidden) => {
                 return Err(AccessTokenVerifyError::AccessDenied {
@@ -1259,6 +1259,15 @@ impl OAuthState {
                 });
             }
         };
+        // When configured for stock OIDC IdPs without custom MCP scopes, fall back to
+        // `default_scopes` ONLY if the token carries no explicit canonical lifecontext scopes
+        // (never escalate an explicitly restricted client token).
+        let effective_scopes =
+            if token_effective_scopes.is_empty() && !ext.default_scopes.is_empty() {
+                ext.default_scopes.clone()
+            } else {
+                token_effective_scopes
+            };
 
         let group_gate_required = provider.config.registration == ProviderRegistrationMode::Group;
         let groups_ok = if group_gate_required {

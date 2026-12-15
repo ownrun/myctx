@@ -678,6 +678,10 @@ pub struct ExternalAsConfig {
     pub scopes_supported: Vec<String>,
     /// Initial scopes advertised in `401 WWW-Authenticate` challenges and required on every `/mcp` token.
     pub required_scopes: Vec<String>,
+    /// Optional fallback canonical capability scopes granted to valid external-AS `/mcp` tokens
+    /// that carry no explicit canonical `lifecontext` scopes (for stock OIDC IdPs without custom scopes).
+    /// Never escalates tokens that already carry explicit canonical scopes.
+    pub default_scopes: EffectiveScopes,
     /// Optional RFC 7662 token introspection toggle for real-time revocation checks.
     pub introspect: bool,
     /// Optional explicit RFC 7662 introspection URL (otherwise discovered from AS metadata).
@@ -715,6 +719,8 @@ struct RawExternalAsConfig {
         deserialize_with = "deserialize_scopes"
     )]
     required_scopes: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_scopes")]
+    default_scopes: Vec<String>,
     #[serde(default)]
     introspect: bool,
     #[serde(default)]
@@ -731,6 +737,7 @@ impl Default for RawExternalAsConfig {
             provider: None,
             scopes_supported: default_external_as_scopes_supported(),
             required_scopes: default_external_as_required_scopes(),
+            default_scopes: Vec::new(),
             introspect: false,
             introspection_url: None,
             introspection_client_id: None,
@@ -3288,6 +3295,29 @@ fn validate_external_as_scope_list(raw_scopes: &[String], label: &str) -> Result
     Ok(normalized)
 }
 
+fn validate_external_as_default_scopes(raw_scopes: &[String]) -> Result<EffectiveScopes> {
+    if raw_scopes.is_empty() {
+        return Ok(EffectiveScopes::default());
+    }
+    let mut parsed = Vec::with_capacity(raw_scopes.len());
+    for scope in raw_scopes {
+        let trimmed = scope.trim();
+        if trimmed == AuthScope::ConsoleFull.as_str() {
+            bail!(
+                "auth.external_as.default_scopes must never include internal-only scope \"console:full\""
+            );
+        }
+        let Some(canonical) = AuthScope::parse_external(trimmed) else {
+            bail!(
+                "invalid auth.external_as.default_scopes entry {scope:?}: must be a canonical external capability scope (context:read, context:write, sharing:write, vault:read, vault:write, sources:read, sources:write)"
+            );
+        };
+        parsed.push(canonical);
+    }
+    EffectiveScopes::from_scopes(parsed)
+        .context("invalid auth.external_as.default_scopes combination")
+}
+
 fn validate_and_build_external_as(
     raw: RawExternalAsConfig,
     providers: &[OidcProviderConfig],
@@ -3335,6 +3365,8 @@ fn validate_and_build_external_as(
     let required_joined = required_scopes.join(" ");
     let _ = EffectiveScopes::from_external_scope_str(&required_joined)
         .context("invalid auth.external_as.required_scopes combination")?;
+
+    let default_scopes = validate_external_as_default_scopes(&raw.default_scopes)?;
 
     let introspection_url = match raw.introspection_url {
         Some(raw_url) if !raw_url.trim().is_empty() => {
@@ -3397,6 +3429,7 @@ fn validate_and_build_external_as(
         issuer: provider.issuer_trimmed().to_string(),
         scopes_supported,
         required_scopes,
+        default_scopes,
         introspect: raw.introspect,
         introspection_url,
         introspection_client_id,
@@ -6431,6 +6464,100 @@ default_store = "enc_ro"
         );
 
         let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn external_as_default_scopes_validation() -> Result<()> {
+        // Stock OIDC IdP mode: OIDC-only scopes_supported/required_scopes + canonical default_scopes.
+        let valid_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+allow_secrets = true
+
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com/auth/v1"
+client_id = "lifecontext-console"
+registration = "group"
+allowed_groups = ["family"]
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "email", "groups"]
+required_scopes = ["openid", "email", "groups"]
+default_scopes = [
+  "context:read",
+  "context:write",
+  "vault:read",
+  "vault:write",
+  "sharing:write",
+  "sources:read",
+  "sources:write",
+]
+"#;
+        let cfg = Config::from_toml_and_secrets(valid_toml, minimal_secrets())?;
+        assert_eq!(
+            cfg.auth.external_as.scopes_supported,
+            vec!["openid", "email", "groups"]
+        );
+        assert_eq!(
+            cfg.auth.external_as.required_scopes,
+            vec!["openid", "email", "groups"]
+        );
+        assert!(
+            cfg.auth
+                .external_as
+                .default_scopes
+                .has(AuthScope::ContextRead)
+        );
+        assert!(
+            cfg.auth
+                .external_as
+                .default_scopes
+                .has(AuthScope::VaultWrite)
+        );
+        assert!(
+            cfg.auth
+                .external_as
+                .default_scopes
+                .has(AuthScope::SourcesWrite)
+        );
+        assert!(!cfg.auth.external_as.default_scopes.is_console_full());
+
+        // Reject console:full, OIDC protocol scopes, unknown scopes, and write-without-read.
+        for bad in [
+            r#"default_scopes = ["console:full"]"#,
+            r#"default_scopes = ["openid"]"#,
+            r#"default_scopes = ["unknown:scope"]"#,
+            r#"default_scopes = ["context:write"]"#,
+            r#"default_scopes = ["vault:write"]"#,
+            r#"default_scopes = ["sharing:write"]"#,
+            r#"default_scopes = ["sources:write"]"#,
+        ] {
+            let toml = format!(
+                r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "email", "groups"]
+required_scopes = ["openid"]
+{bad}
+"#
+            );
+            assert!(
+                Config::from_toml_and_secrets(&toml, minimal_secrets()).is_err(),
+                "expected config error for {bad}"
+            );
+        }
+
         Ok(())
     }
 }
