@@ -433,4 +433,253 @@ describe('AttachmentUploadController lifecycle regressions', () => {
       uploader.destroy();
     }
   });
+
+  it('pausing during /init JSON parse exits cleanly in paused state without null upload_id error (N4)', async () => {
+    const itemId = '01950a1b-0000-7000-8000-000000000015';
+    const flashes: FlashEntry[] = [];
+    const uploadedResults: MultipartCompleteResponse[] = [];
+    const seenUrls: string[] = [];
+    const initJsonStarted = createDeferred<void>();
+    const { storage, store } = createMemoryStorage();
+
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.endsWith('/init')) {
+        const signal = init?.signal;
+        assert.ok(signal, '/init fetch must receive AbortSignal');
+        return {
+          ok: true,
+          status: 201,
+          headers: new Headers(),
+          json: () =>
+            new Promise<unknown>((_resolve, reject) => {
+              initJsonStarted.resolve();
+              signal.addEventListener(
+                'abort',
+                () => {
+                  reject(new DOMException('Aborted', 'AbortError'));
+                },
+                { once: true },
+              );
+            }),
+        } as unknown as Response;
+      }
+      throw new Error(`Unexpected request after pause during /init: ${url}`);
+    }) as typeof fetch;
+
+    const uploader = mountController({
+      context: { itemId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
+      fetchFn: mockFetch,
+      storage,
+      onFlash: (kind, text) => flashes.push({ kind, text }),
+      onUploaded: (result) => {
+        uploadedResults.push(result);
+      },
+    });
+
+    try {
+      const file = new File(['12345678'], 'pause-init.bin', {
+        type: 'application/octet-stream',
+      });
+      uploader.selectFile(file);
+      await initJsonStarted.promise;
+
+      assert.equal(uploader.getState().phase, 'initializing');
+
+      // Pause while /init response body JSON is still streaming/parsing.
+      uploader.pause();
+      await flushEventLoop();
+      await flushEventLoop();
+
+      const st = uploader.getState();
+      assert.equal(st.phase, 'paused');
+      assert.equal(st.errorText, null);
+      assert.equal(seenUrls.length, 1);
+      assert.equal(store.size, 0);
+      assert.equal(flashes.length, 0);
+      assert.equal(uploadedResults.length, 0);
+    } finally {
+      uploader.destroy();
+    }
+  });
+
+  it('fails immediately without retrying on terminal 4xx errors during part upload and complete (N5)', async () => {
+    const itemId = '01950a1b-0000-7000-8000-000000000016';
+
+    const terminalPartCases: Array<{
+      status: number;
+      code: string;
+      message: string;
+    }> = [
+      {
+        status: 415,
+        code: 'UNSUPPORTED_MEDIA_TYPE',
+        message: 'Unsupported file type.',
+      },
+      {
+        status: 400,
+        code: 'INVALID_INPUT',
+        message: 'Invalid part payload.',
+      },
+      {
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'Write access revoked.',
+      },
+      {
+        status: 404,
+        code: 'NOT_FOUND',
+        message: 'Upload session not found.',
+      },
+      {
+        status: 409,
+        code: 'UPLOAD_ABORTED',
+        message: 'Upload session was aborted.',
+      },
+      {
+        status: 413,
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Part exceeds maximum allowed size.',
+      },
+      {
+        status: 422,
+        code: 'CHECKSUM_MISMATCH',
+        message: 'Part checksum validation failed.',
+      },
+    ];
+
+    for (const tc of terminalPartCases) {
+      const { storage } = createMemoryStorage();
+      let partAttempts = 0;
+
+      const mockFetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/init')) {
+          return new Response(
+            JSON.stringify({
+              upload_id: `up-term-${tc.status}`,
+              part_size_bytes: 8,
+              total_parts: 1,
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/parts/1')) {
+          partAttempts++;
+          return new Response(
+            JSON.stringify({
+              error: { code: tc.code, message: tc.message },
+            }),
+            { status: tc.status, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        throw new Error(`Unexpected request for HTTP ${tc.status}: ${url}`);
+      }) as typeof fetch;
+
+      const uploader = mountController({
+        context: { itemId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
+        fetchFn: mockFetch,
+        storage,
+        onFlash: () => {},
+        onUploaded: () => {},
+      });
+
+      try {
+        const file = new File(['12345678'], `fail-${tc.status}.bin`, {
+          type: 'application/octet-stream',
+        });
+        uploader.selectFile(file);
+        await flushEventLoop();
+        await flushEventLoop();
+
+        const st = uploader.getState();
+        assert.equal(
+          partAttempts,
+          1,
+          `HTTP ${tc.status} on part upload must fail after 1 attempt without retrying`,
+        );
+        assert.equal(
+          st.phase,
+          'error',
+          `HTTP ${tc.status} must transition immediately to error phase`,
+        );
+        assert.equal(st.errorText, tc.message);
+        assert.equal(st.activeSession, null);
+        assert.equal(listStoredMultipartSessionsForItem(itemId, storage).length, 0);
+      } finally {
+        uploader.destroy();
+      }
+    }
+
+    // Terminal 4xx on /complete (e.g. 422) must also fail after 1 attempt without retrying.
+    const { storage: completeStorage } = createMemoryStorage();
+    let completeAttempts = 0;
+    const complete422Fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/init')) {
+        return new Response(
+          JSON.stringify({
+            upload_id: 'up-complete-422',
+            part_size_bytes: 8,
+            total_parts: 1,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/parts/1')) {
+        return new Response(
+          JSON.stringify({
+            next_part_number: 2,
+            uploaded_bytes: 8,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/complete')) {
+        completeAttempts++;
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 'INTEGRITY_ERROR',
+              message: 'Uploaded object size mismatch.',
+            },
+          }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }) as typeof fetch;
+
+    const completeUploader = mountController({
+      context: { itemId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
+      fetchFn: complete422Fetch,
+      storage: completeStorage,
+      onFlash: () => {},
+      onUploaded: () => {},
+    });
+
+    try {
+      const file = new File(['12345678'], 'complete-422.bin', {
+        type: 'application/octet-stream',
+      });
+      completeUploader.selectFile(file);
+      await flushEventLoop();
+      await flushEventLoop();
+
+      assert.equal(completeAttempts, 1);
+      assert.equal(completeUploader.getState().phase, 'error');
+      assert.equal(
+        completeUploader.getState().errorText,
+        'Uploaded object size mismatch.',
+      );
+      assert.equal(completeUploader.getState().activeSession, null);
+      assert.equal(
+        listStoredMultipartSessionsForItem(itemId, completeStorage).length,
+        0,
+      );
+    } finally {
+      completeUploader.destroy();
+    }
+  });
 });

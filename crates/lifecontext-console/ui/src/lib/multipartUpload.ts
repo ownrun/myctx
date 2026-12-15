@@ -1,6 +1,7 @@
 import {
   isFileStorageKind,
   type MultipartCompleteResponse,
+  type MultipartInitResponse,
   type UploadCapabilities,
 } from '../types.ts';
 
@@ -106,7 +107,20 @@ export async function fetchJson<T>(
   fetchImpl: typeof fetch = fetch,
 ): Promise<JsonFetchResult<T>> {
   const res = await fetchImpl(input, init);
-  const data: unknown = await res.json().catch(() => null);
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch (err) {
+    if (
+      (err instanceof DOMException && err.name === 'AbortError') ||
+      init?.signal?.aborted
+    ) {
+      throw err instanceof DOMException && err.name === 'AbortError'
+        ? err
+        : new DOMException('Aborted', 'AbortError');
+    }
+    data = null;
+  }
   if (!res.ok) {
     return {
       ok: false,
@@ -121,6 +135,25 @@ export async function fetchJson<T>(
     headers: res.headers,
     data: data as T,
   };
+}
+
+export function isValidMultipartInitResponse(
+  value: unknown,
+): value is MultipartInitResponse {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.upload_id === 'string' &&
+    v.upload_id.trim().length > 0 &&
+    typeof v.part_size_bytes === 'number' &&
+    Number.isFinite(v.part_size_bytes) &&
+    v.part_size_bytes > 0 &&
+    typeof v.total_parts === 'number' &&
+    Number.isInteger(v.total_parts) &&
+    v.total_parts >= 1
+  );
 }
 
 export function isValidUploadedFileResult(
@@ -505,6 +538,27 @@ export function isLeaseRetryCode(status: number, code: string | null): boolean {
     status === 408 ||
     (status === 409 && (code === 'PART_IN_FLIGHT' || code === 'LEASE_EXPIRED'))
   );
+}
+
+/**
+ * Returns `true` for HTTP 4xx responses that are terminal for the upload request
+ * (e.g., `400`, `401`, `403`, `404`, non-lease `409`, `410`, `413`, `415`, `422`)
+ * and must fail immediately instead of entering transient retry backoff.
+ */
+export function isTerminalUploadHttpStatus(
+  status: number,
+  code: string | null,
+): boolean {
+  if (status < 400 || status >= 500) {
+    return false;
+  }
+  if (isRetryableHttpStatus(status) || isLeaseRetryCode(status, code)) {
+    return false;
+  }
+  if (status === 409 && code === 'PART_ALREADY_UPLOADED') {
+    return false;
+  }
+  return true;
 }
 
 export function computeRetryDelayMs(

@@ -3649,7 +3649,12 @@ fn api_reauth_error(
     )
 }
 
-async fn single_shot_timeout_middleware(
+/// Request timeout wrapper for single-shot Console attachment uploads returning a Console
+/// JSON error envelope (`408 Request Timeout`). Note that `post_api_content_item_file_upload`
+/// spawns its PostgreSQL commit together with the `.maintenance.lock` shared write guard onto
+/// an independent task so timeout-driven cancellation mid-`COMMIT` cannot release the write
+/// lock while the database commit outcome is unresolved.
+pub(crate) async fn single_shot_timeout_middleware(
     State(timeout): State<Duration>,
     req: Request,
     next: Next,

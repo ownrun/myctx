@@ -41,8 +41,9 @@ use crate::security::{
 };
 use crate::upload::{
     CommitUploadParams, MAX_DESCRIPTION_BYTES, MAX_DESCRIPTION_CHARS, MAX_INLINE_BYTEA_BYTES,
-    ReplaceMissingBehavior, StagedUpload, commit_staged_upload, read_bounded_multipart_text_field,
-    read_multipart_file_prefix, stage_multipart_file_field, verify_upload_preflight,
+    ReplaceMissingBehavior, StagedUpload, commit_staged_upload, map_multipart_error,
+    read_bounded_multipart_text_field, read_multipart_file_prefix, stage_multipart_file_field,
+    verify_upload_preflight,
 };
 
 /// Streaming chunk size for HTTP blob downloads (`64 KiB`).
@@ -1472,12 +1473,127 @@ code{{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}}
     resp
 }
 
+struct ParsedGatewayMultipartUpload {
+    filename: String,
+    sniffed: crate::security::SniffedMime,
+    staged: StagedUpload,
+    description_override: Option<String>,
+    _write_lock: Option<crate::safe_fs::StoreLockGuard>,
+}
+
+async fn parse_and_stage_gateway_multipart(
+    blobs: &Arc<dyn BlobStore>,
+    registry: Option<&Arc<StoreRegistry>>,
+    mut multipart: Multipart,
+    max_bytes: u64,
+    inline_threshold: u64,
+) -> Result<ParsedGatewayMultipartUpload, AppError> {
+    let mut description_override: Option<String> = None;
+    let mut uploaded: Option<(
+        String,
+        crate::security::SniffedMime,
+        StagedUpload,
+        Option<crate::safe_fs::StoreLockGuard>,
+    )> = None;
+
+    loop {
+        let next_field = match multipart.next_field().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(err) => return Err(map_multipart_error(err, max_bytes)),
+        };
+
+        let field_name = next_field.name().unwrap_or("").to_string();
+        if field_name == "description" {
+            if description_override.is_some() {
+                return Err(AppError::BadRequest(
+                    "Duplicate description field in upload.".to_string(),
+                ));
+            }
+            let text = read_bounded_multipart_text_field(
+                next_field,
+                "description",
+                MAX_DESCRIPTION_BYTES,
+                max_bytes,
+            )
+            .await?;
+            let trimmed: String = text.trim().chars().take(MAX_DESCRIPTION_CHARS).collect();
+            description_override = Some(trimmed);
+            continue;
+        }
+
+        if field_name != "file" {
+            return Err(AppError::BadRequest(
+                "Unexpected form field in upload.".to_string(),
+            ));
+        }
+
+        if uploaded.is_some() {
+            return Err(AppError::BadRequest(
+                "Only one file may be uploaded per link.".to_string(),
+            ));
+        }
+
+        let raw_filename = next_field.file_name().unwrap_or("").to_string();
+        let mut field = next_field;
+
+        // Read >= 12 bytes to sniff magic bytes before buffering/writing
+        let (prefix, hit_eof) = read_multipart_file_prefix(&mut field, 12, max_bytes).await?;
+
+        if prefix.is_empty() {
+            return Err(AppError::BadRequest("Uploaded file is empty.".to_string()));
+        }
+
+        let Some(sniffed) = sniff_mime(&prefix) else {
+            return Err(AppError::UnsupportedMediaType(
+                "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
+                    .to_string(),
+            ));
+        };
+        let filename = enforce_mime_extension(
+            &sanitize_filename(&raw_filename, sniffed.mime),
+            sniffed.mime,
+        );
+
+        let write_lock = match registry {
+            Some(reg) => reg.acquire_default_write_lock().await?,
+            None => None,
+        };
+
+        let staged = stage_multipart_file_field(
+            blobs,
+            prefix,
+            hit_eof,
+            field,
+            (inline_threshold > 0).then_some(inline_threshold),
+            max_bytes,
+        )
+        .await?;
+
+        uploaded = Some((filename, sniffed, staged, write_lock));
+    }
+
+    let Some((filename, sniffed, staged, write_lock)) = uploaded else {
+        return Err(AppError::BadRequest(
+            "No file was included in the upload.".to_string(),
+        ));
+    };
+
+    Ok(ParsedGatewayMultipartUpload {
+        filename,
+        sniffed,
+        staged,
+        description_override,
+        _write_lock: write_lock,
+    })
+}
+
 /// `POST /u/{tok}`: 2-phase locked streaming multipart upload (1 file max, O(1) RAM for `blob_dir`).
 async fn post_upload_file(
     State(state): State<Arc<FilesState>>,
     Path(tok): Path<String>,
     headers: HeaderMap,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> Response {
     if !verify_same_origin(&headers, state.config.server.public_base_url_trimmed()) {
         return html_error_page(
@@ -1571,116 +1687,23 @@ async fn post_upload_file(
         .min(MAX_INLINE_BYTEA_BYTES)
         .min(max_bytes);
 
-    let mut description_override: Option<String> = None;
-    let mut uploaded: Option<(
-        String,
-        crate::security::SniffedMime,
-        StagedUpload,
-        Option<crate::safe_fs::StoreLockGuard>,
-    )> = None;
-
-    loop {
-        let next_field = match multipart.next_field().await {
-            Ok(Some(f)) => f,
-            Ok(None) => break,
-            Err(err) => {
-                return upload_error_response(AppError::BadRequest(format!(
-                    "Invalid multipart upload stream: {err}"
-                )));
-            }
-        };
-
-        let field_name = next_field.name().unwrap_or("").to_string();
-        if field_name == "description" {
-            if description_override.is_some() {
-                return upload_error_response(AppError::BadRequest(
-                    "Duplicate description field in upload.".to_string(),
-                ));
-            }
-            match read_bounded_multipart_text_field(
-                next_field,
-                "description",
-                MAX_DESCRIPTION_BYTES,
-                max_bytes,
-            )
-            .await
-            {
-                Ok(text) => {
-                    let trimmed: String = text.trim().chars().take(MAX_DESCRIPTION_CHARS).collect();
-                    description_override = Some(trimmed);
-                }
-                Err(err) => return upload_error_response(err),
-            }
-            continue;
-        }
-
-        if field_name != "file" {
-            return upload_error_response(AppError::BadRequest(
-                "Unexpected form field in upload.".to_string(),
-            ));
-        }
-
-        if uploaded.is_some() {
-            return upload_error_response(AppError::BadRequest(
-                "Only one file may be uploaded per link.".to_string(),
-            ));
-        }
-
-        let raw_filename = next_field.file_name().unwrap_or("").to_string();
-        let mut field = next_field;
-
-        // Read >= 12 bytes to sniff magic bytes before buffering/writing
-        let (prefix, hit_eof) = match read_multipart_file_prefix(&mut field, 12, max_bytes).await {
-            Ok(v) => v,
-            Err(err) => return upload_error_response(err),
-        };
-
-        if prefix.is_empty() {
-            return upload_error_response(AppError::BadRequest(
-                "Uploaded file is empty.".to_string(),
-            ));
-        }
-
-        let Some(sniffed) = sniff_mime(&prefix) else {
-            return upload_error_response(AppError::UnsupportedMediaType(
-                "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
-                    .to_string(),
-            ));
-        };
-        let filename = enforce_mime_extension(
-            &sanitize_filename(&raw_filename, sniffed.mime),
-            sniffed.mime,
-        );
-
-        let _write_lock = match &state.registry {
-            Some(reg) => match reg.acquire_default_write_lock().await {
-                Ok(g) => g,
-                Err(err) => return upload_error_response(err),
-            },
-            None => None,
-        };
-
-        let staged = match stage_multipart_file_field(
-            &state.blobs,
-            prefix,
-            hit_eof,
-            field,
-            (inline_threshold > 0).then_some(inline_threshold),
-            max_bytes,
-        )
-        .await
-        {
-            Ok(s) => s,
-            Err(err) => return upload_error_response(err),
-        };
-
-        uploaded = Some((filename, sniffed, staged, _write_lock));
-    }
-
-    let Some((filename, sniffed, staged, _write_lock)) = uploaded else {
-        return upload_error_response(AppError::BadRequest(
-            "No file was included in the upload.".to_string(),
-        ));
+    let ParsedGatewayMultipartUpload {
+        filename,
+        sniffed,
+        staged,
+        description_override,
+        _write_lock,
+    } = match parse_and_stage_gateway_multipart(
+        &state.blobs,
+        state.registry.as_ref(),
+        multipart,
+        max_bytes,
+        inline_threshold,
+    )
+    .await
+    {
+        Ok(parsed) => parsed,
+        Err(err) => return upload_error_response(err),
     };
 
     let final_description = description_override.unwrap_or_else(|| cap.description.clone());
@@ -3254,6 +3277,75 @@ max_blob_bytes = 1048576
             )
             .await?;
         assert_eq!(resp_unknown.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gateway_multipart_next_field_preserves_413_on_framing_limit_and_400_on_malformed()
+    -> anyhow::Result<()> {
+        use axum::http::Method;
+        use tower::ServiceExt as _;
+
+        let (_unused_app, _caps, local_blobs, root) = test_files_router()?;
+        let blobs: Arc<dyn BlobStore> = local_blobs;
+        let max_bytes: u64 = 128;
+
+        let app = Router::new().route(
+            "/upload",
+            post({
+                let blobs = blobs.clone();
+                move |multipart: Multipart| {
+                    let blobs = blobs.clone();
+                    async move {
+                        match parse_and_stage_gateway_multipart(
+                            &blobs, None, multipart, max_bytes, 0,
+                        )
+                        .await
+                        {
+                            Ok(_) => StatusCode::OK.into_response(),
+                            Err(err) => upload_error_response(err),
+                        }
+                    }
+                }
+            })
+            .layer(DefaultBodyLimit::max(256)),
+        );
+
+        let boundary = "----lc-gw-limit";
+        let ct = format!("multipart/form-data; boundary={boundary}");
+
+        // 1. Oversized multipart framing/preamble triggers `LengthLimitError` inside
+        //    `multipart.next_field()` and MUST map to 413 Payload Too Large (not 400).
+        let oversized_preamble = format!(
+            "{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n\r\n%PDF-1.4\n%%EOF\r\n--{boundary}--\r\n",
+            "x".repeat(512),
+        );
+        let resp_413 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/upload")
+                    .header(header::CONTENT_TYPE, &ct)
+                    .body(Body::from(oversized_preamble))?,
+            )
+            .await?;
+        assert_eq!(resp_413.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // 2. Malformed multipart stream within the body limit maps to 400 Bad Request.
+        let malformed = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"");
+        let resp_400 = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/upload")
+                    .header(header::CONTENT_TYPE, &ct)
+                    .body(Body::from(malformed))?,
+            )
+            .await?;
+        assert_eq!(resp_400.status(), StatusCode::BAD_REQUEST);
 
         let _ = std::fs::remove_dir_all(&root);
         Ok(())

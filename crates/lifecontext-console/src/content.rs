@@ -3680,9 +3680,33 @@ async fn parse_and_stage_single_shot_multipart(
     })
 }
 
+async fn run_commit_holding_write_lock<F, T>(
+    write_lock: Option<StoreLockGuard>,
+    commit_fut: F,
+) -> Result<T, AppError>
+where
+    F: std::future::Future<Output = Result<T, AppError>> + Send + 'static,
+    T: Send + 'static,
+{
+    // Spawn the commit future together with the shared `.maintenance.lock` guard onto an
+    // independent Tokio task. If the outer HTTP handler future is dropped mid-COMMIT (for
+    // example by `single_shot_timeout_middleware` or a client disconnect), dropping the
+    // `JoinHandle` detaches the task instead of cancelling it, so the shared write lock stays
+    // held until PostgreSQL finishes committing or rolling back and is released cleanly once
+    // the inner future returns.
+    tokio::spawn(async move {
+        let _write_lock = write_lock;
+        let result = commit_fut.await;
+        drop(_write_lock);
+        result
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.into()))?
+}
+
 async fn commit_single_shot_upload(
-    pools: &DbPools,
-    write_ctx: &TxContext,
+    pools: DbPools,
+    write_ctx: TxContext,
     item_id: Uuid,
     replace_file_id: Option<Uuid>,
     parsed: ParsedSingleShotUpload,
@@ -3692,25 +3716,32 @@ async fn commit_single_shot_upload(
     // as a rollback, so eager deletion could destroy live ciphertext referenced by a
     // committed `vault.files` row. Reference-aware GC reclaims genuinely uncommitted
     // blobs (matching `lifecontext-files/src/routes.rs`).
-    let result = commit_staged_upload(
-        pools,
-        write_ctx,
-        CommitUploadParams {
-            item_id,
-            filename: parsed.filename,
-            description: parsed.description,
-            mime_type: parsed.mime_type,
-            allow_db_mime_autodetect: false,
-            replace_file_id,
-        },
-        parsed.staged,
-    )
-    .await;
+    let ParsedSingleShotUpload {
+        filename,
+        mime_type,
+        description,
+        reason: _,
+        staged,
+        _write_lock,
+    } = parsed;
 
-    // Release shared write lock only after PostgreSQL commit completes (or returns error).
-    drop(parsed._write_lock);
-
-    result
+    run_commit_holding_write_lock(_write_lock, async move {
+        commit_staged_upload(
+            &pools,
+            &write_ctx,
+            CommitUploadParams {
+                item_id,
+                filename,
+                description,
+                mime_type,
+                allow_db_mime_autodetect: false,
+                replace_file_id,
+            },
+            staged,
+        )
+        .await
+    })
+    .await
 }
 
 /// `POST /api/content/items/{id}/files`:
@@ -3814,13 +3845,18 @@ pub(crate) async fn post_api_content_item_file_upload(
         state.pools.file_statement_timeout_ms(),
     );
 
-    let result =
-        match commit_single_shot_upload(&state.pools, &write_ctx, item_id, replace_file_id, parsed)
-            .await
-        {
-            Ok(res) => res,
-            Err(err) => return Ok(console_multipart_err(err)),
-        };
+    let result = match commit_single_shot_upload(
+        state.pools.clone(),
+        write_ctx,
+        item_id,
+        replace_file_id,
+        parsed,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => return Ok(console_multipart_err(err)),
+    };
 
     tracing::info!(
         file_id = %result.file_id,
@@ -5717,8 +5753,8 @@ mod tests {
         );
 
         let commit_err = commit_single_shot_upload(
-            &failing_pools,
-            &write_ctx,
+            failing_pools,
+            write_ctx,
             Uuid::now_v7(),
             None,
             parsed_for_commit_err,
@@ -5916,6 +5952,142 @@ mod tests {
                 serde_json::from_slice(&to_bytes(err_resp.into_body(), 4096).await?)?;
             assert!(err_json["error"]["message"].as_str().is_some());
             assert!(err_json["error"]["code"].as_str().is_some());
+        }
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn single_shot_commit_timeout_retains_write_lock_until_inner_commit_completes()
+    -> anyhow::Result<()> {
+        use std::collections::BTreeMap;
+
+        use axum::Router;
+        use axum::middleware;
+        use axum::routing::post;
+        use lifecontext_core::config::{Config, RecipientPolicy};
+        use lifecontext_files::test_helpers::TestLocalEncFixture;
+        use lifecontext_files::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
+        use tower::ServiceExt as _;
+
+        let fix = TestLocalEncFixture::open_new(
+            "console-lock-handoff",
+            "local_enc",
+            RecipientPolicy::PqRequired,
+        )
+        .await?;
+        let files_toml = format!(
+            "[files]\n\
+             default_store = \"local_enc\"\n\
+             inline_threshold_bytes = 0\n\
+             max_blob_bytes = 1048576\n\n\
+             {}",
+            fix.toml_block()
+        );
+        let files_cfg = Config::from_toml_files_only(&files_toml)?;
+        let store = Arc::new(
+            LocalEncryptedBlobStore::open(
+                fix.store_name.clone(),
+                fix.config.clone(),
+                &files_cfg,
+                &fix.identities_raw,
+            )
+            .await?,
+        );
+        let mut local_enc_map = BTreeMap::new();
+        local_enc_map.insert(fix.store_name.clone(), store);
+        let registry = Arc::new(StoreRegistry::from_all_parts(
+            fix.store_name.clone(),
+            None,
+            local_enc_map,
+            BTreeMap::new(),
+        )?);
+
+        let (commit_started_tx, commit_started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_commit_tx, release_commit_rx) = tokio::sync::oneshot::channel::<()>();
+        let (commit_done_tx, commit_done_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let channels = Arc::new(tokio::sync::Mutex::new(Some((
+            commit_started_tx,
+            release_commit_rx,
+            commit_done_tx,
+        ))));
+
+        let app = Router::new()
+            .route(
+                "/commit",
+                post(move || {
+                    let registry = registry.clone();
+                    let channels = channels.clone();
+                    async move {
+                        let Ok(write_lock) = registry.acquire_default_write_lock().await else {
+                            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                        };
+                        let Some((started_tx, release_rx, done_tx)) = channels.lock().await.take()
+                        else {
+                            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                        };
+                        let _ = run_commit_holding_write_lock(write_lock, async move {
+                            let _ = started_tx.send(());
+                            let _ = release_rx.await;
+                            let _ = done_tx.send(());
+                            Ok(())
+                        })
+                        .await;
+                        StatusCode::CREATED.into_response()
+                    }
+                }),
+            )
+            .layer(middleware::from_fn_with_state(
+                Duration::from_millis(30),
+                crate::routes::single_shot_timeout_middleware,
+            ));
+
+        let resp_fut = app.oneshot(
+            axum::http::Request::builder()
+                .method(Method::POST)
+                .uri("/commit")
+                .body(Body::empty())?,
+        );
+
+        // Drive both the timed-out HTTP request and the inner commit-started signal together.
+        let (resp, started_res) = tokio::join!(resp_fut, commit_started_rx);
+        started_res.context("inner commit task must start before timeout")?;
+        let resp = resp?;
+        assert_eq!(resp.status(), StatusCode::REQUEST_TIMEOUT);
+
+        // Even after the outer HTTP future was dropped by `single_shot_timeout_middleware`,
+        // the spawned commit task MUST still hold the shared `.maintenance.lock`.
+        tokio::task::yield_now().await;
+        let lock_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fix.root.join(MAINTENANCE_LOCK_FILE))?;
+        assert!(
+            lock_file.try_lock().is_err(),
+            "exclusive lock must remain blocked while detached commit task is unresolved"
+        );
+
+        // Allow the inner commit to finish; once it returns, `_write_lock` must be dropped.
+        release_commit_tx
+            .send(())
+            .map_err(|()| anyhow::anyhow!("release_commit_rx dropped unexpectedly"))?;
+        commit_done_rx
+            .await
+            .context("inner commit task must run to completion")?;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if lock_file.try_lock().is_ok() {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                anyhow::bail!(
+                    "exclusive lock must succeed once detached commit task completes and drops _write_lock"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
 
         Ok(())

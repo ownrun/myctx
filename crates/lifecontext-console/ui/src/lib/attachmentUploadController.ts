@@ -8,6 +8,8 @@ import {
   findStoredMultipartSession,
   isLeaseRetryCode,
   isRetryableHttpStatus,
+  isTerminalUploadHttpStatus,
+  isValidMultipartInitResponse,
   listStoredMultipartSessionsForItem,
   removeStoredMultipartSession,
   resolveAttachmentUploadMode,
@@ -15,6 +17,7 @@ import {
   shouldUseChunkedMultipart,
   slicePartRange,
   uploadFileSingleShot,
+  type JsonFetchResult,
   type StorageLike,
   type StoredMultipartSession,
   type UploadRunHandle,
@@ -257,6 +260,30 @@ export function createAttachmentUploadController(
     return null;
   }
 
+  async function waitRetryDelay(
+    ms: number,
+    run: UploadRunHandle,
+    pauseNote: string,
+  ): Promise<boolean> {
+    try {
+      await sleepWithAbort(ms, run.signal);
+      if (!run.isCurrent()) return false;
+      if (run.abortReason() === 'pause') {
+        enterPaused(pauseNote);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      if (isAbortError(err)) {
+        if (run.abortReason() === 'pause' && run.isCurrent()) {
+          enterPaused(pauseNote);
+        }
+        return false;
+      }
+      throw err;
+    }
+  }
+
   async function initSession(
     targetItemId: string,
     file: File,
@@ -285,7 +312,14 @@ export function createAttachmentUploadController(
     );
     if (!run.isCurrent()) return null;
     if (!res.ok) {
+      if (run.abortReason() === 'pause') return null;
       throw new Error(res.error.message);
+    }
+    if (!isValidMultipartInitResponse(res.data)) {
+      if (run.abortReason() === 'pause') return null;
+      throw new Error(
+        'Unexpected malformed response from upload initialization endpoint.',
+      );
     }
     const stored: StoredMultipartSession = {
       upload_id: res.data.upload_id,
@@ -457,12 +491,23 @@ export function createAttachmentUploadController(
           ctx.replaceFileId,
           run,
         );
-        if (!session || !run.isCurrent()) return;
+        if (!run.isCurrent()) return;
+        if (!session) {
+          if (run.abortReason() === 'pause') {
+            enterPaused('Upload paused. Click Resume to continue.');
+          }
+          return;
+        }
         setState({
           activeSession: session,
           nextPartNumber: 1,
           uploadedBytes: 0,
         });
+      }
+
+      if (run.abortReason() === 'pause') {
+        enterPaused('Upload paused. Click Resume to continue.');
+        return;
       }
 
       setState({ phase: 'uploading', statusNote: null });
@@ -492,8 +537,9 @@ export function createAttachmentUploadController(
             return;
           }
 
+          let res: JsonFetchResult<MultipartPartResponse>;
           try {
-            const res = await fetchJson<MultipartPartResponse>(
+            res = await fetchJson<MultipartPartResponse>(
               `${multipartBase(targetItemId)}/${encodeURIComponent(session.upload_id)}/parts/${partNum}`,
               {
                 method: 'PUT',
@@ -507,87 +553,6 @@ export function createAttachmentUploadController(
               },
               getFetch(),
             );
-            if (!run.isCurrent()) return;
-
-            if (res.ok) {
-              setState({
-                nextPartNumber: res.data.next_part_number,
-                uploadedBytes: res.data.uploaded_bytes,
-                statusNote: null,
-              });
-              partUploaded = true;
-              break;
-            }
-
-            const parsed = res.error;
-            if (
-              res.status === 409 &&
-              parsed.code === 'PART_ALREADY_UPLOADED' &&
-              parsed.nextPartNumber !== null
-            ) {
-              setState({
-                nextPartNumber: parsed.nextPartNumber,
-                uploadedBytes: Math.min(
-                  (parsed.nextPartNumber - 1) * session.part_size_bytes,
-                  file.size,
-                ),
-              });
-              partUploaded = true;
-              break;
-            }
-
-            const leaseRetry = isLeaseRetryCode(res.status, parsed.code);
-            const retryable = isRetryableHttpStatus(res.status) || leaseRetry;
-
-            if (retryable && attempt < MAX_PART_RETRIES) {
-              const delayMs = computeRetryDelayMs(
-                attempt,
-                res.headers.get('Retry-After'),
-              );
-              attempt++;
-              setState({
-                statusNote: `Transient error on part ${partNum} / ${session.total_parts}; retrying in ${Math.ceil(delayMs / 1000)}s (attempt ${attempt}/${MAX_PART_RETRIES})...`,
-              });
-              await sleepWithAbort(delayMs, run.signal);
-              if (leaseRetry) {
-                const synced = await pollStatusUntilIdle(
-                  targetItemId,
-                  session.upload_id,
-                  run,
-                );
-                if (!run.isCurrent()) return;
-                if (synced && synced.next_part_number > partNum) {
-                  setState({
-                    nextPartNumber: synced.next_part_number,
-                    uploadedBytes: synced.uploaded_bytes,
-                  });
-                  partUploaded = true;
-                  break;
-                }
-              }
-              continue;
-            }
-
-            if (
-              res.status === 404 ||
-              res.status === 410 ||
-              res.status === 415 ||
-              res.status === 422 ||
-              parsed.code === 'GENERATION_REVOKED' ||
-              parsed.code === 'UPLOAD_ABORTED'
-            ) {
-              removeSession(session.upload_id);
-              refreshSavedSessions();
-              setState({ activeSession: null });
-              throw new Error(parsed.message);
-            }
-
-            // Keep session resumable on transient/exhausted failures.
-            enterPaused(
-              'Paused after error. Click Resume to retry.',
-              parsed.message,
-            );
-            return;
           } catch (err) {
             if (isAbortError(err)) {
               if (run.abortReason() === 'pause' && run.isCurrent()) {
@@ -602,7 +567,15 @@ export function createAttachmentUploadController(
               setState({
                 statusNote: `Network error on part ${partNum} / ${session.total_parts}; retrying in ${Math.ceil(delayMs / 1000)}s (attempt ${attempt}/${MAX_PART_RETRIES})...`,
               });
-              await sleepWithAbort(delayMs, run.signal);
+              if (
+                !(await waitRetryDelay(
+                  delayMs,
+                  run,
+                  'Upload paused. Click Resume to continue.',
+                ))
+              ) {
+                return;
+              }
               continue;
             }
             enterPaused(
@@ -613,6 +586,113 @@ export function createAttachmentUploadController(
             );
             return;
           }
+
+          if (!run.isCurrent()) return;
+          if (run.abortReason() === 'pause') {
+            enterPaused('Upload paused. Click Resume to continue.');
+            return;
+          }
+
+          if (res.ok) {
+            if (
+              !res.data ||
+              typeof res.data !== 'object' ||
+              typeof res.data.next_part_number !== 'number' ||
+              typeof res.data.uploaded_bytes !== 'number'
+            ) {
+              throw new Error(
+                'Unexpected malformed response from part upload endpoint.',
+              );
+            }
+            setState({
+              nextPartNumber: res.data.next_part_number,
+              uploadedBytes: res.data.uploaded_bytes,
+              statusNote: null,
+            });
+            partUploaded = true;
+            break;
+          }
+
+          const parsed = res.error;
+          if (
+            res.status === 409 &&
+            parsed.code === 'PART_ALREADY_UPLOADED' &&
+            parsed.nextPartNumber !== null
+          ) {
+            setState({
+              nextPartNumber: parsed.nextPartNumber,
+              uploadedBytes: Math.min(
+                (parsed.nextPartNumber - 1) * session.part_size_bytes,
+                file.size,
+              ),
+            });
+            partUploaded = true;
+            break;
+          }
+
+          const leaseRetry = isLeaseRetryCode(res.status, parsed.code);
+          const retryable = isRetryableHttpStatus(res.status) || leaseRetry;
+
+          if (retryable && attempt < MAX_PART_RETRIES) {
+            const delayMs = computeRetryDelayMs(
+              attempt,
+              res.headers.get('Retry-After'),
+            );
+            attempt++;
+            setState({
+              statusNote: `Transient error on part ${partNum} / ${session.total_parts}; retrying in ${Math.ceil(delayMs / 1000)}s (attempt ${attempt}/${MAX_PART_RETRIES})...`,
+            });
+            if (
+              !(await waitRetryDelay(
+                delayMs,
+                run,
+                'Upload paused. Click Resume to continue.',
+              ))
+            ) {
+              return;
+            }
+            if (leaseRetry) {
+              const synced = await pollStatusUntilIdle(
+                targetItemId,
+                session.upload_id,
+                run,
+              );
+              if (!run.isCurrent()) return;
+              if (run.abortReason() === 'pause') {
+                enterPaused('Upload paused. Click Resume to continue.');
+                return;
+              }
+              if (synced && synced.next_part_number > partNum) {
+                setState({
+                  nextPartNumber: synced.next_part_number,
+                  uploadedBytes: synced.uploaded_bytes,
+                });
+                partUploaded = true;
+                break;
+              }
+            }
+            continue;
+          }
+
+          if (
+            isTerminalUploadHttpStatus(res.status, parsed.code) ||
+            parsed.code === 'GENERATION_REVOKED' ||
+            parsed.code === 'UPLOAD_ABORTED'
+          ) {
+            if (res.status !== 401) {
+              removeSession(session.upload_id);
+              refreshSavedSessions();
+              setState({ activeSession: null });
+            }
+            throw new Error(parsed.message);
+          }
+
+          // Keep session resumable on transient/exhausted failures.
+          enterPaused(
+            'Paused after error. Click Resume to retry.',
+            parsed.message,
+          );
+          return;
         }
       }
 
@@ -625,8 +705,14 @@ export function createAttachmentUploadController(
       let completeAttempt = 0;
       while (true) {
         if (!run.isCurrent()) return;
+        if (run.abortReason() === 'pause') {
+          enterPaused('Upload paused. Click Resume to finish.');
+          return;
+        }
+
+        let res: JsonFetchResult<MultipartCompleteResponse>;
         try {
-          const res = await fetchJson<MultipartCompleteResponse>(
+          res = await fetchJson<MultipartCompleteResponse>(
             `${multipartBase(targetItemId)}/${encodeURIComponent(session.upload_id)}/complete`,
             {
               method: 'POST',
@@ -640,46 +726,6 @@ export function createAttachmentUploadController(
             },
             getFetch(),
           );
-          if (!run.isCurrent()) return;
-          if (res.ok) {
-            const completed = res.data;
-            run.finish();
-            removeSession(session.upload_id);
-            refreshSavedSessions();
-            resetIdle();
-            opts.onFlash('ok', `Attached ${completed.filename}.`);
-            await opts.onUploaded(completed);
-            return;
-          }
-
-          if (
-            isRetryableHttpStatus(res.status) &&
-            completeAttempt < MAX_PART_RETRIES
-          ) {
-            const delayMs = computeRetryDelayMs(
-              completeAttempt,
-              res.headers.get('Retry-After'),
-            );
-            completeAttempt++;
-            setState({
-              statusNote: `Finalizing temporarily busy; retrying in ${Math.ceil(delayMs / 1000)}s...`,
-            });
-            await sleepWithAbort(delayMs, run.signal);
-            continue;
-          }
-
-          if (res.status === 422 || res.status === 404 || res.status === 410) {
-            removeSession(session.upload_id);
-            refreshSavedSessions();
-            setState({ activeSession: null });
-            throw new Error(res.error.message);
-          }
-
-          enterPaused(
-            'Finalization interrupted. Click Resume to retry completion.',
-            res.error.message,
-          );
-          return;
         } catch (err) {
           if (isAbortError(err)) {
             if (run.abortReason() === 'pause' && run.isCurrent()) {
@@ -694,7 +740,15 @@ export function createAttachmentUploadController(
             setState({
               statusNote: `Network error while finalizing; retrying in ${Math.ceil(delayMs / 1000)}s...`,
             });
-            await sleepWithAbort(delayMs, run.signal);
+            if (
+              !(await waitRetryDelay(
+                delayMs,
+                run,
+                'Upload paused. Click Resume to finish.',
+              ))
+            ) {
+              return;
+            }
             continue;
           }
           enterPaused(
@@ -705,6 +759,65 @@ export function createAttachmentUploadController(
           );
           return;
         }
+
+        if (!run.isCurrent()) return;
+        if (run.abortReason() === 'pause') {
+          enterPaused('Upload paused. Click Resume to finish.');
+          return;
+        }
+        if (res.ok) {
+          const completed = res.data;
+          run.finish();
+          removeSession(session.upload_id);
+          refreshSavedSessions();
+          resetIdle();
+          opts.onFlash('ok', `Attached ${completed.filename}.`);
+          await opts.onUploaded(completed);
+          return;
+        }
+
+        const completeRetryable =
+          isRetryableHttpStatus(res.status) ||
+          isLeaseRetryCode(res.status, res.error.code);
+        if (completeRetryable && completeAttempt < MAX_PART_RETRIES) {
+          const delayMs = computeRetryDelayMs(
+            completeAttempt,
+            res.headers.get('Retry-After'),
+          );
+          completeAttempt++;
+          setState({
+            statusNote: `Finalizing temporarily busy; retrying in ${Math.ceil(delayMs / 1000)}s...`,
+          });
+          if (
+            !(await waitRetryDelay(
+              delayMs,
+              run,
+              'Upload paused. Click Resume to finish.',
+            ))
+          ) {
+            return;
+          }
+          continue;
+        }
+
+        if (
+          isTerminalUploadHttpStatus(res.status, res.error.code) ||
+          res.error.code === 'GENERATION_REVOKED' ||
+          res.error.code === 'UPLOAD_ABORTED'
+        ) {
+          if (res.status !== 401) {
+            removeSession(session.upload_id);
+            refreshSavedSessions();
+            setState({ activeSession: null });
+          }
+          throw new Error(res.error.message);
+        }
+
+        enterPaused(
+          'Finalization interrupted. Click Resume to retry completion.',
+          res.error.message,
+        );
+        return;
       }
     } catch (err) {
       if (isAbortError(err) || !run.isCurrent()) return;

@@ -11,9 +11,11 @@ import {
   classifyStatusFailure,
   computeRetryDelayMs,
   createUploadRunTracker,
+  fetchJson,
   findStoredMultipartSession,
   isLeaseRetryCode,
   isRetryableHttpStatus,
+  isTerminalUploadHttpStatus,
   isValidUploadedFileResult,
   listStoredMultipartSessionsForItem,
   loadStoredMultipartSessions,
@@ -144,6 +146,59 @@ describe('multipartUpload retry, framing, and error parsing', () => {
     assert.equal(isLeaseRetryCode(409, 'LEASE_EXPIRED'), true);
     assert.equal(isLeaseRetryCode(408, null), true);
     assert.equal(isLeaseRetryCode(409, 'UPLOAD_ABORTED'), false);
+
+    // Terminal 4xx statuses fail immediately without transient retries.
+    for (const status of [400, 401, 403, 404, 410, 413, 415, 422]) {
+      assert.equal(
+        isTerminalUploadHttpStatus(status, null),
+        true,
+        `HTTP ${status} must be terminal`,
+      );
+    }
+    assert.equal(isTerminalUploadHttpStatus(409, null), true);
+    assert.equal(isTerminalUploadHttpStatus(409, 'UPLOAD_ABORTED'), true);
+    assert.equal(isTerminalUploadHttpStatus(409, 'GENERATION_REVOKED'), true);
+    assert.equal(isTerminalUploadHttpStatus(409, 'PART_IN_FLIGHT'), false);
+    assert.equal(isTerminalUploadHttpStatus(409, 'LEASE_EXPIRED'), false);
+    assert.equal(isTerminalUploadHttpStatus(409, 'PART_ALREADY_UPLOADED'), false);
+    assert.equal(isTerminalUploadHttpStatus(408, null), false);
+    assert.equal(isTerminalUploadHttpStatus(429, null), false);
+    for (const status of [500, 502, 503, 504]) {
+      assert.equal(
+        isTerminalUploadHttpStatus(status, null),
+        false,
+        `HTTP ${status} must not be classified as terminal 4xx`,
+      );
+    }
+  });
+
+  it('rethrows AbortError from fetchJson body parsing instead of swallowing to null', async () => {
+    const ctrl = new AbortController();
+    const abortJsonFetch = (async () =>
+      ({
+        ok: true,
+        status: 201,
+        headers: new Headers(),
+        json: async () => {
+          ctrl.abort();
+          throw new DOMException('Aborted', 'AbortError');
+        },
+      }) as unknown as Response) as typeof fetch;
+
+    await assert.rejects(
+      fetchJson('/api/test', { signal: ctrl.signal }, abortJsonFetch),
+      (err: unknown) => err instanceof DOMException && err.name === 'AbortError',
+    );
+
+    // Non-abort malformed JSON on an HTTP error response still parses safely via fallback.
+    const htmlErrorFetch = (async () =>
+      new Response('<html>Bad Gateway</html>', {
+        status: 502,
+        headers: { 'Content-Type': 'text/html' },
+      })) as typeof fetch;
+    const htmlRes = await fetchJson('/api/test', {}, htmlErrorFetch);
+    assert.equal(htmlRes.ok, false);
+    assert.equal(htmlRes.status, 502);
   });
 
   it('parses structured multipart error responses with next_part_number', () => {
