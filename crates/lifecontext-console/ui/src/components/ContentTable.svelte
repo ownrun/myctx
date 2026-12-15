@@ -640,15 +640,6 @@
             >
               <Icon name="sidebar" size="sm" />
             </button>
-            <button
-              type="button"
-              class="rail-icon-btn"
-              aria-label="Search everything and jump"
-              title="Search everything & jump (&#x2318;K)"
-              onclick={onOpenCommandPalette}
-            >
-              <Icon name="search" size="sm" />
-            </button>
           {/if}
 
           <nav class="topbar-breadcrumbs topbar-breadcrumbs-primary" aria-label="Collection scope">
@@ -695,6 +686,18 @@
 
           {@render renderSelectToggle('')}
         </div>
+      </div>
+      <div class="canvas-topbar-global">
+        <button
+          type="button"
+          class="global-search-btn"
+          aria-label="Search everything and jump"
+          title="Search everything & jump (&#x2318;K)"
+          onclick={onOpenCommandPalette}
+        >
+          <Icon name="search" size="sm" />
+          <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
+        </button>
       </div>
     </div>
   {/if}

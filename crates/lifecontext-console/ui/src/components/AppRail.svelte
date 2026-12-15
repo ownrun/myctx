@@ -26,7 +26,6 @@
     user: string;
     targetSpace: string;
     drawerMode: boolean;
-    onOpenCommandPalette: () => void;
     onSelectAllItems: () => void;
     onSelectFeed: () => void;
     onSelectFeedSource: (sourceId: string) => void;
@@ -55,7 +54,6 @@
     user,
     targetSpace,
     drawerMode,
-    onOpenCommandPalette,
     onSelectAllItems,
     onSelectFeed,
     onSelectFeedSource,
@@ -123,15 +121,6 @@
     </button>
 
     <div class="rail-brand-actions">
-      <button
-        type="button"
-        class="rail-icon-btn"
-        aria-label="Search everything and jump"
-        title="Search everything & jump (&#x2318;K)"
-        onclick={onOpenCommandPalette}
-      >
-        <Icon name="search" size="sm" />
-      </button>
       <button
         type="button"
         class="rail-icon-btn"

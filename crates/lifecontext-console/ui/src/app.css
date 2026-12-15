@@ -591,14 +591,49 @@ code {
 }
 
 .canvas-topbar-inner {
-  width: 100%;
+  flex: 1 1 auto;
   max-width: 1040px;
-  padding: 0 48px;
+  padding: 0 24px 0 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
+}
+
+.canvas-topbar-global {
+  margin-left: auto;
+  padding: 0 12px 0 6px;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.global-search-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.global-search-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--fg);
+}
+
+.global-search-kbd {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--subtle);
 }
 
 .canvas-topbar-left,
@@ -1180,6 +1215,7 @@ code {
 .rail-nav-item:focus-visible,
 .rail-brand-trigger:focus-visible,
 .rail-icon-btn:focus-visible,
+.global-search-btn:focus-visible,
 .rail-account-trigger:focus-visible,
 .rail-space-chevron:focus-visible,
 .rail-space-trigger:focus-visible,
@@ -2994,8 +3030,10 @@ input[type="text"].link-search-input {
 }
 
 @media (max-width: 640px) {
-  .canvas-topbar-inner { padding: 0 12px; }
-  .settings-d2-mobile-topbar-inner { padding: 0 16px; }
+  .canvas-topbar-inner { padding: 0 8px 0 12px; }
+  .settings-d2-mobile-topbar-inner { padding: 0 8px 0 16px; }
+  .global-search-btn { padding: 0; width: 28px; justify-content: center; border-color: transparent; background: transparent; }
+  .global-search-kbd { display: none; }
   .settings-back-btn { margin-left: -10px; }
   .settings-d2-frame, .collection-canvas, .reader-paper { padding: 18px 16px 56px; }
 
