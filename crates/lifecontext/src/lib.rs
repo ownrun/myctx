@@ -3,6 +3,7 @@ pub use lifecontext_core::{audit, config, db, error, types, validated};
 pub use lifecontext_files as files;
 pub use lifecontext_mcp as mcp;
 pub use lifecontext_oauth as oauth;
+pub use lifecontext_store as store;
 
 pub mod sources {
     pub use lifecontext_console::{SourcesState, content, router, routes};

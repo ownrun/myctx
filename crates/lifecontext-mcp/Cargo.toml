@@ -10,10 +10,10 @@ anyhow = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
 http = { workspace = true }
-lifecontext-console = { workspace = true }
 lifecontext-core = { workspace = true, features = ["schemars"] }
 lifecontext-files = { workspace = true }
 lifecontext-sources = { workspace = true }
+lifecontext-store = { workspace = true }
 rmcp = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
@@ -24,7 +24,6 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-lifecontext-oauth = { workspace = true }
 rstest = { workspace = true }
 rustls = { workspace = true }
 secrecy = { workspace = true }

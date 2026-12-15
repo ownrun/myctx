@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use http::request::Parts;
-use lifecontext_console::SourcesState;
 use lifecontext_core::config::Config;
 use lifecontext_core::db::DbPools;
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::{AuthUser, BlobStore, CapabilityStore};
 use lifecontext_files::StoreRegistry;
+use lifecontext_sources::SourcesHandle;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
@@ -70,14 +70,14 @@ impl LifecontextMcpServer {
         pools: DbPools,
         caps: Arc<dyn CapabilityStore>,
         blobs: Arc<dyn BlobStore>,
-        sources: Option<Arc<SourcesState>>,
+        sources: Option<SourcesHandle>,
     ) -> Self {
         let mut tool_router = Self::tool_router();
         if !config.server.allow_secrets {
             tool_router.remove_route("get_secret");
             tool_router.remove_route("set_secret");
         }
-        if !sources.as_ref().is_some_and(|s| s.sources_enabled()) {
+        if sources.is_none() {
             tool_router.remove_route("search_sources");
             tool_router.remove_route("get_source_item");
             tool_router.remove_route("import_source_item");
@@ -540,7 +540,7 @@ pub fn streamable_http_service(
     pools: DbPools,
     caps: Arc<dyn CapabilityStore>,
     blobs: Arc<dyn BlobStore>,
-    sources: Option<Arc<SourcesState>>,
+    sources: Option<SourcesHandle>,
 ) -> Result<StreamableHttpService<LifecontextMcpServer, NeverSessionManager>> {
     streamable_http_service_with_registry(config, pools, caps, blobs, None, sources)
 }
@@ -553,7 +553,7 @@ pub fn streamable_http_service_with_registry(
     caps: Arc<dyn CapabilityStore>,
     blobs: Arc<dyn BlobStore>,
     registry: Option<Arc<StoreRegistry>>,
-    sources: Option<Arc<SourcesState>>,
+    sources: Option<SourcesHandle>,
 ) -> Result<StreamableHttpService<LifecontextMcpServer, NeverSessionManager>> {
     let public_host = config.server.public_host()?;
     let rmcp_origins = config.server.rmcp_allowed_origins()?;
@@ -911,10 +911,6 @@ enabled = true
             secrets_with_sources,
         )?);
         cfg_no_secrets.verify_runtime_prereqs()?;
-        let oauth = Arc::new(lifecontext_oauth::OAuthState::new(
-            cfg_no_secrets.clone(),
-            pools.clone(),
-        )?);
         let cipher = Arc::new(lifecontext_sources::SourceCipher::new(
             &*cfg_no_secrets
                 .secrets
@@ -927,29 +923,17 @@ enabled = true
             blobs.clone(),
             cipher,
         ));
-        let sem = Arc::new(tokio::sync::Semaphore::new(2));
-        let sources_state = Arc::new(SourcesState {
-            config: cfg_no_secrets.clone(),
-            pools: pools.clone(),
-            oauth,
-            sync: Some(sync),
-            drafts: Some(Arc::new(lifecontext_sources::SourceDraftStore::new())),
-            blobs: blobs.clone(),
-            transfer_semaphore: sem.clone(),
-            multipart: Arc::new(lifecontext_files::MultipartUploadService::new(
-                cfg_no_secrets.clone(),
-                pools.clone(),
-                None,
-                sem,
-            )),
-        });
+        let sources_handle = SourcesHandle {
+            sync,
+            drafts: Arc::new(lifecontext_sources::SourceDraftStore::new()),
+        };
 
         let server_no_secrets = LifecontextMcpServer::new(
             cfg_no_secrets.clone(),
             pools.clone(),
             caps.clone(),
             blobs.clone(),
-            Some(sources_state.clone()),
+            Some(sources_handle.clone()),
         );
         assert_eq!(server_no_secrets.tool_router.list_all().len(), 15);
         assert!(
@@ -960,7 +944,8 @@ enabled = true
                 .any(|t| matches!(t.name.as_ref(), "get_secret" | "set_secret"))
         );
 
-        let server_all = LifecontextMcpServer::new(config, pools, caps, blobs, Some(sources_state));
+        let server_all =
+            LifecontextMcpServer::new(config, pools, caps, blobs, Some(sources_handle));
         assert_eq!(server_all.tool_router.list_all().len(), 17);
 
         let info = server.get_info();

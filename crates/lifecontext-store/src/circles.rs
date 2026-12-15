@@ -1,18 +1,18 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
+use lifecontext_core::db::{DbPools, TxContext};
+use lifecontext_core::error::{AppError, McpErrorCode};
+use lifecontext_core::validated::UserId;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use crate::db::{DbPools, TxContext};
-use crate::domain::{
+use crate::{
     ItemCircleRow, ItemMemberRow, MemberOrder, VersionConflictDetails, VersionedMutationError,
     check_item_has_secret, check_item_has_secret_strict, load_item_acl_rows,
     resolve_enabled_user_id, role_rank,
 };
-use crate::error::{AppError, McpErrorCode};
-use crate::validated::UserId;
 
 #[derive(Debug, Clone)]
 pub struct CircleMemberRow {

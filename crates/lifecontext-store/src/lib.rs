@@ -3,13 +3,12 @@ pub mod items;
 pub mod secrets;
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use lifecontext_core::error::{AppError, McpErrorCode};
+use lifecontext_core::types::{FileStorageKind, is_managed_blob_uri};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
-
-use crate::error::{AppError, McpErrorCode};
-use crate::types::{BlobRef, BlobStore, FileStorageKind, is_managed_blob_uri};
 
 /// Ordering strategy for member lists (`circle_members` and `item_members`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,25 +197,6 @@ pub fn classify_file_storage(has_data: bool, external_uri: Option<&str>) -> File
     } else {
         FileStorageKind::External
     }
-}
-
-pub async fn resolve_file_size(
-    blobs: &dyn BlobStore,
-    sql_size_bytes: Option<i64>,
-    external_size_bytes: Option<i64>,
-    external_uri: Option<&str>,
-) -> Option<u64> {
-    if let Some(sz) = sql_size_bytes.or(external_size_bytes)
-        && sz >= 0
-    {
-        return Some(sz as u64);
-    }
-    if let Some(blob_ref) = external_uri.and_then(BlobRef::parse)
-        && let Ok(Some(meta)) = blobs.stat(&blob_ref).await
-    {
-        return Some(meta.size_bytes);
-    }
-    None
 }
 
 pub fn compute_body_pagination(

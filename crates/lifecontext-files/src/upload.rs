@@ -1001,6 +1001,27 @@ async fn spill_multipart_file_to_blob_store(
     })
 }
 
+/// Resolve an attached file's byte length from SQL metadata or, as a fallback for managed blobs,
+/// via [`BlobStore::stat`].
+pub async fn resolve_file_size(
+    blobs: &dyn BlobStore,
+    sql_size_bytes: Option<i64>,
+    external_size_bytes: Option<i64>,
+    external_uri: Option<&str>,
+) -> Option<u64> {
+    if let Some(sz) = sql_size_bytes.or(external_size_bytes)
+        && sz >= 0
+    {
+        return Some(sz as u64);
+    }
+    if let Some(blob_ref) = external_uri.and_then(BlobRef::parse)
+        && let Ok(Some(meta)) = blobs.stat(&blob_ref).await
+    {
+        return Some(meta.size_bytes);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

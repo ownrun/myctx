@@ -12,6 +12,7 @@ lifecontext-core = { workspace = true }
 lifecontext-files = { workspace = true }
 lifecontext-oauth = { workspace = true }
 lifecontext-sources = { workspace = true }
+lifecontext-store = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }

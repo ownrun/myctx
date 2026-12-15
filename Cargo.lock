@@ -2106,6 +2106,7 @@ dependencies = [
  "lifecontext-mcp",
  "lifecontext-oauth",
  "lifecontext-sources",
+ "lifecontext-store",
  "rand",
  "reqwest",
  "rstest",
@@ -2175,6 +2176,7 @@ dependencies = [
  "lifecontext-files",
  "lifecontext-oauth",
  "lifecontext-sources",
+ "lifecontext-store",
  "rstest",
  "secrecy",
  "serde",
@@ -2255,11 +2257,10 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "http",
- "lifecontext-console",
  "lifecontext-core",
  "lifecontext-files",
- "lifecontext-oauth",
  "lifecontext-sources",
+ "lifecontext-store",
  "rmcp",
  "rstest",
  "rustls",
@@ -2327,6 +2328,19 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "zeroize",
+]
+
+[[package]]
+name = "lifecontext-store"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "lifecontext-core",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "uuid",
 ]
 
 [[package]]

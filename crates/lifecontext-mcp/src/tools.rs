@@ -4,23 +4,8 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::{DateTime, SecondsFormat, Utc};
-use lifecontext_console::SourcesState;
 use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
-use lifecontext_core::domain::circles::{
-    self as circles_domain, AddItemMemberParams, CircleDetail, CircleDetailOptions,
-    LinkItemCircleParams, MoveItemSpaceParams, load_members_by_circle,
-};
-use lifecontext_core::domain::items::{
-    self as items_domain, ExpiringItemsQuery, ExpiringSearchFilter, GetItemParams, ItemLookup,
-    ItemSortOrder, SearchItemsQuery,
-};
-use lifecontext_core::domain::secrets::{self as secrets_domain, SecretLookup, UpsertSecretParams};
-use lifecontext_core::domain::{
-    ItemCircleRow, ItemMemberRow, MemberOrder, access_level_str, classify_file_storage,
-    load_active_file_meta, load_my_circles, load_whoami, lock_active_item_for_share,
-    require_vault_usage, resolve_file_size,
-};
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::{
     AuthUser, BlobRef, BlobStore, CapabilityStore, FileLinkInfo, FileStorageKind,
@@ -28,7 +13,8 @@ use lifecontext_core::types::{
 };
 use lifecontext_core::validated::{AuthScope, EffectiveScopes};
 use lifecontext_files::{
-    DirectUploadRequest, StoreRegistry, store_direct_upload, store_direct_upload_with_registry,
+    DirectUploadRequest, StoreRegistry, resolve_file_size, store_direct_upload,
+    store_direct_upload_with_registry,
 };
 use lifecontext_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
@@ -40,8 +26,22 @@ use lifecontext_sources::store::{
 use lifecontext_sources::{
     EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImapSearchRequest,
     ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest, ImportThreadMessageRef,
-    MAX_THREAD_IMPORT_MESSAGES, SourceDraft, SourceDraftStore, SourceSyncEngine, SyncAuditContext,
+    MAX_THREAD_IMPORT_MESSAGES, SourceDraft, SourcesHandle, SyncAuditContext,
     query_source_import_stats, validate_and_normalize_base_url,
+};
+use lifecontext_store::circles::{
+    self as circles_domain, AddItemMemberParams, CircleDetail, CircleDetailOptions,
+    LinkItemCircleParams, MoveItemSpaceParams, load_members_by_circle,
+};
+use lifecontext_store::items::{
+    self as items_domain, ExpiringItemsQuery, ExpiringSearchFilter, GetItemParams, ItemLookup,
+    ItemSortOrder, SearchItemsQuery,
+};
+use lifecontext_store::secrets::{self as secrets_domain, SecretLookup, UpsertSecretParams};
+use lifecontext_store::{
+    ItemCircleRow, ItemMemberRow, MemberOrder, access_level_str, classify_file_storage,
+    load_active_file_meta, load_my_circles, load_whoami, lock_active_item_for_share,
+    require_vault_usage,
 };
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::json;
@@ -82,7 +82,7 @@ pub struct ToolDeps {
     pub caps: Arc<dyn CapabilityStore>,
     pub blobs: Arc<dyn BlobStore>,
     pub registry: Option<Arc<StoreRegistry>>,
-    pub sources: Option<Arc<SourcesState>>,
+    pub sources: Option<SourcesHandle>,
 }
 
 fn json_success<T: serde::Serialize>(val: &T) -> Result<CallToolResult, AppError> {
@@ -386,9 +386,7 @@ pub async fn orient(
         })
         .await?;
 
-    if auth.scopes.has(AuthScope::SourcesRead)
-        && deps.sources.as_ref().is_some_and(|s| s.sources_enabled())
-    {
+    if auth.scopes.has(AuthScope::SourcesRead) && deps.sources.is_some() {
         let records = list_user_sources(deps.pools.main_pool(), auth.user_id).await?;
         let source_ids: Vec<Uuid> = records.iter().map(|s| s.id).collect();
         let mut stats_by_source = if source_ids.is_empty() {
@@ -721,7 +719,7 @@ pub async fn get_item(
     let body_truncated = (end_pos as i64) < i64::from(rec.body_total_chars);
     let next_body_offset = body_truncated.then_some(end_pos);
 
-    let map_link = |l: lifecontext_core::domain::items::ItemLinkDetailRow| ItemLinkEntry {
+    let map_link = |l: lifecontext_store::items::ItemLinkDetailRow| ItemLinkEntry {
         item_id: l.item_id,
         title: l.title,
         space: l.space,
@@ -2327,25 +2325,13 @@ pub async fn set_secret(
 // 11. Unified External Sources Tools
 // ============================================================================
 
-struct EnabledSources<'a> {
-    sync: &'a Arc<SourceSyncEngine>,
-    drafts: &'a Arc<SourceDraftStore>,
-}
-
-fn require_sources(deps: &ToolDeps) -> Result<EnabledSources<'_>, AppError> {
-    let state = deps.sources.as_ref().ok_or_else(|| {
+fn require_sources(deps: &ToolDeps) -> Result<&SourcesHandle, AppError> {
+    deps.sources.as_ref().ok_or_else(|| {
         AppError::tool(
             McpErrorCode::InvalidInput,
             "Data sources are not enabled on this server.",
         )
-    })?;
-    let (Some(sync), Some(drafts)) = (state.sync.as_ref(), state.drafts.as_ref()) else {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Data sources are not enabled on this server.",
-        ));
-    };
-    Ok(EnabledSources { sync, drafts })
+    })
 }
 
 fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {

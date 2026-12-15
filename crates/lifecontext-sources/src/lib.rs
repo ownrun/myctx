@@ -51,6 +51,6 @@ pub use sync::{
     ImportEmailThreadRequest, ImportPaperlessOutcome, ImportPaperlessRequest,
     ImportThreadMessageRef, MAX_THREAD_IMPORT_MESSAGES, PaperlessPreviewOutcome,
     PaperlessTriageOutcome, SearchEmailHit, SearchEmailsOutcome, SourceImportStats,
-    SourceImportedEmailSummary, SourceSyncEngine, SyncAuditContext, SyncOutcome,
+    SourceImportedEmailSummary, SourceSyncEngine, SourcesHandle, SyncAuditContext, SyncOutcome,
     query_source_import_stats,
 };

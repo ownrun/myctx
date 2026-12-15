@@ -30,7 +30,7 @@ use crate::files::StoreRegistry;
 use crate::files::routes::{self as file_routes, FilesState};
 use crate::mcp;
 use crate::oauth::{self, OAuthState};
-use crate::sources::{self, SourcesState};
+use crate::sources::{self, SourcesHandle, SourcesState};
 use crate::types::{BlobStore, CapabilityStore};
 
 const HEADER_REQUEST_ID: &str = "x-request-id";
@@ -115,13 +115,19 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let registry = files.registry.clone();
 
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
+    let mcp_sources = sources.as_ref().and_then(|s| {
+        Some(SourcesHandle {
+            sync: s.sync.clone()?,
+            drafts: s.drafts.clone()?,
+        })
+    });
     let mcp_service = mcp::streamable_http_service_with_registry(
         config.clone(),
         pools.clone(),
         caps,
         blobs.clone(),
         registry.clone(),
-        sources.clone(),
+        mcp_sources,
     )?;
     let mcp_cors = build_mcp_cors(&config)?;
 

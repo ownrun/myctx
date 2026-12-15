@@ -18,6 +18,7 @@ use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
 use crate::crypto::{ImapCredentials, PaperlessCredentials, SourceCipher};
+use crate::draft::SourceDraftStore;
 use crate::email::{
     AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, PreparedEmailItem,
     ThreadIdMember, compute_external_key, compute_external_key_from_message_id,
@@ -54,6 +55,13 @@ const FEED_CACHE_MAX_GLOBAL: usize = 64;
 const FEED_CACHE_MAX_PER_OWNER: usize = 16;
 const MAX_ATTACHMENT_INDICES: usize = 64;
 pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
+
+/// Runtime handle to enabled external source services (sync engine and setup draft store).
+#[derive(Clone)]
+pub struct SourcesHandle {
+    pub sync: Arc<SourceSyncEngine>,
+    pub drafts: Arc<SourceDraftStore>,
+}
 
 /// Caller attribution passed to `SourceSyncEngine` for `ingest.audit_log`.
 #[derive(Debug, Clone, Copy)]

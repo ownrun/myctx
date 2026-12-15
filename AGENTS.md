@@ -7,7 +7,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `crates/lifecontext/` - unified `lifecontext` binary (`lifecontext --help`), embedded role bootstrap (`sql/roles.sql`), and PG18 E2E tests (`tests/e2e_pg18.rs`).
 - `crates/lifecontext-core/` - config, DB pools (`with_user_tx`), audit, types, validated domain newtypes (also tested with `--no-default-features`).
 - `crates/lifecontext-mcp/` - Streamable HTTP `/mcp` protocol and MCP tool handlers (library-only; see [RFC 0004](docs/rfc/0004-mcp-tool-surface.md)).
-- `crates/lifecontext-{oauth,blobs,files,sources,console}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, and embedded Svelte Web Console (`crates/lifecontext-console/ui/`).
+- `crates/lifecontext-{oauth,blobs,files,sources,store,console}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and embedded Svelte Web Console (`crates/lifecontext-console/ui/`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
 - `tests/` - transactional SQL RLS/smoke suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
 - `docs/` - pure Markdown guides and design RFCs (`docs/rfc/`).

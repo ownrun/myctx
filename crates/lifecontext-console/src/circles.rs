@@ -7,19 +7,17 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use lifecontext_core::db::TxContext;
-use lifecontext_core::domain::circles::{
-    self as circles_domain, AddItemMemberParams, CircleDetail, CircleDetailOptions, ItemAclResult,
-    LinkItemCircleParams, MoveItemSpaceParams,
-};
-use lifecontext_core::domain::{
-    ItemCircleRow, ItemMemberRow, MemberOrder, format_opt_ts, format_ts,
-};
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::validated::{
     AuditReason, CircleName, EffectiveScopes, ShortDescription, SpaceName, UserId, Username,
 };
 use lifecontext_oauth::WebSessionUser;
 use lifecontext_sources::store::AUDIT_ACTOR_UI;
+use lifecontext_store::circles::{
+    self as circles_domain, AddItemMemberParams, CircleDetail, CircleDetailOptions, ItemAclResult,
+    LinkItemCircleParams, MoveItemSpaceParams,
+};
+use lifecontext_store::{ItemCircleRow, ItemMemberRow, MemberOrder, format_opt_ts, format_ts};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

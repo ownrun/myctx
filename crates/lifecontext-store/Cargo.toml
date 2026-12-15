@@ -1,0 +1,18 @@
+[package]
+name = "lifecontext-store"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "PostgreSQL RLS domain queries and mutations for items, circles, and vault secrets"
+
+[dependencies]
+anyhow = { workspace = true }
+chrono = { workspace = true }
+lifecontext-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

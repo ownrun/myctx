@@ -20,6 +20,7 @@ lifecontext-files = { workspace = true }
 lifecontext-mcp = { workspace = true }
 lifecontext-oauth = { workspace = true }
 lifecontext-sources = { workspace = true }
+lifecontext-store = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
 rustls = { workspace = true }

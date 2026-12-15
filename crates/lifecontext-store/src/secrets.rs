@@ -1,15 +1,13 @@
 use std::fmt;
 
 use chrono::{DateTime, Utc};
+use lifecontext_core::db::{DbPools, TxContext};
+use lifecontext_core::error::{AppError, McpErrorCode};
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::db::{DbPools, TxContext};
-use crate::domain::{
-    has_scope, lock_active_item_for_share, require_vault_usage, vault_secret_privileges,
-};
-use crate::error::{AppError, McpErrorCode};
+use crate::{has_scope, lock_active_item_for_share, require_vault_usage, vault_secret_privileges};
 
 /// Lookup key for revealing a vault secret.
 #[derive(Debug, Clone)]
