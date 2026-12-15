@@ -42,6 +42,10 @@ function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, '\n').split('\n');
 }
 
+function getInt(arr: Int32Array, index: number): number {
+  return arr[index] ?? 0;
+}
+
 function myersDiff(
   a: string[],
   b: string[],
@@ -60,10 +64,10 @@ function myersDiff(
     const next = v.slice();
     for (let k = -d; k <= d; k += 2) {
       let x: number;
-      if (k === -d || (k !== d && v[k - 1 + offset] < v[k + 1 + offset])) {
-        x = v[k + 1 + offset];
+      if (k === -d || (k !== d && getInt(v, k - 1 + offset) < getInt(v, k + 1 + offset))) {
+        x = getInt(v, k + 1 + offset);
       } else {
-        x = v[k - 1 + offset] + 1;
+        x = getInt(v, k - 1 + offset) + 1;
       }
       let y = x - k;
       while (x < n && y < m && a[x] === b[y]) {
@@ -78,17 +82,19 @@ function myersDiff(
         let by = m;
         for (let step = d; step > 0; step--) {
           const prevV = trace[step];
+          if (!prevV) break;
           const curK = bx - by;
           let prevK: number;
           if (
             curK === -step ||
-            (curK !== step && prevV[curK - 1 + offset] < prevV[curK + 1 + offset])
+            (curK !== step &&
+              getInt(prevV, curK - 1 + offset) < getInt(prevV, curK + 1 + offset))
           ) {
             prevK = curK + 1;
           } else {
             prevK = curK - 1;
           }
-          const prevX = prevV[prevK + offset];
+          const prevX = getInt(prevV, prevK + offset);
           const prevY = prevX - prevK;
 
           while (bx > prevX && by > prevY) {
@@ -126,20 +132,23 @@ function collapseUnchanged(lines: DiffLine[]): DiffRenderItem[] {
   const total = lines.length;
 
   while (i < total) {
-    if (lines[i].kind !== 'context') {
-      out.push({ kind: 'line', line: lines[i] });
+    const curLine = lines[i];
+    if (!curLine) break;
+    if (curLine.kind !== 'context') {
+      out.push({ kind: 'line', line: curLine });
       i++;
       continue;
     }
 
     const runStart = i;
-    while (i < total && lines[i].kind === 'context') i++;
+    while (i < total && lines[i]?.kind === 'context') i++;
     const runEnd = i;
     const runLen = runEnd - runStart;
 
     if (runLen < COLLAPSE_MIN_RUN) {
       for (let j = runStart; j < runEnd; j++) {
-        out.push({ kind: 'line', line: lines[j] });
+        const line = lines[j];
+        if (line) out.push({ kind: 'line', line });
       }
       continue;
     }
@@ -153,13 +162,15 @@ function collapseUnchanged(lines: DiffLine[]): DiffRenderItem[] {
 
     if (hiddenEnd - hiddenStart < 3) {
       for (let j = runStart; j < runEnd; j++) {
-        out.push({ kind: 'line', line: lines[j] });
+        const line = lines[j];
+        if (line) out.push({ kind: 'line', line });
       }
       continue;
     }
 
     for (let j = runStart; j < hiddenStart; j++) {
-      out.push({ kind: 'line', line: lines[j] });
+      const line = lines[j];
+      if (line) out.push({ kind: 'line', line });
     }
     out.push({
       kind: 'collapsed',
@@ -167,7 +178,8 @@ function collapseUnchanged(lines: DiffLine[]): DiffRenderItem[] {
       lines: lines.slice(hiddenStart, hiddenEnd),
     });
     for (let j = hiddenEnd; j < runEnd; j++) {
-      out.push({ kind: 'line', line: lines[j] });
+      const line = lines[j];
+      if (line) out.push({ kind: 'line', line });
     }
   }
 
@@ -216,7 +228,7 @@ export function computeLineDiff(oldText: string, newText: string): LineDiffResul
       kind: 'context',
       oldLine: i + 1,
       newLine: i + 1,
-      text: oldLines[i],
+      text: oldLines[i] ?? '',
     });
   }
 
@@ -232,7 +244,7 @@ export function computeLineDiff(oldText: string, newText: string): LineDiffResul
             kind: 'context',
             oldLine: oi + 1,
             newLine: ni + 1,
-            text: oldLines[oi],
+            text: oldLines[oi] ?? '',
           });
           oi++;
           ni++;
@@ -241,7 +253,7 @@ export function computeLineDiff(oldText: string, newText: string): LineDiffResul
             kind: 'del',
             oldLine: oi + 1,
             newLine: null,
-            text: oldLines[oi],
+            text: oldLines[oi] ?? '',
           });
           oi++;
           removed++;
@@ -250,7 +262,7 @@ export function computeLineDiff(oldText: string, newText: string): LineDiffResul
             kind: 'add',
             oldLine: null,
             newLine: ni + 1,
-            text: newLines[ni],
+            text: newLines[ni] ?? '',
           });
           ni++;
           added++;
@@ -263,7 +275,7 @@ export function computeLineDiff(oldText: string, newText: string): LineDiffResul
           kind: 'del',
           oldLine: oi + 1,
           newLine: null,
-          text: midOld[i],
+          text: midOld[i] ?? '',
         });
         oi++;
         removed++;
@@ -273,7 +285,7 @@ export function computeLineDiff(oldText: string, newText: string): LineDiffResul
           kind: 'add',
           oldLine: null,
           newLine: ni + 1,
-          text: midNew[i],
+          text: midNew[i] ?? '',
         });
         ni++;
         added++;
@@ -286,7 +298,7 @@ export function computeLineDiff(oldText: string, newText: string): LineDiffResul
       kind: 'context',
       oldLine: oi + 1,
       newLine: ni + 1,
-      text: oldLines[oi],
+      text: oldLines[oi] ?? '',
     });
     oi++;
     ni++;

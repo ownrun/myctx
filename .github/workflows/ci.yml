@@ -275,12 +275,13 @@ jobs:
           cache: npm
           cache-dependency-path: crates/lifecontext-console/ui/package-lock.json
 
-      - name: Check and build Console UI
+      - name: Check, test, and build Console UI
         working-directory: crates/lifecontext-console/ui
         run: |
           set -euo pipefail
           npm ci
           npm run check
+          npm test
           npm run build
 
       - name: Verify committed UI dist matches build output

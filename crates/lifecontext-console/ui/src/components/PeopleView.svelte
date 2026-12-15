@@ -230,10 +230,10 @@
   function formatPersonSummary(person: AdminUserView): string {
     const parts: string[] = [];
     const idCount = person.identities.length;
+    const id0 = person.identities[0];
     if (idCount === 0) {
       parts.push('No linked identity');
-    } else if (idCount === 1) {
-      const id0 = person.identities[0];
+    } else if (idCount === 1 && id0) {
       parts.push(id0.email ? id0.email : '1 linked identity');
     } else {
       parts.push(`${idCount} linked identities`);

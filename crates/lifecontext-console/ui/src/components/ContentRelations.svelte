@@ -4,11 +4,13 @@
   import {
     formatRelationLabel,
     formatRelativePast,
+    isLinkRelation,
+    LinkRelation,
     type ConfirmModalState,
+    type ContentItemLink,
     type ContentItemSummary,
     type ContentItemsResponse,
     type ContentRelationsResponse,
-    type ExplicitItemLink,
     type RelatedItemSummary,
   } from '../types';
 
@@ -47,11 +49,27 @@
     onRequestConfirm,
   }: Props = $props();
 
-  const RELATION_OPTIONS: Array<{ value: string; label: string; hint: string }> = [
-    { value: 'related_to', label: 'related to', hint: 'General association between documents' },
-    { value: 'part_of', label: 'part of', hint: 'This document belongs to a parent dossier or trip' },
-    { value: 'evidence_for', label: 'evidence for', hint: 'Supports a claim, application, or filing' },
-    { value: 'supersedes', label: 'supersedes', hint: 'Replaces an older physical or legal document' },
+  const RELATION_OPTIONS: Array<{ value: LinkRelation; label: string; hint: string }> = [
+    {
+      value: LinkRelation.RelatedTo,
+      label: 'related to',
+      hint: 'General association between documents',
+    },
+    {
+      value: LinkRelation.PartOf,
+      label: 'part of',
+      hint: 'This document belongs to a parent dossier or trip',
+    },
+    {
+      value: LinkRelation.EvidenceFor,
+      label: 'evidence for',
+      hint: 'Supports a claim, application, or filing',
+    },
+    {
+      value: LinkRelation.Supersedes,
+      label: 'supersedes',
+      hint: 'Replaces an older physical or legal document',
+    },
   ];
 
   // Inline "+ Link document" form state
@@ -61,7 +79,7 @@
   let searching = $state(false);
   let searchError = $state<string | null>(null);
   let selectedTarget = $state<ContentItemSummary | null>(null);
-  let relation = $state('related_to');
+  let relation = $state<LinkRelation>(LinkRelation.RelatedTo);
   let note = $state('');
   let submitting = $state(false);
   let submitError = $state<string | null>(null);
@@ -127,7 +145,7 @@
     searching = false;
     searchError = null;
     selectedTarget = null;
-    relation = 'related_to';
+    relation = LinkRelation.RelatedTo;
     note = '';
     submitting = false;
     submitError = null;
@@ -203,7 +221,7 @@
     }
   }
 
-  function requestUnlink(link: ExplicitItemLink) {
+  function requestUnlink(link: ContentItemLink) {
     if (!canEditLinks || link.direction !== 'outgoing') return;
     const key = `${link.direction}:${link.relation}:${link.item.id}`;
     onRequestConfirm({
@@ -435,7 +453,9 @@
               align="left"
               options={relationMenuOptions}
               disabled={submitting}
-              onSelect={(val) => (relation = val)}
+              onSelect={(val) => {
+                if (isLinkRelation(val)) relation = val;
+              }}
             />
 
             <input

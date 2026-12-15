@@ -1,4 +1,4 @@
-import { buildPermalink, parsePermalink } from './permalink';
+import { buildPermalink, parsePermalink } from './permalink.ts';
 
 export type InlineNode =
   | { kind: 'text'; value: string }
@@ -243,11 +243,12 @@ export function parseInlines(
       pushText(out, src.slice(i));
       break;
     }
-    const ch = src[i];
+    const ch = src.charAt(i);
+    const nextCh = src.charAt(i + 1);
 
     // Backslash escape for Markdown punctuation
-    if (ch === '\\' && i + 1 < len && '\\`*_{}[]()#+-.!|~>'.includes(src[i + 1])) {
-      pushText(out, src[i + 1]);
+    if (ch === '\\' && i + 1 < len && '\\`*_{}[]()#+-.!|~>'.includes(nextCh)) {
+      pushText(out, nextCh);
       i += 2;
       continue;
     }
@@ -391,7 +392,7 @@ export function parseInlines(
       (ch === '*' && !scan.noCloseStar) ||
       (ch === '_' &&
         !scan.noCloseUnder &&
-        (i === 0 || !/[A-Za-z0-9]/.test(src[i - 1])))
+        (i === 0 || !/[A-Za-z0-9]/.test(src.charAt(i - 1))))
     ) {
       const nextChar = src[i + 1];
       if (nextChar && nextChar !== ' ' && nextChar !== ch) {
@@ -406,7 +407,7 @@ export function parseInlines(
           if (
             src[end] === ch &&
             src[end - 1] !== ' ' &&
-            (ch === '*' || end + 1 >= len || !/[A-Za-z0-9]/.test(src[end + 1]))
+            (ch === '*' || end + 1 >= len || !/[A-Za-z0-9]/.test(src.charAt(end + 1)))
           ) {
             break;
           }
@@ -434,11 +435,11 @@ export function parseInlines(
       (ch === 'h' || ch === 'H') &&
       (src.slice(i, i + 8).toLowerCase() === 'https://' ||
         src.slice(i, i + 7).toLowerCase() === 'http://') &&
-      (i === 0 || /[\s([{"']/.test(src[i - 1]))
+      (i === 0 || /[\s([{"']/.test(src.charAt(i - 1)))
     ) {
       let end = i;
-      while (end < len && !/[\s<>\]"']/.test(src[end])) end++;
-      while (end > i && /[.,;:!?)}\]]/.test(src[end - 1])) end--;
+      while (end < len && !/[\s<>\]"']/.test(src.charAt(end))) end++;
+      while (end > i && /[.,;:!?)}\]]/.test(src.charAt(end - 1))) end--;
       const candidate = src.slice(i, end);
       const safeLink = sanitizeLink(candidate);
       if (safeLink) {
@@ -489,7 +490,7 @@ function matchHeading(line: string): { level: 1 | 2 | 3 | 4 | 5 | 6; text: strin
 function matchFence(line: string): { marker: string; lang: string } | null {
   const t = line.trimStart();
   if (t.startsWith('```') || t.startsWith('~~~')) {
-    const ch = t[0];
+    const ch = t.charAt(0);
     let n = 3;
     while (n < t.length && t[n] === ch) n++;
     const lang = t.slice(n).trim().split(/\s+/)[0] ?? '';
@@ -513,7 +514,12 @@ function matchListLine(
     return { indent, ordered: false, content: rest.slice(2) };
   }
   let digits = 0;
-  while (digits < rest.length && digits < 6 && rest[digits] >= '0' && rest[digits] <= '9') {
+  while (
+    digits < rest.length &&
+    digits < 6 &&
+    rest.charAt(digits) >= '0' &&
+    rest.charAt(digits) <= '9'
+  ) {
     digits++;
   }
   if (
@@ -534,14 +540,15 @@ function splitTableRow(line: string): string[] {
   const cells: string[] = [];
   let cur = '';
   for (let i = 0; i < t.length; i++) {
-    if (t[i] === '\\' && t[i + 1] === '|') {
+    const ch = t.charAt(i);
+    if (ch === '\\' && t[i + 1] === '|') {
       cur += '|';
       i++;
-    } else if (t[i] === '|') {
+    } else if (ch === '|') {
       cells.push(cur.trim());
       cur = '';
     } else {
-      cur += t[i];
+      cur += ch;
     }
   }
   cells.push(cur.trim());
@@ -557,17 +564,14 @@ function isTableSeparator(line: string): boolean {
 
 function isBlockStarter(lines: string[], idx: number): boolean {
   const line = lines[idx];
-  if (!line.trim()) return true;
+  if (line === undefined || !line.trim()) return true;
   if (matchFence(line)) return true;
   if (matchHeading(line)) return true;
   if (isHorizontalRule(line)) return true;
   if (line.trimStart().startsWith('>')) return true;
   if (matchListLine(line)) return true;
-  if (
-    line.includes('|') &&
-    idx + 1 < lines.length &&
-    isTableSeparator(lines[idx + 1])
-  ) {
+  const nextLine = lines[idx + 1];
+  if (line.includes('|') && nextLine !== undefined && isTableSeparator(nextLine)) {
     return true;
   }
   return false;
@@ -589,6 +593,7 @@ function parseBlocks(
 
   while (i < n) {
     const line = lines[i];
+    if (line === undefined) break;
 
     // Blank line
     if (!line.trim()) {
@@ -600,17 +605,19 @@ function parseBlocks(
     const fence = matchFence(line);
     if (fence) {
       const codeLines: string[] = [];
+      const fenceChar = fence.marker.charAt(0);
       i++;
       while (i < n) {
-        const curTrim = lines[i].trim();
+        const curLine = lines[i] ?? '';
+        const curTrim = curLine.trim();
         if (
           curTrim.startsWith(fence.marker) &&
-          curTrim.replaceAll(fence.marker[0], '').trim() === ''
+          curTrim.replaceAll(fenceChar, '').trim() === ''
         ) {
           i++;
           break;
         }
-        codeLines.push(lines[i]);
+        codeLines.push(curLine);
         i++;
       }
       blocks.push({ kind: 'code', lang: fence.lang, code: codeLines.join('\n') });
@@ -644,14 +651,17 @@ function parseBlocks(
     }
 
     // Pipe table
-    if (line.includes('|') && i + 1 < n && isTableSeparator(lines[i + 1])) {
+    const nextTableLine = lines[i + 1];
+    if (line.includes('|') && nextTableLine !== undefined && isTableSeparator(nextTableLine)) {
       const headerCells = splitTableRow(line);
       const colCount = headerCells.length;
       const headers = headerCells.map((c) => parseInlines(c));
       const rows: InlineNode[][][] = [];
       i += 2;
-      while (i < n && lines[i].trim() && lines[i].includes('|')) {
-        const rawRow = splitTableRow(lines[i]);
+      while (i < n) {
+        const rowLine = lines[i];
+        if (rowLine === undefined || !rowLine.trim() || !rowLine.includes('|')) break;
+        const rawRow = splitTableRow(rowLine);
         const normalized: InlineNode[][] = [];
         for (let c = 0; c < colCount; c++) {
           normalized.push(parseInlines(rawRow[c] ?? ''));
@@ -666,8 +676,10 @@ function parseBlocks(
     // Blockquote
     if (line.trimStart().startsWith('>')) {
       const quoteLines: string[] = [];
-      while (i < n && lines[i].trimStart().startsWith('>')) {
-        const stripped = lines[i].trimStart().slice(1);
+      while (i < n) {
+        const qLine = lines[i];
+        if (qLine === undefined || !qLine.trimStart().startsWith('>')) break;
+        const stripped = qLine.trimStart().slice(1);
         quoteLines.push(stripped.startsWith(' ') ? stripped.slice(1) : stripped);
         i++;
       }
@@ -693,7 +705,9 @@ function parseBlocks(
       const items: ListItemNode[] = [];
 
       while (i < n) {
-        const cur = matchListLine(lines[i]);
+        const curLine = lines[i];
+        if (curLine === undefined) break;
+        const cur = matchListLine(curLine);
         if (!cur || cur.indent !== baseIndent || cur.ordered !== ordered) break;
 
         const textParts = [cur.content];
@@ -702,9 +716,11 @@ function parseBlocks(
 
         while (i < n) {
           const nextLine = lines[i];
+          if (nextLine === undefined) break;
           if (!nextLine.trim()) {
-            if (i + 1 < n) {
-              const afterBlank = matchListLine(lines[i + 1]);
+            const afterLine = lines[i + 1];
+            if (afterLine !== undefined) {
+              const afterBlank = matchListLine(afterLine);
               if (afterBlank && afterBlank.indent >= baseIndent) {
                 i++;
                 break;
@@ -747,7 +763,7 @@ function parseBlocks(
     const paraLines: string[] = [line.trim()];
     i++;
     while (i < n && !isBlockStarter(lines, i)) {
-      paraLines.push(lines[i].trim());
+      paraLines.push((lines[i] ?? '').trim());
       i++;
     }
     blocks.push({

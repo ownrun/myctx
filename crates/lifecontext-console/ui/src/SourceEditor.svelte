@@ -5,6 +5,8 @@
     PRESETS,
     detectPreset,
     detectPresetFromEmail,
+    isSyncMode,
+    isTlsMode,
     parseCsvList,
     parseRulesTextToRows,
     serializeRuleRows,
@@ -265,7 +267,8 @@
 
   const activePresetHint = $derived(
     PRESETS.find((p) => p.id === selectedPreset)?.hint ??
-      PRESETS[PRESETS.length - 1].hint,
+      PRESETS[PRESETS.length - 1]?.hint ??
+      '',
   );
 
   const serverSummary = $derived(
@@ -665,7 +668,9 @@
                 align="left"
                 options={tlsModeOptions}
                 disabled={saving}
-                onSelect={(val) => handleTlsChange(val as TlsMode)}
+                onSelect={(val) => {
+                  if (isTlsMode(val)) handleTlsChange(val);
+                }}
               />
             </div>
           </div>
@@ -842,7 +847,9 @@
               align="left"
               options={syncModeOptions}
               disabled={saving}
-              onSelect={(val) => (formSyncMode = val as SyncMode)}
+              onSelect={(val) => {
+                if (isSyncMode(val)) formSyncMode = val;
+              }}
             />
             {#if formSyncMode === 'manual'}
               <span class="hint">

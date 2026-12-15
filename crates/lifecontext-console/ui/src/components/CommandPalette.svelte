@@ -485,7 +485,7 @@
         {/if}
 
         {#each entries as entry, idx (entry.key)}
-          {@const showHeader = idx === 0 || entries[idx - 1].section !== entry.section}
+          {@const showHeader = idx === 0 || entries[idx - 1]?.section !== entry.section}
           {#if showHeader}
             <div class="palette-section-label">{sectionHeading(entry.section)}</div>
           {/if}

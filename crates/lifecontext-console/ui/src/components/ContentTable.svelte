@@ -5,6 +5,8 @@
   import {
     cleanBrowseSnippet,
     formatRelativePast,
+    isContentOriginFilter,
+    isContentSort,
     isEmailItem,
     type ContentBulkArchiveResponse,
     type ContentItemSummary,
@@ -382,7 +384,8 @@
     } else if (val === 'status:archived') {
       onSelectStatus('archived');
     } else if (val.startsWith('origin:')) {
-      onOriginChange(val.slice('origin:'.length) as ContentOriginFilter);
+      const origin = val.slice('origin:'.length);
+      if (isContentOriginFilter(origin)) onOriginChange(origin);
     } else if (val.startsWith('tag:')) {
       onAddTag(val.slice('tag:'.length));
     }
@@ -699,7 +702,9 @@
             options={sortMenuOptions}
             variant="secondary"
             align="left"
-            onSelect={(val) => onSortChange(val as ContentSort)}
+            onSelect={(val) => {
+              if (isContentSort(val)) onSortChange(val);
+            }}
           />
 
           {#if hasSelectableItems || selectMode}

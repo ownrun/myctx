@@ -3,6 +3,8 @@
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
   import {
     ApiError,
+    isAclRole,
+    isCircleLinkAccess,
     type AclRole,
     type CircleLinkAccess,
     type CircleView,
@@ -666,7 +668,9 @@
                   align="right"
                   options={memberRoleOptions(direct.role)}
                   disabled={busy}
-                  onSelect={(val) => handleMemberRoleChange(direct, val as AclRole)}
+                  onSelect={(val) => {
+                    if (isAclRole(val)) handleMemberRoleChange(direct, val);
+                  }}
                 />
               {:else}
                 <span class="role-static">{row.effectiveRole}</span>
@@ -737,7 +741,9 @@
           align="right"
           options={memberRoleOptions(addMemberRole)}
           disabled={busy}
-          onSelect={(val) => (addMemberRole = val as AclRole)}
+          onSelect={(val) => {
+            if (isAclRole(val)) addMemberRole = val;
+          }}
         />
 
         <button
@@ -786,8 +792,11 @@
                   align="right"
                   options={circleAccessOptions(c.access)}
                   disabled={busy}
-                  onSelect={(val) =>
-                    void executeUpdateCircleAccess(c.circle, val as CircleLinkAccess)}
+                  onSelect={(val) => {
+                    if (isCircleLinkAccess(val)) {
+                      void executeUpdateCircleAccess(c.circle, val);
+                    }
+                  }}
                 />
                 <button
                   type="button"
@@ -844,7 +853,9 @@
           align="right"
           options={circleAccessOptions(addCircleAccess)}
           disabled={busy}
-          onSelect={(val) => (addCircleAccess = val as CircleLinkAccess)}
+          onSelect={(val) => {
+            if (isCircleLinkAccess(val)) addCircleAccess = val;
+          }}
         />
 
         <button

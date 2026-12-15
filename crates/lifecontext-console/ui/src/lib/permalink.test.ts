@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import {
+  AuditFilter,
+  ConsoleTab,
+  ContentOriginFilter,
+  ContentSort,
+  FeedStatusFilter,
+  HistoryViewMode,
+  ReaderSubTab,
+} from '../types.ts';
+import {
+  buildLoginReturnTo,
+  buildPermalink,
+  defaultPermalinkState,
+  parsePermalink,
+} from './permalink.ts';
+
+const SAMPLE_UUID = '0194f0a0-1111-7222-8333-444455556666';
+const SECOND_UUID = '0194f0a0-aaaa-7bbb-8ccc-ddddeeeeffff';
+
+describe('parsePermalink and buildPermalink', () => {
+  it('returns default state for empty query and serializes to root path', () => {
+    const state = parsePermalink('');
+    assert.deepEqual(state, defaultPermalinkState());
+    assert.equal(buildPermalink(state), '/');
+  });
+
+  it('roundtrips items filters, sorting, and document history comparison', () => {
+    const url = buildPermalink({
+      ...defaultPermalinkState(),
+      tab: ConsoleTab.Items,
+      space: 'family',
+      tags: ['passport', 'travel'],
+      q: 'renewal',
+      origin: ContentOriginFilter.Email,
+      src: '0194f0a01111',
+      archived: true,
+      sort: ContentSort.Updated,
+      item: SAMPLE_UUID,
+      view: ReaderSubTab.History,
+      hmode: HistoryViewMode.Compare,
+      v: 4,
+      cmp: 2,
+    });
+
+    const parsed = parsePermalink(url.slice(1));
+    assert.equal(parsed.tab, ConsoleTab.Items);
+    assert.equal(parsed.space, 'family');
+    assert.deepEqual(parsed.tags, ['passport', 'travel']);
+    assert.equal(parsed.q, 'renewal');
+    assert.equal(parsed.origin, ContentOriginFilter.Email);
+    assert.equal(parsed.src, '0194f0a01111');
+    assert.equal(parsed.archived, true);
+    assert.equal(parsed.sort, ContentSort.Updated);
+    assert.equal(parsed.item, SAMPLE_UUID);
+    assert.equal(parsed.view, ReaderSubTab.History);
+    assert.equal(parsed.hmode, HistoryViewMode.Compare);
+    assert.equal(parsed.v, 4);
+    assert.equal(parsed.cmp, 2);
+    assert.equal(buildPermalink(parsed), url);
+  });
+
+  it('omits cmp in snapshot history mode and drops expiring when q is set', () => {
+    const url = buildPermalink({
+      ...defaultPermalinkState(),
+      q: 'lease',
+      expiring: true,
+      item: SAMPLE_UUID,
+      view: ReaderSubTab.History,
+      hmode: HistoryViewMode.Snapshot,
+      v: 3,
+      cmp: 1,
+    });
+    assert.equal(
+      url,
+      `/?q=lease&item=${SAMPLE_UUID}&view=history&hmode=snapshot&v=3`,
+    );
+  });
+
+  it('roundtrips feed, circles, people, sources, ai, activity, auth, and draft tabs', () => {
+    const feedUrl = buildPermalink({
+      ...defaultPermalinkState(),
+      tab: ConsoleTab.Feed,
+      source: SAMPLE_UUID,
+      feedStatus: FeedStatusFilter.Imported,
+      q: 'invoice',
+      link: SECOND_UUID,
+    });
+    const feedParsed = parsePermalink(feedUrl.slice(1));
+    assert.equal(feedParsed.tab, ConsoleTab.Feed);
+    assert.equal(feedParsed.source, SAMPLE_UUID);
+    assert.equal(feedParsed.feedStatus, FeedStatusFilter.Imported);
+    assert.equal(feedParsed.q, 'invoice');
+    assert.equal(feedParsed.link, SECOND_UUID);
+
+    const circleUrl = buildPermalink({
+      ...defaultPermalinkState(),
+      tab: ConsoleTab.Circles,
+      circle: 'family-home',
+    });
+    assert.equal(parsePermalink(circleUrl.slice(1)).circle, 'family-home');
+
+    const personUrl = buildPermalink({
+      ...defaultPermalinkState(),
+      tab: ConsoleTab.People,
+      person: 'alice_1',
+    });
+    assert.equal(parsePermalink(personUrl.slice(1)).person, 'alice_1');
+
+    const sourceUrl = buildPermalink({
+      ...defaultPermalinkState(),
+      tab: ConsoleTab.Sources,
+      source: 'new',
+    });
+    assert.equal(parsePermalink(sourceUrl.slice(1)).source, 'new');
+
+    assert.equal(
+      buildPermalink({ ...defaultPermalinkState(), tab: ConsoleTab.Ai }),
+      '/?tab=ai',
+    );
+    assert.equal(
+      buildPermalink({ ...defaultPermalinkState(), tab: ConsoleTab.Auth }),
+      '/?tab=auth',
+    );
+
+    const actUrl = buildPermalink({
+      ...defaultPermalinkState(),
+      tab: ConsoleTab.Activity,
+      audit: AuditFilter.Errors,
+    });
+    assert.equal(actUrl, '/?tab=activity&audit=errors');
+    assert.equal(parsePermalink(actUrl.slice(1)).audit, AuditFilter.Errors);
+
+    const draftUrl = buildPermalink({
+      ...defaultPermalinkState(),
+      draft: 'tok_abc123',
+    });
+    assert.equal(draftUrl, '/?draft=tok_abc123');
+    assert.equal(parsePermalink(draftUrl.slice(1)).draft, 'tok_abc123');
+  });
+
+  it('supports legacy aliases and fails safe on invalid enum or malformed parameters', () => {
+    const legacyAudit = parsePermalink('?tab=auth&audit=failed');
+    assert.equal(legacyAudit.tab, ConsoleTab.Activity);
+    assert.equal(legacyAudit.audit, AuditFilter.Errors);
+
+    const legacyLinks = parsePermalink(`?tab=overview&item=${SAMPLE_UUID}&view=links&mode=focus`);
+    assert.equal(legacyLinks.tab, ConsoleTab.Items);
+    assert.equal(legacyLinks.view, ReaderSubTab.Relations);
+    assert.equal(legacyLinks.mode, 'focus');
+
+    const invalid = parsePermalink(
+      '?tab=nonexistent&sort=bogus&origin=sms&status=deleted&view=admin&hmode=raw' +
+        '&audit=unknown&item=not-a-uuid&v=0&cmp=999999&src=xyz&circle=BAD!&person=BAD-SLUG' +
+        '&tags=a,b,c,d,e,f,g,h,i,j,k,a',
+    );
+    assert.equal(invalid.tab, ConsoleTab.Items);
+    assert.equal(invalid.sort, ContentSort.Default);
+    assert.equal(invalid.origin, ContentOriginFilter.All);
+    assert.equal(invalid.feedStatus, FeedStatusFilter.New);
+    assert.equal(invalid.view, ReaderSubTab.Read);
+    assert.equal(invalid.hmode, HistoryViewMode.Compare);
+    assert.equal(invalid.audit, AuditFilter.All);
+    assert.equal(invalid.item, null);
+    assert.equal(invalid.v, null);
+    assert.equal(invalid.cmp, null);
+    assert.equal(invalid.src, '');
+    assert.equal(invalid.circle, null);
+    assert.equal(invalid.person, null);
+    assert.deepEqual(invalid.tags, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']);
+  });
+
+  it('builds safe login return_to paths without flash params or oversized queries', () => {
+    assert.equal(buildLoginReturnTo(''), '/');
+    assert.equal(buildLoginReturnTo('?err=denied&msg=hi'), '/');
+    assert.equal(
+      buildLoginReturnTo(`?tab=items&item=${SAMPLE_UUID}&err=expired`),
+      `/?tab=items&item=${SAMPLE_UUID}`,
+    );
+    assert.equal(buildLoginReturnTo(`?q=${'x'.repeat(1200)}`), '/');
+  });
+});

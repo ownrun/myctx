@@ -1,12 +1,19 @@
-import type {
+import {
+  assertNever,
   AuditFilter,
   ConsoleTab,
   ContentOriginFilter,
   ContentSort,
   FeedStatusFilter,
   HistoryViewMode,
+  isConsoleTab,
+  isContentOriginFilter,
+  isContentSort,
+  isFeedStatusFilter,
+  isHistoryViewMode,
+  isReaderSubTab,
   ReaderSubTab,
-} from '../types';
+} from '../types.ts';
 
 export interface PermalinkState {
   tab: ConsoleTab;
@@ -44,14 +51,6 @@ const MAX_SPACE_LEN = 64;
 const MAX_VERSION = 100_000;
 const MAX_RETURN_TO_LEN = 1024;
 
-const VALID_SORTS = new Set<string>([
-  'updated',
-  'created',
-  'title',
-  'expiring',
-  'version',
-]);
-
 function parsePositiveInt(raw: string | null): number | null {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -69,43 +68,42 @@ function parseUuid(raw: string | null): string | null {
 
 function parseAudit(raw: string | null): AuditFilter {
   const norm = (raw ?? '').trim().toLowerCase();
-  if (norm === 'auth') return 'auth';
-  if (norm === 'sources' || norm === 'source' || norm === 'sync') return 'sources';
-  if (norm === 'errors' || norm === 'failed') return 'errors';
-  return 'all';
+  if (norm === AuditFilter.Auth) return AuditFilter.Auth;
+  if (norm === AuditFilter.Sources || norm === 'source' || norm === 'sync') {
+    return AuditFilter.Sources;
+  }
+  if (norm === AuditFilter.Errors || norm === 'failed') return AuditFilter.Errors;
+  return AuditFilter.All;
 }
 
 function parseFeedStatus(raw: string | null): FeedStatusFilter {
   const norm = (raw ?? '').trim().toLowerCase();
-  if (norm === 'imported' || norm === 'dismissed' || norm === 'all') {
-    return norm;
-  }
-  return 'new';
+  return isFeedStatusFilter(norm) ? norm : FeedStatusFilter.New;
 }
 
 export function defaultPermalinkState(): PermalinkState {
   return {
-    tab: 'items',
+    tab: ConsoleTab.Items,
     space: '',
     tags: [],
     q: '',
-    origin: '',
+    origin: ContentOriginFilter.All,
     src: '',
     expiring: false,
     archived: false,
-    sort: '',
+    sort: ContentSort.Default,
     item: null,
     mode: 'split',
-    view: 'read',
+    view: ReaderSubTab.Read,
     v: null,
     cmp: null,
-    hmode: 'compare',
+    hmode: HistoryViewMode.Compare,
     source: null,
     circle: null,
     person: null,
-    feedStatus: 'new',
+    feedStatus: FeedStatusFilter.New,
     link: null,
-    audit: 'all',
+    audit: AuditFilter.All,
     draft: null,
   };
 }
@@ -115,19 +113,10 @@ export function parsePermalink(search: string): PermalinkState {
   const state = defaultPermalinkState();
 
   const rawTab = (params.get('tab') ?? '').trim().toLowerCase();
-  if (
-    rawTab === 'sources' ||
-    rawTab === 'auth' ||
-    rawTab === 'ai' ||
-    rawTab === 'activity' ||
-    rawTab === 'items' ||
-    rawTab === 'feed' ||
-    rawTab === 'circles' ||
-    rawTab === 'people'
-  ) {
+  if (isConsoleTab(rawTab)) {
     state.tab = rawTab;
   } else if (rawTab === 'overview') {
-    state.tab = 'items';
+    state.tab = ConsoleTab.Items;
   }
 
   const rawDraft = params.get('draft')?.trim() || null;
@@ -161,7 +150,7 @@ export function parsePermalink(search: string): PermalinkState {
   }
 
   const rawOrigin = (params.get('origin') ?? '').trim().toLowerCase();
-  if (rawOrigin === 'email' || rawOrigin === 'note') {
+  if (rawOrigin && isContentOriginFilter(rawOrigin)) {
     state.origin = rawOrigin;
   }
 
@@ -174,8 +163,8 @@ export function parsePermalink(search: string): PermalinkState {
   state.archived = params.get('archived') === '1';
 
   const rawSort = (params.get('sort') ?? '').trim().toLowerCase();
-  if (VALID_SORTS.has(rawSort)) {
-    state.sort = rawSort as ContentSort;
+  if (rawSort && isContentSort(rawSort)) {
+    state.sort = rawSort;
   }
 
   state.item = parseUuid(params.get('item'));
@@ -188,13 +177,8 @@ export function parsePermalink(search: string): PermalinkState {
 
   const rawView = (params.get('view') ?? '').trim().toLowerCase();
   if (rawView === 'links') {
-    state.view = 'relations';
-  } else if (
-    rawView === 'secret' ||
-    rawView === 'history' ||
-    rawView === 'relations' ||
-    rawView === 'access'
-  ) {
+    state.view = ReaderSubTab.Relations;
+  } else if (isReaderSubTab(rawView)) {
     state.view = rawView;
   }
 
@@ -202,8 +186,8 @@ export function parsePermalink(search: string): PermalinkState {
   state.cmp = parsePositiveInt(params.get('cmp'));
 
   const rawHmode = (params.get('hmode') ?? '').trim().toLowerCase();
-  if (rawHmode === 'snapshot') {
-    state.hmode = 'snapshot';
+  if (isHistoryViewMode(rawHmode)) {
+    state.hmode = rawHmode;
   }
 
   const rawSource = (params.get('source') ?? '').trim().toLowerCase();
@@ -229,8 +213,8 @@ export function parsePermalink(search: string): PermalinkState {
   state.audit = parseAudit(rawAuditParam);
 
   // Auto-route legacy ?tab=auth&audit=... deep links straight to Activity & Keys
-  if (rawTab === 'auth' && rawAuditParam !== null && rawAuditParam.trim().length > 0) {
-    state.tab = 'activity';
+  if (rawTab === ConsoleTab.Auth && rawAuditParam !== null && rawAuditParam.trim().length > 0) {
+    state.tab = ConsoleTab.Activity;
   }
 
   // Any document or collection filter/sort param without explicit non-items tab opens the items workspace
@@ -245,7 +229,7 @@ export function parsePermalink(search: string): PermalinkState {
     state.archived ||
     state.sort.length > 0;
   if (!rawTab && hasContentParams) {
-    state.tab = 'items';
+    state.tab = ConsoleTab.Items;
   }
 
   return state;
@@ -259,90 +243,92 @@ export function buildPermalink(state: PermalinkState): string {
     return `/?${params.toString()}`;
   }
 
-  if (state.tab === 'feed') {
-    params.set('tab', 'feed');
-    if (state.source && state.source !== 'new') {
-      params.set('source', state.source);
-    }
-    if (state.feedStatus !== 'new') {
-      params.set('status', state.feedStatus);
-    }
-    const q = state.q.trim().slice(0, MAX_QUERY_LEN);
-    if (q) params.set('q', q);
-    if (state.link) params.set('link', state.link);
-    return `/?${params.toString()}`;
-  }
-
-  if (state.tab === 'circles') {
-    params.set('tab', 'circles');
-    if (state.circle && (state.circle === 'new' || CIRCLE_SLUG_RE.test(state.circle))) {
-      params.set('circle', state.circle);
-    }
-    return `/?${params.toString()}`;
-  }
-
-  if (state.tab === 'people') {
-    params.set('tab', 'people');
-    if (state.person && (state.person === 'new' || PERSON_SLUG_RE.test(state.person))) {
-      params.set('person', state.person);
-    }
-    return `/?${params.toString()}`;
-  }
-
-  if (state.tab === 'sources') {
-    params.set('tab', 'sources');
-    if (state.source) {
-      params.set('source', state.source);
-    }
-    return `/?${params.toString()}`;
-  }
-
-  if (state.tab === 'ai') {
-    params.set('tab', 'ai');
-    return `/?${params.toString()}`;
-  }
-
-  if (state.tab === 'activity') {
-    params.set('tab', 'activity');
-    if (state.audit !== 'all') {
-      params.set('audit', state.audit);
-    }
-    return `/?${params.toString()}`;
-  }
-
-  if (state.tab === 'auth') {
-    params.set('tab', 'auth');
-    return `/?${params.toString()}`;
-  }
-
-  // Items tab (Collection Table or Document Page)
-  if (state.space) params.set('space', state.space);
-  if (state.tags.length > 0) params.set('tags', state.tags.slice(0, MAX_TAGS).join(','));
-  const q = state.q.trim().slice(0, MAX_QUERY_LEN);
-  if (q) params.set('q', q);
-  if (state.origin) params.set('origin', state.origin);
-  if (state.src && HEX_PREFIX_RE.test(state.src)) {
-    params.set('src', state.src.toLowerCase());
-  }
-  if (state.expiring && !q) params.set('expiring', '1');
-  if (state.archived) params.set('archived', '1');
-  if (state.sort) params.set('sort', state.sort);
-
-  if (state.item) {
-    params.set('item', state.item);
-    if (state.view !== 'read') params.set('view', state.view);
-
-    if (state.view === 'history') {
-      if (state.hmode === 'snapshot') params.set('hmode', 'snapshot');
-      if (state.v !== null) params.set('v', String(state.v));
-      if (state.hmode === 'compare' && state.cmp !== null) {
-        params.set('cmp', String(state.cmp));
+  switch (state.tab) {
+    case ConsoleTab.Feed: {
+      params.set('tab', ConsoleTab.Feed);
+      if (state.source && state.source !== 'new') {
+        params.set('source', state.source);
       }
+      if (state.feedStatus !== FeedStatusFilter.New) {
+        params.set('status', state.feedStatus);
+      }
+      const q = state.q.trim().slice(0, MAX_QUERY_LEN);
+      if (q) params.set('q', q);
+      if (state.link) params.set('link', state.link);
+      return `/?${params.toString()}`;
     }
-  }
 
-  const qs = params.toString();
-  return qs ? `/?${qs}` : '/';
+    case ConsoleTab.Circles:
+      params.set('tab', ConsoleTab.Circles);
+      if (state.circle && (state.circle === 'new' || CIRCLE_SLUG_RE.test(state.circle))) {
+        params.set('circle', state.circle);
+      }
+      return `/?${params.toString()}`;
+
+    case ConsoleTab.People:
+      params.set('tab', ConsoleTab.People);
+      if (state.person && (state.person === 'new' || PERSON_SLUG_RE.test(state.person))) {
+        params.set('person', state.person);
+      }
+      return `/?${params.toString()}`;
+
+    case ConsoleTab.Sources:
+      params.set('tab', ConsoleTab.Sources);
+      if (state.source) {
+        params.set('source', state.source);
+      }
+      return `/?${params.toString()}`;
+
+    case ConsoleTab.Ai:
+      params.set('tab', ConsoleTab.Ai);
+      return `/?${params.toString()}`;
+
+    case ConsoleTab.Activity:
+      params.set('tab', ConsoleTab.Activity);
+      if (state.audit !== AuditFilter.All) {
+        params.set('audit', state.audit);
+      }
+      return `/?${params.toString()}`;
+
+    case ConsoleTab.Auth:
+      params.set('tab', ConsoleTab.Auth);
+      return `/?${params.toString()}`;
+
+    case ConsoleTab.Items: {
+      if (state.space) params.set('space', state.space);
+      if (state.tags.length > 0) params.set('tags', state.tags.slice(0, MAX_TAGS).join(','));
+      const q = state.q.trim().slice(0, MAX_QUERY_LEN);
+      if (q) params.set('q', q);
+      if (state.origin) params.set('origin', state.origin);
+      if (state.src && HEX_PREFIX_RE.test(state.src)) {
+        params.set('src', state.src.toLowerCase());
+      }
+      if (state.expiring && !q) params.set('expiring', '1');
+      if (state.archived) params.set('archived', '1');
+      if (state.sort) params.set('sort', state.sort);
+
+      if (state.item) {
+        params.set('item', state.item);
+        if (state.view !== ReaderSubTab.Read) params.set('view', state.view);
+
+        if (state.view === ReaderSubTab.History) {
+          if (state.hmode === HistoryViewMode.Snapshot) {
+            params.set('hmode', HistoryViewMode.Snapshot);
+          }
+          if (state.v !== null) params.set('v', String(state.v));
+          if (state.hmode === HistoryViewMode.Compare && state.cmp !== null) {
+            params.set('cmp', String(state.cmp));
+          }
+        }
+      }
+
+      const qs = params.toString();
+      return qs ? `/?${qs}` : '/';
+    }
+
+    default:
+      return assertNever(state.tab, 'Unhandled console tab');
+  }
 }
 
 export function buildLoginReturnTo(search: string): string {

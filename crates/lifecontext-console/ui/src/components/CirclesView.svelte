@@ -2,6 +2,7 @@
   import Icon from '../Icon.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
   import {
+    isAclRole,
     type AclRole,
     type CircleEnvelope,
     type CircleMemberView,
@@ -645,7 +646,9 @@
                   align="right"
                   options={roleOptionsFor(m.role)}
                   disabled={busyMember !== null}
-                  onSelect={(val) => handleRoleChange(m, val as AclRole)}
+                  onSelect={(val) => {
+                    if (isAclRole(val)) handleRoleChange(m, val);
+                  }}
                 />
               {:else}
                 <span class="role-static">{m.role}</span>
@@ -703,7 +706,9 @@
               align="right"
               options={roleOptionsFor(inviteRole)}
               disabled={inviting}
-              onSelect={(val) => (inviteRole = val as AclRole)}
+              onSelect={(val) => {
+                if (isAclRole(val)) inviteRole = val;
+              }}
             />
 
             <button

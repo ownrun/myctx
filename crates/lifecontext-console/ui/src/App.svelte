@@ -1121,8 +1121,8 @@
   }
 
   function handlePopTraversal() {
-    if (traversalStack.length === 0) return;
     const prev = traversalStack[traversalStack.length - 1];
+    if (!prev) return;
     traversalStack = traversalStack.slice(0, -1);
     resetReaderLocalForNewItem();
     void openContentItem(prev.id);
@@ -2699,7 +2699,7 @@
             <a class="btn btn-primary btn-block" href={loginHref}>
               <Icon name="key" size="sm" />
               <span>
-                Sign in with {authProviders[0].display_name.trim() || oidcDisplayName.trim() || 'SSO'}
+                Sign in with {authProviders[0]?.display_name.trim() || oidcDisplayName.trim() || 'SSO'}
               </span>
             </a>
           {:else}

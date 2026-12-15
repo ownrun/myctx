@@ -1,23 +1,214 @@
-export type SourceKind = 'imap' | 'paperless';
-export type TlsMode = 'implicit' | 'starttls';
-export type SyncMode = 'manual' | 'auto';
-export type ItemAccessLevel = 'owner' | 'write' | 'read';
-export type AclRole = 'owner' | 'write' | 'read';
-export type CircleLinkAccess = 'write' | 'read';
-export type SettingsTab = 'auth' | 'ai' | 'sources' | 'circles' | 'people' | 'activity';
-export type ConsoleTab = 'items' | 'feed' | SettingsTab;
-export type FeedStatusFilter = 'new' | 'imported' | 'dismissed' | 'all';
-export type AuditFilter = 'all' | 'auth' | 'sources' | 'errors';
-export type PresetId = 'gmail' | 'fastmail' | 'icloud' | 'custom';
-export type BusyKind = 'sync' | 'test' | 'toggle' | 'delete';
-export type ContentMode = 'browse' | 'search' | 'expiring';
-export type ContentOriginFilter = '' | 'email' | 'note';
-export type ContentSort = '' | 'updated' | 'created' | 'title' | 'expiring' | 'version';
-export type ReaderSubTab = 'read' | 'secret' | 'history' | 'relations' | 'access';
-export type HistoryViewMode = 'compare' | 'snapshot';
-export type AttachmentPreviewKind = 'image' | 'pdf' | 'text' | null;
-export type RelatedItemKind = 'predecessor' | 'reference' | 'shared_tags';
-export type RelatedItemDirection = 'outgoing' | 'incoming';
+export const SourceKind = {
+  Imap: 'imap',
+  Paperless: 'paperless',
+} as const;
+export type SourceKind = (typeof SourceKind)[keyof typeof SourceKind];
+
+export const TlsMode = {
+  Implicit: 'implicit',
+  Starttls: 'starttls',
+} as const;
+export type TlsMode = (typeof TlsMode)[keyof typeof TlsMode];
+
+export const SyncMode = {
+  Manual: 'manual',
+  Auto: 'auto',
+} as const;
+export type SyncMode = (typeof SyncMode)[keyof typeof SyncMode];
+
+export const AclRole = {
+  Owner: 'owner',
+  Write: 'write',
+  Read: 'read',
+} as const;
+export type AclRole = (typeof AclRole)[keyof typeof AclRole];
+export type ItemAccessLevel = AclRole;
+
+export const CircleLinkAccess = {
+  Write: 'write',
+  Read: 'read',
+} as const;
+export type CircleLinkAccess = (typeof CircleLinkAccess)[keyof typeof CircleLinkAccess];
+
+export const LinkRelation = {
+  RelatedTo: 'related_to',
+  PartOf: 'part_of',
+  EvidenceFor: 'evidence_for',
+  Supersedes: 'supersedes',
+} as const;
+export type LinkRelation = (typeof LinkRelation)[keyof typeof LinkRelation];
+
+export const SettingsTab = {
+  Auth: 'auth',
+  Ai: 'ai',
+  Sources: 'sources',
+  Circles: 'circles',
+  People: 'people',
+  Activity: 'activity',
+} as const;
+export type SettingsTab = (typeof SettingsTab)[keyof typeof SettingsTab];
+
+export const ConsoleTab = {
+  Items: 'items',
+  Feed: 'feed',
+  ...SettingsTab,
+} as const;
+export type ConsoleTab = (typeof ConsoleTab)[keyof typeof ConsoleTab];
+
+export const FeedStatusFilter = {
+  New: 'new',
+  Imported: 'imported',
+  Dismissed: 'dismissed',
+  All: 'all',
+} as const;
+export type FeedStatusFilter = (typeof FeedStatusFilter)[keyof typeof FeedStatusFilter];
+
+export const AuditFilter = {
+  All: 'all',
+  Auth: 'auth',
+  Sources: 'sources',
+  Errors: 'errors',
+} as const;
+export type AuditFilter = (typeof AuditFilter)[keyof typeof AuditFilter];
+
+export const PresetId = {
+  Gmail: 'gmail',
+  Fastmail: 'fastmail',
+  Icloud: 'icloud',
+  Custom: 'custom',
+} as const;
+export type PresetId = (typeof PresetId)[keyof typeof PresetId];
+
+export const BusyKind = {
+  Sync: 'sync',
+  Test: 'test',
+  Toggle: 'toggle',
+  Delete: 'delete',
+} as const;
+export type BusyKind = (typeof BusyKind)[keyof typeof BusyKind];
+
+export const ContentMode = {
+  Browse: 'browse',
+  Search: 'search',
+  Expiring: 'expiring',
+} as const;
+export type ContentMode = (typeof ContentMode)[keyof typeof ContentMode];
+
+export const ContentOriginFilter = {
+  All: '',
+  Email: 'email',
+  Note: 'note',
+} as const;
+export type ContentOriginFilter = (typeof ContentOriginFilter)[keyof typeof ContentOriginFilter];
+
+export const ContentSort = {
+  Default: '',
+  Updated: 'updated',
+  Created: 'created',
+  Title: 'title',
+  Expiring: 'expiring',
+  Version: 'version',
+} as const;
+export type ContentSort = (typeof ContentSort)[keyof typeof ContentSort];
+
+export const ContentMatchType = {
+  Filter: 'filter',
+  TitleFts: 'title+fts',
+  Fts: 'fts',
+  Title: 'title',
+  Partial: 'partial',
+  Fuzzy: 'fuzzy',
+} as const;
+export type ContentMatchType = (typeof ContentMatchType)[keyof typeof ContentMatchType];
+
+export const ReaderSubTab = {
+  Read: 'read',
+  Secret: 'secret',
+  History: 'history',
+  Relations: 'relations',
+  Access: 'access',
+} as const;
+export type ReaderSubTab = (typeof ReaderSubTab)[keyof typeof ReaderSubTab];
+
+export const HistoryViewMode = {
+  Compare: 'compare',
+  Snapshot: 'snapshot',
+} as const;
+export type HistoryViewMode = (typeof HistoryViewMode)[keyof typeof HistoryViewMode];
+
+export const AttachmentPreviewType = {
+  Image: 'image',
+  Pdf: 'pdf',
+  Text: 'text',
+} as const;
+export type AttachmentPreviewType =
+  (typeof AttachmentPreviewType)[keyof typeof AttachmentPreviewType];
+export type AttachmentPreviewKind = AttachmentPreviewType | null;
+
+export const RelatedItemKind = {
+  Predecessor: 'predecessor',
+  Reference: 'reference',
+  SharedTags: 'shared_tags',
+} as const;
+export type RelatedItemKind = (typeof RelatedItemKind)[keyof typeof RelatedItemKind];
+
+export const RelatedItemDirection = {
+  Outgoing: 'outgoing',
+  Incoming: 'incoming',
+} as const;
+export type RelatedItemDirection =
+  (typeof RelatedItemDirection)[keyof typeof RelatedItemDirection];
+
+export const EmailImportStatus = {
+  New: 'new',
+  Imported: 'imported',
+  Archived: 'archived',
+  Dismissed: 'dismissed',
+} as const;
+export type EmailImportStatus = (typeof EmailImportStatus)[keyof typeof EmailImportStatus];
+
+export const ImportEmailOutcomeKind = {
+  Created: 'created',
+  Existing: 'existing',
+  ArchivedSkip: 'archived_skip',
+} as const;
+export type ImportEmailOutcomeKind =
+  (typeof ImportEmailOutcomeKind)[keyof typeof ImportEmailOutcomeKind];
+
+function createEnumGuard<const T extends Record<string, string>>(
+  enumObj: T,
+): (value: unknown) => value is T[keyof T] {
+  const valid = new Set<string>(Object.values(enumObj));
+  return (value: unknown): value is T[keyof T] =>
+    typeof value === 'string' && valid.has(value);
+}
+
+export const isSourceKind = createEnumGuard(SourceKind);
+export const isTlsMode = createEnumGuard(TlsMode);
+export const isSyncMode = createEnumGuard(SyncMode);
+export const isAclRole = createEnumGuard(AclRole);
+export const isCircleLinkAccess = createEnumGuard(CircleLinkAccess);
+export const isLinkRelation = createEnumGuard(LinkRelation);
+export const isSettingsTab = createEnumGuard(SettingsTab);
+export const isConsoleTab = createEnumGuard(ConsoleTab);
+export const isFeedStatusFilter = createEnumGuard(FeedStatusFilter);
+export const isAuditFilter = createEnumGuard(AuditFilter);
+export const isPresetId = createEnumGuard(PresetId);
+export const isBusyKind = createEnumGuard(BusyKind);
+export const isContentMode = createEnumGuard(ContentMode);
+export const isContentOriginFilter = createEnumGuard(ContentOriginFilter);
+export const isContentSort = createEnumGuard(ContentSort);
+export const isContentMatchType = createEnumGuard(ContentMatchType);
+export const isReaderSubTab = createEnumGuard(ReaderSubTab);
+export const isHistoryViewMode = createEnumGuard(HistoryViewMode);
+export const isRelatedItemKind = createEnumGuard(RelatedItemKind);
+export const isRelatedItemDirection = createEnumGuard(RelatedItemDirection);
+export const isEmailImportStatus = createEnumGuard(EmailImportStatus);
+export const isImportEmailOutcomeKind = createEnumGuard(ImportEmailOutcomeKind);
+
+export function assertNever(value: never, context = 'Unexpected value'): never {
+  throw new Error(`${context}: ${String(value)}`);
+}
 
 export interface TraversalCrumb {
   id: string;
@@ -32,7 +223,7 @@ export interface ContentSpaceStat {
 
 export interface ContentCircleSummary {
   circle: string;
-  role: string;
+  role: AclRole;
   auto_co_own: boolean;
   description: string | null;
   member_count: number;
@@ -79,12 +270,12 @@ export interface ContentItemSummary {
   has_secret: boolean;
   my_access?: ItemAccessLevel;
   score: number | null;
-  match_type: string | null;
+  match_type: ContentMatchType | null;
 }
 
 export interface ContentItemsResponse {
   mode: ContentMode;
-  sort?: string;
+  sort?: ContentSort | 'relevance';
   items: ContentItemSummary[];
   related_tags?: ContentTagStat[];
   has_more: boolean;
@@ -233,9 +424,6 @@ export interface ContentBulkArchiveResponse {
   already_archived_ids: string[];
   skipped_ids: string[];
 }
-
-export type EmailImportStatus = 'new' | 'imported' | 'archived' | 'dismissed';
-export type ImportEmailOutcomeKind = 'created' | 'existing' | 'archived_skip';
 
 export interface EmailFeedHit extends SearchEmailHit {
   kind?: SourceKind;
@@ -459,13 +647,13 @@ export interface ContentVersionDetail {
 
 export interface ContentAccessMember {
   member: string;
-  role: string;
+  role: AclRole;
   from_version: number;
 }
 
 export interface ContentAccessCircle {
   circle: string;
-  access: string;
+  access: CircleLinkAccess;
   from_version: number;
 }
 
@@ -493,8 +681,8 @@ export interface ContentItemLinkTarget {
 }
 
 export interface ContentItemLink {
-  direction: 'outgoing' | 'incoming';
-  relation: string;
+  direction: RelatedItemDirection;
+  relation: LinkRelation | (string & {});
   note: string;
   created_by: string;
   created_at: string;
@@ -518,7 +706,7 @@ export interface SourceDefaults {
 
 export interface Source {
   id: string;
-  kind?: SourceKind | string;
+  kind?: SourceKind;
   name: string;
   host: string;
   port: number;
@@ -620,7 +808,7 @@ export interface PaperlessSourcePayload {
 export type SourcePayload = ImapSourcePayload | PaperlessSourcePayload;
 
 export function getSourceKind(src: { kind?: string | null }): SourceKind {
-  return src.kind === 'paperless' ? 'paperless' : 'imap';
+  return src.kind === SourceKind.Paperless ? SourceKind.Paperless : SourceKind.Imap;
 }
 
 export interface SourceDraft {
@@ -781,42 +969,42 @@ export interface ProviderPreset {
 
 export const PRESETS: ProviderPreset[] = [
   {
-    id: 'gmail',
+    id: PresetId.Gmail,
     label: 'Gmail / Workspace',
     caption: 'imap.gmail.com',
     host: 'imap.gmail.com',
     port: 993,
-    tls_mode: 'implicit',
+    tls_mode: TlsMode.Implicit,
     suggestedName: 'Personal Gmail',
     hint: 'Gmail requires a 16-character App Password (Google Account -> Security -> App passwords).',
   },
   {
-    id: 'fastmail',
+    id: PresetId.Fastmail,
     label: 'Fastmail',
     caption: 'imap.fastmail.com',
     host: 'imap.fastmail.com',
     port: 993,
-    tls_mode: 'implicit',
+    tls_mode: TlsMode.Implicit,
     suggestedName: 'Fastmail',
     hint: 'Create an IMAP App Password in Fastmail Settings -> Privacy & Security -> Third-party apps.',
   },
   {
-    id: 'icloud',
+    id: PresetId.Icloud,
     label: 'iCloud',
     caption: 'imap.mail.me.com',
     host: 'imap.mail.me.com',
     port: 993,
-    tls_mode: 'implicit',
+    tls_mode: TlsMode.Implicit,
     suggestedName: 'iCloud Mail',
     hint: 'Generate an App-Specific Password at account.apple.com -> Sign-In and Security.',
   },
   {
-    id: 'custom',
+    id: PresetId.Custom,
     label: 'Custom IMAP',
     caption: 'Any IMAP server',
     host: '',
     port: 993,
-    tls_mode: 'implicit',
+    tls_mode: TlsMode.Implicit,
     suggestedName: '',
     hint: 'Use your IMAP password or an app-specific password if 2FA is enabled.',
   },
@@ -834,9 +1022,9 @@ export function detectPresetFromEmail(email: string): PresetId | null {
   const at = email.lastIndexOf('@');
   if (at < 0) return null;
   const domain = email.slice(at + 1).trim().toLowerCase();
-  if (domain === 'gmail.com' || domain === 'googlemail.com') return 'gmail';
-  if (domain === 'icloud.com' || domain === 'me.com' || domain === 'mac.com') return 'icloud';
-  if (domain === 'fastmail.com' || domain === 'fastmail.fm') return 'fastmail';
+  if (domain === 'gmail.com' || domain === 'googlemail.com') return PresetId.Gmail;
+  if (domain === 'icloud.com' || domain === 'me.com' || domain === 'mac.com') return PresetId.Icloud;
+  if (domain === 'fastmail.com' || domain === 'fastmail.fm') return PresetId.Fastmail;
   return null;
 }
 
@@ -1010,9 +1198,9 @@ export function parseCsvList(raw: string, lowercase: boolean): string[] {
 export function detectPreset(host: string): PresetId {
   const normalized = host.trim().toLowerCase();
   const matched = PRESETS.find(
-    (p) => p.id !== 'custom' && p.host === normalized,
+    (p) => p.id !== PresetId.Custom && p.host === normalized,
   );
-  return matched ? matched.id : 'custom';
+  return matched ? matched.id : PresetId.Custom;
 }
 
 export function shortId(val: string | null, len = 12): string {
@@ -1021,8 +1209,18 @@ export function shortId(val: string | null, len = 12): string {
 }
 
 export function formatKindLabel(kind?: string): string {
-  const normalized = (kind ?? 'imap').trim().toLowerCase();
-  if (!normalized || normalized === 'imap') return 'IMAP';
+  const normalized = (kind ?? SourceKind.Imap).trim().toLowerCase();
+  if (!normalized) return 'IMAP';
+  if (isSourceKind(normalized)) {
+    switch (normalized) {
+      case SourceKind.Imap:
+        return 'IMAP';
+      case SourceKind.Paperless:
+        return 'PAPERLESS';
+      default:
+        return assertNever(normalized, 'Unhandled source kind');
+    }
+  }
   return normalized.replace(/_/g, ' ').toUpperCase();
 }
 
@@ -1053,36 +1251,43 @@ export function formatRelativeFuture(iso: string): string {
 }
 
 export function formatSourceSubtitle(src: Source): string {
-  if (getSourceKind(src) === 'paperless') {
-    let hostLabel = src.base_url || '';
-    try {
-      if (hostLabel) hostLabel = new URL(hostLabel).host || hostLabel;
-    } catch {
-      // keep raw label
+  const kind = getSourceKind(src);
+  switch (kind) {
+    case SourceKind.Paperless: {
+      let hostLabel = src.base_url || '';
+      try {
+        if (hostLabel) hostLabel = new URL(hostLabel).host || hostLabel;
+      } catch {
+        // keep raw label
+      }
+      if (!src.enabled) {
+        return hostLabel ? `${hostLabel} \u00B7 Paused` : 'Paperless-ngx \u00B7 Paused';
+      }
+      const storage = src.save_pdf ? 'PDF copy' : 'Reference only';
+      const syncPart = src.last_sync_at
+        ? `Synced ${formatRelativePast(src.last_sync_at)}`
+        : storage;
+      return hostLabel ? `${hostLabel} \u00B7 ${syncPart}` : syncPart;
     }
-    if (!src.enabled) {
-      return hostLabel ? `${hostLabel} \u00B7 Paused` : 'Paperless-ngx \u00B7 Paused';
+    case SourceKind.Imap: {
+      const folders =
+        src.folders.length <= 2
+          ? src.folders.join(', ')
+          : `${src.folders.slice(0, 2).join(', ')} +${src.folders.length - 2}`;
+      if (!src.enabled) {
+        return `${src.username} \u00B7 ${folders} \u00B7 Paused`;
+      }
+      if (src.sync_mode !== SyncMode.Auto) {
+        return `${src.username} \u00B7 Triage in Feed`;
+      }
+      const syncPart = src.last_sync_at
+        ? `Synced ${formatRelativePast(src.last_sync_at)}`
+        : 'Auto-import pending';
+      return `${src.username} \u00B7 ${folders} \u00B7 ${syncPart}`;
     }
-    const storage = src.save_pdf ? 'PDF copy' : 'Reference only';
-    const syncPart = src.last_sync_at
-      ? `Synced ${formatRelativePast(src.last_sync_at)}`
-      : storage;
-    return hostLabel ? `${hostLabel} \u00B7 ${syncPart}` : syncPart;
+    default:
+      return assertNever(kind, 'Unhandled source kind');
   }
-  const folders =
-    src.folders.length <= 2
-      ? src.folders.join(', ')
-      : `${src.folders.slice(0, 2).join(', ')} +${src.folders.length - 2}`;
-  if (!src.enabled) {
-    return `${src.username} \u00B7 ${folders} \u00B7 Paused`;
-  }
-  if (src.sync_mode !== 'auto') {
-    return `${src.username} \u00B7 Triage in Feed`;
-  }
-  const syncPart = src.last_sync_at
-    ? `Synced ${formatRelativePast(src.last_sync_at)}`
-    : 'Auto-import pending';
-  return `${src.username} \u00B7 ${folders} \u00B7 ${syncPart}`;
 }
 
 export function isAuditError(entry: AuditLogEntry): boolean {
@@ -1268,8 +1473,9 @@ export function resolveItemSource(
   }
   if (item.body) {
     const m = /\*\*Source-ID:\*\*\s*`([0-9a-fA-F-]{36})`/.exec(item.body);
-    if (m) {
-      const found = sources.find((s) => s.id.toLowerCase() === m[1].toLowerCase());
+    const matchedId = m?.[1];
+    if (matchedId) {
+      const found = sources.find((s) => s.id.toLowerCase() === matchedId.toLowerCase());
       if (found) return found;
     }
   }

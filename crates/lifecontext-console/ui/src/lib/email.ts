@@ -78,19 +78,21 @@ export function extractEmailEnvelope(
   const isEmailKey = externalKey?.startsWith('email:') ?? false;
 
   let idx = 0;
-  while (idx < lines.length && lines[idx].trim() === '') idx++;
+  while (idx < lines.length && (lines[idx] ?? '').trim() === '') idx++;
 
   // Skip optional auto-generated lead line ("Email from ... - ...") when followed by metadata bullets
   let leadEnd = idx;
-  if (idx < lines.length && !matchMetaLine(lines[idx])) {
-    const firstLine = lines[idx].trim();
+  const leadCandidate = lines[idx];
+  if (leadCandidate !== undefined && !matchMetaLine(leadCandidate)) {
+    const firstLine = leadCandidate.trim();
     const looksAutoLead =
       firstLine.startsWith('Email from ') ||
       (isEmailKey && firstLine.length <= 240);
     if (looksAutoLead) {
       let probe = idx + 1;
-      while (probe < lines.length && lines[probe].trim() === '') probe++;
-      if (probe < lines.length && matchMetaLine(lines[probe])) {
+      while (probe < lines.length && (lines[probe] ?? '').trim() === '') probe++;
+      const probedLine = lines[probe];
+      if (probedLine !== undefined && matchMetaLine(probedLine)) {
         leadEnd = probe;
       }
     }
@@ -102,7 +104,9 @@ export function extractEmailEnvelope(
   let matchedCount = 0;
 
   while (cursor < lines.length) {
-    const m = matchMetaLine(lines[cursor]);
+    const curLine = lines[cursor];
+    if (curLine === undefined) break;
+    const m = matchMetaLine(curLine);
     if (!m) break;
     fields.set(m.key, m.value);
     matchedCount++;
@@ -115,10 +119,11 @@ export function extractEmailEnvelope(
   }
 
   // Consume trailing blank lines and optional "---" rule separating envelope from message body
-  while (cursor < lines.length && lines[cursor].trim() === '') cursor++;
-  if (cursor < lines.length && /^-{3,}$/.test(lines[cursor].trim())) {
+  while (cursor < lines.length && (lines[cursor] ?? '').trim() === '') cursor++;
+  const sepLine = lines[cursor];
+  if (sepLine !== undefined && /^-{3,}$/.test(sepLine.trim())) {
     cursor++;
-    while (cursor < lines.length && lines[cursor].trim() === '') cursor++;
+    while (cursor < lines.length && (lines[cursor] ?? '').trim() === '') cursor++;
   }
 
   let source: string | null = null;
@@ -130,8 +135,8 @@ export function extractEmailEnvelope(
   if (rawSource) {
     const m = /^(.*?)\s*\(`([^`]+)`\)\s*$/.exec(rawSource);
     if (m) {
-      source = m[1].trim() || null;
-      if (!folder) folder = m[2].trim() || null;
+      source = (m[1] ?? '').trim() || null;
+      if (!folder) folder = (m[2] ?? '').trim() || null;
     } else {
       source = stripTicks(rawSource) || null;
     }
@@ -155,9 +160,10 @@ export function extractEmailEnvelope(
 
   // Preserve custom intro line if it wasn't the auto-generated "Email from ..." header
   const remaining = lines.slice(cursor).join('\n').trimStart();
+  const leadTrimmed = (leadCandidate ?? '').trim();
   const keptLead =
-    leadEnd > idx && !lines[idx].trim().startsWith('Email from ')
-      ? `${lines[idx].trim()}\n\n${remaining}`.trim()
+    leadEnd > idx && !leadTrimmed.startsWith('Email from ')
+      ? `${leadTrimmed}\n\n${remaining}`.trim()
       : remaining;
 
   return { envelope, body: keptLead };

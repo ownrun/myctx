@@ -138,23 +138,22 @@
         const enabledIndices = options
           .map((o, i) => (o.disabled ? -1 : i))
           .filter((i) => i !== -1);
-        if (enabledIndices.length === 0) return;
+        const firstEnabled = enabledIndices[0];
+        const lastEnabled = enabledIndices[enabledIndices.length - 1];
+        if (firstEnabled === undefined || lastEnabled === undefined) return;
         if (event.key === 'Home') {
-          focusIdx = enabledIndices[0];
+          focusIdx = firstEnabled;
           return;
         }
         if (event.key === 'End') {
-          focusIdx = enabledIndices[enabledIndices.length - 1];
+          focusIdx = lastEnabled;
           return;
         }
         const pos = enabledIndices.indexOf(focusIdx);
         if (event.key === 'ArrowDown') {
-          focusIdx = enabledIndices[(pos + 1) % enabledIndices.length];
+          focusIdx = enabledIndices[(pos + 1) % enabledIndices.length] ?? firstEnabled;
         } else {
-          focusIdx =
-            pos <= 0
-              ? enabledIndices[enabledIndices.length - 1]
-              : enabledIndices[pos - 1];
+          focusIdx = pos <= 0 ? lastEnabled : (enabledIndices[pos - 1] ?? lastEnabled);
         }
       } else if ((event.key === 'Enter' || event.key === ' ') && focusIdx >= 0) {
         const chosen = options[focusIdx];
@@ -245,7 +244,7 @@
           <div class="menu-sheet-list">
             {#each options as opt, i (opt.value)}
               {@const showGroup =
-                opt.group && (i === 0 || options[i - 1].group !== opt.group)}
+                opt.group && (i === 0 || options[i - 1]?.group !== opt.group)}
               {#if showGroup}
                 <div class="menu-group-label {i > 0 ? 'menu-group-label-spaced' : ''}">
                   {opt.group}
@@ -297,7 +296,7 @@
       >
         {#each options as opt, i (opt.value)}
           {@const showGroup =
-            opt.group && (i === 0 || options[i - 1].group !== opt.group)}
+            opt.group && (i === 0 || options[i - 1]?.group !== opt.group)}
           {#if showGroup}
             <div class="menu-group-label {i > 0 ? 'menu-group-label-spaced' : ''}">
               {opt.group}

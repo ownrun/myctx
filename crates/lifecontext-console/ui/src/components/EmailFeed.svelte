@@ -10,6 +10,7 @@
     formatRelationLabel,
     formatRelativePast,
     getSourceKind,
+    isFeedStatusFilter,
     parseCsvList,
     type ContentItemSummary,
     type ContentItemsResponse,
@@ -794,8 +795,9 @@
     const inVisible =
       selectedKey !== null &&
       visibleMessages.some((m) => hitKey(m) === selectedKey);
-    if (!inVisible) {
-      void selectFeedHit(visibleMessages[0]);
+    const firstVisible = visibleMessages[0];
+    if (!inVisible && firstVisible) {
+      void selectFeedHit(firstVisible);
     }
   });
 
@@ -928,8 +930,9 @@
     let totalNew = 0;
     if (scopedSourceId === null) {
       for (const s of resSources) {
-        if (s.ok && nextBySource[s.source_id] !== undefined) {
-          totalNew += nextBySource[s.source_id];
+        const count = nextBySource[s.source_id];
+        if (s.ok && count !== undefined) {
+          totalNew += count;
         }
       }
     } else {
@@ -2133,9 +2136,11 @@
     let lastSpace = effectiveImportSpace || targetSpace || '';
     try {
       for (let i = 0; i < hits.length; i++) {
+        const hit = hits[i];
+        if (!hit) continue;
         batchProgress = `Importing ${i + 1} of ${hits.length}...`;
         try {
-          const res = await importHit(hits[i], {
+          const res = await importHit(hit, {
             useCustomFields: false,
             usePreviewAttachments: false,
             advanceInReader: false,
@@ -2180,6 +2185,7 @@
       for (let i = 0; i < hits.length; i++) {
         batchProgress = `Skipping ${i + 1} of ${hits.length}...`;
         const hit = hits[i];
+        if (!hit) continue;
         try {
           const entries = await dismissHitEntries(hit);
           if (entries.length > 0) {
@@ -2220,7 +2226,8 @@
     if (val === 'action:keyword') {
       openKeywordFilter();
     } else if (val.startsWith('status:')) {
-      onStatusChange(val.slice('status:'.length) as FeedStatusFilter);
+      const status = val.slice('status:'.length);
+      if (isFeedStatusFilter(status)) onStatusChange(status);
     } else if (val.startsWith('folder:')) {
       selectedFolder = val.slice('folder:'.length);
     } else if (val === 'attach:toggle') {

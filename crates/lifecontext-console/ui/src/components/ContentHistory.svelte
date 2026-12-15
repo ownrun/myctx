@@ -77,13 +77,15 @@
       const sorted = [...res.versions].sort((a, b) => b.version - a.version);
       const validSet = new Set(sorted.map((v) => v.version));
 
-      if (sorted.length >= 2) {
+      const latest = sorted[0];
+      const second = sorted[1];
+      if (latest && second) {
         const nextTo =
           selectedVersion !== null && validSet.has(selectedVersion)
             ? selectedVersion
-            : sorted[0].version;
+            : latest.version;
         const toIdx = sorted.findIndex((v) => v.version === nextTo);
-        const defaultPrev = sorted[toIdx + 1]?.version ?? sorted[1].version;
+        const defaultPrev = sorted[toIdx + 1]?.version ?? second.version;
         const nextFrom =
           compareFrom !== null && validSet.has(compareFrom)
             ? compareFrom
@@ -94,8 +96,8 @@
             'replace',
           );
         }
-      } else if (sorted.length === 1) {
-        const onlyVer = sorted[0].version;
+      } else if (latest) {
+        const onlyVer = latest.version;
         if (mode !== 'snapshot' || selectedVersion !== onlyVer || compareFrom !== null) {
           onStateChange(
             { mode: 'snapshot', version: onlyVer, compareFrom: null },
@@ -276,6 +278,7 @@
     const idx = sortedVersions.findIndex((v) => v.version === ver);
     if (idx === -1) return;
     const prev = sortedVersions[idx + 1] ?? sortedVersions[idx];
+    if (!prev) return;
     expandedCollapseIds = new Set();
     onStateChange(
       { mode: 'compare', version: ver, compareFrom: prev.version },
