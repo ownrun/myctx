@@ -1,52 +1,1012 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
+use axum::routing::{get, post};
+use axum::{Form, Json, Router};
+use chrono::{DateTime, Utc};
 use http::{StatusCode, header};
+use jsonwebtoken::jwk::{Jwk, JwkSet, PublicKeyUse};
+use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use lifecontext::config::{Config, RuntimeSecrets};
-use lifecontext::files::{FilesState, InMemoryCapabilityStore, LocalFsBlobStore};
-use lifecontext::oauth::{OAuthState, compute_pkce_s256, hash_token};
+use lifecontext::files::{FilesState, InMemoryCapabilityStore, LocalFsBlobStore, run_gc_blobs};
+use lifecontext::oauth::{OAuthState, encode_identity_id, hash_token};
+use lifecontext::revoke_user_sessions;
 use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::types::{BlobStore, CapabilityStore};
 use lifecontext::validated::UserId;
 use reqwest::Client;
 use reqwest::redirect::Policy;
-use secrecy::SecretString;
 use serde_json::{Value, json};
-use sqlx::Executor;
+use sqlx::{Executor, Row};
 use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+use url::Url;
 use uuid::Uuid;
 
 use super::harness::{
     E2eEnv, extract_html_input_value, extract_location_url, extract_query_params,
-    extract_set_cookie_pair, header_str, json_arr, json_str,
+    extract_set_cookie_pair, header_str,
 };
-use super::mocks::{MockOidcProviderServer, MockProviderIdClaims, ed25519_pkcs8_pem};
 
-pub(crate) async fn run_oidc_and_invite_e2e(env: &E2eEnv) -> Result<()> {
-    // 1. Verify OIDC Discovery + ES256 login works for existing user Alice
-    env.rauthy
-        .set_identity("rauthy-sub-alice", "alice@example.com", true)
-        .await;
-    let login_resp = env.get("/login").await?;
-    assert_eq!(login_resp.status(), StatusCode::FOUND);
-    let login_cookie = extract_set_cookie_pair(&login_resp, "lc_web_login")?;
-    let qp = extract_query_params(&extract_location_url(&login_resp)?);
-    *env.rauthy.captured_nonce.lock().await = qp["nonce"].clone();
+const ED25519_PKCS8_PREFIX: [u8; 16] = [
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+];
 
-    let cb_resp = env
+fn ed25519_test_key(seed: u8, kid: &str) -> Result<(EncodingKey, Jwk)> {
+    let mut der = [0u8; 48];
+    der[..16].copy_from_slice(&ED25519_PKCS8_PREFIX);
+    der[16..].fill(seed);
+    let enc = EncodingKey::from_ed_der(&der);
+    let mut jwk = Jwk::from_encoding_key(&enc, Algorithm::EdDSA)?;
+    jwk.common.key_id = Some(kid.to_string());
+    jwk.common.public_key_use = Some(PublicKeyUse::Signature);
+    Ok((enc, jwk))
+}
+
+fn sign_jwt(kid: &str, typ: Option<&str>, enc: &EncodingKey, claims: &Value) -> Result<String> {
+    let mut hdr = Header::new(Algorithm::EdDSA);
+    hdr.kid = Some(kid.to_string());
+    hdr.typ = typ.map(str::to_string);
+    Ok(encode(&hdr, claims, enc)?)
+}
+
+struct IdTokenParams<'a> {
+    issuer: &'a str,
+    client_id: &'a str,
+    sub: &'a str,
+    email: &'a str,
+    nonce: &'a str,
+    groups: &'a [&'a str],
+    sid: Option<&'a str>,
+    auth_time: Option<i64>,
+}
+
+struct WebLoginParams<'a> {
+    provider_id: &'a str,
+    sub: &'a str,
+    email: &'a str,
+    groups: &'a [&'a str],
+    sid: Option<&'a str>,
+    fresh: bool,
+    auth_time: Option<i64>,
+}
+
+struct MockMultiIdp {
+    issuer1: String,
+    issuer2: String,
+    enc: EncodingKey,
+    kid: String,
+    next_id_token: Arc<Mutex<String>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl MockMultiIdp {
+    async fn start() -> Result<Self> {
+        let (enc, jwk) = ed25519_test_key(42, "e2e-ed-1")?;
+        let jwks = JwkSet { keys: vec![jwk] };
+        let next_id_token = Arc::new(Mutex::new(String::new()));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base_url = format!("http://{addr}");
+        let issuer1 = format!("{base_url}/p1");
+        let issuer2 = format!("{base_url}/p2");
+
+        let iss1_c = issuer1.clone();
+        let iss2_c = issuer2.clone();
+        let jwks1 = jwks.clone();
+        let jwks2 = jwks;
+        let tok1 = next_id_token.clone();
+        let tok2 = next_id_token.clone();
+
+        let app = Router::new()
+            .route(
+                "/p1/.well-known/openid-configuration",
+                get(move || {
+                    let iss = iss1_c.clone();
+                    async move {
+                        Json(json!({
+                            "issuer": iss,
+                            "authorization_endpoint": format!("{iss}/authorize"),
+                            "token_endpoint": format!("{iss}/token"),
+                            "jwks_uri": format!("{iss}/jwks"),
+                            "end_session_endpoint": format!("{iss}/logout")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/p1/jwks",
+                get(move || {
+                    let jwks = jwks1.clone();
+                    async move { Json(jwks) }
+                }),
+            )
+            .route(
+                "/p1/token",
+                post(move |Form(_f): Form<HashMap<String, String>>| {
+                    let tok = tok1.clone();
+                    async move {
+                        let id_token = tok.lock().await.clone();
+                        Json(json!({ "access_token": "idp-at", "id_token": id_token }))
+                    }
+                }),
+            )
+            .route(
+                "/p2/.well-known/openid-configuration",
+                get(move || {
+                    let iss = iss2_c.clone();
+                    async move {
+                        Json(json!({
+                            "issuer": iss,
+                            "authorization_endpoint": format!("{iss}/authorize"),
+                            "token_endpoint": format!("{iss}/token"),
+                            "jwks_uri": format!("{iss}/jwks")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/p2/jwks",
+                get(move || {
+                    let jwks = jwks2.clone();
+                    async move { Json(jwks) }
+                }),
+            )
+            .route(
+                "/p2/token",
+                post(move |Form(_f): Form<HashMap<String, String>>| {
+                    let tok = tok2.clone();
+                    async move {
+                        let id_token = tok.lock().await.clone();
+                        Json(json!({ "access_token": "idp-at-2", "id_token": id_token }))
+                    }
+                }),
+            );
+
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        Ok(Self {
+            issuer1,
+            issuer2,
+            enc,
+            kid: "e2e-ed-1".to_string(),
+            next_id_token,
+            task,
+        })
+    }
+
+    fn sign_access_token(
+        &self,
+        resource_mcp_url: &str,
+        sub: &str,
+        email: &str,
+        scope: &str,
+        groups: &[&str],
+    ) -> Result<String> {
+        let now = Utc::now().timestamp();
+        sign_jwt(
+            &self.kid,
+            Some("at+jwt"),
+            &self.enc,
+            &json!({
+                "iss": self.issuer1,
+                "sub": sub,
+                "aud": resource_mcp_url,
+                "exp": now + 300,
+                "iat": now,
+                "jti": Uuid::now_v7().to_string(),
+                "scope": scope,
+                "azp": "pi-e2e-client",
+                "email": email,
+                "email_verified": true,
+                "preferred_username": sub.split('-').next_back().unwrap_or("user"),
+                "groups": groups,
+            }),
+        )
+    }
+
+    fn sign_id_token(&self, p: &IdTokenParams<'_>) -> Result<String> {
+        let now = Utc::now().timestamp();
+        let mut claims = json!({
+            "iss": p.issuer,
+            "sub": p.sub,
+            "aud": p.client_id,
+            "exp": now + 300,
+            "iat": now,
+            "nonce": p.nonce,
+            "email": p.email,
+            "email_verified": true,
+            "preferred_username": p.sub.split('-').next_back().unwrap_or("user"),
+            "name": format!("User {}", p.sub),
+            "groups": p.groups,
+        });
+        if let Some(s) = p.sid {
+            claims["sid"] = json!(s);
+        }
+        if let Some(at) = p.auth_time {
+            claims["auth_time"] = json!(at);
+        }
+        sign_jwt(&self.kid, Some("JWT"), &self.enc, &claims)
+    }
+}
+
+impl Drop for MockMultiIdp {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+struct MultiIdpServer {
+    idp: MockMultiIdp,
+    server_url: String,
+    config: Arc<Config>,
+    oauth: Arc<OAuthState>,
+    http: Client,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl MultiIdpServer {
+    async fn start(env: &E2eEnv, allow_secrets: bool) -> Result<Self> {
+        let idp = MockMultiIdp::start().await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server_url = format!("http://{addr}");
+
+        let toml = format!(
+            r#"
+[server]
+bind_addr = "{addr}"
+public_base_url = "{server_url}"
+allow_secrets = {allow_secrets}
+
+[server.origins]
+base = "bundled"
+
+[[auth.providers]]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "{iss1}"
+client_id = "lc-p1"
+client_auth = "none"
+scopes = ["openid", "profile", "email", "groups"]
+registration = "group"
+groups_claim = "groups"
+allowed_groups = ["lifecontext"]
+backchannel_logout = true
+rp_initiated_logout = true
+
+[[auth.providers]]
+id = "second"
+display_name = "Second IdP"
+issuer = "{iss2}"
+client_id = "lc-p2"
+client_auth = "none"
+scopes = ["openid", "profile", "email"]
+registration = "invite_only"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "context:read", "context:write", "vault:read", "vault:write", "sharing:write", "sources:read", "sources:write"]
+required_scopes = ["context:read"]
+
+[auth.sessions]
+idle_ttl_secs = 3600
+absolute_ttl_secs = 86400
+eligibility_recheck_ttl_secs = 600
+fresh_auth_ttl_secs = 300
+
+[files]
+blob_dir = "{blob_dir}"
+"#,
+            iss1 = idp.issuer1,
+            iss2 = idp.issuer2,
+            blob_dir = env.blob_dir.display(),
+        );
+        let secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
+        let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
+
+        let oauth = Arc::new(OAuthState::new(config.clone(), env.pools.clone())?);
+        let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
+        let caps: Arc<dyn CapabilityStore> =
+            Arc::new(InMemoryCapabilityStore::from_config(&config.files));
+        let files = Arc::new(FilesState::new(
+            config.clone(),
+            env.pools.clone(),
+            caps.clone(),
+            blobs.clone(),
+        ));
+        let app = build_app(ServerComponents {
+            config: config.clone(),
+            pools: env.pools.clone(),
+            oauth: oauth.clone(),
+            files,
+            caps,
+            blobs,
+            sources: None,
+        })?;
+
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = Client::builder().redirect(Policy::none()).build()?;
+        Ok(Self {
+            idp,
+            server_url,
+            config,
+            oauth,
+            http,
+            task,
+        })
+    }
+
+    fn mcp_url(&self) -> String {
+        format!("{}/mcp", self.server_url)
+    }
+
+    async fn call_tool(&self, jwt: &str, name: &str, arguments: Value) -> Result<Value> {
+        let resp = self
+            .http
+            .post(self.mcp_url())
+            .bearer_auth(jwt)
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header(header::CONTENT_TYPE, "application/json")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            }))
+            .send()
+            .await?;
+        let status = resp.status();
+        let body: Value = resp.json().await?;
+        anyhow::ensure!(status == StatusCode::OK, "MCP status {status}: {body}");
+        let is_error = body["result"]["isError"].as_bool().unwrap_or(false);
+        let text = body["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("{}");
+        let parsed: Value = serde_json::from_str(text)?;
+        Ok(json!({ "is_error": is_error, "payload": parsed }))
+    }
+
+    async fn complete_web_login(&self, p: &WebLoginParams<'_>) -> Result<String> {
+        let login_url = if p.fresh {
+            format!(
+                "{}/login?provider={}&fresh=1",
+                self.server_url, p.provider_id
+            )
+        } else {
+            format!("{}/login?provider={}", self.server_url, p.provider_id)
+        };
+        let r1 = self.http.get(&login_url).send().await?;
+        assert_eq!(r1.status(), StatusCode::FOUND);
+        let tx_cookie = extract_set_cookie_pair(&r1, "lc_tx")?;
+        let loc = extract_location_url(&r1)?;
+        let params = extract_query_params(&loc);
+        let state = params.get("state").context("missing state")?;
+        let nonce = params.get("nonce").context("missing nonce")?;
+
+        let (issuer, client_id) = if p.provider_id == "rauthy" {
+            (self.idp.issuer1.as_str(), "lc-p1")
+        } else {
+            (self.idp.issuer2.as_str(), "lc-p2")
+        };
+        *self.idp.next_id_token.lock().await = self.idp.sign_id_token(&IdTokenParams {
+            issuer,
+            client_id,
+            sub: p.sub,
+            email: p.email,
+            nonce,
+            groups: p.groups,
+            sid: p.sid,
+            auth_time: p.auth_time,
+        })?;
+
+        let r2 = self
+            .http
+            .get(format!(
+                "{}/oauth/callback?code=auth-code-1&state={state}",
+                self.server_url
+            ))
+            .header(header::COOKIE, &tx_cookie)
+            .send()
+            .await?;
+        assert_eq!(r2.status(), StatusCode::SEE_OTHER);
+        extract_set_cookie_pair(&r2, "lc_session")
+    }
+}
+
+impl Drop for MultiIdpServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+pub(crate) async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()> {
+    let srv = MultiIdpServer::start(env, true).await?;
+
+    // 1. PRM advertises external AS and removed broker/admin routes return 404.
+    let prm: Value = srv
         .http
-        .get(env.url(&format!(
-            "/oauth/callback?code=es256-alice&state={}",
-            qp["state"]
-        )))
-        .header(header::COOKIE, &login_cookie)
+        .get(format!(
+            "{}/.well-known/oauth-protected-resource/mcp",
+            srv.server_url
+        ))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(prm["resource"], srv.mcp_url());
+    assert_eq!(prm["authorization_servers"], json!([srv.idp.issuer1]));
+
+    for path in [
+        "/.well-known/oauth-authorization-server",
+        "/oauth/authorize",
+        "/api/admin/users",
+    ] {
+        let r = srv
+            .http
+            .get(format!("{}{}", srv.server_url, path))
+            .send()
+            .await?;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "expected 404 on {path}");
+    }
+
+    // 2. Unauthenticated /mcp returns 401 with initial required_scopes only.
+    let unauth = srv.http.post(srv.mcp_url()).json(&json!({})).send().await?;
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    let www = header_str(&unauth, &header::WWW_AUTHENTICATE)?;
+    assert!(www.contains(r#"scope="context:read""#));
+    assert!(!www.contains("vault:read"));
+
+    // 3. Outsider (not in group `lifecontext`) gets 403 access_denied.
+    let outsider_jwt = srv.idp.sign_access_token(
+        &srv.mcp_url(),
+        "sub-outsider",
+        "outsider@example.com",
+        "context:read",
+        &[],
+    )?;
+    let outsider_resp = srv
+        .http
+        .post(srv.mcp_url())
+        .bearer_auth(&outsider_jwt)
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
         .send()
         .await?;
-    assert_eq!(cb_resp.status(), StatusCode::SEE_OTHER);
-    assert_eq!(header_str(&cb_resp, &header::LOCATION)?, "/");
+    assert_eq!(outsider_resp.status(), StatusCode::FORBIDDEN);
 
-    // 2. Create brand-new SQL user + single-use invite with starter circle `family` as `context`
+    // 4. JIT user (`context:read` only) auto-provisions via group gate and sees read-only scopes.
+    let jit_sub = "sub-jit-member";
+    let jit_read = srv.idp.sign_access_token(
+        &srv.mcp_url(),
+        jit_sub,
+        "jit@example.com",
+        "context:read",
+        &["lifecontext"],
+    )?;
+    let orient = srv.call_tool(&jit_read, "orient", json!({})).await?;
+    assert!(!orient["is_error"].as_bool().unwrap_or(true));
+    assert_eq!(orient["payload"]["can_read_vault"], false);
+    assert_eq!(orient["payload"]["can_write_vault"], false);
+    let jit_username = orient["payload"]["db_user"]
+        .as_str()
+        .context("missing db_user on JIT orient")?
+        .to_string();
+
+    // `save_item` requires `context:write` -> INSUFFICIENT_SCOPE.
+    let save_denied = srv
+        .call_tool(
+            &jit_read,
+            "save_item",
+            json!({ "title": "Denied", "body": "x", "reason": "test" }),
+        )
+        .await?;
+    assert!(save_denied["is_error"].as_bool().unwrap_or(false));
+    assert_eq!(
+        save_denied["payload"]["error"]["code"],
+        "INSUFFICIENT_SCOPE"
+    );
+
+    // 5. `context:read context:write` saves item; `set_secret` denied without `vault:read vault:write`.
+    let jit_rw = srv.idp.sign_access_token(
+        &srv.mcp_url(),
+        jit_sub,
+        "jit@example.com",
+        "context:read context:write",
+        &["lifecontext"],
+    )?;
+    let saved = srv
+        .call_tool(
+            &jit_rw,
+            "save_item",
+            json!({ "title": "Passport Record", "body": "Main doc", "reason": "create" }),
+        )
+        .await?;
+    assert!(!saved["is_error"].as_bool().unwrap_or(true));
+    let item_id = saved["payload"]["id"]
+        .as_str()
+        .context("saved item id")?
+        .to_string();
+
+    let sec_denied = srv
+        .call_tool(
+            &jit_rw,
+            "set_secret",
+            json!({ "id": item_id, "secret": { "number": "P123" }, "reason": "store" }),
+        )
+        .await?;
+    assert!(sec_denied["is_error"].as_bool().unwrap_or(false));
+    assert_eq!(sec_denied["payload"]["error"]["code"], "INSUFFICIENT_SCOPE");
+
+    // 6. `context:read vault:read vault:write` stores secret & uploads file via capability URL.
+    let jit_vault = srv.idp.sign_access_token(
+        &srv.mcp_url(),
+        jit_sub,
+        "jit@example.com",
+        "context:read vault:read vault:write",
+        &["lifecontext"],
+    )?;
+    let sec_set = srv
+        .call_tool(
+            &jit_vault,
+            "set_secret",
+            json!({ "id": item_id, "secret": { "number": "P999" }, "reason": "store" }),
+        )
+        .await?;
+    assert!(
+        !sec_set["is_error"].as_bool().unwrap_or(true),
+        "set_secret failed: {sec_set}"
+    );
+
+    // `get_item` under `context:read` ONLY still reports `has_secret: true` via `context.item_has_secret(id)`.
+    let item_view = srv
+        .call_tool(&jit_read, "get_item", json!({ "id": item_id }))
+        .await?;
+    assert!(!item_view["is_error"].as_bool().unwrap_or(true));
+    assert_eq!(item_view["payload"]["has_secret"], true);
+
+    let sec_get = srv
+        .call_tool(
+            &jit_vault,
+            "get_secret",
+            json!({ "id": item_id, "reason": "verify" }),
+        )
+        .await?;
+    assert_eq!(sec_get["payload"]["secret"]["number"], "P999");
+
+    // Upload a PDF via `/u/{tok}/raw` and download via `/f/{tok}/raw`.
+    let up_link = srv
+        .call_tool(
+            &jit_vault,
+            "create_upload_link",
+            json!({ "item_id": item_id }),
+        )
+        .await?;
+    let upload_url = up_link["payload"]["upload_url"]
+        .as_str()
+        .context("upload_url")?
+        .to_string();
+    let put_resp = srv
+        .http
+        .put(format!("{upload_url}/raw"))
+        .header("x-filename", "passport.pdf")
+        .header("x-reason", "e2e upload")
+        .body(b"%PDF-1.7\nhello e2e\n".to_vec())
+        .send()
+        .await?;
+    assert_eq!(put_resp.status(), StatusCode::CREATED);
+    let uploaded: Value = put_resp.json().await?;
+    let file_id = uploaded["file_id"].as_str().context("file_id")?.to_string();
+
+    let dl_link = srv
+        .call_tool(&jit_vault, "get_file", json!({ "file_id": file_id }))
+        .await?;
+    let download_url = dl_link["payload"]["download_url"]
+        .as_str()
+        .context("download_url")?
+        .to_string();
+
+    // Unactivated `/raw` fails closed (link-preview safe).
+    let unact_raw = srv.http.get(format!("{download_url}/raw")).send().await?;
+    assert_eq!(unact_raw.status(), StatusCode::FORBIDDEN);
+
+    // Activate via same-origin `POST /f/{tok}`, then stream `/f/{tok}/raw` with `lc_dl` cookie.
+    let act_resp = srv
+        .http
+        .post(&download_url)
+        .header(header::ORIGIN, &srv.server_url)
+        .body("")
+        .send()
+        .await?;
+    assert_eq!(act_resp.status(), StatusCode::SEE_OTHER);
+    let dl_cookie = extract_set_cookie_pair(&act_resp, "lc_dl")?;
+
+    let raw_resp = srv
+        .http
+        .get(format!("{download_url}/raw"))
+        .header(header::COOKIE, &dl_cookie)
+        .send()
+        .await?;
+    assert_eq!(raw_resp.status(), StatusCode::OK);
+    let raw_bytes = raw_resp.bytes().await?;
+    assert!(raw_bytes.starts_with(b"%PDF-1.7"));
+
+    // 7. Revoking user sessions advances `tokens_valid_after` and invalidates both prior JWTs and capability links.
+    let revoked = revoke_user_sessions(&env.ephemeral_admin_pool, Some(&jit_username)).await?;
+    assert_eq!(revoked.users_updated, 1);
+
+    let after_revoke_cap = srv
+        .http
+        .get(format!("{download_url}/raw"))
+        .header(header::COOKIE, &dl_cookie)
+        .send()
+        .await?;
+    assert_eq!(after_revoke_cap.status(), StatusCode::NOT_FOUND);
+
+    let after_revoke_mcp = srv
+        .http
+        .post(srv.mcp_url())
+        .bearer_auth(&jit_read)
+        .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .send()
+        .await?;
+    assert_eq!(after_revoke_mcp.status(), StatusCode::UNAUTHORIZED);
+
+    // 8. `gc-blobs` preserves the referenced blob.
+    let gc = run_gc_blobs(&srv.config, &env.context_url).await?;
+    assert!(gc.referenced >= 1);
+    assert_eq!(gc.deleted, 0);
+
+    Ok(())
+}
+
+pub(crate) async fn run_console_bff_multi_provider_bcl_and_prune_e2e(env: &E2eEnv) -> Result<()> {
+    let srv = MultiIdpServer::start(env, false).await?;
+
+    // 1. Browser OIDC login under group gate creates durable `mcp.web_sessions` row.
+    let now = Utc::now().timestamp();
+    let session_cookie = srv
+        .complete_web_login(&WebLoginParams {
+            provider_id: "rauthy",
+            sub: "sub-carol",
+            email: "carol@example.com",
+            groups: &["lifecontext"],
+            sid: Some("sid-carol-1"),
+            fresh: false,
+            auth_time: Some(now),
+        })
+        .await?;
+
+    // 2. `/api/me` and `/api/auth` return expected flat-peer payloads.
+    let me: Value = srv
+        .http
+        .get(format!("{}/api/me", srv.server_url))
+        .header(header::COOKIE, &session_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(me["authenticated"], true);
+    assert_eq!(me["allow_secrets"], false);
+    assert!(me.get("is_admin").is_none());
+    assert!(me.get("can_access_vault").is_none());
+    let csrf = me["csrf_token"].as_str().context("csrf_token")?.to_string();
+
+    let auth_view: Value = srv
+        .http
+        .get(format!("{}/api/auth", srv.server_url))
+        .header(header::COOKIE, &session_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(auth_view["external_as_issuer"], srv.idp.issuer1);
+    assert_eq!(auth_view["sessions"].as_array().map(Vec::len), Some(1));
+    assert_eq!(auth_view["identities"].as_array().map(Vec::len), Some(1));
+    assert!(
+        !auth_view["audit_log"]
+            .as_array()
+            .context("audit_log array")?
+            .is_empty()
+    );
+
+    // 3. Sliding session debounce: backdate `last_seen_at` by 6m -> extends `idle_expires_at` without touching `authenticated_at`.
+    let before_row = sqlx::query(
+        "SELECT id, authenticated_at, idle_expires_at FROM mcp.web_sessions WHERE revoked_at IS NULL ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    let sess_id: Uuid = before_row.get("id");
+    let orig_auth_at: DateTime<Utc> = before_row.get("authenticated_at");
+    sqlx::query(
+        "UPDATE mcp.web_sessions
+         SET last_seen_at = now() - interval '6 minutes',
+             idle_expires_at = now() + interval '10 minutes'
+         WHERE id = $1",
+    )
+    .bind(sess_id)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let me2 = srv
+        .http
+        .get(format!("{}/api/me", srv.server_url))
+        .header(header::COOKIE, &session_cookie)
+        .send()
+        .await?;
+    assert_eq!(me2.status(), StatusCode::OK);
+    let after_row =
+        sqlx::query("SELECT authenticated_at, idle_expires_at FROM mcp.web_sessions WHERE id = $1")
+            .bind(sess_id)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    let after_auth_at: DateTime<Utc> = after_row.get("authenticated_at");
+    let after_idle: DateTime<Utc> = after_row.get("idle_expires_at");
+    assert_eq!(after_auth_at, orig_auth_at);
+    assert!(after_idle > Utc::now() + chrono::Duration::minutes(30));
+
+    // 4. Stale `eligibility_checked_at` triggers `401 eligibility_recheck_required`.
+    sqlx::query(
+        "UPDATE mcp.web_sessions SET eligibility_checked_at = now() - interval '20 minutes' WHERE id = $1",
+    )
+    .bind(sess_id)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let stale_elig = srv
+        .http
+        .get(format!("{}/api/auth", srv.server_url))
+        .header(header::COOKIE, &session_cookie)
+        .send()
+        .await?;
+    assert_eq!(stale_elig.status(), StatusCode::UNAUTHORIZED);
+    let stale_elig_body: Value = stale_elig.json().await?;
+    assert_eq!(
+        stale_elig_body["error"]["code"],
+        "eligibility_recheck_required"
+    );
+
+    // Restore eligibility, backdate `authenticated_at` -> `403 fresh_auth_required` on sensitive actions.
+    sqlx::query(
+        "UPDATE mcp.web_sessions
+         SET eligibility_checked_at = now(),
+             authenticated_at = now() - interval '10 minutes'
+         WHERE id = $1",
+    )
+    .bind(sess_id)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let stale_fresh = srv
+        .http
+        .post(format!("{}/api/auth/logout-all", srv.server_url))
+        .header(header::ORIGIN, &srv.server_url)
+        .header(header::COOKIE, &session_cookie)
+        .header("x-csrf-token", &csrf)
+        .send()
+        .await?;
+    assert_eq!(stale_fresh.status(), StatusCode::FORBIDDEN);
+    let stale_fresh_body: Value = stale_fresh.json().await?;
+    assert_eq!(stale_fresh_body["error"]["code"], "fresh_auth_required");
+
+    // 5. Fresh re-auth via `/login?fresh=1` enables linking a second IdP identity and unlinking it.
+    let fresh_cookie = srv
+        .complete_web_login(&WebLoginParams {
+            provider_id: "rauthy",
+            sub: "sub-carol",
+            email: "carol@example.com",
+            groups: &["lifecontext"],
+            sid: Some("sid-carol-2"),
+            fresh: true,
+            auth_time: Some(Utc::now().timestamp()),
+        })
+        .await?;
+    let fresh_me: Value = srv
+        .http
+        .get(format!("{}/api/me", srv.server_url))
+        .header(header::COOKIE, &fresh_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    let fresh_csrf = fresh_me["csrf_token"]
+        .as_str()
+        .context("fresh csrf")?
+        .to_string();
+
+    let link_resp = srv
+        .http
+        .post(format!("{}/api/auth/identities/link", srv.server_url))
+        .header(header::ORIGIN, &srv.server_url)
+        .header(header::COOKIE, &fresh_cookie)
+        .header("x-csrf-token", &fresh_csrf)
+        .json(&json!({ "provider_id": "second" }))
+        .send()
+        .await?;
+    assert_eq!(link_resp.status(), StatusCode::OK);
+    let link_tx_cookie = extract_set_cookie_pair(&link_resp, "lc_tx")?;
+    let link_json: Value = link_resp.json().await?;
+    let authz_url = Url::parse(
+        link_json["authorize_url"]
+            .as_str()
+            .context("authorize_url")?,
+    )?;
+    let link_params: HashMap<String, String> = authz_url.query_pairs().into_owned().collect();
+
+    *srv.idp.next_id_token.lock().await = srv.idp.sign_id_token(&IdTokenParams {
+        issuer: &srv.idp.issuer2,
+        client_id: "lc-p2",
+        sub: "sub-carol-p2",
+        email: "carol@example.com",
+        nonce: link_params.get("nonce").context("nonce")?,
+        groups: &[],
+        sid: None,
+        auth_time: Some(Utc::now().timestamp()),
+    })?;
+    let link_cb = srv
+        .http
+        .get(format!(
+            "{}/oauth/callback?code=link-code&state={}",
+            srv.server_url,
+            link_params.get("state").context("state")?
+        ))
+        .header(header::COOKIE, format!("{fresh_cookie}; {link_tx_cookie}"))
+        .send()
+        .await?;
+    assert_eq!(link_cb.status(), StatusCode::SEE_OTHER);
+
+    let ids_resp: Value = srv
+        .http
+        .get(format!("{}/api/auth/identities", srv.server_url))
+        .header(header::COOKIE, &fresh_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(ids_resp["identities"].as_array().map(Vec::len), Some(2));
+
+    // Unlink second identity -> succeeds; attempting to unlink last identity -> 400!
+    let p2_id = encode_identity_id(&srv.idp.issuer2, "sub-carol-p2");
+    let unlink_ok = srv
+        .http
+        .delete(format!("{}/api/auth/identities/{p2_id}", srv.server_url))
+        .header(header::ORIGIN, &srv.server_url)
+        .header(header::COOKIE, &fresh_cookie)
+        .header("x-csrf-token", &fresh_csrf)
+        .send()
+        .await?;
+    assert_eq!(unlink_ok.status(), StatusCode::OK);
+
+    let p1_id = encode_identity_id(&srv.idp.issuer1, "sub-carol");
+    let unlink_last = srv
+        .http
+        .delete(format!("{}/api/auth/identities/{p1_id}", srv.server_url))
+        .header(header::ORIGIN, &srv.server_url)
+        .header(header::COOKIE, &fresh_cookie)
+        .header("x-csrf-token", &fresh_csrf)
+        .send()
+        .await?;
+    assert_eq!(unlink_last.status(), StatusCode::BAD_REQUEST);
+
+    // 6. Back-Channel Logout revokes session + advances identity `tokens_valid_after`, and replays return 400.
+    let mcp_jwt_before_bcl = srv.idp.sign_access_token(
+        &srv.mcp_url(),
+        "sub-carol",
+        "carol@example.com",
+        "context:read",
+        &["lifecontext"],
+    )?;
+    let bcl_tok = sign_jwt(
+        &srv.idp.kid,
+        Some("logout+jwt"),
+        &srv.idp.enc,
+        &json!({
+            "iss": srv.idp.issuer1,
+            "sub": "sub-carol",
+            "sid": "sid-carol-2",
+            "aud": "lc-p1",
+            "iat": Utc::now().timestamp(),
+            "jti": "e2e-bcl-jti-1",
+            "events": { "http://schemas.openid.net/event/backchannel-logout": {} }
+        }),
+    )?;
+    let bcl_body = format!("logout_token={bcl_tok}");
+    let bcl_resp = srv
+        .http
+        .post(format!(
+            "{}/oauth/backchannel-logout/rauthy",
+            srv.server_url
+        ))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(bcl_body.clone())
+        .send()
+        .await?;
+    assert_eq!(bcl_resp.status(), StatusCode::OK);
+
+    // Replay rejected with 400.
+    let bcl_replay = srv
+        .http
+        .post(format!(
+            "{}/oauth/backchannel-logout/rauthy",
+            srv.server_url
+        ))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(bcl_body)
+        .send()
+        .await?;
+    assert_eq!(bcl_replay.status(), StatusCode::BAD_REQUEST);
+
+    // Session & prior MCP JWT are both invalidated immediately!
+    let me_after_bcl: Value = srv
+        .http
+        .get(format!("{}/api/me", srv.server_url))
+        .header(header::COOKIE, &fresh_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(me_after_bcl["authenticated"], false);
+
+    let mcp_after_bcl = srv
+        .http
+        .post(srv.mcp_url())
+        .bearer_auth(&mcp_jwt_before_bcl)
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+        .send()
+        .await?;
+    assert_eq!(mcp_after_bcl.status(), StatusCode::UNAUTHORIZED);
+
+    // 7. RP-Initiated Logout returns `logout_url` on `POST /api/auth/logout`.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let logout_cookie = srv
+        .complete_web_login(&WebLoginParams {
+            provider_id: "rauthy",
+            sub: "sub-carol",
+            email: "carol@example.com",
+            groups: &["lifecontext"],
+            sid: Some("sid-carol-3"),
+            fresh: false,
+            auth_time: Some(Utc::now().timestamp()),
+        })
+        .await?;
+    let lme: Value = srv
+        .http
+        .get(format!("{}/api/me", srv.server_url))
+        .header(header::COOKIE, &logout_cookie)
+        .send()
+        .await?
+        .json()
+        .await?;
+    let lcsrf = lme["csrf_token"].as_str().context("lcsrf")?;
+    let logout_resp = srv
+        .http
+        .post(format!("{}/api/auth/logout", srv.server_url))
+        .header(header::ORIGIN, &srv.server_url)
+        .header(header::COOKIE, &logout_cookie)
+        .header("x-csrf-token", lcsrf)
+        .send()
+        .await?;
+    assert_eq!(logout_resp.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(
+            &logout_resp,
+            &header::HeaderName::from_static("clear-site-data")
+        )?,
+        "\"cache\""
+    );
+    let logout_json: Value = logout_resp.json().await?;
+    assert_eq!(logout_json["ok"], true);
+    assert!(
+        logout_json["logout_url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with(&format!("{}/logout", srv.idp.issuer1)))
+    );
+
+    // 8. Single-use invite flow with CSRF check + invite_only `second` provider + starter_circles
     let guest_username = format!("e2e_guest_{}", &Uuid::now_v7().simple().to_string()[22..]);
     let raw_invite_token = format!("inv_{}", Uuid::now_v7().simple());
     let token_hash = hash_token(&raw_invite_token);
@@ -55,8 +1015,8 @@ pub(crate) async fn run_oidc_and_invite_e2e(env: &E2eEnv) -> Result<()> {
         let mut conn = env.ephemeral_admin_pool.acquire().await?;
         conn.execute("SET ROLE context").await?;
         sqlx::query(
-            "INSERT INTO context.users (id, username, display_name, can_access_vault, is_admin, enabled)
-             VALUES ($1, $2, 'New Guest', FALSE, FALSE, TRUE)",
+            "INSERT INTO context.users (id, username, display_name, enabled)
+             VALUES ($1, $2, 'New Guest', TRUE)",
         )
         .bind(guest_user_id.as_uuid())
         .bind(&guest_username)
@@ -73,858 +1033,126 @@ pub(crate) async fn run_oidc_and_invite_e2e(env: &E2eEnv) -> Result<()> {
         conn.execute("RESET ROLE").await?;
     }
 
-    // 3. GET /invite/{token} returns confirmation HTML + lc_invite_csrf cookie (Path=/)
-    let get_inv = env.get(&format!("/invite/{raw_invite_token}")).await?;
+    let get_inv = srv
+        .http
+        .get(format!("{}/invite/{raw_invite_token}", srv.server_url))
+        .send()
+        .await?;
     assert_eq!(get_inv.status(), StatusCode::OK);
     assert_eq!(
         header_str(&get_inv, &header::REFERRER_POLICY)?,
         "no-referrer"
     );
-    let invite_csrf_cookie = get_inv
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .find(|c| c.starts_with("lc_invite_csrf="))
-        .context("missing lc_invite_csrf cookie")?
-        .to_string();
-    assert!(
-        invite_csrf_cookie.contains("HttpOnly; SameSite=Lax; Path=/; Max-Age=600"),
-        "unexpected invite CSRF cookie: {invite_csrf_cookie}"
-    );
     let invite_csrf_pair = extract_set_cookie_pair(&get_inv, "lc_invite_csrf")?;
     let inv_html = get_inv.text().await?;
     assert!(inv_html.contains("New Guest"));
-    let csrf_val = extract_html_input_value(&inv_html, "invite_csrf")?;
+    let csrf_val = extract_html_input_value(&inv_html, "csrf")?;
 
-    // 4. POST /invite/accept with mismatched CSRF cookie -> 403 Forbidden (invite NOT consumed)
-    let accept_form = |csrf: &str| {
+    let accept_form = |csrf_tok: &str, provider: &str| {
         url::form_urlencoded::Serializer::new(String::new())
             .append_pair("token", &raw_invite_token)
-            .append_pair("invite_csrf", csrf)
+            .append_pair("csrf", csrf_tok)
+            .append_pair("provider", provider)
             .finish()
     };
-    let bad_csrf_resp = env
+    let bad_csrf_resp = srv
         .http
-        .post(env.url("/invite/accept"))
+        .post(format!("{}/invite/accept", srv.server_url))
+        .header(header::ORIGIN, &srv.server_url)
         .header(header::COOKIE, "lc_invite_csrf=forged-csrf")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(accept_form(&csrf_val))
+        .body(accept_form(&csrf_val, "second"))
         .send()
         .await?;
     assert_eq!(bad_csrf_resp.status(), StatusCode::FORBIDDEN);
 
-    // 5. Cross-user 23505 conflict rollback: Alice tries to redeem guest's invite
-    env.rauthy
-        .set_identity("rauthy-sub-alice", "alice@example.com", true)
-        .await;
-    let accept_conflict = env
+    let accept_ok = srv
         .http
-        .post(env.url("/invite/accept"))
+        .post(format!("{}/invite/accept", srv.server_url))
+        .header(header::ORIGIN, &srv.server_url)
         .header(header::COOKIE, &invite_csrf_pair)
-        .header(header::ORIGIN, &env.base_url)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(accept_form(&csrf_val))
+        .body(accept_form(&csrf_val, "second"))
         .send()
         .await?;
-    assert_eq!(accept_conflict.status(), StatusCode::SEE_OTHER);
-    let conflict_web_cookie = extract_set_cookie_pair(&accept_conflict, "lc_web_login")?;
-    let cqp = extract_query_params(&extract_location_url(&accept_conflict)?);
-    *env.rauthy.captured_nonce.lock().await = cqp["nonce"].clone();
-
-    let conflict_cb = env
-        .http
-        .get(env.url(&format!(
-            "/oauth/callback?code=conflict-code&state={}",
-            cqp["state"]
-        )))
-        .header(header::COOKIE, &conflict_web_cookie)
-        .send()
-        .await?;
-    assert_eq!(conflict_cb.status(), StatusCode::SEE_OTHER);
-    let conflict_redir = header_str(&conflict_cb, &header::LOCATION)?;
-    assert!(
-        conflict_redir.starts_with("/?err=") && conflict_redir.contains("already+linked"),
-        "expected cross-user conflict error redirect, got: {conflict_redir}"
-    );
-    let still_pending: bool = sqlx::query_scalar(
-        "SELECT redeemed_at IS NULL FROM mcp.user_invites WHERE token_hash = $1",
-    )
-    .bind(token_hash.as_slice())
-    .fetch_one(&env.ephemeral_admin_pool)
-    .await?;
-    assert!(
-        still_pending,
-        "23505 cross-user conflict MUST roll back without consuming the invite"
-    );
-
-    // 6. Happy path: legitimate guest redeems the exact same invite with an ES256 ID token
-    let get_inv2 = env.get(&format!("/invite/{raw_invite_token}")).await?;
-    assert_eq!(get_inv2.status(), StatusCode::OK);
-    let csrf_pair2 = extract_set_cookie_pair(&get_inv2, "lc_invite_csrf")?;
-    let csrf_val2 = extract_html_input_value(&get_inv2.text().await?, "invite_csrf")?;
-
-    env.rauthy
-        .set_identity("oidc-sub-new-guest", "guest@example.com", true)
-        .await;
-    let accept_ok = env
-        .http
-        .post(env.url("/invite/accept"))
-        .header(header::COOKIE, &csrf_pair2)
-        .header(header::ORIGIN, &env.base_url)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(accept_form(&csrf_val2))
-        .send()
-        .await?;
-    assert_eq!(accept_ok.status(), StatusCode::SEE_OTHER);
-    let guest_web_cookie = extract_set_cookie_pair(&accept_ok, "lc_web_login")?;
-    let oqp = extract_query_params(&extract_location_url(&accept_ok)?);
-    *env.rauthy.captured_nonce.lock().await = oqp["nonce"].clone();
-
-    let ok_cb = env
-        .http
-        .get(env.url(&format!(
-            "/oauth/callback?code=guest-code&state={}",
-            oqp["state"]
-        )))
-        .header(header::COOKIE, &guest_web_cookie)
-        .send()
-        .await?;
-    assert_eq!(ok_cb.status(), StatusCode::SEE_OTHER);
-    assert_eq!(header_str(&ok_cb, &header::LOCATION)?, "/");
-    let guest_web = env.web_client(extract_set_cookie_pair(&ok_cb, "lc_session")?, "");
-
-    // 7. Verify guest is signed in on /api/me, added to starter circle `family`, and invite is consumed
-    let me_json = guest_web.get_json("/api/me").await?;
-    assert_eq!(me_json["authenticated"], true);
-    assert_eq!(me_json["user"], guest_username);
-
-    let in_family: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-           SELECT 1 FROM context.circle_members
-           WHERE circle = 'family' AND user_id = $1 AND role = 'write'
-         )",
-    )
-    .bind(guest_user_id.as_uuid())
-    .fetch_one(&env.ephemeral_admin_pool)
-    .await?;
-    assert!(
-        in_family,
-        "redeem_invite must add invitee to starter circle `family`"
-    );
-
-    assert_eq!(
-        env.get(&format!("/invite/{raw_invite_token}"))
-            .await?
-            .status(),
-        StatusCode::NOT_FOUND,
-        "consumed invite must return 404 on subsequent GET"
-    );
-
-    Ok(())
-}
-
-async fn run_web_login(
-    http: &Client,
-    base_url: &str,
-    provider_id: &str,
-    idp: &MockOidcProviderServer,
-    claims: MockProviderIdClaims,
-) -> Result<reqwest::Response> {
-    *idp.next_claims.lock().await = claims;
-    let login_resp = http
-        .get(format!("{base_url}/login?provider={provider_id}"))
-        .send()
-        .await?;
-    assert_eq!(login_resp.status(), StatusCode::FOUND);
-    let login_cookie = extract_set_cookie_pair(&login_resp, "lc_web_login")?;
-    let qp = extract_query_params(&extract_location_url(&login_resp)?);
-    *idp.captured_nonce.lock().await = qp["nonce"].clone();
-    Ok(http
-        .get(format!(
-            "{base_url}/oauth/callback?code=code-1&state={}",
-            qp["state"]
-        ))
-        .header(header::COOKIE, &login_cookie)
-        .send()
-        .await?)
-}
-
-async fn run_mcp_pkce_oauth_login(
-    http: &Client,
-    base_url: &str,
-    provider_id: &str,
-    idp: &MockOidcProviderServer,
-    pkce_verifier: &str,
-    state: &str,
-) -> Result<String> {
-    let pkce_challenge = compute_pkce_s256(pkce_verifier);
-    let auth_resp = http
-        .get(format!(
-            "{base_url}/oauth/authorize?response_type=code&client_id=claude-lifecontext&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&scope=lifecontext&code_challenge={pkce_challenge}&code_challenge_method=S256&state={state}&provider={provider_id}"
-        ))
-        .send()
-        .await?;
-    assert_eq!(auth_resp.status(), StatusCode::FOUND);
-    let oauth_cookie = extract_set_cookie_pair(&auth_resp, "lc_oauth_login")?;
-    let auth_qp = extract_query_params(&extract_location_url(&auth_resp)?);
-    *idp.captured_nonce.lock().await = auth_qp["nonce"].clone();
-
-    let consent_page = http
-        .get(format!(
-            "{base_url}/oauth/callback?code=mcp-code&state={}",
-            auth_qp["state"]
-        ))
-        .header(header::COOKIE, &oauth_cookie)
-        .send()
-        .await?;
-    assert_eq!(consent_page.status(), StatusCode::OK);
-    let consent_cookie = extract_set_cookie_pair(&consent_page, "lc_consent")?;
-    let consent_token = extract_html_input_value(&consent_page.text().await?, "consent_token")?;
-
-    let approve_body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("consent_token", &consent_token)
-        .append_pair("decision", "approve")
-        .finish();
-    let approve_resp = http
-        .post(format!("{base_url}/oauth/consent"))
-        .header(header::ORIGIN, base_url)
-        .header(header::COOKIE, &consent_cookie)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(approve_body)
-        .send()
-        .await?;
-    assert_eq!(approve_resp.status(), StatusCode::FOUND);
-    let client_qp = extract_query_params(&extract_location_url(&approve_resp)?);
-    let mcp_code = client_qp.get("code").context("missing code")?;
-
-    let token_body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("grant_type", "authorization_code")
-        .append_pair("code", mcp_code)
-        .append_pair("redirect_uri", "https://claude.ai/api/mcp/auth_callback")
-        .append_pair("client_id", "claude-lifecontext")
-        .append_pair("code_verifier", pkce_verifier)
-        .finish();
-    let token_resp = http
-        .post(format!("{base_url}/oauth/token"))
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(token_body)
-        .send()
-        .await?;
-    assert_eq!(token_resp.status(), StatusCode::OK);
-    let token_json: Value = token_resp.json().await?;
-    Ok(json_str(&token_json, "access_token")?.to_string())
-}
-
-async fn mcp_tool_against(
-    http: &Client,
-    base_url: &str,
-    jwt: &str,
-    id: u64,
-    tool: &str,
-    arguments: Value,
-) -> Result<(bool, Value)> {
-    let resp = http
-        .post(format!("{base_url}/mcp"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
-        .header(header::ACCEPT, "application/json, text/event-stream")
-        .header(header::CONTENT_TYPE, "application/json")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "tools/call",
-            "params": { "name": tool, "arguments": arguments }
-        }))
-        .send()
-        .await?;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = resp.text().await?;
-    let json_line = body
-        .lines()
-        .find_map(|line| line.strip_prefix("data: "))
-        .unwrap_or(body.as_str());
-    let envelope: Value = serde_json::from_str(json_line)?;
-    let is_error = envelope["result"]["isError"].as_bool().unwrap_or(false);
-    let text = envelope["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or("");
-    let parsed: Value = serde_json::from_str(text).unwrap_or_else(|_| json!({ "raw": text }));
-    Ok((is_error, parsed))
-}
-
-fn claims(
-    sub: &str,
-    email: &str,
-    email_verified: bool,
-    preferred_username: &str,
-    name: &str,
-) -> MockProviderIdClaims {
-    MockProviderIdClaims {
-        sub: sub.to_string(),
-        email: Some(email.to_string()),
-        email_verified: Some(email_verified),
-        preferred_username: Some(preferred_username.to_string()),
-        name: Some(name.to_string()),
-    }
-}
-
-pub(crate) async fn run_multi_provider_jit_e2e(env: &E2eEnv) -> Result<()> {
-    let provider_a =
-        MockOidcProviderServer::start([11u8; 32], "alpha-ed-1", "alpha-client", "alpha-secret-xyz")
-            .await?;
-    let provider_b =
-        MockOidcProviderServer::start([22u8; 32], "beta-ed-1", "beta-client", "beta-secret-999")
-            .await?;
-    let provider_c =
-        MockOidcProviderServer::start([33u8; 32], "gamma-ed-1", "gamma-client", "gamma-secret-777")
-            .await?;
-
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let bind_addr = listener.local_addr()?;
-    let base_url = format!("http://{bind_addr}");
-
-    let broker_key = ed25519_dalek::SigningKey::from_bytes(&[77u8; 32]);
-    let broker_pem = ed25519_pkcs8_pem(&broker_key);
-    let toml = format!(
-        r#"
-[server]
-bind_addr = "{bind_addr}"
-public_base_url = "{base_url}"
-db_max_connections = 6
-db_file_pool_connections = 2
-
-[auth]
-allowed_origins = ["https://claude.ai", "{base_url}"]
-
-[[auth.oidc.providers]]
-id = "alpha"
-display_name = "Alpha ID"
-issuer = "{alpha_iss}"
-client_id = "alpha-client"
-auto_provision = true
-auto_provision_vault = false
-auto_provision_circles = ["family"]
-allowed_email_domains = ["example.com"]
-require_email_verified = true
-
-[[auth.oidc.providers]]
-id = "beta"
-display_name = "Beta ID"
-issuer = "{beta_iss}"
-client_id = "beta-client"
-auto_provision = false
-require_email_verified = true
-
-[[auth.oidc.providers]]
-id = "gamma"
-display_name = "Gamma Vault ID"
-issuer = "{gamma_iss}"
-client_id = "gamma-client"
-auto_provision = true
-auto_provision_vault = true
-auto_provision_circles = ["family"]
-allowed_emails = ["vip@vault.example"]
-require_email_verified = true
-
-[[auth.clients]]
-client_id = "claude-lifecontext"
-actor = "claude-mcp"
-redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
-
-[files]
-blob_dir = "{blob_dir}"
-
-[sources]
-enabled = false
-
-[admin]
-web_ui_enabled = true
-"#,
-        alpha_iss = provider_a.issuer,
-        beta_iss = provider_b.issuer,
-        gamma_iss = provider_c.issuer,
-        blob_dir = env.blob_dir.display(),
-    );
-
-    let oidc_client_secrets = HashMap::from([
-        (
-            "alpha".to_string(),
-            SecretString::from("alpha-secret-xyz".to_string()),
-        ),
-        (
-            "beta".to_string(),
-            SecretString::from("beta-secret-999".to_string()),
-        ),
-        (
-            "gamma".to_string(),
-            SecretString::from("gamma-secret-777".to_string()),
-        ),
-    ]);
-    let secrets = RuntimeSecrets {
-        db_url: SecretString::from(env.proxy_url.clone()),
-        oauth_signing_key_pem: SecretString::from(broker_pem),
-        oauth_signing_key_path: None,
-        oidc_client_secret: None,
-        oidc_client_secret_path: None,
-        oidc_client_secrets,
-        oidc_client_secret_paths: HashMap::new(),
-        sources_key: None,
-        sources_key_path: None,
-        store_secrets: Default::default(),
-    };
-    let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
-    let oauth = Arc::new(OAuthState::new(
-        config.clone(),
-        env.pools.clone(),
-        broker_key,
-    )?);
-    let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
-    let caps: Arc<dyn CapabilityStore> =
-        Arc::new(InMemoryCapabilityStore::from_config(&config.files));
-    let files = Arc::new(FilesState::new(
-        config.clone(),
-        env.pools.clone(),
-        caps.clone(),
-        blobs.clone(),
-    ));
-    let app = build_app(ServerComponents {
-        config,
-        pools: env.pools.clone(),
-        oauth,
-        files,
-        caps,
-        blobs,
-        sources: None,
+    assert_eq!(accept_ok.status(), StatusCode::FOUND);
+    let inv_tx_cookie = extract_set_cookie_pair(&accept_ok, "lc_tx")?;
+    let inv_qp = extract_query_params(&extract_location_url(&accept_ok)?);
+    *srv.idp.next_id_token.lock().await = srv.idp.sign_id_token(&IdTokenParams {
+        issuer: &srv.idp.issuer2,
+        client_id: "lc-p2",
+        sub: "sub-guest-p2",
+        email: "guest@example.com",
+        nonce: &inv_qp["nonce"],
+        groups: &[],
+        sid: None,
+        auth_time: Some(Utc::now().timestamp()),
     })?;
-    let server_task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    let http = Client::builder().redirect(Policy::none()).build()?;
-
-    let get_json_with_cookie = |path: &str, cookie: &str| {
-        let http = http.clone();
-        let url = format!("{base_url}{path}");
-        let cookie = cookie.to_string();
-        async move {
-            let resp = http.get(url).header(header::COOKIE, cookie).send().await?;
-            assert_eq!(resp.status(), StatusCode::OK);
-            Ok::<Value, anyhow::Error>(resp.json().await?)
-        }
-    };
-
-    // 0. Public /api/auth/providers + multi-provider chooser + unknown provider 400
-    let prov_resp = http
-        .get(format!("{base_url}/api/auth/providers"))
-        .send()
-        .await?;
-    assert_eq!(prov_resp.status(), StatusCode::OK);
-    assert_eq!(
-        prov_resp.json::<Value>().await?,
-        json!({
-            "providers": [
-                { "id": "alpha", "display_name": "Alpha ID", "auto_provision": true },
-                { "id": "beta", "display_name": "Beta ID", "auto_provision": false },
-                { "id": "gamma", "display_name": "Gamma Vault ID", "auto_provision": true }
-            ]
-        })
-    );
-    let login_chooser = http.get(format!("{base_url}/login")).send().await?;
-    assert_eq!(login_chooser.status(), StatusCode::OK);
-    let login_chooser_html = login_chooser.text().await?;
-    assert!(login_chooser_html.contains("Continue with Alpha ID"));
-    assert!(login_chooser_html.contains("Continue with Beta ID"));
-    assert_eq!(
-        http.get(format!("{base_url}/login?provider=nonexistent"))
-            .send()
-            .await?
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-
-    // 1. Auto-registration via Provider A with verified @example.com
-    let diana_claims = claims(
-        "alpha-sub-diana",
-        "diana@example.com",
-        true,
-        "Diana",
-        "Diana Prince",
-    );
-    let diana_cb =
-        run_web_login(&http, &base_url, "alpha", &provider_a, diana_claims.clone()).await?;
-    assert_eq!(diana_cb.status(), StatusCode::SEE_OTHER);
-    let diana_cookie = extract_set_cookie_pair(&diana_cb, "lc_session")?;
-
-    let diana_me = get_json_with_cookie("/api/me", &diana_cookie).await?;
-    assert_eq!(diana_me["authenticated"], true);
-    let diana_user_id = UserId::parse(json_str(&diana_me, "user_id")?)?;
-    assert_eq!(diana_me["user"], "diana");
-    assert_eq!(diana_me["display_name"], "Diana Prince");
-    assert_eq!(diana_me["is_admin"], false);
-    assert_eq!(diana_me["can_access_vault"], false);
-
-    assert_eq!(
-        http.get(format!("{base_url}/api/admin/users"))
-            .header(header::COOKIE, &diana_cookie)
-            .send()
-            .await?
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-
-    // OAuth chooser + PKCE MCP flow via Provider A for Diana
-    let pkce_verifier = "jit_e2e_pkce_verifier_0123456789abcdef0123456789abcdef";
-    let pkce_challenge = compute_pkce_s256(pkce_verifier);
-    let auth_chooser = http
+    let inv_cb = srv
+        .http
         .get(format!(
-            "{base_url}/oauth/authorize?response_type=code&client_id=claude-lifecontext&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&scope=lifecontext&code_challenge={pkce_challenge}&code_challenge_method=S256&state=jit-st"
+            "{}/oauth/callback?code=guest-code&state={}",
+            srv.server_url, inv_qp["state"]
         ))
+        .header(header::COOKIE, &inv_tx_cookie)
         .send()
         .await?;
-    assert_eq!(auth_chooser.status(), StatusCode::OK);
-    let auth_chooser_html = auth_chooser.text().await?;
-    assert!(auth_chooser_html.contains("provider=alpha"));
-    assert!(auth_chooser_html.contains("provider=beta"));
-
-    let diana_jwt = run_mcp_pkce_oauth_login(
-        &http,
-        &base_url,
-        "alpha",
-        &provider_a,
-        pkce_verifier,
-        "jit-st",
-    )
-    .await?;
-
-    let (orient_err, orient_json) =
-        mcp_tool_against(&http, &base_url, &diana_jwt, 1, "orient", json!({})).await?;
-    assert!(!orient_err, "orient failed: {orient_json}");
-    assert_eq!(orient_json["can_access_vault"], false);
-    let spaces: Vec<&str> = json_arr(&orient_json, "allowed_spaces")?
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(spaces.contains(&"diana"), "missing own space: {spaces:?}");
-    assert!(
-        spaces.contains(&"family"),
-        "missing starter circle family: {spaces:?}"
-    );
-
-    let (own_err, own_saved) = mcp_tool_against(
-        &http,
-        &base_url,
-        &diana_jwt,
-        2,
-        "save_item",
-        json!({
-            "space": "diana",
-            "title": "Diana Personal Note",
-            "body": "Auto-provisioned personal note",
-            "reason": "test own space"
-        }),
-    )
-    .await?;
-    assert!(!own_err, "own space write failed: {own_saved}");
-    let own_item_id = json_str(&own_saved, "id")?.to_string();
-
-    let (fam_err, fam_saved) = mcp_tool_against(
-        &http,
-        &base_url,
-        &diana_jwt,
-        3,
-        "save_item",
-        json!({
-            "space": "family",
-            "title": "Family Grocery List",
-            "body": "Milk and apples",
-            "reason": "test starter circle"
-        }),
-    )
-    .await?;
-    assert!(!fam_err, "family circle write failed: {fam_saved}");
-
-    let (vault_err, _) = mcp_tool_against(
-        &http,
-        &base_url,
-        &diana_jwt,
-        4,
-        "set_secret",
-        json!({ "item_id": own_item_id, "secret": "should-fail", "reason": "test vault denied" }),
-    )
-    .await?;
-    assert!(
-        vault_err,
-        "non-vault auto-provisioned user must be denied vault access"
-    );
-
-    // 2 & 3. Disallowed domain, unverified email, and auto_provision=false -> 403, 0 users created
-    let count_users = || async {
-        sqlx::query_scalar::<_, i64>("SELECT count(*)::bigint FROM context.users")
-            .fetch_one(&env.ephemeral_admin_pool)
-            .await
-    };
-    let count_before_denials = count_users().await?;
-    assert_eq!(
-        run_web_login(
-            &http,
-            &base_url,
-            "alpha",
-            &provider_a,
-            claims("alpha-sub-eve", "eve@other.org", true, "eve", "Eve"),
-        )
-        .await?
-        .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        run_web_login(
-            &http,
-            &base_url,
-            "alpha",
-            &provider_a,
-            claims(
-                "alpha-sub-unverified",
-                "unverified@example.com",
-                false,
-                "unverified",
-                "Unverified",
-            ),
-        )
-        .await?
-        .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        run_web_login(
-            &http,
-            &base_url,
-            "beta",
-            &provider_b,
-            claims(
-                "beta-sub-frank",
-                "frank@example.com",
-                true,
-                "frank",
-                "Frank"
-            ),
-        )
-        .await?
-        .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        count_users().await?,
-        count_before_denials,
-        "denied auto-registration attempts must create 0 users"
-    );
-
-    // 4. Existing user (diana) links Provider B via /invite/{token}
-    let raw_link_token = "relink_diana_beta_token_1234567890abcdef";
-    {
-        let mut tx = env.begin_vault_tx(env.alice_id).await?;
-        sqlx::query("SELECT * FROM context.admin_create_invite($1, $2, '{}'::text[], 3600)")
-            .bind(hash_token(raw_link_token).as_slice())
-            .bind(diana_user_id.as_uuid())
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-    }
-
-    let inv_get = http
-        .get(format!("{base_url}/invite/{raw_link_token}"))
+    assert_eq!(inv_cb.status(), StatusCode::SEE_OTHER);
+    let guest_cookie = extract_set_cookie_pair(&inv_cb, "lc_session")?;
+    let guest_me: Value = srv
+        .http
+        .get(format!("{}/api/me", srv.server_url))
+        .header(header::COOKIE, &guest_cookie)
         .send()
+        .await?
+        .json()
         .await?;
-    assert_eq!(inv_get.status(), StatusCode::OK);
-    let inv_csrf_cookie = extract_set_cookie_pair(&inv_get, "lc_invite_csrf")?;
-    let inv_html = inv_get.text().await?;
-    assert!(inv_html.contains(r#"name="provider" value="alpha""#));
-    assert!(inv_html.contains(r#"name="provider" value="beta""#));
-    let inv_csrf_val = extract_html_input_value(&inv_html, "invite_csrf")?;
+    assert_eq!(guest_me["authenticated"], true);
+    assert_eq!(guest_me["user"], guest_username);
 
-    let diana_beta_claims = claims(
-        "beta-sub-diana",
-        "diana@beta.example",
-        true,
-        "diana_b",
-        "Diana Beta",
-    );
-    *provider_b.next_claims.lock().await = diana_beta_claims.clone();
-    let accept_beta_body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("token", raw_link_token)
-        .append_pair("invite_csrf", &inv_csrf_val)
-        .append_pair("provider", "beta")
-        .finish();
-    let accept_beta = http
-        .post(format!("{base_url}/invite/accept"))
-        .header(header::ORIGIN, &base_url)
-        .header(header::COOKIE, &inv_csrf_cookie)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(accept_beta_body)
+    // 9. [H-1] Background auth-row pruner deletes expired rows and preserves active ones.
+    sqlx::query(
+        "INSERT INTO mcp.auth_transactions (tx_hash, purpose, provider_id, state_hash, nonce, pkce_verifier, expires_at)
+         VALUES ($1, 'login', 'rauthy', $2, 'n', 'v', now() - interval '1 hour')",
+    )
+    .bind(hash_token("expired-tx-cookie").as_slice())
+    .bind(hash_token("expired-tx-state").as_slice())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO mcp.logout_token_jtis (issuer, jti, expires_at)
+         VALUES ($1, 'expired-bcl-jti', now() - interval '1 hour')",
+    )
+    .bind(&srv.idp.issuer1)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO mcp.web_sessions (id, token_hash, user_id, identity_issuer, identity_subject, csrf_secret, user_agent, authenticated_at, last_seen_at, idle_expires_at, absolute_expires_at, eligibility_checked_at)
+         VALUES ($1, $2, $3, $4, 'sub-guest-p2', $5, 'e2e', now() - interval '2 days', now() - interval '2 days', now() - interval '1 day', now() - interval '1 day', now() - interval '2 days')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(hash_token("expired-web-sess").as_slice())
+    .bind(guest_user_id.as_uuid())
+    .bind(&srv.idp.issuer2)
+    .bind(hash_token("expired-web-csrf").as_slice())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    let pruned = srv.oauth.run_prune_expired_auth_rows().await?;
+    assert!(pruned.auth_transactions >= 1);
+    assert!(pruned.logout_token_jtis >= 1);
+    assert!(pruned.web_sessions >= 1);
+
+    // Live guest session survived pruning!
+    let guest_still_ok: Value = srv
+        .http
+        .get(format!("{}/api/me", srv.server_url))
+        .header(header::COOKIE, &guest_cookie)
         .send()
+        .await?
+        .json()
         .await?;
-    assert_eq!(accept_beta.status(), StatusCode::SEE_OTHER);
-    let inv_web_cookie = extract_set_cookie_pair(&accept_beta, "lc_web_login")?;
-    let inv_qp = extract_query_params(&extract_location_url(&accept_beta)?);
-    *provider_b.captured_nonce.lock().await = inv_qp["nonce"].clone();
+    assert_eq!(guest_still_ok["authenticated"], true);
 
-    assert_eq!(
-        http.get(format!(
-            "{base_url}/oauth/callback?code=inv-beta&state={}",
-            inv_qp["state"]
-        ))
-        .header(header::COOKIE, &inv_web_cookie)
-        .send()
-        .await?
-        .status(),
-        StatusCode::SEE_OTHER
-    );
-
-    // Direct login via Provider B -> resolves to existing "diana" + reports Provider B's issuer
-    let beta_login_cb =
-        run_web_login(&http, &base_url, "beta", &provider_b, diana_beta_claims).await?;
-    assert_eq!(beta_login_cb.status(), StatusCode::SEE_OTHER);
-    let diana_beta_cookie = extract_set_cookie_pair(&beta_login_cb, "lc_session")?;
-    let diana_beta_me = get_json_with_cookie("/api/me", &diana_beta_cookie).await?;
-    assert_eq!(diana_beta_me["authenticated"], true);
-    assert_eq!(diana_beta_me["user_id"], diana_user_id.to_string());
-    assert_eq!(diana_beta_me["user"], "diana");
-
-    let diana_beta_auth = get_json_with_cookie("/api/auth", &diana_beta_cookie).await?;
-    assert_eq!(diana_beta_auth["oidc_issuer"], provider_b.issuer);
-    assert_eq!(diana_beta_auth["oidc_subject"], "beta-sub-diana");
-
-    // Re-login via Provider A -> still resolves to "diana"
-    assert_eq!(
-        run_web_login(&http, &base_url, "alpha", &provider_a, diana_claims.clone())
-            .await?
-            .status(),
-        StatusCode::SEE_OTHER
-    );
-
-    // 5. Disabled user logs in via Provider A (auto_provision = true) -> 403, NO duplicate account!
-    {
-        let mut tx = env.begin_vault_tx(env.alice_id).await?;
-        sqlx::query("SELECT * FROM context.admin_update_user($1, NULL, NULL, NULL, FALSE)")
-            .bind(diana_user_id.as_uuid())
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-    }
-    let count_before_disabled = count_users().await?;
-    assert_eq!(
-        run_web_login(&http, &base_url, "alpha", &provider_a, diana_claims)
-            .await?
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        count_users().await?,
-        count_before_disabled,
-        "disabled user login via auto_provision=true MUST NOT create a duplicate account"
-    );
-
-    // 6. Username slug collision on Provider A -> allocates "diana_2"
-    let diana2_cb = run_web_login(
-        &http,
-        &base_url,
-        "alpha",
-        &provider_a,
-        claims(
-            "alpha-sub-diana-two",
-            "diana2@example.com",
-            true,
-            "diana",
-            "Second Diana",
-        ),
-    )
-    .await?;
-    assert_eq!(diana2_cb.status(), StatusCode::SEE_OTHER);
-    let diana2_me = get_json_with_cookie(
-        "/api/me",
-        &extract_set_cookie_pair(&diana2_cb, "lc_session")?,
-    )
-    .await?;
-    assert_eq!(diana2_me["authenticated"], true);
-    assert_eq!(diana2_me["user"], "diana_2");
-    assert_eq!(diana2_me["is_admin"], false);
-    assert_eq!(diana2_me["can_access_vault"], false);
-
-    // 7. Provider C (gamma): auto_provision_vault = true, allowed_emails = ["vip@vault.example"]
-    assert_eq!(
-        run_web_login(
-            &http,
-            &base_url,
-            "gamma",
-            &provider_c,
-            claims(
-                "gamma-sub-outsider",
-                "outsider@vault.example",
-                true,
-                "outsider",
-                "Outsider",
-            ),
-        )
-        .await?
-        .status(),
-        StatusCode::FORBIDDEN
-    );
-
-    let vip_cb = run_web_login(
-        &http,
-        &base_url,
-        "gamma",
-        &provider_c,
-        claims(
-            "gamma-sub-vip",
-            "vip@vault.example",
-            true,
-            "vip_user",
-            "VIP Vault User",
-        ),
-    )
-    .await?;
-    assert_eq!(vip_cb.status(), StatusCode::SEE_OTHER);
-    let vip_me =
-        get_json_with_cookie("/api/me", &extract_set_cookie_pair(&vip_cb, "lc_session")?).await?;
-    assert_eq!(vip_me["authenticated"], true);
-    let _vip_user_id = UserId::parse(json_str(&vip_me, "user_id")?)?;
-    assert_eq!(vip_me["user"], "vip_user");
-    assert_eq!(vip_me["is_admin"], false);
-    assert_eq!(
-        vip_me["can_access_vault"], true,
-        "gamma provider with auto_provision_vault=true must grant vault access"
-    );
-
-    let vip_jwt = run_mcp_pkce_oauth_login(
-        &http,
-        &base_url,
-        "gamma",
-        &provider_c,
-        "gamma_vip_pkce_verifier_0123456789abcdef0123456789abcdef",
-        "vip-st",
-    )
-    .await?;
-    let (vip_err, vip_orient) =
-        mcp_tool_against(&http, &base_url, &vip_jwt, 701, "orient", json!({})).await?;
-    assert!(!vip_err, "vip orient failed: {vip_orient}");
-    assert_eq!(vip_orient["db_user"], "vip_user");
-    assert_eq!(vip_orient["can_access_vault"], true);
-    let vip_spaces: Vec<&str> = json_arr(&vip_orient, "allowed_spaces")?
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(vip_spaces.contains(&"vip_user"));
-    assert!(vip_spaces.contains(&"family"));
-    assert!(
-        json_arr(&vip_orient, "circles")?
-            .iter()
-            .any(|c| c["name"] == "family" && c["my_role"] == "write"),
-        "gamma provider must auto-join starter circle `family` with write role"
-    );
-
-    server_task.abort();
-    provider_a.task.abort();
-    provider_b.task.abort();
-    provider_c.task.abort();
     Ok(())
 }

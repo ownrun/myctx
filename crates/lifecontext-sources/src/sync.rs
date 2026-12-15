@@ -9,7 +9,7 @@ use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::{AuthUser, BlobStore, BoxFuture};
-use lifecontext_core::validated::{LinkRelation, SpaceName, UserId};
+use lifecontext_core::validated::{AuthScope, EffectiveScopes, LinkRelation, SpaceName, UserId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::{Connection as _, Row};
@@ -639,6 +639,21 @@ fn sha256_hex(bytes: &[u8]) -> String {
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
     out
+}
+
+/// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
+/// reads/writes context items, attaches vault files, and tracks source state
+/// (never `sharing:write` or `console:full`).
+fn background_sync_scopes() -> EffectiveScopes {
+    EffectiveScopes::from_scopes([
+        AuthScope::ContextRead,
+        AuthScope::ContextWrite,
+        AuthScope::VaultRead,
+        AuthScope::VaultWrite,
+        AuthScope::SourcesRead,
+        AuthScope::SourcesWrite,
+    ])
+    .unwrap_or_else(|_| EffectiveScopes::console_full())
 }
 
 enum EmailPreflight {
@@ -1563,10 +1578,13 @@ impl SourceSyncEngine {
         .await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_write_tx<T, F>(
         &self,
         user_id: UserId,
+        scopes: EffectiveScopes,
         actor: String,
+        credential_id: Option<String>,
         reason: String,
         use_file_pool: bool,
         f: F,
@@ -1581,7 +1599,8 @@ impl SourceSyncEngine {
         } else {
             self.pools.default_statement_timeout_ms()
         };
-        let ctx = TxContext::read_write(user_id, actor, Some(reason), timeout_ms);
+        let ctx = TxContext::read_write(user_id, scopes, actor, Some(reason), timeout_ms)
+            .with_credential_id(credential_id);
         if use_file_pool {
             self.pools.with_file_user_tx(&ctx, f).await
         } else {
@@ -1599,9 +1618,15 @@ impl SourceSyncEngine {
         let Some(link) = link else {
             return Ok(false);
         };
-        self.run_write_tx(auth.user_id, auth.actor.clone(), reason, false, move |tx| {
-            Box::pin(async move { upsert_item_link_in_tx(tx, item_id, &link).await })
-        })
+        self.run_write_tx(
+            auth.user_id,
+            auth.scopes.clone(),
+            auth.actor.clone(),
+            auth.credential_id.clone(),
+            reason,
+            false,
+            move |tx| Box::pin(async move { upsert_item_link_in_tx(tx, item_id, &link).await }),
+        )
         .await
     }
 
@@ -1645,8 +1670,10 @@ impl SourceSyncEngine {
         let reason = format!("Synced email from {} ({folder})", source.name);
         let has_attachments = !item.attachments.is_empty();
 
+        let sync_scopes = background_sync_scopes();
         let preflight_ctx = TxContext::read_only(
             source.owner_user_id,
+            sync_scopes.clone(),
             "email-sync".to_string(),
             self.pools.default_statement_timeout_ms(),
         );
@@ -1717,7 +1744,9 @@ impl SourceSyncEngine {
         let outcome = self
             .run_write_tx(
                 source.owner_user_id,
+                sync_scopes,
                 "email-sync".to_string(),
+                None,
                 reason,
                 has_inline_bytea,
                 move |tx| Box::pin(insert_email_and_attachments_in_tx(tx, payload)),
@@ -1874,53 +1903,58 @@ impl SourceSyncEngine {
             return Ok((HashMap::new(), HashSet::new()));
         }
 
-        let tx_ctx = TxContext::read_only(
-            auth.user_id,
-            auth.actor.clone(),
-            self.pools.default_statement_timeout_ms(),
-        );
-        let keys_for_tx = unique_keys.to_vec();
-        let existing_map = self
-            .pools
-            .with_user_tx(&tx_ctx, move |tx| {
-                Box::pin(async move {
-                    let rows = sqlx::query(
-                        "SELECT
-                           id,
-                           space,
-                           external_key,
-                           (archived_at IS NOT NULL) AS archived,
-                           CASE WHEN external_key LIKE 'thread:%' THEN left(body, 4096) ELSE NULL END AS thread_header
-                         FROM context.items
-                         WHERE external_key = ANY($1)
-                         ORDER BY archived_at NULLS FIRST, updated_at DESC",
-                    )
-                    .bind(&keys_for_tx)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
+        let existing_map = if auth.scopes.has(AuthScope::ContextRead) {
+            let tx_ctx = TxContext::read_only(
+                auth.user_id,
+                auth.scopes.clone(),
+                auth.actor.clone(),
+                self.pools.default_statement_timeout_ms(),
+            )
+            .with_credential_id(auth.credential_id.clone());
+            let keys_for_tx = unique_keys.to_vec();
+            self.pools
+                .with_user_tx(&tx_ctx, move |tx| {
+                    Box::pin(async move {
+                        let rows = sqlx::query(
+                            "SELECT
+                               id,
+                               space,
+                               external_key,
+                               (archived_at IS NOT NULL) AS archived,
+                               CASE WHEN external_key LIKE 'thread:%' THEN left(body, 4096) ELSE NULL END AS thread_header
+                             FROM context.items
+                             WHERE external_key = ANY($1)
+                             ORDER BY archived_at NULLS FIRST, updated_at DESC",
+                        )
+                        .bind(&keys_for_tx)
+                        .fetch_all(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
 
-                    let mut map: HashMap<String, ExistingItemInfo> = HashMap::new();
-                    for row in rows {
-                        let ek: String = row.get("external_key");
-                        map.entry(ek).or_insert_with(|| {
-                            let thread_header: Option<String> = row.get("thread_header");
-                            let covered_keys = thread_header
-                                .as_deref()
-                                .map(parse_thread_message_keys_from_header)
-                                .unwrap_or_default();
-                            ExistingItemInfo {
-                                id: row.get::<Uuid, _>("id"),
-                                space: row.get::<String, _>("space"),
-                                archived: row.get::<bool, _>("archived"),
-                                covered_keys,
-                            }
-                        });
-                    }
-                    Ok(map)
+                        let mut map: HashMap<String, ExistingItemInfo> = HashMap::new();
+                        for row in rows {
+                            let ek: String = row.get("external_key");
+                            map.entry(ek).or_insert_with(|| {
+                                let thread_header: Option<String> = row.get("thread_header");
+                                let covered_keys = thread_header
+                                    .as_deref()
+                                    .map(parse_thread_message_keys_from_header)
+                                    .unwrap_or_default();
+                                ExistingItemInfo {
+                                    id: row.get::<Uuid, _>("id"),
+                                    space: row.get::<String, _>("space"),
+                                    archived: row.get::<bool, _>("archived"),
+                                    covered_keys,
+                                }
+                            });
+                        }
+                        Ok(map)
+                    })
                 })
-            })
-            .await?;
+                .await?
+        } else {
+            HashMap::new()
+        };
 
         let dismissed_set =
             list_dismissed_keys(self.pools.main_pool(), auth.user_id, unique_keys).await?;
@@ -2904,7 +2938,9 @@ impl SourceSyncEngine {
                 let outcome = self
                     .run_write_tx(
                         auth.user_id,
+                        auth.scopes.clone(),
                         auth.actor.clone(),
+                        auth.credential_id.clone(),
                         common.reason,
                         has_inline_bytea,
                         move |tx| Box::pin(update_existing_thread_in_tx(tx, payload)),
@@ -3016,7 +3052,9 @@ impl SourceSyncEngine {
         let outcome = self
             .run_write_tx(
                 auth.user_id,
+                auth.scopes.clone(),
                 auth.actor.clone(),
+                auth.credential_id.clone(),
                 common.reason,
                 has_inline_bytea,
                 move |tx| Box::pin(insert_on_demand_email_in_tx(tx, payload)),
@@ -3046,9 +3084,11 @@ impl SourceSyncEngine {
     ) -> Result<ImportPreflight, AppError> {
         let preflight_ctx = TxContext::read_only(
             auth.user_id,
+            auth.scopes.clone(),
             auth.actor.clone(),
             self.pools.default_statement_timeout_ms(),
-        );
+        )
+        .with_credential_id(auth.credential_id.clone());
         let pf_key = external_key.to_string();
         let pf_space = target_space.to_string();
         let pf_role = auth.db_role.as_str().to_string();
@@ -3353,7 +3393,9 @@ impl SourceSyncEngine {
                 let outcome = self
                     .run_write_tx(
                         auth.user_id,
+                        auth.scopes.clone(),
                         auth.actor.clone(),
+                        auth.credential_id.clone(),
                         common.reason,
                         has_inline_pdf,
                         move |tx| Box::pin(insert_on_demand_paperless_in_tx(tx, payload)),
@@ -3486,7 +3528,7 @@ pub async fn query_source_import_stats(
     auth: &AuthUser,
     source_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, SourceImportStats>, AppError> {
-    if source_ids.is_empty() {
+    if source_ids.is_empty() || !auth.scopes.has(AuthScope::ContextRead) {
         return Ok(HashMap::new());
     }
 
@@ -3503,9 +3545,11 @@ pub async fn query_source_import_stats(
 
     let tx_ctx = TxContext::read_only(
         auth.user_id,
+        auth.scopes.clone(),
         auth.actor.clone(),
         pools.default_statement_timeout_ms(),
-    );
+    )
+    .with_credential_id(auth.credential_id.clone());
 
     let (counts, recents) = pools
         .with_user_tx(&tx_ctx, move |tx| {
@@ -4202,13 +4246,17 @@ struct ExistingThreadUpdate {
 async fn check_vault_files_insert_privilege_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<bool, AppError> {
-    let has_vault_schema: bool = sqlx::query_scalar(
-        "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
+    let row = sqlx::query(
+        "SELECT
+           pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS has_vault_schema,
+           context.has_scope('vault:write') AS has_vault_write",
     )
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
-    if has_vault_schema {
+    let has_vault_schema: bool = row.get("has_vault_schema");
+    let has_vault_write: bool = row.get("has_vault_write");
+    if has_vault_schema && has_vault_write {
         sqlx::query_scalar::<_, bool>(
             "SELECT pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT')",
         )

@@ -2,55 +2,62 @@
   import Icon from './Icon.svelte';
   import {
     copyValue,
-    formatActivityKeyChip,
     formatActivitySentence,
     formatRelativeFuture,
     formatRelativePast,
-    isAuditAuth,
+    formatUserAgentLabel,
     isAuditError,
-    isAuditSource,
+    isAuditIdentity,
+    isAuditSession,
+    shortId,
     type AuditFilter,
     type AuthInfoResponse,
-    type McpSessionView,
+    type AuthProviderInfo,
+    type UserIdentityView,
+    type WebSessionView,
   } from './types';
 
   interface Props {
-    section: 'account' | 'ai' | 'activity';
     data: AuthInfoResponse | null;
+    providers: AuthProviderInfo[];
     user: string;
     displayName?: string;
     targetSpace: string;
-    sourcesEnabled: boolean;
     loading: boolean;
     error: string | null;
-    sourceNames: Map<string, string>;
     revokingSessionId: string | null;
-    revokingAll: boolean;
+    loggingOutAll: boolean;
+    linkingProviderId: string | null;
+    unlinkingIdentityId: string | null;
     auditFilter: AuditFilter;
     onAuditFilterChange: (filter: AuditFilter) => void;
     onRefresh: () => void;
-    onRequestRevokeSession: (session: McpSessionView) => void;
-    onRequestRevokeAll: (count: number) => void;
+    onRequestRevokeSession: (session: WebSessionView) => void;
+    onRequestLogoutAll: (count: number) => void;
+    onLinkIdentity: (providerId: string) => void;
+    onRequestUnlinkIdentity: (identity: UserIdentityView) => void;
     onCopyError: () => void;
   }
 
   let {
-    section,
     data,
+    providers,
     user,
     displayName = '',
     targetSpace,
-    sourcesEnabled,
     loading,
     error,
-    sourceNames,
     revokingSessionId,
-    revokingAll,
+    loggingOutAll,
+    linkingProviderId,
+    unlinkingIdentityId,
     auditFilter,
     onAuditFilterChange,
     onRefresh,
     onRequestRevokeSession,
-    onRequestRevokeAll,
+    onRequestLogoutAll,
+    onLinkIdentity,
+    onRequestUnlinkIdentity,
     onCopyError,
   }: Props = $props();
 
@@ -60,13 +67,41 @@
 
   let copiedKey = $state<string | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  let selectedLinkProviderId = $state('');
 
-  const recentEntries = $derived((data?.audit_log ?? []).slice(0, 30));
+  const providerNameById = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const p of providers) {
+      map.set(p.id, p.display_name.trim() || p.id);
+    }
+    return map;
+  });
+
+  const defaultLinkProviderId = $derived.by(() => {
+    if (providers.length === 0) return '';
+    const linkedIds = new Set(
+      (data?.identities ?? [])
+        .map((id) => id.provider_id)
+        .filter((v): v is string => Boolean(v)),
+    );
+    const unlinked = providers.find((p) => !linkedIds.has(p.id));
+    return unlinked?.id ?? providers[0]?.id ?? '';
+  });
+
+  $effect(() => {
+    if (
+      !selectedLinkProviderId ||
+      !providers.some((p) => p.id === selectedLinkProviderId)
+    ) {
+      selectedLinkProviderId = defaultLinkProviderId;
+    }
+  });
+
+  const recentEntries = $derived((data?.audit_log ?? []).slice(0, 50));
 
   const filteredEntries = $derived.by(() => {
-    if (auditFilter === 'auth') return recentEntries.filter(isAuditAuth);
-    if (auditFilter === 'sources') return recentEntries.filter(isAuditSource);
-    if (auditFilter === 'errors') return recentEntries.filter(isAuditError);
+    if (auditFilter === 'sessions') return recentEntries.filter(isAuditSession);
+    if (auditFilter === 'identities') return recentEntries.filter(isAuditIdentity);
     return recentEntries;
   });
 
@@ -84,111 +119,222 @@
     }, 1500);
   }
 
-  function sessionMetaLine(sess: McpSessionView): string {
-    const used = sess.last_used_at
-      ? `Last used ${formatRelativePast(sess.last_used_at)}`
-      : 'Never used';
-    return `${used} \u00B7 Expires ${formatRelativeFuture(sess.expires_at)}`;
+  function providerDisplayName(providerId: string | null, fallbackIssuer: string): string {
+    if (providerId) {
+      const found = providerNameById.get(providerId);
+      if (found) return found;
+      return providerId;
+    }
+    try {
+      return new URL(fallbackIssuer).host || fallbackIssuer;
+    } catch {
+      return fallbackIssuer;
+    }
+  }
+
+  function sessionMetaLine(sess: WebSessionView): string {
+    const provider = providerDisplayName(sess.provider_id, sess.issuer);
+    const active = `Last active ${formatRelativePast(sess.last_seen_at)}`;
+    const idle = `Idle expires ${formatRelativeFuture(sess.idle_expires_at)}`;
+    const maxExp = `Max ${formatRelativeFuture(sess.absolute_expires_at)}`;
+    return `${provider} \u00B7 ${active} \u00B7 ${idle} \u00B7 ${maxExp}`;
+  }
+
+  function identityMetaLine(ident: UserIdentityView): string {
+    const parts: string[] = [];
+    if (ident.email) {
+      parts.push(ident.email_verified ? `${ident.email} (verified)` : ident.email);
+    }
+    parts.push(`sub: ${shortId(ident.subject, 24)}`);
+    if (ident.last_login_at) {
+      parts.push(`Last sign-in ${formatRelativePast(ident.last_login_at)}`);
+    } else {
+      parts.push(`Linked ${formatRelativePast(ident.created_at)}`);
+    }
+    return parts.join(' \u00B7 ');
   }
 </script>
 
-{#if section === 'account'}
-  <div class="settings-d2-pane-head">
-    <div class="settings-d2-pane-copy">
-      <h1>Account</h1>
-      <p class="settings-d2-pane-sub">Identity, personal space, and access isolation.</p>
-    </div>
+<div class="settings-d2-pane-head">
+  <div class="settings-d2-pane-copy">
+    <h1>Account</h1>
+    <p class="settings-d2-pane-sub">
+      Identity, MCP connection, linked providers, browser sessions, and security activity.
+    </p>
   </div>
-
-  <section class="section-block" aria-label="Account identity">
-    <div class="surface-box">
-      <div class="list-row account-card-row">
-        <div class="account-card-id">
-          <span class="account-avatar" aria-hidden="true">{userInitial}</span>
-          <div class="row-main">
-            <div class="row-title-line">
-              <span class="row-title">{displayName.trim() || user}</span>
-              {#if displayName.trim()}
-                <code class="micro-mono">@{user}</code>
-              {/if}
-            </div>
-            <div class="row-sub">
-              Personal space: <code>{targetSpace}</code> &middot; Signed in
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="list-row">
-        <div class="row-main">
-          <div class="row-title">Row-level isolation</div>
-          <div class="row-sub">
-            Every query runs under account <code>{user}</code> with row-level security.
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-{:else if section === 'ai'}
-  {#snippet aiActions()}
+  <div class="section-head-actions">
     <button type="button" class="btn btn-sm" disabled={loading} onclick={onRefresh}>
       <Icon name="refresh" size="sm" />
       <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
     </button>
-    {#if data && data.mcp_sessions.length > 1}
-      <button
-        type="button"
-        class="btn btn-sm btn-danger"
-        disabled={revokingAll || revokingSessionId !== null}
-        onclick={() => onRequestRevokeAll(data.mcp_sessions.length)}
-      >
-        <span>{revokingAll ? 'Revoking...' : 'Revoke all'}</span>
-      </button>
-    {/if}
-  {/snippet}
-
-  <div class="settings-d2-pane-head">
-    <div class="settings-d2-pane-copy">
-      <h1>AI Clients</h1>
-      <p class="settings-d2-pane-sub">Connect Claude, ChatGPT, or Grok over OAuth PKCE MCP.</p>
-    </div>
-    {#if data}
-      <div class="section-head-actions">{@render aiActions()}</div>
-    {/if}
   </div>
+</div>
 
-  {#if loading && !data}
-    <div class="loading-box" role="status">Loading connected AI clients...</div>
-  {:else if error && !data}
-    {@render errorRetryBox()}
-  {:else if data}
-    {#if error}
-      {@render errorFlashBanner()}
-    {/if}
+<section class="section-block" aria-label="Account identity">
+  <div class="surface-box">
+    <div class="list-row account-card-row">
+      <div class="account-card-id">
+        <span class="account-avatar" aria-hidden="true">{userInitial}</span>
+        <div class="row-main">
+          <div class="row-title-line">
+            <span class="row-title">{displayName.trim() || user}</span>
+            {#if displayName.trim()}
+              <code class="micro-mono">@{user}</code>
+            {/if}
+          </div>
+          <div class="row-sub">
+            Personal space: <code>{targetSpace}</code> &middot; Signed in
+          </div>
+        </div>
+      </div>
+    </div>
 
-    <div class="settings-mobile-actions-bar">{@render aiActions()}</div>
+    <div class="list-row">
+      <div class="row-main">
+        <div class="row-title">Row-level isolation</div>
+        <div class="row-sub">
+          Every query runs under account <code>{user}</code> with scoped PostgreSQL row-level security.
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+{#if loading && !data}
+  <div class="loading-box" role="status">Loading account security details...</div>
+{:else if error && !data}
+  {@render errorRetryBox()}
+{:else if data}
+  {#if error}
+    {@render errorFlashBanner()}
+  {/if}
+
+  <section class="section-block" aria-label="MCP connection">
+    <div class="section-head">
+      <h2>MCP Endpoint &amp; External Authorization Server</h2>
+    </div>
 
     <div class="endpoint-bar">
       <div class="endpoint-copy">
-        <span class="endpoint-label">MCP Endpoint</span>
+        <span class="endpoint-label">MCP URL</span>
         <code class="endpoint-url">{data.mcp_url}</code>
       </div>
       {@render copyButton('mcp_url', data.mcp_url)}
     </div>
 
     <div class="surface-box">
-      {#if data.mcp_sessions.length === 0}
-        <div class="empty-row">No AI clients connected yet.</div>
+      <div class="list-row">
+        <div class="row-main">
+          <div class="row-title-line">
+            <span class="row-title">External Authorization Server</span>
+            <span class="micro-label">OAuth 2.1</span>
+          </div>
+          <code class="row-sub mono-wrap">{data.external_as_issuer}</code>
+          <div class="row-sub">
+            AI assistants authenticate directly with this authorization server and receive scoped access tokens.
+          </div>
+        </div>
+        {@render copyButton('external_as_issuer', data.external_as_issuer)}
+      </div>
+    </div>
+  </section>
+
+  <section class="section-block" aria-label="Linked sign-in identities">
+    <div class="section-head">
+      <h2>Linked Sign-In Identities</h2>
+      {#if providers.length > 0}
+        <div class="section-head-actions">
+          {#if providers.length > 1}
+            <select
+              class="input input-sm"
+              aria-label="Provider to link"
+              bind:value={selectedLinkProviderId}
+              disabled={linkingProviderId !== null}
+            >
+              {#each providers as p (p.id)}
+                <option value={p.id}>{p.display_name.trim() || p.id}</option>
+              {/each}
+            </select>
+          {/if}
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={linkingProviderId !== null || !selectedLinkProviderId}
+            onclick={() => onLinkIdentity(selectedLinkProviderId)}
+          >
+            <Icon name="plus" size="sm" />
+            <span>{linkingProviderId !== null ? 'Redirecting...' : 'Link another provider'}</span>
+          </button>
+        </div>
+      {/if}
+    </div>
+
+    <div class="surface-box">
+      {#if data.identities.length === 0}
+        <div class="empty-row">No sign-in identities linked.</div>
       {:else}
-        {#each data.mcp_sessions as sess (sess.family_id)}
+        {#each data.identities as ident (ident.id)}
+          {@const isLast = data.identities.length <= 1}
           <div class="list-row">
             <div class="row-main">
               <div class="row-title-line">
                 <span class="row-title">
-                  {sess.client_name?.trim() || sess.client_id}
+                  {providerDisplayName(ident.provider_id, ident.issuer)}
                 </span>
-                {#if sess.client_name && sess.client_name.trim() !== sess.client_id}
-                  <code class="micro-mono">{sess.client_id}</code>
+                {#if ident.provider_id}
+                  <code class="micro-mono">{ident.provider_id}</code>
+                {/if}
+              </div>
+              <div class="row-sub tabular" title={ident.issuer}>
+                {identityMetaLine(ident)}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              class="btn btn-sm btn-danger"
+              disabled={isLast || unlinkingIdentityId !== null || loggingOutAll}
+              title={isLast
+                ? 'At least one sign-in identity must remain linked.'
+                : 'Unlink this sign-in identity'}
+              onclick={() => onRequestUnlinkIdentity(ident)}
+            >
+              {unlinkingIdentityId === ident.id ? 'Unlinking...' : 'Unlink'}
+            </button>
+          </div>
+        {/each}
+      {/if}
+    </div>
+  </section>
+
+  <section class="section-block" aria-label="Active browser sessions">
+    <div class="section-head">
+      <h2>Active Browser Sessions</h2>
+      {#if data.sessions.length > 0}
+        <div class="section-head-actions">
+          <button
+            type="button"
+            class="btn btn-sm btn-danger"
+            disabled={loggingOutAll || revokingSessionId !== null}
+            onclick={() => onRequestLogoutAll(data.sessions.length)}
+          >
+            <span>{loggingOutAll ? 'Signing out...' : 'Sign out all browsers'}</span>
+          </button>
+        </div>
+      {/if}
+    </div>
+
+    <div class="surface-box">
+      {#if data.sessions.length === 0}
+        <div class="empty-row">No active browser sessions.</div>
+      {:else}
+        {#each data.sessions as sess (sess.id)}
+          <div class="list-row">
+            <div class="row-main">
+              <div class="row-title-line">
+                <span class="row-title">{formatUserAgentLabel(sess.user_agent)}</span>
+                {#if sess.is_current}
+                  <span class="micro-label">Current</span>
                 {/if}
               </div>
               <div class="row-sub tabular" title="Created {sess.created_at}">
@@ -199,164 +345,72 @@
             <button
               type="button"
               class="btn btn-sm btn-danger"
-              disabled={revokingAll || revokingSessionId === sess.family_id}
+              disabled={loggingOutAll || revokingSessionId === sess.id}
               onclick={() => onRequestRevokeSession(sess)}
             >
-              {revokingSessionId === sess.family_id ? 'Revoking...' : 'Revoke'}
+              {revokingSessionId === sess.id ? 'Signing out...' : 'Sign out'}
             </button>
           </div>
         {/each}
       {/if}
     </div>
-  {/if}
-{:else}
-  <div class="settings-d2-pane-head">
-    <div class="settings-d2-pane-copy">
-      <h1>Activity &amp; Keys</h1>
-      <p class="settings-d2-pane-sub">Recent security events and server key identifiers.</p>
+  </section>
+
+  <section class="section-block" aria-label="Recent security activity">
+    <div class="section-head">
+      <h2>Recent Activity</h2>
+      <div class="filter-chips" role="group" aria-label="Filter activity">
+        {#each [
+          ['all', 'All'],
+          ['sessions', 'Sessions'],
+          ['identities', 'Identities'],
+        ] as const as [filterId, filterLabel]}
+          <button
+            type="button"
+            class="filter-chip {auditFilter === filterId ? 'filter-chip-active' : ''}"
+            onclick={() => onAuditFilterChange(filterId)}
+          >
+            <span>{filterLabel}</span>
+          </button>
+        {/each}
+      </div>
     </div>
-    {#if data}
-      <div class="section-head-actions">
-        <button type="button" class="btn btn-sm" disabled={loading} onclick={onRefresh}>
-          <Icon name="refresh" size="sm" />
-          <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
-        </button>
-      </div>
-    {/if}
-  </div>
 
-  {#if loading && !data}
-    <div class="loading-box" role="status">Loading activity &amp; keys...</div>
-  {:else if error && !data}
-    {@render errorRetryBox()}
-  {:else if data}
-    {#if error}
-      {@render errorFlashBanner()}
-    {/if}
-
-    {#if sourcesEnabled || recentEntries.length > 0}
-      <section class="section-block">
-        <div class="section-head">
-          <h2>Recent Activity</h2>
-          <div class="filter-chips" role="group" aria-label="Filter activity">
-            {#each [
-              ['all', 'All'],
-              ['auth', 'Auth'],
-              ['sources', 'Connectors'],
-              ['errors', 'Errors'],
-            ] as const as [filterId, filterLabel]}
-              <button
-                type="button"
-                class="filter-chip {auditFilter === filterId ? 'filter-chip-active' : ''}"
-                onclick={() => onAuditFilterChange(filterId)}
-              >
-                <span>{filterLabel}</span>
-              </button>
-            {/each}
-          </div>
+    <div class="surface-box">
+      {#if filteredEntries.length === 0}
+        <div class="empty-row">
+          {recentEntries.length === 0
+            ? 'No security activity recorded yet.'
+            : 'No activity matches this filter.'}
         </div>
-
-        <div class="surface-box">
-          {#if filteredEntries.length === 0}
-            <div class="empty-row">
-              {recentEntries.length === 0
-                ? 'No activity recorded yet.'
-                : 'No activity matches this filter.'}
-            </div>
-          {:else}
-            {#each filteredEntries as entry (entry.id)}
-              {@const keyChip = formatActivityKeyChip(entry)}
-              {@const failed = isAuditError(entry)}
-              <div class="list-row activity-row">
-                <div class="row-main">
-                  <div class="row-title-line">
-                    {#if failed}
-                      <span class="status-dot status-dot-err" aria-hidden="true"></span>
-                    {/if}
-                    <span class="row-title {failed ? 'text-danger' : ''}">
-                      {formatActivitySentence(entry, sourceNames)}
-                    </span>
-                  </div>
-                  <div class="row-sub tabular" title={entry.occurred_at}>
-                    {formatRelativePast(entry.occurred_at)} &middot; {entry.actor}
-                  </div>
-                </div>
-
-                {#if keyChip}
-                  <code class="key-chip" title={keyChip.full}>{keyChip.label}</code>
-                {/if}
-              </div>
-            {/each}
-          {/if}
-        </div>
-      </section>
-    {/if}
-
-    <section class="section-block">
-      <div class="section-head">
-        <h2>Encryption &amp; Signing Keys</h2>
-      </div>
-
-      <div class="surface-box">
-        <div class="list-row">
-          <div class="row-main">
-            <div class="row-title-line">
-              <span class="row-title">Session signing key</span>
-              <span class="micro-label micro-label-case">Ed25519</span>
-            </div>
-            <code class="row-sub mono-wrap">{data.keys.jwt_kid}</code>
-          </div>
-          {@render copyButton('jwt_kid', data.keys.jwt_kid)}
-        </div>
-
-        {#if data.keys.enc_key_id}
-          <div class="list-row">
+      {:else}
+        {#each filteredEntries as entry (entry.id)}
+          {@const failed = isAuditError(entry)}
+          <div class="list-row activity-row">
             <div class="row-main">
               <div class="row-title-line">
-                <span class="row-title">Credential vault key</span>
-                <span class="micro-label">{data.keys.enc_alg || 'AES-256-GCM'}</span>
+                {#if failed}
+                  <span class="status-dot status-dot-err" aria-hidden="true"></span>
+                {/if}
+                <span class="row-title {failed ? 'text-danger' : ''}">
+                  {formatActivitySentence(entry)}
+                </span>
               </div>
-              <code class="row-sub mono-wrap">{data.keys.enc_key_id}</code>
+              <div class="row-sub tabular" title={entry.occurred_at}>
+                {formatRelativePast(entry.occurred_at)} &middot; {entry.actor}
+              </div>
             </div>
-            {@render copyButton('enc_key_id', data.keys.enc_key_id ?? '')}
-          </div>
-        {/if}
-      </div>
 
-      <details class="disclosure disclosure-spaced">
-        <summary>
-          <span class="disclosure-chevron">
-            <Icon name="chevron" size="sm" />
-          </span>
-          <span>Session &amp; IdP details</span>
-        </summary>
-        <div class="disclosure-body">
-          <div class="detail-row">
-            <div class="detail-main">
-              <span class="detail-label">Identity Provider Issuer</span>
-              <code class="mono-wrap">{data.oidc_issuer}</code>
-            </div>
+            {#if entry.provider_id}
+              <code class="key-chip" title="Provider: {entry.provider_id}">
+                {entry.provider_id}
+              </code>
+            {/if}
           </div>
-
-          <div class="detail-row">
-            <div class="detail-main">
-              <span class="detail-label">Identity Provider Subject (sub)</span>
-              <code class="mono-wrap">{data.oidc_subject}</code>
-            </div>
-            {@render copyButton('oidc_subject', data.oidc_subject)}
-          </div>
-
-          <div class="detail-row">
-            <div class="detail-main">
-              <span class="detail-label">Active Web Session (jti)</span>
-              <code class="mono-wrap">{data.keys.session_jti}</code>
-            </div>
-            {@render copyButton('session_jti', data.keys.session_jti)}
-          </div>
-        </div>
-      </details>
-    </section>
-  {/if}
+        {/each}
+      {/if}
+    </div>
+  </section>
 {/if}
 
 {#snippet errorFlashBanner()}

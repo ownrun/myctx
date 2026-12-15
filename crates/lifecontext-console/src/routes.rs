@@ -7,35 +7,36 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use chrono::{NaiveDate, SecondsFormat};
-use lifecontext_core::config::Config;
-use lifecontext_core::db::{DbPools, TxContext};
+use lifecontext_core::audit::list_user_auth_audit_log;
+use lifecontext_core::config::{Config, ProviderRegistrationMode};
+use lifecontext_core::db::DbPools;
 use lifecontext_core::error::{AppError, McpErrorCode};
-use lifecontext_core::types::{AuthUser, BlobStore};
+use lifecontext_core::types::{
+    AuthAuditRow, AuthUser, BlobStore, OidcIdentityRecord, WebSessionRecord,
+};
 use lifecontext_core::validated::{
-    ImapFolder, LinkRelation, McpAuditReason, ShortDescription, SpaceName, Tag, UserId,
+    EffectiveScopes, ImapFolder, LinkRelation, McpAuditReason, ShortDescription, SpaceName, Tag,
+    UserId,
 };
 use lifecontext_files::multipart::MultipartUploadService;
 use lifecontext_files::security::{extract_cookie, verify_same_origin};
-use lifecontext_oauth::{
-    OAuthState, WebSessionUser, list_user_active_sessions, revoke_all_user_session_families,
-    revoke_user_session_family,
-};
+use lifecontext_oauth::{ConsoleSessionError, OAuthState, WebSessionUser, encode_identity_id};
 use lifecontext_sources::crypto::{
     EndpointBinding, ImapCredentials, PaperlessCredentials, PaperlessEndpointBinding,
 };
 use lifecontext_sources::draft::{SourceDraft, SourceDraftStore};
 use lifecontext_sources::imap::ImapSearchRequest;
 use lifecontext_sources::store::{
-    AUDIT_ACTOR_UI, AuditEvent, AuditLogRow, CredentialUpdate, ImapSourceConfig, ImapTlsMode,
+    AUDIT_ACTOR_UI, AuditEvent, CredentialUpdate, ImapSourceConfig, ImapTlsMode,
     PaperlessSourceConfig, SourceAuditAction, SourceAuditActor, SourceAuditMeta, SourceConfig,
     SourceKind, SourceRecord, SyncMode, create_source_with_limit, delete_source_with_audit,
-    dismiss_email_with_audit, get_user_source, insert_audit_event, list_user_audit_log,
-    list_user_sources, parse_sender_rules_lines, toggle_source_enabled_with_audit,
-    undismiss_email_with_audit, update_source_tx_with_options, validate_email_external_key,
-    validate_paperless_doc_id, validate_source_name,
+    dismiss_email_with_audit, get_user_source, insert_audit_event, list_user_sources,
+    parse_sender_rules_lines, toggle_source_enabled_with_audit, undismiss_email_with_audit,
+    update_source_tx_with_options, validate_email_external_key, validate_paperless_doc_id,
+    validate_source_name,
 };
 use lifecontext_sources::sync::{
     EmailFeedRequest, EmailImportStatus, ImportEmailRequest, ImportEmailThreadRequest,
@@ -43,14 +44,12 @@ use lifecontext_sources::sync::{
     SyncAuditContext, SyncOutcome,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use subtle::ConstantTimeEq as _;
 use tokio::sync::Semaphore;
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::admin;
 use crate::circles;
 use crate::content;
 
@@ -115,7 +114,7 @@ pub fn router(state: Arc<SourcesState>) -> Router {
             "/api/sources/{id}/paperless/import",
             post(post_api_import_paperless),
         )
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_sources_enabled_and_session_middleware,
         ))
@@ -156,7 +155,7 @@ pub fn router(state: Arc<SourcesState>) -> Router {
             "/api/sources/{id}/paperless/undismiss",
             post(post_api_undismiss_paperless),
         )
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_sources_enabled_and_session_middleware,
         ))
@@ -168,14 +167,14 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         ))
         .with_state(state.clone());
 
-    // Authenticated file preview/download routes get a 120s streaming timeout tier.
+    // Authenticated file preview/download routes get the configured file timeout tier.
     let file_timeout = Duration::from_secs(state.config.server.file_request_timeout_secs);
     let content_files_api = Router::new()
         .route(
             "/api/content/files/{id}",
             get(content::get_api_content_file),
         )
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_web_session_middleware,
         ))
@@ -204,7 +203,7 @@ pub fn router(state: Arc<SourcesState>) -> Router {
             "/api/content/items/{id}/files/multipart/{upload_id}",
             delete(content::delete_api_content_item_file_multipart_abort),
         )
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_web_session_middleware,
         ))
@@ -225,7 +224,7 @@ pub fn router(state: Arc<SourcesState>) -> Router {
             "/api/content/items/{id}/files/multipart/{upload_id}/parts/{part_number}",
             put(content::put_api_content_item_file_multipart_part),
         )
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_web_session_middleware,
         ))
@@ -240,14 +239,19 @@ pub fn router(state: Arc<SourcesState>) -> Router {
     // unauthenticated requests BEFORE Axum reads JSON payloads (blocks slow-body DoS on /api/*).
     let auth_api = Router::new()
         .route("/api/auth", get(get_api_auth))
+        .route("/api/auth/logout-all", post(post_api_auth_logout_all))
+        .route("/api/auth/sessions", get(get_api_auth_sessions))
+        .route("/api/auth/sessions/{id}", delete(delete_api_auth_session))
+        .route("/api/auth/identities", get(get_api_auth_identities))
         .route(
-            "/api/auth/sessions/revoke-all",
-            post(post_api_revoke_all_mcp_sessions),
+            "/api/auth/identities/link",
+            post(post_api_auth_link_identity),
         )
         .route(
-            "/api/auth/sessions/{family_id}/revoke",
-            post(post_api_revoke_mcp_session),
+            "/api/auth/identities/{id}",
+            delete(delete_api_auth_identity),
         )
+        .route("/api/auth/activity", get(get_api_auth_activity))
         .route(
             "/api/circles",
             get(circles::get_api_circles).post(circles::post_api_create_circle),
@@ -345,7 +349,7 @@ pub fn router(state: Arc<SourcesState>) -> Router {
             "/api/content/files/{id}/text",
             get(content::get_api_content_file_text),
         )
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_web_session_middleware,
         ))
@@ -357,51 +361,8 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         ))
         .with_state(state.clone());
 
-    // Admin People API routes fail fast (404 if admin.web_ui_enabled = false, 401 if signed out)
-    // BEFORE Axum reads JSON payloads.
-    let admin_api = Router::new()
-        .route(
-            "/api/admin/users",
-            get(admin::get_api_admin_users).post(admin::post_api_admin_create_user),
-        )
-        .route(
-            "/api/admin/users/{username}",
-            patch(admin::patch_api_admin_update_user),
-        )
-        .route(
-            "/api/admin/users/{username}/revoke-sessions",
-            post(admin::post_api_admin_revoke_user_sessions),
-        )
-        .route(
-            "/api/admin/users/{username}/invites",
-            post(admin::post_api_admin_create_user_invite),
-        )
-        .route(
-            "/api/admin/users/{username}/identities",
-            delete(admin::delete_api_admin_unlink_identity),
-        )
-        .route(
-            "/api/admin/invites",
-            post(admin::post_api_admin_create_invite),
-        )
-        .route(
-            "/api/admin/invites/{id}",
-            delete(admin::delete_api_admin_revoke_invite),
-        )
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            require_admin_ui_and_session_middleware,
-        ))
-        .layer(DefaultBodyLimit::max(64 * 1024))
-        .layer(ConcurrencyLimitLayer::new(16))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(30),
-        ))
-        .with_state(state.clone());
-
     // Public/unauthenticated UI shell, static assets, login, legacy redirects, /api/me,
-    // /api/auth/providers, and /api/logout.
+    // /api/auth/providers, and /api/auth/logout (plus /api/logout alias).
     let public_ui = Router::new()
         .route("/", get(get_console_index))
         .route("/assets/app.js", get(get_console_app_js))
@@ -411,7 +372,12 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         .route("/sources/", get(get_sources_legacy_redirect))
         .route("/api/auth/providers", get(get_api_auth_providers))
         .route("/api/me", get(get_api_me))
+        .route("/api/auth/logout", post(post_api_logout))
         .route("/api/logout", post(post_api_logout))
+        .route(
+            "/api/auth/sessions/revoke-all",
+            any(|| async { api_error(StatusCode::NOT_FOUND, "Not found.") }),
+        )
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(ConcurrencyLimitLayer::new(16))
         .layer(TimeoutLayer::with_status_code(
@@ -422,7 +388,6 @@ pub fn router(state: Arc<SourcesState>) -> Router {
 
     public_ui
         .merge(auth_api)
-        .merge(admin_api)
         .merge(sources_api)
         .merge(content_files_api)
         .merge(multipart_control_api)
@@ -435,22 +400,8 @@ async fn require_web_session_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    if current_session(&state, req.headers()).await.is_none() {
-        return api_error(StatusCode::UNAUTHORIZED, "Sign in required.");
-    }
-    next.run(req).await
-}
-
-async fn require_admin_ui_and_session_middleware(
-    State(state): State<Arc<SourcesState>>,
-    req: Request,
-    next: Next,
-) -> Response {
-    if !state.config.admin.web_ui_enabled {
-        return admin::admin_ui_disabled_response();
-    }
-    if current_session(&state, req.headers()).await.is_none() {
-        return api_error(StatusCode::UNAUTHORIZED, "Sign in required.");
+    if let Err(resp) = verify_console_session(&state, req.headers()).await {
+        return resp;
     }
     next.run(req).await
 }
@@ -463,8 +414,8 @@ async fn require_sources_enabled_and_session_middleware(
     if !state.sources_enabled() {
         return sources_disabled_response();
     }
-    if current_session(&state, req.headers()).await.is_none() {
-        return api_error(StatusCode::UNAUTHORIZED, "Sign in required.");
+    if let Err(resp) = verify_console_session(&state, req.headers()).await {
+        return resp;
     }
     next.run(req).await
 }
@@ -477,6 +428,8 @@ struct LoginQuery {
     next: Option<String>,
     #[serde(default)]
     provider: Option<String>,
+    #[serde(default)]
+    fresh: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -894,49 +847,97 @@ struct DraftEnvelope {
 }
 
 #[derive(Debug, Serialize)]
-struct AuthKeysView {
-    jwt_kid: String,
-    jwt_alg: &'static str,
-    session_jti: String,
-    enc_key_id: Option<String>,
-    enc_alg: Option<&'static str>,
-}
-
-#[derive(Debug, Serialize)]
-struct McpSessionView {
-    family_id: Uuid,
-    client_id: String,
-    client_name: Option<String>,
-    scope: String,
+struct WebSessionView {
+    id: Uuid,
+    provider_id: String,
+    issuer: String,
+    user_agent: String,
     created_at: String,
-    last_used_at: Option<String>,
-    expires_at: String,
+    last_seen_at: String,
+    idle_expires_at: String,
+    absolute_expires_at: String,
+    is_current: bool,
+}
+
+impl WebSessionView {
+    fn from_record(rec: WebSessionRecord, current_session_id: Uuid, config: &Config) -> Self {
+        let provider_id = config
+            .auth
+            .provider_by_issuer(&rec.identity_issuer)
+            .map(|p| p.id_str().to_string())
+            .unwrap_or_default();
+        Self {
+            id: rec.id,
+            provider_id,
+            issuer: rec.identity_issuer,
+            user_agent: rec.user_agent,
+            created_at: rec.created_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+            last_seen_at: rec.last_seen_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+            idle_expires_at: rec
+                .idle_expires_at
+                .to_rfc3339_opts(SecondsFormat::Secs, true),
+            absolute_expires_at: rec
+                .absolute_expires_at
+                .to_rfc3339_opts(SecondsFormat::Secs, true),
+            is_current: rec.id == current_session_id,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
-struct AuditLogEntryView {
+struct UserIdentityView {
+    id: String,
+    provider_id: Option<String>,
+    issuer: String,
+    subject: String,
+    email: String,
+    email_verified: bool,
+    created_at: String,
+    last_login_at: Option<String>,
+}
+
+impl UserIdentityView {
+    fn from_record(rec: OidcIdentityRecord, config: &Config) -> Self {
+        let id = encode_identity_id(&rec.issuer, &rec.subject);
+        let provider_id = config
+            .auth
+            .provider_by_issuer(&rec.issuer)
+            .map(|p| p.id_str().to_string());
+        Self {
+            id,
+            provider_id,
+            issuer: rec.issuer,
+            subject: rec.subject,
+            email: rec.email,
+            email_verified: rec.email_verified,
+            created_at: rec.created_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+            last_login_at: rec
+                .last_login_at
+                .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct AuthAuditEntryView {
     id: i64,
     occurred_at: String,
     action: String,
     actor: String,
-    source_id: Option<Uuid>,
-    auth_key_id: Option<String>,
-    session_jti: Option<String>,
-    enc_key_id: Option<String>,
+    provider_id: Option<String>,
+    session_id: Option<Uuid>,
     details: serde_json::Value,
 }
 
-impl From<AuditLogRow> for AuditLogEntryView {
-    fn from(r: AuditLogRow) -> Self {
+impl From<AuthAuditRow> for AuthAuditEntryView {
+    fn from(r: AuthAuditRow) -> Self {
         Self {
             id: r.id,
             occurred_at: r.occurred_at.to_rfc3339_opts(SecondsFormat::Secs, true),
             action: r.action,
             actor: r.actor,
-            source_id: r.source_id,
-            auth_key_id: r.auth_key_id,
-            session_jti: r.session_jti,
-            enc_key_id: r.enc_key_id,
+            provider_id: r.provider_id,
+            session_id: r.session_id,
             details: r.details,
         }
     }
@@ -945,20 +946,53 @@ impl From<AuditLogRow> for AuditLogEntryView {
 #[derive(Debug, Serialize)]
 struct AuthInfoResponse {
     user: String,
+    user_id: UserId,
     target_space: String,
-    oidc_subject: String,
-    oidc_issuer: String,
     mcp_url: String,
-    keys: AuthKeysView,
-    mcp_sessions: Vec<McpSessionView>,
-    audit_log: Vec<AuditLogEntryView>,
+    external_as_issuer: String,
+    current_session_id: Uuid,
+    authenticated_at: String,
+    fresh_auth_until: String,
+    sessions: Vec<WebSessionView>,
+    identities: Vec<UserIdentityView>,
+    audit_log: Vec<AuthAuditEntryView>,
+}
+
+#[derive(Debug, Serialize)]
+struct AuthSessionsResponse {
+    current_session_id: Uuid,
+    sessions: Vec<WebSessionView>,
+}
+
+#[derive(Debug, Serialize)]
+struct AuthIdentitiesResponse {
+    identities: Vec<UserIdentityView>,
+}
+
+#[derive(Debug, Serialize)]
+struct AuthActivityResponse {
+    entries: Vec<AuthAuditEntryView>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkIdentityPayload {
+    provider_id: String,
 }
 
 #[derive(Debug, Serialize)]
 struct AuthProviderView {
     id: String,
     display_name: String,
-    auto_provision: bool,
+    registration: &'static str,
+}
+
+fn registration_mode_str(mode: ProviderRegistrationMode) -> &'static str {
+    match mode {
+        ProviderRegistrationMode::InviteOnly => "invite_only",
+        ProviderRegistrationMode::Group => "group",
+        ProviderRegistrationMode::Anyone => "anyone",
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -979,19 +1013,18 @@ enum MeResponse {
     SignedOut {
         authenticated: bool,
         sources_enabled: bool,
+        allow_secrets: bool,
         oidc_display_name: String,
     },
     SignedIn {
         authenticated: bool,
         sources_enabled: bool,
+        allow_secrets: bool,
         user_id: UserId,
         user: String,
         display_name: String,
         target_space: String,
         csrf_token: String,
-        is_admin: bool,
-        can_access_vault: bool,
-        admin_ui_enabled: bool,
         oidc_display_name: String,
         uploads: UploadCapabilitiesView,
         defaults: Option<SourceDefaultsView>,
@@ -1048,23 +1081,48 @@ struct ApiErrorBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    reauth_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     details: Option<serde_json::Value>,
 }
 
 // ============================================================================
-// Authentication & CSRF helpers
+// Authentication, CSRF & TxContext helpers
 // ============================================================================
+
+async fn verify_console_session(
+    state: &SourcesState,
+    headers: &HeaderMap,
+) -> Result<WebSessionUser, Response> {
+    let Some(raw) = extract_cookie(headers, state.oauth.web_session_cookie_name()) else {
+        return Err(api_error(StatusCode::UNAUTHORIZED, "Sign in required."));
+    };
+    match state.oauth.verify_web_session(raw).await {
+        Ok(session) => Ok(session),
+        Err(ConsoleSessionError::Unauthorized) => {
+            Err(api_error(StatusCode::UNAUTHORIZED, "Sign in required."))
+        }
+        Err(ConsoleSessionError::EligibilityRecheckRequired { reauth_url, .. }) => {
+            Err(api_reauth_error(
+                StatusCode::UNAUTHORIZED,
+                "eligibility_recheck_required",
+                "Please re-verify your identity provider group membership to continue.",
+                &reauth_url,
+            ))
+        }
+    }
+}
 
 pub(crate) async fn current_session(
     state: &SourcesState,
     headers: &HeaderMap,
 ) -> Option<WebSessionUser> {
     let raw = extract_cookie(headers, state.oauth.web_session_cookie_name())?;
-    state.oauth.verify_web_session_token(raw).await.ok()
+    state.oauth.verify_web_session(raw).await.ok()
 }
 
 fn verify_csrf(session: &WebSessionUser, submitted: &str) -> bool {
-    !submitted.is_empty() && bool::from(session.csrf_token.as_bytes().ct_eq(submitted.as_bytes()))
+    session.verify_csrf(submitted)
 }
 
 fn submitted_csrf_header(headers: &HeaderMap) -> &str {
@@ -1093,6 +1151,30 @@ pub(crate) fn check_api_guards(
         ));
     }
     Ok(())
+}
+
+fn require_fresh_auth(state: &SourcesState, session: &WebSessionUser) -> Result<(), Response> {
+    if session.is_fresh(state.config.auth.sessions.fresh_auth_ttl_secs) {
+        return Ok(());
+    }
+    let provider_id = session
+        .provider_id
+        .as_deref()
+        .unwrap_or_else(|| state.config.auth.default_provider().id_str());
+    let reauth_url = format!("/login?provider={provider_id}&fresh=1");
+    Err(api_reauth_error(
+        StatusCode::FORBIDDEN,
+        "fresh_auth_required",
+        "Please re-authenticate to perform this sensitive action.",
+        &reauth_url,
+    ))
+}
+
+fn parse_fresh_flag(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "yes")
+    )
 }
 
 fn decrypt_source_username(sync: &SourceSyncEngine, src: &SourceRecord) -> String {
@@ -1210,6 +1292,7 @@ async fn get_console_login(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let fresh = parse_fresh_flag(query.fresh.as_deref());
 
     let login_res = match requested_provider {
         Some(raw_id) => {
@@ -1218,13 +1301,18 @@ async fn get_console_login(
             }
             state
                 .oauth
-                .begin_web_login_for_provider(raw_id, return_to)
+                .begin_web_login_for_provider(raw_id, return_to, fresh)
                 .await
         }
         None if state.oauth.has_multiple_providers() => {
-            return state.oauth.render_web_provider_chooser_response(return_to);
+            let mut resp = state
+                .oauth
+                .render_web_provider_chooser_response(return_to, fresh);
+            resp.headers_mut()
+                .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+            return resp;
         }
-        None => state.oauth.begin_web_login(return_to).await,
+        None => state.oauth.begin_web_login(return_to, fresh).await,
     };
 
     match login_res {
@@ -1246,12 +1334,12 @@ async fn get_api_auth_providers(State(state): State<Arc<SourcesState>>) -> Respo
     let providers = state
         .config
         .auth
-        .oidc_providers()
+        .providers()
         .iter()
         .map(|p| AuthProviderView {
             id: p.id.as_str().to_string(),
             display_name: p.display_name.clone(),
-            auto_provision: p.auto_provision,
+            registration: registration_mode_str(p.registration),
         })
         .collect();
     api_json(StatusCode::OK, &AuthProvidersResponse { providers })
@@ -1279,206 +1367,182 @@ async fn get_api_draft(
 }
 
 async fn get_api_auth(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
+    let session = match verify_console_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
 
-    let raw_sessions = match list_user_active_sessions(state.pools.main_pool(), session.user_id)
-        .await
-    {
+    let raw_sessions = match state.pools.list_user_web_sessions(session.user_id).await {
         Ok(list) => list,
         Err(err) => {
-            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user MCP sessions");
+            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user web sessions");
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading connected MCP sessions.",
+                "Failed loading active browser sessions.",
             );
         }
     };
 
-    let audit_rows = if state.sources_enabled() {
-        match list_user_audit_log(state.pools.main_pool(), session.user_id, 30).await {
-            Ok(list) => list,
-            Err(err) => {
-                tracing::error!(error = %err, db_role = %session.db_role, "failed listing user audit log");
-                return api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed loading recent audit log.",
-                );
-            }
+    let raw_identities = match state.pools.list_user_identities(session.user_id).await {
+        Ok(list) => list,
+        Err(err) => {
+            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user OIDC identities");
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed loading linked sign-in identities.",
+            );
         }
-    } else {
-        Vec::new()
     };
 
-    let mcp_sessions: Vec<McpSessionView> = raw_sessions
+    let audit_rows = match list_user_auth_audit_log(state.pools.main_pool(), session.user_id, 50)
+        .await
+    {
+        Ok(list) => list,
+        Err(err) => {
+            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user auth audit log");
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed loading recent security activity.",
+            );
+        }
+    };
+
+    let sessions: Vec<WebSessionView> = raw_sessions
         .into_iter()
-        .map(|s| {
-            let client_name = s.client_name.or_else(|| {
-                state
-                    .config
-                    .auth
-                    .clients
-                    .iter()
-                    .find(|c| c.client_id == s.client_id)
-                    .map(|c| c.actor.clone())
-            });
-            McpSessionView {
-                family_id: s.family_id,
-                client_id: s.client_id,
-                client_name,
-                scope: s.scope,
-                created_at: s.created_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-                last_used_at: s
-                    .last_used_at
-                    .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-                expires_at: s.expires_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-            }
-        })
+        .map(|rec| WebSessionView::from_record(rec, session.session_id, &state.config))
         .collect();
-
-    let audit_log: Vec<AuditLogEntryView> = audit_rows.into_iter().map(Into::into).collect();
-    let base = state.config.server.public_base_url_trimmed();
-    let (enc_key_id, enc_alg) = match state.sync.as_ref() {
-        Some(sync) => (
-            Some(sync.cipher().key_id().to_string()),
-            Some("AES-256-GCM"),
-        ),
-        None => (None, None),
-    };
+    let identities: Vec<UserIdentityView> = raw_identities
+        .into_iter()
+        .map(|rec| UserIdentityView::from_record(rec, &state.config))
+        .collect();
+    let audit_log: Vec<AuthAuditEntryView> = audit_rows.into_iter().map(Into::into).collect();
+    let fresh_auth_until = session
+        .fresh_auth_until(state.config.auth.sessions.fresh_auth_ttl_secs)
+        .to_rfc3339_opts(SecondsFormat::Secs, true);
 
     api_json(
         StatusCode::OK,
         &AuthInfoResponse {
             user: session.db_role.as_str().to_string(),
+            user_id: session.user_id,
             target_space: session.db_role.as_str().to_string(),
-            oidc_subject: session.rauthy_sub,
-            oidc_issuer: session.oidc_issuer,
-            mcp_url: format!("{base}/mcp"),
-            keys: AuthKeysView {
-                jwt_kid: session.jwt_kid,
-                jwt_alg: "EdDSA (Ed25519)",
-                session_jti: session.jti,
-                enc_key_id,
-                enc_alg,
-            },
-            mcp_sessions,
+            mcp_url: state.config.server.mcp_resource_uri(),
+            external_as_issuer: state.config.auth.external_as.issuer.clone(),
+            current_session_id: session.session_id,
+            authenticated_at: session
+                .authenticated_at
+                .to_rfc3339_opts(SecondsFormat::Secs, true),
+            fresh_auth_until,
+            sessions,
+            identities,
             audit_log,
         },
     )
 }
 
-async fn post_api_revoke_mcp_session(
+async fn get_api_auth_sessions(
     State(state): State<Arc<SourcesState>>,
-    Path(raw_family_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-
-    let Ok(family_id) = Uuid::parse_str(&raw_family_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid session family ID.");
+    let session = match verify_console_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
 
-    let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::Ui,
-        auth_key_id: Some(session.jwt_kid.as_str()),
-        session_jti: Some(session.jti.as_str()),
-        enc_key_id: None,
-    };
-
-    match revoke_user_session_family(
-        state.pools.main_pool(),
-        session.user_id,
-        session.db_role.as_str(),
-        family_id,
-        state.sources_enabled().then_some(audit_meta),
-    )
-    .await
-    {
-        Ok(0) => api_error(StatusCode::NOT_FOUND, "MCP session not found."),
-        Ok(_) => api_json(StatusCode::OK, &serde_json::json!({ "revoked": 1 })),
-        Err(err) => app_error_response(err),
+    match state.pools.list_user_web_sessions(session.user_id).await {
+        Ok(raw_sessions) => {
+            let sessions = raw_sessions
+                .into_iter()
+                .map(|rec| WebSessionView::from_record(rec, session.session_id, &state.config))
+                .collect();
+            api_json(
+                StatusCode::OK,
+                &AuthSessionsResponse {
+                    current_session_id: session.session_id,
+                    sessions,
+                },
+            )
+        }
+        Err(err) => {
+            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user web sessions");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed loading active browser sessions.",
+            )
+        }
     }
 }
 
-async fn post_api_revoke_all_mcp_sessions(
+async fn delete_api_auth_session(
     State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
+    let session = match verify_console_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
     if let Err(resp) = check_api_guards(&state, &headers, &session) {
         return resp;
     }
 
-    let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::Ui,
-        auth_key_id: Some(session.jwt_kid.as_str()),
-        session_jti: Some(session.jti.as_str()),
-        enc_key_id: None,
+    let Ok(target_id) = Uuid::parse_str(&raw_id) else {
+        return api_error(StatusCode::BAD_REQUEST, "Invalid session ID.");
     };
 
-    let revoked_families = match revoke_all_user_session_families(
-        state.pools.main_pool(),
-        session.user_id,
-        session.db_role.as_str(),
-        state.sources_enabled().then_some(audit_meta),
-    )
-    .await
-    {
-        Ok((revoked_families, _)) => revoked_families,
-        Err(err) => return app_error_response(err),
+    match state.oauth.revoke_single_session(&session, target_id).await {
+        Ok(false) => api_error(StatusCode::NOT_FOUND, "Session not found."),
+        Ok(true) => {
+            let mut resp = api_json(StatusCode::OK, &serde_json::json!({ "ok": true }));
+            if target_id == session.session_id {
+                if let Some(sync) = state.sync.as_ref() {
+                    sync.invalidate_feed_cache(session.user_id);
+                }
+                let clear_cookie = state.oauth.build_clear_web_session_cookie();
+                if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
+                    resp.headers_mut().append(header::SET_COOKIE, val);
+                }
+                resp.headers_mut().insert(
+                    header::HeaderName::from_static("clear-site-data"),
+                    HeaderValue::from_static("\"cache\""),
+                );
+            }
+            resp
+        }
+        Err(err) => app_error_response(AppError::Internal(err)),
+    }
+}
+
+async fn post_api_auth_logout_all(
+    State(state): State<Arc<SourcesState>>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match verify_console_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = check_api_guards(&state, &headers, &session) {
+        return resp;
+    }
+    if let Err(resp) = require_fresh_auth(&state, &session) {
+        return resp;
+    }
+
+    let revoked_count = match state.oauth.logout_all_sessions(&session).await {
+        Ok(n) => n,
+        Err(err) => return app_error_response(AppError::Internal(err)),
     };
 
-    // Persist "sign out everywhere" across restarts by bumping context.users.tokens_valid_after.
-    let user_id_for_tx = session.user_id;
-    let tx_ctx = TxContext::read_write(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        Some("User revoked all sessions via web console".to_string()),
-        state.pools.default_statement_timeout_ms(),
-    );
-    if let Err(err) = state
-        .pools
-        .with_user_tx(&tx_ctx, |tx| {
-            Box::pin(async move {
-                let _revoked_rows: i64 =
-                    sqlx::query_scalar("SELECT context.revoke_user_sessions($1)")
-                        .bind(user_id_for_tx.as_uuid())
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                Ok(())
-            })
-        })
-        .await
-    {
-        return app_error_response(err);
-    }
-
-    if let Some(raw_token) = extract_cookie(&headers, state.oauth.web_session_cookie_name()) {
-        state.oauth.revoke_web_session_token(raw_token).await;
-    }
     if let Some(sync) = state.sync.as_ref() {
         sync.invalidate_feed_cache(session.user_id);
     }
 
     let mut resp = api_json(
         StatusCode::OK,
-        &serde_json::json!({ "revoked": revoked_families, "signed_out": true }),
+        &serde_json::json!({ "ok": true, "revoked_count": revoked_count }),
     );
     let clear_cookie = state.oauth.build_clear_web_session_cookie();
     if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
-        resp.headers_mut().append(header::SET_COOKIE, val);
-    }
-    let clear_legacy_cookie = state.oauth.build_clear_legacy_web_session_cookie();
-    if let Ok(val) = HeaderValue::from_str(&clear_legacy_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
     resp.headers_mut().insert(
@@ -1488,23 +1552,173 @@ async fn post_api_revoke_all_mcp_sessions(
     resp
 }
 
+async fn get_api_auth_identities(
+    State(state): State<Arc<SourcesState>>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match verify_console_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+
+    match state.pools.list_user_identities(session.user_id).await {
+        Ok(raw_identities) => {
+            let identities = raw_identities
+                .into_iter()
+                .map(|rec| UserIdentityView::from_record(rec, &state.config))
+                .collect();
+            api_json(StatusCode::OK, &AuthIdentitiesResponse { identities })
+        }
+        Err(err) => {
+            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user OIDC identities");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed loading linked sign-in identities.",
+            )
+        }
+    }
+}
+
+async fn post_api_auth_link_identity(
+    State(state): State<Arc<SourcesState>>,
+    headers: HeaderMap,
+    payload: Result<Json<LinkIdentityPayload>, JsonRejection>,
+) -> Response {
+    let session = match verify_console_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = check_api_guards(&state, &headers, &session) {
+        return resp;
+    }
+    if let Err(resp) = require_fresh_auth(&state, &session) {
+        return resp;
+    }
+
+    let Json(payload) = match payload {
+        Ok(p) => p,
+        Err(err) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid JSON request body: {}", err.body_text()),
+            );
+        }
+    };
+    let provider_id = payload.provider_id.trim();
+    if provider_id.is_empty() || !state.oauth.has_provider(provider_id) {
+        return api_error(StatusCode::BAD_REQUEST, "Unknown identity provider.");
+    }
+
+    match state
+        .oauth
+        .begin_identity_link(session.user_id, provider_id, "/?tab=auth")
+        .await
+    {
+        Ok((authorize_url, set_tx_cookie)) => {
+            let mut resp = api_json(
+                StatusCode::OK,
+                &serde_json::json!({ "authorize_url": authorize_url }),
+            );
+            if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
+                resp.headers_mut().append(header::SET_COOKIE, val);
+            }
+            resp
+        }
+        Err(err) => {
+            tracing::error!(error = %err, provider_id, "failed starting OIDC identity link flow");
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "Unable to start provider link flow. Please retry.",
+            )
+        }
+    }
+}
+
+async fn delete_api_auth_identity(
+    State(state): State<Arc<SourcesState>>,
+    Path(identity_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match verify_console_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = check_api_guards(&state, &headers, &session) {
+        return resp;
+    }
+    if let Err(resp) = require_fresh_auth(&state, &session) {
+        return resp;
+    }
+
+    match state.oauth.unlink_identity(&session, &identity_id).await {
+        Ok(()) => api_json(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Err(err) => app_error_response(err),
+    }
+}
+
+async fn get_api_auth_activity(
+    State(state): State<Arc<SourcesState>>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match verify_console_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+
+    match list_user_auth_audit_log(state.pools.main_pool(), session.user_id, 50).await {
+        Ok(rows) => {
+            let entries = rows.into_iter().map(Into::into).collect();
+            api_json(StatusCode::OK, &AuthActivityResponse { entries })
+        }
+        Err(err) => {
+            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user auth activity");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed loading recent security activity.",
+            )
+        }
+    }
+}
+
 async fn get_api_me(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> Response {
     let sources_enabled = state.sources_enabled();
-    let oidc_display_name = state
-        .config
-        .auth
-        .default_oidc_provider()
-        .display_name
-        .clone();
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_json(
-            StatusCode::OK,
-            &MeResponse::SignedOut {
-                authenticated: false,
-                sources_enabled,
-                oidc_display_name,
-            },
-        );
+    let allow_secrets = state.config.server.allow_secrets;
+    let oidc_display_name = state.config.auth.default_provider().display_name.clone();
+
+    let session = match extract_cookie(&headers, state.oauth.web_session_cookie_name()) {
+        None => {
+            return api_json(
+                StatusCode::OK,
+                &MeResponse::SignedOut {
+                    authenticated: false,
+                    sources_enabled,
+                    allow_secrets,
+                    oidc_display_name,
+                },
+            );
+        }
+        Some(raw) => match state.oauth.verify_web_session(raw).await {
+            Ok(session) => session,
+            Err(ConsoleSessionError::Unauthorized) => {
+                return api_json(
+                    StatusCode::OK,
+                    &MeResponse::SignedOut {
+                        authenticated: false,
+                        sources_enabled,
+                        allow_secrets,
+                        oidc_display_name,
+                    },
+                );
+            }
+            Err(ConsoleSessionError::EligibilityRecheckRequired { reauth_url, .. }) => {
+                return api_reauth_error(
+                    StatusCode::UNAUTHORIZED,
+                    "eligibility_recheck_required",
+                    "Please re-verify your identity provider group membership to continue.",
+                    &reauth_url,
+                );
+            }
+        },
     };
 
     let db_user = match state.pools.lookup_user_by_id(session.user_id).await {
@@ -1515,6 +1729,7 @@ async fn get_api_me(State(state): State<Arc<SourcesState>>, headers: HeaderMap) 
                 &MeResponse::SignedOut {
                     authenticated: false,
                     sources_enabled,
+                    allow_secrets,
                     oidc_display_name,
                 },
             );
@@ -1564,14 +1779,12 @@ async fn get_api_me(State(state): State<Arc<SourcesState>>, headers: HeaderMap) 
         &MeResponse::SignedIn {
             authenticated: true,
             sources_enabled,
+            allow_secrets,
             user_id: db_user.user_id,
             user: db_user.username.as_str().to_string(),
             display_name: db_user.display_name,
             target_space: db_user.username.as_str().to_string(),
             csrf_token: session.csrf_token,
-            is_admin: db_user.is_admin,
-            can_access_vault: db_user.can_access_vault,
-            admin_ui_enabled: state.config.admin.web_ui_enabled,
             oidc_display_name,
             uploads: UploadCapabilitiesView {
                 multipart_enabled: state.multipart.is_s3_default_store(),
@@ -1589,8 +1802,9 @@ async fn post_api_logout(State(state): State<Arc<SourcesState>>, headers: Header
         return api_error(StatusCode::FORBIDDEN, "Cross-origin request rejected.");
     }
 
+    let mut logout_url: Option<String> = None;
     if let Some(raw_token) = extract_cookie(&headers, state.oauth.web_session_cookie_name())
-        && let Ok(session) = state.oauth.verify_web_session_token(raw_token).await
+        && let Ok(session) = state.oauth.verify_web_session(raw_token).await
     {
         if !verify_csrf(&session, submitted_csrf_header(&headers)) {
             return api_error(
@@ -1598,36 +1812,23 @@ async fn post_api_logout(State(state): State<Arc<SourcesState>>, headers: Header
                 "Session security token expired or invalid. Please reload and retry.",
             );
         }
-        state.oauth.revoke_web_session_token(raw_token).await;
+        match state.oauth.logout_web_session(raw_token).await {
+            Ok(url) => logout_url = url,
+            Err(err) => {
+                tracing::warn!(error = %err, session_id = %session.session_id, "error revoking web session on logout");
+            }
+        }
         if let Some(sync) = state.sync.as_ref() {
             sync.invalidate_feed_cache(session.user_id);
         }
-        if state.sources_enabled() {
-            insert_audit_event(
-                state.pools.main_pool(),
-                &AuditEvent {
-                    owner_user_id: Some(session.user_id),
-                    owner_role: session.db_role.as_str(),
-                    source_id: None,
-                    action: SourceAuditAction::SessionLogout,
-                    actor: SourceAuditActor::Ui,
-                    auth_key_id: Some(session.jwt_kid.as_str()),
-                    session_jti: Some(session.jti.as_str()),
-                    enc_key_id: None,
-                    details: serde_json::json!({}),
-                },
-            )
-            .await;
-        }
     }
 
-    let mut resp = api_json(StatusCode::OK, &serde_json::json!({ "ok": true }));
+    let mut resp = api_json(
+        StatusCode::OK,
+        &serde_json::json!({ "ok": true, "logout_url": logout_url }),
+    );
     let clear_cookie = state.oauth.build_clear_web_session_cookie();
     if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
-        resp.headers_mut().append(header::SET_COOKIE, val);
-    }
-    let clear_legacy_cookie = state.oauth.build_clear_legacy_web_session_cookie();
-    if let Ok(val) = HeaderValue::from_str(&clear_legacy_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
     resp.headers_mut().insert(
@@ -1758,10 +1959,11 @@ async fn post_api_create_source(
         }
     };
 
+    let session_id_str = session.session_id.to_string();
     let audit_meta = SourceAuditMeta {
         actor: SourceAuditActor::Ui,
-        auth_key_id: Some(session.jwt_kid.as_str()),
-        session_jti: Some(session.jti.as_str()),
+        auth_key_id: None,
+        session_jti: Some(session_id_str.as_str()),
         enc_key_id: Some(sync.cipher().key_id()),
     };
 
@@ -1845,10 +2047,11 @@ async fn put_api_update_source(
         }
     };
 
+    let session_id_str = session.session_id.to_string();
     let audit_meta = SourceAuditMeta {
         actor: SourceAuditActor::Ui,
-        auth_key_id: Some(session.jwt_kid.as_str()),
-        session_jti: Some(session.jti.as_str()),
+        auth_key_id: None,
+        session_jti: Some(session_id_str.as_str()),
         enc_key_id: Some(sync.cipher().key_id()),
     };
 
@@ -1899,10 +2102,11 @@ async fn post_api_toggle_source(
         return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
     };
 
+    let session_id_str = session.session_id.to_string();
     let audit_meta = SourceAuditMeta {
         actor: SourceAuditActor::Ui,
-        auth_key_id: Some(session.jwt_kid.as_str()),
-        session_jti: Some(session.jti.as_str()),
+        auth_key_id: None,
+        session_jti: Some(session_id_str.as_str()),
         enc_key_id: None,
     };
 
@@ -1976,6 +2180,7 @@ async fn post_api_test_source(
                 }
             };
 
+            let session_id_str = session.session_id.to_string();
             match sync.test_connection(imap_cfg, &creds).await {
                 Ok(folders) => {
                     insert_audit_event(
@@ -1986,8 +2191,8 @@ async fn post_api_test_source(
                             source_id: Some(src.id),
                             action: SourceAuditAction::SourceTested,
                             actor: SourceAuditActor::Ui,
-                            auth_key_id: Some(session.jwt_kid.as_str()),
-                            session_jti: Some(session.jti.as_str()),
+                            auth_key_id: None,
+                            session_jti: Some(session_id_str.as_str()),
                             enc_key_id: Some(sync.cipher().key_id()),
                             details: serde_json::json!({
                                 "ok": true,
@@ -2008,8 +2213,8 @@ async fn post_api_test_source(
                             source_id: Some(src.id),
                             action: SourceAuditAction::SourceTested,
                             actor: SourceAuditActor::Ui,
-                            auth_key_id: Some(session.jwt_kid.as_str()),
-                            session_jti: Some(session.jti.as_str()),
+                            auth_key_id: None,
+                            session_jti: Some(session_id_str.as_str()),
                             enc_key_id: Some(sync.cipher().key_id()),
                             details: serde_json::json!({ "ok": false, "kind": "imap" }),
                         },
@@ -2045,6 +2250,7 @@ async fn post_api_test_source(
                 }
             };
 
+            let session_id_str = session.session_id.to_string();
             match sync.test_paperless_connection(pl_cfg, &creds).await {
                 Ok(res) => {
                     insert_audit_event(
@@ -2055,8 +2261,8 @@ async fn post_api_test_source(
                             source_id: Some(src.id),
                             action: SourceAuditAction::SourceTested,
                             actor: SourceAuditActor::Ui,
-                            auth_key_id: Some(session.jwt_kid.as_str()),
-                            session_jti: Some(session.jti.as_str()),
+                            auth_key_id: None,
+                            session_jti: Some(session_id_str.as_str()),
                             enc_key_id: Some(sync.cipher().key_id()),
                             details: serde_json::json!({
                                 "ok": true,
@@ -2085,8 +2291,8 @@ async fn post_api_test_source(
                             source_id: Some(src.id),
                             action: SourceAuditAction::SourceTested,
                             actor: SourceAuditActor::Ui,
-                            auth_key_id: Some(session.jwt_kid.as_str()),
-                            session_jti: Some(session.jti.as_str()),
+                            auth_key_id: None,
+                            session_jti: Some(session_id_str.as_str()),
                             enc_key_id: Some(sync.cipher().key_id()),
                             details: serde_json::json!({ "ok": false, "kind": "paperless" }),
                         },
@@ -2124,13 +2330,14 @@ async fn post_api_sync_source(
         Err(err) => return app_error_response(err),
     };
 
+    let session_id_str = session.session_id.to_string();
     match sync
         .sync_source_record_with_audit(
             &src,
             SyncAuditContext {
                 actor: SourceAuditActor::Ui,
-                auth_key_id: Some(session.jwt_kid.as_str()),
-                session_jti: Some(session.jti.as_str()),
+                auth_key_id: None,
+                session_jti: Some(session_id_str.as_str()),
             },
         )
         .await
@@ -2279,10 +2486,11 @@ async fn post_api_import_source_email(
     };
 
     let auth = web_session_auth_user(&session);
+    let session_id_str = session.session_id.to_string();
     let audit_ctx = SyncAuditContext {
         actor: SourceAuditActor::Ui,
-        auth_key_id: Some(session.jwt_kid.as_str()),
-        session_jti: Some(session.jti.as_str()),
+        auth_key_id: None,
+        session_jti: Some(session_id_str.as_str()),
     };
 
     match sync
@@ -2329,10 +2537,11 @@ async fn post_api_import_source_email_thread(
     };
 
     let auth = web_session_auth_user(&session);
+    let session_id_str = session.session_id.to_string();
     let audit_ctx = SyncAuditContext {
         actor: SourceAuditActor::Ui,
-        auth_key_id: Some(session.jwt_kid.as_str()),
-        session_jti: Some(session.jti.as_str()),
+        auth_key_id: None,
+        session_jti: Some(session_id_str.as_str()),
     };
 
     match sync
@@ -2463,10 +2672,11 @@ async fn post_api_import_paperless(
     };
 
     let auth = web_session_auth_user(&session);
+    let session_id_str = session.session_id.to_string();
     let audit_ctx = SyncAuditContext {
         actor: SourceAuditActor::Ui,
-        auth_key_id: Some(session.jwt_kid.as_str()),
-        session_jti: Some(session.jti.as_str()),
+        auth_key_id: None,
+        session_jti: Some(session_id_str.as_str()),
     };
 
     match sync.import_paperless_document(&auth, req, audit_ctx).await {
@@ -2524,10 +2734,11 @@ async fn handle_paperless_triage_mutation(
     };
 
     let auth = web_session_auth_user(&session);
+    let session_id_str = session.session_id.to_string();
     let audit_meta = SourceAuditMeta {
         actor: SourceAuditActor::Ui,
-        auth_key_id: Some(session.jwt_kid.as_str()),
-        session_jti: Some(session.jti.as_str()),
+        auth_key_id: None,
+        session_jti: Some(session_id_str.as_str()),
         enc_key_id: None,
     };
 
@@ -2604,10 +2815,11 @@ async fn handle_email_triage_mutation(
         return app_error_response(err);
     }
 
+    let session_id_str = session.session_id.to_string();
     let audit_meta = SourceAuditMeta {
         actor: SourceAuditActor::Ui,
-        auth_key_id: Some(session.jwt_kid.as_str()),
-        session_jti: Some(session.jti.as_str()),
+        auth_key_id: None,
+        session_jti: Some(session_id_str.as_str()),
         enc_key_id: None,
     };
 
@@ -2675,10 +2887,11 @@ async fn delete_api_source(
         return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
     };
 
+    let session_id_str = session.session_id.to_string();
     let audit_meta = SourceAuditMeta {
         actor: SourceAuditActor::Ui,
-        auth_key_id: Some(session.jwt_kid.as_str()),
-        session_jti: Some(session.jti.as_str()),
+        auth_key_id: None,
+        session_jti: Some(session_id_str.as_str()),
         enc_key_id: None,
     };
 
@@ -2705,11 +2918,13 @@ async fn delete_api_source(
 fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
     AuthUser {
         user_id: session.user_id,
-        rauthy_sub: session.rauthy_sub.clone(),
+        subject: session.subject.clone(),
+        issuer: session.oidc_issuer.clone(),
         db_role: session.db_role.clone(),
         client_id: AUDIT_ACTOR_UI.to_string(),
         actor: AUDIT_ACTOR_UI.to_string(),
-        scope: String::new(),
+        scopes: EffectiveScopes::console_full(),
+        credential_id: Some(session.session_id.to_string()),
     }
 }
 
@@ -3353,6 +3568,7 @@ pub(crate) fn api_error(status: StatusCode, message: impl Into<String>) -> Respo
             error: ApiErrorBody {
                 message: message.into(),
                 code: None,
+                reauth_url: None,
                 details: None,
             },
             code: None,
@@ -3371,6 +3587,27 @@ pub(crate) fn api_error_with_code(
             error: ApiErrorBody {
                 message: message.into(),
                 code: Some(code),
+                reauth_url: None,
+                details: None,
+            },
+            code: Some(code),
+        },
+    )
+}
+
+fn api_reauth_error(
+    status: StatusCode,
+    code: &'static str,
+    message: impl Into<String>,
+    reauth_url: &str,
+) -> Response {
+    api_json(
+        status,
+        &ApiErrorEnvelope {
+            error: ApiErrorBody {
+                message: message.into(),
+                code: Some(code),
+                reauth_url: Some(reauth_url.to_string()),
                 details: None,
             },
             code: Some(code),
@@ -3387,13 +3624,17 @@ fn mcp_error_code_slug(code: McpErrorCode) -> &'static str {
         McpErrorCode::OwnerAccessRequired => "owner_access_required",
         McpErrorCode::CannotModifyCoOwner => "cannot_modify_co_owner",
         McpErrorCode::LastOwnerProtected => "last_owner_protected",
-        McpErrorCode::AdminAccessRequired => "admin_access_required",
-        McpErrorCode::CannotModifyCoAdmin => "cannot_modify_co_admin",
-        McpErrorCode::LastAdminProtected => "last_admin_protected",
         McpErrorCode::UserDisabled => "user_disabled",
+        McpErrorCode::InsufficientScope => "insufficient_scope",
+        McpErrorCode::FreshAuthRequired => "fresh_auth_required",
+        McpErrorCode::EligibilityRecheckRequired => "eligibility_recheck_required",
         McpErrorCode::InviteInvalidOrExpired => "invite_invalid_or_expired",
+        McpErrorCode::InviteIssuerMismatch => "invite_issuer_mismatch",
+        McpErrorCode::InviteEmailMismatch => "invite_email_mismatch",
         McpErrorCode::InviteLimitExceeded => "invite_limit_exceeded",
         McpErrorCode::IdentityAlreadyLinked => "identity_already_linked",
+        McpErrorCode::VerifiedEmailExists => "verified_email_exists",
+        McpErrorCode::LastIdentityProtected => "last_identity_protected",
         McpErrorCode::VersionConflict => "version_conflict",
         McpErrorCode::ItemArchived => "item_archived",
         McpErrorCode::ExternalKeyConflict => "external_key_conflict",
@@ -3422,6 +3663,7 @@ pub(crate) fn app_error_response(err: AppError) -> Response {
             error: ApiErrorBody {
                 message: payload.error.message,
                 code,
+                reauth_url: None,
                 details: payload.error.details,
             },
             code,
@@ -3475,41 +3717,26 @@ fn redirect_with_err(err: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use chrono::Utc;
+    use lifecontext_core::config::{DbRole, RuntimeSecrets};
     use secrecy::SecretString;
 
     use super::*;
-    use lifecontext_core::config::{DbRole, RuntimeSecrets};
 
     fn test_config() -> anyhow::Result<Config> {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[31u8; 32]);
-        let mut der = [0u8; 48];
-        der[..16].copy_from_slice(&[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ]);
-        der[16..].copy_from_slice(&key.to_bytes());
-        let pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            STANDARD.encode(der)
-        );
         let toml = r#"
 [server]
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai"]
-
-[[auth.clients]]
-client_id = "claude-lifecontext"
-actor = "claude-mcp"
-redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+internal_url = "http://127.0.0.1:8085"
+client_id = "lifecontext-console"
+registration = "group"
+allowed_groups = ["lifecontext"]
 
 [files]
 blob_dir = "/tmp/lifecontext-routes-test-blobs"
@@ -3517,20 +3744,9 @@ blob_dir = "/tmp/lifecontext-routes-test-blobs"
 [sources]
 enabled = true
 "#;
-        let secrets = RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://lifecontext_mcp:pw@127.0.0.1/context".to_string(),
-            ),
-            oauth_signing_key_pem: SecretString::from(pem),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
-            sources_key: Some(SecretString::from("0123456789abcdef".repeat(4))),
-            sources_key_path: None,
-            store_secrets: Default::default(),
-        };
+        let mut secrets =
+            RuntimeSecrets::empty_for_db_url("postgres://lifecontext_mcp:pw@127.0.0.1/context");
+        secrets.sources_key = Some(SecretString::from("0123456789abcdef".repeat(4)));
         Config::from_toml_and_secrets(toml, secrets)
     }
 
@@ -3696,17 +3912,84 @@ enabled = true
     #[case::rejects_last_char_diff("token-abc-124", false)]
     #[case::rejects_short("short", false)]
     fn verify_csrf_cases(#[case] candidate: &str, #[case] expected: bool) -> anyhow::Result<()> {
+        let now = Utc::now();
         let session = WebSessionUser {
+            session_id: Uuid::now_v7(),
             user_id: UserId::from_non_nil(Uuid::now_v7())?,
             db_role: DbRole::parse("alice")?,
             display_name: "Alice".to_string(),
+            provider_id: Some("rauthy".to_string()),
             oidc_issuer: "https://id.ts.example.com/auth/v1".to_string(),
-            rauthy_sub: "sub-alice".to_string(),
+            subject: "sub-alice".to_string(),
             csrf_token: "token-abc-123".to_string(),
-            jti: "jti-test-1".to_string(),
-            jwt_kid: "kid-test-1".to_string(),
+            authenticated_at: now,
+            eligibility_checked_at: now,
+            last_seen_at: now,
+            idle_expires_at: now + chrono::Duration::days(7),
+            absolute_expires_at: now + chrono::Duration::days(30),
         };
         assert_eq!(verify_csrf(&session, candidate), expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Result<()> {
+        use axum::body::to_bytes;
+        use sqlx::postgres::PgPoolOptions;
+
+        lifecontext_sources::imap::install_default_crypto_provider();
+        let cfg = Arc::new(test_config()?);
+        let lazy_pool =
+            PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
+        let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
+        let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
+        let sem = Arc::new(Semaphore::new(4));
+        let state = SourcesState {
+            config: cfg.clone(),
+            pools: pools.clone(),
+            oauth,
+            sync: None,
+            drafts: None,
+            blobs: Arc::new(NoopBlobStore),
+            transfer_semaphore: sem.clone(),
+            multipart: Arc::new(MultipartUploadService::new(cfg, pools, None, sem)),
+        };
+
+        let now = Utc::now();
+        let fresh_session = WebSessionUser {
+            session_id: Uuid::now_v7(),
+            user_id: UserId::from_non_nil(Uuid::now_v7())?,
+            db_role: DbRole::parse("alice")?,
+            display_name: "Alice".to_string(),
+            provider_id: Some("rauthy".to_string()),
+            oidc_issuer: "https://id.ts.example.com/auth/v1".to_string(),
+            subject: "sub-alice".to_string(),
+            csrf_token: "tok".to_string(),
+            authenticated_at: now,
+            eligibility_checked_at: now,
+            last_seen_at: now,
+            idle_expires_at: now + chrono::Duration::days(7),
+            absolute_expires_at: now + chrono::Duration::days(30),
+        };
+        assert!(require_fresh_auth(&state, &fresh_session).is_ok());
+
+        let mut stale_session = fresh_session;
+        stale_session.authenticated_at = now - chrono::Duration::hours(2);
+        let Err(resp) = require_fresh_auth(&state, &stale_session) else {
+            anyhow::bail!("expected 403 fresh_auth_required");
+        };
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let body = to_bytes(resp.into_body(), 4096).await?;
+        let json: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(json["error"]["code"], "fresh_auth_required");
+        assert_eq!(
+            json["error"]["reauth_url"],
+            "/login?provider=rauthy&fresh=1"
+        );
+        assert!(parse_fresh_flag(Some("1")));
+        assert!(parse_fresh_flag(Some("true")));
+        assert!(!parse_fresh_flag(Some("0")));
+        assert!(!parse_fresh_flag(None));
         Ok(())
     }
 
@@ -4371,8 +4654,7 @@ enabled = true
         let lazy_pool =
             PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
         let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[31u8; 32]);
-        let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone(), signing_key)?);
+        let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
         let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
 
         let source_id = Uuid::now_v7();
@@ -4479,8 +4761,7 @@ enabled = true
         let lazy_pool =
             PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
         let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[31u8; 32]);
-        let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone(), signing_key)?);
+        let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
         let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
 
         let sem = Arc::new(Semaphore::new(4));
@@ -4500,26 +4781,6 @@ enabled = true
 
         for (method, path) in [
             (
-                axum::http::Method::GET,
-                format!("/api/content/items/{item_id}/secret/versions"),
-            ),
-            (
-                axum::http::Method::PUT,
-                format!("/api/content/items/{item_id}/secret"),
-            ),
-            (
-                axum::http::Method::PUT,
-                format!("/api/content/items/{item_id}/space"),
-            ),
-            (
-                axum::http::Method::POST,
-                format!("/api/content/items/{item_id}/links"),
-            ),
-            (
-                axum::http::Method::DELETE,
-                format!("/api/content/items/{item_id}/links"),
-            ),
-            (
                 axum::http::Method::POST,
                 format!("/api/content/items/{item_id}/files/multipart/init"),
             ),
@@ -4538,6 +4799,26 @@ enabled = true
             (
                 axum::http::Method::DELETE,
                 format!("/api/content/items/{item_id}/files/multipart/{upload_id}"),
+            ),
+            (
+                axum::http::Method::GET,
+                format!("/api/content/items/{item_id}/secret/versions"),
+            ),
+            (
+                axum::http::Method::PUT,
+                format!("/api/content/items/{item_id}/secret"),
+            ),
+            (
+                axum::http::Method::PUT,
+                format!("/api/content/items/{item_id}/space"),
+            ),
+            (
+                axum::http::Method::POST,
+                format!("/api/content/items/{item_id}/links"),
+            ),
+            (
+                axum::http::Method::DELETE,
+                format!("/api/content/items/{item_id}/links"),
             ),
         ] {
             let resp = app
@@ -4676,7 +4957,8 @@ enabled = true
     }
 
     #[tokio::test]
-    async fn admin_routes_return_404_when_disabled_and_401_when_signed_out() -> anyhow::Result<()> {
+    async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_session()
+    -> anyhow::Result<()> {
         use axum::body::{Body, to_bytes};
         use sqlx::postgres::PgPoolOptions;
         use tower::ServiceExt as _;
@@ -4684,15 +4966,27 @@ enabled = true
         lifecontext_sources::imap::install_default_crypto_provider();
 
         let mut cfg = test_config()?;
-        cfg.auth.oidc.display_name = "Pocket ID".to_string();
-        cfg.auth.oidc_providers[0].display_name = "Pocket ID".to_string();
+        cfg.auth.providers[0].display_name = "Pocket ID".to_string();
+        let cfg = Arc::new(cfg);
         let lazy_pool =
             PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
         let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
         let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
+        let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
+        let sem = Arc::new(Semaphore::new(4));
+        let app = router(Arc::new(SourcesState {
+            config: cfg.clone(),
+            pools: pools.clone(),
+            oauth,
+            sync: None,
+            drafts: None,
+            blobs,
+            transfer_semaphore: sem.clone(),
+            multipart: Arc::new(MultipartUploadService::new(cfg, pools, None, sem)),
+        }));
 
-        let invite_id = Uuid::now_v7();
-        let admin_endpoints = [
+        let sample_id = Uuid::now_v7();
+        let removed_endpoints = [
             (axum::http::Method::GET, "/api/admin/users".to_string()),
             (axum::http::Method::POST, "/api/admin/users".to_string()),
             (
@@ -4710,42 +5004,24 @@ enabled = true
             (axum::http::Method::POST, "/api/admin/invites".to_string()),
             (
                 axum::http::Method::DELETE,
-                format!("/api/admin/invites/{invite_id}"),
+                format!("/api/admin/invites/{sample_id}"),
             ),
             (
                 axum::http::Method::DELETE,
                 "/api/admin/users/bob/identities".to_string(),
             ),
+            (
+                axum::http::Method::POST,
+                "/api/auth/sessions/revoke-all".to_string(),
+            ),
+            (
+                axum::http::Method::POST,
+                format!("/api/auth/sessions/{sample_id}/revoke"),
+            ),
         ];
 
-        // 1. admin.web_ui_enabled = false -> fail-fast 404 before auth or body parsing
-        let mut disabled_cfg = cfg.clone();
-        disabled_cfg.admin.web_ui_enabled = false;
-        let disabled_cfg = Arc::new(disabled_cfg);
-        let disabled_oauth = Arc::new(OAuthState::new(
-            disabled_cfg.clone(),
-            pools.clone(),
-            ed25519_dalek::SigningKey::from_bytes(&[41u8; 32]),
-        )?);
-        let disabled_sem = Arc::new(Semaphore::new(4));
-        let disabled_app = router(Arc::new(SourcesState {
-            config: disabled_cfg.clone(),
-            pools: pools.clone(),
-            oauth: disabled_oauth,
-            sync: None,
-            drafts: None,
-            blobs: blobs.clone(),
-            transfer_semaphore: disabled_sem.clone(),
-            multipart: Arc::new(MultipartUploadService::new(
-                disabled_cfg,
-                pools.clone(),
-                None,
-                disabled_sem,
-            )),
-        }));
-
-        for (method, path) in &admin_endpoints {
-            let resp = disabled_app
+        for (method, path) in &removed_endpoints {
+            let resp = app
                 .clone()
                 .oneshot(
                     axum::http::Request::builder()
@@ -4758,36 +5034,32 @@ enabled = true
             assert_eq!(
                 resp.status(),
                 StatusCode::NOT_FOUND,
-                "disabled admin web UI must return 404 for {method} {path}"
+                "removed route must return 404 for {method} {path}"
             );
         }
 
-        // 2. admin.web_ui_enabled = true, unauthenticated -> fail-fast 401
-        let enabled_cfg = Arc::new(cfg);
-        let enabled_oauth = Arc::new(OAuthState::new(
-            enabled_cfg.clone(),
-            pools.clone(),
-            ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]),
-        )?);
-        let enabled_sem = Arc::new(Semaphore::new(4));
-        let enabled_app = router(Arc::new(SourcesState {
-            config: enabled_cfg.clone(),
-            pools: pools.clone(),
-            oauth: enabled_oauth,
-            sync: None,
-            drafts: None,
-            blobs,
-            transfer_semaphore: enabled_sem.clone(),
-            multipart: Arc::new(MultipartUploadService::new(
-                enabled_cfg,
-                pools,
-                None,
-                enabled_sem,
-            )),
-        }));
+        let protected_auth_endpoints = [
+            (axum::http::Method::GET, "/api/auth".to_string()),
+            (axum::http::Method::POST, "/api/auth/logout-all".to_string()),
+            (axum::http::Method::GET, "/api/auth/sessions".to_string()),
+            (
+                axum::http::Method::DELETE,
+                format!("/api/auth/sessions/{sample_id}"),
+            ),
+            (axum::http::Method::GET, "/api/auth/identities".to_string()),
+            (
+                axum::http::Method::POST,
+                "/api/auth/identities/link".to_string(),
+            ),
+            (
+                axum::http::Method::DELETE,
+                "/api/auth/identities/abc".to_string(),
+            ),
+            (axum::http::Method::GET, "/api/auth/activity".to_string()),
+        ];
 
-        for (method, path) in &admin_endpoints {
-            let resp = enabled_app
+        for (method, path) in &protected_auth_endpoints {
+            let resp = app
                 .clone()
                 .oneshot(
                     axum::http::Request::builder()
@@ -4804,8 +5076,9 @@ enabled = true
             );
         }
 
-        // 3. Signed-out /api/me exposes configured oidc_display_name
-        let me_resp = enabled_app
+        // Signed-out /api/me exposes oidc_display_name and allow_secrets without removed admin/vault fields.
+        let me_resp = app
+            .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/me")
@@ -4816,7 +5089,29 @@ enabled = true
         let me_bytes = to_bytes(me_resp.into_body(), 4096).await?;
         let me_json: serde_json::Value = serde_json::from_slice(&me_bytes)?;
         assert_eq!(me_json["authenticated"], false);
+        assert_eq!(me_json["allow_secrets"], false);
         assert_eq!(me_json["oidc_display_name"], "Pocket ID");
+        assert!(me_json.get("is_admin").is_none());
+        assert!(me_json.get("can_access_vault").is_none());
+        assert!(me_json.get("admin_ui_enabled").is_none());
+
+        // POST /api/auth/logout and /api/logout work cleanly when signed out (same-origin) and return logout_url: null.
+        for path in ["/api/auth/logout", "/api/logout"] {
+            let logout_resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(axum::http::Method::POST)
+                        .uri(path)
+                        .header(header::ORIGIN, "https://ctx.example.com")
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(logout_resp.status(), StatusCode::OK);
+            let body = to_bytes(logout_resp.into_body(), 4096).await?;
+            let json: serde_json::Value = serde_json::from_slice(&body)?;
+            assert_eq!(json, serde_json::json!({ "ok": true, "logout_url": null }));
+        }
 
         Ok(())
     }
@@ -4919,67 +5214,45 @@ enabled = true
     async fn api_auth_providers_and_login_multi_provider_chooser_and_validation()
     -> anyhow::Result<()> {
         use axum::body::{Body, to_bytes};
-        use base64::Engine as _;
-        use base64::engine::general_purpose::STANDARD;
-        use secrecy::SecretString;
         use sqlx::postgres::PgPoolOptions;
         use tower::ServiceExt as _;
 
         lifecontext_sources::imap::install_default_crypto_provider();
 
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-        let mut der = [0u8; 48];
-        der[..16].copy_from_slice(&[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ]);
-        der[16..].copy_from_slice(&signing_key.to_bytes());
-        let pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            STANDARD.encode(der)
-        );
         let toml = r#"
 [server]
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 
-[[auth.oidc.providers]]
-id = "google"
-display_name = "Google"
-issuer = "https://accounts.google.com"
-client_id = "google-client"
-auto_provision = true
-allowed_email_domains = ["example.com"]
+[[auth.providers]]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://auth.example.com/auth/v1"
+client_id = "rauthy-client"
+registration = "group"
+allowed_groups = ["lifecontext"]
 
-[[auth.oidc.providers]]
+[[auth.providers]]
 id = "pocketid"
 display_name = "Pocket ID"
 issuer = "https://id.example.com"
 client_id = "pocket-client"
-auto_provision = false
+registration = "invite_only"
+
+[auth.external_as]
+provider = "rauthy"
 
 [files]
 blob_dir = "/tmp/lifecontext-console-multi-test"
 "#;
-        let secrets = lifecontext_core::config::RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://lifecontext_mcp:pw@127.0.0.1/context".to_string(),
-            ),
-            oauth_signing_key_pem: SecretString::from(pem),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
-            sources_key: None,
-            sources_key_path: None,
-            store_secrets: Default::default(),
-        };
+        let secrets = lifecontext_core::config::RuntimeSecrets::empty_for_db_url(
+            "postgres://lifecontext_mcp:pw@127.0.0.1/context",
+        );
         let cfg = Arc::new(Config::from_toml_and_secrets(toml, secrets)?);
         let lazy_pool =
             PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
         let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
-        let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone(), signing_key)?);
+        let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
         let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
         let sem = Arc::new(Semaphore::new(4));
         let app = router(Arc::new(SourcesState {
@@ -5016,8 +5289,8 @@ blob_dir = "/tmp/lifecontext-console-multi-test"
             prov_json,
             serde_json::json!({
                 "providers": [
-                    { "id": "google", "display_name": "Google", "auto_provision": true },
-                    { "id": "pocketid", "display_name": "Pocket ID", "auto_provision": false }
+                    { "id": "rauthy", "display_name": "Rauthy", "registration": "group" },
+                    { "id": "pocketid", "display_name": "Pocket ID", "registration": "invite_only" }
                 ]
             })
         );
@@ -5041,9 +5314,9 @@ blob_dir = "/tmp/lifecontext-console-multi-test"
         );
         let chooser_html =
             String::from_utf8(to_bytes(chooser_resp.into_body(), 32_768).await?.to_vec())?;
-        assert!(chooser_html.contains("Continue with Google"));
+        assert!(chooser_html.contains("Continue with Rauthy"));
         assert!(chooser_html.contains("Continue with Pocket ID"));
-        assert!(chooser_html.contains("/login?provider=google&amp;return_to=%2F%3Ftab%3Dsources"));
+        assert!(chooser_html.contains("/login?provider=rauthy&amp;return_to=%2F%3Ftab%3Dsources"));
         assert!(
             chooser_html.contains("/login?provider=pocketid&amp;return_to=%2F%3Ftab%3Dsources")
         );
@@ -5071,7 +5344,8 @@ blob_dir = "/tmp/lifecontext-console-multi-test"
         let me_json: serde_json::Value =
             serde_json::from_slice(&to_bytes(me_resp.into_body(), 16_384).await?)?;
         assert_eq!(me_json["authenticated"], false);
-        assert_eq!(me_json["oidc_display_name"], "Google");
+        assert_eq!(me_json["allow_secrets"], false);
+        assert_eq!(me_json["oidc_display_name"], "Rauthy");
 
         Ok(())
     }

@@ -1,0 +1,5 @@
+# Exclude local build artifacts and VCS state when building from repo root.
+target
+.git
+crates/lifecontext-console/ui/node_modules
+crates/lifecontext-console/ui/dist

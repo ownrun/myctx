@@ -33,7 +33,6 @@ export interface PermalinkState {
   hmode: HistoryViewMode;
   source: string | null;
   circle: string | null;
-  person: string | null;
   feedStatus: FeedStatusFilter;
   link: string | null;
   audit: AuditFilter;
@@ -43,7 +42,6 @@ export interface PermalinkState {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HEX_PREFIX_RE = /^[0-9a-f]{8,32}$/i;
 const CIRCLE_SLUG_RE = /^[a-z][a-z0-9_-]{0,62}$/;
-const PERSON_SLUG_RE = /^[a-z][a-z0-9_]{0,62}$/;
 const INT_RE = /^\d+$/;
 const MAX_TAGS = 10;
 const MAX_QUERY_LEN = 200;
@@ -68,11 +66,12 @@ function parseUuid(raw: string | null): string | null {
 
 function parseAudit(raw: string | null): AuditFilter {
   const norm = (raw ?? '').trim().toLowerCase();
-  if (norm === AuditFilter.Auth) return AuditFilter.Auth;
-  if (norm === AuditFilter.Sources || norm === 'source' || norm === 'sync') {
-    return AuditFilter.Sources;
+  if (norm === AuditFilter.Sessions || norm === 'session' || norm === 'auth') {
+    return AuditFilter.Sessions;
   }
-  if (norm === AuditFilter.Errors || norm === 'failed') return AuditFilter.Errors;
+  if (norm === AuditFilter.Identities || norm === 'identity') {
+    return AuditFilter.Identities;
+  }
   return AuditFilter.All;
 }
 
@@ -100,7 +99,6 @@ export function defaultPermalinkState(): PermalinkState {
     hmode: HistoryViewMode.Compare,
     source: null,
     circle: null,
-    person: null,
     feedStatus: FeedStatusFilter.New,
     link: null,
     audit: AuditFilter.All,
@@ -117,6 +115,8 @@ export function parsePermalink(search: string): PermalinkState {
     state.tab = rawTab;
   } else if (rawTab === 'overview') {
     state.tab = ConsoleTab.Items;
+  } else if (rawTab === 'ai' || rawTab === 'activity') {
+    state.tab = ConsoleTab.Auth;
   }
 
   const rawDraft = params.get('draft')?.trim() || null;
@@ -202,20 +202,10 @@ export function parsePermalink(search: string): PermalinkState {
     state.circle = rawCircle;
   }
 
-  const rawPerson = (params.get('person') ?? '').trim().toLowerCase();
-  if (rawPerson === 'new' || PERSON_SLUG_RE.test(rawPerson)) {
-    state.person = rawPerson;
-  }
-
   state.feedStatus = parseFeedStatus(params.get('status'));
   state.link = parseUuid(params.get('link'));
   const rawAuditParam = params.get('audit');
   state.audit = parseAudit(rawAuditParam);
-
-  // Auto-route legacy ?tab=auth&audit=... deep links straight to Activity & Keys
-  if (rawTab === ConsoleTab.Auth && rawAuditParam !== null && rawAuditParam.trim().length > 0) {
-    state.tab = ConsoleTab.Activity;
-  }
 
   // Any document or collection filter/sort param without explicit non-items tab opens the items workspace
   const hasContentParams =
@@ -265,13 +255,6 @@ export function buildPermalink(state: PermalinkState): string {
       }
       return `/?${params.toString()}`;
 
-    case ConsoleTab.People:
-      params.set('tab', ConsoleTab.People);
-      if (state.person && (state.person === 'new' || PERSON_SLUG_RE.test(state.person))) {
-        params.set('person', state.person);
-      }
-      return `/?${params.toString()}`;
-
     case ConsoleTab.Sources:
       params.set('tab', ConsoleTab.Sources);
       if (state.source) {
@@ -279,19 +262,11 @@ export function buildPermalink(state: PermalinkState): string {
       }
       return `/?${params.toString()}`;
 
-    case ConsoleTab.Ai:
-      params.set('tab', ConsoleTab.Ai);
-      return `/?${params.toString()}`;
-
-    case ConsoleTab.Activity:
-      params.set('tab', ConsoleTab.Activity);
+    case ConsoleTab.Auth:
+      params.set('tab', ConsoleTab.Auth);
       if (state.audit !== AuditFilter.All) {
         params.set('audit', state.audit);
       }
-      return `/?${params.toString()}`;
-
-    case ConsoleTab.Auth:
-      params.set('tab', ConsoleTab.Auth);
       return `/?${params.toString()}`;
 
     case ConsoleTab.Items: {

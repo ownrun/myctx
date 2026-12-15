@@ -25,7 +25,8 @@ pub const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
 /// Verified active target item metadata returned by `verify_upload_preflight`.
 #[derive(Debug, Clone)]
 pub struct UploadTargetInfo {
-    pub title: String,
+    /// Item title when caller also holds `context:read`; `None` for vault-only tokens.
+    pub title: Option<String>,
     pub space: String,
 }
 
@@ -104,25 +105,48 @@ pub enum ReplaceMissingBehavior {
     NotFound,
 }
 
-/// Verify active parent item visibility, item-level write access (`my_item_access >= 2`),
-/// `vault` schema `USAGE`, `vault.files` `INSERT` (plus `UPDATE` when replacing) privileges,
-/// and optional `replace_file_id` existence BEFORE rendering an upload page or writing bytes
-/// to `BlobStore::put` (prevents orphan blobs on unauthorized/demoted/conflicting uploads).
+/// Verify active parent item visibility, item-level write access (`access_level >= 2`),
+/// `vault` schema `USAGE`, `vault:write` scope, `vault.files` `INSERT` (plus `UPDATE` when replacing)
+/// privileges, and optional `replace_file_id` existence BEFORE rendering an upload page or writing
+/// bytes to `BlobStore::put` (prevents orphan blobs on unauthorized/demoted/conflicting uploads).
+///
+/// Uses `context.vault_parent_item_meta(item_id, true)` so `vault:read` + `vault:write` tokens work
+/// without holding `context:read`.
 pub async fn verify_upload_preflight(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     item_id: Uuid,
     replace_file_id: Option<Uuid>,
     replace_missing: ReplaceMissingBehavior,
 ) -> Result<UploadTargetInfo, AppError> {
+    let privs = sqlx::query(
+        "SELECT
+           pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS has_vault,
+           pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT') AS can_insert,
+           pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE') AS can_update,
+           context.has_scope('vault:write') AS has_vault_write,
+           context.has_scope('context:read') AS has_context_read",
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    let has_vault: bool = privs.get("has_vault");
+    let can_insert: bool = privs.get("can_insert");
+    let can_update: bool = privs.get("can_update");
+    let has_vault_write: bool = privs.get("has_vault_write");
+    let has_context_read: bool = privs.get("has_context_read");
+    if !has_vault || !has_vault_write || !can_insert || (replace_file_id.is_some() && !can_update) {
+        return Err(AppError::tool(
+            McpErrorCode::VaultAccessDenied,
+            "Token lacks required vault write scope or permission to attach files.",
+        ));
+    }
+
     let row = sqlx::query(
         "SELECT
-           title,
            space,
-           archived_at IS NOT NULL AS is_archived,
-           context.my_item_access(id) AS item_access,
-           pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS has_vault
-         FROM context.items
-         WHERE id = $1",
+           archived_at IS NOT NULL AS is_archived
+         FROM context.vault_parent_item_meta($1, true)",
     )
     .bind(item_id)
     .fetch_optional(&mut **tx)
@@ -130,19 +154,22 @@ pub async fn verify_upload_preflight(
     .map_err(AppError::from_sqlx)?;
 
     let Some(row) = row else {
+        // Distinguish read-only access (403) from missing/inaccessible item (404).
+        let readable = sqlx::query("SELECT 1 FROM context.vault_parent_item_meta($1, false)")
+            .bind(item_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+        if readable.is_some() {
+            return Err(AppError::tool(
+                McpErrorCode::WriteAccessDenied,
+                "You have read-only access to this item and cannot attach files.",
+            ));
+        }
         return Err(AppError::NotFound(
             "Target item is archived or not accessible.".to_string(),
         ));
     };
-
-    // Check write permission BEFORE archived status so read-only callers always receive WriteAccessDenied (403).
-    let item_access: i16 = row.get("item_access");
-    if item_access < 2 {
-        return Err(AppError::tool(
-            McpErrorCode::WriteAccessDenied,
-            "You have read-only access to this item and cannot attach files.",
-        ));
-    }
 
     if row.get::<bool, _>("is_archived") {
         return Err(AppError::tool(
@@ -151,31 +178,16 @@ pub async fn verify_upload_preflight(
         ));
     }
 
-    let has_vault: bool = row.get("has_vault");
-    if !has_vault {
-        return Err(AppError::tool(
-            McpErrorCode::VaultAccessDenied,
-            "Your account does not have vault access.",
-        ));
-    }
-
-    let privs = sqlx::query(
-        "SELECT
-           pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT') AS can_insert,
-           pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE') AS can_update",
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-
-    let can_insert: bool = privs.get("can_insert");
-    let can_update: bool = privs.get("can_update");
-    if !can_insert || (replace_file_id.is_some() && !can_update) {
-        return Err(AppError::tool(
-            McpErrorCode::VaultAccessDenied,
-            "Your account does not have permission to attach files.",
-        ));
-    }
+    let space: String = row.get("space");
+    let title: Option<String> = if has_context_read {
+        sqlx::query_scalar("SELECT title FROM context.items WHERE id = $1")
+            .bind(item_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?
+    } else {
+        None
+    };
 
     if let Some(old_id) = replace_file_id {
         let old_exists =
@@ -198,56 +210,63 @@ pub async fn verify_upload_preflight(
         }
     }
 
-    Ok(UploadTargetInfo {
-        title: row.get("title"),
-        space: row.get("space"),
-    })
+    Ok(UploadTargetInfo { title, space })
 }
 
-/// Confirm the target item is active and writable (`my_item_access >= 2`) via plain `SELECT`
-/// before acquiring `FOR SHARE`, returning the locked item's current `space`.
+/// Confirm the target item is active and writable (`access_level >= 2`) via
+/// `context.vault_parent_item_meta(item_id, true)` before acquiring `FOR SHARE` (when
+/// `context:write` is also held, since PostgreSQL evaluates `FOR UPDATE` RLS policies on
+/// `FOR SHARE`), returning the item's current `space`.
 ///
-/// PostgreSQL evaluates both `FOR SELECT` and `FOR UPDATE` RLS policies on `FOR SHARE`, so
-/// querying `FOR SHARE` first would turn a concurrent demotion to `read` into 0 rows (`404`)
-/// instead of `403` / `WriteAccessDenied`.
+/// Works for both full-context callers and `vault:read` + `vault:write` tokens without `context:write`.
 pub async fn lock_active_writable_item(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     item_id: Uuid,
 ) -> Result<String, AppError> {
-    let check_access = |row: Option<sqlx::postgres::PgRow>| -> Result<String, AppError> {
-        let Some(row) = row else {
-            return Err(AppError::NotFound(
-                "Target item was archived or moved before upload finished.".to_string(),
-            ));
-        };
-        if row.get::<i16, _>("item_access") < 2 {
-            return Err(AppError::tool(
-                McpErrorCode::WriteAccessDenied,
-                "You have read-only access to this item and cannot attach files.",
-            ));
-        }
-        if row.get::<bool, _>("is_archived") {
-            return Err(AppError::tool(
-                McpErrorCode::ItemArchived,
-                "Target item was archived before upload finished.",
-            ));
-        }
-        Ok(row.get("space"))
-    };
+    let check_meta =
+        async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>| -> Result<(String, bool), AppError> {
+            let row = sqlx::query(
+                "SELECT
+               space,
+               archived_at IS NOT NULL AS is_archived,
+               context.has_scope('context:write') AS has_context_write
+             FROM context.vault_parent_item_meta($1, true)",
+            )
+            .bind(item_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
 
-    let row = sqlx::query(
-        "SELECT
-           space,
-           archived_at IS NOT NULL AS is_archived,
-           context.my_item_access(id) AS item_access
-         FROM context.items
-         WHERE id = $1",
-    )
-    .bind(item_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    let _ = check_access(row)?;
+            let Some(row) = row else {
+                let readable =
+                    sqlx::query("SELECT 1 FROM context.vault_parent_item_meta($1, false)")
+                        .bind(item_id)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                if readable.is_some() {
+                    return Err(AppError::tool(
+                        McpErrorCode::WriteAccessDenied,
+                        "You have read-only access to this item and cannot attach files.",
+                    ));
+                }
+                return Err(AppError::NotFound(
+                    "Target item was archived or moved before upload finished.".to_string(),
+                ));
+            };
+            if row.get::<bool, _>("is_archived") {
+                return Err(AppError::tool(
+                    McpErrorCode::ItemArchived,
+                    "Target item was archived before upload finished.",
+                ));
+            }
+            Ok((row.get("space"), row.get("has_context_write")))
+        };
+
+    let (space, has_context_write) = check_meta(tx).await?;
+    if !has_context_write {
+        return Ok(space);
+    }
 
     let locked = sqlx::query(
         "SELECT space FROM context.items WHERE id = $1 AND archived_at IS NULL FOR SHARE",
@@ -258,21 +277,9 @@ pub async fn lock_active_writable_item(
     .map_err(AppError::from_sqlx)?;
 
     let Some(locked_row) = locked else {
-        // Re-check via plain SELECT in case access was concurrently demoted to `read`
+        // Re-check via vault_parent_item_meta in case access was concurrently demoted to `read`
         // or the item was archived between the initial check and `FOR SHARE`.
-        let recheck = sqlx::query(
-            "SELECT
-               space,
-               archived_at IS NOT NULL AS is_archived,
-               context.my_item_access(id) AS item_access
-             FROM context.items
-             WHERE id = $1",
-        )
-        .bind(item_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
-        let _ = check_access(recheck)?;
+        let _ = check_meta(tx).await?;
         return Err(AppError::NotFound(
             "Target item was archived or moved before upload finished.".to_string(),
         ));
@@ -561,9 +568,11 @@ pub async fn store_direct_upload(
     // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
     let preflight_ctx = TxContext::read_only(
         auth.user_id,
+        auth.scopes.clone(),
         auth.actor.clone(),
         pools.default_statement_timeout_ms(),
-    );
+    )
+    .with_credential_id(auth.credential_id.clone());
     let item_id = req.item_id;
     let replace_file_id = req.replace_file_id;
     pools
@@ -604,10 +613,12 @@ pub async fn store_direct_upload(
 
     let write_ctx = TxContext::read_write(
         auth.user_id,
+        auth.scopes.clone(),
         auth.actor.clone(),
         Some(reason),
         pools.file_statement_timeout_ms(),
-    );
+    )
+    .with_credential_id(auth.credential_id.clone());
     let result = commit_staged_upload(
         pools,
         &write_ctx,
@@ -639,10 +650,8 @@ pub async fn store_direct_upload(
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use lifecontext_core::config::{Config, DbRole, RuntimeSecrets};
-    use secrecy::SecretString;
+    use lifecontext_core::validated::{AuthScope, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
@@ -657,18 +666,6 @@ mod tests {
     );
 
     fn dummy_env() -> anyhow::Result<DummyUploadEnv> {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-        let mut der = [0u8; 48];
-        der[..16].copy_from_slice(&[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ]);
-        der[16..].copy_from_slice(&key.to_bytes());
-        let pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            STANDARD.encode(der)
-        );
-
         let main_pool = PgPoolOptions::new()
             .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
         let file_pool = PgPoolOptions::new()
@@ -682,16 +679,16 @@ mod tests {
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai"]
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
 
-[[auth.clients]]
-client_id = "claude-lifecontext"
-actor = "claude-mcp"
-redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
+required_scopes = ["context:read"]
 
 [files]
 blob_dir = "{}"
@@ -700,28 +697,19 @@ max_direct_upload_bytes = 1024
 "#,
             root.display()
         );
-        let secrets = RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
-            ),
-            oauth_signing_key_pem: SecretString::from(pem),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
-            sources_key: None,
-            sources_key_path: None,
-            store_secrets: Default::default(),
-        };
+        let secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
+        );
         let files_config = Config::from_toml_and_secrets(&toml, secrets)?.files;
         let auth = AuthUser {
             user_id: lifecontext_core::validated::UserId::from_non_nil(Uuid::now_v7())?,
-            rauthy_sub: "sub-alice".to_string(),
+            subject: "sub-alice".to_string(),
+            issuer: "https://id.ts.example.com/auth/v1".to_string(),
             db_role: DbRole::parse("alice")?,
             client_id: "claude-lifecontext".to_string(),
             actor: "claude-mcp".to_string(),
-            scope: "lifecontext:rw".to_string(),
+            scopes: EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?,
+            credential_id: None,
         };
         Ok((pools, blobs, files_config, auth, root))
     }

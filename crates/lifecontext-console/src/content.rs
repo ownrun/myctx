@@ -18,12 +18,13 @@ use lifecontext_core::domain::items::{
 };
 use lifecontext_core::domain::secrets::{self as secrets_domain, SecretLookup, UpsertSecretParams};
 use lifecontext_core::domain::{
-    MemberOrder, access_level_str, compute_body_pagination, format_opt_ts, format_ts,
-    load_active_file_meta, load_item_acl_rows, load_my_circles, load_whoami, resolve_file_size,
+    MemberOrder, access_level_str, can_read_vault, compute_body_pagination, format_opt_ts,
+    format_ts, load_active_file_meta, load_item_acl_rows, load_my_circles, load_whoami,
+    resolve_file_size,
 };
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::{BlobRef, MAX_QUERY_CHARS, is_valid_sha256_hex};
-use lifecontext_core::validated::{AuditReason, LinkRelation, ShortDescription};
+use lifecontext_core::validated::{AuditReason, EffectiveScopes, LinkRelation, ShortDescription};
 use lifecontext_files::multipart::{MultipartCaller, MultipartInitInput, multipart_error_response};
 use lifecontext_files::routes::{DOWNLOAD_CHUNK_BYTES, PermitStream};
 use lifecontext_files::security::{
@@ -1255,7 +1256,7 @@ pub(crate) async fn get_api_content_overview(
             Box::pin(async move {
                 let who = load_whoami(tx).await?;
                 let allowed_spaces = who.allowed_spaces;
-                let can_access_vault = who.can_access_vault;
+                let can_access_vault = can_read_vault(tx).await?;
 
                 let circles: Vec<CircleSummary> = load_my_circles(tx)
                     .await?
@@ -2077,6 +2078,7 @@ pub(crate) async fn get_api_content_file(
 
         let file_tx_ctx = TxContext::read_only(
             session.user_id,
+            EffectiveScopes::console_full(),
             AUDIT_ACTOR_UI.to_string(),
             state.pools.file_statement_timeout_ms(),
         );
@@ -2238,6 +2240,7 @@ pub(crate) async fn get_api_content_file_text(
     } else {
         let file_tx_ctx = TxContext::read_only(
             session.user_id,
+            EffectiveScopes::console_full(),
             AUDIT_ACTOR_UI.to_string(),
             state.pools.file_statement_timeout_ms(),
         );
@@ -3253,6 +3256,7 @@ fn console_multipart_caller(session: &WebSessionUser) -> MultipartCaller {
         user_id: session.user_id,
         username: session.db_role.clone(),
         actor: AUDIT_ACTOR_UI.to_string(),
+        scopes: EffectiveScopes::console_full(),
         capability_token_hash: None,
     }
 }

@@ -11,7 +11,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use bytes::Bytes;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt};
 use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
@@ -270,10 +270,22 @@ impl<S: Stream + Unpin> Stream for PermitStream<S> {
 /// unfurlers learn nothing sensitive, and offers Open + Download buttons via POST.
 const TRANSFER_SEMAPHORE_WAIT: Duration = Duration::from_secs(5);
 
-/// Fail-closed check that `user_id` is still enabled in `mcp.users_ro` so emergency revocation
-/// (disabling the user in `context.users`) immediately blocks active `/f/*` and `/u/*` links.
-async fn is_user_enabled(pools: &DbPools, user_id: UserId) -> bool {
-    matches!(pools.is_user_enabled_by_id(user_id).await, Ok(true))
+/// Fail-closed check that `user_id` is still enabled in `mcp.users_ro` AND that the capability
+/// was minted at or after `tokens_valid_after`, so emergency revocation or `logout-all`
+/// immediately invalidates active `/f/*` and `/u/*` links.
+async fn is_cap_user_active(pools: &DbPools, user_id: UserId, issued_at: DateTime<Utc>) -> bool {
+    let Ok(Some(user)) = pools.lookup_user_by_id(user_id).await else {
+        return false;
+    };
+    if !user.enabled {
+        return false;
+    }
+    if let Some(cutoff) = user.tokens_valid_after
+        && issued_at < cutoff
+    {
+        return false;
+    }
+    true
 }
 
 async fn get_download_interstitial(
@@ -288,10 +300,19 @@ async fn get_download_interstitial(
         );
     };
 
+    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+        return html_error_page(
+            StatusCode::NOT_FOUND,
+            "Link expired",
+            "This file link is invalid or has expired. Ask your assistant for a new link.",
+        );
+    }
+
     // Non-destructive RLS verification via vault.active_files (omits BYTEA);
-    // `run_user_tx` also atomically enforces `mcp.users.enabled = TRUE`.
+    // `run_user_tx` also atomically enforces `mcp.users_ro.enabled = TRUE` and `cap.scopes`.
     let tx_ctx = TxContext::read_only(
         cap.user_id,
+        cap.scopes.clone(),
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -388,7 +409,7 @@ async fn post_download_activate(
             "This file link is invalid or has expired. Ask your assistant for a new link.",
         );
     };
-    if !is_user_enabled(&state.pools, cap.user_id).await {
+    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
         return html_error_page(
             StatusCode::NOT_FOUND,
             "File unavailable",
@@ -502,9 +523,15 @@ async fn serve_download_raw(
         return AppError::Forbidden("Invalid download session cookie.".to_string()).into_response();
     }
 
+    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+        return AppError::NotFound("Download link is invalid or expired.".to_string())
+            .into_response();
+    }
+
     // Re-enforce RLS at download time (reads metadata only on main pool)
     let tx_ctx = TxContext::read_only(
         cap.user_id,
+        cap.scopes.clone(),
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -672,6 +699,7 @@ async fn serve_download_raw(
 
         let file_tx_ctx = TxContext::read_only(
             cap.user_id,
+            cap.scopes.clone(),
             cap.actor.clone(),
             state.pools.file_statement_timeout_ms(),
         );
@@ -954,11 +982,20 @@ async fn get_upload_page(
         );
     }
 
-    // Re-verify active parent item, write access (my_item_access >= 2), and vault privileges
-    // under SET LOCAL ROLE (`run_user_tx` also enforces `mcp.users.enabled = TRUE`; omit private
+    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+        return html_error_page(
+            StatusCode::NOT_FOUND,
+            "Upload link expired",
+            "This upload link is invalid or has expired. Ask your assistant for a new link.",
+        );
+    }
+
+    // Re-verify active parent item, write access (`access_level >= 2`), and vault privileges
+    // under SET LOCAL ROLE (`run_user_tx` also enforces `mcp.users_ro.enabled = TRUE`; omit private
     // title/space/description from unauthenticated GET HTML so link unfurlers learn nothing).
     let tx_ctx = TxContext::read_only(
         cap.user_id,
+        cap.scopes.clone(),
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -1480,10 +1517,19 @@ async fn post_upload_file(
         }
     };
 
+    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+        return html_error_page(
+            StatusCode::NOT_FOUND,
+            "Upload link expired",
+            "This upload link is invalid or has expired. Ask your assistant for a new link.",
+        );
+    }
+
     // Pre-flight RLS, item write access (`my_item_access >= 2`), and vault privilege check
     // BEFORE reading multipart bytes or writing to BlobStore::put (prevents orphan blobs on demotion).
     let preflight_ctx = TxContext::read_only(
         cap.user_id,
+        cap.scopes.clone(),
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -1639,6 +1685,7 @@ async fn post_upload_file(
 
     let write_ctx = TxContext::read_write(
         cap.user_id,
+        cap.scopes.clone(),
         cap.actor.clone(),
         Some(reason),
         state.pools.file_statement_timeout_ms(),
@@ -1678,7 +1725,11 @@ async fn post_upload_file(
 
     let escaped_name = escape_html(&result.filename);
     let escaped_mime = escape_html(&result.mime_type);
-    let escaped_title = escape_html(&cap.item_title);
+    let attached_target_html = if cap.item_title.trim().is_empty() {
+        format!("item <code>{}</code>", result.item_id)
+    } else {
+        format!("<strong>{}</strong>", escape_html(&cap.item_title))
+    };
     let size_label = format_bytes(result.size_bytes);
     let short_sha: String = result.checksum.chars().take(12).collect();
     let file_id = result.file_id;
@@ -1703,7 +1754,7 @@ code{{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}}
 <body>
 <div class="card">
 <h1>Upload Complete</h1>
-<p>Attached to <strong>{escaped_title}</strong>. You can close this tab and return to Claude or Grok.</p>
+<p>Attached to {attached_target_html}. You can close this tab and return to Claude or Grok.</p>
 <div class="details">
 <div><strong>File:</strong> {escaped_name}</div>
 <div><strong>Type:</strong> {escaped_mime} &middot; {size_label}</div>
@@ -1823,10 +1874,16 @@ async fn put_upload_raw(
     };
     let guard = UploadLockGuard::new(state.caps.clone(), tok.clone());
 
+    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+        return AppError::NotFound("Upload link is invalid or expired.".to_string())
+            .into_response();
+    }
+
     // Pre-flight RLS, item write access (`my_item_access >= 2`), vault privileges, and
     // optional `replace_file_id` check BEFORE reading request bytes or writing to BlobStore::put.
     let preflight_ctx = TxContext::read_only(
         cap.user_id,
+        cap.scopes.clone(),
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
@@ -1887,6 +1944,7 @@ async fn put_upload_raw(
 
     let write_ctx = TxContext::read_write(
         cap.user_id,
+        cap.scopes.clone(),
         cap.actor.clone(),
         Some(reason),
         state.pools.file_statement_timeout_ms(),
@@ -1998,10 +2056,19 @@ async fn post_cap_multipart_init(
     };
     let guard = UploadLockGuard::new(state.caps.clone(), tok.clone());
 
+    if state.multipart.is_s3_default_store()
+        && !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await
+    {
+        return multipart_error_response(AppError::NotFound(
+            "Upload link is invalid or expired.".to_string(),
+        ));
+    }
+
     let caller = MultipartCaller {
         user_id: cap.user_id,
         username: cap.db_role.clone(),
         actor: cap.actor.clone(),
+        scopes: cap.scopes.clone(),
         capability_token_hash: Some(hash_capability_token(&tok)),
     };
     let description = req.description.unwrap_or_else(|| cap.description.clone());
@@ -2650,25 +2717,11 @@ mod tests {
     );
 
     fn test_files_router() -> anyhow::Result<TestFilesRouter> {
-        use base64::Engine as _;
-        use base64::engine::general_purpose::STANDARD;
         use lifecontext_core::config::{Config, RuntimeSecrets};
-        use secrecy::SecretString;
         use sqlx::postgres::PgPoolOptions;
 
         use crate::{InMemoryCapabilityStore, LocalFsBlobStore};
 
-        let key = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
-        let mut der = [0u8; 48];
-        der[..16].copy_from_slice(&[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ]);
-        der[16..].copy_from_slice(&key.to_bytes());
-        let pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            STANDARD.encode(der)
-        );
         let root = std::env::temp_dir().join(format!("lifecontext-routes-test-{}", Uuid::now_v7()));
         let toml = format!(
             r#"
@@ -2676,16 +2729,16 @@ mod tests {
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai"]
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
 
-[[auth.clients]]
-client_id = "claude-lifecontext"
-actor = "claude-mcp"
-redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
+required_scopes = ["context:read"]
 
 [files]
 blob_dir = "{}"
@@ -2693,20 +2746,9 @@ max_blob_bytes = 1048576
 "#,
             root.display()
         );
-        let secrets = RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
-            ),
-            oauth_signing_key_pem: SecretString::from(pem),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
-            sources_key: None,
-            sources_key_path: None,
-            store_secrets: Default::default(),
-        };
+        let secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
+        );
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let main_pool = PgPoolOptions::new()
             .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
@@ -2736,6 +2778,10 @@ max_blob_bytes = 1048576
             user_id: UserId::from_non_nil(Uuid::now_v7())?,
             db_role: DbRole::parse("alice")?,
             actor: "claude-mcp".to_string(),
+            scopes: lifecontext_core::validated::EffectiveScopes::from_scopes([
+                lifecontext_core::validated::AuthScope::VaultRead,
+                lifecontext_core::validated::AuthScope::VaultWrite,
+            ])?,
             description: "Scan".to_string(),
             target: UploadTarget::AttachNew,
             reason: "Upload".to_string(),
@@ -3241,6 +3287,10 @@ max_blob_bytes = 1048576
             user_id: UserId::from_non_nil(Uuid::now_v7())?,
             db_role: DbRole::parse("alice")?,
             actor: "claude-mcp".to_string(),
+            scopes: lifecontext_core::validated::EffectiveScopes::from_scopes([
+                lifecontext_core::validated::AuthScope::VaultRead,
+                lifecontext_core::validated::AuthScope::VaultWrite,
+            ])?,
             description: "Clip".to_string(),
             target: UploadTarget::AttachNew,
             reason: "Upload".to_string(),

@@ -17,7 +17,7 @@ use lifecontext_core::types::{
     LCB2_MAX_PLAINTEXT_BYTES, LCB2_RECORD_OVERHEAD_BYTES, is_valid_sha256_hex, lcb2_ciphertext_len,
 };
 use lifecontext_core::validated::{
-    BlobId, GenerationCommitment, StoreId, StoreName, UserId, Username,
+    AuthScope, BlobId, EffectiveScopes, GenerationCommitment, StoreId, StoreName, UserId, Username,
 };
 use rand::Rng as _;
 use serde::Serialize;
@@ -185,6 +185,7 @@ pub struct MultipartCaller {
     pub user_id: UserId,
     pub username: Username,
     pub actor: String,
+    pub scopes: EffectiveScopes,
     pub capability_token_hash: Option<[u8; 32]>,
 }
 
@@ -833,6 +834,7 @@ impl MultipartUploadService {
                user_id,
                actor,
                capability_token_hash,
+               created_at,
                (expires_at <= now()) AS is_expired
              FROM mcp.blob_uploads
              WHERE id = $1",
@@ -857,6 +859,7 @@ impl MultipartUploadService {
             return Err(AppError::Gone("Upload session has expired.".to_string()));
         }
 
+        let created_at: DateTime<Utc> = row.get("created_at");
         let raw_user_id: Uuid = row.get("user_id");
         let user_id = UserId::from_non_nil(raw_user_id).map_err(|e| {
             AppError::Internal(anyhow::anyhow!("invalid user_id in mcp.blob_uploads: {e}"))
@@ -864,11 +867,31 @@ impl MultipartUploadService {
         let Some(db_user) = self.pools.lookup_user_by_id(user_id).await? else {
             return Err(AppError::Forbidden("User account is disabled.".to_string()));
         };
+        if !db_user.enabled {
+            return Err(AppError::Forbidden("User account is disabled.".to_string()));
+        }
+        if let Some(cutoff) = db_user.tokens_valid_after
+            && created_at < cutoff
+        {
+            return Err(AppError::Gone(
+                "Upload session has been revoked.".to_string(),
+            ));
+        }
+
+        let cap_scopes =
+            EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite]).map_err(
+                |e| {
+                    AppError::Internal(anyhow::anyhow!(
+                        "failed constructing capability vault scopes: {e}"
+                    ))
+                },
+            )?;
 
         Ok(MultipartCaller {
             user_id: db_user.user_id,
             username: db_user.username,
             actor: row.get("actor"),
+            scopes: cap_scopes,
             capability_token_hash: Some(provided_hash),
         })
     }
@@ -945,6 +968,7 @@ impl MultipartUploadService {
     ) -> Result<(), AppError> {
         let tx_ctx = TxContext::read_only(
             caller.user_id,
+            caller.scopes.clone(),
             caller.actor.clone(),
             self.pools.default_statement_timeout_ms(),
         );
@@ -971,17 +995,19 @@ impl MultipartUploadService {
     ) -> Result<(), AppError> {
         let tx_ctx = TxContext::read_only(
             caller.user_id,
+            caller.scopes.clone(),
             caller.actor.clone(),
             self.pools.default_statement_timeout_ms(),
         );
         self.pools
             .with_user_tx(&tx_ctx, move |tx| {
                 Box::pin(async move {
-                    let row = sqlx::query("SELECT 1 FROM context.items WHERE id = $1")
-                        .bind(item_id)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
+                    let row =
+                        sqlx::query("SELECT 1 FROM context.vault_parent_item_meta($1, false)")
+                            .bind(item_id)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?;
                     if row.is_none() {
                         return Err(AppError::NotFound(
                             "Target item not accessible.".to_string(),
@@ -2767,6 +2793,7 @@ impl MultipartUploadService {
         };
         let write_ctx = TxContext::read_write(
             caller.user_id,
+            caller.scopes.clone(),
             session.actor.clone(),
             Some(reason),
             self.pools.file_statement_timeout_ms(),
@@ -2894,6 +2921,7 @@ impl MultipartUploadService {
     ) -> Result<UploadedFileResult, AppError> {
         let tx_ctx = TxContext::read_only(
             caller.user_id,
+            caller.scopes.clone(),
             caller.actor.clone(),
             self.pools.default_statement_timeout_ms(),
         );
@@ -2904,7 +2932,7 @@ impl MultipartUploadService {
                         "SELECT
                            f.id,
                            f.item_id,
-                           i.space,
+                           m.space,
                            f.filename,
                            f.description,
                            f.mime_type,
@@ -2914,7 +2942,7 @@ impl MultipartUploadService {
                            f.created_by,
                            f.created_at
                          FROM vault.files f
-                         JOIN context.items i ON i.id = f.item_id
+                         CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, false) m
                          WHERE f.id = $1",
                     )
                     .bind(file_id)
@@ -3735,15 +3763,12 @@ pub type BoxedPartStream = Pin<Box<dyn Stream<Item = Result<Bytes, AppError>> + 
 #[cfg(test)]
 mod tests {
     use anyhow::{Context as _, Result};
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use lifecontext_core::config::{
         DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
         GenerationConfig, RecipientPolicy, RuntimeSecrets, S3SseMode, StoreEncryptionConfig,
     };
     use lifecontext_core::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
-    use secrecy::SecretString;
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
@@ -3870,17 +3895,6 @@ mod tests {
 
     #[tokio::test]
     async fn in_process_lock_prevents_concurrent_same_upload_and_releases_cleanly() -> Result<()> {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[13u8; 32]);
-        let mut der = [0u8; 48];
-        der[..16].copy_from_slice(&[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ]);
-        der[16..].copy_from_slice(&key.to_bytes());
-        let pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            STANDARD.encode(der)
-        );
         let root = std::env::temp_dir().join(format!("lifecontext-mp-lock-{}", Uuid::now_v7()));
         let toml = format!(
             r#"
@@ -3888,30 +3902,25 @@ mod tests {
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
-rauthy_client_id = "lifecontext-mcp"
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
+required_scopes = ["context:read"]
 
 [files]
 blob_dir = "{}"
 "#,
             root.display()
         );
-        let secrets = RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
-            ),
-            oauth_signing_key_pem: SecretString::from(pem),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
-            sources_key: None,
-            sources_key_path: None,
-            store_secrets: Default::default(),
-        };
+        let secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
+        );
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let main_pool = PgPoolOptions::new()
             .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
@@ -3944,17 +3953,6 @@ blob_dir = "{}"
 
     #[tokio::test]
     async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Result<()> {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[14u8; 32]);
-        let mut der = [0u8; 48];
-        der[..16].copy_from_slice(&[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ]);
-        der[16..].copy_from_slice(&key.to_bytes());
-        let pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            STANDARD.encode(der)
-        );
         let root = std::env::temp_dir().join(format!("lifecontext-mp-local-{}", Uuid::now_v7()));
         let toml = format!(
             r#"
@@ -3962,30 +3960,25 @@ blob_dir = "{}"
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
-rauthy_client_id = "lifecontext-mcp"
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
+required_scopes = ["context:read"]
 
 [files]
 blob_dir = "{}"
 "#,
             root.display()
         );
-        let secrets = RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
-            ),
-            oauth_signing_key_pem: SecretString::from(pem),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
-            sources_key: None,
-            sources_key_path: None,
-            store_secrets: Default::default(),
-        };
+        let secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
+        );
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let main_pool = PgPoolOptions::new()
             .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
@@ -3999,6 +3992,7 @@ blob_dir = "{}"
             user_id: UserId::from_non_nil(Uuid::now_v7())?,
             username: Username::parse("alice")?,
             actor: "console-ui".to_string(),
+            scopes: EffectiveScopes::console_full(),
             capability_token_hash: None,
         };
         let err = svc

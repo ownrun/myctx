@@ -316,8 +316,6 @@ mod tests {
     use std::io::Cursor;
 
     use age::secrecy::ExposeSecret as _;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use lifecontext_core::config::{RuntimeSecrets, S3Credentials, StoreSecrets};
     use lifecontext_core::validated::{AgeRecipient, StoreId};
     use secrecy::SecretString;
@@ -327,20 +325,6 @@ mod tests {
     use super::*;
     use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use crate::mock_s3::MockS3Server;
-
-    fn test_ed25519_pem() -> String {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
-        let mut der = [0u8; 48];
-        der[..16].copy_from_slice(&[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ]);
-        der[16..].copy_from_slice(&key.to_bytes());
-        format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            STANDARD.encode(der)
-        )
-    }
 
     #[tokio::test]
     async fn registry_routes_writes_to_default_s3_and_reads_coexisting_local_and_s3() -> Result<()>
@@ -365,10 +349,16 @@ mod tests {
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
-rauthy_client_id = "lifecontext-mcp"
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
+required_scopes = ["context:read"]
 
 [files]
 default_store = "my_r2"
@@ -425,20 +415,10 @@ recipients = [
                 identities_path: None,
             },
         );
-        let secrets = RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
-            ),
-            oauth_signing_key_pem: SecretString::from(test_ed25519_pem()),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: HashMap::new(),
-            oidc_client_secret_paths: HashMap::new(),
-            sources_key: None,
-            sources_key_path: None,
-            store_secrets,
-        };
+        let mut secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
+        );
+        secrets.store_secrets = store_secrets;
         let config = Config::from_toml_and_secrets(&toml, secrets)?;
         let registry = StoreRegistry::open_from_config(&config).await?;
         assert_eq!(registry.default_store_name(), &s3_name);
@@ -510,10 +490,16 @@ recipients = [
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
-rauthy_client_id = "lifecontext-mcp"
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
+required_scopes = ["context:read"]
 
 [files]
 default_store = "myb2"
@@ -564,20 +550,10 @@ recipients = [
                 identities_path: None,
             },
         );
-        let secrets = RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
-            ),
-            oauth_signing_key_pem: SecretString::from(test_ed25519_pem()),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: HashMap::new(),
-            oidc_client_secret_paths: HashMap::new(),
-            sources_key: None,
-            sources_key_path: None,
-            store_secrets,
-        };
+        let mut secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
+        );
+        secrets.store_secrets = store_secrets;
         let config = Config::from_toml_and_secrets(&toml, secrets)?;
         let registry = StoreRegistry::open_from_config(&config).await?;
         assert!(registry.local_store().is_none());

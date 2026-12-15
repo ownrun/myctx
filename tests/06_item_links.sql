@@ -22,11 +22,11 @@ BEGIN
   PERFORM context.grant_static_roles();
 END $$;
 
-INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+INSERT INTO context.users (username, display_name, enabled)
 VALUES
-  ('l_alice', 'Alice', FALSE, FALSE, TRUE),
-  ('l_bob',   'Bob',   FALSE, FALSE, TRUE),
-  ('l_carol', 'Carol', FALSE, FALSE, TRUE);
+  ('l_alice', 'Alice', TRUE),
+  ('l_bob',   'Bob',   TRUE),
+  ('l_carol', 'Carol', TRUE);
 
 DO $$
 DECLARE
@@ -51,6 +51,7 @@ BEGIN
   -- ==========================================================================
   SET LOCAL ROLE lifecontext_user;
   PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('lifecontext.actor', 'item-links-test', true);
   PERFORM pg_catalog.set_config('lifecontext.reason', 'setup item links test', true);
 

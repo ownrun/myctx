@@ -9,9 +9,9 @@ use anyhow::{Context, Result};
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use lifecontext::config::{Config, RuntimeSecrets, normalize_database_url};
-use lifecontext::db::DbPools;
+use lifecontext::db::{DbPools, NewWebSession};
 use lifecontext::files::{FilesState, InMemoryCapabilityStore, LocalFsBlobStore};
-use lifecontext::oauth::OAuthState;
+use lifecontext::oauth::{OAuthState, generate_random_token, hash_token};
 use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::sources::{SourceCipher, SourceDraftStore, SourceSyncEngine, SourcesState};
 use lifecontext::types::{BlobStore, CapabilityStore};
@@ -27,7 +27,12 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
-use super::mocks::{MockImapTransport, MockPaperlessTransport, MockRauthy, ed25519_pkcs8_pem};
+use super::mocks::{MockImapTransport, MockPaperlessTransport, MockRauthy};
+
+pub(crate) const FULL_MCP_SCOPES: &str =
+    "context:read context:write sharing:write vault:read vault:write sources:read sources:write";
+pub(crate) const NO_VAULT_MCP_SCOPES: &str =
+    "context:read context:write sharing:write sources:read sources:write";
 
 pub(crate) const ROLES_SQL: &str = lifecontext::ROLES_SQL;
 pub(crate) const TEST_OIDC_ISSUER: &str = "https://id.ts.example.com/auth/v1";
@@ -91,6 +96,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "20261215000002_blob_uploads.sql",
         include_str!("../../../../migrations/20261215000002_blob_uploads.up.sql"),
+    ),
+    (
+        "20261215000003_external_as_scoped_auth.sql",
+        include_str!("../../../../migrations/20261215000003_external_as_scoped_auth.up.sql"),
     ),
 ];
 
@@ -303,6 +312,7 @@ pub(crate) async fn begin_role_tx<'a>(
         "SELECT
            pg_catalog.set_config('role', $1, true),
            pg_catalog.set_config('lifecontext.user_id', $2, true),
+           pg_catalog.set_config('lifecontext.scopes', 'console:full', true),
            pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
     )
     .bind(role)
@@ -310,6 +320,37 @@ pub(crate) async fn begin_role_tx<'a>(
     .execute(&mut *tx)
     .await?;
     Ok(tx)
+}
+
+/// Insert a real DB-backed Console web session in `mcp.web_sessions` and return `"lc_session=<raw>"`.
+pub(crate) async fn mint_web_cookie(
+    pools: &DbPools,
+    user_id: UserId,
+    issuer: &str,
+    sub: &str,
+) -> Result<String> {
+    let raw_tok = format!("lc_ws_{}", generate_random_token());
+    let token_hash = hash_token(&raw_tok);
+    let now = chrono::Utc::now();
+    pools
+        .create_web_session(&NewWebSession {
+            id: Uuid::now_v7(),
+            token_hash,
+            user_id,
+            identity_issuer: issuer.to_string(),
+            identity_subject: sub.to_string(),
+            upstream_sid: None,
+            csrf_secret: hash_token(&generate_random_token()),
+            authenticated_at: now,
+            eligibility_checked_at: now,
+            last_seen_at: now,
+            idle_expires_at: now + chrono::Duration::hours(24),
+            absolute_expires_at: now + chrono::Duration::days(7),
+            user_agent: "e2e-test".to_string(),
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("failed creating e2e web session: {e:?}"))?;
+    Ok(format!("lc_session={raw_tok}"))
 }
 
 pub(crate) struct E2eEnv {
@@ -340,8 +381,9 @@ impl E2eEnv {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let suffix = &Uuid::now_v7().simple().to_string()[22..];
-        let db_name = format!("lifecontext_e2e_{suffix}");
+        let full_uuid = Uuid::now_v7().simple().to_string();
+        let suffix = &full_uuid[20..];
+        let db_name = format!("lc_e2e_{full_uuid}");
         let alice_role = format!("e2e_alice_{suffix}");
         let bob_role = format!("e2e_bob_{suffix}");
         let kid_role = format!("e2e_kid_{suffix}");
@@ -406,10 +448,10 @@ impl E2eEnv {
         let kid_id = UserId::from_non_nil(Uuid::now_v7())?;
         let seed_users_sql = format!(
             r#"
-            INSERT INTO context.users (id, username, display_name, can_access_vault, is_admin, enabled) VALUES
-              ('{alice_id}', '{alice_role}', 'Alice', TRUE,  TRUE,  TRUE),
-              ('{bob_id}',   '{bob_role}',   'Bob',   TRUE,  FALSE, TRUE),
-              ('{kid_id}',   '{kid_role}',   'Kid',   FALSE, FALSE, TRUE);
+            INSERT INTO context.users (id, username, display_name, enabled) VALUES
+              ('{alice_id}', '{alice_role}', 'Alice', TRUE),
+              ('{bob_id}',   '{bob_role}',   'Bob',   TRUE),
+              ('{kid_id}',   '{kid_role}',   'Kid',   TRUE);
 
             INSERT INTO mcp.user_identities (issuer, subject, user_id, email) VALUES
               ('{TEST_OIDC_ISSUER}', 'rauthy-sub-alice', '{alice_id}', 'alice@example.com'),
@@ -454,28 +496,33 @@ impl E2eEnv {
         let bind_addr = listener.local_addr()?;
         let base_url = format!("http://{bind_addr}");
 
-        let blob_dir = std::env::temp_dir().join(format!("lifecontext-e2e-blobs-{suffix}"));
-        let broker_key = ed25519_dalek::SigningKey::from_bytes(&[99u8; 32]);
-        let broker_pem = ed25519_pkcs8_pem(&broker_key);
+        let blob_dir = std::env::temp_dir().join(format!("lifecontext-e2e-blobs-{full_uuid}"));
 
         let toml = format!(
             r#"
 [server]
 bind_addr = "{bind_addr}"
 public_base_url = "{base_url}"
+allow_secrets = true
 db_max_connections = 6
 db_file_pool_connections = 2
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://{rauthy_addr}"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai", "{base_url}"]
+[server.origins]
+base = "bundled"
+additional = ["{base_url}"]
 
-[[auth.clients]]
-client_id = "claude-lifecontext"
-actor = "claude-mcp"
-redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+internal_url = "http://{rauthy_addr}"
+forward_public_host = true
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write", "sources:read", "sources:write"]
+required_scopes = ["context:read"]
 
 [files]
 blob_dir = "{blob_dir}"
@@ -498,29 +545,15 @@ max_initial_messages = 25
         );
 
         let sources_key_hex = "a5".repeat(32);
-        let secrets = RuntimeSecrets {
-            db_url: SecretString::from(proxy_url.clone()),
-            oauth_signing_key_pem: SecretString::from(broker_pem),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
-            sources_key: Some(SecretString::from(sources_key_hex)),
-            sources_key_path: None,
-            store_secrets: Default::default(),
-        };
+        let mut secrets = RuntimeSecrets::empty_for_db_url(proxy_url.clone());
+        secrets.sources_key = Some(SecretString::from(sources_key_hex));
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
-        let verified_key = config.verify_runtime_prereqs()?;
+        config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&config).await?;
         let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(blob_dir.clone())?);
         let caps: Arc<dyn CapabilityStore> =
             Arc::new(InMemoryCapabilityStore::from_config(&config.files));
-        let oauth = Arc::new(OAuthState::new(
-            config.clone(),
-            pools.clone(),
-            verified_key,
-        )?);
+        let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
         let files = Arc::new(FilesState::new(
             config.clone(),
             pools.clone(),
@@ -599,26 +632,25 @@ max_initial_messages = 25
         format!("{}{path}", self.base_url)
     }
 
-    pub(crate) fn mint_jwt(&self, user_id: UserId, sub: &str) -> Result<String> {
-        self.oauth
-            .mint_access_token(user_id, sub, "claude-lifecontext", "lifecontext")
+    pub(crate) fn mint_jwt_with_scopes(&self, sub: &str, scope: &str) -> Result<String> {
+        let aud = format!("{}/mcp", self.base_url);
+        self.rauthy.sign_access_token(&aud, sub, scope)
     }
 
     pub(crate) fn alice_jwt(&self) -> Result<String> {
-        self.mint_jwt(self.alice_id, "rauthy-sub-alice")
+        self.mint_jwt_with_scopes("rauthy-sub-alice", FULL_MCP_SCOPES)
     }
 
     pub(crate) fn bob_jwt(&self) -> Result<String> {
-        self.mint_jwt(self.bob_id, "rauthy-sub-bob")
+        self.mint_jwt_with_scopes("rauthy-sub-bob", FULL_MCP_SCOPES)
     }
 
     pub(crate) fn kid_jwt(&self) -> Result<String> {
-        self.mint_jwt(self.kid_id, "rauthy-sub-kid")
+        self.mint_jwt_with_scopes("rauthy-sub-kid", NO_VAULT_MCP_SCOPES)
     }
 
-    pub(crate) fn web_cookie(&self, user_id: UserId, sub: &str) -> Result<String> {
-        let tok = self.oauth.mint_web_session_token(user_id, sub)?;
-        Ok(format!("lc_session={tok}"))
+    pub(crate) async fn web_cookie(&self, user_id: UserId, sub: &str) -> Result<String> {
+        mint_web_cookie(&self.pools, user_id, TEST_OIDC_ISSUER, sub).await
     }
 
     pub(crate) fn web_client(
@@ -638,7 +670,7 @@ max_initial_messages = 25
         user_id: UserId,
         sub: &str,
     ) -> Result<(WebClient<'_>, Value)> {
-        let cookie = self.web_cookie(user_id, sub)?;
+        let cookie = self.web_cookie(user_id, sub).await?;
         let resp = self
             .http
             .get(self.url("/api/me"))
@@ -679,21 +711,6 @@ max_initial_messages = 25
         let resp = self.get(path).await?;
         assert_eq!(resp.status(), StatusCode::OK, "GET {path} failed");
         Ok(resp.json().await?)
-    }
-
-    pub(crate) async fn post_form(&self, path: &str, pairs: &[(&str, &str)]) -> Result<Response> {
-        let mut ser = url::form_urlencoded::Serializer::new(String::new());
-        for (k, v) in pairs {
-            ser.append_pair(k, v);
-        }
-        let resp = self
-            .http
-            .post(self.url(path))
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(ser.finish())
-            .send()
-            .await?;
-        Ok(resp)
     }
 
     pub(crate) async fn post_multipart(
@@ -945,16 +962,6 @@ impl<'a> WebClient<'a> {
         self.req_json(Method::PUT, path, Some(body), expected).await
     }
 
-    pub(crate) async fn patch_json(
-        &self,
-        path: &str,
-        body: Value,
-        expected: StatusCode,
-    ) -> Result<Value> {
-        self.req_json(Method::PATCH, path, Some(body), expected)
-            .await
-    }
-
     pub(crate) async fn delete_json(
         &self,
         path: &str,
@@ -982,25 +989,6 @@ impl<'a> WebClient<'a> {
     ) -> Result<Response> {
         self.req_status(Method::PUT, path, Some(body), expected)
             .await
-    }
-
-    pub(crate) async fn patch_status(
-        &self,
-        path: &str,
-        body: Value,
-        expected: StatusCode,
-    ) -> Result<Response> {
-        self.req_status(Method::PATCH, path, Some(body), expected)
-            .await
-    }
-
-    pub(crate) async fn delete_status(
-        &self,
-        path: &str,
-        body: Option<Value>,
-        expected: StatusCode,
-    ) -> Result<Response> {
-        self.req_status(Method::DELETE, path, body, expected).await
     }
 
     pub(crate) async fn expect_err(

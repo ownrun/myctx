@@ -26,6 +26,7 @@ use lifecontext_core::types::{
     AuthUser, BlobRef, BlobStore, CapabilityStore, FileLinkInfo, FileStorageKind,
     MintUploadRequest, UploadTarget,
 };
+use lifecontext_core::validated::{AuthScope, EffectiveScopes};
 use lifecontext_files::{DirectUploadRequest, store_direct_upload};
 use lifecontext_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
@@ -86,21 +87,50 @@ fn json_success<T: serde::Serialize>(val: &T) -> Result<CallToolResult, AppError
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
+fn require_scopes(auth: &AuthUser, required: &[AuthScope]) -> Result<(), AppError> {
+    if required.iter().all(|&scope| auth.scopes.has(scope)) {
+        Ok(())
+    } else {
+        Err(AppError::insufficient_scope(required))
+    }
+}
+
+fn download_cap_scopes(auth: &AuthUser) -> EffectiveScopes {
+    if auth.scopes.is_console_full() {
+        EffectiveScopes::console_full()
+    } else {
+        EffectiveScopes::from_scopes([AuthScope::VaultRead]).unwrap_or_else(|_| auth.scopes.clone())
+    }
+}
+
+fn upload_cap_scopes(auth: &AuthUser) -> EffectiveScopes {
+    if auth.scopes.is_console_full() {
+        EffectiveScopes::console_full()
+    } else {
+        EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])
+            .unwrap_or_else(|_| auth.scopes.clone())
+    }
+}
+
 fn ro_ctx(deps: &ToolDeps, auth: &AuthUser) -> TxContext {
     TxContext::read_only(
         auth.user_id,
+        auth.scopes.clone(),
         auth.actor.clone(),
         deps.pools.default_statement_timeout_ms(),
     )
+    .with_credential_id(auth.credential_id.clone())
 }
 
 fn rw_ctx(deps: &ToolDeps, auth: &AuthUser, reason: String) -> TxContext {
     TxContext::read_write(
         auth.user_id,
+        auth.scopes.clone(),
         auth.actor.clone(),
         Some(reason),
         deps.pools.default_statement_timeout_ms(),
     )
+    .with_credential_id(auth.credential_id.clone())
 }
 
 fn invalid_input(msg: impl Into<String>) -> AppError {
@@ -175,6 +205,7 @@ pub async fn orient(
     auth: &AuthUser,
     input: OrientInput,
 ) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::ContextRead])?;
     let space = normalize_opt_space(input.space.as_deref())?;
     let recent_limit = input.recent_limit.unwrap_or(10);
     reject_if(
@@ -192,6 +223,9 @@ pub async fn orient(
         "`expiring_days` must be between 1 and 365.",
     )?;
 
+    let effective_scopes = auth.scopes.to_strings();
+    let can_read_vault = auth.scopes.has(AuthScope::VaultRead);
+    let can_write_vault = auth.scopes.has(AuthScope::VaultWrite);
     let ctx = ro_ctx(deps, auth);
 
     let mut output = deps
@@ -201,7 +235,6 @@ pub async fn orient(
                 let who = load_whoami(tx).await?;
                 let db_user = who.username;
                 let allowed_spaces = who.allowed_spaces;
-                let can_access_vault = who.can_access_vault;
 
                 let circle_rows = load_my_circles(tx).await?;
                 let (mut members_by_circle, _) =
@@ -335,7 +368,9 @@ pub async fn orient(
                     db_user,
                     allowed_spaces,
                     circles,
-                    can_access_vault,
+                    effective_scopes,
+                    can_read_vault,
+                    can_write_vault,
                     catalog,
                     catalog_truncated,
                     recent_items,
@@ -348,7 +383,9 @@ pub async fn orient(
         })
         .await?;
 
-    if deps.sources.as_ref().is_some_and(|s| s.sources_enabled()) {
+    if auth.scopes.has(AuthScope::SourcesRead)
+        && deps.sources.as_ref().is_some_and(|s| s.sources_enabled())
+    {
         let records = list_user_sources(deps.pools.main_pool(), auth.user_id).await?;
         let source_ids: Vec<Uuid> = records.iter().map(|s| s.id).collect();
         let mut stats_by_source = if source_ids.is_empty() {
@@ -393,6 +430,7 @@ pub async fn search_items(
     auth: &AuthUser,
     input: SearchItemsInput,
 ) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::ContextRead])?;
     let query = input
         .query
         .as_deref()
@@ -577,6 +615,7 @@ pub async fn get_item(
     auth: &AuthUser,
     input: GetItemInput,
 ) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::ContextRead])?;
     let parsed_id = parse_opt_uuid(input.id.as_deref(), "id")?;
     let lookup = match (
         parsed_id,
@@ -743,6 +782,7 @@ pub async fn save_item(
     auth: &AuthUser,
     input: SaveItemInput,
 ) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let reason = validate_reason(&input.reason)?;
 
     if let Some(ref title) = input.title {
@@ -987,6 +1027,7 @@ pub async fn save_item(
         }
     };
 
+    let co_owners_supplied = input.co_owners.as_ref().is_some_and(|v| !v.is_empty());
     let create_co_owners: Vec<String> = match input.co_owners {
         None => Vec::new(),
         Some(raw) => {
@@ -1008,6 +1049,17 @@ pub async fn save_item(
             out
         }
     };
+
+    if co_owners_supplied || create_circles.iter().any(|(c, _)| c != &space) {
+        require_scopes(
+            auth,
+            &[
+                AuthScope::ContextRead,
+                AuthScope::ContextWrite,
+                AuthScope::SharingWrite,
+            ],
+        )?;
+    }
 
     let Some(title) = input.title else {
         return Err(AppError::tool(
@@ -1181,6 +1233,22 @@ pub async fn manage_item(
     auth: &AuthUser,
     input: ManageItemInput,
 ) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
+    if matches!(
+        input.action,
+        ManageItemAction::Archive | ManageItemAction::Restore
+    ) && input.file_id.is_some()
+    {
+        require_scopes(
+            auth,
+            &[
+                AuthScope::ContextRead,
+                AuthScope::ContextWrite,
+                AuthScope::VaultRead,
+                AuthScope::VaultWrite,
+            ],
+        )?;
+    }
     match input.action {
         ManageItemAction::Archive => {
             reject_if(
@@ -1676,6 +1744,7 @@ pub async fn get_file(
     auth: &AuthUser,
     input: GetFileInput,
 ) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::VaultRead])?;
     let file_id = parse_uuid(&input.file_id, "file_id")?;
     let want_inline = input.inline_image.unwrap_or(false);
 
@@ -1712,6 +1781,7 @@ pub async fn get_file(
                 auth.user_id,
                 auth.db_role.clone(),
                 auth.actor.clone(),
+                download_cap_scopes(auth),
             )?;
             let url = format!("{}/f/{tok}", deps.config.server.public_base_url_trimmed());
             (Some(url), Some(exp))
@@ -1772,9 +1842,11 @@ pub async fn get_file(
                     // Use dedicated 2-conn legacy BYTEA pool (`idle_timeout = 30s`)
                     let file_ctx = TxContext::read_only(
                         auth.user_id,
+                        auth.scopes.clone(),
                         auth.actor.clone(),
                         deps.pools.file_statement_timeout_ms(),
-                    );
+                    )
+                    .with_credential_id(auth.credential_id.clone());
                     let cap_i32 = max_bytes.min(i32::MAX as usize) as i32;
                     let data: Option<Vec<u8>> = deps
                         .pools
@@ -1854,6 +1926,7 @@ pub async fn create_upload_link(
     auth: &AuthUser,
     input: CreateUploadLinkInput,
 ) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
     let description = input.description.unwrap_or_default().trim().to_string();
     if description.chars().count() > MAX_DESCRIPTION_CHARS {
         return Err(AppError::tool(
@@ -1871,57 +1944,83 @@ pub async fn create_upload_link(
         .pools
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
-                // Q1: Active item visibility + write ACL + vault schema USAGE check FIRST (never call has_table_privilege before USAGE!)
-                let item_row = sqlx::query(
-                    "SELECT
-                       id, space, title,
-                       context.my_item_access(id) AS my_access,
-                       pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS has_vault_usage
-                     FROM context.active_items
-                     WHERE id = $1::uuid",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| {
-                    AppError::tool(McpErrorCode::NotFound, "Active item not found.")
-                })?;
-
-                let my_access: i16 = item_row.get("my_access");
-                if my_access < 2 {
-                    return Err(AppError::tool(
-                        McpErrorCode::WriteAccessDenied,
-                        "You only have read access to this item and cannot upload files to it.",
-                    ));
-                }
-
-                let has_vault_usage: bool = item_row.get("has_vault_usage");
-                if !has_vault_usage {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account does not have vault access to upload files.",
-                    ));
-                }
-
-                // Q2: Verify vault.files table privileges (safe now that vault USAGE is confirmed)
+                // Q1: Verify vault schema USAGE, vault.files write privileges, and vault:write scope.
                 let priv_row = sqlx::query(
                     "SELECT
+                       pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS has_vault_usage,
                        pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT') AS can_insert,
-                       pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE') AS can_update",
+                       pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE') AS can_update,
+                       context.has_scope('vault:write') AS has_vault_write,
+                       context.has_scope('context:read') AS has_context_read",
                 )
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
 
+                let has_vault_usage: bool = priv_row.get("has_vault_usage");
                 let can_insert: bool = priv_row.get("can_insert");
                 let can_update: bool = priv_row.get("can_update");
-                if !can_insert || (replace_file_id.is_some() && !can_update) {
+                let has_vault_write: bool = priv_row.get("has_vault_write");
+                let has_context_read: bool = priv_row.get("has_context_read");
+                if !has_vault_usage
+                    || !has_vault_write
+                    || !can_insert
+                    || (replace_file_id.is_some() && !can_update)
+                {
                     return Err(AppError::tool(
                         McpErrorCode::VaultAccessDenied,
-                        "Your account lacks required `vault.files` write privileges.",
+                        "Token lacks required `vault.files` write privileges or scope.",
                     ));
                 }
+
+                // Q2: Verify active parent item & write access via `context.vault_parent_item_meta`
+                // so `vault:read` + `vault:write` tokens work without `context:read`.
+                let meta_row = sqlx::query(
+                    "SELECT space, archived_at IS NOT NULL AS is_archived
+                     FROM context.vault_parent_item_meta($1::uuid, true)",
+                )
+                .bind(item_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+
+                let Some(meta_row) = meta_row else {
+                    let readable = sqlx::query(
+                        "SELECT 1 FROM context.vault_parent_item_meta($1::uuid, false)",
+                    )
+                    .bind(item_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                    if readable.is_some() {
+                        return Err(AppError::tool(
+                            McpErrorCode::WriteAccessDenied,
+                            "You only have read access to this item and cannot upload files to it.",
+                        ));
+                    }
+                    return Err(AppError::tool(
+                        McpErrorCode::NotFound,
+                        "Active item not found.",
+                    ));
+                };
+
+                if meta_row.get::<bool, _>("is_archived") {
+                    return Err(AppError::tool(
+                        McpErrorCode::NotFound,
+                        "Active item not found.",
+                    ));
+                }
+
+                let space: String = meta_row.get("space");
+                let title: Option<String> = if has_context_read {
+                    sqlx::query_scalar("SELECT title FROM context.items WHERE id = $1::uuid")
+                        .bind(item_id)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?
+                } else {
+                    None
+                };
 
                 // Q3: Optional replacement target must be an active file on the exact same item
                 let replacing = if let Some(rep_id) = replace_file_id {
@@ -1951,22 +2050,19 @@ pub async fn create_upload_link(
                     None
                 };
 
-                Ok((
-                    item_row.get::<String, _>("space"),
-                    item_row.get::<String, _>("title"),
-                    replacing,
-                ))
+                Ok((space, title, replacing))
             })
         })
         .await?;
 
     let (token, expires_at) = deps.caps.mint_upload(MintUploadRequest {
         item_id,
-        item_title: item_title.clone(),
+        item_title: item_title.clone().unwrap_or_default(),
         space: space.clone(),
         user_id: auth.user_id,
         db_role: auth.db_role.clone(),
         actor: auth.actor.clone(),
+        scopes: upload_cap_scopes(auth),
         description,
         target: match replace_file_id {
             Some(file_id) => UploadTarget::ReplaceExisting { file_id },
@@ -2007,6 +2103,7 @@ pub async fn upload_file(
     auth: &AuthUser,
     input: UploadFileInput,
 ) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
     let item_id = parse_uuid(&input.item_id, "item_id")?;
     let replace_file_id = parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
     let filename = validate_upload_filename(&input.filename)?;
@@ -2082,6 +2179,7 @@ pub async fn get_secret(
             "Vault secret tools are disabled on this server.",
         ));
     }
+    require_scopes(auth, &[AuthScope::VaultRead])?;
 
     let parsed_id = parse_opt_uuid(input.id.as_deref(), "id")?;
     let lookup = match (
@@ -2090,10 +2188,13 @@ pub async fn get_secret(
         input.external_key.as_deref(),
     ) {
         (Some(id), None, None) => SecretLookup::ById(id),
-        (None, Some(sp), Some(ext)) => SecretLookup::ByExternalKey {
-            space: normalize_space(sp)?,
-            external_key: validate_external_key(ext)?,
-        },
+        (None, Some(sp), Some(ext)) => {
+            require_scopes(auth, &[AuthScope::ContextRead, AuthScope::VaultRead])?;
+            SecretLookup::ByExternalKey {
+                space: normalize_space(sp)?,
+                external_key: validate_external_key(ext)?,
+            }
+        }
         _ => {
             return Err(AppError::tool(
                 McpErrorCode::InvalidInput,
@@ -2156,6 +2257,7 @@ pub async fn set_secret(
             "Vault secret tools are disabled on this server.",
         ));
     }
+    require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
 
     let item_id = parse_uuid(&input.id, "id")?;
     let expected_version = input.expected_version;
@@ -2224,7 +2326,6 @@ pub async fn set_secret(
 // ============================================================================
 
 struct EnabledSources<'a> {
-    state: &'a Arc<SourcesState>,
     sync: &'a Arc<SourceSyncEngine>,
     drafts: &'a Arc<SourceDraftStore>,
 }
@@ -2242,11 +2343,7 @@ fn require_sources(deps: &ToolDeps) -> Result<EnabledSources<'_>, AppError> {
             "Data sources are not enabled on this server.",
         ));
     };
-    Ok(EnabledSources {
-        state,
-        sync,
-        drafts,
-    })
+    Ok(EnabledSources { sync, drafts })
 }
 
 fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {
@@ -2348,6 +2445,7 @@ pub async fn search_sources(
     input: SearchSourcesInput,
 ) -> Result<CallToolResult, AppError> {
     let enabled = require_sources(deps)?;
+    require_scopes(auth, &[AuthScope::SourcesRead])?;
     let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
     let kind = match input.kind.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(SourceKind::parse_user_input(raw)?),
@@ -2562,6 +2660,7 @@ pub async fn get_source_item(
     input: GetSourceItemInput,
 ) -> Result<CallToolResult, AppError> {
     let enabled = require_sources(deps)?;
+    require_scopes(auth, &[AuthScope::SourcesRead])?;
     let source_id = parse_uuid(&input.source_id, "source_id")?;
     let max_body_chars = input.max_body_chars.unwrap_or(8_000);
     if !(100..=MAX_GET_BODY_CHARS).contains(&max_body_chars) {
@@ -2737,6 +2836,15 @@ pub async fn import_source_item(
     input: ImportSourceItemInput,
 ) -> Result<CallToolResult, AppError> {
     let enabled = require_sources(deps)?;
+    require_scopes(
+        auth,
+        &[
+            AuthScope::SourcesRead,
+            AuthScope::SourcesWrite,
+            AuthScope::ContextRead,
+            AuthScope::ContextWrite,
+        ],
+    )?;
     let source_id = parse_uuid(&input.source_id, "source_id")?;
     let space = normalize_opt_space(input.space.as_deref())?;
     let title = match input.title {
@@ -2797,7 +2905,7 @@ pub async fn import_source_item(
 
     let audit_ctx = SyncAuditContext {
         actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-        auth_key_id: Some(enabled.state.oauth.jwt_kid()),
+        auth_key_id: auth.credential_id.as_deref(),
         session_jti: None,
     };
 
@@ -3006,6 +3114,7 @@ pub async fn manage_source(
     input: ManageSourceInput,
 ) -> Result<CallToolResult, AppError> {
     let enabled = require_sources(deps)?;
+    require_scopes(auth, &[AuthScope::SourcesRead, AuthScope::SourcesWrite])?;
     let action = input.action;
 
     match action {
@@ -3159,7 +3268,7 @@ pub async fn manage_source(
                     source_id,
                     action: SourceAuditAction::SourceDraftCreated,
                     actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-                    auth_key_id: Some(enabled.state.oauth.jwt_kid()),
+                    auth_key_id: auth.credential_id.as_deref(),
                     session_jti: None,
                     enc_key_id: None,
                     details: json!({
@@ -3242,7 +3351,7 @@ pub async fn manage_source(
                     &src,
                     SyncAuditContext {
                         actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-                        auth_key_id: Some(enabled.state.oauth.jwt_kid()),
+                        auth_key_id: auth.credential_id.as_deref(),
                         session_jti: None,
                     },
                 )
@@ -3361,7 +3470,7 @@ pub async fn manage_source(
 
             let audit_meta = SourceAuditMeta {
                 actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-                auth_key_id: Some(enabled.state.oauth.jwt_kid()),
+                auth_key_id: auth.credential_id.as_deref(),
                 session_jti: None,
                 enc_key_id: Some(enabled.sync.cipher().key_id()),
             };
@@ -3458,7 +3567,7 @@ pub async fn manage_source(
 
             let audit_meta = SourceAuditMeta {
                 actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-                auth_key_id: Some(enabled.state.oauth.jwt_kid()),
+                auth_key_id: auth.credential_id.as_deref(),
                 session_jti: None,
                 enc_key_id: None,
             };
@@ -3510,6 +3619,21 @@ pub async fn manage_circle(
     input: ManageCircleInput,
 ) -> Result<CallToolResult, AppError> {
     let action = input.action;
+    match action {
+        ManageCircleAction::List => require_scopes(auth, &[AuthScope::ContextRead])?,
+        ManageCircleAction::Create
+        | ManageCircleAction::Update
+        | ManageCircleAction::Archive
+        | ManageCircleAction::Restore => {
+            require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
+        }
+        ManageCircleAction::Invite
+        | ManageCircleAction::SetRole
+        | ManageCircleAction::Remove
+        | ManageCircleAction::Leave => {
+            require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
+        }
+    }
     let caller_user_id = auth.user_id;
     let caller_role = auth.db_role.as_str().to_string();
 
@@ -3761,6 +3885,7 @@ pub async fn manage_item_access(
     auth: &AuthUser,
     input: ManageItemAccessInput,
 ) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
     let item_id = parse_uuid(&input.id, "id")?;
     let reason = validate_reason(&input.reason)?;
     let action = input.action;
@@ -3948,6 +4073,7 @@ pub async fn manage_item_links(
     auth: &AuthUser,
     input: ManageItemLinksInput,
 ) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let from_id = parse_uuid(&input.from_id, "from_id")?;
     let to_id = parse_uuid(&input.to_id, "to_id")?;
     if from_id == to_id {
@@ -4028,4 +4154,481 @@ pub async fn manage_item_links(
     };
 
     json_success(&output)
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context as _;
+    use lifecontext_core::config::{Config, DbRole, RuntimeSecrets};
+    use lifecontext_core::validated::UserId;
+    use sqlx::postgres::PgPoolOptions;
+
+    use super::*;
+    use crate::schema::AclRole;
+
+    fn test_deps(allow_secrets: bool) -> anyhow::Result<(ToolDeps, std::path::PathBuf)> {
+        let blob_dir = std::env::temp_dir().join(format!("lc-mcp-tools-test-{}", Uuid::now_v7()));
+        let toml = format!(
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+allow_secrets = {allow_secrets}
+
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write", "sources:read", "sources:write"]
+required_scopes = ["context:read"]
+
+[files]
+blob_dir = "{}"
+"#,
+            blob_dir.display()
+        );
+        let secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
+        );
+        let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
+        let main_pool = PgPoolOptions::new()
+            .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
+        let file_pool = PgPoolOptions::new()
+            .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
+        let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
+        let blobs: Arc<dyn BlobStore> =
+            Arc::new(lifecontext_files::LocalFsBlobStore::open(blob_dir.clone())?);
+        let caps: Arc<dyn CapabilityStore> = Arc::new(
+            lifecontext_files::InMemoryCapabilityStore::from_config(&config.files),
+        );
+        Ok((
+            ToolDeps {
+                config,
+                pools,
+                caps,
+                blobs,
+                sources: None,
+            },
+            blob_dir,
+        ))
+    }
+
+    fn auth_with_scopes(scopes: &[AuthScope]) -> anyhow::Result<AuthUser> {
+        Ok(AuthUser {
+            user_id: UserId::from_non_nil(Uuid::now_v7())?,
+            subject: "sub-alice".to_string(),
+            issuer: "https://id.ts.example.com/auth/v1".to_string(),
+            db_role: DbRole::parse("alice")?,
+            client_id: "claude-client".to_string(),
+            actor: "claude-mcp".to_string(),
+            scopes: EffectiveScopes::from_scopes(scopes.iter().copied())?,
+            credential_id: Some("jti-123".to_string()),
+        })
+    }
+
+    fn assert_insufficient_scope(err: AppError, expected: &[&str]) -> anyhow::Result<()> {
+        let payload = err.mcp_error_payload();
+        assert_eq!(payload.error.code, McpErrorCode::InsufficientScope);
+        let details = payload
+            .error
+            .details
+            .context("expected required_scopes details")?;
+        let got: Vec<&str> = details["required_scopes"]
+            .as_array()
+            .context("required_scopes array")?
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(got, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::Result<()> {
+        let (deps_secrets, dir1) = test_deps(true)?;
+        let (deps_no_secrets, dir2) = test_deps(false)?;
+
+        let ctx_read = auth_with_scopes(&[AuthScope::ContextRead])?;
+        let ctx_rw = auth_with_scopes(&[AuthScope::ContextRead, AuthScope::ContextWrite])?;
+        let vault_read = auth_with_scopes(&[AuthScope::VaultRead])?;
+
+        // 1. orient / search_items / get_item require context:read
+        let err = orient(
+            &deps_secrets,
+            &vault_read,
+            OrientInput {
+                space: None,
+                recent_limit: None,
+                catalog_limit: None,
+                expiring_days: None,
+            },
+        )
+        .await
+        .err()
+        .context("orient must reject vault-only token")?;
+        assert_insufficient_scope(err, &["context:read"])?;
+
+        let err = search_items(
+            &deps_secrets,
+            &vault_read,
+            SearchItemsInput {
+                query: None,
+                space: None,
+                tags: None,
+                expiring_within_days: None,
+                include_overdue: None,
+                include_archived: None,
+                limit: None,
+            },
+        )
+        .await
+        .err()
+        .context("search_items must reject vault-only token")?;
+        assert_insufficient_scope(err, &["context:read"])?;
+
+        let err = get_item(
+            &deps_secrets,
+            &vault_read,
+            GetItemInput {
+                id: Some(Uuid::now_v7().to_string()),
+                space: None,
+                external_key: None,
+                include_archived: None,
+                version: None,
+                body_offset: None,
+                max_body_chars: None,
+            },
+        )
+        .await
+        .err()
+        .context("get_item must reject vault-only token")?;
+        assert_insufficient_scope(err, &["context:read"])?;
+
+        // 2. save_item requires context:read + context:write (+ sharing:write for co_owners)
+        let err = save_item(
+            &deps_secrets,
+            &ctx_read,
+            SaveItemInput {
+                id: None,
+                expected_version: None,
+                space: None,
+                title: Some("Note".to_string()),
+                body: None,
+                tags: None,
+                external_key: None,
+                starts_on: None,
+                ends_on: None,
+                clear_fields: None,
+                circles: None,
+                co_owners: None,
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("save_item must reject read-only token")?;
+        assert_insufficient_scope(err, &["context:read", "context:write"])?;
+
+        let err = save_item(
+            &deps_secrets,
+            &ctx_rw,
+            SaveItemInput {
+                id: None,
+                expected_version: None,
+                space: None,
+                title: Some("Shared Note".to_string()),
+                body: None,
+                tags: None,
+                external_key: None,
+                starts_on: None,
+                ends_on: None,
+                clear_fields: None,
+                circles: None,
+                co_owners: Some(vec!["bob".to_string()]),
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("save_item with co_owners must require sharing:write")?;
+        assert_insufficient_scope(err, &["context:read", "context:write", "sharing:write"])?;
+
+        // 3. manage_item & manage_item_links
+        let err = manage_item(
+            &deps_secrets,
+            &ctx_read,
+            ManageItemInput {
+                action: ManageItemAction::Archive,
+                id: Some(Uuid::now_v7().to_string()),
+                expected_version: Some(1),
+                file_id: None,
+                ids: None,
+                target_space: None,
+                confirm_share_secret: None,
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("manage_item must reject read-only token")?;
+        assert_insufficient_scope(err, &["context:read", "context:write"])?;
+
+        let err = manage_item(
+            &deps_secrets,
+            &ctx_rw,
+            ManageItemInput {
+                action: ManageItemAction::Archive,
+                id: None,
+                expected_version: None,
+                file_id: Some(Uuid::now_v7().to_string()),
+                ids: None,
+                target_space: None,
+                confirm_share_secret: None,
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("manage_item file archive must require vault:write")?;
+        assert_insufficient_scope(
+            err,
+            &["context:read", "context:write", "vault:read", "vault:write"],
+        )?;
+
+        let err = manage_item_links(
+            &deps_secrets,
+            &ctx_read,
+            ManageItemLinksInput {
+                action: ManageItemLinksAction::Link,
+                from_id: Uuid::now_v7().to_string(),
+                to_id: Uuid::now_v7().to_string(),
+                relation: "related_to".to_string(),
+                note: None,
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("manage_item_links must reject read-only token")?;
+        assert_insufficient_scope(err, &["context:read", "context:write"])?;
+
+        // 4. manage_circle per-action scopes & manage_item_access
+        let err = manage_circle(
+            &deps_secrets,
+            &vault_read,
+            ManageCircleInput {
+                action: ManageCircleAction::List,
+                include_archived: None,
+                circle: None,
+                description: None,
+                auto_co_own: None,
+                member: None,
+                role: None,
+                reason: None,
+            },
+        )
+        .await
+        .err()
+        .context("manage_circle list must require context:read")?;
+        assert_insufficient_scope(err, &["context:read"])?;
+
+        let err = manage_circle(
+            &deps_secrets,
+            &ctx_read,
+            ManageCircleInput {
+                action: ManageCircleAction::Create,
+                include_archived: None,
+                circle: Some("family".to_string()),
+                description: None,
+                auto_co_own: None,
+                member: None,
+                role: None,
+                reason: Some("test".to_string()),
+            },
+        )
+        .await
+        .err()
+        .context("manage_circle create must require context:write")?;
+        assert_insufficient_scope(err, &["context:read", "context:write"])?;
+
+        let err = manage_circle(
+            &deps_secrets,
+            &ctx_rw,
+            ManageCircleInput {
+                action: ManageCircleAction::Invite,
+                include_archived: None,
+                circle: Some("family".to_string()),
+                description: None,
+                auto_co_own: None,
+                member: Some("bob".to_string()),
+                role: Some(AclRole::Write),
+                reason: Some("test".to_string()),
+            },
+        )
+        .await
+        .err()
+        .context("manage_circle invite must require sharing:write")?;
+        assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
+
+        let err = manage_item_access(
+            &deps_secrets,
+            &ctx_rw,
+            ManageItemAccessInput {
+                action: ManageItemAccessAction::AddMember,
+                id: Uuid::now_v7().to_string(),
+                member: Some("bob".to_string()),
+                role: Some(AclRole::Read),
+                circle: None,
+                access: None,
+                confirm_share_secret: None,
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("manage_item_access must require sharing:write")?;
+        assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
+
+        // 5. Vault file & secret scopes
+        let err = get_file(
+            &deps_secrets,
+            &ctx_rw,
+            GetFileInput {
+                file_id: Uuid::now_v7().to_string(),
+                inline_image: None,
+            },
+        )
+        .await
+        .err()
+        .context("get_file must require vault:read")?;
+        assert_insufficient_scope(err, &["vault:read"])?;
+
+        let err = create_upload_link(
+            &deps_secrets,
+            &vault_read,
+            CreateUploadLinkInput {
+                item_id: Uuid::now_v7().to_string(),
+                description: None,
+                replace_file_id: None,
+                reason: None,
+            },
+        )
+        .await
+        .err()
+        .context("create_upload_link must require vault:write")?;
+        assert_insufficient_scope(err, &["vault:read", "vault:write"])?;
+
+        let err = upload_file(
+            &deps_secrets,
+            &vault_read,
+            UploadFileInput {
+                item_id: Uuid::now_v7().to_string(),
+                filename: "note.txt".to_string(),
+                content_text: Some("hi".to_string()),
+                content_base64: None,
+                mime_type: None,
+                description: None,
+                replace_file_id: None,
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("upload_file must require vault:write")?;
+        assert_insufficient_scope(err, &["vault:read", "vault:write"])?;
+
+        // allow_secrets = false returns VaultAccessDenied (NOT InsufficientScope)
+        let err = get_secret(
+            &deps_no_secrets,
+            &ctx_rw,
+            GetSecretInput {
+                id: Some(Uuid::now_v7().to_string()),
+                space: None,
+                external_key: None,
+                version: None,
+                reason: None,
+            },
+        )
+        .await
+        .err()
+        .context("get_secret disabled must fail")?;
+        assert_eq!(
+            err.mcp_error_payload().error.code,
+            McpErrorCode::VaultAccessDenied
+        );
+
+        let err = get_secret(
+            &deps_secrets,
+            &ctx_rw,
+            GetSecretInput {
+                id: Some(Uuid::now_v7().to_string()),
+                space: None,
+                external_key: None,
+                version: None,
+                reason: None,
+            },
+        )
+        .await
+        .err()
+        .context("get_secret by id must require vault:read")?;
+        assert_insufficient_scope(err, &["vault:read"])?;
+
+        let err = get_secret(
+            &deps_secrets,
+            &vault_read,
+            GetSecretInput {
+                id: None,
+                space: Some("alice".to_string()),
+                external_key: Some("passport".to_string()),
+                version: None,
+                reason: None,
+            },
+        )
+        .await
+        .err()
+        .context("get_secret by external_key must require context:read + vault:read")?;
+        assert_insufficient_scope(err, &["context:read", "vault:read"])?;
+
+        let err = set_secret(
+            &deps_secrets,
+            &vault_read,
+            SetSecretInput {
+                id: Uuid::now_v7().to_string(),
+                secret: serde_json::Map::new(),
+                merge: None,
+                expected_version: None,
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("set_secret must require vault:write")?;
+        assert_insufficient_scope(err, &["vault:read", "vault:write"])?;
+
+        // Capability scope narrowing
+        let dl_scopes = download_cap_scopes(&auth_with_scopes(&[
+            AuthScope::ContextRead,
+            AuthScope::VaultRead,
+            AuthScope::VaultWrite,
+        ])?);
+        assert!(dl_scopes.has(AuthScope::VaultRead));
+        assert!(!dl_scopes.has(AuthScope::VaultWrite));
+        assert!(!dl_scopes.has(AuthScope::ContextRead));
+
+        let ul_scopes = upload_cap_scopes(&auth_with_scopes(&[
+            AuthScope::ContextRead,
+            AuthScope::VaultRead,
+            AuthScope::VaultWrite,
+        ])?);
+        assert!(ul_scopes.has(AuthScope::VaultRead));
+        assert!(ul_scopes.has(AuthScope::VaultWrite));
+        assert!(!ul_scopes.has(AuthScope::ContextRead));
+
+        let _ = std::fs::remove_dir_all(&dir1);
+        let _ = std::fs::remove_dir_all(&dir2);
+        Ok(())
+    }
 }

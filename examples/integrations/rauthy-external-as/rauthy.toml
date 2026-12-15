@@ -1,0 +1,96 @@
+# Rauthy v0.38.2 configuration for local external-AS MCP OAuth 2.1 testing with lifecontext + pi.
+# LOCAL DEVELOPMENT ONLY: plain HTTP on localhost with `cookie_mode = 'danger-insecure'`.
+
+[server]
+listen_address = '0.0.0.0'
+port_http = 8085
+scheme = 'http'
+pub_url = 'localhost:8085'
+proxy_mode = false
+metrics_enable = false
+swagger_ui_enable = false
+
+[access]
+# Required for plain HTTP on http://localhost:8085 (default 'host' uses __Host- Secure cookies).
+cookie_mode = 'danger-insecure'
+# Allow dynamic and ephemeral MCP clients (like `pi`) to bind ephemeral loopback redirect ports
+# per RFC 8252 section 7.3 (http://127.0.0.1:<port>/callback).
+rfc_8252_enable = true
+# Revoke issued tokens immediately when a user logs out or revokes a session in Rauthy UI.
+token_revoke_on_logout = true
+token_revoke_device_tokens = true
+# Avoid false session IP mismatches across local container NAT bridges.
+session_validate_ip = false
+
+[database]
+hiqlite = true
+
+[cluster]
+node_id = 1
+nodes = ['1 localhost:8100 localhost:8200']
+data_dir = '/app/data'
+insecure_cookie = true
+
+[bootstrap]
+bootstrap_dir = '/app/bootstrap'
+reconcile = true
+admin_email = 'admin@localhost'
+
+[mfa]
+# Allow immediate local login with email + password; passkeys can still be added in Account UI.
+admin_force_mfa = false
+
+[webauthn]
+rp_id = 'localhost'
+rp_origin = 'http://localhost:8085'
+
+[ephemeral_clients]
+# CIMD support: allows `pi` to authenticate using https://pi.dev/oauth/client.json without DCR.
+# default_scopes guarantees `groups` and `email` are always emitted in access token JWTs.
+enable = true
+force_mfa = false
+allowed_flows = ['authorization_code', 'refresh_token']
+allowed_scopes = [
+  'openid',
+  'profile',
+  'email',
+  'groups',
+  'offline_access',
+  'context:read',
+  'context:write',
+  'vault:read',
+  'vault:write',
+  'sharing:write',
+]
+default_scopes = ['openid', 'email', 'groups']
+allowed_resources = ['http://localhost:8090/mcp']
+ignore_unknown_auth_flows = true
+
+[dynamic_clients]
+# RFC 7591 DCR fallback: works 100% offline with `pi` even if https://pi.dev is unreachable.
+# default_scopes guarantees `groups` and `email` are always emitted in access token JWTs.
+enable = true
+allowed_scopes = [
+  'openid',
+  'profile',
+  'email',
+  'groups',
+  'offline_access',
+  'context:read',
+  'context:write',
+  'vault:read',
+  'vault:write',
+  'sharing:write',
+]
+default_scopes = ['openid', 'email', 'groups']
+allowed_resources = ['http://localhost:8090/mcp']
+rate_limit_reg = '5s'
+
+[http_client]
+# Local-dev only: allow plain HTTP for internal back-channel logout to http://lifecontext:8090.
+danger_unencrypted = true
+
+[logging]
+level = 'info'
+level_database = 'warn'
+level_access = 'modifying'

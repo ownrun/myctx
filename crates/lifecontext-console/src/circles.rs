@@ -16,7 +16,7 @@ use lifecontext_core::domain::{
 };
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::validated::{
-    AuditReason, CircleName, ShortDescription, SpaceName, UserId, Username,
+    AuditReason, CircleName, EffectiveScopes, ShortDescription, SpaceName, UserId, Username,
 };
 use lifecontext_oauth::WebSessionUser;
 use lifecontext_sources::store::AUDIT_ACTOR_UI;
@@ -322,6 +322,7 @@ pub(crate) fn bad_request(msg: impl Into<String>) -> ApiErr {
 pub(crate) fn ui_ro_tx(state: &SourcesState, user_id: UserId) -> TxContext {
     TxContext::read_only(
         user_id,
+        EffectiveScopes::console_full(),
         AUDIT_ACTOR_UI.to_string(),
         state.pools.default_statement_timeout_ms(),
     )
@@ -330,6 +331,7 @@ pub(crate) fn ui_ro_tx(state: &SourcesState, user_id: UserId) -> TxContext {
 pub(crate) fn ui_rw_tx(state: &SourcesState, user_id: UserId, reason: String) -> TxContext {
     TxContext::read_write(
         user_id,
+        EffectiveScopes::console_full(),
         AUDIT_ACTOR_UI.to_string(),
         Some(reason),
         state.pools.default_statement_timeout_ms(),

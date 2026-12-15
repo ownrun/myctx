@@ -9,7 +9,6 @@
   import ContentTable from './components/ContentTable.svelte';
   import EmailFeed from './components/EmailFeed.svelte';
   import PaperlessEditor from './components/PaperlessEditor.svelte';
-  import PeopleView from './components/PeopleView.svelte';
   import ShortcutsModal from './components/ShortcutsModal.svelte';
   import Icon from './Icon.svelte';
   import SourceEditor from './SourceEditor.svelte';
@@ -23,15 +22,20 @@
   import {
     ApiError,
     apiRequest,
+    buildSafeReauthHref,
     copyValue,
     errorMessage,
     formatSourceSubtitle,
     getSourceKind,
+    isSafeExternalNavUrl,
     isTypingTarget,
-    type AdminUserView,
-    type AdminUsersListResponse,
     type AuditFilter,
+    type AuthActivityResponse,
+    type AuthIdentitiesResponse,
     type AuthInfoResponse,
+    type AuthProviderInfo,
+    type AuthProvidersResponse,
+    type AuthSessionsResponse,
     type BusyKind,
     type CircleView,
     type CirclesListResponse,
@@ -45,8 +49,6 @@
     type ContentMode,
     type ContentOriginFilter,
     type ContentOverviewResponse,
-    type AuthProviderInfo,
-    type AuthProvidersResponse,
     type ContentSort,
     type ContentTagStat,
     type DraftResponse,
@@ -57,7 +59,9 @@
     type ImportEmailOutcome,
     type ImporterLinkTarget,
     type ItemAclMutationResponse,
-    type McpSessionView,
+    type LinkIdentityResponse,
+    type LogoutAllResponse,
+    type LogoutResponse,
     type MeResponse,
     type MoveSpaceResponse,
     type MultipartCompleteResponse,
@@ -73,6 +77,8 @@
     type SyncOutcome,
     type TraversalCrumb,
     type UploadCapabilities,
+    type UserIdentityView,
+    type WebSessionView,
   } from './types';
 
   const MAX_TAGS = 10;
@@ -88,20 +94,11 @@
   let circlesIncludeArchived = $state(false);
   let circlesLoaded = $state(false);
   let circlesFetchSeq = 0;
-  let peopleList = $state<AdminUserView[]>([]);
-  let adminOwnedCircles = $state<string[]>([]);
-  let peopleLoading = $state(false);
-  let peopleError = $state<string | null>(null);
-  let peopleLoaded = $state(false);
-  let peopleFetchSeq = 0;
   let authenticated = $state(false);
   let user = $state('');
   let displayName = $state('');
   let targetSpace = $state('');
   let csrfToken = $state('');
-  let isAdmin = $state(false);
-  let canAccessVault = $state(false);
-  let adminUiEnabled = $state(false);
   let oidcDisplayName = $state('SSO');
   let authProviders = $state<AuthProviderInfo[]>([]);
   let sourcesEnabled = $state(true);
@@ -130,7 +127,6 @@
   let settingsReturnPermalink = $state<PermalinkState | null>(null);
   let mobileSettingsRoot = $state(false);
   let selectedCircleSlug = $state<string | null>(null);
-  let selectedPersonSlug = $state<string | null>(null);
   let isDesktopRail = $state(
     typeof window !== 'undefined' &&
       window.matchMedia('(min-width: 960px)').matches,
@@ -150,7 +146,6 @@
   let shortcutsOpen = $state(false);
   let lightboxOpen = $state(false);
   let copyMenuOpen = $state(false);
-  let peopleInviteModalOpen = $state(false);
 
   // Live Email Feed state
   let feedSourceId = $state<string | null>(null);
@@ -224,7 +219,9 @@
   let authError = $state<string | null>(null);
   let authAuditFilter = $state<AuditFilter>('all');
   let revokingSessionId = $state<string | null>(null);
-  let revokingAll = $state(false);
+  let loggingOutAll = $state(false);
+  let linkingProviderId = $state<string | null>(null);
+  let unlinkingIdentityId = $state<string | null>(null);
 
   // Per-source operational state
   let busyBySource = $state<Record<string, BusyKind>>({});
@@ -249,15 +246,10 @@
     isWideTocBase || (railCollapsed && isCollapsedTocWide),
   );
 
-  const showPeopleTab = $derived(isAdmin && adminUiEnabled);
-
   const isSettingsTab = $derived(
     activeTab === 'auth' ||
-      activeTab === 'ai' ||
       activeTab === 'sources' ||
-      activeTab === 'circles' ||
-      activeTab === 'people' ||
-      activeTab === 'activity',
+      activeTab === 'circles',
   );
 
   const userInitial = $derived(
@@ -265,26 +257,14 @@
   );
 
   const settingsSectionTitle = $derived.by(() => {
-    if (activeTab === 'ai') return 'AI Clients';
     if (activeTab === 'sources') return 'Connectors';
     if (activeTab === 'circles') return 'Circles';
-    if (activeTab === 'people') return 'People';
-    if (activeTab === 'activity') return 'Activity & Keys';
     return 'Account';
   });
 
   const signInButtonLabel = $derived.by(() => {
     const label = oidcDisplayName.trim();
     return label ? `Sign in with ${label}` : 'Sign in';
-  });
-
-  const mobileAiSubtitle = $derived.by(() => {
-    const names = (authData?.mcp_sessions ?? [])
-      .map((s) => s.client_name?.trim() || s.client_id)
-      .filter(Boolean);
-    if (names.length === 0) return 'MCP endpoint & OAuth clients';
-    const shown = names.slice(0, 2).join(', ');
-    return names.length > 2 ? `${shown}, ...` : shown;
   });
 
   const mobileConnectorsSubtitle = $derived.by(() => {
@@ -351,7 +331,6 @@
               ? drawerSourceId
               : null,
       circle: activeTab === 'circles' ? selectedCircleSlug : null,
-      person: activeTab === 'people' ? selectedPersonSlug : null,
       feedStatus,
       link: activeTab === 'feed' ? (feedLinkTarget?.id ?? null) : null,
       audit: authAuditFilter,
@@ -409,9 +388,7 @@
       const targetTab: ConsoleTab =
         (st.tab === 'sources' || st.tab === 'feed') && !sourcesEnabled
           ? 'items'
-          : st.tab === 'people' && !showPeopleTab
-            ? 'auth'
-            : st.tab;
+          : st.tab;
       const prevFiltersKey = JSON.stringify([
         contentSpace,
         contentTags,
@@ -506,24 +483,12 @@
         drawerSourceId = null;
         feedLinkTarget = null;
         selectedCircleSlug = st.circle;
-        selectedPersonSlug = null;
         clearActiveItemState();
         if (!contentOverview) void loadContentOverview('', []);
         void loadCircles(circlesIncludeArchived);
-      } else if (targetTab === 'people') {
-        mobileSettingsRoot = false;
-        drawerMode = null;
-        drawerSourceId = null;
-        feedLinkTarget = null;
-        selectedCircleSlug = null;
-        selectedPersonSlug = st.person;
-        clearActiveItemState();
-        if (!contentOverview) void loadContentOverview('', []);
-        void loadPeople();
       } else if (targetTab === 'sources') {
         mobileSettingsRoot = false;
         selectedCircleSlug = null;
-        selectedPersonSlug = null;
         clearActiveItemState();
         if (!contentOverview) void loadContentOverview('', []);
         if (st.source === 'new') {
@@ -551,10 +516,9 @@
           drawerMode = null;
           drawerSourceId = null;
         }
-      } else if (targetTab === 'auth' || targetTab === 'ai' || targetTab === 'activity') {
+      } else if (targetTab === 'auth') {
         mobileSettingsRoot = false;
         selectedCircleSlug = null;
-        selectedPersonSlug = null;
         clearActiveItemState();
         if (!contentOverview) void loadContentOverview('', []);
         drawerMode = null;
@@ -638,7 +602,6 @@
     drawerSourceId ? sources.find((s) => s.id === drawerSourceId) ?? null : null,
   );
 
-  const sourceNames = $derived(new Map(sources.map((s) => [s.id, s.name])));
   const hasSourceErrors = $derived(sources.some((s) => Boolean(s.last_error)));
   const canImportFromEmail = $derived(sourcesEnabled && sources.length > 0);
 
@@ -693,12 +656,7 @@
     settingsReturnPermalink = null;
     mobileSettingsRoot = false;
     selectedCircleSlug = null;
-    selectedPersonSlug = null;
-    peopleInviteModalOpen = false;
     displayName = '';
-    isAdmin = false;
-    canAccessVault = false;
-    adminUiEnabled = false;
     uploadCapabilities = null;
     overviewFetchSeq++;
     urgentExpiringSeq++;
@@ -751,12 +709,6 @@
     circlesIncludeArchived = false;
     circlesLoaded = false;
     circlesFetchSeq++;
-    peopleList = [];
-    adminOwnedCircles = [];
-    peopleLoading = false;
-    peopleError = null;
-    peopleLoaded = false;
-    peopleFetchSeq++;
     confirmModal = null;
     drawerMode = null;
     drawerSourceId = null;
@@ -776,6 +728,24 @@
     }
   }
 
+  function redirectIfFreshAuthRequired(err: unknown): boolean {
+    if (
+      err instanceof ApiError &&
+      err.status === 403 &&
+      err.code === 'fresh_auth_required' &&
+      err.reauthUrl &&
+      typeof window !== 'undefined'
+    ) {
+      const returnTo = window.location.pathname + window.location.search;
+      const target = buildSafeReauthHref(err.reauthUrl, returnTo);
+      if (target) {
+        window.location.assign(target);
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function request<T>(
     path: string,
     options: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown } = {},
@@ -783,8 +753,21 @@
     try {
       return await apiRequest<T>(path, { ...options, csrfToken });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401 && authenticated) {
-        resetToSignedOut(false);
+      if (err instanceof ApiError && err.status === 401) {
+        if (err.code === 'eligibility_recheck_required' && err.reauthUrl) {
+          const returnTo =
+            typeof window !== 'undefined'
+              ? window.location.pathname + window.location.search
+              : '/';
+          const target = buildSafeReauthHref(err.reauthUrl, returnTo);
+          if (target && typeof window !== 'undefined') {
+            window.location.assign(target);
+            throw err;
+          }
+        }
+        if (authenticated) {
+          resetToSignedOut(false);
+        }
       }
       throw err;
     }
@@ -1609,9 +1592,6 @@
         displayName = data.display_name ?? '';
         targetSpace = data.target_space;
         csrfToken = data.csrf_token;
-        isAdmin = data.is_admin === true;
-        canAccessVault = data.can_access_vault === true;
-        adminUiEnabled = data.admin_ui_enabled === true;
         oidcDisplayName = data.oidc_display_name ?? 'SSO';
         sourcesEnabled = data.sources_enabled !== false;
         uploadCapabilities = data.uploads ?? null;
@@ -1649,31 +1629,6 @@
     }
   }
 
-  async function refreshMe() {
-    try {
-      const data = await request<MeResponse>('/api/me');
-      if (!data.authenticated) {
-        oidcDisplayName = data.oidc_display_name ?? 'SSO';
-        resetToSignedOut(false);
-        return;
-      }
-      const prevCanAccessVault = canAccessVault;
-      displayName = data.display_name ?? '';
-      isAdmin = data.is_admin === true;
-      canAccessVault = data.can_access_vault === true;
-      adminUiEnabled = data.admin_ui_enabled === true;
-      uploadCapabilities = data.uploads ?? null;
-      if (data.csrf_token) {
-        csrfToken = data.csrf_token;
-      }
-      if (canAccessVault !== prevCanAccessVault) {
-        void loadContentOverview(contentSpace, contentTags);
-      }
-    } catch {
-      // Keep current session state on transient refresh failure.
-    }
-  }
-
   onMount(() => {
     const params = new URLSearchParams(window.location.search);
     const errParam = params.get('err');
@@ -1703,17 +1658,13 @@
   function exitSettings() {
     mobileSettingsRoot = false;
     selectedCircleSlug = null;
-    selectedPersonSlug = null;
     const target = settingsReturnPermalink;
     settingsReturnPermalink = null;
     if (
       target &&
       target.tab !== 'auth' &&
-      target.tab !== 'ai' &&
       target.tab !== 'sources' &&
-      target.tab !== 'circles' &&
-      target.tab !== 'people' &&
-      target.tab !== 'activity'
+      target.tab !== 'circles'
     ) {
       applyPermalinkState(target);
       syncUrl('push');
@@ -1731,7 +1682,6 @@
     activeTab = 'auth';
     mobileSettingsRoot = !isDesktopRail;
     selectedCircleSlug = null;
-    selectedPersonSlug = null;
     syncUrl('push');
     if (!authData && !authLoading) void loadAuth(true);
     if (!circlesLoaded && !circlesLoading) void loadCircles(circlesIncludeArchived);
@@ -2030,11 +1980,40 @@
     if (!silent) authLoading = true;
     authError = null;
     try {
-      authData = await request<AuthInfoResponse>('/api/auth');
+      const [info] = await Promise.all([
+        request<AuthInfoResponse>('/api/auth'),
+        authProviders.length === 0 ? loadAuthProviders() : Promise.resolve(),
+      ]);
+      authData = info;
     } catch (err) {
-      authError = errorMessage(err, 'Failed to load auth info.');
+      authError = errorMessage(err, 'Failed to load account info.');
     } finally {
       if (!silent) authLoading = false;
+    }
+  }
+
+  async function refreshAuthSubresources() {
+    if (!authData) {
+      await loadAuth(true);
+      return;
+    }
+    try {
+      const [identRes, sessRes, actRes] = await Promise.all([
+        request<AuthIdentitiesResponse>('/api/auth/identities'),
+        request<AuthSessionsResponse>('/api/auth/sessions'),
+        request<AuthActivityResponse>('/api/auth/activity'),
+      ]);
+      if (authData) {
+        authData = {
+          ...authData,
+          current_session_id: sessRes.current_session_id,
+          identities: identRes.identities,
+          sessions: sessRes.sessions,
+          audit_log: actRes.entries,
+        };
+      }
+    } catch {
+      await loadAuth(true);
     }
   }
 
@@ -2163,57 +2142,6 @@
     }
   }
 
-  async function loadPeople(force = false) {
-    if (!showPeopleTab) return;
-    if (!force && peopleLoading) return;
-    const seq = ++peopleFetchSeq;
-    peopleLoading = true;
-    peopleError = null;
-    try {
-      const res = await request<AdminUsersListResponse>('/api/admin/users');
-      if (seq !== peopleFetchSeq) return;
-      peopleList = res.users;
-      adminOwnedCircles = res.owned_circles;
-      peopleLoaded = true;
-    } catch (err) {
-      if (seq !== peopleFetchSeq) return;
-      peopleError = errorMessage(err, 'Failed to load people.');
-    } finally {
-      if (seq === peopleFetchSeq) peopleLoading = false;
-    }
-  }
-
-  async function handlePeopleMutated(affectsSelf = false) {
-    const tasks: Promise<unknown>[] = [loadPeople(true)];
-    if (circlesLoaded) {
-      tasks.push(loadCircles(circlesIncludeArchived, true));
-    }
-    if (affectsSelf) {
-      tasks.push(refreshMe());
-    }
-    await Promise.all(tasks);
-  }
-
-  async function handleSelfStatusChanged(signedOut: boolean) {
-    if (signedOut) {
-      resetToSignedOut(true);
-      return;
-    }
-    selectedPersonSlug = null;
-    activeTab = 'auth';
-    syncUrl('replace');
-    await refreshMe();
-    if (!authData && !authLoading) {
-      void loadAuth();
-    }
-  }
-
-  function handleSelectPerson(slug: string | null) {
-    selectedPersonSlug = slug;
-    syncUrl('push');
-    if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
-  }
-
   function handleSelectCircle(slug: string | null) {
     selectedCircleSlug = slug;
     syncUrl('push');
@@ -2233,104 +2161,120 @@
       handleSelectCircle(null);
       return;
     }
-    if (tab === 'people' && !showPeopleTab) {
-      return;
-    }
-    if (tab === 'people' && activeTab === 'people' && selectedPersonSlug !== null) {
-      handleSelectPerson(null);
-      return;
-    }
     if (tab !== 'sources' && drawerMode !== null) {
       closeDrawer(false);
     }
     if (tab !== 'circles') {
       selectedCircleSlug = null;
     }
-    if (tab !== 'people') {
-      selectedPersonSlug = null;
-    }
     clearActiveItemState();
     activeTab = tab;
     syncUrl('push');
-    if (
-      (tab === 'auth' || tab === 'ai' || tab === 'activity') &&
-      !authData &&
-      !authLoading
-    ) {
+    if (tab === 'auth' && !authData && !authLoading) {
       void loadAuth();
     } else if (tab === 'circles') {
       void loadCircles(circlesIncludeArchived, true);
-    } else if (tab === 'people') {
-      void loadPeople(true);
     }
   }
 
-  async function handleRevokeSession(session: McpSessionView) {
-    revokingSessionId = session.family_id;
+  async function handleLinkIdentity(providerId: string) {
+    linkingProviderId = providerId;
     try {
-      await request<{ revoked: number }>(
-        `/api/auth/sessions/${encodeURIComponent(session.family_id)}/revoke`,
-        { method: 'POST' },
+      const res = await request<LinkIdentityResponse>('/api/auth/identities/link', {
+        method: 'POST',
+        body: { provider_id: providerId },
+      });
+      if (isSafeExternalNavUrl(res.authorize_url) && typeof window !== 'undefined') {
+        window.location.assign(res.authorize_url);
+        return;
+      }
+      showFlash('err', 'Server returned an invalid provider redirect URL.');
+    } catch (err) {
+      if (redirectIfFreshAuthRequired(err)) return;
+      showFlash(
+        'err',
+        errorMessage(err, 'Failed to start identity linking.'),
       );
+    } finally {
+      linkingProviderId = null;
+    }
+  }
+
+  async function handleUnlinkIdentity(identity: UserIdentityView) {
+    unlinkingIdentityId = identity.id;
+    try {
+      await request<{ ok: boolean }>(
+        `/api/auth/identities/${encodeURIComponent(identity.id)}`,
+        { method: 'DELETE' },
+      );
+      showFlash('ok', 'Unlinked sign-in identity.');
+      await refreshAuthSubresources();
+    } catch (err) {
+      if (redirectIfFreshAuthRequired(err)) return;
+      showFlash(
+        'err',
+        errorMessage(err, 'Failed to unlink identity.'),
+      );
+    } finally {
+      unlinkingIdentityId = null;
+    }
+  }
+
+  async function handleRevokeSession(session: WebSessionView) {
+    revokingSessionId = session.id;
+    try {
+      await request<{ ok: boolean }>(
+        `/api/auth/sessions/${encodeURIComponent(session.id)}`,
+        { method: 'DELETE' },
+      );
+      if (session.is_current) {
+        resetToSignedOut(true);
+        showFlash('ok', 'Signed out.');
+        return;
+      }
       if (authData) {
         authData = {
           ...authData,
-          mcp_sessions: authData.mcp_sessions.filter(
-            (s) => s.family_id !== session.family_id,
-          ),
+          sessions: authData.sessions.filter((s) => s.id !== session.id),
         };
       }
-      const label = session.client_name?.trim() || session.client_id;
-      showFlash('ok', `Revoked MCP session for "${label}".`);
-      void loadAuth(true);
+      showFlash('ok', 'Signed out browser session.');
+      void refreshAuthSubresources();
     } catch (err) {
       showFlash(
         'err',
-        errorMessage(err, 'Failed to revoke MCP session.'),
+        errorMessage(err, 'Failed to sign out browser session.'),
       );
     } finally {
       revokingSessionId = null;
     }
   }
 
-  async function handleRevokeAllSessions() {
-    revokingAll = true;
+  async function handleLogoutAllSessions() {
+    loggingOutAll = true;
     try {
-      const res = await request<{ revoked: number; signed_out?: boolean }>(
-        '/api/auth/sessions/revoke-all',
-        { method: 'POST' },
-      );
-      if (res.signed_out) {
-        resetToSignedOut(true);
-        showFlash(
-          'ok',
-          'Signed out everywhere. All MCP clients and browser sessions have been revoked.',
-        );
-        return;
-      }
-      if (authData) {
-        authData = { ...authData, mcp_sessions: [] };
-      }
-      const count = res.revoked ?? 0;
-      showFlash(
-        'ok',
-        `Revoked ${count} MCP ${count === 1 ? 'session' : 'sessions'}.`,
-      );
-      void loadAuth(true);
+      await request<LogoutAllResponse>('/api/auth/logout-all', { method: 'POST' });
+      resetToSignedOut(true);
+      showFlash('ok', 'Signed out all browser sessions.');
     } catch (err) {
+      if (redirectIfFreshAuthRequired(err)) return;
       showFlash(
         'err',
-        errorMessage(err, 'Failed to revoke all MCP sessions.'),
+        errorMessage(err, 'Failed to sign out all browser sessions.'),
       );
     } finally {
-      revokingAll = false;
+      loggingOutAll = false;
     }
   }
 
   async function handleLogout() {
     signingOut = true;
     try {
-      await request<{ ok: boolean }>('/api/logout', { method: 'POST' });
+      const res = await request<LogoutResponse>('/api/auth/logout', { method: 'POST' });
+      if (isSafeExternalNavUrl(res.logout_url) && typeof window !== 'undefined') {
+        window.location.assign(res.logout_url);
+        return;
+      }
       resetToSignedOut(true);
       showFlash('ok', 'Signed out.');
     } catch (err) {
@@ -2355,8 +2299,10 @@
       if (modal.kind === 'delete-source') await handleDelete(modal.source);
       else if (modal.kind === 'revoke-session') {
         await handleRevokeSession(modal.session);
-      } else if (modal.kind === 'revoke-all-sessions') {
-        await handleRevokeAllSessions();
+      } else if (modal.kind === 'logout-all-sessions') {
+        await handleLogoutAllSessions();
+      } else if (modal.kind === 'unlink-identity') {
+        await handleUnlinkIdentity(modal.identity);
       } else if (modal.kind === 'custom') {
         await modal.onConfirm();
       }
@@ -2376,7 +2322,7 @@
       event.key.toLowerCase() === 'k'
     ) {
       event.preventDefault();
-      if (confirmModal !== null || lightboxOpen || peopleInviteModalOpen) return;
+      if (confirmModal !== null || lightboxOpen) return;
       if (commandPaletteOpen) {
         commandPaletteOpen = false;
       } else {
@@ -2395,7 +2341,7 @@
       } else if (shortcutsOpen) {
         event.preventDefault();
         shortcutsOpen = false;
-      } else if (lightboxOpen || copyMenuOpen || peopleInviteModalOpen) {
+      } else if (lightboxOpen || copyMenuOpen) {
         return;
       } else if (mobileDrawerOpen) {
         event.preventDefault();
@@ -2407,11 +2353,6 @@
         if (!isTypingTarget(event.target)) {
           event.preventDefault();
           handleSelectCircle(null);
-        }
-      } else if (activeTab === 'people' && selectedPersonSlug !== null) {
-        if (!isTypingTarget(event.target)) {
-          event.preventDefault();
-          handleSelectPerson(null);
         }
       } else if (isSettingsTab) {
         if (!isTypingTarget(event.target)) {
@@ -2438,7 +2379,6 @@
       confirmModal !== null ||
       commandPaletteOpen ||
       lightboxOpen ||
-      peopleInviteModalOpen ||
       event.metaKey ||
       event.ctrlKey ||
       event.altKey ||
@@ -2549,8 +2489,8 @@
         <section class="auth-card">
           <h1>Sign in to lifecontext</h1>
           <p>
-            Browse saved notes and documents, manage connected email sources,
-            and review AI client sessions in your private console.
+            Browse saved notes and documents, manage connected sources,
+            and review your account security in your private console.
           </p>
 
           {#if flash}
@@ -2628,17 +2568,6 @@
                   <span class="rail-nav-label">Account</span>
                 </span>
               </button>
-              <button
-                type="button"
-                class="rail-nav-item {activeTab === 'ai' ? 'rail-nav-item-active' : ''}"
-                aria-current={activeTab === 'ai' ? 'page' : undefined}
-                onclick={() => selectUtilityTab('ai')}
-              >
-                <span class="rail-nav-left">
-                  <Icon name="link" size="sm" />
-                  <span class="rail-nav-label">AI Clients</span>
-                </span>
-              </button>
               {#if sourcesEnabled}
                 <button
                   type="button"
@@ -2667,30 +2596,6 @@
                 <span class="rail-nav-left">
                   <Icon name="users" size="sm" />
                   <span class="rail-nav-label">Circles</span>
-                </span>
-              </button>
-              {#if showPeopleTab}
-                <button
-                  type="button"
-                  class="rail-nav-item {activeTab === 'people' ? 'rail-nav-item-active' : ''}"
-                  aria-current={activeTab === 'people' ? 'page' : undefined}
-                  onclick={() => selectUtilityTab('people')}
-                >
-                  <span class="rail-nav-left">
-                    <Icon name="user" size="sm" />
-                    <span class="rail-nav-label">People</span>
-                  </span>
-                </button>
-              {/if}
-              <button
-                type="button"
-                class="rail-nav-item {activeTab === 'activity' ? 'rail-nav-item-active' : ''}"
-                aria-current={activeTab === 'activity' ? 'page' : undefined}
-                onclick={() => selectUtilityTab('activity')}
-              >
-                <span class="rail-nav-left">
-                  <Icon name="shield" size="sm" />
-                  <span class="rail-nav-label">Activity &amp; Keys</span>
                 </span>
               </button>
             </div>
@@ -2939,19 +2844,6 @@
                       <span class="topbar-crumb-title">
                         {selectedCircleSlug === 'new' ? 'New circle' : selectedCircleSlug}
                       </span>
-                    {:else if activeTab === 'people' && selectedPersonSlug !== null}
-                      <button
-                        type="button"
-                        class="btn btn-ghost btn-sm settings-back-btn"
-                        onclick={() => handleSelectPerson(null)}
-                      >
-                        <Icon name="arrow-left" size="sm" />
-                        <span>People</span>
-                      </button>
-                      <span class="topbar-crumb-sep" aria-hidden="true">/</span>
-                      <span class="topbar-crumb-title">
-                        {selectedPersonSlug === 'new' ? 'Add person' : selectedPersonSlug}
-                      </span>
                     {:else if mobileSettingsRoot}
                       <button
                         type="button"
@@ -3028,25 +2920,6 @@
 
                     <section class="section-block" aria-label="Settings sections">
                       <div class="surface-box">
-                        <button
-                          type="button"
-                          class="settings-dir-row"
-                          onclick={() => selectUtilityTab('ai')}
-                        >
-                          <span class="settings-dir-left">
-                            <span class="settings-dir-icon" aria-hidden="true">
-                              <Icon name="link" size="sm" />
-                            </span>
-                            <span class="settings-dir-text">
-                              <span class="settings-dir-title">AI Clients</span>
-                              <span class="settings-dir-sub">{mobileAiSubtitle}</span>
-                            </span>
-                          </span>
-                          <span class="settings-dir-right">
-                            <Icon name="chevron" size="sm" />
-                          </span>
-                        </button>
-
                         {#if sourcesEnabled}
                           <button
                             type="button"
@@ -3086,48 +2959,6 @@
                             <span class="settings-dir-text">
                               <span class="settings-dir-title">Circles</span>
                               <span class="settings-dir-sub">{mobileCirclesSubtitle}</span>
-                            </span>
-                          </span>
-                          <span class="settings-dir-right">
-                            <Icon name="chevron" size="sm" />
-                          </span>
-                        </button>
-
-                        {#if showPeopleTab}
-                          <button
-                            type="button"
-                            class="settings-dir-row"
-                            onclick={() => selectUtilityTab('people')}
-                          >
-                            <span class="settings-dir-left">
-                              <span class="settings-dir-icon" aria-hidden="true">
-                                <Icon name="user" size="sm" />
-                              </span>
-                              <span class="settings-dir-text">
-                                <span class="settings-dir-title">People</span>
-                                <span class="settings-dir-sub">
-                                  Accounts, vault access &amp; invites
-                                </span>
-                              </span>
-                            </span>
-                            <span class="settings-dir-right">
-                              <Icon name="chevron" size="sm" />
-                            </span>
-                          </button>
-                        {/if}
-
-                        <button
-                          type="button"
-                          class="settings-dir-row"
-                          onclick={() => selectUtilityTab('activity')}
-                        >
-                          <span class="settings-dir-left">
-                            <span class="settings-dir-icon" aria-hidden="true">
-                              <Icon name="shield" size="sm" />
-                            </span>
-                            <span class="settings-dir-text">
-                              <span class="settings-dir-title">Activity &amp; Keys</span>
-                              <span class="settings-dir-sub">Recent events &amp; signing keys</span>
                             </span>
                           </span>
                           <span class="settings-dir-right">
@@ -3333,24 +3164,6 @@
                     onRequestConfirm={(modal) => (confirmModal = modal)}
                     onMutated={handleCirclesMutated}
                   />
-                {:else if activeTab === 'people' && showPeopleTab}
-                  <PeopleView
-                    users={peopleList}
-                    ownedCircles={adminOwnedCircles}
-                    currentUser={user}
-                    loading={peopleLoading}
-                    error={peopleError}
-                    {selectedPersonSlug}
-                    {isDesktopRail}
-                    {request}
-                    onSelectPerson={handleSelectPerson}
-                    onRefresh={() => loadPeople(true)}
-                    onFlash={showFlash}
-                    onRequestConfirm={(modal) => (confirmModal = modal)}
-                    onMutated={handlePeopleMutated}
-                    onSelfStatusChanged={handleSelfStatusChanged}
-                    onInviteModalChange={(open) => (peopleInviteModalOpen = open)}
-                  />
                 {:else if activeTab === 'sources'}
                   <section class="section-block" aria-label="Recurring connectors">
                     <div class="settings-d2-pane-head connectors-pane-head">
@@ -3490,29 +3303,29 @@
                   </section>
                 {:else}
                   <AuthView
-                    section={activeTab === 'ai'
-                      ? 'ai'
-                      : activeTab === 'activity'
-                        ? 'activity'
-                        : 'account'}
                     data={authData}
+                    providers={authProviders}
                     {user}
                     {displayName}
                     {targetSpace}
-                    {sourcesEnabled}
                     loading={authLoading}
                     error={authError}
-                    {sourceNames}
                     {revokingSessionId}
-                    {revokingAll}
+                    {loggingOutAll}
+                    {linkingProviderId}
+                    {unlinkingIdentityId}
                     auditFilter={authAuditFilter}
                     onAuditFilterChange={handleAuditFilterChange}
                     onRefresh={() => loadAuth()}
                     onRequestRevokeSession={(session) => {
                       confirmModal = { kind: 'revoke-session', session };
                     }}
-                    onRequestRevokeAll={(count) => {
-                      confirmModal = { kind: 'revoke-all-sessions', count };
+                    onRequestLogoutAll={(count) => {
+                      confirmModal = { kind: 'logout-all-sessions', count };
+                    }}
+                    onLinkIdentity={handleLinkIdentity}
+                    onRequestUnlinkIdentity={(identity) => {
+                      confirmModal = { kind: 'unlink-identity', identity };
                     }}
                     onCopyError={() => showFlash('err', 'Unable to copy to clipboard.')}
                   />
@@ -3544,7 +3357,6 @@
       overview={contentOverview}
       recentItems={paletteRecentItems}
       {sourcesEnabled}
-      showPeople={showPeopleTab}
       canImport={canImportFromEmail}
       {request}
       onClose={() => (commandPaletteOpen = false)}

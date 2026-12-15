@@ -1185,9 +1185,9 @@ pub(crate) async fn run_flow_11_mcp_uploads(
             "item_id": family_item_id,
             "filename": "kid-blocked.txt",
             "content_text": "unique-never-stored-non-vault-user",
-            "reason": "non-vault user cannot upload_file"
+            "reason": "non-vault scope cannot upload_file"
         }),
-        "VAULT_ACCESS_DENIED",
+        "INSUFFICIENT_SCOPE",
     )
     .await?;
 

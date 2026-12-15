@@ -14,28 +14,175 @@ use uuid::Uuid;
 
 use crate::config::DbRole;
 use crate::error::AppError;
-use crate::validated::{BlobId, Sha256Hex, StoreBlobUri, StoreName, UserId, Username};
+use crate::validated::{
+    BlobId, EffectiveScopes, Sha256Hex, StoreBlobUri, StoreName, UserId, Username,
+};
 
 /// Convenience boxed future alias for object-safe async traits across `db`, `files`, `oauth`, and `mcp`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Authenticated caller extracted from the verified Ed25519 Bearer JWT on `/mcp`.
+/// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
 #[derive(Debug, Clone)]
 pub struct AuthUser {
     /// Immutable user UUID (`context.users.id`), bound as `lifecontext.user_id` GUC.
     pub user_id: UserId,
-    pub rauthy_sub: String,
+    /// Immutable external OIDC subject (`sub`).
+    pub subject: String,
+    /// Canonical external OIDC issuer URL (`iss`, without trailing slash).
+    pub issuer: String,
     /// Current live username (`context.users.username`, synced on verification).
     pub db_role: DbRole,
     pub client_id: String,
     pub actor: String,
-    pub scope: String,
+    /// Validated effective capability scopes (enforcing the write-requires-read lattice).
+    pub scopes: EffectiveScopes,
+    /// Optional JWT `jti` bound to `lifecontext.credential_id`.
+    pub credential_id: Option<String>,
 }
 
 impl AuthUser {
     pub fn username(&self) -> &Username {
         &self.db_role
     }
+}
+
+/// Durable sliding Web Console BFF session stored in `mcp.web_sessions`.
+#[derive(Debug, Clone)]
+pub struct WebSessionRecord {
+    pub id: Uuid,
+    pub user_id: UserId,
+    pub identity_issuer: String,
+    pub identity_subject: String,
+    pub upstream_sid: Option<String>,
+    pub csrf_secret: [u8; 32],
+    pub authenticated_at: DateTime<Utc>,
+    pub eligibility_checked_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    pub idle_expires_at: DateTime<Utc>,
+    pub absolute_expires_at: DateTime<Utc>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub user_agent: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Purpose of a durable OIDC browser transaction in `mcp.auth_transactions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthTransactionPurpose {
+    Login,
+    Invite,
+    Link,
+    Reauth,
+}
+
+impl AuthTransactionPurpose {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Invite => "invite",
+            Self::Link => "link",
+            Self::Reauth => "reauth",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "login" => Some(Self::Login),
+            "invite" => Some(Self::Invite),
+            "link" => Some(Self::Link),
+            "reauth" => Some(Self::Reauth),
+            _ => None,
+        }
+    }
+}
+
+/// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
+#[derive(Debug, Clone)]
+pub struct AuthTransactionRecord {
+    pub id: Uuid,
+    pub purpose: AuthTransactionPurpose,
+    pub provider_id: String,
+    pub nonce: String,
+    pub pkce_verifier: String,
+    pub return_to: String,
+    pub invite_token_hash: Option<[u8; 32]>,
+    pub link_user_id: Option<UserId>,
+    pub require_fresh_auth: bool,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub consumed_at: Option<DateTime<Utc>>,
+}
+
+/// Parameters for creating a new durable row in `mcp.auth_transactions`.
+#[derive(Debug, Clone)]
+pub struct NewAuthTransaction {
+    pub id: Uuid,
+    pub tx_hash: [u8; 32],
+    pub purpose: AuthTransactionPurpose,
+    pub provider_id: String,
+    pub state_hash: [u8; 32],
+    pub nonce: String,
+    pub pkce_verifier: String,
+    pub return_to: String,
+    pub invite_token_hash: Option<[u8; 32]>,
+    pub link_user_id: Option<UserId>,
+    pub require_fresh_auth: bool,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Linked OIDC identity metadata stored in `mcp.user_identities`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OidcIdentityRecord {
+    pub issuer: String,
+    pub subject: String,
+    pub email: String,
+    pub email_verified: bool,
+    pub created_at: DateTime<Utc>,
+    pub last_login_at: Option<DateTime<Utc>>,
+}
+
+/// Always-on authentication & account lifecycle audit actions (`mcp.auth_audit_log`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthAuditAction {
+    SessionLogin,
+    SessionLogout,
+    SessionRevoked,
+    SessionRevokedAll,
+    BackchannelLogout,
+    IdentityLinked,
+    IdentityUnlinked,
+    InviteRedeemed,
+    UserProvisioned,
+}
+
+impl AuthAuditAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionLogin => "session.login",
+            Self::SessionLogout => "session.logout",
+            Self::SessionRevoked => "session.revoked",
+            Self::SessionRevokedAll => "session.revoked_all",
+            Self::BackchannelLogout => "session.backchannel_logout",
+            Self::IdentityLinked => "identity.linked",
+            Self::IdentityUnlinked => "identity.unlinked",
+            Self::InviteRedeemed => "invite.redeemed",
+            Self::UserProvisioned => "user.provisioned",
+        }
+    }
+}
+
+/// Persisted row from always-on `mcp.auth_audit_log`.
+#[derive(Debug, Clone)]
+pub struct AuthAuditRow {
+    pub id: i64,
+    pub occurred_at: DateTime<Utc>,
+    pub user_id: Option<UserId>,
+    pub action: String,
+    pub actor: String,
+    pub provider_id: Option<String>,
+    pub session_id: Option<Uuid>,
+    pub details: serde_json::Value,
 }
 
 /// Storage backend classification for a `vault.files` attachment.
@@ -73,13 +220,15 @@ pub enum DownloadState {
     Activated { browser_nonce: String },
 }
 
-/// Short-lived download capability bound to a specific file and user UUID (`/f/<tok>`).
+/// Short-lived download capability bound to a specific file, user UUID, and scopes (`/f/<tok>`).
 #[derive(Debug, Clone)]
 pub struct DownloadCap {
     pub file_id: Uuid,
     pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
+    pub scopes: EffectiveScopes,
+    pub issued_at: DateTime<Utc>,
     pub state: DownloadState,
     pub expires_at: DateTime<Utc>,
 }
@@ -117,6 +266,7 @@ pub struct MintUploadRequest {
     pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
+    pub scopes: EffectiveScopes,
     pub description: String,
     pub target: UploadTarget,
     pub reason: String,
@@ -131,6 +281,8 @@ pub struct UploadCap {
     pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
+    pub scopes: EffectiveScopes,
+    pub issued_at: DateTime<Utc>,
     pub description: String,
     pub target: UploadTarget,
     pub reason: String,
@@ -140,13 +292,14 @@ pub struct UploadCap {
 
 /// Bounded in-memory CSPRNG capability store for `/f/<tok>` and `/u/<tok>`.
 pub trait CapabilityStore: Send + Sync {
-    /// Mint a 256-bit base64url download token (`15m` default TTL).
+    /// Mint a 256-bit base64url download token (`15m` default TTL) carrying caller scopes.
     fn mint_download(
         &self,
         file_id: Uuid,
         user_id: UserId,
         db_role: DbRole,
         actor: String,
+        scopes: EffectiveScopes,
     ) -> Result<(String, DateTime<Utc>), AppError>;
 
     /// Look up an unexpired download capability.

@@ -4,7 +4,7 @@ Use this guide after [first sign-in](setup.md#first-sign-in). Keep the release v
 
 ## Check the service
 
-`healthcheck` probes the local HTTP endpoint. `doctor` checks the configuration, signing key, database roles, blob directory, and identity provider. Run it with the same configuration and secret files as the service.
+`healthcheck` probes the local HTTP endpoint. `doctor` checks the configuration, secret file permissions, database roles and scoped RLS, blob directory, and external AS / OIDC discovery. Run it with the same configuration and secret files as the service.
 
 For Compose, run these from `examples/integrations/docker/`.
 
@@ -36,20 +36,23 @@ With the [generated Compose files](setup.md#docker-compose), run `docker compose
 
 ## Manage people and sessions
 
-In **Settings > People**, create an account and send the single-use invitation privately. The recipient opens the link and signs in with their own identity provider account. The CLI can create the same account and invitation.
+There is no runtime admin role inside `lifecontext`: every user on `/mcp` and the Web Console is an isolated flat peer. Manage group membership and login credentials in your external identity provider (e.g. Rauthy Admin UI on a private Tailscale listener), and run offline account/ownership commands (`users`, `ownership`) as the `context` DB owner.
+
+For `registration = "invite_only"` providers, create accounts and single-use invitations via the CLI:
 
 ```sh
 lifecontext users add bob --display-name "Bob"
 lifecontext users invite bob --public-base-url https://ctx.example.com
 ```
 
-See `lifecontext users invite --help` for lifetime settings. Grant vault access separately from circle membership. For deployments that allow signup through the identity provider, review `auto_provision` and `allowed_email_domains` in the [configuration](../examples/config/config.toml).
+See `lifecontext users --help` and `lifecontext ownership --help` for identity linking, account merging (`users merge`), and orphan/ownership transfer commands. For provider-level JIT provisioning, review `registration`, `groups_claim`, and `allowed_groups` in the [configuration](../examples/config/config.toml).
 
 | Situation | Action |
 | --- | --- |
-| Remove a single client | The user opens **Settings > AI Clients** and revokes that session. |
-| Sign a user out everywhere | Run `lifecontext users revoke-sessions bob`. The account can sign in again. |
-| Suspend access | Run `lifecontext users disable bob` to revoke sessions and pending invites. Use `lifecontext users enable bob` to re-enable the account. |
+| Sign out one browser or all browsers | The user opens **Settings > Account** to revoke a browser session or click **Sign out all browsers** (advances `tokens_valid_after`). |
+| Revoke an AI client grant | Revoke the client session in your external Authorization Server (e.g. Rauthy Sessions UI). |
+| Sign a user out everywhere (offline) | Run `lifecontext users revoke-sessions bob`. The account can sign in again. |
+| Suspend access | Remove the user from `allowed_groups` in your IdP and/or run `lifecontext users disable bob` to revoke sessions and pending invites. Use `lifecontext users enable bob` to re-enable the account. |
 
 ## Enable IMAP or Paperless-ngx
 
@@ -110,14 +113,14 @@ Keep `gc-blobs`, `keys rewrap`, `keys rotate-gen`, and key configuration edits o
 
 Test recovery on an isolated host with the same release. Keep the application stopped until the database and files are in place.
 
-1. [Prepare PostgreSQL](setup.md#prepare-postgresql) through database ownership only. Skip migrations and bootstrap. The dump includes the migration history and user accounts.
+1. [Prepare PostgreSQL](setup.md#prepare-postgresql) through database ownership only. Skip migrations. The dump includes the migration history and user accounts.
 2. Restore the archive into the empty database. For local peer authentication, run the following from the directory holding the dump.
 
    ```sh
    sudo -u postgres pg_restore --exit-on-error --no-owner --role=context -d context < context.dump
    ```
 
-3. Restore `<blob_dir>/sha256`, configuration, and secret files. Verify the service account owns its writable state and blob directories. If the signing key is absent, the server generates a new one on startup.
+3. Restore `<blob_dir>/sha256`, configuration, and secret files. Verify the service account owns its writable blob directory.
 4. Run `lifecontext check` as the database owner. Start the service, run `doctor`, sign in, and open a known attachment. Verify the expected sharing permissions before switching traffic.
 
 ## Upgrade

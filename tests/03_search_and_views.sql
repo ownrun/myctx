@@ -22,8 +22,8 @@ BEGIN
   PERFORM context.grant_static_roles();
 END $$;
 
-INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
-VALUES ('s_alice', 'Alice', FALSE, FALSE, TRUE);
+INSERT INTO context.users (username, display_name, enabled)
+VALUES ('s_alice', 'Alice', TRUE);
 
 INSERT INTO context.circles (name, description, auto_co_own, created_by)
 VALUES ('s_family', 'Search test circle', FALSE, 's_alice')
@@ -45,6 +45,7 @@ DECLARE
 BEGIN
   SET LOCAL ROLE lifecontext_user;
   PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write', true);
 
   -- Dedicated short doc whose title matches "Widget Benchmarking"
   INSERT INTO context.items (space, title, body, tags)

@@ -20,7 +20,7 @@ use lifecontext::sources::SourcesState;
 use lifecontext::types::{
     BlobRef, BlobStore, CapabilityStore, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
 };
-use lifecontext::validated::StoreName;
+use lifecontext::validated::{EffectiveScopes, StoreName};
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -31,8 +31,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::harness::{E2eEnv, TEST_OIDC_ISSUER};
-use super::mocks::ed25519_pkcs8_pem;
+use super::harness::{E2eEnv, FULL_MCP_SCOPES, TEST_OIDC_ISSUER, mint_web_cookie};
 
 const MIB: usize = 1024 * 1024;
 const PART_CHUNKS: u32 = 5;
@@ -68,7 +67,6 @@ fn sha256_hex(data: &[u8]) -> String {
 struct LiveS3Server {
     base_url: String,
     registry: Arc<StoreRegistry>,
-    oauth: Arc<OAuthState>,
     multipart: Arc<MultipartUploadService>,
     task: JoinHandle<()>,
 }
@@ -88,7 +86,6 @@ struct S3ServerOpts<'a> {
     id1_raw: &'a SecretString,
     access_key: &'a str,
     secret_key: &'a str,
-    broker_key_bytes: [u8; 32],
 }
 
 async fn start_s3_server(
@@ -99,9 +96,6 @@ async fn start_s3_server(
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let base_url = format!("http://{addr}");
-
-    let broker_key = ed25519_dalek::SigningKey::from_bytes(&opts.broker_key_bytes);
-    let broker_pem = ed25519_pkcs8_pem(&broker_key);
 
     let mut store_secrets = HashMap::new();
     store_secrets.insert(
@@ -119,18 +113,8 @@ async fn start_s3_server(
             identities_path: None,
         },
     );
-    let secrets = RuntimeSecrets {
-        db_url: SecretString::from(env.proxy_url.clone()),
-        oauth_signing_key_pem: SecretString::from(broker_pem),
-        oauth_signing_key_path: None,
-        oidc_client_secret: None,
-        oidc_client_secret_path: None,
-        oidc_client_secrets: HashMap::new(),
-        oidc_client_secret_paths: HashMap::new(),
-        sources_key: None,
-        sources_key_path: None,
-        store_secrets,
-    };
+    let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
+    secrets.store_secrets = store_secrets;
 
     let toml = format!(
         r#"
@@ -141,16 +125,22 @@ db_max_connections = 8
 db_file_pool_connections = 2
 allow_secrets = true
 
-[auth]
-rauthy_public_issuer = "{TEST_OIDC_ISSUER}"
-rauthy_internal_url = "http://{rauthy_addr}"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai"]
+[server.origins]
+base = "bundled"
+additional = ["{base_url}"]
 
-[[auth.clients]]
-client_id = "claude-lifecontext"
-actor = "claude-mcp"
-redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "{TEST_OIDC_ISSUER}"
+internal_url = "http://{rauthy_addr}"
+forward_public_host = true
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write", "sources:read", "sources:write"]
+required_scopes = ["context:read"]
 
 [files]
 default_store = "myb2"
@@ -196,7 +186,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     );
 
     let mut cfg_mut = Config::from_toml_and_secrets(&toml, secrets)?;
-    let _ = cfg_mut.verify_runtime_prereqs()?;
+    cfg_mut.verify_runtime_prereqs()?;
     let registry = Arc::new(StoreRegistry::open_from_config(&cfg_mut).await?);
     cfg_mut.secrets.drop_store_identities();
     let config = Arc::new(cfg_mut);
@@ -204,11 +194,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let blobs: Arc<dyn BlobStore> = registry.clone();
     let caps: Arc<dyn CapabilityStore> =
         Arc::new(InMemoryCapabilityStore::from_config(&config.files));
-    let oauth = Arc::new(OAuthState::new(
-        config.clone(),
-        env.pools.clone(),
-        broker_key,
-    )?);
+    let oauth = Arc::new(OAuthState::new(config.clone(), env.pools.clone())?);
     let transfer_semaphore = Arc::new(Semaphore::new(config.files.max_concurrent_transfers));
     let multipart = Arc::new(MultipartUploadService::new(
         config.clone(),
@@ -250,21 +236,20 @@ recipients = ["{pub1}", "{pub_recovery}"]
     Ok(LiveS3Server {
         base_url,
         registry,
-        oauth,
         multipart,
         task,
     })
 }
 
 async fn console_session(
-    http: &reqwest::Client,
+    env: &E2eEnv,
     server: &LiveS3Server,
     user_id: lifecontext::validated::UserId,
     sub: &str,
 ) -> Result<(String, String, Value)> {
-    let tok = server.oauth.mint_web_session_token(user_id, sub)?;
-    let cookie = format!("lc_session={tok}");
-    let resp = http
+    let cookie = mint_web_cookie(&env.pools, user_id, TEST_OIDC_ISSUER, sub).await?;
+    let resp = env
+        .http
         .get(format!("{}/api/me", server.base_url))
         .header(header::COOKIE, &cookie)
         .send()
@@ -399,27 +384,24 @@ recipients = ["{pub1}", "{pub_recovery}"]
         id1_raw: &id1_raw,
         access_key,
         secret_key,
-        broker_key_bytes: [87u8; 32],
     };
     let srv = start_s3_server(env, &mock_s3, &server_opts).await?;
 
     let (alice_cookie, alice_csrf, alice_me) =
-        console_session(&env.http, &srv, env.alice_id, "rauthy-sub-alice").await?;
+        console_session(env, &srv, env.alice_id, "rauthy-sub-alice").await?;
     assert_eq!(alice_me["uploads"]["multipart_enabled"], true);
     assert_eq!(alice_me["uploads"]["upload_cutoff_bytes"], 2_097_152);
     assert_eq!(alice_me["uploads"]["max_blob_bytes"], 33_554_432);
 
-    let alice_jwt = srv.oauth.mint_access_token(
-        env.alice_id,
+    let alice_jwt = env.rauthy.sign_access_token(
+        &format!("{}/mcp", srv.base_url),
         "rauthy-sub-alice",
-        "claude-lifecontext",
-        "lifecontext",
+        FULL_MCP_SCOPES,
     )?;
-    let bob_jwt = srv.oauth.mint_access_token(
-        env.bob_id,
+    let bob_jwt = env.rauthy.sign_access_token(
+        &format!("{}/mcp", srv.base_url),
         "rauthy-sub-bob",
-        "claude-lifecontext",
-        "lifecontext",
+        FULL_MCP_SCOPES,
     )?;
 
     // Create two items for Alice (item_a + item_b for item-scoping tests) and one for Bob.
@@ -1129,20 +1111,18 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let srv2 = start_s3_server(env, &mock_s3, &server_opts).await?;
 
     let (alice_cookie2, alice_csrf2, _) =
-        console_session(&env.http, &srv2, env.alice_id, "rauthy-sub-alice").await?;
+        console_session(env, &srv2, env.alice_id, "rauthy-sub-alice").await?;
     let (bob_cookie2, bob_csrf2, _) =
-        console_session(&env.http, &srv2, env.bob_id, "rauthy-sub-bob").await?;
-    let alice_jwt2 = srv2.oauth.mint_access_token(
-        env.alice_id,
+        console_session(env, &srv2, env.bob_id, "rauthy-sub-bob").await?;
+    let alice_jwt2 = env.rauthy.sign_access_token(
+        &format!("{}/mcp", srv2.base_url),
         "rauthy-sub-alice",
-        "claude-lifecontext",
-        "lifecontext",
+        FULL_MCP_SCOPES,
     )?;
-    let bob_jwt2 = srv2.oauth.mint_access_token(
-        env.bob_id,
+    let bob_jwt2 = env.rauthy.sign_access_token(
+        &format!("{}/mcp", srv2.base_url),
         "rauthy-sub-bob",
-        "claude-lifecontext",
-        "lifecontext",
+        FULL_MCP_SCOPES,
     )?;
 
     // Resume Console upload on Server #2.
@@ -1645,6 +1625,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     // `context.assert_upload_publishable` returns false -> `409 UPLOAD_ABORTED` & INSERT rolled back!
     let write_ctx = TxContext::read_write(
         env.bob_id,
+        EffectiveScopes::console_full(),
         "console".to_string(),
         Some("late publisher race test".to_string()),
         env.pools.default_statement_timeout_ms(),
@@ -2301,6 +2282,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         user_id: env.alice_id,
         username: lifecontext::validated::Username::parse(&env.alice_role)?,
         actor: "console".to_string(),
+        scopes: EffectiveScopes::console_full(),
         capability_token_hash: None,
     };
     let drop_body = payload_r1.clone();

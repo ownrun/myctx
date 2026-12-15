@@ -6,7 +6,9 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::db::{DbPools, TxContext};
-use crate::domain::{lock_active_item_for_share, require_vault_usage, vault_secret_privileges};
+use crate::domain::{
+    has_scope, lock_active_item_for_share, require_vault_usage, vault_secret_privileges,
+};
 use crate::error::{AppError, McpErrorCode};
 
 /// Lookup key for revealing a vault secret.
@@ -20,7 +22,8 @@ pub enum SecretLookup {
 pub struct RevealedSecret {
     pub item_id: Uuid,
     pub space: String,
-    pub title: String,
+    /// Parent item title when caller also holds `context:read`; `None` for vault-only tokens.
+    pub title: Option<String>,
     pub ends_on: Option<DateTime<Utc>>,
     pub version: i32,
     pub latest_version: i32,
@@ -117,79 +120,145 @@ pub async fn reveal_secret(
                 {
                     return Err(AppError::tool(
                         McpErrorCode::VaultAccessDenied,
-                        "Your account lacks `vault.secrets` read privilege.",
+                        "Your account lacks `vault.secrets` read privilege or scope.",
                     ));
                 }
 
-                macro_rules! secret_join_sql {
-                    ($cols:literal, $where:literal) => {
-                        concat!(
-                            "SELECT ",
-                            $cols,
-                            " FROM context.items i
+                let has_context_read = has_scope(tx, "context:read").await?;
+
+                struct LoadedSecretRow {
+                    item_id: Uuid,
+                    space: String,
+                    title: Option<String>,
+                    ends_on: Option<DateTime<Utc>>,
+                    latest_version: i32,
+                    data: Option<Value>,
+                    updated_at: Option<DateTime<Utc>>,
+                    updated_by: Option<String>,
+                }
+
+                // `ById` uses `context.vault_parent_item_meta(id, false)` so `vault:read`-only
+                // tokens work without holding `context:read`.
+                let loaded = match lookup {
+                    SecretLookup::ById(id) => {
+                        let sql = if requested_version.is_some() {
+                            "SELECT m.id, m.space, s.version
+                             FROM vault.secrets s
+                             CROSS JOIN LATERAL context.vault_parent_item_meta(s.item_id, false) m
+                             WHERE s.item_id = $1::uuid"
+                        } else {
+                            "SELECT m.id, m.space, s.version, s.data, s.updated_at, s.updated_by
+                             FROM vault.secrets s
+                             CROSS JOIN LATERAL context.vault_parent_item_meta(s.item_id, false) m
+                             WHERE s.item_id = $1::uuid"
+                        };
+                        let row = sqlx::query(sql)
+                            .bind(id)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?
+                            .ok_or_else(|| {
+                                AppError::tool(
+                                    McpErrorCode::NotFound,
+                                    "Secret not found for this item.",
+                                )
+                            })?;
+
+                        let (title, ends_on) = if has_context_read {
+                            let ctx_row = sqlx::query(
+                                "SELECT title, ends_on FROM context.items WHERE id = $1::uuid",
+                            )
+                            .bind(id)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?;
+                            match ctx_row {
+                                Some(cr) => (Some(cr.get("title")), cr.get("ends_on")),
+                                None => (None, None),
+                            }
+                        } else {
+                            (None, None)
+                        };
+
+                        LoadedSecretRow {
+                            item_id: row.get("id"),
+                            space: row.get("space"),
+                            title,
+                            ends_on,
+                            latest_version: row.get("version"),
+                            data: if requested_version.is_none() {
+                                Some(row.try_get("data").map_err(AppError::from_sqlx)?)
+                            } else {
+                                None
+                            },
+                            updated_at: if requested_version.is_none() {
+                                Some(row.get("updated_at"))
+                            } else {
+                                None
+                            },
+                            updated_by: if requested_version.is_none() {
+                                Some(row.get("updated_by"))
+                            } else {
+                                None
+                            },
+                        }
+                    }
+                    SecretLookup::ByExternalKey {
+                        space,
+                        external_key,
+                    } => {
+                        let sql = if requested_version.is_some() {
+                            "SELECT i.id, i.space, i.title, i.ends_on, s.version
+                             FROM context.items i
                              JOIN vault.secrets s ON s.item_id = i.id
-                             WHERE ",
-                            $where
-                        )
-                    };
-                }
+                             WHERE i.space = $1 AND i.external_key = $2 AND i.archived_at IS NULL"
+                        } else {
+                            "SELECT i.id, i.space, i.title, i.ends_on, s.version, s.data, s.updated_at, s.updated_by
+                             FROM context.items i
+                             JOIN vault.secrets s ON s.item_id = i.id
+                             WHERE i.space = $1 AND i.external_key = $2 AND i.archived_at IS NULL"
+                        };
+                        let row = sqlx::query(sql)
+                            .bind(space)
+                            .bind(external_key)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?
+                            .ok_or_else(|| {
+                                AppError::tool(
+                                    McpErrorCode::NotFound,
+                                    "Secret not found for this item.",
+                                )
+                            })?;
+                        LoadedSecretRow {
+                            item_id: row.get("id"),
+                            space: row.get("space"),
+                            title: Some(row.get("title")),
+                            ends_on: row.get("ends_on"),
+                            latest_version: row.get("version"),
+                            data: if requested_version.is_none() {
+                                Some(row.try_get("data").map_err(AppError::from_sqlx)?)
+                            } else {
+                                None
+                            },
+                            updated_at: if requested_version.is_none() {
+                                Some(row.get("updated_at"))
+                            } else {
+                                None
+                            },
+                            updated_by: if requested_version.is_none() {
+                                Some(row.get("updated_by"))
+                            } else {
+                                None
+                            },
+                        }
+                    }
+                };
 
-                let row = match (requested_version.is_some(), lookup) {
-                    (false, SecretLookup::ById(id)) => sqlx::query(secret_join_sql!(
-                        "i.id, i.space, i.title, i.ends_on, s.version, s.data, s.updated_at, s.updated_by",
-                        "i.id = $1::uuid"
-                    ))
-                    .bind(id)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?,
-                    (true, SecretLookup::ById(id)) => sqlx::query(secret_join_sql!(
-                        "i.id, i.space, i.title, i.ends_on, s.version",
-                        "i.id = $1::uuid"
-                    ))
-                    .bind(id)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?,
-                    (
-                        false,
-                        SecretLookup::ByExternalKey {
-                            space,
-                            external_key,
-                        },
-                    ) => sqlx::query(secret_join_sql!(
-                        "i.id, i.space, i.title, i.ends_on, s.version, s.data, s.updated_at, s.updated_by",
-                        "i.space = $1 AND i.external_key = $2 AND i.archived_at IS NULL"
-                    ))
-                    .bind(space)
-                    .bind(external_key)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?,
-                    (
-                        true,
-                        SecretLookup::ByExternalKey {
-                            space,
-                            external_key,
-                        },
-                    ) => sqlx::query(secret_join_sql!(
-                        "i.id, i.space, i.title, i.ends_on, s.version",
-                        "i.space = $1 AND i.external_key = $2 AND i.archived_at IS NULL"
-                    ))
-                    .bind(space)
-                    .bind(external_key)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?,
-                }
-                .ok_or_else(|| {
-                    AppError::tool(McpErrorCode::NotFound, "Secret not found for this item.")
-                })?;
-
-                let item_id: Uuid = row.get("id");
-                let title: String = row.get("title");
-                let ends_on: Option<DateTime<Utc>> = row.get("ends_on");
-                let latest_version: i32 = row.get("version");
+                let item_id = loaded.item_id;
+                let title = loaded.title;
+                let ends_on = loaded.ends_on;
+                let latest_version = loaded.latest_version;
                 let versions_available = if include_versions_available && privs.can_select_versions
                 {
                     sqlx::query_scalar(
@@ -237,16 +306,28 @@ pub async fn reveal_secret(
                 } else {
                     RevealedSecret {
                         item_id,
-                        space: row.get("space"),
+                        space: loaded.space,
                         title,
                         ends_on,
                         version: latest_version,
                         latest_version,
                         versions_available,
                         is_historical: false,
-                        data: row.try_get("data").map_err(AppError::from_sqlx)?,
-                        updated_at: row.get("updated_at"),
-                        updated_by: row.get("updated_by"),
+                        data: loaded.data.ok_or_else(|| {
+                            AppError::Internal(anyhow::anyhow!(
+                                "missing current secret data in reveal_secret"
+                            ))
+                        })?,
+                        updated_at: loaded.updated_at.ok_or_else(|| {
+                            AppError::Internal(anyhow::anyhow!(
+                                "missing updated_at in reveal_secret"
+                            ))
+                        })?,
+                        updated_by: loaded.updated_by.ok_or_else(|| {
+                            AppError::Internal(anyhow::anyhow!(
+                                "missing updated_by in reveal_secret"
+                            ))
+                        })?,
                         actor_app: None,
                         change_reason: None,
                         changed_fields: None,
@@ -298,12 +379,13 @@ pub async fn list_secret_versions(
                     ));
                 }
 
-                let exists: Option<i32> =
-                    sqlx::query_scalar("SELECT 1 FROM context.items WHERE id = $1::uuid")
-                        .bind(item_id)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
+                let exists: Option<i32> = sqlx::query_scalar(
+                    "SELECT 1 FROM context.vault_parent_item_meta($1::uuid, false)",
+                )
+                .bind(item_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
                 if exists.is_none() {
                     return Err(AppError::tool(McpErrorCode::NotFound, "Item not found."));
                 }
@@ -361,41 +443,60 @@ pub async fn upsert_secret(
                 if !privs.can_write_secrets {
                     return Err(AppError::tool(
                         McpErrorCode::VaultAccessDenied,
-                        "Your account lacks required `vault.secrets` write privileges.",
+                        "Your account lacks required `vault.secrets` write privileges or scope.",
                     ));
                 }
 
+                let has_context_write = has_scope(tx, "context:write").await?;
+
+                // Verify parent item write access & active status via `context.vault_parent_item_meta`
+                // so `vault:read` + `vault:write` tokens work without `context:read`.
                 let item_row = sqlx::query(
-                    "SELECT archived_at IS NOT NULL AS is_archived,
-                            context.my_item_access(id) AS my_access
-                     FROM context.items WHERE id = $1::uuid",
+                    "SELECT archived_at IS NOT NULL AS is_archived
+                     FROM context.vault_parent_item_meta($1::uuid, true)",
                 )
                 .bind(params.item_id)
                 .fetch_optional(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
+                .map_err(AppError::from_sqlx)?;
 
-                if item_row.get::<i16, _>("my_access") < 2 {
-                    return Err(AppError::tool(
-                        McpErrorCode::WriteAccessDenied,
-                        "You only have read access to this item and cannot modify its vault secret.",
-                    ));
+                match item_row {
+                    None => {
+                        let readable = sqlx::query(
+                            "SELECT 1 FROM context.vault_parent_item_meta($1::uuid, false)",
+                        )
+                        .bind(params.item_id)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                        if readable.is_some() {
+                            return Err(AppError::tool(
+                                McpErrorCode::WriteAccessDenied,
+                                "You only have read access to this item and cannot modify its vault secret.",
+                            ));
+                        }
+                        return Err(AppError::tool(McpErrorCode::NotFound, "Item not found."));
+                    }
+                    Some(row) => {
+                        if row.get::<bool, _>("is_archived") {
+                            return Err(AppError::tool(
+                                McpErrorCode::ItemArchived,
+                                "Cannot modify secrets on an archived item.",
+                            ));
+                        }
+                    }
                 }
-                if item_row.get::<bool, _>("is_archived") {
-                    return Err(AppError::tool(
-                        McpErrorCode::ItemArchived,
+
+                // When `context:write` is also held, lock parent item FOR SHARE against concurrent
+                // archive or space move (PostgreSQL evaluates FOR UPDATE RLS policies on FOR SHARE).
+                if has_context_write {
+                    lock_active_item_for_share(
+                        tx,
+                        params.item_id,
                         "Cannot modify secrets on an archived item.",
-                    ));
+                    )
+                    .await?;
                 }
-
-                // Lock parent item FOR SHARE against concurrent archive or space move.
-                lock_active_item_for_share(
-                    tx,
-                    params.item_id,
-                    "Cannot modify secrets on an archived item.",
-                )
-                .await?;
 
                 let existing_version: Option<i32> = sqlx::query_scalar(
                     "SELECT version FROM vault.secrets WHERE item_id = $1::uuid FOR UPDATE",

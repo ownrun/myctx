@@ -780,7 +780,7 @@ async fn run_flow_15c_secret_reveal(
         StatusCode::FORBIDDEN
     );
 
-    // 3. Non-vault Kid gets `403 vault_access_denied`
+    // 3. Flat-peer Kid granted `read` with `confirm_share_secret: true` can reveal current secret in Console
     alice
         .post_status(
             &format!("/api/content/items/{sec_item_id}/members"),
@@ -788,20 +788,20 @@ async fn run_flow_15c_secret_reveal(
                 "member": env.kid_role,
                 "role": "read",
                 "confirm_share_secret": true,
-                "reason": "grant non-vault kid read access for reveal denial test"
+                "reason": "grant kid read access for reveal test"
             }),
             StatusCode::CREATED,
         )
         .await?;
 
-    kid.expect_err(
-        Method::POST,
-        &reveal_path,
-        Some(json!({ "reason": "non-vault reveal must be denied" })),
-        StatusCode::FORBIDDEN,
-        "vault_access_denied",
-    )
-    .await?;
+    let kid_reveal = kid
+        .post_json(
+            &reveal_path,
+            json!({ "reason": "flat-peer reader reveal" }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(kid_reveal["data"]["passport_number"], "FLOW15-SECRET-9999");
 
     // 4. Vault-enabled owner (Alice) reveals current secret -> 200 OK + security headers + audited READ row
     let reveal_resp = alice
@@ -930,9 +930,9 @@ async fn run_flow_15d_secret_manage_and_space_move(
     let kid_detail = kid
         .get_json(&format!("/api/content/items/{sec_item_id}"))
         .await?;
-    assert_eq!(kid_detail["has_secret"], false);
-    assert!(kid_detail["secret_version"].is_null());
-    assert_eq!(kid_detail["can_reveal_secret"], false);
+    assert_eq!(kid_detail["has_secret"], true);
+    assert_eq!(kid_detail["secret_version"], 2);
+    assert_eq!(kid_detail["can_reveal_secret"], true);
     assert_eq!(kid_detail["can_manage_secret"], false);
 
     // 2. GET /api/content/items/{id}/secret/versions
@@ -962,16 +962,10 @@ async fn run_flow_15d_secret_manage_and_space_move(
     assert_eq!(versions[1]["version"], 1);
     assert!(versions[0].get("data").is_none());
 
-    let kid_ver_resp = kid
-        .get_status(
-            &format!("/api/content/items/{sec_item_id}/secret/versions"),
-            StatusCode::FORBIDDEN,
-        )
+    let kid_ver = kid
+        .get_json(&format!("/api/content/items/{sec_item_id}/secret/versions"))
         .await?;
-    assert_eq!(
-        kid_ver_resp.json::<Value>().await?["code"],
-        "vault_access_denied"
-    );
+    assert_eq!(kid_ver["item_id"], sec_item_id);
 
     alice
         .get_status(
@@ -1112,8 +1106,8 @@ async fn run_flow_15d_secret_manage_and_space_move(
         Method::PUT,
         &secret_path,
         Some(json!({ "data": { "api_key": "KID-HACK" } })),
-        StatusCode::FORBIDDEN,
-        "vault_access_denied",
+        StatusCode::NOT_FOUND,
+        "not_found",
     )
     .await?;
 

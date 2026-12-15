@@ -43,7 +43,6 @@ uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-ed25519-dalek = { workspace = true }
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 tower = { workspace = true }

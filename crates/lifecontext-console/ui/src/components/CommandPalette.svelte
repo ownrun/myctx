@@ -17,7 +17,6 @@
     overview: ContentOverviewResponse | null;
     recentItems: ContentItemSummary[];
     sourcesEnabled: boolean;
-    showPeople?: boolean;
     canImport: boolean;
     request: <T>(path: string) => Promise<T>;
     onClose: () => void;
@@ -37,7 +36,6 @@
     overview,
     recentItems,
     sourcesEnabled,
-    showPeople = false,
     canImport,
     request,
     onClose,
@@ -232,17 +230,10 @@
     items.push({
       key: 'nav:auth',
       label: 'Settings: Account',
-      keywords: 'settings account profile sso identity logout sign out',
+      keywords:
+        'settings account profile sso identity identities sessions mcp oauth endpoint activity audit logout sign out',
       icon: 'user',
       run: () => onSelectTab('auth'),
-    });
-
-    items.push({
-      key: 'nav:ai',
-      label: 'Settings: AI Clients',
-      keywords: 'settings ai clients mcp oauth claude chatgpt grok endpoint sessions',
-      icon: 'link',
-      run: () => onSelectTab('ai'),
     });
 
     if (sourcesEnabled) {
@@ -261,24 +252,6 @@
       keywords: 'settings circles sharing groups members access permissions joint',
       icon: 'users',
       run: () => onSelectTab('circles'),
-    });
-
-    if (showPeople) {
-      items.push({
-        key: 'nav:people',
-        label: 'Settings: People',
-        keywords: 'settings people users admin invites vault identities revoke sessions',
-        icon: 'users',
-        run: () => onSelectTab('people'),
-      });
-    }
-
-    items.push({
-      key: 'nav:activity',
-      label: 'Settings: Activity & Keys',
-      keywords: 'settings activity audit log security encryption signing keys idp',
-      icon: 'shield',
-      run: () => onSelectTab('activity'),
     });
 
     return items;

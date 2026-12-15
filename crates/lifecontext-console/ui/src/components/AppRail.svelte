@@ -72,9 +72,7 @@
   const isSettingsActive = $derived(
     activeTab === 'sources' ||
       activeTab === 'auth' ||
-      activeTab === 'ai' ||
-      activeTab === 'circles' ||
-      activeTab === 'activity',
+      activeTab === 'circles',
   );
 
   const hasNonImapSource = $derived(

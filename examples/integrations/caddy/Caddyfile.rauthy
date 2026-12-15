@@ -1,0 +1,39 @@
+# Public edge Caddyfile for self-hosted Rauthy v0.38.x (`auth.example.com`).
+# Requires `proxy_mode = true` in rauthy.toml so Rauthy parses real client IPs for rate limiting.
+#
+# Use split-horizon DNS so operator devices on Tailscale reach a private homelab listener for
+# full Rauthy Admin UI + APIs under the same hostname (`auth.example.com`, preserving WebAuthn
+# passkey origin), while the public edge enforces this DEFAULT-DENY positive allowlist.
+#
+# Everything outside `@public_auth` -- including `/auth/v1/admin*` and admin REST APIs
+# (`/auth/v1/clients`, `/groups`, `/roles`, `/scopes`, `/api_keys`, `/events`, `/sessions`,
+# `/blacklist`, `/backup`, `/users/register`, `/docs*`, `/metrics`) -- returns 403 Forbidden.
+# Re-verify this allowlist on every Rauthy upgrade.
+
+auth.example.com {
+	encode gzip zstd
+
+	@public_auth {
+		path /.well-known/*
+		path /auth/v1/.well-known/*
+		path /auth/v1/oidc/*
+		path /auth/v1/_app/*
+		path /auth/v1/pow
+		path /auth/v1/i18n
+		path /auth/v1/theme/*
+		path /auth/v1/clients/*/logo
+		path /auth/v1/users/*/webauthn/auth/*
+		# Include ONLY if RFC 7591 DCR is enabled in rauthy.toml ([dynamic_clients]):
+		path /auth/v1/clients_dyn
+	}
+
+	handle @public_auth {
+		reverse_proxy http://127.0.0.1:8085 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle {
+		respond "Forbidden" 403
+	}
+}

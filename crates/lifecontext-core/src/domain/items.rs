@@ -8,8 +8,8 @@ use crate::db::{DbPools, TxContext};
 use crate::domain::{
     ItemCircleRow, ItemMemberRow, MemberOrder, RawFileRow, VaultSecretPrivileges,
     VersionConflictDetails, VersionedMutationError, access_level_name, access_level_str,
-    check_item_has_secret, has_vault_usage, load_item_acl_rows, load_item_files,
-    lock_active_item_for_share, vault_secret_privileges,
+    can_read_vault, load_item_acl_rows, load_item_files, lock_active_item_for_share,
+    vault_secret_privileges,
 };
 use crate::error::{AppError, McpErrorCode};
 
@@ -772,25 +772,29 @@ pub async fn load_items_vault_counts(
     tx: &mut Transaction<'_, Postgres>,
     ids: &[Uuid],
 ) -> Result<ItemsVaultCounts, AppError> {
-    if ids.is_empty() || !has_vault_usage(tx).await? {
+    if ids.is_empty() {
         return Ok(ItemsVaultCounts::default());
     }
 
-    let file_counts = sqlx::query(
-        "SELECT item_id, COUNT(*)::bigint AS cnt
-         FROM vault.active_files WHERE item_id = ANY($1::uuid[]) GROUP BY item_id",
-    )
-    .bind(ids)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?
-    .into_iter()
-    .map(|r| (r.get("item_id"), r.get("cnt")))
-    .collect();
+    let file_counts = if can_read_vault(tx).await? {
+        sqlx::query(
+            "SELECT item_id, COUNT(*)::bigint AS cnt
+             FROM vault.active_files WHERE item_id = ANY($1::uuid[]) GROUP BY item_id",
+        )
+        .bind(ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .into_iter()
+        .map(|r| (r.get("item_id"), r.get("cnt")))
+        .collect()
+    } else {
+        HashMap::new()
+    };
 
-    // Existence-only check: NEVER select `vault.secrets.data` or key names.
+    // Existence-only check via SECURITY DEFINER helper (works even without `vault:read`).
     let secret_ids = sqlx::query_scalar::<_, Uuid>(
-        "SELECT item_id FROM vault.secrets WHERE item_id = ANY($1::uuid[])",
+        "SELECT id FROM unnest($1::uuid[]) AS id WHERE context.item_has_secret(id)",
     )
     .bind(ids)
     .fetch_all(&mut **tx)
@@ -835,7 +839,9 @@ pub async fn get_item_detail(
                             " AS archived_at,
                                created_by, updated_by, created_at, updated_at,
                                context.my_item_access(id) AS my_access_level,
-                               pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS can_access_vault
+                               (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
+                                AND context.has_scope('vault:read')) AS can_access_vault,
+                               context.item_has_secret(id) AS has_secret
                              FROM ",
                             $from_where
                         )
@@ -882,6 +888,7 @@ pub async fn get_item_detail(
                 let latest_version: i32 = row.get("version");
                 let my_access_level: i16 = row.get("my_access_level");
                 let can_access_vault: bool = row.get("can_access_vault");
+                let has_secret_flag: bool = row.get("has_secret");
 
                 let (members, circles) =
                     load_item_acl_rows(tx, item_id, params.member_order).await?;
@@ -891,7 +898,8 @@ pub async fn get_item_detail(
                     (Vec::new(), Vec::new())
                 };
 
-                // Only query vault.* when current_user has USAGE on schema vault (avoids plan-time 42501).
+                // Only query vault.* when caller has vault schema USAGE and `vault:read` scope.
+                // `has_secret` is already resolved via `context.item_has_secret(id)` even without `vault:read`.
                 let (secret_privileges, secret_version, has_secret, files) = if can_access_vault {
                     let files =
                         load_item_files(tx, item_id, params.files_newest_first, params.files_limit)
@@ -909,13 +917,22 @@ pub async fn get_item_detail(
                         } else {
                             None
                         };
-                        (privs, sec_ver, Some(sec_ver.is_some()), files)
+                        (privs, sec_ver, Some(has_secret_flag), files)
                     } else {
-                        let has_sec = check_item_has_secret(tx, item_id, true).await?;
-                        (VaultSecretPrivileges::default(), None, has_sec, files)
+                        (
+                            VaultSecretPrivileges::default(),
+                            None,
+                            Some(has_secret_flag),
+                            files,
+                        )
                     }
                 } else {
-                    (VaultSecretPrivileges::default(), None, None, Vec::new())
+                    (
+                        VaultSecretPrivileges::default(),
+                        None,
+                        Some(has_secret_flag),
+                        Vec::new(),
+                    )
                 };
 
                 let mut rec = ItemDetailRecord {

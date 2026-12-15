@@ -4,6 +4,7 @@ use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::FileLinkInfo;
+pub use lifecontext_core::types::MAX_QUERY_CHARS;
 use lifecontext_core::validated::{
     ExternalKey, ImapFolder, LinkRelation, MAX_EXTERNAL_KEY_CHARS as CORE_MAX_EXTERNAL_KEY_CHARS,
     MAX_LINK_RELATION_CHARS as CORE_MAX_LINK_RELATION_CHARS,
@@ -17,7 +18,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub use lifecontext_core::types::MAX_QUERY_CHARS;
 pub const MAX_TITLE_CHARS: usize = 300;
 pub const MAX_BODY_CHARS: usize = 250_000;
 pub const MAX_REASON_CHARS: usize = CORE_MAX_MCP_AUDIT_REASON_CHARS;
@@ -528,7 +528,9 @@ pub struct OrientOutput {
     pub db_user: String,
     pub allowed_spaces: Vec<String>,
     pub circles: Vec<CircleSummary>,
-    pub can_access_vault: bool,
+    pub effective_scopes: Vec<String>,
+    pub can_read_vault: bool,
+    pub can_write_vault: bool,
     pub catalog: Vec<CatalogEntry>,
     pub catalog_truncated: bool,
     pub recent_items: Vec<RecentItemSummary>,
@@ -738,7 +740,8 @@ pub struct GetFileOutput {
     #[serde(flatten)]
     pub file: FileLinkInfo,
     pub space: String,
-    pub item_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_title: Option<String>,
     pub item_archived: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_url: Option<String>,
@@ -763,7 +766,8 @@ pub struct CreateUploadLinkOutput {
     pub expires_at: DateTime<Utc>,
     pub ttl_secs: u64,
     pub item_id: Uuid,
-    pub item_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_title: Option<String>,
     pub space: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replacing_file: Option<ReplacingFileInfo>,
@@ -784,7 +788,8 @@ pub struct UploadFileOutput {
 pub struct GetSecretOutput {
     pub item_id: Uuid,
     pub space: String,
-    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends_on: Option<DateTime<Utc>>,
     pub version: i32,

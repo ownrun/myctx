@@ -534,7 +534,7 @@ pub fn streamable_http_service(
     sources: Option<Arc<SourcesState>>,
 ) -> Result<StreamableHttpService<LifecontextMcpServer, NeverSessionManager>> {
     let public_host = config.server.public_host()?;
-    let rmcp_origins = config.auth.rmcp_allowed_origins()?;
+    let rmcp_origins = config.server.rmcp_allowed_origins()?;
     let max_body = config.server.mcp_max_request_body_bytes;
 
     let http_config = StreamableHttpServerConfig::default()
@@ -805,46 +805,31 @@ mod tests {
 
     #[tokio::test]
     async fn server_info_exposes_brand_title_and_png_svg_icons() -> anyhow::Result<()> {
-        use base64::Engine as _;
         use secrecy::SecretString;
         use sqlx::postgres::PgPoolOptions;
 
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-        let mut der = [0u8; 48];
-        der[..16].copy_from_slice(&[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ]);
-        der[16..].copy_from_slice(&key.to_bytes());
-        let pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            base64::engine::general_purpose::STANDARD.encode(der)
-        );
         let toml = r#"
 [server]
 public_base_url = "https://ctx.example.com/"
+allow_secrets = true
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write"]
+required_scopes = ["context:read"]
 "#;
-        let secrets = lifecontext_core::config::RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://lifecontext_mcp:pw@127.0.0.1/context".to_string(),
-            ),
-            oauth_signing_key_pem: SecretString::from(pem.clone()),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
-            sources_key: None,
-            sources_key_path: None,
-            store_secrets: Default::default(),
-        };
+        let secrets = lifecontext_core::config::RuntimeSecrets::empty_for_db_url(
+            "postgres://lifecontext_mcp:pw@127.0.0.1/context",
+        );
         let config = Arc::new(Config::from_toml_and_secrets(toml, secrets)?);
         let main_pool =
             PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
@@ -864,19 +849,25 @@ rauthy_internal_url = "http://127.0.0.1:8085"
             blobs.clone(),
             None,
         );
-        // With allow_secrets = true (default) and sources disabled -> 13 tools.
+        // With allow_secrets = true and sources disabled -> 13 tools.
         assert_eq!(server.tool_router.list_all().len(), 13);
 
-        // With allow_secrets = false and sources enabled -> 15 tools; with both enabled -> 17 tools.
+        // With allow_secrets = false (default) and sources enabled -> 15 tools; with both enabled -> 17 tools.
         let toml_no_secrets = format!(
             r#"
 [server]
 public_base_url = "https://ctx.example.com/"
-allow_secrets = false
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write"]
+required_scopes = ["context:read"]
 
 [files]
 blob_dir = "{blob_dir}"
@@ -886,29 +877,18 @@ enabled = true
 "#,
             blob_dir = blob_dir.display()
         );
-        let secrets_with_sources = lifecontext_core::config::RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://lifecontext_mcp:pw@127.0.0.1/context".to_string(),
-            ),
-            oauth_signing_key_pem: SecretString::from(pem),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
-            sources_key: Some(SecretString::from("a5".repeat(32))),
-            sources_key_path: None,
-            store_secrets: Default::default(),
-        };
+        let mut secrets_with_sources = lifecontext_core::config::RuntimeSecrets::empty_for_db_url(
+            "postgres://lifecontext_mcp:pw@127.0.0.1/context",
+        );
+        secrets_with_sources.sources_key = Some(SecretString::from("a5".repeat(32)));
         let cfg_no_secrets = Arc::new(Config::from_toml_and_secrets(
             &toml_no_secrets,
             secrets_with_sources,
         )?);
-        let verified_key = cfg_no_secrets.verify_runtime_prereqs()?;
+        cfg_no_secrets.verify_runtime_prereqs()?;
         let oauth = Arc::new(lifecontext_oauth::OAuthState::new(
             cfg_no_secrets.clone(),
             pools.clone(),
-            verified_key,
         )?);
         let cipher = Arc::new(lifecontext_sources::SourceCipher::new(
             &*cfg_no_secrets

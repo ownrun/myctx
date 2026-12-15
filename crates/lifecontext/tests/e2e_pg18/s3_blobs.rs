@@ -27,8 +27,9 @@ use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use super::harness::{E2eEnv, TEST_OIDC_ISSUER, build_multipart_body};
-use super::mocks::ed25519_pkcs8_pem;
+use super::harness::{
+    E2eEnv, FULL_MCP_SCOPES, TEST_OIDC_ISSUER, build_multipart_body, mint_web_cookie,
+};
 
 /// Live PG 18.7 + `MockS3Server` E2E test for RFC 0006 Phase 1:
 /// - `keys init` bootstrap (uploads `keys/gen-1.age` with `If-None-Match: *`, rejects overwrite)
@@ -122,12 +123,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     // ------------------------------------------------------------------------
     // 2. Seed a pre-existing local `blob:sha256/...` file on an item (for permanent coexistence)
     // ------------------------------------------------------------------------
-    let alice_jwt_local = env.oauth.mint_access_token(
-        env.alice_id,
-        "rauthy-sub-alice",
-        "claude-lifecontext",
-        "lifecontext",
-    )?;
+    let alice_jwt_local = env.alice_jwt()?;
     let (is_err, created_item, _) = env
         .call_tool(
             &alice_jwt_local,
@@ -178,8 +174,6 @@ recipients = ["{pub1}", "{pub_recovery}"]
     // ------------------------------------------------------------------------
     // 3. Verify remote-only S3 config starts with ZERO local `blob_dir`
     // ------------------------------------------------------------------------
-    let broker_key = ed25519_dalek::SigningKey::from_bytes(&[73u8; 32]);
-    let broker_pem = ed25519_pkcs8_pem(&broker_key);
     let build_s3_secrets = |id_secret: &SecretString| {
         let mut store_secrets = HashMap::new();
         store_secrets.insert(
@@ -197,18 +191,9 @@ recipients = ["{pub1}", "{pub_recovery}"]
                 identities_path: None,
             },
         );
-        RuntimeSecrets {
-            db_url: SecretString::from(env.proxy_url.clone()),
-            oauth_signing_key_pem: SecretString::from(broker_pem.clone()),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: HashMap::new(),
-            oidc_client_secret_paths: HashMap::new(),
-            sources_key: None,
-            sources_key_path: None,
-            store_secrets,
-        }
+        let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
+        secrets.store_secrets = store_secrets;
+        secrets
     };
 
     let remote_only_toml = format!(
@@ -217,11 +202,18 @@ recipients = ["{pub1}", "{pub_recovery}"]
 bind_addr = "127.0.0.1:0"
 public_base_url = "http://127.0.0.1:18091"
 
-[auth]
-rauthy_public_issuer = "{TEST_OIDC_ISSUER}"
-rauthy_internal_url = "http://{rauthy_addr}"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai"]
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "{TEST_OIDC_ISSUER}"
+internal_url = "http://{rauthy_addr}"
+forward_public_host = true
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write", "sources:read", "sources:write"]
+required_scopes = ["context:read"]
 
 [files]
 default_store = "myb2"
@@ -254,7 +246,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     );
     let remote_only_cfg =
         Config::from_toml_and_secrets(&remote_only_toml, build_s3_secrets(&id1_raw))?;
-    let _ = remote_only_cfg.verify_runtime_prereqs()?;
+    remote_only_cfg.verify_runtime_prereqs()?;
     let remote_only_reg = StoreRegistry::open_from_config(&remote_only_cfg).await?;
     assert!(remote_only_reg.local_store().is_none());
     assert!(remote_only_reg.s3_store(&store_name).is_some());
@@ -276,16 +268,18 @@ db_max_connections = 8
 db_file_pool_connections = 2
 allow_secrets = true
 
-[auth]
-rauthy_public_issuer = "{TEST_OIDC_ISSUER}"
-rauthy_internal_url = "http://{rauthy_addr}"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai"]
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "{TEST_OIDC_ISSUER}"
+internal_url = "http://{rauthy_addr}"
+forward_public_host = true
+client_id = "lifecontext-console"
 
-[[auth.clients]]
-client_id = "claude-lifecontext"
-actor = "claude-mcp"
-redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write", "sources:read", "sources:write"]
+required_scopes = ["context:read"]
 
 [files]
 default_store = "myb2"
@@ -337,7 +331,7 @@ recipients = [{recipients_toml}]
     let dual_toml_v1 = make_dual_store_toml(&format!("\"{pub1}\", \"{pub_recovery}\""));
     let mut s3_config_mut =
         Config::from_toml_and_secrets(&dual_toml_v1, build_s3_secrets(&id1_raw))?;
-    let _ = s3_config_mut.verify_runtime_prereqs()?;
+    s3_config_mut.verify_runtime_prereqs()?;
     let registry = Arc::new(StoreRegistry::open_from_config(&s3_config_mut).await?);
     assert!(
         s3_config_mut
@@ -357,11 +351,7 @@ recipients = [{recipients_toml}]
     let blobs: Arc<dyn BlobStore> = registry.clone();
     let caps: Arc<dyn CapabilityStore> =
         Arc::new(InMemoryCapabilityStore::from_config(&s3_config.files));
-    let s3_oauth = Arc::new(OAuthState::new(
-        s3_config.clone(),
-        env.pools.clone(),
-        broker_key,
-    )?);
+    let s3_oauth = Arc::new(OAuthState::new(s3_config.clone(), env.pools.clone())?);
     let s3_files = Arc::new(FilesState::new(
         s3_config.clone(),
         env.pools.clone(),
@@ -381,14 +371,18 @@ recipients = [{recipients_toml}]
         let _ = axum::serve(s3_listener, s3_app).await;
     });
 
-    let alice_jwt = s3_oauth.mint_access_token(
-        env.alice_id,
+    let alice_jwt = env.rauthy.sign_access_token(
+        &format!("{s3_base_url}/mcp"),
         "rauthy-sub-alice",
-        "claude-lifecontext",
-        "lifecontext",
+        FULL_MCP_SCOPES,
     )?;
-    let alice_web_tok = s3_oauth.mint_web_session_token(env.alice_id, "rauthy-sub-alice")?;
-    let alice_cookie = format!("lc_session={alice_web_tok}");
+    let alice_cookie = mint_web_cookie(
+        &env.pools,
+        env.alice_id,
+        TEST_OIDC_ISSUER,
+        "rauthy-sub-alice",
+    )
+    .await?;
 
     let mcp_call_s3 = |name: &'static str, args: Value| {
         let http = env.http.clone();

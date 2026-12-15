@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
@@ -1884,6 +1885,204 @@ impl FromStr for BlobId {
     }
 }
 
+// ============================================================================
+// Scoped Authorization Lattice (RFC 0007; --no-default-features safe)
+// ============================================================================
+
+/// Canonical OAuth / RLS capability scopes enforced across Rust handlers and PostgreSQL 18
+/// `AS RESTRICTIVE` policies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum AuthScope {
+    #[serde(rename = "context:read")]
+    ContextRead,
+    #[serde(rename = "context:write")]
+    ContextWrite,
+    #[serde(rename = "sharing:write")]
+    SharingWrite,
+    #[serde(rename = "vault:read")]
+    VaultRead,
+    #[serde(rename = "vault:write")]
+    VaultWrite,
+    #[serde(rename = "sources:read")]
+    SourcesRead,
+    #[serde(rename = "sources:write")]
+    SourcesWrite,
+    /// Internal-only scope minted exclusively for authenticated Web Console BFF sessions.
+    /// NEVER accepted from external OAuth 2.1 JWTs or TOML `external_as` scope lists.
+    #[serde(rename = "console:full")]
+    ConsoleFull,
+}
+
+impl AuthScope {
+    /// Canonical lowercase scope string.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ContextRead => "context:read",
+            Self::ContextWrite => "context:write",
+            Self::SharingWrite => "sharing:write",
+            Self::VaultRead => "vault:read",
+            Self::VaultWrite => "vault:write",
+            Self::SourcesRead => "sources:read",
+            Self::SourcesWrite => "sources:write",
+            Self::ConsoleFull => "console:full",
+        }
+    }
+
+    /// Parse a canonical external OAuth 2.1 scope token. NEVER accepts `"console:full"`.
+    pub fn parse_external(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "context:read" => Some(Self::ContextRead),
+            "context:write" => Some(Self::ContextWrite),
+            "sharing:write" => Some(Self::SharingWrite),
+            "vault:read" => Some(Self::VaultRead),
+            "vault:write" => Some(Self::VaultWrite),
+            "sources:read" => Some(Self::SourcesRead),
+            "sources:write" => Some(Self::SourcesWrite),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` for standard OIDC / OAuth protocol scopes permitted in `external_as`
+    /// metadata alongside canonical `AuthScope` values.
+    pub fn is_oidc_protocol_scope(raw: &str) -> bool {
+        matches!(
+            raw.trim(),
+            "openid" | "profile" | "email" | "groups" | "offline_access"
+        )
+    }
+}
+
+impl fmt::Display for AuthScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Validation failure when constructing an `EffectiveScopes` set.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidScopeCombination {
+    #[error("console:full is an internal-only scope and cannot be requested externally")]
+    InternalScopeForbidden,
+    #[error("scope {write_scope:?} requires {read_scope:?}")]
+    WriteRequiresRead {
+        write_scope: &'static str,
+        read_scope: &'static str,
+    },
+}
+
+/// Validated, canonical set of active scopes enforcing the write-requires-read lattice
+/// (`context:write -> context:read`, `sharing:write -> context:read`,
+/// `vault:write -> vault:read`, `sources:write -> sources:read`, with `context:*` and
+/// `vault:*` remaining strictly independent).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EffectiveScopes(BTreeSet<AuthScope>);
+
+impl EffectiveScopes {
+    /// Full internal scope set for authenticated Web Console BFF sessions (`{ console:full }`).
+    pub fn console_full() -> Self {
+        let mut set = BTreeSet::new();
+        set.insert(AuthScope::ConsoleFull);
+        Self(set)
+    }
+
+    /// Construct and validate a scope set from any iterable of `AuthScope` values.
+    pub fn from_scopes(
+        iter: impl IntoIterator<Item = AuthScope>,
+    ) -> Result<Self, InvalidScopeCombination> {
+        let set: BTreeSet<AuthScope> = iter.into_iter().collect();
+        if set.contains(&AuthScope::ConsoleFull) {
+            return Ok(Self::console_full());
+        }
+        Self::validate_lattice(&set)?;
+        Ok(Self(set))
+    }
+
+    /// Parse a whitespace-delimited external OAuth 2.1 `scope` string.
+    /// Rejects `"console:full"` and bare write-only scope combinations; ignores standard OIDC
+    /// protocol scopes (`openid`, `profile`, `email`, `groups`, `offline_access`) and unknown
+    /// non-internal vendor scopes.
+    pub fn from_external_scope_str(scope_str: &str) -> Result<Self, InvalidScopeCombination> {
+        let mut set = BTreeSet::new();
+        for tok in scope_str.split_ascii_whitespace() {
+            if tok == AuthScope::ConsoleFull.as_str() {
+                return Err(InvalidScopeCombination::InternalScopeForbidden);
+            }
+            if let Some(scope) = AuthScope::parse_external(tok) {
+                set.insert(scope);
+            }
+        }
+        Self::validate_lattice(&set)?;
+        Ok(Self(set))
+    }
+
+    fn validate_lattice(set: &BTreeSet<AuthScope>) -> Result<(), InvalidScopeCombination> {
+        for (write_scope, read_scope) in [
+            (AuthScope::ContextWrite, AuthScope::ContextRead),
+            (AuthScope::SharingWrite, AuthScope::ContextRead),
+            (AuthScope::VaultWrite, AuthScope::VaultRead),
+            (AuthScope::SourcesWrite, AuthScope::SourcesRead),
+        ] {
+            if set.contains(&write_scope) && !set.contains(&read_scope) {
+                return Err(InvalidScopeCombination::WriteRequiresRead {
+                    write_scope: write_scope.as_str(),
+                    read_scope: read_scope.as_str(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns `true` when no scopes are held.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns `true` when this scope set grants `scope` (`console:full` grants all scopes).
+    pub fn has(&self, scope: AuthScope) -> bool {
+        self.0.contains(&AuthScope::ConsoleFull) || self.0.contains(&scope)
+    }
+
+    /// Returns `true` when this scope set is an internal Console BFF session (`console:full`).
+    pub fn is_console_full(&self) -> bool {
+        self.0.contains(&AuthScope::ConsoleFull)
+    }
+
+    /// Returns `true` when database transactions need `lifecontext_vault` (`vault:read`,
+    /// `vault:write`, or `console:full`).
+    pub fn needs_vault_role(&self) -> bool {
+        self.0.contains(&AuthScope::ConsoleFull)
+            || self.0.contains(&AuthScope::VaultRead)
+            || self.0.contains(&AuthScope::VaultWrite)
+    }
+
+    /// Alias for `needs_vault_role()` checking whether scopes intersect vault capabilities.
+    pub fn intersects_vault(&self) -> bool {
+        self.needs_vault_role()
+    }
+
+    /// Comma-separated GUC value written into `lifecontext.scopes`.
+    pub fn to_guc_value(&self) -> String {
+        let mut out = String::new();
+        for (idx, scope) in self.0.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str(scope.as_str());
+        }
+        out
+    }
+
+    /// Canonical sorted list of scope strings (for `orient` and API responses).
+    pub fn to_strings(&self) -> Vec<String> {
+        self.0.iter().map(|s| s.as_str().to_string()).collect()
+    }
+
+    /// Iterate over canonical active scopes in sorted order.
+    pub fn iter(&self) -> impl Iterator<Item = AuthScope> + '_ {
+        self.0.iter().copied()
+    }
+}
+
 impl TryFrom<Uuid> for BlobId {
     type Error = BlobIdError;
 
@@ -2841,6 +3040,8 @@ pub enum ValidationError {
     GenerationCommitment(#[from] GenerationCommitmentError),
     #[error(transparent)]
     AgeRecipient(#[from] AgeRecipientError),
+    #[error(transparent)]
+    Scope(#[from] InvalidScopeCombination),
 }
 
 // ============================================================================
@@ -4200,6 +4401,78 @@ mod tests {
             AgeRecipient::try_new(&bad_len_pq),
             Err(AgeRecipientError::InvalidRecipient)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
+    -> Result<(), InvalidScopeCombination> {
+        // External parsing accepts canonical scopes and ignores OIDC protocol scopes.
+        let ctx_rw = EffectiveScopes::from_external_scope_str(
+            "openid profile email groups context:read context:write offline_access",
+        )?;
+        assert!(ctx_rw.has(AuthScope::ContextRead));
+        assert!(ctx_rw.has(AuthScope::ContextWrite));
+        assert!(!ctx_rw.has(AuthScope::VaultRead));
+        assert!(!ctx_rw.needs_vault_role());
+        assert!(!ctx_rw.intersects_vault());
+        assert_eq!(ctx_rw.to_guc_value(), "context:read,context:write");
+        assert_eq!(ctx_rw.to_strings(), vec!["context:read", "context:write"]);
+
+        // Vault-only scope is independent from context:* and selects lifecontext_vault.
+        let vault_ro = EffectiveScopes::from_external_scope_str("vault:read")?;
+        assert!(vault_ro.has(AuthScope::VaultRead));
+        assert!(!vault_ro.has(AuthScope::ContextRead));
+        assert!(vault_ro.needs_vault_role());
+        assert!(vault_ro.intersects_vault());
+        assert_eq!(vault_ro.to_guc_value(), "vault:read");
+
+        // ConsoleFull grants all scopes and vault role, but can NEVER be parsed externally.
+        let full = EffectiveScopes::console_full();
+        assert!(full.is_console_full());
+        assert!(full.has(AuthScope::ContextRead));
+        assert!(full.has(AuthScope::SharingWrite));
+        assert!(full.has(AuthScope::VaultWrite));
+        assert!(full.has(AuthScope::SourcesWrite));
+        assert!(full.needs_vault_role());
+        assert_eq!(full.to_guc_value(), "console:full");
+        assert!(AuthScope::parse_external("console:full").is_none());
+        assert_eq!(
+            EffectiveScopes::from_external_scope_str("context:read console:full"),
+            Err(InvalidScopeCombination::InternalScopeForbidden)
+        );
+
+        // Bare write-only combinations MUST be rejected.
+        for (raw, write_scope, read_scope) in [
+            ("context:write", "context:write", "context:read"),
+            ("sharing:write", "sharing:write", "context:read"),
+            ("vault:write", "vault:write", "vault:read"),
+            ("sources:write", "sources:write", "sources:read"),
+            ("context:read vault:write", "vault:write", "vault:read"),
+        ] {
+            assert_eq!(
+                EffectiveScopes::from_external_scope_str(raw),
+                Err(InvalidScopeCombination::WriteRequiresRead {
+                    write_scope,
+                    read_scope
+                }),
+                "raw={raw}"
+            );
+        }
+
+        // Valid write+read combinations succeed.
+        let all_ext = EffectiveScopes::from_scopes([
+            AuthScope::ContextRead,
+            AuthScope::ContextWrite,
+            AuthScope::SharingWrite,
+            AuthScope::VaultRead,
+            AuthScope::VaultWrite,
+            AuthScope::SourcesRead,
+            AuthScope::SourcesWrite,
+        ])?;
+        assert!(all_ext.needs_vault_role());
+        assert!(!all_ext.is_console_full());
+        assert_eq!(all_ext.to_strings().len(), 7);
         Ok(())
     }
 }

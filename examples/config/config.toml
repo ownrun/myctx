@@ -1,33 +1,51 @@
 # Configuration for `lifecontext` (`/etc/lifecontext/config.toml`).
 #
-# Built-in defaults cover Claude, Codex, ChatGPT, Grok, Gemini, Cursor, and Antigravity
-# via OAuth 2.1 DCR, standard OIDC scopes (`openid profile email`), and `/var/lib/lifecontext/blobs`.
-#
+# External MCP-capable OAuth 2.1 Authorization Server + OIDC IdP mode (RFC 9728).
 # Secrets NEVER live in TOML. Pass runtime env vars (inline or `*_FILE`):
 #   LIFECONTEXT_DB_URL=postgresql:///context?host=/run/postgresql   # or LIFECONTEXT_DB_URL_FILE=...
-#   LIFECONTEXT_OIDC_CLIENT_SECRET_FILE=/etc/lifecontext/oidc_secret # confidential OIDC clients only
-#   LIFECONTEXT_SOURCES_KEY_FILE=/etc/lifecontext/sources_key        # only when [sources] enabled = true
+#   LIFECONTEXT_SOURCES_KEY_FILE=/etc/lifecontext/sources_key       # only when [sources] enabled = true
 #   RUST_LOG=info,lifecontext=info,sqlx=warn
 
 [server]
-bind_addr = "127.0.0.1:8090"         # use "0.0.0.0:8090" inside Docker
+bind_addr = "127.0.0.1:8090"         # use "0.0.0.0:8090" inside Docker / Podman
 public_base_url = "https://ctx.example.com"
-state_dir = "/var/lib/lifecontext"   # stores auto-generated 0600 oauth_ed25519.pem
-# allow_secrets = true
+allow_secrets = false                # set true to enable vault.secrets (get_secret / set_secret)
 
-[auth.oidc]
-# Any OIDC provider supporting Discovery, PKCE S256, and EdDSA/ES256/RS256.
-# For multiple providers, replace [auth.oidc] with [[auth.oidc.providers]] entries.
-issuer = "https://id.example.com"
-client_id = "lifecontext-mcp"
-display_name = "SSO"
+[server.origins]
+base = "bundled"                     # "bundled" | "none"
+additional = []                      # extra HTTPS origins allowed for browser MCP clients
+
+[auth.provider]
+# For multiple providers, replace [auth.provider] with [[auth.providers]] entries.
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lifecontext-console"
+client_auth = "none"                 # "none" (PKCE S256) | "client_secret_basic" | "client_secret_post"
+# client_secret_env = "LIFECONTEXT_RAUTHY_SECRET"  # required when client_auth != "none"
+scopes = ["openid", "profile", "email", "groups"]
+registration = "group"               # "invite_only" (default) | "group" | "anyone"
+groups_claim = "groups"              # dot-path supported (e.g. "realm_access.roles")
+allowed_groups = ["lifecontext"]     # required non-empty when registration = "group"
+backchannel_logout = false           # set true to mount POST /oauth/backchannel-logout/{provider_id}
+rp_initiated_logout = false          # set true to return IdP end_session_endpoint on Console logout
 # internal_url = "http://127.0.0.1:8085"   # optional loopback/mesh IdP URL
-# forward_public_host = false              # set true for Rauthy PROXY_MODE=true
-# auto_provision = false                   # optional JIT signup (never creates admins)
-# allowed_email_domains = ["example.com"]
+# forward_public_host = false              # set true for Rauthy proxy_mode = true
 
-[admin]
-web_ui_enabled = true                # enables Settings -> People; set false for CLI-only admin
+[auth.external_as]
+provider = "rauthy"                  # optional when a single provider is configured
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
+required_scopes = ["context:read"]   # initial 401 WWW-Authenticate scopes (keep vault:* opt-in)
+# introspect = false                 # optional RFC 7662 token introspection
+# introspection_url = "https://auth.example.com/auth/v1/oidc/introspect"
+# introspection_client_id = "lifecontext-rs"
+# introspection_client_secret_env = "LIFECONTEXT_INTROSPECT_SECRET"
+
+[auth.sessions]
+idle_ttl_secs = 604800               # 7d sliding idle expiry
+absolute_ttl_secs = 2592000          # 30d absolute session expiry
+eligibility_recheck_ttl_secs = 86400 # 24h group eligibility recheck interval
+fresh_auth_ttl_secs = 600            # 10m fresh-auth window for sensitive Account actions
 
 # [files]
 # blob_dir = "/var/lib/lifecontext/blobs"

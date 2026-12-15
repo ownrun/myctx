@@ -29,10 +29,10 @@ BEGIN
   PERFORM context.grant_static_roles();
 END $$;
 
-INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+INSERT INTO context.users (username, display_name, enabled)
 VALUES
-  ('smoke_alice', 'Alice', TRUE, FALSE, TRUE),
-  ('smoke_bob',   'Bob',   TRUE, FALSE, TRUE);
+  ('smoke_alice', 'Alice', TRUE),
+  ('smoke_bob',   'Bob',   TRUE);
 
 INSERT INTO context.circles (name, description, auto_co_own, created_by)
 VALUES ('family_test', 'Smoke test joint circle', TRUE, 'smoke_alice')
@@ -67,6 +67,7 @@ BEGIN
   -- 1. Act as smoke_alice
   SET LOCAL ROLE lifecontext_vault;
   PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('lifecontext.actor', 'smoke-test-alice', true);
   PERFORM pg_catalog.set_config('lifecontext.reason', 'initial seed', true);
 

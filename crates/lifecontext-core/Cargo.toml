@@ -12,7 +12,6 @@ runtime = [
   "dep:axum",
   "dep:base64",
   "dep:chrono",
-  "dep:ed25519-dalek",
   "dep:rand",
   "dep:secrecy",
   "dep:serde_json",
@@ -29,7 +28,6 @@ anyhow = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
-ed25519-dalek = { workspace = true, optional = true }
 nutype = { workspace = true }
 rand = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }

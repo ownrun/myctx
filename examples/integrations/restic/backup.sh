@@ -13,8 +13,6 @@
 # IMPORTANT:
 #   - NEVER run this script concurrently with `lifecontext gc-blobs` (set MAINT_LOCK_FILE to a
 #     lock path shared with your `gc-blobs` timer, or keep schedules strictly non-overlapping).
-#   - Do NOT back up `oauth_ed25519.pem` inside Postgres; if omitted from restore, `serve`
-#     auto-generates a fresh key on boot (users simply sign in once to refresh tokens).
 #   - CRITICAL: Keep `sources_key` and hybrid PQ `age` private identities (including your offline
 #     break-glass recovery key) backed up in a separate secret store outside Postgres and S3.
 #
@@ -25,7 +23,7 @@
 #   PGDATABASE              Default: context
 #   BACKUP_STAGING_DIR      Default: /var/backups/lifecontext
 #   BLOB_DIR                Default: /var/lib/lifecontext/blobs
-#   CONFIG_FILE             Default: /etc/lifecontext/config.toml (deprecated alias: MCP_CONFIG_FILE)
+#   CONFIG_FILE             Default: /etc/lifecontext/config.toml
 #   MAINT_LOCK_FILE         Optional flock path shared with `lifecontext gc-blobs`
 #
 # Optional encrypted S3 store staging (requires `rclone` with credentials passed via env vars,
@@ -43,7 +41,7 @@ umask 0077
 PGDATABASE="${PGDATABASE:-context}"
 BACKUP_STAGING_DIR="${BACKUP_STAGING_DIR:-/var/backups/lifecontext}"
 BLOB_DIR="${BLOB_DIR:-/var/lib/lifecontext/blobs}"
-CONFIG_FILE="${CONFIG_FILE:-${MCP_CONFIG_FILE:-/etc/lifecontext/config.toml}}"
+CONFIG_FILE="${CONFIG_FILE:-/etc/lifecontext/config.toml}"
 MAINT_LOCK_FILE="${MAINT_LOCK_FILE:-}"
 S3_BACKUP_REMOTE="${S3_BACKUP_REMOTE:-}"
 S3_STAGE_DIR="${S3_STAGE_DIR:-${BACKUP_STAGING_DIR}/s3-stage}"

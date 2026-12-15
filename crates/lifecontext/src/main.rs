@@ -14,17 +14,15 @@ use lifecontext::blobs_cli::{
     run_keys_rotate_gen_reencrypt, run_recover_blob_from_s3, run_recover_blob_offline,
     run_verify_blobs,
 };
-use lifecontext::config::{
-    Config, DbRole, RuntimeSecrets, normalize_database_url, resolve_config_path,
-};
+use lifecontext::config::{Config, DbRole, RuntimeSecrets, resolve_config_path};
 use lifecontext::db::DbPools;
-use lifecontext::doctor::run_doctor;
+use lifecontext::doctor::{format_zero_users_hint, run_doctor};
 use lifecontext::files::{
     DEFAULT_MIGRATE_CONCURRENCY, FilesState, GcBlobsOptions, InMemoryCapabilityStore,
     MigrateBlobsOptions, MultipartUploadService, ParsedIdentities, S3BlobStore, S3Client,
     StoreRegistry, run_gc_blobs_with_options, run_migrate_blobs, run_s3_provider_qualification,
 };
-use lifecontext::oauth::{OAuthState, revoke_all_tokens, revoke_user_tokens};
+use lifecontext::oauth::OAuthState;
 use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::sources::store::{
     create_source_with_limit, list_user_sources, update_source_tx, validate_source_name,
@@ -36,18 +34,15 @@ use lifecontext::sources::{
 };
 use lifecontext::types::{BlobStore, CapabilityStore};
 use lifecontext::validated::{BlobId, S3Prefix, StoreId, StoreName, UserId};
-use lifecontext::{BootstrapArgs, DatabaseUrlArg, RevertArgs, UsersArgs};
+use lifecontext::{DatabaseUrlArg, OwnershipArgs, RevertArgs, UsersArgs};
 use secrecy::SecretString;
-use sqlx::Row as _;
-use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
     name = "lifecontext",
-    about = "Personal & family context vault server, OAuth 2.1 broker, Web Console, and PostgreSQL administration CLI"
+    about = "Personal & family context vault server, external-AS RFC 9728 resource server, Web Console, and PostgreSQL administration CLI"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -56,7 +51,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start the HTTP MCP server, OAuth 2.1 broker, and file gateway
+    /// Start the HTTP MCP resource server, Web Console BFF, and file gateway
     Serve,
     /// Apply all pending sqlx migrations (must run as DB owner `context`)
     Migrate(DatabaseUrlArg),
@@ -68,25 +63,23 @@ enum Command {
     Status(DatabaseUrlArg),
     /// Verify database connection, schema objects, and static 4-role setup
     Check(DatabaseUrlArg),
-    /// Create the initial admin user and print a one-time /invite/<token> URL (must run as `context`)
-    Bootstrap(BootstrapArgs),
-    /// Manage SQL user accounts, invites, and session revocations (must run as `context`)
+    /// Manage SQL user accounts, identities, invites, merges, and session revocations (must run as `context`)
     Users(UsersArgs),
+    /// Inspect and transfer circle/item ownership and locate orphaned resources (must run as `context`)
+    Ownership(OwnershipArgs),
     /// Reap unreferenced orphan blobs across local and S3 stores (must run as DB owner `context`)
     GcBlobs(GcBlobsArgs),
     /// Copy blobs between configured stores (`local`, S3) without deleting source blobs (must run as `context`)
     MigrateBlobs(MigrateBlobsArgs),
     /// Run S3 provider qualification probes (conditional CAS, Range+If-Match, multipart, ListV2, DeleteObjects)
     S3Qualify(S3QualifyArgs),
-    /// Bump tokens_valid_after and revoke active OAuth 2.1 refresh tokens
-    Revoke(RevokeArgs),
     /// Probe local /healthz endpoint (for distroless container healthchecks)
     Healthcheck {
         /// Local server bind address to probe (defaults to LIFECONTEXT_BIND_ADDR or config bind_addr)
         #[arg(long, env = "LIFECONTEXT_BIND_ADDR")]
         addr: Option<SocketAddr>,
     },
-    /// Run 5-point startup diagnostics (config, Postgres RLS, blob stores, OIDC JWKS, OAuth broker)
+    /// Run 5-point startup diagnostics (config, Postgres RLS, blob stores, OIDC JWKS, external AS)
     Doctor,
     /// Manage encrypted S3 store generation keys (`init`, `rewrap`, `rotate-gen`, `drain-uploads`)
     Keys(KeysArgs),
@@ -379,17 +372,6 @@ struct SyncSourcesArgs {
     source: Option<uuid::Uuid>,
 }
 
-#[derive(Args)]
-#[group(required = true, multiple = false)]
-struct RevokeArgs {
-    /// PostgreSQL user role name whose refresh tokens should be revoked (e.g. `alice`)
-    #[arg(long)]
-    user: Option<String>,
-    /// Revoke all active refresh tokens across every user
-    #[arg(long)]
-    all: bool,
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     let _ = dotenvy::dotenv();
@@ -432,12 +414,11 @@ async fn main() -> Result<()> {
             pool.close().await;
             res
         }
-        Command::Bootstrap(args) => lifecontext::run_bootstrap_cmd(args, None).await,
         Command::Users(args) => lifecontext::run_users_cmd(args, None).await,
+        Command::Ownership(args) => lifecontext::run_ownership_cmd(args, None).await,
         Command::GcBlobs(args) => cmd_gc_blobs(args).await,
         Command::MigrateBlobs(args) => cmd_migrate_blobs(args).await,
         Command::S3Qualify(args) => cmd_s3_qualify(args).await,
-        Command::Revoke(args) => cmd_revoke(args).await,
         Command::Healthcheck { addr } => cmd_healthcheck(addr).await,
         Command::Doctor => cmd_doctor().await,
         Command::Keys(args) => cmd_keys(args).await,
@@ -471,8 +452,8 @@ fn init_tracing() {
 async fn cmd_serve() -> Result<()> {
     init_tracing();
 
-    let mut config = Config::load_from_env_with_keygen(true)?;
-    let signing_key = config.verify_runtime_prereqs()?;
+    let mut config = Config::load_from_env()?;
+    config.verify_runtime_prereqs()?;
     let pools = DbPools::connect(&config).await?;
     let enabled_users = pools.boot_self_check().await?;
     if config.sources.enabled {
@@ -486,16 +467,14 @@ async fn cmd_serve() -> Result<()> {
     let config = Arc::new(config);
     let caps: Arc<dyn CapabilityStore> =
         Arc::new(InMemoryCapabilityStore::from_config(&config.files));
-    let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone(), signing_key)?);
-    // Bind '__legacy__' issuer rows ONLY after OIDC Discovery validates the sole configured issuer.
-    oauth.enable_legacy_issuer_binding();
+    let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
     for (provider_id, issuer, res) in oauth.discover_all_oidc_providers().await {
         if let Err(err) = res {
             tracing::warn!(
                 provider_id = %provider_id,
                 error = format!("{err:#}"),
                 issuer = %issuer,
-                "OIDC Discovery unavailable at startup; will retry on first login"
+                "OIDC Discovery unavailable at startup; will retry on first request"
             );
         }
     }
@@ -517,6 +496,11 @@ async fn cmd_serve() -> Result<()> {
     ));
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let auth_prune_handle = tokio::spawn(run_auth_prune_loop(
+        oauth.clone(),
+        Duration::from_secs(3600),
+        shutdown_rx.clone(),
+    ));
     let sweeper_handle = tokio::spawn(
         multipart
             .clone()
@@ -575,9 +559,15 @@ async fn cmd_serve() -> Result<()> {
         .await
         .with_context(|| format!("failed to bind TCP listener on {bind_addr}"))?;
 
+    if enabled_users.is_empty() {
+        tracing::info!(hint = %format_zero_users_hint(&config), "starting with zero registered users");
+    }
+
     tracing::info!(
         bind_addr = %bind_addr,
         public_base_url = %config.server.public_base_url_trimmed(),
+        external_as_issuer = %config.auth.external_as.issuer,
+        allow_secrets = config.server.allow_secrets,
         enabled_users = enabled_users.len(),
         sources_enabled = config.sources.enabled,
         "lifecontext listening"
@@ -589,6 +579,7 @@ async fn cmd_serve() -> Result<()> {
         .context("HTTP server exited with error")?;
 
     let _ = shutdown_tx.send(true);
+    let _ = auth_prune_handle.await;
     let _ = sweeper_handle.await;
     if let Some(handle) = sync_handle {
         let _ = handle.await;
@@ -597,6 +588,46 @@ async fn cmd_serve() -> Result<()> {
     tracing::info!("draining database pools");
     pools.close().await;
     Ok(())
+}
+
+async fn run_auth_prune_loop(
+    oauth: Arc<OAuthState>,
+    interval: Duration,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            _ = ticker.tick() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+                match oauth.run_prune_expired_auth_rows().await {
+                    Ok(counts) if counts.total() > 0 => {
+                        tracing::info!(
+                            web_sessions = counts.web_sessions,
+                            auth_transactions = counts.auth_transactions,
+                            logout_token_jtis = counts.logout_token_jtis,
+                            "pruned expired auth rows"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "hourly expired auth row prune completed with errors"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn cmd_gc_blobs(args: GcBlobsArgs) -> Result<()> {
@@ -618,7 +649,7 @@ async fn cmd_gc_blobs(args: GcBlobsArgs) -> Result<()> {
         None => None,
     };
 
-    // Identity-free least-privilege config load: zero OAuth signing key and zero age identities.
+    // Identity-free least-privilege config load: zero age identities required.
     let config = Config::load_for_blobs_cli(&url, false, store_filter.as_ref())?;
     let opts = GcBlobsOptions {
         all_stores: store_filter.is_none(),
@@ -713,130 +744,6 @@ async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
         }))?
     );
     Ok(())
-}
-
-async fn cmd_revoke(args: RevokeArgs) -> Result<()> {
-    let db_url = resolve_db_url_for_cli()?;
-    let pool = PgPoolOptions::new()
-        .max_connections(2)
-        .acquire_timeout(Duration::from_secs(5))
-        .connect(&db_url)
-        .await
-        .context("failed to connect to PostgreSQL for revoke")?;
-
-    let current_usr: String = sqlx::query_scalar("SELECT current_user::text")
-        .fetch_one(&pool)
-        .await
-        .context("failed querying current_user for revoke")?;
-
-    let (users_updated, revoked) = if current_usr == "context" || current_usr == "postgres" {
-        let target_username = if args.all {
-            None
-        } else if let Some(ref raw_user) = args.user {
-            if let Ok(uid) = UserId::parse(raw_user) {
-                let resolved: Option<String> =
-                    sqlx::query_scalar("SELECT username FROM context.users WHERE id = $1")
-                        .bind(uid.as_uuid())
-                        .fetch_optional(&pool)
-                        .await
-                        .context("failed resolving user UUID in context.users")?;
-                let Some(username) = resolved else {
-                    bail!("user {:?} not found", uid.to_string());
-                };
-                Some(DbRole::parse(&username)?)
-            } else {
-                Some(DbRole::parse(raw_user)?)
-            }
-        } else {
-            bail!("either --user <username|uuid> or --all must be specified");
-        };
-        let outcome =
-            lifecontext::revoke_user_sessions(&pool, target_username.as_ref().map(DbRole::as_str))
-                .await?;
-        (outcome.users_updated, outcome.refresh_tokens_revoked)
-    } else if args.all {
-        let enabled_user_ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT user_id FROM mcp.users_ro WHERE enabled = TRUE ORDER BY username ASC",
-        )
-        .fetch_all(&pool)
-        .await
-        .context("failed reading enabled users from mcp.users_ro")?;
-
-        let mut total_revoked = 0u64;
-        for raw_uid in &enabled_user_ids {
-            let user_id =
-                UserId::from_non_nil(*raw_uid).context("invalid/nil user_id in mcp.users_ro")?;
-            total_revoked =
-                total_revoked.saturating_add(revoke_sessions_via_proxy_rpc(&pool, user_id).await?);
-        }
-        // Also sweep any remaining refresh tokens (e.g. for disabled users).
-        total_revoked = total_revoked.saturating_add(revoke_all_tokens(&pool).await?);
-        (enabled_user_ids.len() as u64, total_revoked)
-    } else if let Some(raw_user) = args.user {
-        let row = if let Ok(uid) = UserId::parse(&raw_user) {
-            sqlx::query("SELECT user_id, enabled FROM mcp.users_ro WHERE user_id = $1")
-                .bind(uid.as_uuid())
-                .fetch_optional(&pool)
-                .await
-                .context("failed checking user UUID in mcp.users_ro")?
-        } else {
-            let role = DbRole::parse(&raw_user)?;
-            sqlx::query("SELECT user_id, enabled FROM mcp.users_ro WHERE username = $1")
-                .bind(role.as_str())
-                .fetch_optional(&pool)
-                .await
-                .context("failed checking user in mcp.users_ro")?
-        };
-
-        let Some(row) = row else {
-            bail!("user {:?} not found", raw_user.trim());
-        };
-        let raw_uid: Uuid = row.get("user_id");
-        let user_id =
-            UserId::from_non_nil(raw_uid).context("invalid/nil user_id in mcp.users_ro")?;
-        let is_enabled: bool = row.get("enabled");
-
-        let mut revoked_cnt = 0u64;
-        let users_cnt = if is_enabled {
-            revoked_cnt =
-                revoked_cnt.saturating_add(revoke_sessions_via_proxy_rpc(&pool, user_id).await?);
-            1
-        } else {
-            0
-        };
-        revoked_cnt = revoked_cnt.saturating_add(revoke_user_tokens(&pool, user_id).await?);
-        (users_cnt, revoked_cnt)
-    } else {
-        bail!("either --user <username|uuid> or --all must be specified");
-    };
-
-    pool.close().await;
-    println!(
-        "Invalidated sessions for {users_updated} user(s) and revoked {revoked} active refresh token(s)."
-    );
-    Ok(())
-}
-
-async fn revoke_sessions_via_proxy_rpc(pool: &sqlx::PgPool, user_id: UserId) -> Result<u64> {
-    let mut tx = pool.begin().await?;
-    sqlx::query(
-        "SELECT
-           pg_catalog.set_config('role', 'lifecontext_user', true),
-           pg_catalog.set_config('lifecontext.user_id', $1, true),
-           pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
-           pg_catalog.set_config('lifecontext.actor', 'lifecontext-cli', true),
-           pg_catalog.set_config('lifecontext.reason', 'CLI revoke', true)",
-    )
-    .bind(user_id.to_string())
-    .execute(&mut *tx)
-    .await?;
-
-    let revoked: i64 = sqlx::query_scalar("SELECT context.revoke_user_sessions($1)")
-        .bind(user_id.as_uuid())
-        .fetch_one(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(revoked.max(0) as u64)
 }
 
 async fn cmd_healthcheck(addr: Option<SocketAddr>) -> Result<()> {
@@ -1225,7 +1132,7 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
         .secrets
         .parse_sources_key()?
         .context("sync-sources requires LIFECONTEXT_SOURCES_KEY_FILE or LIFECONTEXT_SOURCES_KEY")?;
-    let _ = config.verify_runtime_prereqs()?;
+    config.verify_runtime_prereqs()?;
     let pools = DbPools::connect(&config).await?;
     let _enabled_users = pools.boot_self_check().await?;
     pools.verify_ingest_schema().await?;
@@ -1343,7 +1250,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     let key = config.secrets.parse_sources_key()?.context(
         "upsert-source requires LIFECONTEXT_SOURCES_KEY_FILE or LIFECONTEXT_SOURCES_KEY",
     )?;
-    let _ = config.verify_runtime_prereqs()?;
+    config.verify_runtime_prereqs()?;
     let pools = DbPools::connect(&config).await?;
     let enabled_users = pools.boot_self_check().await?;
     pools.verify_ingest_schema().await?;
@@ -1418,7 +1325,6 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
                 prev.kind.as_str()
             );
         };
-        // Preserve existing sender_rules / only_matching_rules / poll_interval when updating via CLI.
         imap_cfg.sender_rules = prev_imap.sender_rules.clone();
         imap_cfg.only_matching_rules = prev_imap.only_matching_rules;
         imap_cfg.max_initial_messages = prev_imap.max_initial_messages;
@@ -1497,12 +1403,10 @@ fn load_bind_addr_from_config() -> Option<SocketAddr> {
     let toml_str = fs::read_to_string(config_path).ok()?;
     let secrets = RuntimeSecrets {
         db_url: SecretString::from(String::new()),
-        oauth_signing_key_pem: SecretString::from(String::new()),
-        oauth_signing_key_path: None,
-        oidc_client_secret: None,
-        oidc_client_secret_path: None,
         oidc_client_secrets: Default::default(),
         oidc_client_secret_paths: Default::default(),
+        introspection_client_secret: None,
+        introspection_client_secret_path: None,
         sources_key: None,
         sources_key_path: None,
         store_secrets: Default::default(),
@@ -1510,27 +1414,6 @@ fn load_bind_addr_from_config() -> Option<SocketAddr> {
     Config::from_toml_and_secrets(&toml_str, secrets)
         .ok()
         .map(|c| c.server.bind_addr)
-}
-
-fn resolve_db_url_for_cli() -> Result<String> {
-    if let Ok(path) = std::env::var("LIFECONTEXT_DB_URL_FILE")
-        && !path.trim().is_empty()
-    {
-        let raw = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read LIFECONTEXT_DB_URL_FILE at {path}"))?;
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return Ok(normalize_database_url(trimmed));
-        }
-    }
-    for var in ["LIFECONTEXT_DB_URL", "DATABASE_URL"] {
-        if let Ok(val) = std::env::var(var)
-            && !val.trim().is_empty()
-        {
-            return Ok(normalize_database_url(val.trim()));
-        }
-    }
-    bail!("missing LIFECONTEXT_DB_URL_FILE, LIFECONTEXT_DB_URL, or DATABASE_URL")
 }
 
 async fn shutdown_signal() {
@@ -1558,12 +1441,12 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
-    use lifecontext::UsersCommand;
+    use lifecontext::{MergePersonalItemsPolicy, OwnershipCommand, UsersCommand};
 
     use super::*;
 
     #[test]
-    fn unified_cli_parses_all_server_maintenance_and_users_subcommands() -> anyhow::Result<()> {
+    fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Result<()> {
         for argv in [
             vec!["lifecontext", "serve"],
             vec!["lifecontext", "doctor"],
@@ -1592,11 +1475,16 @@ mod tests {
                 "--database-url",
                 "postgres://context@localhost/context",
             ],
-            vec!["lifecontext", "revoke", "--all"],
-            vec!["lifecontext", "bootstrap", "--username", "alice"],
             vec!["lifecontext", "users", "list", "--json"],
-            vec!["lifecontext", "users", "add", "bob", "--vault"],
-            vec!["lifecontext", "users", "update", "bob", "--admin", "true"],
+            vec!["lifecontext", "users", "add", "bob"],
+            vec![
+                "lifecontext",
+                "users",
+                "update",
+                "bob",
+                "--display-name",
+                "Bob",
+            ],
             vec!["lifecontext", "users", "disable", "bob"],
             vec!["lifecontext", "users", "enable", "bob"],
             vec!["lifecontext", "users", "revoke-sessions", "bob"],
@@ -1606,8 +1494,68 @@ mod tests {
                 "users",
                 "invite",
                 "bob",
+                "--provider",
+                "https://auth.example.com/auth/v1",
+                "--email",
+                "bob@example.com",
                 "--circle",
                 "family",
+            ],
+            vec!["lifecontext", "users", "identities", "bob", "--json"],
+            vec![
+                "lifecontext",
+                "users",
+                "link",
+                "bob",
+                "--issuer",
+                "https://auth.example.com/auth/v1",
+                "--sub",
+                "sub-bob",
+                "--email",
+                "bob@example.com",
+                "--email-verified",
+            ],
+            vec![
+                "lifecontext",
+                "users",
+                "unlink",
+                "bob",
+                "--issuer",
+                "https://auth.example.com/auth/v1",
+                "--sub",
+                "sub-bob",
+            ],
+            vec![
+                "lifecontext",
+                "users",
+                "merge",
+                "--from",
+                "bob_old",
+                "--into",
+                "bob",
+                "--personal-items",
+                "archive",
+                "--dry-run",
+            ],
+            vec!["lifecontext", "ownership", "orphans", "--json"],
+            vec!["lifecontext", "ownership", "inspect", "bob", "--json"],
+            vec![
+                "lifecontext",
+                "ownership",
+                "transfer-circle",
+                "family",
+                "--to",
+                "bob",
+                "--dry-run",
+            ],
+            vec![
+                "lifecontext",
+                "ownership",
+                "transfer-item",
+                "01950000-0000-7000-8000-000000000001",
+                "--to",
+                "bob",
+                "--dry-run",
             ],
         ] {
             assert!(
@@ -1616,26 +1564,27 @@ mod tests {
             );
         }
 
-        let parsed_boot = Cli::try_parse_from([
-            "lifecontext",
-            "bootstrap",
-            "--username",
-            "alice",
-            "--display-name",
-            "Alice",
-            "--vault",
-            "false",
-            "--ttl-minutes",
-            "30",
-        ])?;
-        match parsed_boot.command {
-            Command::Bootstrap(args) => {
-                assert_eq!(args.username, "alice");
-                assert_eq!(args.display_name, "Alice");
-                assert!(!args.vault);
-                assert_eq!(args.ttl_minutes, 30);
-            }
-            _ => bail!("expected bootstrap"),
+        // Removed legacy commands & flags MUST be rejected.
+        for bad_argv in [
+            vec!["lifecontext", "bootstrap", "--username", "alice"],
+            vec!["lifecontext", "revoke", "--all"],
+            vec!["lifecontext", "users", "add", "bob", "--vault"],
+            vec!["lifecontext", "users", "add", "bob", "--admin"],
+            vec!["lifecontext", "users", "update", "bob", "--vault", "true"],
+            vec!["lifecontext", "users", "update", "bob", "--admin", "true"],
+            vec![
+                "lifecontext",
+                "users",
+                "add",
+                "bob",
+                "--oidc-issuer",
+                "https://id.example.com",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(&bad_argv).is_err(),
+                "expected removed/invalid CLI args to fail: {bad_argv:?}"
+            );
         }
 
         let parsed_inv = Cli::try_parse_from([
@@ -1643,6 +1592,10 @@ mod tests {
             "users",
             "invite",
             "bob",
+            "--provider",
+            "https://auth.example.com/auth/v1",
+            "--email",
+            "bob@example.com",
             "--circle",
             "family",
             "--circle",
@@ -1655,50 +1608,61 @@ mod tests {
                 command: UsersCommand::Invite(inv),
                 ..
             }) => {
-                assert_eq!(inv.username, "bob");
+                assert_eq!(inv.user, "bob");
+                assert_eq!(
+                    inv.provider.as_deref(),
+                    Some("https://auth.example.com/auth/v1")
+                );
+                assert_eq!(inv.email.as_deref(), Some("bob@example.com"));
                 assert_eq!(inv.circles, vec!["family", "home"]);
                 assert_eq!(inv.ttl_hours, 48);
             }
             _ => bail!("expected users invite"),
         }
 
-        assert!(
-            Cli::try_parse_from([
-                "lifecontext",
-                "users",
-                "add",
-                "bob",
-                "--oidc-issuer",
-                "https://id.example.com",
-            ])
-            .is_err(),
-            "--oidc-issuer without --oidc-sub must fail"
-        );
-
-        let parsed_upd = Cli::try_parse_from([
+        let parsed_merge = Cli::try_parse_from([
             "lifecontext",
             "users",
-            "update",
-            "alice",
-            "--rename",
-            "alice_new",
-            "--display-name",
-            "Alice New",
-            "--vault",
-            "true",
+            "merge",
+            "--from",
+            "bob_old",
+            "--into",
+            "bob",
+            "--personal-items",
+            "archive",
+            "--dry-run",
         ])?;
-        match parsed_upd.command {
+        match parsed_merge.command {
             Command::Users(UsersArgs {
-                command: UsersCommand::Update(upd),
+                command: UsersCommand::Merge(m),
                 ..
             }) => {
-                assert_eq!(upd.username, "alice");
-                assert_eq!(upd.rename.as_deref(), Some("alice_new"));
-                assert_eq!(upd.display_name.as_deref(), Some("Alice New"));
-                assert_eq!(upd.vault, Some(true));
-                assert_eq!(upd.admin, None);
+                assert_eq!(m.from, "bob_old");
+                assert_eq!(m.into, "bob");
+                assert_eq!(m.personal_items, MergePersonalItemsPolicy::Archive);
+                assert!(m.dry_run);
             }
-            _ => bail!("expected users update"),
+            _ => bail!("expected users merge"),
+        }
+
+        let parsed_own = Cli::try_parse_from([
+            "lifecontext",
+            "ownership",
+            "transfer-circle",
+            "family",
+            "--to",
+            "alice",
+        ])?;
+        match parsed_own.command {
+            Command::Ownership(OwnershipArgs {
+                command: OwnershipCommand::TransferCircle(tc),
+                ..
+            }) => {
+                assert_eq!(tc.circle, "family");
+                assert_eq!(tc.to, "alice");
+                assert!(!tc.dry_run);
+            }
+            _ => bail!("expected ownership transfer-circle"),
         }
         Ok(())
     }
@@ -1767,7 +1731,6 @@ mod tests {
             _ => panic!("expected UpsertSource command"),
         }
 
-        // Rejects missing --password-stdin
         assert!(
             Cli::try_parse_from([
                 "lifecontext",
@@ -1784,7 +1747,6 @@ mod tests {
             .is_err()
         );
 
-        // Rejects plaintext --password flag
         assert!(
             Cli::try_parse_from([
                 "lifecontext",
@@ -1831,7 +1793,6 @@ mod tests {
             _ => panic!("expected Revert command"),
         }
 
-        // --steps and --to conflict
         assert!(
             Cli::try_parse_from([
                 "lifecontext",

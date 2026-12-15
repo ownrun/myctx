@@ -38,7 +38,6 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 age = { workspace = true }
-ed25519-dalek = { workspace = true }
 jsonwebtoken = { workspace = true }
 lifecontext-files = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }

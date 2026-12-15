@@ -40,11 +40,8 @@ export type LinkRelation = (typeof LinkRelation)[keyof typeof LinkRelation];
 
 export const SettingsTab = {
   Auth: 'auth',
-  Ai: 'ai',
   Sources: 'sources',
   Circles: 'circles',
-  People: 'people',
-  Activity: 'activity',
 } as const;
 export type SettingsTab = (typeof SettingsTab)[keyof typeof SettingsTab];
 
@@ -65,11 +62,18 @@ export type FeedStatusFilter = (typeof FeedStatusFilter)[keyof typeof FeedStatus
 
 export const AuditFilter = {
   All: 'all',
-  Auth: 'auth',
-  Sources: 'sources',
-  Errors: 'errors',
+  Sessions: 'sessions',
+  Identities: 'identities',
 } as const;
 export type AuditFilter = (typeof AuditFilter)[keyof typeof AuditFilter];
+
+export const ProviderRegistrationMode = {
+  InviteOnly: 'invite_only',
+  Group: 'group',
+  Anyone: 'anyone',
+} as const;
+export type ProviderRegistrationMode =
+  (typeof ProviderRegistrationMode)[keyof typeof ProviderRegistrationMode];
 
 export const PresetId = {
   Gmail: 'gmail',
@@ -193,6 +197,7 @@ export const isSettingsTab = createEnumGuard(SettingsTab);
 export const isConsoleTab = createEnumGuard(ConsoleTab);
 export const isFeedStatusFilter = createEnumGuard(FeedStatusFilter);
 export const isAuditFilter = createEnumGuard(AuditFilter);
+export const isProviderRegistrationMode = createEnumGuard(ProviderRegistrationMode);
 export const isPresetId = createEnumGuard(PresetId);
 export const isBusyKind = createEnumGuard(BusyKind);
 export const isContentMode = createEnumGuard(ContentMode);
@@ -237,7 +242,6 @@ export interface ContentTagStat {
 
 export interface ContentOverviewResponse {
   allowed_spaces: string[];
-  can_access_vault: boolean;
   total_items: number;
   expiring_soon_count: number;
   email_count?: number;
@@ -724,7 +728,7 @@ export interface Source {
 export interface AuthProviderInfo {
   id: string;
   display_name: string;
-  auto_provision: boolean;
+  registration: ProviderRegistrationMode;
 }
 
 export interface AuthProvidersResponse {
@@ -799,21 +803,20 @@ export interface MultipartCompleteResponse {
 export interface MeSignedOut {
   authenticated: false;
   sources_enabled?: boolean;
+  allow_secrets?: boolean;
   oidc_display_name?: string;
 }
 
 export interface MeSignedIn {
   authenticated: true;
+  sources_enabled?: boolean;
+  allow_secrets?: boolean;
   user_id?: string;
   user: string;
   display_name?: string;
   target_space: string;
   csrf_token: string;
-  is_admin?: boolean;
-  can_access_vault?: boolean;
-  admin_ui_enabled?: boolean;
   oidc_display_name?: string;
-  sources_enabled?: boolean;
   uploads?: UploadCapabilities;
   defaults?: SourceDefaults | null;
   sources: Source[];
@@ -892,113 +895,85 @@ export interface SourceDraft {
 
 export type DraftResponse = { draft: SourceDraft } | SourceDraft;
 
-export interface AuthKeysInfo {
-  jwt_kid: string;
-  jwt_alg: string;
-  session_jti: string;
-  enc_key_id?: string | null;
-  enc_alg?: string | null;
-}
-
-export interface McpSessionView {
-  family_id: string;
-  client_id: string;
-  client_name: string | null;
-  scope: string;
+export interface WebSessionView {
+  id: string;
+  provider_id: string;
+  issuer: string;
+  user_agent: string;
   created_at: string;
-  last_used_at: string | null;
-  expires_at: string;
+  last_seen_at: string;
+  idle_expires_at: string;
+  absolute_expires_at: string;
+  is_current: boolean;
 }
 
-export interface AuditLogEntry {
+export interface UserIdentityView {
+  id: string;
+  provider_id: string | null;
+  issuer: string;
+  subject: string;
+  email: string;
+  email_verified: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface AuthAuditEntryView {
   id: number;
   occurred_at: string;
   action: string;
   actor: string;
-  source_id: string | null;
-  auth_key_id: string | null;
-  session_jti: string | null;
-  enc_key_id: string | null;
+  provider_id: string | null;
+  session_id: string | null;
   details: Record<string, unknown>;
 }
 
 export interface AuthInfoResponse {
   user: string;
+  user_id: string;
   target_space: string;
-  oidc_subject: string;
-  oidc_issuer: string;
   mcp_url: string;
-  keys: AuthKeysInfo;
-  mcp_sessions: McpSessionView[];
-  audit_log: AuditLogEntry[];
-}
-
-export interface UserIdentityView {
-  issuer: string;
-  subject: string;
-  email: string;
-  created_at: string;
-  last_login_at: string | null;
-}
-
-export interface PendingInviteView {
-  id: string;
-  created_by: string;
-  starter_circles: string[];
-  expires_at: string;
-  created_at: string;
-}
-
-export interface AdminUserView {
-  user_id: string;
-  username: string;
-  display_name: string;
-  can_access_vault: boolean;
-  is_admin: boolean;
-  enabled: boolean;
-  tokens_valid_after: string | null;
-  created_at: string;
-  updated_at: string;
+  external_as_issuer: string;
+  current_session_id: string;
+  authenticated_at: string;
+  fresh_auth_until: string;
+  sessions: WebSessionView[];
   identities: UserIdentityView[];
-  active_invites: PendingInviteView[];
+  audit_log: AuthAuditEntryView[];
 }
 
-export interface CreatedInviteView {
-  id: string;
-  user_id: string;
-  username: string;
-  starter_circles: string[];
-  expires_at: string;
-  invite_url: string;
+export interface AuthSessionsResponse {
+  current_session_id: string;
+  sessions: WebSessionView[];
 }
 
-export interface AdminUsersListResponse {
-  users: AdminUserView[];
-  owned_circles: string[];
+export interface AuthIdentitiesResponse {
+  identities: UserIdentityView[];
 }
 
-export interface AdminUserEnvelope {
-  user: AdminUserView;
+export interface AuthActivityResponse {
+  entries: AuthAuditEntryView[];
 }
 
-export interface CreateAdminUserResponse {
-  user: AdminUserView;
-  invite: CreatedInviteView | null;
+export interface LogoutResponse {
+  ok: boolean;
+  logout_url: string | null;
 }
 
-export interface CreatedInviteEnvelope {
-  invite: CreatedInviteView;
+export interface LogoutAllResponse {
+  ok: boolean;
+  revoked_count: number;
 }
 
-export interface RevokeUserSessionsResponse {
-  revoked_refresh_tokens: number;
-  tokens_valid_after: string;
+export interface LinkIdentityResponse {
+  authorize_url: string;
 }
 
 export type ConfirmModalState =
   | { kind: 'delete-source'; source: Source }
-  | { kind: 'revoke-session'; session: McpSessionView }
-  | { kind: 'revoke-all-sessions'; count: number }
+  | { kind: 'revoke-session'; session: WebSessionView }
+  | { kind: 'logout-all-sessions'; count: number }
+  | { kind: 'unlink-identity'; identity: UserIdentityView }
   | {
       kind: 'custom';
       title: string;
@@ -1141,10 +1116,69 @@ export function serializeRuleRows(rows: RuleRow[]): string {
 export class ApiError extends Error {
   status: number;
   code: string | null;
-  constructor(message: string, status: number, code: string | null = null) {
+  reauthUrl: string | null;
+  constructor(
+    message: string,
+    status: number,
+    code: string | null = null,
+    reauthUrl: string | null = null,
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.reauthUrl = reauthUrl;
+  }
+}
+
+export function buildSafeReauthHref(reauthUrl: string | null, returnTo?: string): string | null {
+  if (!reauthUrl) return null;
+  const trimmed = reauthUrl.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  if (!returnTo || !returnTo.startsWith('/') || returnTo.startsWith('//')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed, 'http://localhost');
+    if (!parsed.searchParams.has('return_to')) {
+      parsed.searchParams.set('return_to', returnTo);
+    }
+    const qs = parsed.searchParams.toString();
+    return qs ? `${parsed.pathname}?${qs}` : parsed.pathname;
+  } catch {
+    return trimmed;
+  }
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  if (normalized === 'localhost' || normalized === '[::1]') {
+    return true;
+  }
+  const parts = normalized.split('.');
+  if (parts.length !== 4 || parts[0] !== '127') {
+    return false;
+  }
+  return parts.every((part) => {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    const n = Number(part);
+    return n >= 0 && n <= 255;
+  });
+}
+
+export function isSafeExternalNavUrl(raw: string | null | undefined): raw is string {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') return true;
+    if (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname)) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
   }
 }
 
@@ -1186,6 +1220,7 @@ export async function apiRequest<T>(
         ? data.error.message
         : `Request failed (${res.status})`;
     let code: string | null = null;
+    let reauthUrl: string | null = null;
     if (data && typeof data === 'object') {
       if ('code' in data && typeof data.code === 'string') {
         code = data.code;
@@ -1198,8 +1233,19 @@ export async function apiRequest<T>(
       ) {
         code = data.error.code;
       }
+      if ('reauth_url' in data && typeof data.reauth_url === 'string') {
+        reauthUrl = data.reauth_url;
+      } else if (
+        'error' in data &&
+        data.error &&
+        typeof data.error === 'object' &&
+        'reauth_url' in data.error &&
+        typeof data.error.reauth_url === 'string'
+      ) {
+        reauthUrl = data.error.reauth_url;
+      }
     }
-    throw new ApiError(message, res.status, code);
+    throw new ApiError(message, res.status, code, reauthUrl);
   }
 
   return data as T;
@@ -1383,7 +1429,7 @@ export function formatSourceSubtitle(src: Source): string {
   }
 }
 
-export function isAuditError(entry: AuditLogEntry): boolean {
+export function isAuditError(entry: AuthAuditEntryView): boolean {
   const a = entry.action.toLowerCase();
   return (
     a.includes('fail') ||
@@ -1392,91 +1438,61 @@ export function isAuditError(entry: AuditLogEntry): boolean {
   );
 }
 
-export function isAuditAuth(entry: AuditLogEntry): boolean {
+export function isAuditSession(entry: AuthAuditEntryView): boolean {
+  return entry.action.startsWith('session.');
+}
+
+export function isAuditIdentity(entry: AuthAuditEntryView): boolean {
   return (
-    entry.action.startsWith('session.') ||
-    entry.action.startsWith('mcp_session.')
+    entry.action.startsWith('identity.') ||
+    entry.action.startsWith('invite.') ||
+    entry.action.startsWith('user.')
   );
 }
 
-export function isAuditSource(entry: AuditLogEntry): boolean {
-  return entry.action.startsWith('source.');
-}
-
-export function formatActivitySentence(
-  entry: AuditLogEntry,
-  sourceNames: Map<string, string>,
-): string {
+export function formatActivitySentence(entry: AuthAuditEntryView): string {
   const d = entry.details ?? {};
-  const detailName = typeof d.name === 'string' && d.name.trim() ? d.name.trim() : null;
-  const srcName =
-    detailName ?? (entry.source_id ? sourceNames.get(entry.source_id) ?? null : null);
+  const provider = entry.provider_id?.trim() || null;
 
   switch (entry.action) {
     case 'session.login':
-      return 'Signed in';
+      return provider ? `Signed in via ${provider}` : 'Signed in';
     case 'session.logout':
       return 'Signed out';
-    case 'mcp_session.revoked':
-      return 'Revoked MCP session';
-    case 'mcp_session.revoked_all': {
-      const n = typeof d.revoked_sessions === 'number' ? d.revoked_sessions : null;
+    case 'session.revoked':
+      return 'Signed out a browser session';
+    case 'session.revoked_all': {
+      const n =
+        typeof d.revoked_count === 'number'
+          ? d.revoked_count
+          : typeof d.revoked_sessions === 'number'
+            ? d.revoked_sessions
+            : null;
       return n !== null
-        ? `Revoked ${n} MCP ${n === 1 ? 'session' : 'sessions'}`
-        : 'Revoked all MCP sessions';
+        ? `Signed out ${n} browser ${n === 1 ? 'session' : 'sessions'}`
+        : 'Signed out all browser sessions';
     }
-    case 'source.created':
-      return srcName ? `Connected ${srcName}` : 'Connected source';
-    case 'source.updated':
-      return srcName ? `Updated ${srcName}` : 'Updated source';
-    case 'source.toggled':
-      if (d.enabled === true) return srcName ? `Resumed ${srcName}` : 'Resumed source';
-      if (d.enabled === false) return srcName ? `Paused ${srcName}` : 'Paused source';
-      return srcName ? `Updated status for ${srcName}` : 'Updated source status';
-    case 'source.tested': {
-      if (d.ok === false) {
-        return srcName ? `Connection test failed for ${srcName}` : 'Connection test failed';
-      }
-      const folders = typeof d.folder_count === 'number' ? d.folder_count : null;
-      const base = srcName ? `Tested ${srcName}` : 'Tested source connection';
-      return folders !== null
-        ? `${base} (${folders} ${folders === 1 ? 'folder' : 'folders'})`
-        : base;
-    }
-    case 'source.synced': {
-      const n = typeof d.imported_items === 'number' ? d.imported_items : null;
-      if (n !== null) {
-        return `Synced ${n} ${n === 1 ? 'item' : 'items'}${srcName ? ` from ${srcName}` : ''}`;
-      }
-      return srcName ? `Synced ${srcName}` : 'Synced source';
-    }
-    case 'source.sync_failed':
-      return srcName ? `Sync failed for ${srcName}` : 'Sync failed';
-    case 'source.deleted':
-      return srcName ? `Deleted ${srcName}` : 'Deleted source';
-    case 'source.draft_created':
-      return d.mode === 'edit'
-        ? 'Prepared source edit link via AI agent'
-        : 'Prepared source setup link via AI agent';
+    case 'session.backchannel_logout':
+      return provider
+        ? `Signed out by ${provider} (back-channel logout)`
+        : 'Signed out by identity provider';
+    case 'identity.linked':
+      return provider ? `Linked ${provider} identity` : 'Linked sign-in identity';
+    case 'identity.unlinked':
+      return provider ? `Unlinked ${provider} identity` : 'Unlinked sign-in identity';
+    case 'invite.redeemed':
+      return 'Redeemed account invite';
+    case 'user.provisioned':
+      return provider ? `Provisioned account via ${provider}` : 'Provisioned account';
     default:
       return entry.action.replace(/[._]/g, ' ');
   }
 }
 
-export function formatActivityKeyChip(entry: AuditLogEntry): {
-  label: string;
-  full: string;
-} | null {
-  if (entry.enc_key_id) {
-    return { label: entry.enc_key_id, full: `Encryption key: ${entry.enc_key_id}` };
-  }
-  if (entry.auth_key_id) {
-    return {
-      label: shortId(entry.auth_key_id, 14),
-      full: `Signing key: ${entry.auth_key_id}`,
-    };
-  }
-  return null;
+export function formatUserAgentLabel(ua: string): string {
+  const trimmed = ua.trim();
+  if (!trimmed) return 'Browser session';
+  return trimmed.length > 96 ? `${trimmed.slice(0, 96)}...` : trimmed;
 }
 
 export function formatBytes(bytes: number | null): string {

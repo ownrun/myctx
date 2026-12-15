@@ -1,0 +1,2 @@
+FROM localhost/lifecontext-local:dev
+COPY --chown=65532:65532 lifecontext.toml /etc/lifecontext/config.toml

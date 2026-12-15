@@ -30,13 +30,12 @@ pub(crate) fn role_rank(role: &str) -> u8 {
     }
 }
 
-/// Caller identity and capability flags from `context.whoami()`.
+/// Caller identity from `context.whoami()`.
 #[derive(Debug, Clone)]
 pub struct WhoamiRow {
     pub user_id: Option<Uuid>,
     pub username: String,
     pub allowed_spaces: Vec<String>,
-    pub can_access_vault: bool,
 }
 
 /// Active circle membership summary from `context.my_circles()`.
@@ -88,7 +87,8 @@ pub struct RawFileRow {
 pub struct ActiveFileMeta {
     pub raw: RawFileRow,
     pub space: String,
-    pub item_title: String,
+    /// Parent item title when caller also holds `context:read`; `None` for vault-only tokens.
+    pub item_title: Option<String>,
     pub item_archived: bool,
 }
 
@@ -231,12 +231,32 @@ pub fn compute_body_pagination(
     (total, offset, truncated, truncated.then_some(next_pos))
 }
 
+/// Check whether the current transaction's effective scope set includes `scope`.
+pub async fn has_scope(tx: &mut Transaction<'_, Postgres>, scope: &str) -> Result<bool, AppError> {
+    sqlx::query_scalar("SELECT context.has_scope($1)")
+        .bind(scope)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)
+}
+
 /// Check schema USAGE on `vault` inside the current RLS transaction before touching any `vault.*` table.
 pub async fn has_vault_usage(tx: &mut Transaction<'_, Postgres>) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')")
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)
+}
+
+/// Check both schema USAGE on `vault` and `vault:read` scope inside the current RLS transaction.
+pub async fn can_read_vault(tx: &mut Transaction<'_, Postgres>) -> Result<bool, AppError> {
+    sqlx::query_scalar(
+        "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
+                AND context.has_scope('vault:read')",
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)
 }
 
 /// Fail closed with `VaultAccessDenied` when caller lacks schema USAGE on `vault`.
@@ -250,19 +270,26 @@ pub async fn require_vault_usage(
     Ok(())
 }
 
-/// Check `vault.secrets` / `vault.secret_versions` table privileges.
+/// Check `vault.secrets` / `vault.secret_versions` table privileges AND effective vault scopes.
 /// Callers MUST confirm `has_vault_usage(tx)` is true first to avoid plan-time 42501 errors.
 pub async fn vault_secret_privileges(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<VaultSecretPrivileges, AppError> {
     let row = sqlx::query(
         "SELECT
-           pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT') AS can_select_secrets,
-           pg_catalog.has_table_privilege(current_user, 'vault.secret_versions', 'SELECT') AS can_select_versions,
+           (
+             pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT')
+             AND context.has_scope('vault:read')
+           ) AS can_select_secrets,
+           (
+             pg_catalog.has_table_privilege(current_user, 'vault.secret_versions', 'SELECT')
+             AND context.has_scope('vault:read')
+           ) AS can_select_versions,
            (
              pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT')
              AND pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'INSERT')
              AND pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'UPDATE')
+             AND context.has_scope('vault:write')
            ) AS can_write_secrets",
     )
     .fetch_one(&mut **tx)
@@ -276,61 +303,27 @@ pub async fn vault_secret_privileges(
     })
 }
 
-/// Existence-only check for an attached vault secret (never touches `vault.secrets.data`).
-/// When `can_access_vault` is false, returns `Ok(None)`.
-/// When `can_access_vault` is true and `fail_closed_on_missing_select` is true (used by sharing/move
-/// confirmation gates), fails closed with `VaultAccessDenied` if `vault.secrets` SELECT privilege
-/// is unavailable; otherwise returns `Ok(None)`.
+/// Existence-only check for an attached vault secret via `context.item_has_secret(uuid)`.
+/// Works for any caller with read access to the item even without `vault:read` scope,
+/// and never touches `vault.secrets.data`.
 pub async fn check_item_has_secret(
     tx: &mut Transaction<'_, Postgres>,
     item_id: Uuid,
-    can_access_vault: bool,
 ) -> Result<Option<bool>, AppError> {
-    check_item_has_secret_inner(tx, item_id, can_access_vault, false).await
+    let exists: bool = sqlx::query_scalar("SELECT context.item_has_secret($1::uuid)")
+        .bind(item_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    Ok(Some(exists))
 }
 
-/// Fail-closed existence check for sharing/move confirmation gates: if the caller has `vault`
-/// schema USAGE but lacks `SELECT` on `vault.secrets`, returns `VaultAccessDenied` instead of
-/// `Ok(None)` so confirmation can never be bypassed when secret presence cannot be verified.
+/// Fail-closed existence check for sharing/move confirmation gates via `context.item_has_secret(uuid)`.
 pub async fn check_item_has_secret_strict(
     tx: &mut Transaction<'_, Postgres>,
     item_id: Uuid,
-    can_access_vault: bool,
 ) -> Result<Option<bool>, AppError> {
-    check_item_has_secret_inner(tx, item_id, can_access_vault, true).await
-}
-
-async fn check_item_has_secret_inner(
-    tx: &mut Transaction<'_, Postgres>,
-    item_id: Uuid,
-    can_access_vault: bool,
-    fail_closed_on_missing_select: bool,
-) -> Result<Option<bool>, AppError> {
-    if !can_access_vault {
-        return Ok(None);
-    }
-    let can_select: bool = sqlx::query_scalar(
-        "SELECT pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT')",
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    if !can_select {
-        if fail_closed_on_missing_select {
-            return Err(AppError::tool(
-                McpErrorCode::VaultAccessDenied,
-                "Your account lacks `vault.secrets` read privilege to verify attached secrets before sharing.",
-            ));
-        }
-        return Ok(None);
-    }
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vault.secrets WHERE item_id = $1::uuid)")
-            .bind(item_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
-    Ok(Some(exists))
+    check_item_has_secret(tx, item_id).await
 }
 
 /// Lock an item row `FOR SHARE` (after write access is confirmed) to serialize against concurrent
@@ -374,12 +367,10 @@ pub async fn resolve_enabled_user_id(
 /// Load `context.whoami()` inside an active RLS user transaction.
 /// Fails closed with `UserDisabled` when `username` is `NULL` (e.g. account disabled concurrently under `READ COMMITTED`).
 pub async fn load_whoami(tx: &mut Transaction<'_, Postgres>) -> Result<WhoamiRow, AppError> {
-    let row = sqlx::query(
-        "SELECT user_id, username, allowed_spaces, can_access_vault FROM context.whoami()",
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
+    let row = sqlx::query("SELECT user_id, username, allowed_spaces FROM context.whoami()")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
     let username: Option<String> = row.try_get("username").map_err(AppError::from_sqlx)?;
     let Some(username) = username else {
         return Err(AppError::tool(
@@ -391,9 +382,6 @@ pub async fn load_whoami(tx: &mut Transaction<'_, Postgres>) -> Result<WhoamiRow
         user_id: row.try_get("user_id").map_err(AppError::from_sqlx)?,
         username,
         allowed_spaces: row.try_get("allowed_spaces").map_err(AppError::from_sqlx)?,
-        can_access_vault: row
-            .try_get("can_access_vault")
-            .map_err(AppError::from_sqlx)?,
     })
 }
 
@@ -532,13 +520,14 @@ pub async fn load_item_files(
     Ok(rows.iter().map(map_raw_file_row).collect())
 }
 
-/// Load metadata for a single active file (checks vault USAGE first; returns `Ok(None)` when absent or no vault access).
+/// Load metadata for a single active file (checks vault USAGE + `vault:read` first; returns `Ok(None)` when absent or no vault access).
+/// Uses `context.vault_parent_item_meta(f.item_id, false)` so `vault:read`-only callers work without `context:read`.
 pub async fn load_active_file_meta(
     tx: &mut Transaction<'_, Postgres>,
     file_id: Uuid,
     require_vault_error: Option<&'static str>,
 ) -> Result<Option<ActiveFileMeta>, AppError> {
-    if !has_vault_usage(tx).await? {
+    if !can_read_vault(tx).await? {
         if let Some(msg) = require_vault_error {
             return Err(AppError::tool(McpErrorCode::VaultAccessDenied, msg));
         }
@@ -547,13 +536,14 @@ pub async fn load_active_file_meta(
 
     let row = sqlx::query(
         "SELECT
-           f.id, f.item_id, i.space, i.title AS item_title,
-           (i.archived_at IS NOT NULL) AS item_archived,
+           f.id, f.item_id, m.space,
+           (m.archived_at IS NOT NULL) AS item_archived,
+           context.has_scope('context:read') AS has_context_read,
            f.filename, f.description, f.mime_type, f.external_uri,
            f.has_data, f.size_bytes::BIGINT AS size_bytes, f.external_size_bytes,
            f.checksum, f.created_by, f.created_at
          FROM vault.active_files f
-         JOIN context.items i ON i.id = f.item_id
+         CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, false) m
          WHERE f.id = $1::uuid",
     )
     .bind(file_id)
@@ -561,10 +551,26 @@ pub async fn load_active_file_meta(
     .await
     .map_err(AppError::from_sqlx)?;
 
-    Ok(row.map(|r| ActiveFileMeta {
-        raw: map_raw_file_row(&r),
+    let Some(r) = row else {
+        return Ok(None);
+    };
+
+    let raw = map_raw_file_row(&r);
+    let has_context_read: bool = r.get("has_context_read");
+    let item_title = if has_context_read {
+        sqlx::query_scalar::<_, String>("SELECT title FROM context.items WHERE id = $1::uuid")
+            .bind(raw.item_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?
+    } else {
+        None
+    };
+
+    Ok(Some(ActiveFileMeta {
+        raw,
         space: r.get("space"),
-        item_title: r.get("item_title"),
+        item_title,
         item_archived: r.get("item_archived"),
     }))
 }

@@ -5,7 +5,6 @@ use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
 use lifecontext::files::{FilesState, InMemoryCapabilityStore, LocalFsBlobStore};
-use lifecontext::oauth::hash_token;
 use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::types::{BlobStore, CapabilityStore};
 use reqwest::Method;
@@ -15,8 +14,8 @@ use url::Url;
 use uuid::Uuid;
 
 use super::harness::{
-    E2eEnv, TEST_OIDC_ISSUER, WebClient, assert_no_store_headers, extract_location_url,
-    extract_query_params, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
+    E2eEnv, WebClient, assert_no_store_headers, extract_location_url, extract_query_params,
+    extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
 
 fn imap_source_payload(name: &str, host: &str, password: &str) -> Value {
@@ -116,7 +115,7 @@ pub(crate) async fn run_flow_9_sources_ui_and_sync(
         .await?;
     assert_eq!(unauth_create.status(), StatusCode::UNAUTHORIZED);
 
-    // Login CSRF defense: /oauth/callback WITHOUT lc_web_login is rejected
+    // Login CSRF defense: /oauth/callback WITHOUT lc_tx is rejected
     let login_no_cookie = env.get("/login").await?;
     assert_eq!(login_no_cookie.status(), StatusCode::FOUND);
     let blocked_qp = extract_query_params(&extract_location_url(&login_no_cookie)?);
@@ -127,10 +126,10 @@ pub(crate) async fn run_flow_9_sources_ui_and_sync(
             blocked_qp["state"]
         ))
         .await?;
-    assert_eq!(rejected_cb.status(), StatusCode::SEE_OTHER);
-    assert!(
-        header_str(&rejected_cb, &header::LOCATION)?.starts_with("/?err="),
-        "callback without lc_web_login cookie MUST be rejected"
+    assert_eq!(
+        rejected_cb.status(),
+        StatusCode::BAD_REQUEST,
+        "callback without lc_tx cookie MUST be rejected with 400"
     );
     for sc in rejected_cb.headers().get_all(header::SET_COOKIE) {
         assert!(
@@ -173,11 +172,11 @@ pub(crate) async fn run_flow_9_sources_ui_and_sync(
         .await?;
     assert_eq!(login_resp.status(), StatusCode::FOUND);
     let login_set_cookie = header_str(&login_resp, &header::SET_COOKIE)?;
-    assert!(login_set_cookie.starts_with("lc_web_login="));
+    assert!(login_set_cookie.starts_with("lc_tx="));
     assert!(login_set_cookie.contains("HttpOnly"));
     assert!(login_set_cookie.contains("SameSite=Lax"));
     assert!(login_set_cookie.contains("Path=/;"));
-    let web_login_cookie_pair = extract_set_cookie_pair(&login_resp, "lc_web_login")?;
+    let web_login_cookie_pair = extract_set_cookie_pair(&login_resp, "lc_tx")?;
 
     let web_qp = extract_query_params(&extract_location_url(&login_resp)?);
     *env.rauthy.captured_nonce.lock().await = web_qp["nonce"].clone();
@@ -205,8 +204,8 @@ pub(crate) async fn run_flow_9_sources_ui_and_sync(
     assert!(
         cb_set_cookies
             .iter()
-            .any(|c| c.starts_with("lc_web_login=;") && c.contains("Max-Age=0")),
-        "callback must clear lc_web_login cookie, got {cb_set_cookies:?}"
+            .any(|c| c.starts_with("lc_tx=;") && c.contains("Max-Age=0")),
+        "callback must clear lc_tx cookie, got {cb_set_cookies:?}"
     );
     let alice_session_cookie = extract_set_cookie_pair(&web_cb, "lc_session")?;
     let alice_session_jwt = alice_session_cookie
@@ -531,78 +530,141 @@ pub(crate) async fn run_flow_9_sources_ui_and_sync(
     assert_eq!(alice_sync_mcp["action"], "sync");
     assert_eq!(alice_sync_mcp["source_id"], source_id.to_string());
 
-    // Console Auth tab: GET /api/auth + per-session & revoke-all MCP session revocation
-    let fam_1 = Uuid::now_v7();
-    let fam_2 = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO mcp.refresh_tokens (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at)
-         VALUES ($1, $2, $3, 'rauthy-sub-alice', $4, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '7 days'),
-                ($5, $6, $3, 'rauthy-sub-alice', $4, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '7 days')",
+    // Scoped MCP enforcement for sources:read / sources:write tools
+    let alice_ctx_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
+    for (tool_name, args) in [
+        ("search_sources", json!({ "query": "school" })),
+        (
+            "get_source_item",
+            json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1 }),
+        ),
+        (
+            "manage_source",
+            json!({ "action": "sync", "source_id": source_id.to_string() }),
+        ),
+    ] {
+        env.tool_err(&alice_ctx_only, tool_name, args, "INSUFFICIENT_SCOPE")
+            .await?;
+    }
+    // Token lacking baseline `required_scopes` (`context:read`) is rejected at /mcp middleware with 403.
+    let alice_no_baseline = env.mint_jwt_with_scopes("rauthy-sub-alice", "sources:read")?;
+    let no_baseline_resp = env
+        .mcp_raw(
+            &alice_no_baseline,
+            "tools/call",
+            json!({ "name": "search_sources", "arguments": { "query": "school" } }),
+        )
+        .await?;
+    assert_eq!(no_baseline_resp.status(), StatusCode::FORBIDDEN);
+
+    let alice_src_read =
+        env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read sources:read")?;
+    let src_read_search = env
+        .tool_ok(
+            &alice_src_read,
+            "search_sources",
+            json!({ "query": "school" }),
+        )
+        .await?;
+    assert!(src_read_search["items"].is_array());
+    env.tool_err(
+        &alice_src_read,
+        "manage_source",
+        json!({ "action": "sync", "source_id": source_id.to_string() }),
+        "INSUFFICIENT_SCOPE",
     )
-    .bind(hash_token("alice-auth-tab-session-1").as_slice())
-    .bind(fam_1)
-    .bind(TEST_OIDC_ISSUER)
-    .bind(env.alice_id.as_uuid())
-    .bind(hash_token("alice-auth-tab-session-2").as_slice())
-    .bind(fam_2)
-    .execute(&env.ephemeral_admin_pool)
     .await?;
+    env.tool_err(
+        &alice_src_read,
+        "import_source_item",
+        json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
+        "INSUFFICIENT_SCOPE",
+    )
+    .await?;
+    let alice_src_rw = env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read sources:read sources:write",
+    )?;
+    let src_rw_sync = env
+        .tool_ok(
+            &alice_src_rw,
+            "manage_source",
+            json!({ "action": "sync", "source_id": source_id.to_string() }),
+        )
+        .await?;
+    assert_eq!(src_rw_sync["action"], "sync");
+    env.tool_err(
+        &alice_src_rw,
+        "import_source_item",
+        json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
+        "INSUFFICIENT_SCOPE",
+    )
+    .await?;
+
+    // Console Auth tab: GET /api/auth + per-session & logout-all revocation
+    let extra_alice_cookie = env.web_cookie(env.alice_id, "rauthy-sub-alice").await?;
+    assert!(extra_alice_cookie.starts_with("lc_session="));
 
     let auth_body = alice_web.get_json("/api/auth").await?;
     assert_eq!(auth_body["user"], env.alice_role);
-    assert!(
-        auth_body["keys"]["jwt_kid"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
-    );
-    assert!(
-        auth_body["keys"]["session_jti"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
-    );
-    assert!(
-        auth_body["keys"]["enc_key_id"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("v1:"))
-    );
-    assert!(json_arr(&auth_body, "mcp_sessions")?.len() >= 2);
+    assert_eq!(auth_body["external_as_issuer"], env.rauthy.issuer_url());
+    let current_sid = json_str(&auth_body, "current_session_id")?.to_string();
+    let sessions_arr = json_arr(&auth_body, "sessions")?;
+    assert!(sessions_arr.len() >= 2);
+    assert!(!json_arr(&auth_body, "identities")?.is_empty());
     assert!(!json_arr(&auth_body, "audit_log")?.is_empty());
 
-    // Bob CANNOT revoke Alice's MCP session family
+    let other_sid = sessions_arr
+        .iter()
+        .find_map(|s| {
+            let sid = s["id"].as_str()?;
+            (sid != current_sid).then(|| sid.to_string())
+        })
+        .context("expected second Alice web session to revoke")?;
+
+    // Bob CANNOT revoke Alice's browser session
     bob_web
-        .post_status(
-            &format!("/api/auth/sessions/{fam_1}/revoke"),
-            json!({}),
+        .delete_json(
+            &format!("/api/auth/sessions/{other_sid}"),
+            None,
             StatusCode::NOT_FOUND,
         )
         .await?;
 
-    // Alice revokes fam_1, then revokes all remaining sessions
+    // Alice revokes the second session, then signs out everywhere via POST /api/auth/logout-all
     let rev_one = alice_web
-        .post_json(
-            &format!("/api/auth/sessions/{fam_1}/revoke"),
-            json!({}),
+        .delete_json(
+            &format!("/api/auth/sessions/{other_sid}"),
+            None,
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(rev_one["revoked"], 1);
+    assert_eq!(rev_one["ok"], true);
 
-    let revoke_all_json = alice_web
-        .post_json("/api/auth/sessions/revoke-all", json!({}), StatusCode::OK)
+    let logout_all_resp = alice_web
+        .post_status("/api/auth/logout-all", json!({}), StatusCode::OK)
         .await?;
+    assert_eq!(
+        header_str(
+            &logout_all_resp,
+            &header::HeaderName::from_static("clear-site-data")
+        )?,
+        "\"cache\""
+    );
+    let logout_all_json: Value = logout_all_resp.json().await?;
+    assert_eq!(logout_all_json["ok"], true);
     assert!(
-        revoke_all_json["revoked"]
+        logout_all_json["revoked_count"]
             .as_u64()
-            .context("missing revoked count in revoke-all response")?
+            .context("missing revoked_count in logout-all response")?
             >= 1
     );
-    assert_eq!(revoke_all_json["signed_out"], true);
 
     // Persistent `tokens_valid_after` cutoff MUST immediately invalidate old web session & MCP JWT
     let stale_me = alice_web.get_json("/api/me").await?;
     assert_eq!(
         stale_me["authenticated"], false,
-        "POST /api/auth/sessions/revoke-all must immediately invalidate active web session"
+        "POST /api/auth/logout-all must immediately invalidate active web session"
     );
     let stale_mcp_resp = env
         .mcp_raw(
@@ -614,7 +676,7 @@ pub(crate) async fn run_flow_9_sources_ui_and_sync(
     assert_eq!(
         stale_mcp_resp.status(),
         StatusCode::UNAUTHORIZED,
-        "POST /api/auth/sessions/revoke-all must immediately invalidate active MCP access JWT"
+        "POST /api/auth/logout-all must immediately invalidate active MCP access JWT"
     );
 
     // Wait >1s past second-truncated `tokens_valid_after`, then re-mint Alice's session & JWT
@@ -642,10 +704,17 @@ pub(crate) async fn run_flow_9_sources_ui_and_sync(
     ))
     .await?;
 
-    // Logout revokes the session JWT's jti immediately
+    // Logout revokes the opaque BFF web session immediately and emits Clear-Site-Data
     let logout_resp = alice_web
         .post_status("/api/logout", json!({}), StatusCode::OK)
         .await?;
+    assert_eq!(
+        header_str(
+            &logout_resp,
+            &header::HeaderName::from_static("clear-site-data")
+        )?,
+        "\"cache\""
+    );
     let logout_cookies: Vec<&str> = logout_resp
         .headers()
         .get_all(header::SET_COOKIE)
@@ -658,21 +727,15 @@ pub(crate) async fn run_flow_9_sources_ui_and_sync(
             .any(|c| c.contains("Path=/;") && c.contains("Max-Age=0")),
         "logout must clear Path=/ cookie, got {logout_cookies:?}"
     );
-    assert!(
-        logout_cookies
-            .iter()
-            .any(|c| c.contains("Path=/sources;") && c.contains("Max-Age=0")),
-        "logout must clear legacy Path=/sources cookie, got {logout_cookies:?}"
-    );
     assert_eq!(logout_resp.json::<Value>().await?["ok"], true);
 
     let replay_after_logout = alice_web.get_json("/api/me").await?;
     assert_eq!(
         replay_after_logout["authenticated"], false,
-        "replaying a logged-out lc_session JWT must be rejected immediately"
+        "replaying a logged-out lc_session cookie must be rejected immediately"
     );
 
-    // Verify append-only ingest.audit_log recorded every action with key/session attribution and zero leaked secrets
+    // Verify append-only ingest.audit_log recorded every source action with zero leaked secrets
     let audit_rows = sqlx::query(
         "SELECT action, actor, source_id, auth_key_id, session_jti, enc_key_id, details::text AS details_text
          FROM ingest.audit_log
@@ -689,16 +752,12 @@ pub(crate) async fn run_flow_9_sources_ui_and_sync(
         .collect();
     for expected_action in [
         "source.draft_created",
-        "session.login",
         "source.created",
         "source.tested",
         "source.synced",
         "source.updated",
         "source.toggled",
-        "mcp_session.revoked",
-        "mcp_session.revoked_all",
         "source.deleted",
-        "session.logout",
     ] {
         assert!(
             actions.iter().any(|a| a == expected_action),
@@ -714,17 +773,16 @@ pub(crate) async fn run_flow_9_sources_ui_and_sync(
         let enc_key_id: Option<String> = sqlx::Row::get(row, "enc_key_id");
         let details_text: String = sqlx::Row::get(row, "details_text");
 
-        assert!(
-            auth_key_id.as_deref().is_some_and(|s| !s.is_empty()),
-            "expected non-empty auth_key_id on {action}"
-        );
         if actor == "sources-ui" {
             assert!(
                 session_jti.as_deref().is_some_and(|s| !s.is_empty()),
                 "expected non-empty session_jti on sources-ui action {action}"
             );
         } else {
-            assert_eq!(actor, "claude-mcp");
+            assert!(
+                auth_key_id.as_deref().is_some_and(|s| !s.is_empty()),
+                "expected non-empty auth_key_id on MCP action {action}"
+            );
             assert!(session_jti.is_none());
         }
         if matches!(
@@ -742,7 +800,26 @@ pub(crate) async fn run_flow_9_sources_ui_and_sync(
         );
         assert!(
             !details_text.contains(&alice_session_jwt),
-            "session JWT must NEVER appear in ingest.audit_log details ({action})"
+            "session token must NEVER appear in ingest.audit_log details ({action})"
+        );
+    }
+
+    // Verify auth lifecycle events were recorded in mcp.auth_audit_log
+    let auth_audit_actions: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM mcp.auth_audit_log WHERE user_id = $1 ORDER BY id ASC",
+    )
+    .bind(env.alice_id.as_uuid())
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    for expected_auth_action in [
+        "session.login",
+        "session.revoked",
+        "session.revoked_all",
+        "session.logout",
+    ] {
+        assert!(
+            auth_audit_actions.iter().any(|a| a == expected_auth_action),
+            "expected {expected_auth_action:?} in mcp.auth_audit_log, got {auth_audit_actions:?}"
         );
     }
 
@@ -790,7 +867,7 @@ async fn verify_content_preview_api(
     }
 
     let fx = seed_preview_fixtures(env, alice_jwt).await?;
-    let kid = env.web_client(env.web_cookie(env.kid_id, "rauthy-sub-kid")?, "");
+    let kid = env.web_client(env.web_cookie(env.kid_id, "rauthy-sub-kid").await?, "");
 
     // 2. Overview + 3. Items browse/search/expiring/pagination + 4. Item detail
     let (alice_blob_file_id, blob_size) = verify_preview_overview_items_and_detail(
@@ -1001,7 +1078,7 @@ async fn verify_preview_overview_items_and_detail(
     );
 
     let kid_ov = kid.get_json("/api/content/overview").await?;
-    assert_eq!(kid_ov["can_access_vault"], false);
+    assert_eq!(kid_ov["can_access_vault"], true);
     let kid_spaces: Vec<&str> = json_arr(&kid_ov, "allowed_spaces")?
         .iter()
         .map(|v| v.as_str().context("non-string in kid_ov allowed_spaces"))
@@ -1104,11 +1181,11 @@ async fn verify_preview_overview_items_and_detail(
         .await?;
     assert_eq!(json_arr(&bob_search_private, "items")?.len(), 0);
 
-    // Non-vault `kid` lists family items cleanly
+    // Flat-peer `kid` lists family items in Console (with vault metadata, never secret values)
     let kid_items = kid.get_json("/api/content/items?tag=preview-test").await?;
     assert_eq!(json_arr(&kid_items, "items")?.len(), 1);
-    assert_eq!(kid_items["items"][0]["file_count"], 0);
-    assert_eq!(kid_items["items"][0]["has_secret"], false);
+    assert_eq!(kid_items["items"][0]["file_count"], 2);
+    assert_eq!(kid_items["items"][0]["has_secret"], true);
 
     // 4. GET /api/content/items/{id}
     alice
@@ -1196,8 +1273,8 @@ async fn verify_preview_overview_items_and_detail(
     let kid_detail = kid
         .get_json(&format!("/api/content/items/{}", fx.fam_item_id))
         .await?;
-    assert_eq!(kid_detail["has_secret"], false);
-    assert_eq!(json_arr(&kid_detail, "files")?.len(), 0);
+    assert_eq!(kid_detail["has_secret"], true);
+    assert_eq!(json_arr(&kid_detail, "files")?.len(), 2);
 
     // Uniform 404 across nonexistent UUID, Bob reading Alice's private item, and archived item
     let nonexistent_body: Value = alice
@@ -1349,7 +1426,7 @@ async fn verify_preview_files_and_inline(
     );
     assert_eq!(
         kid.get_status(
-            &format!("/api/content/files/{}", fx.inline_file_id),
+            &format!("/api/content/files/{alice_blob_file_id}"),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -1506,7 +1583,7 @@ async fn verify_preview_files_and_inline(
         )
         .await?;
     kid.get_status(
-        &format!("/api/content/files/{big_text_id}/text"),
+        &format!("/api/content/files/{alice_blob_file_id}/text"),
         StatusCode::NOT_FOUND,
     )
     .await?;
@@ -2210,14 +2287,9 @@ async fn verify_preview_disabled_sources_and_triage_check(
     let auth_resp = oneshot_get("/api/auth".to_string(), true).await?;
     assert_eq!(auth_resp.status(), StatusCode::OK);
     let auth_json: Value = serde_json::from_slice(&to_bytes(auth_resp.into_body(), 16384).await?)?;
-    assert!(
-        auth_json["keys"]["jwt_kid"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
-    );
-    assert!(auth_json["keys"]["enc_key_id"].is_null());
-    assert!(auth_json["keys"]["enc_alg"].is_null());
-    assert_eq!(json_arr(&auth_json, "audit_log")?.len(), 0);
+    assert_eq!(auth_json["external_as_issuer"], env.rauthy.issuer_url());
+    assert!(!json_arr(&auth_json, "sessions")?.is_empty());
+    assert!(!json_arr(&auth_json, "identities")?.is_empty());
 
     let ov_resp = oneshot_get("/api/content/overview".to_string(), true).await?;
     assert_eq!(ov_resp.status(), StatusCode::OK);

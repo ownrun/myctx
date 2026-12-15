@@ -21,12 +21,12 @@ BEGIN
   PERFORM context.grant_static_roles();
 END $$;
 
--- Seed SQL-managed users (only parents get vault access; t_kid_novault has can_access_vault = FALSE)
-INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+-- Seed SQL-managed users
+INSERT INTO context.users (username, display_name, enabled)
 VALUES
-  ('t_alice',       'Alice', TRUE,  FALSE, TRUE),
-  ('t_bob',         'Bob',   TRUE,  FALSE, TRUE),
-  ('t_kid_novault', 'Kid',   FALSE, FALSE, TRUE);
+  ('t_alice',       'Alice', TRUE),
+  ('t_bob',         'Bob',   TRUE),
+  ('t_kid_novault', 'Kid',   TRUE);
 
 DO $$
 DECLARE
@@ -39,13 +39,14 @@ DECLARE
   v_who_uid    UUID;
   v_who_name   TEXT;
   v_spaces     TEXT[];
-  v_vault      BOOLEAN;
+  v_scopes     TEXT[];
   v_cnt        INTEGER;
   v_blocked    BOOLEAN;
 BEGIN
-  -- 0. Alice (vault-enabled) creates two SQL-managed circles (ZERO superuser DDL!): t_family and t_parents
+  -- 0. Alice (vault-enabled session) creates two SQL-managed circles (ZERO superuser DDL!): t_family and t_parents
   SET LOCAL ROLE lifecontext_vault;
   PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
 
   INSERT INTO context.circles (name, description, auto_co_own)
   VALUES ('t_family', 'Test family circle', FALSE);
@@ -58,11 +59,11 @@ BEGIN
   VALUES ('t_parents', v_bob_uid, 'owner');
 
   -- 1. Verify whoami() per user
-  SELECT user_id, username, allowed_spaces, can_access_vault
-  INTO v_who_uid, v_who_name, v_spaces, v_vault
+  SELECT user_id, username, allowed_spaces, active_scopes
+  INTO v_who_uid, v_who_name, v_spaces, v_scopes
   FROM context.whoami();
-  IF v_who_uid <> v_alice_uid OR v_who_name <> 't_alice' OR v_spaces <> ARRAY['t_alice', 't_family', 't_parents'] OR NOT v_vault THEN
-    RAISE EXCEPTION 'FAIL: unexpected whoami for t_alice: uid=% name=% spaces=% vault=%', v_who_uid, v_who_name, v_spaces, v_vault;
+  IF v_who_uid <> v_alice_uid OR v_who_name <> 't_alice' OR v_spaces <> ARRAY['t_alice', 't_family', 't_parents'] OR v_scopes <> ARRAY['console:full'] THEN
+    RAISE EXCEPTION 'FAIL: unexpected whoami for t_alice: uid=% name=% spaces=% scopes=%', v_who_uid, v_who_name, v_spaces, v_scopes;
   END IF;
 
   -- Unknown space must be blocked by RLS
@@ -140,16 +141,17 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: bob inserted into t_alice'; END IF;
 
-  -- 3. Kid without vault access (lifecontext_user) sees t_family + personal t_kid_novault ONLY
+  -- 3. Kid without vault role/scopes (lifecontext_user + context:read,context:write) sees t_family + personal t_kid_novault ONLY
   RESET ROLE;
   SET LOCAL ROLE lifecontext_user;
   PERFORM pg_catalog.set_config('lifecontext.user_id', v_kid_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write', true);
 
-  SELECT user_id, username, allowed_spaces, can_access_vault
-  INTO v_who_uid, v_who_name, v_spaces, v_vault
+  SELECT user_id, username, allowed_spaces, active_scopes
+  INTO v_who_uid, v_who_name, v_spaces, v_scopes
   FROM context.whoami();
-  IF v_who_uid <> v_kid_uid OR v_who_name <> 't_kid_novault' OR v_spaces <> ARRAY['t_family', 't_kid_novault'] OR v_vault THEN
-    RAISE EXCEPTION 'FAIL: unexpected whoami for t_kid_novault: uid=% name=% spaces=% vault=%', v_who_uid, v_who_name, v_spaces, v_vault;
+  IF v_who_uid <> v_kid_uid OR v_who_name <> 't_kid_novault' OR v_spaces <> ARRAY['t_family', 't_kid_novault'] OR v_scopes <> ARRAY['context:read', 'context:write'] THEN
+    RAISE EXCEPTION 'FAIL: unexpected whoami for t_kid_novault: uid=% name=% spaces=% scopes=%', v_who_uid, v_who_name, v_spaces, v_scopes;
   END IF;
 
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_fam_id;

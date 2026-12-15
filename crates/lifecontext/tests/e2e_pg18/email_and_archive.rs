@@ -993,7 +993,7 @@ pub(crate) async fn run_flow_13_on_demand_email(
         .await?;
     assert_eq!(audit_actor, "sources-ui");
     assert!(audit_jti.as_deref().is_some_and(|s| !s.is_empty()));
-    assert!(audit_kid.as_deref().is_some_and(|s| !s.is_empty()));
+    assert!(audit_kid.is_none());
 
     let count_triage = || async {
         sqlx::query_scalar::<_, i64>(
@@ -1639,9 +1639,9 @@ pub(crate) async fn run_flow_14_archive_restore(
         json!({
             "action": "restore",
             "file_id": f14_file_id,
-            "reason": "non-vault cannot restore file"
+            "reason": "non-vault scope cannot restore file"
         }),
-        "VAULT_ACCESS_DENIED",
+        "INSUFFICIENT_SCOPE",
     )
     .await?;
 

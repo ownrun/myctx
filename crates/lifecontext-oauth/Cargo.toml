@@ -10,7 +10,6 @@ anyhow = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
-ed25519-dalek = { workspace = true }
 jsonwebtoken = { workspace = true }
 lifecontext-core = { workspace = true }
 lifecontext-files = { workspace = true }
@@ -29,7 +28,6 @@ uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-rstest = { workspace = true }
 rustls = { workspace = true }
 tower = { workspace = true }
 

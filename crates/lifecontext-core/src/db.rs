@@ -9,19 +9,21 @@ use uuid::Uuid;
 
 use crate::config::{Config, DbRole};
 use crate::error::{AppError, McpErrorCode};
-use crate::types::BoxFuture;
-use crate::validated::{CircleName, UserId, Username};
+use crate::types::{
+    AuthTransactionPurpose, AuthTransactionRecord, BoxFuture, NewAuthTransaction,
+    OidcIdentityRecord, WebSessionRecord,
+};
+use crate::validated::{CircleName, EffectiveScopes, UserId, Username};
 
-/// Validated user record loaded from PostgreSQL `mcp.users_ro`.
+/// Validated flat peer user record loaded from PostgreSQL `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbUser {
     pub user_id: UserId,
     pub username: DbRole,
     pub display_name: String,
-    pub can_access_vault: bool,
-    pub is_admin: bool,
     pub enabled: bool,
     pub tokens_valid_after: Option<DateTime<Utc>>,
+    pub merged_into_user_id: Option<UserId>,
 }
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
@@ -30,6 +32,8 @@ pub struct UserIdentity {
     pub issuer: String,
     pub subject: String,
     pub email: String,
+    pub email_verified: bool,
+    pub tokens_valid_after: Option<DateTime<Utc>>,
     pub user: DbUser,
 }
 
@@ -41,10 +45,20 @@ impl UserIdentity {
     pub fn username(&self) -> &Username {
         &self.user.username
     }
+
+    /// Effective token cutoff considering both user-wide and identity-specific revocations.
+    pub fn effective_tokens_valid_after(&self) -> Option<DateTime<Utc>> {
+        match (self.user.tokens_valid_after, self.tokens_valid_after) {
+            (Some(u), Some(i)) => Some(u.max(i)),
+            (Some(u), None) => Some(u),
+            (None, Some(i)) => Some(i),
+            (None, None) => None,
+        }
+    }
 }
 
 /// Outcome of looking up an external OIDC `(issuer, subject)` identity without filtering out disabled users.
-/// Distinguishes unknown identities from disabled accounts so OAuth callbacks fail closed and
+/// Distinguishes unknown identities from disabled accounts so auth flows fail closed and
 /// never auto-provision a second account for a disabled user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdentityLookupStatus {
@@ -61,7 +75,7 @@ pub struct ProvisionOidcUserParams<'a> {
     pub preferred_username: &'a str,
     pub display_name: &'a str,
     pub email: &'a str,
-    pub can_access_vault: bool,
+    pub email_verified: bool,
     pub starter_circles: &'a [CircleName],
 }
 
@@ -70,6 +84,32 @@ pub struct ProvisionOidcUserParams<'a> {
 pub struct ProvisionedUser {
     pub identity: UserIdentity,
     pub created: bool,
+}
+
+/// Result of redeeming an invite via `mcp.redeem_invite`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedeemedInvite {
+    pub user_id: UserId,
+    pub username: DbRole,
+    pub display_name: String,
+}
+
+/// Parameters for creating a durable Web Console session in `mcp.web_sessions`.
+#[derive(Debug, Clone)]
+pub struct NewWebSession {
+    pub id: Uuid,
+    pub token_hash: [u8; 32],
+    pub user_id: UserId,
+    pub identity_issuer: String,
+    pub identity_subject: String,
+    pub upstream_sid: Option<String>,
+    pub csrf_secret: [u8; 32],
+    pub authenticated_at: DateTime<Utc>,
+    pub eligibility_checked_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    pub idle_expires_at: DateTime<Utc>,
+    pub absolute_expires_at: DateTime<Utc>,
+    pub user_agent: String,
 }
 
 /// Transaction access mode for `with_user_tx`.
@@ -83,6 +123,8 @@ pub enum TxMode {
 #[derive(Debug, Clone)]
 pub struct TxContext {
     pub user_id: UserId,
+    pub scopes: EffectiveScopes,
+    pub credential_id: Option<String>,
     pub actor: String,
     pub reason: Option<String>,
     pub mode: TxMode,
@@ -90,9 +132,16 @@ pub struct TxContext {
 }
 
 impl TxContext {
-    pub fn read_only(user_id: UserId, actor: String, statement_timeout_ms: u64) -> Self {
+    pub fn read_only(
+        user_id: UserId,
+        scopes: EffectiveScopes,
+        actor: String,
+        statement_timeout_ms: u64,
+    ) -> Self {
         Self {
             user_id,
+            scopes,
+            credential_id: None,
             actor,
             reason: None,
             mode: TxMode::ReadOnly,
@@ -102,22 +151,30 @@ impl TxContext {
 
     pub fn read_write(
         user_id: UserId,
+        scopes: EffectiveScopes,
         actor: String,
         reason: Option<String>,
         statement_timeout_ms: u64,
     ) -> Self {
         Self {
             user_id,
+            scopes,
+            credential_id: None,
             actor,
             reason,
             mode: TxMode::ReadWrite,
             statement_timeout_ms,
         }
     }
+
+    pub fn with_credential_id(mut self, credential_id: Option<String>) -> Self {
+        self.credential_id = credential_id;
+        self
+    }
 }
 
-/// Dual PostgreSQL connection pools matching RFC Sec 5.3:
-/// - `main`: metadata, text queries, `mcp.refresh_tokens`, and `blob_dir` commits (`max_connections = 8`).
+/// Dual PostgreSQL connection pools:
+/// - `main`: metadata, text queries, `mcp.*` sessions/transactions/audit, and `blob_dir` commits (`max_connections = 8`).
 /// - `file`: dedicated legacy `BYTEA` pool (`max_connections = 2`, `idle_timeout = 30s`) so 25 MiB wire
 ///   buffers are freed promptly without bloating normal MCP query connections.
 #[derive(Debug, Clone)]
@@ -213,7 +270,7 @@ impl DbPools {
         self.file_statement_timeout_ms
     }
 
-    /// Execute a closure inside an explicit RLS-isolated user transaction on the main pool.
+    /// Execute a closure inside an explicit RLS-isolated, scope-gated user transaction on the main pool.
     pub async fn with_user_tx<T, F>(&self, ctx: &TxContext, f: F) -> Result<T, AppError>
     where
         F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
@@ -221,7 +278,7 @@ impl DbPools {
         run_user_tx(&self.main, ctx, f).await
     }
 
-    /// Execute a closure inside an explicit RLS-isolated user transaction on the dedicated legacy `BYTEA` pool.
+    /// Execute a closure inside an explicit RLS-isolated, scope-gated user transaction on the dedicated legacy `BYTEA` pool.
     pub async fn with_file_user_tx<T, F>(&self, ctx: &TxContext, f: F) -> Result<T, AppError>
     where
         F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
@@ -230,7 +287,7 @@ impl DbPools {
     }
 
     /// Look up an external OIDC `(issuer, subject)` distinguishing `NotFound`, `Enabled(UserIdentity)`,
-    /// and `Disabled` so OAuth callbacks never auto-provision a second account for a disabled user.
+    /// and `Disabled` so auth flows never auto-provision a second account for a disabled user.
     pub async fn lookup_identity_status(
         &self,
         issuer: &str,
@@ -241,13 +298,14 @@ impl DbPools {
                ui.issuer,
                ui.subject,
                ui.email,
+               ui.email_verified,
+               NULLIF(ui.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS identity_tokens_valid_after,
                u.user_id,
                u.username,
                u.display_name,
-               u.can_access_vault,
-               u.is_admin,
                u.enabled,
-               NULLIF(u.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after
+               NULLIF(u.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after,
+               u.merged_into_user_id
              FROM mcp.user_identities ui
              JOIN mcp.users_ro u ON u.user_id = ui.user_id
              WHERE ui.issuer = $1
@@ -281,9 +339,76 @@ impl DbPools {
         }
     }
 
-    /// Atomically look up or auto-provision an OIDC user via `mcp.provision_oidc_user(...)`.
-    /// Always inserts `is_admin = FALSE`, joins existing active `starter_circles` as `write`,
-    /// and fails closed with `McpErrorCode::UserDisabled` if `(issuer, subject)` belongs to a disabled user.
+    /// Look up an enabled user identity matching exact `(user_id, issuer, subject)`.
+    pub async fn lookup_user_identity(
+        &self,
+        user_id: UserId,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<Option<UserIdentity>, AppError> {
+        let row = sqlx::query(
+            "SELECT
+               ui.issuer,
+               ui.subject,
+               ui.email,
+               ui.email_verified,
+               NULLIF(ui.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS identity_tokens_valid_after,
+               u.user_id,
+               u.username,
+               u.display_name,
+               u.enabled,
+               NULLIF(u.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after,
+               u.merged_into_user_id
+             FROM mcp.user_identities ui
+             JOIN mcp.users_ro u ON u.user_id = ui.user_id
+             WHERE u.user_id = $1
+               AND ui.issuer = $2
+               AND ui.subject = $3
+               AND u.enabled = TRUE",
+        )
+        .bind(user_id.as_uuid())
+        .bind(issuer)
+        .bind(subject)
+        .fetch_optional(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        row.map(parse_user_identity_row).transpose()
+    }
+
+    /// List all OIDC identities linked to `user_id` (ordered oldest-first).
+    pub async fn list_user_identities(
+        &self,
+        user_id: UserId,
+    ) -> Result<Vec<OidcIdentityRecord>, AppError> {
+        let rows = sqlx::query(
+            "SELECT issuer, subject, email, email_verified, created_at, last_login_at
+             FROM mcp.user_identities
+             WHERE user_id = $1
+             ORDER BY created_at ASC, issuer ASC, subject ASC",
+        )
+        .bind(user_id.as_uuid())
+        .fetch_all(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| OidcIdentityRecord {
+                issuer: row.get("issuer"),
+                subject: row.get("subject"),
+                email: row.get("email"),
+                email_verified: row.get("email_verified"),
+                created_at: row.get("created_at"),
+                last_login_at: row.get("last_login_at"),
+            })
+            .collect())
+    }
+
+    /// Atomically look up or auto-provision a flat peer OIDC user via `mcp.provision_oidc_user(...)`.
+    /// Enforces verified-email duplicate protection atomically inside PostgreSQL advisory locks,
+    /// joins existing active `starter_circles` as `write`, and fails closed with
+    /// `McpErrorCode::UserDisabled` if `(issuer, subject)` belongs to a disabled user.
     pub async fn provision_oidc_user(
         &self,
         params: &ProvisionOidcUserParams<'_>,
@@ -295,14 +420,7 @@ impl DbPools {
             .collect();
 
         let row = sqlx::query(
-            "SELECT
-               user_id,
-               username,
-               display_name,
-               can_access_vault,
-               is_admin,
-               enabled,
-               created
+            "SELECT user_id, username, display_name, enabled, created
              FROM mcp.provision_oidc_user($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(params.issuer)
@@ -310,7 +428,7 @@ impl DbPools {
         .bind(params.preferred_username)
         .bind(params.display_name)
         .bind(params.email)
-        .bind(params.can_access_vault)
+        .bind(params.email_verified)
         .bind(&starter_circles)
         .fetch_one(&self.main)
         .await
@@ -354,60 +472,134 @@ impl DbPools {
             }
         }
 
+        let stored_email = if params.email_verified {
+            params.email.trim().to_string()
+        } else {
+            String::new()
+        };
+        let email_verified = params.email_verified && !stored_email.is_empty();
+
         let user = DbUser {
             user_id,
             username,
             display_name: row.get("display_name"),
-            can_access_vault: row.get("can_access_vault"),
-            is_admin: row.get("is_admin"),
             enabled: row.get("enabled"),
             tokens_valid_after: None,
+            merged_into_user_id: None,
         };
         Ok(ProvisionedUser {
             identity: UserIdentity {
                 issuer,
                 subject,
-                email: params.email.trim().to_string(),
+                email: stored_email,
+                email_verified,
+                tokens_valid_after: None,
                 user,
             },
             created,
         })
     }
 
-    /// Look up an enabled user identity matching exact `(user_id, issuer, subject)`.
-    pub async fn lookup_user_identity(
+    /// Atomically redeem an invite token via `mcp.redeem_invite(...)`.
+    pub async fn redeem_invite(
+        &self,
+        token_hash: &[u8; 32],
+        issuer: &str,
+        subject: &str,
+        email: &str,
+        email_verified: bool,
+    ) -> Result<RedeemedInvite, AppError> {
+        let row = sqlx::query(
+            "SELECT user_id, username, display_name
+             FROM mcp.redeem_invite($1, $2, $3, $4, $5)",
+        )
+        .bind(token_hash.as_slice())
+        .bind(issuer)
+        .bind(subject)
+        .bind(email)
+        .bind(email_verified)
+        .fetch_one(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        let raw_user_id: Uuid = row.get("user_id");
+        let user_id =
+            UserId::from_non_nil(raw_user_id).map_err(|err| AppError::Internal(err.into()))?;
+        let raw_username: String = row.get("username");
+        let username =
+            DbRole::parse(&raw_username).map_err(|err| AppError::Internal(err.into()))?;
+        Ok(RedeemedInvite {
+            user_id,
+            username,
+            display_name: row.get("display_name"),
+        })
+    }
+
+    /// Atomically link an additional OIDC identity to an enabled user via `mcp.link_oidc_identity(...)`.
+    pub async fn link_oidc_identity(
         &self,
         user_id: UserId,
         issuer: &str,
         subject: &str,
-    ) -> Result<Option<UserIdentity>, AppError> {
-        let row = sqlx::query(
-            "SELECT
-               ui.issuer,
-               ui.subject,
-               ui.email,
-               u.user_id,
-               u.username,
-               u.display_name,
-               u.can_access_vault,
-               u.is_admin,
-               u.enabled,
-               NULLIF(u.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after
-             FROM mcp.user_identities ui
-             JOIN mcp.users_ro u ON u.user_id = ui.user_id
-             WHERE u.user_id = $1
-               AND ui.issuer = $2
-               AND ui.subject = $3
-               AND u.enabled = TRUE",
-        )
-        .bind(user_id.as_uuid())
-        .bind(issuer)
-        .bind(subject)
-        .fetch_optional(&self.main)
-        .await
-        .map_err(AppError::from_sqlx)?;
+        email: &str,
+        email_verified: bool,
+    ) -> Result<(), AppError> {
+        sqlx::query("SELECT mcp.link_oidc_identity($1, $2, $3, $4, $5)")
+            .bind(user_id.as_uuid())
+            .bind(issuer)
+            .bind(subject)
+            .bind(email)
+            .bind(email_verified)
+            .execute(&self.main)
+            .await
+            .map_err(AppError::from_sqlx)?;
+        Ok(())
+    }
 
-        row.map(parse_user_identity_row).transpose()
+    /// Atomically unlink an OIDC identity (refusing to remove the last remaining identity)
+    /// via `mcp.unlink_oidc_identity(...)`.
+    pub async fn unlink_oidc_identity(
+        &self,
+        user_id: UserId,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query("SELECT mcp.unlink_oidc_identity($1, $2, $3)")
+            .bind(user_id.as_uuid())
+            .bind(issuer)
+            .bind(subject)
+            .execute(&self.main)
+            .await
+            .map_err(AppError::from_sqlx)?;
+        Ok(())
+    }
+
+    /// Refresh `last_login_at` for an existing external identity via `mcp.touch_identity_login(TEXT, TEXT)`.
+    pub async fn touch_identity_login(&self, issuer: &str, subject: &str) -> Result<(), AppError> {
+        sqlx::query("SELECT mcp.touch_identity_login($1, $2)")
+            .bind(issuer)
+            .bind(subject)
+            .execute(&self.main)
+            .await
+            .map_err(AppError::from_sqlx)?;
+        Ok(())
+    }
+
+    /// Advance identity-scoped `tokens_valid_after` monotonically (used by OIDC Back-Channel Logout)
+    /// via `mcp.advance_identity_tokens_valid_after(TEXT, TEXT)`.
+    pub async fn advance_identity_tokens_valid_after(
+        &self,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<Option<DateTime<Utc>>, AppError> {
+        let cutoff: Option<DateTime<Utc>> =
+            sqlx::query_scalar("SELECT mcp.advance_identity_tokens_valid_after($1, $2)")
+                .bind(issuer)
+                .bind(subject)
+                .fetch_one(&self.main)
+                .await
+                .map_err(AppError::from_sqlx)?;
+        Ok(cutoff)
     }
 
     /// Look up an enabled user in `mcp.users_ro` by immutable `user_id` UUID.
@@ -417,10 +609,9 @@ impl DbPools {
                user_id,
                username,
                display_name,
-               can_access_vault,
-               is_admin,
                enabled,
-               NULLIF(tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after
+               NULLIF(tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after,
+               merged_into_user_id
              FROM mcp.users_ro
              WHERE user_id = $1 AND enabled = TRUE",
         )
@@ -442,10 +633,9 @@ impl DbPools {
                user_id,
                username,
                display_name,
-               can_access_vault,
-               is_admin,
                enabled,
-               NULLIF(tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after
+               NULLIF(tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after,
+               merged_into_user_id
              FROM mcp.users_ro
              WHERE username = $1 AND enabled = TRUE",
         )
@@ -474,10 +664,9 @@ impl DbPools {
                user_id,
                username,
                display_name,
-               can_access_vault,
-               is_admin,
                enabled,
-               NULLIF(tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after
+               NULLIF(tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after,
+               merged_into_user_id
              FROM mcp.users_ro
              WHERE enabled = TRUE
              ORDER BY username ASC",
@@ -489,36 +678,345 @@ impl DbPools {
         rows.into_iter().map(parse_db_user_row).collect()
     }
 
-    /// One-time upgrade helper: replace `'__legacy__'` issuer sentinel in `mcp.user_identities`
-    /// and `mcp.refresh_tokens` with the verified canonical OIDC issuer. Must ONLY be called by `serve`.
-    pub async fn bind_legacy_issuer(&self, issuer: &str) -> Result<u64, AppError> {
-        let count: i64 = sqlx::query_scalar("SELECT mcp.bind_legacy_issuer($1)")
-            .bind(issuer)
-            .fetch_one(&self.main)
-            .await
-            .map_err(AppError::from_sqlx)?;
-        Ok(count.max(0) as u64)
+    // ========================================================================
+    // Durable Console Sessions (`mcp.web_sessions`)
+    // ========================================================================
+
+    pub async fn create_web_session(
+        &self,
+        session: &NewWebSession,
+    ) -> Result<WebSessionRecord, AppError> {
+        let row = sqlx::query(
+            "INSERT INTO mcp.web_sessions (
+               id, token_hash, user_id, identity_issuer, identity_subject, upstream_sid,
+               csrf_secret, authenticated_at, eligibility_checked_at, last_seen_at,
+               idle_expires_at, absolute_expires_at, user_agent
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             RETURNING
+               id, user_id, identity_issuer, identity_subject, upstream_sid, csrf_secret,
+               authenticated_at, eligibility_checked_at, last_seen_at, idle_expires_at,
+               absolute_expires_at, revoked_at, user_agent, created_at",
+        )
+        .bind(session.id)
+        .bind(session.token_hash.as_slice())
+        .bind(session.user_id.as_uuid())
+        .bind(&session.identity_issuer)
+        .bind(&session.identity_subject)
+        .bind(session.upstream_sid.as_deref())
+        .bind(session.csrf_secret.as_slice())
+        .bind(session.authenticated_at)
+        .bind(session.eligibility_checked_at)
+        .bind(session.last_seen_at)
+        .bind(session.idle_expires_at)
+        .bind(session.absolute_expires_at)
+        .bind(&session.user_agent)
+        .fetch_one(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        parse_web_session_row(row)
     }
 
-    /// Refresh `last_login_at` (and non-empty email) for an existing external identity.
-    pub async fn touch_identity_login(
+    pub async fn lookup_web_session_by_hash(
         &self,
-        issuer: &str,
-        subject: &str,
-        email: Option<&str>,
+        token_hash: &[u8; 32],
+    ) -> Result<Option<WebSessionRecord>, AppError> {
+        let row = sqlx::query(
+            "SELECT
+               id, user_id, identity_issuer, identity_subject, upstream_sid, csrf_secret,
+               authenticated_at, eligibility_checked_at, last_seen_at, idle_expires_at,
+               absolute_expires_at, revoked_at, user_agent, created_at
+             FROM mcp.web_sessions
+             WHERE token_hash = $1",
+        )
+        .bind(token_hash.as_slice())
+        .fetch_optional(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        row.map(parse_web_session_row).transpose()
+    }
+
+    pub async fn touch_web_session(
+        &self,
+        session_id: Uuid,
+        last_seen_at: DateTime<Utc>,
+        idle_expires_at: DateTime<Utc>,
     ) -> Result<(), AppError> {
-        sqlx::query("SELECT mcp.touch_identity_login($1, $2, $3)")
-            .bind(issuer)
-            .bind(subject)
-            .bind(email)
-            .execute(&self.main)
-            .await
-            .map_err(AppError::from_sqlx)?;
+        sqlx::query(
+            "UPDATE mcp.web_sessions
+             SET last_seen_at = $2,
+                 idle_expires_at = LEAST($3, absolute_expires_at)
+             WHERE id = $1
+               AND revoked_at IS NULL",
+        )
+        .bind(session_id)
+        .bind(last_seen_at)
+        .bind(idle_expires_at)
+        .execute(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
         Ok(())
     }
 
-    /// Mandatory O(1) fail-closed startup self-check (RFC 0003 Sec 4.2). Exits non-zero if any
-    /// privilege or empty-GUC RLS invariant is violated. Returns the list of enabled users.
+    pub async fn update_web_session_eligibility(
+        &self,
+        session_id: Uuid,
+        checked_at: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE mcp.web_sessions
+             SET eligibility_checked_at = $2
+             WHERE id = $1
+               AND revoked_at IS NULL",
+        )
+        .bind(session_id)
+        .bind(checked_at)
+        .execute(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        Ok(())
+    }
+
+    pub async fn list_user_web_sessions(
+        &self,
+        user_id: UserId,
+    ) -> Result<Vec<WebSessionRecord>, AppError> {
+        let rows = sqlx::query(
+            "SELECT
+               id, user_id, identity_issuer, identity_subject, upstream_sid, csrf_secret,
+               authenticated_at, eligibility_checked_at, last_seen_at, idle_expires_at,
+               absolute_expires_at, revoked_at, user_agent, created_at
+             FROM mcp.web_sessions
+             WHERE user_id = $1
+               AND revoked_at IS NULL
+               AND idle_expires_at > now()
+               AND absolute_expires_at > now()
+             ORDER BY last_seen_at DESC, created_at DESC",
+        )
+        .bind(user_id.as_uuid())
+        .fetch_all(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        rows.into_iter().map(parse_web_session_row).collect()
+    }
+
+    pub async fn revoke_web_session(
+        &self,
+        session_id: Uuid,
+        user_id: UserId,
+    ) -> Result<bool, AppError> {
+        let res = sqlx::query(
+            "UPDATE mcp.web_sessions
+             SET revoked_at = now()
+             WHERE id = $1
+               AND user_id = $2
+               AND revoked_at IS NULL",
+        )
+        .bind(session_id)
+        .bind(user_id.as_uuid())
+        .execute(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn revoke_web_session_by_id(&self, session_id: Uuid) -> Result<bool, AppError> {
+        let res = sqlx::query(
+            "UPDATE mcp.web_sessions
+             SET revoked_at = now()
+             WHERE id = $1
+               AND revoked_at IS NULL",
+        )
+        .bind(session_id)
+        .execute(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn revoke_user_web_sessions(&self, user_id: UserId) -> Result<u64, AppError> {
+        let res = sqlx::query(
+            "UPDATE mcp.web_sessions
+             SET revoked_at = now()
+             WHERE user_id = $1
+               AND revoked_at IS NULL",
+        )
+        .bind(user_id.as_uuid())
+        .execute(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        Ok(res.rows_affected())
+    }
+
+    pub async fn revoke_web_sessions_by_upstream_sid(
+        &self,
+        issuer: &str,
+        upstream_sid: &str,
+    ) -> Result<u64, AppError> {
+        let res = sqlx::query(
+            "UPDATE mcp.web_sessions
+             SET revoked_at = now()
+             WHERE identity_issuer = $1
+               AND upstream_sid = $2
+               AND revoked_at IS NULL",
+        )
+        .bind(issuer)
+        .bind(upstream_sid)
+        .execute(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        Ok(res.rows_affected())
+    }
+
+    pub async fn revoke_web_sessions_by_identity(
+        &self,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<u64, AppError> {
+        let res = sqlx::query(
+            "UPDATE mcp.web_sessions
+             SET revoked_at = now()
+             WHERE identity_issuer = $1
+               AND identity_subject = $2
+               AND revoked_at IS NULL",
+        )
+        .bind(issuer)
+        .bind(subject)
+        .execute(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        Ok(res.rows_affected())
+    }
+
+    pub async fn prune_expired_web_sessions(&self) -> Result<u64, AppError> {
+        let res = sqlx::query(
+            "DELETE FROM mcp.web_sessions
+             WHERE absolute_expires_at <= now()
+                OR (revoked_at IS NOT NULL AND revoked_at <= now() - interval '7 days')",
+        )
+        .execute(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        Ok(res.rows_affected())
+    }
+
+    // ========================================================================
+    // Durable OIDC Browser Transactions (`mcp.auth_transactions`)
+    // ========================================================================
+
+    pub async fn create_auth_transaction(
+        &self,
+        tx: &NewAuthTransaction,
+    ) -> Result<AuthTransactionRecord, AppError> {
+        let row = sqlx::query(
+            "INSERT INTO mcp.auth_transactions (
+               id, tx_hash, purpose, provider_id, state_hash, nonce, pkce_verifier,
+               return_to, invite_token_hash, link_user_id, require_fresh_auth, expires_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+             RETURNING
+               id, purpose, provider_id, nonce, pkce_verifier, return_to,
+               invite_token_hash, link_user_id, require_fresh_auth, created_at,
+               expires_at, consumed_at",
+        )
+        .bind(tx.id)
+        .bind(tx.tx_hash.as_slice())
+        .bind(tx.purpose.as_str())
+        .bind(&tx.provider_id)
+        .bind(tx.state_hash.as_slice())
+        .bind(&tx.nonce)
+        .bind(&tx.pkce_verifier)
+        .bind(&tx.return_to)
+        .bind(tx.invite_token_hash.as_ref().map(|h| h.as_slice()))
+        .bind(tx.link_user_id.map(UserId::into_uuid))
+        .bind(tx.require_fresh_auth)
+        .bind(tx.expires_at)
+        .fetch_one(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        parse_auth_transaction_row(row)
+    }
+
+    /// Atomically consume a single-use unexpired OIDC transaction matching both `tx_hash` (browser
+    /// cookie) and `state_hash` (callback query parameter).
+    pub async fn consume_auth_transaction(
+        &self,
+        tx_hash: &[u8; 32],
+        state_hash: &[u8; 32],
+    ) -> Result<Option<AuthTransactionRecord>, AppError> {
+        let row = sqlx::query(
+            "UPDATE mcp.auth_transactions
+             SET consumed_at = now()
+             WHERE tx_hash = $1
+               AND state_hash = $2
+               AND consumed_at IS NULL
+               AND expires_at > now()
+             RETURNING
+               id, purpose, provider_id, nonce, pkce_verifier, return_to,
+               invite_token_hash, link_user_id, require_fresh_auth, created_at,
+               expires_at, consumed_at",
+        )
+        .bind(tx_hash.as_slice())
+        .bind(state_hash.as_slice())
+        .fetch_optional(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        row.map(parse_auth_transaction_row).transpose()
+    }
+
+    pub async fn prune_expired_auth_transactions(&self) -> Result<u64, AppError> {
+        let res = sqlx::query(
+            "DELETE FROM mcp.auth_transactions
+             WHERE expires_at <= now()
+                OR (consumed_at IS NOT NULL AND consumed_at <= now() - interval '1 hour')",
+        )
+        .execute(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        Ok(res.rows_affected())
+    }
+
+    // ========================================================================
+    // OIDC Back-Channel Logout JTI Replay Cache (`mcp.logout_token_jtis`)
+    // ========================================================================
+
+    /// Atomically record a Back-Channel Logout `jti`. Returns `Ok(true)` if inserted (fresh)
+    /// or `Ok(false)` if already seen (replay).
+    pub async fn record_logout_token_jti(
+        &self,
+        issuer: &str,
+        jti: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<bool, AppError> {
+        let res = sqlx::query(
+            "INSERT INTO mcp.logout_token_jtis (issuer, jti, expires_at)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (issuer, jti) DO NOTHING",
+        )
+        .bind(issuer)
+        .bind(jti)
+        .bind(expires_at)
+        .execute(&self.main)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn prune_expired_logout_token_jtis(&self) -> Result<u64, AppError> {
+        let res = sqlx::query("DELETE FROM mcp.logout_token_jtis WHERE expires_at <= now()")
+            .execute(&self.main)
+            .await
+            .map_err(AppError::from_sqlx)?;
+        Ok(res.rows_affected())
+    }
+
+    /// Mandatory O(1) fail-closed startup self-check (RFC 0005). Exits non-zero if any
+    /// privilege, empty-GUC, or scope-isolation RLS invariant is violated. Returns enabled users.
     pub async fn boot_self_check(&self) -> Result<Vec<DbUser>> {
         // Stage 1: Verify runtime proxy role (`lifecontext_mcp`) firewall & mcp.* grants.
         let row = sqlx::query(
@@ -565,8 +1063,9 @@ impl DbPools {
         }
 
         for tbl in [
-            "mcp.refresh_tokens",
-            "mcp.oauth_clients",
+            "mcp.web_sessions",
+            "mcp.auth_transactions",
+            "mcp.logout_token_jtis",
             "mcp.blob_uploads",
             "mcp.blob_upload_parts",
         ] {
@@ -611,6 +1110,26 @@ impl DbPools {
             bail!(
                 "boot self-check failed: proxy role must NOT have EXECUTE on context.assert_upload_publishable(uuid, text)"
             );
+        }
+
+        // Verify lifecontext_mcp has SELECT/INSERT ONLY (no UPDATE/DELETE) on mcp.auth_audit_log.
+        {
+            let privs = sqlx::query(
+                "SELECT
+                   pg_catalog.has_table_privilege(current_user, 'mcp.auth_audit_log', 'SELECT, INSERT') AS can_si,
+                   pg_catalog.has_table_privilege(current_user, 'mcp.auth_audit_log', 'UPDATE') AS can_update,
+                   pg_catalog.has_table_privilege(current_user, 'mcp.auth_audit_log', 'DELETE') AS can_delete",
+            )
+            .fetch_one(&self.main)
+            .await
+            .context("boot self-check failed checking mcp.auth_audit_log privileges")?;
+            let can_si: bool = privs.get("can_si");
+            let can_ud = privs.get::<bool, _>("can_update") || privs.get::<bool, _>("can_delete");
+            if !can_si || can_ud {
+                bail!(
+                    "boot self-check failed: lifecontext_mcp must have SELECT/INSERT ONLY on mcp.auth_audit_log (si={can_si}, ud={can_ud})"
+                );
+            }
         }
 
         // Verify lifecontext_mcp has SELECT ONLY on mcp.users_ro, mcp.user_identities, mcp.user_invites.
@@ -883,7 +1402,7 @@ impl DbPools {
             );
         }
 
-        // Stage 3: Empty-GUC fail-closed probes (rolled-back READ ONLY and READ WRITE transactions).
+        // Stage 3: Empty-GUC & scope-isolation fail-closed probes.
         self.probe_empty_guc_fail_closed().await?;
 
         // Stage 4: Read enabled users from `mcp.users_ro`.
@@ -891,12 +1410,6 @@ impl DbPools {
             .list_enabled_users()
             .await
             .context("boot self-check failed reading enabled users from mcp.users_ro")?;
-
-        if enabled_users.is_empty() {
-            tracing::warn!(
-                "context.users has 0 enabled users; run `lifecontext bootstrap --username <name>` before first login"
-            );
-        }
 
         Ok(enabled_users)
     }
@@ -972,7 +1485,7 @@ impl DbPools {
 
     async fn probe_empty_guc_fail_closed(&self) -> Result<()> {
         // 3a. READ ONLY probe as `lifecontext_user` with unset, empty `''`, and invalid `'not-a-uuid'`
-        // `lifecontext.user_id`.
+        // `lifecontext.user_id`, plus empty `lifecontext.scopes`.
         {
             let mut tx = self
                 .main
@@ -1007,7 +1520,7 @@ impl DbPools {
             }
 
             let whoami_row = sqlx::query(
-                "SELECT user_id, username, allowed_spaces, can_access_vault FROM context.whoami()",
+                "SELECT user_id, username, allowed_spaces, active_scopes FROM context.whoami()",
             )
             .fetch_one(&mut *tx)
             .await
@@ -1015,15 +1528,15 @@ impl DbPools {
             let whoami_id: Option<Uuid> = whoami_row.get("user_id");
             let whoami_user: Option<String> = whoami_row.get("username");
             let whoami_spaces: Vec<String> = whoami_row.get("allowed_spaces");
-            let whoami_vault: bool = whoami_row.get("can_access_vault");
+            let whoami_scopes: Vec<String> = whoami_row.get("active_scopes");
             if whoami_id.is_some()
                 || whoami_user.is_some()
                 || !whoami_spaces.is_empty()
-                || whoami_vault
+                || !whoami_scopes.is_empty()
             {
                 let _ = tx.rollback().await;
                 bail!(
-                    "boot self-check failed: context.whoami() must return (NULL, NULL, {{}}, false) with unset GUC (got id={whoami_id:?}, user={whoami_user:?}, spaces={whoami_spaces:?}, vault={whoami_vault})"
+                    "boot self-check failed: context.whoami() must return (NULL, NULL, {{}}, {{}}) with unset GUC (got id={whoami_id:?}, user={whoami_user:?}, spaces={whoami_spaces:?}, scopes={whoami_scopes:?})"
                 );
             }
 
@@ -1053,7 +1566,8 @@ impl DbPools {
             sqlx::query(
                 "SELECT
                    pg_catalog.set_config('lifecontext.user_id', $1, true),
-                   pg_catalog.set_config('lifecontext.user_id', '', true)",
+                   pg_catalog.set_config('lifecontext.user_id', '', true),
+                   pg_catalog.set_config('lifecontext.scopes', '', true)",
             )
             .bind(&probe_uuid)
             .execute(&mut *tx)
@@ -1064,6 +1578,7 @@ impl DbPools {
                 "SELECT
                    context.acting_user_id() AS uid,
                    context.acting_user()    AS uname,
+                   context.has_scope('context:read') AS has_read,
                    (SELECT count(*)::bigint FROM context.user_directory) AS dir_cnt,
                    (SELECT count(*)::bigint FROM context.items)          AS items_cnt",
             )
@@ -1072,16 +1587,18 @@ impl DbPools {
             .context("boot self-check empty-GUC probe failed verifying cleared GUC")?;
             let cleared_uid: Option<Uuid> = cleared.get("uid");
             let cleared_uname: Option<String> = cleared.get("uname");
+            let cleared_has_read: bool = cleared.get("has_read");
             let cleared_dir: i64 = cleared.get("dir_cnt");
             let cleared_items: i64 = cleared.get("items_cnt");
             if cleared_uid.is_some()
                 || cleared_uname.is_some()
+                || cleared_has_read
                 || cleared_dir != 0
                 || cleared_items != 0
             {
                 let _ = tx.rollback().await;
                 bail!(
-                    "boot self-check failed: cleared lifecontext.user_id GUC must fail closed (uid={cleared_uid:?}, uname={cleared_uname:?}, user_directory={cleared_dir}, items={cleared_items})"
+                    "boot self-check failed: cleared GUC must fail closed (uid={cleared_uid:?}, uname={cleared_uname:?}, has_read={cleared_has_read}, user_directory={cleared_dir}, items={cleared_items})"
                 );
             }
 
@@ -1117,8 +1634,10 @@ impl DbPools {
             }
         }
 
-        // 3b. READ ONLY probe as `lifecontext_vault` with empty `''` and invalid `'not-a-uuid'` `lifecontext.user_id`.
-        for bad_guc in ["", "not-a-uuid"] {
+        // 3b. READ ONLY probe as `lifecontext_vault`:
+        //     - empty/invalid `lifecontext.user_id` sees 0 rows across context.* and vault.*
+        //     - `lifecontext.scopes = 'vault:read'` cannot read `context.items` or `context.user_directory`.
+        for (bad_guc, scopes_val) in [("", ""), ("not-a-uuid", ""), ("", "vault:read")] {
             let mut tx = self
                 .main
                 .begin_with("BEGIN TRANSACTION READ ONLY")
@@ -1131,23 +1650,25 @@ impl DbPools {
                 "SELECT
                    pg_catalog.set_config('role', 'lifecontext_vault', true),
                    pg_catalog.set_config('lifecontext.user_id', $1, true),
+                   pg_catalog.set_config('lifecontext.scopes', $2, true),
                    pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
             )
             .bind(bad_guc)
+            .bind(scopes_val)
             .execute(&mut *tx)
             .await
             .context("boot self-check empty-GUC probe failed switching to lifecontext_vault")?;
 
-            let can_vault: bool = sqlx::query_scalar("SELECT context.my_can_access_vault()")
+            let has_ctx_read: bool = sqlx::query_scalar("SELECT context.has_scope('context:read')")
                 .fetch_one(&mut *tx)
                 .await
                 .context(
-                    "boot self-check empty-GUC probe failed calling context.my_can_access_vault()",
+                    "boot self-check probe failed calling context.has_scope('context:read')",
                 )?;
-            if can_vault {
+            if has_ctx_read {
                 let _ = tx.rollback().await;
                 bail!(
-                    "boot self-check failed: context.my_can_access_vault() must return false with GUC {bad_guc:?}"
+                    "boot self-check failed: context.has_scope('context:read') must return false for scopes={scopes_val:?}"
                 );
             }
 
@@ -1170,7 +1691,7 @@ impl DbPools {
             let _ = tx.rollback().await;
             if dir_cnt != 0 || items_cnt != 0 || secrets_cnt != 0 || files_cnt != 0 || sv_cnt != 0 {
                 bail!(
-                    "boot self-check failed: bad-GUC ({bad_guc:?}) SELECT as lifecontext_vault leaked rows (user_directory={dir_cnt}, items={items_cnt}, secrets={secrets_cnt}, files={files_cnt}, secret_versions={sv_cnt})"
+                    "boot self-check failed: probe ({bad_guc:?}, scopes={scopes_val:?}) SELECT as lifecontext_vault leaked rows (user_directory={dir_cnt}, items={items_cnt}, secrets={secrets_cnt}, files={files_cnt}, secret_versions={sv_cnt})"
                 );
             }
         }
@@ -1187,6 +1708,7 @@ impl DbPools {
                 "SELECT
                    pg_catalog.set_config('role', 'lifecontext_vault', true),
                    pg_catalog.set_config('lifecontext.user_id', $1, true),
+                   pg_catalog.set_config('lifecontext.scopes', '', true),
                    pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
             )
             .bind(bad_guc)
@@ -1227,6 +1749,7 @@ impl DbPools {
                 "SELECT
                    pg_catalog.set_config('role', 'lifecontext_user', true),
                    pg_catalog.set_config('lifecontext.user_id', $1, true),
+                   pg_catalog.set_config('lifecontext.scopes', '', true),
                    pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
             )
             .bind(bad_guc)
@@ -1420,14 +1943,17 @@ fn parse_db_user_row(row: PgRow) -> Result<DbUser, AppError> {
         tracing::error!(username = %raw_username, "invalid username stored in mcp.users_ro");
         AppError::Internal(err.into())
     })?;
+    let raw_merged: Option<Uuid> = row.get("merged_into_user_id");
+    let merged_into_user_id = raw_merged
+        .map(|u| UserId::from_non_nil(u).map_err(|err| AppError::Internal(err.into())))
+        .transpose()?;
     Ok(DbUser {
         user_id,
         username,
         display_name: row.get("display_name"),
-        can_access_vault: row.get("can_access_vault"),
-        is_admin: row.get("is_admin"),
         enabled: row.get("enabled"),
         tokens_valid_after: row.get("tokens_valid_after"),
+        merged_into_user_id,
     })
 }
 
@@ -1435,12 +1961,76 @@ fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, AppError> {
     let issuer: String = row.get("issuer");
     let subject: String = row.get("subject");
     let email: String = row.get("email");
+    let email_verified: bool = row.get("email_verified");
+    let tokens_valid_after: Option<DateTime<Utc>> = row.get("identity_tokens_valid_after");
     let user = parse_db_user_row(row)?;
     Ok(UserIdentity {
         issuer,
         subject,
         email,
+        email_verified,
+        tokens_valid_after,
         user,
+    })
+}
+
+fn parse_bytes_32(raw: Vec<u8>, label: &str) -> Result<[u8; 32], AppError> {
+    raw.try_into().map_err(|_| {
+        AppError::Internal(anyhow::anyhow!("invalid 32-byte column value for {label}"))
+    })
+}
+
+fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, AppError> {
+    let raw_uid: Uuid = row.get("user_id");
+    let user_id = UserId::from_non_nil(raw_uid).map_err(|err| AppError::Internal(err.into()))?;
+    let csrf_bytes: Vec<u8> = row.get("csrf_secret");
+    let csrf_secret = parse_bytes_32(csrf_bytes, "mcp.web_sessions.csrf_secret")?;
+    Ok(WebSessionRecord {
+        id: row.get("id"),
+        user_id,
+        identity_issuer: row.get("identity_issuer"),
+        identity_subject: row.get("identity_subject"),
+        upstream_sid: row.get("upstream_sid"),
+        csrf_secret,
+        authenticated_at: row.get("authenticated_at"),
+        eligibility_checked_at: row.get("eligibility_checked_at"),
+        last_seen_at: row.get("last_seen_at"),
+        idle_expires_at: row.get("idle_expires_at"),
+        absolute_expires_at: row.get("absolute_expires_at"),
+        revoked_at: row.get("revoked_at"),
+        user_agent: row.get("user_agent"),
+        created_at: row.get("created_at"),
+    })
+}
+
+fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppError> {
+    let raw_purpose: String = row.get("purpose");
+    let purpose = AuthTransactionPurpose::parse(&raw_purpose).ok_or_else(|| {
+        AppError::Internal(anyhow::anyhow!(
+            "invalid mcp.auth_transactions.purpose: {raw_purpose:?}"
+        ))
+    })?;
+    let raw_invite: Option<Vec<u8>> = row.get("invite_token_hash");
+    let invite_token_hash = raw_invite
+        .map(|b| parse_bytes_32(b, "mcp.auth_transactions.invite_token_hash"))
+        .transpose()?;
+    let raw_link_uid: Option<Uuid> = row.get("link_user_id");
+    let link_user_id = raw_link_uid
+        .map(|u| UserId::from_non_nil(u).map_err(|err| AppError::Internal(err.into())))
+        .transpose()?;
+    Ok(AuthTransactionRecord {
+        id: row.get("id"),
+        purpose,
+        provider_id: row.get("provider_id"),
+        nonce: row.get("nonce"),
+        pkce_verifier: row.get("pkce_verifier"),
+        return_to: row.get("return_to"),
+        invite_token_hash,
+        link_user_id,
+        require_fresh_auth: row.get("require_fresh_auth"),
+        created_at: row.get("created_at"),
+        expires_at: row.get("expires_at"),
+        consumed_at: row.get("consumed_at"),
     })
 }
 
@@ -1458,28 +2048,36 @@ where
         .await
         .map_err(AppError::from_sqlx)?;
     let timeout_str = format!("{}ms", ctx.statement_timeout_ms);
+    let target_role = if ctx.scopes.needs_vault_role() {
+        "lifecontext_vault"
+    } else {
+        "lifecontext_user"
+    };
+    let scopes_guc = ctx.scopes.to_guc_value();
 
-    // Atomically verify `mcp.users_ro.enabled = TRUE` and set both the static capability PG role
-    // (`lifecontext_vault` vs `lifecontext_user`) and `lifecontext.user_id` GUC in a single round-trip.
+    // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the scope-selected static capability
+    // PG role (`lifecontext_vault` iff scopes intersect vault/console:full, else `lifecontext_user`)
+    // plus transaction-local `lifecontext.{user_id,scopes,credential_id,actor,reason}` GUCs in 1 RTT.
     match sqlx::query(
         "SELECT
-           pg_catalog.set_config(
-             'role',
-             CASE WHEN u.can_access_vault THEN 'lifecontext_vault' ELSE 'lifecontext_user' END,
-             true
-           ),
+           pg_catalog.set_config('role', $2, true),
            pg_catalog.set_config('lifecontext.user_id', u.user_id::text, true),
+           pg_catalog.set_config('lifecontext.scopes', $3, true),
+           pg_catalog.set_config('lifecontext.credential_id', COALESCE($4, ''), true),
            pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
-           pg_catalog.set_config('statement_timeout', $2, true),
+           pg_catalog.set_config('statement_timeout', $5, true),
            pg_catalog.set_config('lock_timeout', '2s', true),
            pg_catalog.set_config('idle_in_transaction_session_timeout', '30s', true),
-           pg_catalog.set_config('lifecontext.actor', $3, true),
-           pg_catalog.set_config('lifecontext.reason', COALESCE($4, ''), true)
+           pg_catalog.set_config('lifecontext.actor', $6, true),
+           pg_catalog.set_config('lifecontext.reason', COALESCE($7, ''), true)
          FROM mcp.users_ro u
          WHERE u.user_id = $1 AND u.enabled = TRUE
          LIMIT 1",
     )
     .bind(ctx.user_id.as_uuid())
+    .bind(target_role)
+    .bind(&scopes_guc)
+    .bind(ctx.credential_id.as_deref())
     .bind(&timeout_str)
     .bind(&ctx.actor)
     .bind(ctx.reason.as_deref())
@@ -1490,7 +2088,7 @@ where
         Ok(None) => {
             let _ = tx.rollback().await;
             return Err(AppError::Forbidden(
-                "User account is disabled or not registered.".to_string(),
+                "User account is disabled or does not exist.".to_string(),
             ));
         }
         Err(err) => {
@@ -1499,7 +2097,8 @@ where
         }
     }
 
-    match f(&mut tx).await {
+    let result = f(&mut tx).await;
+    match result {
         Ok(val) => {
             tx.commit().await.map_err(AppError::from_sqlx)?;
             Ok(val)

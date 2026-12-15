@@ -45,7 +45,7 @@ services:
     environment:
       LIFECONTEXT_CONFIG: /etc/lifecontext/config.toml
       LIFECONTEXT_DB_URL_FILE: /run/secrets/db_url
-      # LIFECONTEXT_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      # Set provider client_secret_env / introspection_client_secret_env vars as needed.
       # LIFECONTEXT_SOURCES_KEY_FILE: /run/secrets/sources_key
       RUST_LOG: info,lifecontext=info,sqlx=warn
     volumes:
@@ -53,7 +53,6 @@ services:
       - lifecontext_state:/var/lib/lifecontext
     secrets:
       - db_url
-      # - oidc_client_secret
       # - sources_key
     read_only: true
     tmpfs:
@@ -74,8 +73,6 @@ secrets:
     file: ./secrets/owner_url
   db_url:
     file: ./secrets/db_url
-  # oidc_client_secret:
-  #   file: ./secrets/oidc_client_secret
   # sources_key:
   #   file: ./secrets/sources_key
 

@@ -894,7 +894,8 @@ async fn fetch_item_access_meta(
     let row = sqlx::query(
         "SELECT archived_at,
                 context.my_item_access(id) AS my_access,
-                pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS can_access_vault
+                (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
+                 AND context.has_scope('vault:read')) AS can_access_vault
          FROM context.items WHERE id = $1::uuid",
     )
     .bind(item_id)
@@ -914,8 +915,8 @@ async fn require_item_owner(
     item_id: Uuid,
     owner_msg: &'static str,
     archived_msg: Option<&'static str>,
-) -> Result<bool, AppError> {
-    let (archived_at, my_access, can_access_vault) = fetch_item_access_meta(tx, item_id).await?;
+) -> Result<(), AppError> {
+    let (archived_at, my_access, _) = fetch_item_access_meta(tx, item_id).await?;
     if my_access < 3 {
         return Err(AppError::tool(McpErrorCode::OwnerAccessRequired, owner_msg));
     }
@@ -924,7 +925,7 @@ async fn require_item_owner(
     {
         return Err(AppError::tool(McpErrorCode::ItemArchived, msg));
     }
-    Ok(can_access_vault)
+    Ok(())
 }
 
 async fn finish_item_acl(
@@ -990,7 +991,7 @@ pub async fn add_item_member(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let can_access_vault = require_item_owner(
+                require_item_owner(
                     tx,
                     params.item_id,
                     "Only a document owner can share an item with another user.",
@@ -998,7 +999,7 @@ pub async fn add_item_member(
                 )
                 .await?;
                 let has_secret =
-                    check_item_has_secret_strict(tx, params.item_id, can_access_vault).await?;
+                    check_item_has_secret_strict(tx, params.item_id).await?;
                 let target_user_id = resolve_enabled_user_id(
                     tx,
                     &params.member,
@@ -1050,7 +1051,7 @@ pub async fn set_item_member_role(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let can_access_vault = require_item_owner(
+                require_item_owner(
                     tx,
                     item_id,
                     "Only a document owner can change item member roles.",
@@ -1067,7 +1068,7 @@ pub async fn set_item_member_role(
                     "Only a document owner can change item member roles.",
                 )
                 .await?;
-                let has_secret = check_item_has_secret(tx, item_id, can_access_vault).await?;
+                let has_secret = check_item_has_secret(tx, item_id).await?;
                 finish_item_acl(tx, item_id, order, has_secret).await
             })
         })
@@ -1084,14 +1085,14 @@ pub async fn remove_item_member(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let can_access_vault = require_item_owner(
+                require_item_owner(
                     tx,
                     item_id,
                     "Only a document owner can remove item members.",
                     None,
                 )
                 .await?;
-                let has_secret = check_item_has_secret(tx, item_id, can_access_vault).await?;
+                let has_secret = check_item_has_secret(tx, item_id).await?;
 
                 let scope = MemberScope::Item(item_id);
                 let (target_user_id, current_role) = load_scoped_member(tx, scope, &member).await?;
@@ -1137,8 +1138,8 @@ pub async fn leave_item(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let (_, _, can_access_vault) = fetch_item_access_meta(tx, item_id).await?;
-                let has_secret = check_item_has_secret(tx, item_id, can_access_vault).await?;
+                let (_, _, _) = fetch_item_access_meta(tx, item_id).await?;
+                let has_secret = check_item_has_secret(tx, item_id).await?;
 
                 let del = sqlx::query(
                     "DELETE FROM context.item_members
@@ -1169,7 +1170,7 @@ pub async fn link_item_circle(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let can_access_vault = require_item_owner(
+                require_item_owner(
                     tx,
                     params.item_id,
                     "Only a document owner can link an item to a circle.",
@@ -1212,7 +1213,7 @@ pub async fn link_item_circle(
                 }
 
                 let has_secret =
-                    check_item_has_secret_strict(tx, params.item_id, can_access_vault).await?;
+                    check_item_has_secret_strict(tx, params.item_id).await?;
                 if has_secret == Some(true) && !params.confirm_share_secret {
                     return Err(secret_confirm_err(
                         format!(
@@ -1256,7 +1257,7 @@ pub async fn set_item_circle_access(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let can_access_vault = require_item_owner(
+                require_item_owner(
                     tx,
                     item_id,
                     "Only a document owner can update a circle link's access level.",
@@ -1288,7 +1289,7 @@ pub async fn set_item_circle_access(
                     };
                 }
 
-                let has_secret = check_item_has_secret(tx, item_id, can_access_vault).await?;
+                let has_secret = check_item_has_secret(tx, item_id).await?;
                 finish_item_acl(tx, item_id, order, has_secret).await
             })
         })
@@ -1305,8 +1306,8 @@ pub async fn unlink_item_circle(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let (_, my_access, can_access_vault) = fetch_item_access_meta(tx, item_id).await?;
-                let has_secret = check_item_has_secret(tx, item_id, can_access_vault).await?;
+                let (_, my_access, _) = fetch_item_access_meta(tx, item_id).await?;
+                let has_secret = check_item_has_secret(tx, item_id).await?;
 
                 if !item_circle_exists(tx, item_id, &circle).await? {
                     return Err(AppError::tool(
@@ -1375,7 +1376,8 @@ pub async fn move_item_space(
                 let preflight = sqlx::query(
                     "SELECT space, title, version, archived_at, updated_at, updated_by,
                             context.my_item_access(id) AS my_access,
-                            pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS can_access_vault
+                            (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
+                             AND context.has_scope('vault:read')) AS can_access_vault
                      FROM context.items WHERE id = $1::uuid",
                 )
                 .bind(params.item_id)
@@ -1467,9 +1469,9 @@ pub async fn move_item_space(
                 }
 
                 let has_secret = if is_move {
-                    check_item_has_secret_strict(tx, params.item_id, can_access_vault).await?
+                    check_item_has_secret_strict(tx, params.item_id).await?
                 } else if params.include_acl {
-                    check_item_has_secret(tx, params.item_id, can_access_vault).await?
+                    check_item_has_secret(tx, params.item_id).await?
                 } else {
                     None
                 };

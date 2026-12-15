@@ -647,8 +647,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use age::secrecy::ExposeSecret as _;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use lifecontext_core::config::{
         DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
@@ -713,20 +711,6 @@ mod tests {
             session_token: None,
             session_token_path: None,
         }
-    }
-
-    fn test_ed25519_pem() -> String {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[19u8; 32]);
-        let mut der = [0u8; 48];
-        der[..16].copy_from_slice(&[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ]);
-        der[16..].copy_from_slice(&key.to_bytes());
-        format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            STANDARD.encode(der)
-        )
     }
 
     #[tokio::test]
@@ -1209,23 +1193,19 @@ mod tests {
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
-rauthy_client_id = "lifecontext-mcp"
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
+required_scopes = ["context:read"]
 "#;
-        let secrets = RuntimeSecrets {
-            db_url: SecretString::from("postgres://context:pw@127.0.0.1:5432/context".to_string()),
-            oauth_signing_key_pem: SecretString::from(test_ed25519_pem()),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: HashMap::new(),
-            oidc_client_secret_paths: HashMap::new(),
-            sources_key: None,
-            sources_key_path: None,
-            store_secrets: HashMap::new(),
-        };
+        let secrets =
+            RuntimeSecrets::empty_for_db_url("postgres://context:pw@127.0.0.1:5432/context");
         let mut config = Config::from_toml_and_secrets(toml, secrets)?;
 
         // 1. Conflicting options: store = Some(...) AND all_stores = true

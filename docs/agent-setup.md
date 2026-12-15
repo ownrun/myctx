@@ -39,6 +39,15 @@ claude mcp add --transport http lifecontext https://ctx.example.com/mcp
 
 Open Claude Code, enter `/mcp`, and select `lifecontext` to sign in.
 
+### `pi` CLI
+
+Run in your terminal and complete sign-in in your browser:
+
+```sh
+pi mcp add lifecontext --url https://ctx.example.com/mcp
+pi mcp login lifecontext
+```
+
 ## 3. Check the connection
 
 Open a chat with lifecontext enabled and send this prompt.
@@ -63,9 +72,9 @@ You should get **Blue Creek BC-42** from **Kitchen filter test**. Check that the
 
 ## Client permissions
 
-Your assistant can read what you can read and edit what you can edit. Filtering a search by circle only narrows that search.
+Your assistant can read and edit only what both **your record/circle permissions** AND **the token's OAuth scopes** (`context:read`, `context:write`, `sharing:write`, `vault:read`, `vault:write`, `sources:read`, `sources:write`) allow, enforced inside PostgreSQL RLS. Filtering a search by circle only narrows that search.
 
-The client can send retrieved files and [vault values](architecture.md#vault-access-and-attachments) to its model provider. When secret reads are enabled, an authorized client can request a value with `get_secret`. The server logs the read without logging the value.
+Initial `401` challenges keep `vault:*` and `sharing:write` opt-in. A client granted `vault:read` can send retrieved files and (when `server.allow_secrets = true`) [vault values](architecture.md#vault-access-and-attachments) to its model provider. The server logs every secret read without logging the value.
 
 ## If sign-in fails
 
@@ -77,6 +86,6 @@ The client can send retrieved files and [vault values](architecture.md#vault-acc
 
 ## Disconnect a client
 
-1. In the console, open **Settings > AI Clients**.
-2. Choose **Revoke** for that session or **Revoke all** for every session.
+1. Revoke the client session/grant in your external Authorization Server (e.g. Rauthy Sessions UI).
+2. To invalidate already-issued Bearer tokens and browser sessions immediately, open **Settings > Account** in the console and choose **Sign out all browsers** (or run `lifecontext users revoke-sessions <username>` offline).
 3. Remove the connector from the client. Previously copied chat content remains there.

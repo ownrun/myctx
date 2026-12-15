@@ -1,32 +1,28 @@
-# Use Pocket ID for sign-in
+# Pocket ID OIDC Provider
 
-Register one client for your lifecontext server. Everyone using that server signs in through the same client with their own Pocket ID identity.
+Create a new OIDC client in Pocket ID for the Web Console:
 
-## In Pocket ID
+- **Name:** `lifecontext`
+- **Callback URL:** `https://ctx.example.com/oauth/callback`
+- **Logout Callback URL:** `https://ctx.example.com/`
+- **Public Client:** enabled (no client secret needed)
+- **PKCE:** enabled (`S256`)
 
-Create an OIDC client named `lifecontext`. Replace the example hostname with the public address of your installation.
-
-| Field | Value |
-| --- | --- |
-| Callback URL | `https://ctx.example.com/oauth/callback` |
-| Logout callback URL | `https://ctx.example.com` |
-| Public client | Enabled |
-| PKCE | Enabled with `S256` |
-
-Copy the generated client ID. This public client does not need a client secret.
-
-## In lifecontext
-
-Edit the existing sections in [config.toml](../../config/config.toml). The issuer is the address of Pocket ID. The public base URL is the address of lifecontext.
+Then configure `[auth.provider]` (or an entry under `[[auth.providers]]`) in `/etc/lifecontext/config.toml`:
 
 ```toml
-[server]
-public_base_url = "https://ctx.example.com"
-
-[auth.oidc]
+[auth.provider]
+id = "pocket-id"
+display_name = "Pocket ID"
 issuer = "https://id.example.com"
 client_id = "<generated-client-id>"
-display_name = "Pocket ID"
+client_auth = "none"
+scopes = ["openid", "profile", "email", "groups"]
+registration = "group"
+allowed_groups = ["lifecontext"]
+
+[auth.external_as]
+provider = "pocket-id"
 ```
 
-Keep the other server settings, including the bind address for your deployment. Continue with [installation](../../../docs/setup.md) or restart the existing service and [check sign-in](../../../docs/operations.md#check-the-service).
+> **External MCP AS note:** Direct `/mcp` access requires the external Authorization Server to support RFC 8707 `resource` -> `aud` binding, MCP client registration (CIMD and/or RFC 7591 DCR), custom scopes (`context:read`, `context:write`, etc.), and access-token `groups` claims (when using `registration = "group"`). Verify these capabilities on your target Pocket ID release, or use [Rauthy](../rauthy-external-as/README.md) as the turnkey external AS.

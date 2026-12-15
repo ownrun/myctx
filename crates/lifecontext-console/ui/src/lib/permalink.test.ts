@@ -79,7 +79,7 @@ describe('parsePermalink and buildPermalink', () => {
     );
   });
 
-  it('roundtrips feed, circles, people, sources, ai, activity, auth, and draft tabs', () => {
+  it('roundtrips feed, circles, sources, auth, and draft tabs', () => {
     const feedUrl = buildPermalink({
       ...defaultPermalinkState(),
       tab: ConsoleTab.Feed,
@@ -102,13 +102,6 @@ describe('parsePermalink and buildPermalink', () => {
     });
     assert.equal(parsePermalink(circleUrl.slice(1)).circle, 'family-home');
 
-    const personUrl = buildPermalink({
-      ...defaultPermalinkState(),
-      tab: ConsoleTab.People,
-      person: 'alice_1',
-    });
-    assert.equal(parsePermalink(personUrl.slice(1)).person, 'alice_1');
-
     const sourceUrl = buildPermalink({
       ...defaultPermalinkState(),
       tab: ConsoleTab.Sources,
@@ -117,21 +110,25 @@ describe('parsePermalink and buildPermalink', () => {
     assert.equal(parsePermalink(sourceUrl.slice(1)).source, 'new');
 
     assert.equal(
-      buildPermalink({ ...defaultPermalinkState(), tab: ConsoleTab.Ai }),
-      '/?tab=ai',
-    );
-    assert.equal(
       buildPermalink({ ...defaultPermalinkState(), tab: ConsoleTab.Auth }),
       '/?tab=auth',
     );
 
     const actUrl = buildPermalink({
       ...defaultPermalinkState(),
-      tab: ConsoleTab.Activity,
-      audit: AuditFilter.Errors,
+      tab: ConsoleTab.Auth,
+      audit: AuditFilter.Sessions,
     });
-    assert.equal(actUrl, '/?tab=activity&audit=errors');
-    assert.equal(parsePermalink(actUrl.slice(1)).audit, AuditFilter.Errors);
+    assert.equal(actUrl, '/?tab=auth&audit=sessions');
+    assert.equal(parsePermalink(actUrl.slice(1)).audit, AuditFilter.Sessions);
+
+    const identUrl = buildPermalink({
+      ...defaultPermalinkState(),
+      tab: ConsoleTab.Auth,
+      audit: AuditFilter.Identities,
+    });
+    assert.equal(identUrl, '/?tab=auth&audit=identities');
+    assert.equal(parsePermalink(identUrl.slice(1)).audit, AuditFilter.Identities);
 
     const draftUrl = buildPermalink({
       ...defaultPermalinkState(),
@@ -142,9 +139,19 @@ describe('parsePermalink and buildPermalink', () => {
   });
 
   it('supports legacy aliases and fails safe on invalid enum or malformed parameters', () => {
-    const legacyAudit = parsePermalink('?tab=auth&audit=failed');
-    assert.equal(legacyAudit.tab, ConsoleTab.Activity);
-    assert.equal(legacyAudit.audit, AuditFilter.Errors);
+    const legacyAudit = parsePermalink('?tab=activity&audit=auth');
+    assert.equal(legacyAudit.tab, ConsoleTab.Auth);
+    assert.equal(legacyAudit.audit, AuditFilter.Sessions);
+
+    const legacyErrors = parsePermalink('?tab=activity&audit=errors');
+    assert.equal(legacyErrors.tab, ConsoleTab.Auth);
+    assert.equal(legacyErrors.audit, AuditFilter.All);
+
+    const legacyAi = parsePermalink('?tab=ai');
+    assert.equal(legacyAi.tab, ConsoleTab.Auth);
+
+    const legacyPeople = parsePermalink('?tab=people');
+    assert.equal(legacyPeople.tab, ConsoleTab.Items);
 
     const legacyLinks = parsePermalink(`?tab=overview&item=${SAMPLE_UUID}&view=links&mode=focus`);
     assert.equal(legacyLinks.tab, ConsoleTab.Items);
@@ -153,7 +160,7 @@ describe('parsePermalink and buildPermalink', () => {
 
     const invalid = parsePermalink(
       '?tab=nonexistent&sort=bogus&origin=sms&status=deleted&view=admin&hmode=raw' +
-        '&audit=unknown&item=not-a-uuid&v=0&cmp=999999&src=xyz&circle=BAD!&person=BAD-SLUG' +
+        '&audit=unknown&item=not-a-uuid&v=0&cmp=999999&src=xyz&circle=BAD!' +
         '&tags=a,b,c,d,e,f,g,h,i,j,k,a',
     );
     assert.equal(invalid.tab, ConsoleTab.Items);
@@ -168,7 +175,6 @@ describe('parsePermalink and buildPermalink', () => {
     assert.equal(invalid.cmp, null);
     assert.equal(invalid.src, '');
     assert.equal(invalid.circle, null);
-    assert.equal(invalid.person, null);
     assert.deepEqual(invalid.tags, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']);
   });
 

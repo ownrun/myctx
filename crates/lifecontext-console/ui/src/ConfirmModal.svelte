@@ -24,10 +24,15 @@
     if (modal.kind === 'custom') return modal.title;
     if (modal.kind === 'delete-source') return `Delete "${modal.source.name}"?`;
     if (modal.kind === 'revoke-session') {
-      const client = modal.session.client_name?.trim() || modal.session.client_id;
-      return `Revoke "${client}" session?`;
+      return modal.session.is_current
+        ? 'Sign out of this browser session?'
+        : 'Sign out browser session?';
     }
-    return `Revoke all ${modal.count} MCP sessions?`;
+    if (modal.kind === 'unlink-identity') {
+      const label = modal.identity.provider_id || modal.identity.issuer;
+      return `Unlink "${label}" sign-in identity?`;
+    }
+    return `Sign out all ${modal.count} browser ${modal.count === 1 ? 'session' : 'sessions'}?`;
   });
 
   const body = $derived.by(() => {
@@ -37,17 +42,23 @@
       return 'Syncing will stop and the encrypted credentials for this source will be permanently removed. Previously imported items and attachments will stay in your space.';
     }
     if (modal.kind === 'revoke-session') {
-      return 'This client will be signed out immediately and must sign in again.';
+      return modal.session.is_current
+        ? 'You will be signed out of this browser immediately and will need to sign in again.'
+        : 'That browser will be signed out immediately and must sign in again.';
     }
-    return 'Every connected MCP client and active browser session will be signed out immediately and will need to sign in again.';
+    if (modal.kind === 'unlink-identity') {
+      return 'You will no longer be able to sign in with this identity unless you link it again later. Any browser sessions created with this identity will be signed out immediately.';
+    }
+    return 'Every active browser session will be signed out immediately and existing access tokens issued before now will be rejected.';
   });
 
   const actionLabel = $derived.by(() => {
     if (!modal) return '';
     if (modal.kind === 'custom') return busy ? 'Working...' : modal.confirmLabel;
     if (modal.kind === 'delete-source') return busy ? 'Deleting...' : 'Delete Source';
-    if (modal.kind === 'revoke-session') return busy ? 'Revoking...' : 'Revoke Session';
-    return busy ? 'Revoking...' : 'Revoke All';
+    if (modal.kind === 'revoke-session') return busy ? 'Signing out...' : 'Sign out session';
+    if (modal.kind === 'unlink-identity') return busy ? 'Unlinking...' : 'Unlink identity';
+    return busy ? 'Signing out...' : 'Sign out all browsers';
   });
 
   const isDangerAction = $derived(

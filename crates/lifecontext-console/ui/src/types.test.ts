@@ -7,6 +7,7 @@ import {
   assertNever,
   AttachmentPreviewType,
   AuditFilter,
+  buildSafeReauthHref,
   BusyKind,
   CircleLinkAccess,
   cleanBrowseSnippet,
@@ -20,7 +21,6 @@ import {
   EmailImportStatus,
   extractSourcePrefix,
   FeedStatusFilter,
-  formatActivityKeyChip,
   formatActivitySentence,
   formatBytes,
   formatCharCount,
@@ -30,14 +30,15 @@ import {
   formatRelationLabel,
   formatShortDate,
   formatSourceSubtitle,
+  formatUserAgentLabel,
   getSourceKind,
   HistoryViewMode,
   ImportEmailOutcomeKind,
   isAclRole,
-  isAuditAuth,
   isAuditError,
   isAuditFilter,
-  isAuditSource,
+  isAuditIdentity,
+  isAuditSession,
   isBusyKind,
   isCircleLinkAccess,
   isConsoleTab,
@@ -52,9 +53,11 @@ import {
   isImportEmailOutcomeKind,
   isLinkRelation,
   isPresetId,
+  isProviderRegistrationMode,
   isReaderSubTab,
   isRelatedItemDirection,
   isRelatedItemKind,
+  isSafeExternalNavUrl,
   isSettingsTab,
   isSourceKind,
   isSyncMode,
@@ -63,6 +66,7 @@ import {
   parseCsvList,
   parseRulesTextToRows,
   PresetId,
+  ProviderRegistrationMode,
   ReaderSubTab,
   RelatedItemDirection,
   RelatedItemKind,
@@ -74,7 +78,7 @@ import {
   suggestNameFromEmail,
   SyncMode,
   TlsMode,
-  type AuditLogEntry,
+  type AuthAuditEntryView,
   type Source,
 } from './types.ts';
 
@@ -103,16 +107,14 @@ function makeSource(overrides: Partial<Source> = {}): Source {
   };
 }
 
-function makeAudit(overrides: Partial<AuditLogEntry> = {}): AuditLogEntry {
+function makeAudit(overrides: Partial<AuthAuditEntryView> = {}): AuthAuditEntryView {
   return {
     id: 1,
     occurred_at: '2026-12-01T10:00:00Z',
     action: 'session.login',
     actor: 'alice',
-    source_id: null,
-    auth_key_id: null,
-    session_jti: null,
-    enc_key_id: null,
+    provider_id: null,
+    session_id: null,
     details: {},
     ...overrides,
   };
@@ -131,6 +133,7 @@ describe('enum constants, runtime guards, and assertNever', () => {
       [ConsoleTab, isConsoleTab],
       [FeedStatusFilter, isFeedStatusFilter],
       [AuditFilter, isAuditFilter],
+      [ProviderRegistrationMode, isProviderRegistrationMode],
       [PresetId, isPresetId],
       [BusyKind, isBusyKind],
       [ContentMode, isContentMode],
@@ -159,7 +162,10 @@ describe('enum constants, runtime guards, and assertNever', () => {
     assert.deepEqual(Object.values(AttachmentPreviewType), ['image', 'pdf', 'text']);
     assert.equal(LinkRelation.Supersedes, 'supersedes');
     assert.equal(ContentMatchType.TitleFts, 'title+fts');
-    assert.equal(isConsoleTab(SettingsTab.People), true);
+    assert.equal(isConsoleTab(SettingsTab.Auth), true);
+    assert.equal(isConsoleTab('people'), false);
+    assert.equal(isConsoleTab('ai'), false);
+    assert.equal(isAuditFilter('errors'), false);
     assert.equal(isSettingsTab(ConsoleTab.Items), false);
   });
 
@@ -327,59 +333,65 @@ describe('source and formatting helpers', () => {
     );
   });
 
-  it('classifies and formats activity audit entries and key chips', () => {
-    const names = new Map<string, string>([['src-1', 'Family Gmail']]);
+  it('classifies and formats auth activity entries, user agents, and safe redirects', () => {
+    assert.equal(isAuditSession(makeAudit({ action: 'session.login' })), true);
+    assert.equal(isAuditSession(makeAudit({ action: 'session.backchannel_logout' })), true);
+    assert.equal(isAuditIdentity(makeAudit({ action: 'identity.linked' })), true);
+    assert.equal(isAuditIdentity(makeAudit({ action: 'invite.redeemed' })), true);
+    assert.equal(isAuditIdentity(makeAudit({ action: 'user.provisioned' })), true);
+    assert.equal(isAuditError(makeAudit({ action: 'session.login_failed' })), true);
+    assert.equal(isAuditError(makeAudit({ action: 'session.login', details: { ok: false } })), true);
+    assert.equal(isAuditError(makeAudit({ action: 'session.login', details: { ok: true } })), false);
 
-    assert.equal(isAuditAuth(makeAudit({ action: 'session.login' })), true);
-    assert.equal(isAuditAuth(makeAudit({ action: 'mcp_session.revoked' })), true);
-    assert.equal(isAuditSource(makeAudit({ action: 'source.synced' })), true);
-    assert.equal(isAuditError(makeAudit({ action: 'source.sync_failed' })), true);
-    assert.equal(isAuditError(makeAudit({ action: 'source.tested', details: { ok: false } })), true);
-    assert.equal(isAuditError(makeAudit({ action: 'source.tested', details: { ok: true } })), false);
+    assert.equal(formatActivitySentence(makeAudit({ action: 'session.login' })), 'Signed in');
+    assert.equal(
+      formatActivitySentence(makeAudit({ action: 'session.login', provider_id: 'rauthy' })),
+      'Signed in via rauthy',
+    );
+    assert.equal(
+      formatActivitySentence(
+        makeAudit({ action: 'session.revoked_all', details: { revoked_count: 1 } }),
+      ),
+      'Signed out 1 browser session',
+    );
+    assert.equal(
+      formatActivitySentence(
+        makeAudit({ action: 'session.backchannel_logout', provider_id: 'rauthy' }),
+      ),
+      'Signed out by rauthy (back-channel logout)',
+    );
+    assert.equal(
+      formatActivitySentence(makeAudit({ action: 'identity.linked', provider_id: 'keycloak' })),
+      'Linked keycloak identity',
+    );
+    assert.equal(
+      formatActivitySentence(makeAudit({ action: 'identity.unlinked' })),
+      'Unlinked sign-in identity',
+    );
+    assert.equal(formatUserAgentLabel('  '), 'Browser session');
+    assert.equal(formatUserAgentLabel('Mozilla/5.0'), 'Mozilla/5.0');
 
-    assert.equal(formatActivitySentence(makeAudit({ action: 'session.login' }), names), 'Signed in');
     assert.equal(
-      formatActivitySentence(
-        makeAudit({ action: 'mcp_session.revoked_all', details: { revoked_sessions: 1 } }),
-        names,
-      ),
-      'Revoked 1 MCP session',
+      buildSafeReauthHref('/login?provider=rauthy&fresh=1', '/?tab=auth'),
+      '/login?provider=rauthy&fresh=1&return_to=%2F%3Ftab%3Dauth',
     );
-    assert.equal(
-      formatActivitySentence(
-        makeAudit({
-          action: 'source.synced',
-          source_id: 'src-1',
-          details: { imported_items: 3 },
-        }),
-        names,
-      ),
-      'Synced 3 items from Family Gmail',
-    );
-    assert.equal(
-      formatActivitySentence(
-        makeAudit({ action: 'source.toggled', details: { name: 'Docs', enabled: false } }),
-        names,
-      ),
-      'Paused Docs',
-    );
-    assert.equal(
-      formatActivitySentence(
-        makeAudit({ action: 'source.draft_created', details: { mode: 'edit' } }),
-        names,
-      ),
-      'Prepared source edit link via AI agent',
-    );
-
-    assert.deepEqual(
-      formatActivityKeyChip(makeAudit({ enc_key_id: 'enc-v1', auth_key_id: 'kid-123' })),
-      { label: 'enc-v1', full: 'Encryption key: enc-v1' },
-    );
-    assert.deepEqual(
-      formatActivityKeyChip(makeAudit({ auth_key_id: '0123456789abcdef0123' })),
-      { label: '0123456789abcd...', full: 'Signing key: 0123456789abcdef0123' },
-    );
-    assert.equal(formatActivityKeyChip(makeAudit()), null);
+    assert.equal(buildSafeReauthHref('//evil.example/login', '/'), null);
+    assert.equal(buildSafeReauthHref('https://evil.example/login', '/'), null);
+    assert.equal(isSafeExternalNavUrl('https://idp.example.com/logout'), true);
+    assert.equal(isSafeExternalNavUrl('/logout-complete'), true);
+    assert.equal(isSafeExternalNavUrl('//evil.example/logout'), false);
+    assert.equal(isSafeExternalNavUrl('http://localhost:8085/auth'), true);
+    assert.equal(isSafeExternalNavUrl('http://LOCALHOST:8085/auth'), true);
+    assert.equal(isSafeExternalNavUrl('http://127.0.0.1:8085/auth'), true);
+    assert.equal(isSafeExternalNavUrl('http://127.0.0.2:8085/auth'), true);
+    assert.equal(isSafeExternalNavUrl('http://127.255.255.254/auth'), true);
+    assert.equal(isSafeExternalNavUrl('http://[::1]:8085/auth'), true);
+    assert.equal(isSafeExternalNavUrl('http://[0:0:0:0:0:0:0:1]:8085/auth'), true);
+    assert.equal(isSafeExternalNavUrl('http://[::2]:8085/auth'), false);
+    assert.equal(isSafeExternalNavUrl('http://128.0.0.1:8085/auth'), false);
+    assert.equal(isSafeExternalNavUrl('http://127.0.0.1.evil.example/auth'), false);
+    assert.equal(isSafeExternalNavUrl('http://evil.example/auth'), false);
+    assert.equal(isSafeExternalNavUrl('javascript:alert(1)'), false);
   });
 
   it('resolves email items and matching sources by external_key prefix or body Source-ID', () => {
@@ -408,9 +420,10 @@ describe('source and formatting helpers', () => {
     );
     assert.equal(resolveItemSource({ external_key: 'note:1' }, [src]), null);
 
-    const err = new ApiError('Conflict', 409, 'version_conflict');
+    const err = new ApiError('Conflict', 409, 'version_conflict', '/login?fresh=1');
     assert.equal(err.status, 409);
     assert.equal(err.code, 'version_conflict');
+    assert.equal(err.reauthUrl, '/login?fresh=1');
     assert.equal(err.message, 'Conflict');
   });
 });

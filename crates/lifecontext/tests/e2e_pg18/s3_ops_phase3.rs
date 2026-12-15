@@ -30,7 +30,6 @@ use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
 use super::harness::{E2eEnv, TEST_OIDC_ISSUER};
-use super::mocks::ed25519_pkcs8_pem;
 
 fn sha256_hex(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
@@ -230,8 +229,6 @@ fn build_full_config(
     extra_stores_toml: &str,
     store_secrets: HashMap<StoreName, StoreSecrets>,
 ) -> Result<Config> {
-    let broker_key = ed25519_dalek::SigningKey::from_bytes(&[91u8; 32]);
-    let broker_pem = ed25519_pkcs8_pem(&broker_key);
     let local_block = if include_local {
         format!(
             r#"
@@ -251,11 +248,18 @@ blob_dir = "{}"
 bind_addr = "127.0.0.1:0"
 public_base_url = "http://127.0.0.1:18099"
 
-[auth]
-rauthy_public_issuer = "{TEST_OIDC_ISSUER}"
-rauthy_internal_url = "http://{rauthy}"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai"]
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "{TEST_OIDC_ISSUER}"
+internal_url = "http://{rauthy}"
+forward_public_host = true
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write", "sources:read", "sources:write"]
+required_scopes = ["context:read"]
 
 [files]
 default_store = "{default_store}"
@@ -268,18 +272,8 @@ max_proxied_chunks_per_part = 16
         rauthy = env.rauthy.addr,
     );
 
-    let secrets = RuntimeSecrets {
-        db_url: SecretString::from(env.proxy_url.clone()),
-        oauth_signing_key_pem: SecretString::from(broker_pem),
-        oauth_signing_key_path: None,
-        oidc_client_secret: None,
-        oidc_client_secret_path: None,
-        oidc_client_secrets: HashMap::new(),
-        oidc_client_secret_paths: HashMap::new(),
-        sources_key: None,
-        sources_key_path: None,
-        store_secrets,
-    };
+    let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
+    secrets.store_secrets = store_secrets;
 
     Config::from_toml_and_secrets(&toml, secrets)
 }
@@ -326,12 +320,7 @@ pub(crate) async fn run_s3_ops_phase3_e2e(env: &E2eEnv) -> Result<()> {
     let r2_sk = "p3-r2-secret-key";
 
     // Create base test items owned by Alice via MCP tool so audit/ACL/space invariants are genuine.
-    let alice_jwt = env.oauth.mint_access_token(
-        env.alice_id,
-        "rauthy-sub-alice",
-        "claude-lifecontext",
-        "lifecontext",
-    )?;
+    let alice_jwt = env.alice_jwt()?;
     let create_item = |title: &'static str| {
         let jwt = alice_jwt.clone();
         async move {
@@ -1777,11 +1766,16 @@ recipients = ["{pub_srv}"]
 bind_addr = "127.0.0.1:0"
 public_base_url = "http://127.0.0.1:18099"
 
-[auth]
-rauthy_public_issuer = "{TEST_OIDC_ISSUER}"
-rauthy_internal_url = "http://{rauthy}"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai"]
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "{TEST_OIDC_ISSUER}"
+internal_url = "http://{rauthy}"
+client_id = "lifecontext-console"
+client_auth = "none"
+
+[auth.external_as]
+provider = "rauthy"
 
 [files]
 default_store = "my_gc"
@@ -1833,11 +1827,16 @@ default_store = "my_gc"
 bind_addr = "127.0.0.1:0"
 public_base_url = "http://127.0.0.1:18099"
 
-[auth]
-rauthy_public_issuer = "{TEST_OIDC_ISSUER}"
-rauthy_internal_url = "http://{rauthy}"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai"]
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "{TEST_OIDC_ISSUER}"
+internal_url = "http://{rauthy}"
+client_id = "lifecontext-console"
+client_auth = "none"
+
+[auth.external_as]
+provider = "rauthy"
 
 [files]
 default_store = "my_gc"

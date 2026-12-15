@@ -10,5 +10,6 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS unaccent;
 ALTER DATABASE context OWNER TO context;
 ALTER ROLE context         PASSWORD :'owner_pw';
+ALTER ROLE context         SET search_path = public;
 ALTER ROLE lifecontext_mcp PASSWORD :'mcp_pw';
 SQL

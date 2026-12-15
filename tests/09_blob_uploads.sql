@@ -24,10 +24,10 @@ BEGIN
   PERFORM context.grant_static_roles();
 END $$;
 
-INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+INSERT INTO context.users (username, display_name, enabled)
 VALUES
-  ('u_alice', 'Alice', TRUE,  FALSE, TRUE),
-  ('u_bob',   'Bob',   FALSE, FALSE, TRUE);
+  ('u_alice', 'Alice', TRUE),
+  ('u_bob',   'Bob',   TRUE);
 
 DO $$
 DECLARE
@@ -90,6 +90,7 @@ BEGIN
   -- 2. Create a real item for u_alice as lifecontext_vault so we can publish a vault.files row later
   SET LOCAL ROLE lifecontext_vault;
   PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('lifecontext.actor', 'p2-sql-test', true);
   PERFORM pg_catalog.set_config('lifecontext.reason', 'seed item for upload test', true);
 

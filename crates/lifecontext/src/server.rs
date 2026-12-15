@@ -71,8 +71,9 @@ impl MakeRequestId for UuidV7RequestId {
 }
 
 /// Assemble the complete Axum router for `lifecontext`:
-/// - `/.well-known/*` (permissive CORS) & `/oauth/*` (30s timeout)
-/// - `/mcp` (`rmcp 3.13` stateless Streamable HTTP + Bearer Ed25519 JWT + strict CORS + 30s timeout + concurrency limit)
+/// - `/.well-known/oauth-protected-resource{,/mcp}` (permissive CORS), `/oauth/callback`, and `/oauth/backchannel-logout/{provider_id}` (30s timeout)
+/// - `/invite/{token}` and `POST /invite/accept` (30s timeout, 4 KiB body cap)
+/// - `/mcp` (`rmcp 3.13` stateless Streamable HTTP + external-AS Bearer JWT + strict CORS + 30s timeout + concurrency limit)
 /// - `/f/{tok}`, `/f/{tok}/raw`, `/u/{tok}`, `/u/{tok}/raw` (120s timeout; route-scoped streaming body limit)
 /// - `/healthz` (unauthenticated liveness) & `/readyz` (rejects proxied requests via `X-Forwarded-*`)
 /// - Safe `TraceLayer` + `UUIDv7` `x-request-id` logging ONLY redacted `uri.path()` (never query strings or secrets).
@@ -90,7 +91,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let mcp_timeout = Duration::from_secs(config.server.mcp_request_timeout_secs);
     let file_timeout = Duration::from_secs(config.server.file_request_timeout_secs);
 
-    // 1. OAuth 2.1 discovery & broker routes (16 KiB body cap + concurrency limit + 30s timeout + permissive CORS on /.well-known/* only).
+    // 1. External-AS RFC 9728 PRM, OIDC callback, and Back-Channel Logout routes.
     let oauth_routes = oauth::router(oauth.clone())
         .layer(middleware::from_fn(well_known_cors_middleware))
         .layer(DefaultBodyLimit::max(16 * 1024))
@@ -121,7 +122,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
 
     let mcp_routes = Router::new()
         .route_service("/mcp", mcp_service)
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             oauth.clone(),
             oauth::bearer_auth_middleware,
         ))
@@ -182,7 +183,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         .route("/favicon.ico", get(serve_favicon_ico))
         .route("/apple-touch-icon.png", get(serve_icon_png));
 
-    // 5. Root Web Console (`/` + `/api/*`), always mounted even when `[sources] enabled = false`.
+    // 5. Root Web Console (`/` + `/login` + `/api/*`), always mounted even when `[sources] enabled = false`.
     let console_state = sources.unwrap_or_else(|| {
         Arc::new(SourcesState {
             config,
@@ -264,8 +265,8 @@ pub fn redact_log_path(path: &str) -> Cow<'_, str> {
 }
 
 fn build_mcp_cors(config: &Config) -> Result<CorsLayer> {
-    let mut origins = Vec::with_capacity(config.auth.canonical_allowed_origins().len());
-    for raw in config.auth.canonical_allowed_origins() {
+    let mut origins = Vec::with_capacity(config.server.canonical_allowed_origins().len());
+    for raw in config.server.canonical_allowed_origins() {
         let hv = HeaderValue::from_str(raw)
             .with_context(|| format!("invalid CORS allowed origin header value: {raw:?}"))?;
         origins.push(hv);
@@ -422,9 +423,6 @@ mod tests {
 
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode, header};
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
-    use secrecy::SecretString;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 
@@ -438,18 +436,6 @@ mod tests {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let key = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
-        let mut der = [0u8; 48];
-        der[..16].copy_from_slice(&[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ]);
-        der[16..].copy_from_slice(&key.to_bytes());
-        let pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            STANDARD.encode(der)
-        );
-
         let blob_dir =
             std::env::temp_dir().join(format!("lifecontext-srv-test-{}", Uuid::now_v7()));
         let toml = format!(
@@ -457,17 +443,26 @@ mod tests {
 [server]
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
+allow_secrets = false
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai", "https://grok.com"]
+[server.origins]
+base = "bundled"
 
-[[auth.clients]]
-client_id = "claude-lifecontext"
-actor = "claude-mcp"
-redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+internal_url = "http://127.0.0.1:8085"
+forward_public_host = true
+client_id = "lifecontext-console"
+registration = "group"
+groups_claim = "groups"
+allowed_groups = ["lifecontext"]
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
+required_scopes = ["context:read"]
 
 [files]
 blob_dir = "{}"
@@ -475,20 +470,9 @@ blob_dir = "{}"
             blob_dir.display()
         );
 
-        let secrets = RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
-            ),
-            oauth_signing_key_pem: SecretString::from(pem),
-            oauth_signing_key_path: None,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
-            oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
-            sources_key: None,
-            sources_key_path: None,
-            store_secrets: Default::default(),
-        };
+        let secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
+        );
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let main_pool = PgPoolOptions::new()
             .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
@@ -498,7 +482,7 @@ blob_dir = "{}"
         let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(blob_dir)?);
         let caps: Arc<dyn CapabilityStore> =
             Arc::new(InMemoryCapabilityStore::from_config(&config.files));
-        let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone(), key)?);
+        let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
         let files = Arc::new(FilesState::new(
             config.clone(),
             pools.clone(),
@@ -611,40 +595,24 @@ blob_dir = "{}"
         assert_eq!(v["status"], "ok");
 
         // 2. /readyz rejects proxied requests (X-Forwarded-For, X-Forwarded-Proto, or Forwarded -> 404)
-        let resp_xff = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/readyz")
-                    .header("X-Forwarded-For", "203.0.113.10")
-                    .body(Body::empty())?,
-            )
-            .await?;
-        assert_eq!(resp_xff.status(), StatusCode::NOT_FOUND);
+        for (hdr, val) in [
+            ("X-Forwarded-For", "203.0.113.10"),
+            ("X-Forwarded-Proto", "https"),
+            ("Forwarded", "for=203.0.113.10;proto=https"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/readyz")
+                        .header(hdr, val)
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "header={hdr}");
+        }
 
-        let resp_xfp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/readyz")
-                    .header("X-Forwarded-Proto", "https")
-                    .body(Body::empty())?,
-            )
-            .await?;
-        assert_eq!(resp_xfp.status(), StatusCode::NOT_FOUND);
-
-        let resp_fwd = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/readyz")
-                    .header(header::FORWARDED, "for=203.0.113.10;proto=https")
-                    .body(Body::empty())?,
-            )
-            .await?;
-        assert_eq!(resp_fwd.status(), StatusCode::NOT_FOUND);
-
-        // 3. /mcp without Bearer -> 401 with WWW-Authenticate + Cache-Control: no-store
+        // 3. /mcp without Bearer -> 401 with initial-scope WWW-Authenticate + Cache-Control: no-store
         let resp_mcp = app
             .clone()
             .oneshot(
@@ -656,13 +624,17 @@ blob_dir = "{}"
             )
             .await?;
         assert_eq!(resp_mcp.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            resp_mcp
-                .headers()
-                .get(header::WWW_AUTHENTICATE)
-                .context("WWW-Authenticate header")?,
-            www_authenticate_header(&config).as_str()
-        );
+        let www = resp_mcp
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .context("WWW-Authenticate header")?
+            .to_str()?;
+        assert_eq!(www, www_authenticate_header(&config).as_str());
+        assert!(www.contains(
+            r#"resource_metadata="https://ctx.example.com/.well-known/oauth-protected-resource/mcp""#
+        ));
+        assert!(www.contains(r#"scope="context:read""#));
+        assert!(!www.contains("vault:read"));
         assert_eq!(
             resp_mcp
                 .headers()
@@ -671,29 +643,47 @@ blob_dir = "{}"
             "no-store"
         );
 
-        // 4. /.well-known/oauth-protected-resource GET + OPTIONS preflight include Access-Control-Allow-Origin: *
-        let resp_wk = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/.well-known/oauth-protected-resource")
-                    .body(Body::empty())?,
-            )
-            .await?;
-        assert_eq!(resp_wk.status(), StatusCode::OK);
-        assert_eq!(
-            resp_wk
-                .headers()
-                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-                .context("Access-Control-Allow-Origin header")?,
-            "*"
-        );
+        // 4. /.well-known/oauth-protected-resource{,/mcp} GET + OPTIONS include Access-Control-Allow-Origin: *
+        for path in [
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
+        ] {
+            let resp_wk = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty())?)
+                .await?;
+            assert_eq!(resp_wk.status(), StatusCode::OK, "path={path}");
+            assert_eq!(
+                resp_wk
+                    .headers()
+                    .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .context("Access-Control-Allow-Origin header")?,
+                "*"
+            );
+            let v: serde_json::Value =
+                serde_json::from_slice(&to_bytes(resp_wk.into_body(), 16_384).await?)?;
+            assert_eq!(v["resource"], "https://ctx.example.com/mcp");
+            assert_eq!(
+                v["authorization_servers"],
+                serde_json::json!(["https://id.ts.example.com/auth/v1"])
+            );
+            assert_eq!(
+                v["scopes_supported"],
+                serde_json::json!([
+                    "context:read",
+                    "context:write",
+                    "vault:read",
+                    "vault:write",
+                    "sharing:write"
+                ])
+            );
+        }
 
         let resp_wk_opt = app
             .oneshot(
                 Request::builder()
                     .method(Method::OPTIONS)
-                    .uri("/.well-known/oauth-protected-resource")
+                    .uri("/.well-known/oauth-protected-resource/mcp")
                     .body(Body::empty())?,
             )
             .await?;
@@ -766,11 +756,11 @@ blob_dir = "{}"
     }
 
     #[tokio::test]
-    async fn console_mounts_at_root_and_source_endpoints_404_when_sources_disabled()
-    -> anyhow::Result<()> {
+    async fn console_mounts_at_root_and_removed_broker_and_admin_routes_404() -> anyhow::Result<()>
+    {
         let (app, _config) = test_app()?;
 
-        // Root Console UI & assets are always mounted even when `[sources] enabled = false`.
+        // 1. Root Console UI & assets are always mounted even when `[sources] enabled = false`.
         let root_resp = app
             .clone()
             .oneshot(Request::builder().uri("/").body(Body::empty())?)
@@ -792,38 +782,29 @@ blob_dir = "{}"
             assert_eq!(resp.status(), StatusCode::OK, "expected 200 for {asset}");
         }
 
-        // Legacy `/sources` redirects cleanly to `/?tab=sources` (and preserves `?draft=`).
-        let legacy = app
-            .clone()
-            .oneshot(Request::builder().uri("/sources").body(Body::empty())?)
-            .await?;
-        assert_eq!(legacy.status(), StatusCode::SEE_OTHER);
-        assert_eq!(
-            legacy
-                .headers()
-                .get(header::LOCATION)
-                .context("Location header")?,
-            "/?tab=sources"
-        );
-
-        let legacy_draft = app
+        // 2. Public `/api/auth/providers` and `/api/me` return exact contract payloads.
+        let prov_resp = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/sources?draft=tok-123")
+                    .uri("/api/auth/providers")
                     .body(Body::empty())?,
             )
             .await?;
-        assert_eq!(legacy_draft.status(), StatusCode::SEE_OTHER);
+        assert_eq!(prov_resp.status(), StatusCode::OK);
+        let prov_body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(prov_resp.into_body(), 4096).await?)?;
         assert_eq!(
-            legacy_draft
-                .headers()
-                .get(header::LOCATION)
-                .context("Location header")?,
-            "/?draft=tok-123"
+            prov_body,
+            serde_json::json!({
+                "providers": [{
+                    "id": "rauthy",
+                    "display_name": "Rauthy",
+                    "registration": "group"
+                }]
+            })
         );
 
-        // `/api/me` responds cleanly with `authenticated: false, sources_enabled: false`.
         let me_resp = app
             .clone()
             .oneshot(Request::builder().uri("/api/me").body(Body::empty())?)
@@ -833,9 +814,20 @@ blob_dir = "{}"
             serde_json::from_slice(&to_bytes(me_resp.into_body(), 4096).await?)?;
         assert_eq!(me_body["authenticated"], false);
         assert_eq!(me_body["sources_enabled"], false);
+        assert_eq!(me_body["allow_secrets"], false);
+        assert!(me_body.get("is_admin").is_none());
+        assert!(me_body.get("can_access_vault").is_none());
+        assert!(me_body.get("admin_ui_enabled").is_none());
 
-        // Content & auth API endpoints are mounted (401 when signed out).
-        for path in ["/api/auth", "/api/content/overview", "/api/content/items"] {
+        // 3. Content & auth API endpoints are mounted (401 when signed out).
+        for path in [
+            "/api/auth",
+            "/api/auth/sessions",
+            "/api/auth/identities",
+            "/api/auth/activity",
+            "/api/content/overview",
+            "/api/content/items",
+        ] {
             let resp = app
                 .clone()
                 .oneshot(Request::builder().uri(path).body(Body::empty())?)
@@ -847,7 +839,37 @@ blob_dir = "{}"
             );
         }
 
-        // Source-specific endpoints return 404 JSON when sources are disabled.
+        // 4. All removed broker, runtime-admin, and legacy MCP session routes MUST return 404.
+        for (method, path) in [
+            (Method::GET, "/.well-known/oauth-authorization-server"),
+            (Method::GET, "/oauth/authorize"),
+            (Method::POST, "/oauth/token"),
+            (Method::POST, "/oauth/register"),
+            (Method::POST, "/oauth/consent"),
+            (Method::POST, "/oauth/revoke"),
+            (Method::POST, "/oauth/backchannel-logout/rauthy"),
+            (Method::GET, "/api/admin/users"),
+            (Method::POST, "/api/admin/users"),
+            (Method::GET, "/api/admin/invites"),
+            (Method::POST, "/api/auth/sessions/revoke-all"),
+            (
+                Method::POST,
+                "/api/auth/sessions/01950000-0000-7000-8000-000000000001/revoke",
+            ),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method.clone())
+                        .uri(path)
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {path}");
+        }
+
+        // 5. Source-specific endpoints return 404 JSON when sources are disabled.
         let draft_resp = app
             .clone()
             .oneshot(
@@ -864,16 +886,25 @@ blob_dir = "{}"
             "Sources are not enabled on this server."
         );
 
-        let create_src = app
+        // 6. /oauth/callback, /invite/*, and /f/* remain wired.
+        let cb_resp = app
+            .clone()
             .oneshot(
                 Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/sources")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from("{}"))?,
+                    .uri("/oauth/callback")
+                    .body(Body::empty())?,
             )
             .await?;
-        assert_eq!(create_src.status(), StatusCode::NOT_FOUND);
+        assert_ne!(cb_resp.status(), StatusCode::NOT_FOUND);
+
+        let file_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/f/nonexistent")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(file_resp.status(), StatusCode::NOT_FOUND);
         Ok(())
     }
 

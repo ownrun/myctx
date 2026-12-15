@@ -61,7 +61,7 @@
     onLoadMore: () => void;
     onOpenItem: (id: string) => void;
     onRetry: () => void;
-    onNavigateTab: (tab: 'sources' | 'ai' | 'auth') => void;
+    onNavigateTab: (tab: 'sources' | 'auth') => void;
     bulkArchiving: boolean;
     focusKeywordNonce?: number;
     onBulkArchive: (ids: string[], reason?: string) => Promise<ContentBulkArchiveResponse | null>;
@@ -953,7 +953,7 @@
             <button
               type="button"
               class="btn {sourcesEnabled ? '' : 'btn-primary'}"
-              onclick={() => onNavigateTab('ai')}
+              onclick={() => onNavigateTab('auth')}
             >
               MCP setup
             </button>

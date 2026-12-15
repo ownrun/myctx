@@ -1,0 +1,34 @@
+[
+  {
+    "email": "demo@localhost",
+    "preferred_username": "demo",
+    "given_name": "Demo",
+    "family_name": "User",
+    "password": {
+      "Plain": "LocalDevUser123!"
+    },
+    "roles": [
+      "user"
+    ],
+    "groups": [
+      "lifecontext"
+    ],
+    "enabled": true,
+    "email_verified": true
+  },
+  {
+    "email": "outsider@localhost",
+    "preferred_username": "outsider",
+    "given_name": "Outsider",
+    "family_name": "User",
+    "password": {
+      "Plain": "LocalDevOutsider123!"
+    },
+    "roles": [
+      "user"
+    ],
+    "groups": [],
+    "enabled": true,
+    "email_verified": true
+  }
+]

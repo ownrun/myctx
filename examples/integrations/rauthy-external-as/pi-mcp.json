@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "lifecontext-local": {
+      "url": "http://localhost:8090/mcp"
+    }
+  }
+}

@@ -7,6 +7,7 @@ psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
 CREATE EXTENSION pg_trgm;
 CREATE EXTENSION unaccent;
 ALTER DATABASE context OWNER TO context;
+ALTER ROLE context SET search_path = public;
 ALTER ROLE lifecontext_mcp PASSWORD 'demo-runtime';
 SQL
 for migration in migrations/*.up.sql; do

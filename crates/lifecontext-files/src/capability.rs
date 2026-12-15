@@ -10,7 +10,7 @@ use lifecontext_core::error::AppError;
 use lifecontext_core::types::{
     CapabilityStore, DownloadCap, DownloadState, MintUploadRequest, UploadCap, UploadState,
 };
-use lifecontext_core::validated::UserId;
+use lifecontext_core::validated::{EffectiveScopes, UserId};
 use rand::Rng;
 use uuid::Uuid;
 
@@ -107,6 +107,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
         user_id: UserId,
         db_role: DbRole,
         actor: String,
+        scopes: EffectiveScopes,
     ) -> Result<(String, DateTime<Utc>), AppError> {
         let now = Utc::now();
         let expires_at = now
@@ -154,6 +155,8 @@ impl CapabilityStore for InMemoryCapabilityStore {
                 user_id,
                 db_role,
                 actor,
+                scopes,
+                issued_at: now,
                 state: DownloadState::Pending,
                 expires_at,
             },
@@ -256,6 +259,8 @@ impl CapabilityStore for InMemoryCapabilityStore {
                 user_id: req.user_id,
                 db_role: req.db_role,
                 actor: req.actor,
+                scopes: req.scopes,
+                issued_at: now,
                 description: req.description,
                 target: req.target,
                 reason: req.reason,
@@ -371,6 +376,19 @@ mod tests {
         Ok(UserId::parse(raw)?)
     }
 
+    fn vault_read_scopes() -> anyhow::Result<EffectiveScopes> {
+        Ok(EffectiveScopes::from_scopes([
+            lifecontext_core::validated::AuthScope::VaultRead,
+        ])?)
+    }
+
+    fn vault_rw_scopes() -> anyhow::Result<EffectiveScopes> {
+        Ok(EffectiveScopes::from_scopes([
+            lifecontext_core::validated::AuthScope::VaultRead,
+            lifecontext_core::validated::AuthScope::VaultWrite,
+        ])?)
+    }
+
     fn sample_upload_req(role: &str) -> anyhow::Result<MintUploadRequest> {
         Ok(MintUploadRequest {
             item_id: Uuid::now_v7(),
@@ -379,6 +397,7 @@ mod tests {
             user_id: test_user_id(role)?,
             db_role: DbRole::parse(role)?,
             actor: "claude-mcp".to_string(),
+            scopes: vault_rw_scopes()?,
             description: "Front page".to_string(),
             target: lifecontext_core::types::UploadTarget::AttachNew,
             reason: "Mobile scan".to_string(),
@@ -404,11 +423,22 @@ mod tests {
         let file_id = Uuid::now_v7();
         let alice_id = test_user_id("alice")?;
         let role = DbRole::parse("alice")?;
-        let (tok, _) = store.mint_download(file_id, alice_id, role, "claude-mcp".to_string())?;
+        let (tok, _) = store.mint_download(
+            file_id,
+            alice_id,
+            role,
+            "claude-mcp".to_string(),
+            vault_read_scopes()?,
+        )?;
 
         let cap = store.get_download(&tok).context("download cap missing")?;
         assert_eq!(cap.file_id, file_id);
         assert_eq!(cap.state, DownloadState::Pending);
+        assert!(
+            cap.scopes
+                .has(lifecontext_core::validated::AuthScope::VaultRead)
+        );
+        assert!(cap.issued_at <= cap.expires_at);
 
         let activated = store.activate_download(&tok, "nonce-123".to_string())?;
         assert_eq!(
@@ -435,6 +465,7 @@ mod tests {
             alice_id,
             DbRole::parse("alice")?,
             "a".to_string(),
+            vault_read_scopes()?,
         )?;
         assert!(expired_store.get_download(&exp_tok).is_none());
         assert!(matches!(
@@ -492,14 +523,38 @@ mod tests {
         let bob_id = test_user_id("bob")?;
         let alice = DbRole::parse("alice")?;
         let bob = DbRole::parse("bob")?;
-        let (t1, _) = store.mint_download(Uuid::now_v7(), alice_id, alice.clone(), "a".into())?;
-        let _ = store.mint_download(Uuid::now_v7(), alice_id, alice.clone(), "a".into())?;
+        let (t1, _) = store.mint_download(
+            Uuid::now_v7(),
+            alice_id,
+            alice.clone(),
+            "a".into(),
+            vault_read_scopes()?,
+        )?;
+        let _ = store.mint_download(
+            Uuid::now_v7(),
+            alice_id,
+            alice.clone(),
+            "a".into(),
+            vault_read_scopes()?,
+        )?;
         // Minting a 3rd download for alice evicts alice's own oldest download cleanly...
-        let _ = store.mint_download(Uuid::now_v7(), alice_id, alice, "a".into())?;
+        let _ = store.mint_download(
+            Uuid::now_v7(),
+            alice_id,
+            alice,
+            "a".into(),
+            vault_read_scopes()?,
+        )?;
         assert!(store.get_download(&t1).is_none());
         // ...while bob cannot evict alice's entries when global cap is full.
         assert!(matches!(
-            store.mint_download(Uuid::now_v7(), bob_id, bob, "b".into()),
+            store.mint_download(
+                Uuid::now_v7(),
+                bob_id,
+                bob,
+                "b".into(),
+                vault_read_scopes()?
+            ),
             Err(AppError::TooManyRequests(_))
         ));
 

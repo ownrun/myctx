@@ -3,6 +3,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::types::{AuthAuditAction, AuthAuditRow};
 use crate::validated::UserId;
 
 pub const AUDIT_ACTOR_UI: &str = "sources-ui";
@@ -232,4 +233,93 @@ pub async fn list_user_audit_log(
             details: row.get("details"),
         })
         .collect())
+}
+
+/// Structured auth lifecycle event appended to always-on `mcp.auth_audit_log` (independent of
+/// `[sources].enabled`; never contains raw cookies, tokens, passwords, or secrets).
+#[derive(Debug, Clone)]
+pub struct NewAuthAuditEvent<'a> {
+    pub user_id: Option<UserId>,
+    pub action: AuthAuditAction,
+    pub actor: &'a str,
+    pub provider_id: Option<&'a str>,
+    pub session_id: Option<Uuid>,
+    pub details: serde_json::Value,
+}
+
+/// Emit structured tracing and append a row to always-on `mcp.auth_audit_log`.
+/// Never fails an auth flow on DB write error (logs a warning instead).
+pub async fn insert_auth_audit_event(pool: &PgPool, event: &NewAuthAuditEvent<'_>) {
+    let details = normalized_audit_details(&event.details);
+    tracing::info!(
+        audit = true,
+        action = event.action.as_str(),
+        actor = event.actor,
+        user_id = ?event.user_id,
+        provider_id = ?event.provider_id,
+        session_id = ?event.session_id,
+        details = %details,
+        "auth audit event"
+    );
+
+    if let Err(err) = sqlx::query(
+        "INSERT INTO mcp.auth_audit_log (user_id, action, actor, provider_id, session_id, details)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(event.user_id.map(UserId::into_uuid))
+    .bind(event.action.as_str())
+    .bind(event.actor)
+    .bind(event.provider_id)
+    .bind(event.session_id)
+    .bind(details)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(
+            action = event.action.as_str(),
+            user_id = ?event.user_id,
+            error = %err,
+            "failed writing mcp.auth_audit_log row"
+        );
+    }
+}
+
+/// List recent always-on `mcp.auth_audit_log` entries for a single user (newest first).
+pub async fn list_user_auth_audit_log(
+    pool: &PgPool,
+    user_id: UserId,
+    limit: i64,
+) -> Result<Vec<AuthAuditRow>, AppError> {
+    let clamped = limit.clamp(1, 100);
+    let rows = sqlx::query(
+        "SELECT id, occurred_at, user_id, action, actor, provider_id, session_id, details
+         FROM mcp.auth_audit_log
+         WHERE user_id = $1
+         ORDER BY occurred_at DESC, id DESC
+         LIMIT $2",
+    )
+    .bind(user_id.as_uuid())
+    .bind(clamped)
+    .fetch_all(pool)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let raw_uid: Option<Uuid> = row.get("user_id");
+        let parsed_uid = raw_uid
+            .map(|u| UserId::from_non_nil(u).map_err(|e| AppError::Internal(e.into())))
+            .transpose()?;
+        out.push(AuthAuditRow {
+            id: row.get("id"),
+            occurred_at: row.get("occurred_at"),
+            user_id: parsed_uid,
+            action: row.get("action"),
+            actor: row.get("actor"),
+            provider_id: row.get("provider_id"),
+            session_id: row.get("session_id"),
+            details: row.get("details"),
+        });
+    }
+    Ok(out)
 }

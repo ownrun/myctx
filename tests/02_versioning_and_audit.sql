@@ -21,10 +21,10 @@ BEGIN
   PERFORM context.grant_static_roles();
 END $$;
 
-INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+INSERT INTO context.users (username, display_name, enabled)
 VALUES
-  ('v_alice', 'Alice', TRUE, FALSE, TRUE),
-  ('v_bob',   'Bob',   TRUE, FALSE, TRUE);
+  ('v_alice', 'Alice', TRUE),
+  ('v_bob',   'Bob',   TRUE);
 
 INSERT INTO context.circles (name, description, auto_co_own, created_by)
 VALUES ('v_family', 'Version test shared circle', FALSE, 'v_alice')
@@ -56,6 +56,7 @@ DECLARE
 BEGIN
   SET LOCAL ROLE lifecontext_vault;
   PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('lifecontext.actor', 'ci-test-agent', true);
   PERFORM pg_catalog.set_config('lifecontext.reason', 'initial draft', true);
 

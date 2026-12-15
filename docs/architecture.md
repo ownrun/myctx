@@ -6,9 +6,9 @@ One Rust process serves the [web console](../crates/lifecontext-console/), the [
 
 ## From sign-in to a database transaction
 
-The [OAuth broker](../crates/lifecontext-oauth/) delegates sign-in to an OpenID Connect provider. The provider identifies the person. A linked identity maps that person to an application user in `context.users`. Adding a person creates an application account without creating a PostgreSQL login.
+`lifecontext` acts as a pure **RFC 9728 OAuth 2.1 Protected Resource Server** on `/mcp` and a thin **OIDC Relying Party** for the Web Console ([`lifecontext-oauth`](../crates/lifecontext-oauth/)). The external Authorization Server / IdP authenticates the person and issues scoped Bearer JWTs; a linked `(issuer, subject)` identity maps that person to a flat peer account in `context.users` (with optional group-gated JIT provisioning and zero runtime admin roles).
 
-The server checks out a connection as `lifecontext_mcp`. For a user request, `with_user_tx` checks that the account is enabled, sets the acting user ID, and selects a role for the transaction. PostgreSQL row-level security (RLS) uses that identity to filter rows and check writes. A missing identity grants no record access.
+The server checks out a connection as `lifecontext_mcp`. For each user request, `with_user_tx` verifies that the account is enabled, sets `lifecontext.user_id` and `lifecontext.scopes`, and selects `lifecontext_vault` or `lifecontext_user` strictly from the caller's validated token scopes (`console:full` in the Web Console, or explicit `vault:read`/`vault:write` on `/mcp`). PostgreSQL row-level security (RLS) combines record/circle `PERMISSIVE` policies with scope-enforcing `AS RESTRICTIVE` policies on every table. A missing identity or empty scopes grant no record access.
 
 | PostgreSQL role | Responsibility |
 | --- | --- |
@@ -112,15 +112,15 @@ To remove someone's access, check direct roles and every linked circle. Removing
 
 ### Vault access and attachments
 
-An administrator can enable **Vault access** for a person in **Settings > People**. It applies across the account. The record's permissions still apply on every request. The table assumes the server allows secrets. Disabling `server.allow_secrets` blocks secret reads and writes in both the console and MCP. File access still requires vault access.
+Vault access is controlled by **OAuth token scopes** enforced inside PostgreSQL RLS (`vault:read` and `vault:write`), not a per-user admin flag. Web Console sessions hold `console:full`; MCP clients receive only the scopes granted by your external Authorization Server, while record and circle permissions still apply on every request. The table assumes `server.allow_secrets = true`; leaving `server.allow_secrets = false` (the default) blocks secret reads and writes in both the console and MCP while file attachments remain governed by `vault:read` / `vault:write`.
 
-| Record permission | Without vault access | With vault access |
+| Record permission | Without `vault:*` scopes | With `vault:read` / `vault:write` (or Web Console) |
 | --- | --- | --- |
 | None | No access | No access |
-| Read | Read the note | Also read current secrets and open attached files |
-| Write or owner | Edit the note | Also update secrets and manage files |
+| Read | Read the note | Also read current secrets and open attached files (`vault:read`) |
+| Write or owner | Edit the note | Also update secrets and manage files (`vault:write`) |
 
-A person with vault access can read a current secret as soon as they have read access to its record. Check who can read the record before attaching a scan or adding a sensitive value. If the audience should be smaller, put the sensitive material on a separate record with narrower sharing. Plain text in the title or body is visible to anyone who can read the note.
+Any reader with `vault:read` can open attached files (and read current secrets when `server.allow_secrets = true`) as soon as they have read access to its record. Check who can read the record before attaching a scan or adding a sensitive value. If the audience should be smaller, put the sensitive material on a separate record with narrower sharing. Plain text in the title or body is visible to anyone who can read the note.
 
 ### What new members can see
 
@@ -163,10 +163,9 @@ The [migrations](../migrations/) define the tables, policies, and storage limits
 | --- | --- |
 | `context` | Users, records, circles, grants, links, and audit events |
 | `vault` | Sensitive fields, secret revisions, and file entries |
-| `mcp` | Linked identities, invites, OAuth clients, and refresh tokens |
+| `mcp` | Linked identities, invites, durable Web Console sessions, OIDC auth transactions, back-channel logout JTI replay defense, upload sessions, and always-on auth audit log |
 | `ingest` | Source configuration, encrypted connector credentials, sync positions, and email triage |
-| `<blob_dir>/sha256` | Uploaded file contents addressed by their SHA-256 digest |
-| `<state_dir>/oauth_ed25519.pem` | Default signing key generated on first start |
+| `<blob_dir>/sha256` | Uploaded file contents addressed by their SHA-256 digest (or encrypted S3 stores per RFC 0006) |
 
 A normal record read can indicate that a secret exists. Reading its value requires a separate authorized request. The audit entry records the key name without the value. An authorized client receives the value and may retain it.
 
@@ -179,3 +178,5 @@ Uploads stream into a temporary file. The server puts the completed blob in plac
 - [RFC 0003](rfc/0003-sql-users-oidc-and-admin.md) updates the identity model and database roles used in the earlier designs.
 - [RFC 0004](rfc/0004-mcp-tool-surface.md) covers how clients discover and use tools.
 - [RFC 0005](rfc/0005-record-links.md) explains why linking records never extends access.
+- [RFC 0006](rfc/0006-s3-blob-store.md) specifies post-quantum encrypted S3 blob stores and key lifecycle operations.
+- [RFC 0007](rfc/0007-external-as-and-scoped-auth.md) specifies external OAuth 2.1 AS verification, scope-gated PostgreSQL RLS, zero runtime admin, and durable Web Console sessions.

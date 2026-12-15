@@ -6,14 +6,14 @@ use serde_json::Value;
 use sqlx::postgres::PgDatabaseError;
 
 use crate::validated::{
-    AgeRecipientError, AllowedEmailError, AuditReasonError, BlobIdError, BootstrapTtlMinutesError,
-    CircleNameError, DisplayNameError, EmailDomainError, ExternalKeyError,
-    GenerationCommitmentError, ImapFolderError, InviteTtlHoursError, InviteTtlSecondsError,
-    LinkRelationError, McpAuditReasonError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
-    S3BucketError, S3PrefixError, S3RegionError, Sha256HexError, ShortDescriptionError,
-    SourceNameError, SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError,
-    StoredOidcIssuerError, TagError, UploadFilenameError, UserIdError, UsernameError,
-    ValidationError,
+    AgeRecipientError, AllowedEmailError, AuditReasonError, AuthScope, BlobIdError,
+    BootstrapTtlMinutesError, CircleNameError, DisplayNameError, EmailDomainError,
+    ExternalKeyError, GenerationCommitmentError, ImapFolderError, InvalidScopeCombination,
+    InviteTtlHoursError, InviteTtlSecondsError, LinkRelationError, McpAuditReasonError,
+    OidcIssuerError, OidcProviderIdError, OidcSubjectError, S3BucketError, S3PrefixError,
+    S3RegionError, Sha256HexError, ShortDescriptionError, SourceNameError, SpaceNameError,
+    StoreBlobUriError, StoreIdError, StoreNameError, StoredOidcIssuerError, TagError,
+    UploadFilenameError, UserIdError, UsernameError, ValidationError,
 };
 
 /// Machine-readable error codes returned inside MCP tool error JSON payloads.
@@ -27,13 +27,17 @@ pub enum McpErrorCode {
     OwnerAccessRequired,
     CannotModifyCoOwner,
     LastOwnerProtected,
-    AdminAccessRequired,
-    CannotModifyCoAdmin,
-    LastAdminProtected,
     UserDisabled,
+    InsufficientScope,
+    FreshAuthRequired,
+    EligibilityRecheckRequired,
     InviteInvalidOrExpired,
+    InviteIssuerMismatch,
+    InviteEmailMismatch,
     InviteLimitExceeded,
     IdentityAlreadyLinked,
+    VerifiedEmailExists,
+    LastIdentityProtected,
     VersionConflict,
     ItemArchived,
     ExternalKeyConflict,
@@ -183,6 +187,17 @@ impl AppError {
         Self::coded_with_details(StatusCode::CONFLICT, code, message, details)
     }
 
+    /// Construct a structured `INSUFFICIENT_SCOPE` error carrying the exact `required_scopes`.
+    pub fn insufficient_scope(required_scopes: &[AuthScope]) -> Self {
+        let names: Vec<&str> = required_scopes.iter().map(|s| s.as_str()).collect();
+        let joined = names.join(" ");
+        Self::tool_with_details(
+            McpErrorCode::InsufficientScope,
+            format!("Token lacks required scope(s): {joined}."),
+            serde_json::json!({ "required_scopes": names }),
+        )
+    }
+
     /// Map a `sqlx::Error` into a safe, non-leaking `AppError` using PostgreSQL SQLSTATE codes.
     pub fn from_sqlx(err: sqlx::Error) -> Self {
         match &err {
@@ -207,20 +222,18 @@ impl AppError {
                     }
                     // insufficient_privilege (RLS WITH CHECK failure, trigger guard, or missing grant)
                     "42501" => {
-                        if detail == "admin_access_required" || detail == "admin_required" {
-                            Self::tool(
-                                McpErrorCode::AdminAccessRequired,
-                                "This action requires administrator privileges.",
-                            )
-                        } else if detail == "cannot_modify_co_admin"
-                            || detail == "cannot_modify_peer_admin"
-                        {
-                            Self::tool(
-                                McpErrorCode::CannotModifyCoAdmin,
-                                "Admins cannot demote, disable, rename, revoke vault access, invite linked accounts, or unlink identities of another admin.",
-                            )
-                        } else if detail == "user_disabled" {
+                        if detail == "user_disabled" {
                             Self::tool(McpErrorCode::UserDisabled, "User account is disabled.")
+                        } else if detail == "invite_issuer_mismatch" {
+                            Self::tool(
+                                McpErrorCode::InviteIssuerMismatch,
+                                "This invite link is restricted to a different identity provider.",
+                            )
+                        } else if detail == "invite_email_mismatch" {
+                            Self::tool(
+                                McpErrorCode::InviteEmailMismatch,
+                                "This invite link requires a matching verified email address.",
+                            )
                         } else if detail == "cannot_modify_co_owner" {
                             Self::tool(
                                 McpErrorCode::CannotModifyCoOwner,
@@ -243,7 +256,7 @@ impl AppError {
                         {
                             Self::tool(
                                 McpErrorCode::VaultAccessDenied,
-                                "Your account does not have vault access (or lacks write permission on this item).",
+                                "Token lacks required vault scope or write permission on this item.",
                             )
                         } else if matches!(
                             table,
@@ -251,12 +264,12 @@ impl AppError {
                         ) {
                             Self::tool(
                                 McpErrorCode::OwnerAccessRequired,
-                                "Insufficient permission for this circle or document ACL operation.",
+                                "Insufficient permission or scope for this circle or document ACL operation.",
                             )
                         } else {
                             Self::tool(
                                 McpErrorCode::SpaceAccessDenied,
-                                "Space/circle does not exist or you lack write access. Call `orient` to view `allowed_spaces` and `circles`.",
+                                "Space/circle does not exist or you lack write access/scope. Call `orient` to view `allowed_spaces` and `effective_scopes`.",
                             )
                         }
                     }
@@ -267,7 +280,12 @@ impl AppError {
                     ),
                     // unique_violation
                     "23505" => {
-                        if detail == "identity_already_linked"
+                        if detail == "verified_email_exists" {
+                            Self::tool(
+                                McpErrorCode::VerifiedEmailExists,
+                                "An account with this verified email already exists. Sign in with your original provider and link this identity, or ask an operator to merge accounts.",
+                            )
+                        } else if detail == "identity_already_linked"
                             || constraint == "user_identities_pkey"
                         {
                             Self::tool(
@@ -317,15 +335,15 @@ impl AppError {
                             Self::Conflict("Resource already exists.".to_string())
                         }
                     }
-                    // check_violation (including Iron Ownership and Iron Admin triggers)
+                    // check_violation (including Iron Ownership and identity invariants)
                     "23514" => match detail {
                         "last_owner_protected" => Self::tool(
                             McpErrorCode::LastOwnerProtected,
                             "Cannot remove or demote the last owner; add another owner first.",
                         ),
-                        "last_admin_protected" => Self::tool(
-                            McpErrorCode::LastAdminProtected,
-                            "Cannot demote or disable the last enabled admin; promote another admin first.",
+                        "last_identity" => Self::tool(
+                            McpErrorCode::LastIdentityProtected,
+                            "Cannot unlink your last remaining identity; link another identity first.",
                         ),
                         "username_conflicts_with_circle" => Self::tool(
                             McpErrorCode::ExternalKeyConflict,
@@ -470,25 +488,28 @@ impl AppError {
         match self {
             Self::Tool { code, .. } => match code {
                 McpErrorCode::NotFound => StatusCode::NOT_FOUND,
+                McpErrorCode::EligibilityRecheckRequired => StatusCode::UNAUTHORIZED,
                 McpErrorCode::SpaceAccessDenied
                 | McpErrorCode::VaultAccessDenied
                 | McpErrorCode::WriteAccessDenied
                 | McpErrorCode::OwnerAccessRequired
                 | McpErrorCode::CannotModifyCoOwner
-                | McpErrorCode::AdminAccessRequired
-                | McpErrorCode::CannotModifyCoAdmin
+                | McpErrorCode::InsufficientScope
+                | McpErrorCode::FreshAuthRequired
+                | McpErrorCode::InviteIssuerMismatch
+                | McpErrorCode::InviteEmailMismatch
                 | McpErrorCode::UserDisabled => StatusCode::FORBIDDEN,
                 McpErrorCode::VersionConflict
                 | McpErrorCode::ItemArchived
                 | McpErrorCode::ExternalKeyConflict
                 | McpErrorCode::LastOwnerProtected
-                | McpErrorCode::LastAdminProtected
                 | McpErrorCode::InviteLimitExceeded
                 | McpErrorCode::IdentityAlreadyLinked
+                | McpErrorCode::VerifiedEmailExists
                 | McpErrorCode::SecretShareConfirmationRequired => StatusCode::CONFLICT,
-                McpErrorCode::InvalidInput | McpErrorCode::InviteInvalidOrExpired => {
-                    StatusCode::BAD_REQUEST
-                }
+                McpErrorCode::InvalidInput
+                | McpErrorCode::InviteInvalidOrExpired
+                | McpErrorCode::LastIdentityProtected => StatusCode::BAD_REQUEST,
                 McpErrorCode::QueryTimeout | McpErrorCode::LockTimeout => {
                     StatusCode::SERVICE_UNAVAILABLE
                 }
@@ -565,6 +586,7 @@ impl_from_validation_error!(
     S3RegionError,
     GenerationCommitmentError,
     AgeRecipientError,
+    InvalidScopeCombination,
 );
 
 impl IntoResponse for AppError {
@@ -643,19 +665,19 @@ mod tests {
                 StatusCode::CONFLICT,
             ),
             (
-                McpErrorCode::AdminAccessRequired,
-                "ADMIN_ACCESS_REQUIRED",
+                McpErrorCode::InsufficientScope,
+                "INSUFFICIENT_SCOPE",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::CannotModifyCoAdmin,
-                "CANNOT_MODIFY_CO_ADMIN",
+                McpErrorCode::FreshAuthRequired,
+                "FRESH_AUTH_REQUIRED",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::LastAdminProtected,
-                "LAST_ADMIN_PROTECTED",
-                StatusCode::CONFLICT,
+                McpErrorCode::EligibilityRecheckRequired,
+                "ELIGIBILITY_RECHECK_REQUIRED",
+                StatusCode::UNAUTHORIZED,
             ),
             (
                 McpErrorCode::UserDisabled,
@@ -668,6 +690,16 @@ mod tests {
                 StatusCode::BAD_REQUEST,
             ),
             (
+                McpErrorCode::InviteIssuerMismatch,
+                "INVITE_ISSUER_MISMATCH",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                McpErrorCode::InviteEmailMismatch,
+                "INVITE_EMAIL_MISMATCH",
+                StatusCode::FORBIDDEN,
+            ),
+            (
                 McpErrorCode::InviteLimitExceeded,
                 "INVITE_LIMIT_EXCEEDED",
                 StatusCode::CONFLICT,
@@ -676,6 +708,16 @@ mod tests {
                 McpErrorCode::IdentityAlreadyLinked,
                 "IDENTITY_ALREADY_LINKED",
                 StatusCode::CONFLICT,
+            ),
+            (
+                McpErrorCode::VerifiedEmailExists,
+                "VERIFIED_EMAIL_EXISTS",
+                StatusCode::CONFLICT,
+            ),
+            (
+                McpErrorCode::LastIdentityProtected,
+                "LAST_IDENTITY_PROTECTED",
+                StatusCode::BAD_REQUEST,
             ),
         ];
 

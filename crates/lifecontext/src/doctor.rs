@@ -7,7 +7,10 @@ use anyhow::{Context, Result, bail};
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
-use crate::config::{Config, LocalStoreConfig, RecipientPolicy, S3StoreConfig, StoreConfig};
+use crate::config::{
+    ClientAuthMethod, Config, LocalStoreConfig, ProviderRegistrationMode, RecipientPolicy,
+    S3StoreConfig, StoreConfig,
+};
 use crate::db::DbPools;
 use crate::files::{MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, S3Client, decrypt_gen_kek_envelope};
 use crate::oauth::probe_oidc_provider_discovery_and_jwks;
@@ -51,16 +54,32 @@ impl DoctorReport {
     }
 }
 
+/// Registration-aware guidance printed when zero enabled users exist in `mcp.users_ro`.
+/// Never recommends removed `bootstrap` commands, and never tells JIT-enabled deployments
+/// (`registration = "group" | "anyone"`) that manual pre-registration is required.
+pub fn format_zero_users_hint(config: &Config) -> &'static str {
+    let any_jit = config
+        .auth
+        .providers()
+        .iter()
+        .any(|p| p.allows_jit_provisioning());
+    if any_jit {
+        "0 enabled users yet (users will auto-provision on first sign-in under registration=group/anyone)"
+    } else {
+        "0 enabled users in mcp.users_ro (run `lifecontext users add <username>` and `lifecontext users invite <username>` before first login)"
+    }
+}
+
 /// Run the full 5-point `lifecontext doctor` suite from environment configuration.
-/// Strictly read-only: never auto-generates signing keys or writes to `server.state_dir`.
+/// Strictly read-only: never creates directories or mutates secrets on disk.
 pub async fn run_doctor() -> DoctorReport {
-    let config = match Config::load_from_env_with_keygen(false) {
+    let config = match Config::load_from_env() {
         Ok(cfg) => cfg,
         Err(err) => {
             return DoctorReport {
                 checks: vec![DoctorCheck {
                     index: 1,
-                    name: "Config & Ed25519 signing key",
+                    name: "Config & secret files",
                     passed: false,
                     detail: format!("failed to load configuration: {err}"),
                 }],
@@ -76,25 +95,71 @@ pub async fn run_doctor() -> DoctorReport {
 pub async fn run_doctor_with_config(config: &Config) -> DoctorReport {
     let mut checks = Vec::with_capacity(5);
 
-    checks.push(check_config_and_signing_key(config));
+    checks.push(check_config_and_secrets(config));
     checks.push(check_postgres_and_rls(config).await);
     checks.push(check_blob_stores(config).await);
     checks.push(check_oidc_discovery_and_jwks(config).await);
-    checks.push(check_oauth_broker_sanity(config));
+    checks.push(check_external_as_sanity(config));
 
     DoctorReport { checks }
 }
 
-/// `[1]` Validate Ed25519 signing key parsing and strict `0600`/`0400` file permissions if loaded from disk.
-pub fn check_config_and_signing_key(config: &Config) -> DoctorCheck {
+/// `[1]` Validate required runtime secrets and strict `0600`/`0400` permissions on secret files.
+pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
     let result = (|| -> Result<String> {
-        let _signing_key = config.secrets.validate_signing_key()?;
-        let perm_note = if let Some(ref path) = config.secrets.oauth_signing_key_path {
-            check_signing_key_permissions(path)?
-        } else {
-            "loaded from env var".to_string()
-        };
-        let sources_note = if config.sources.enabled {
+        let mut parts = Vec::new();
+
+        // 1. Provider client secrets
+        let mut oidc_secret_parts = Vec::new();
+        for provider in config.auth.providers() {
+            let pid = provider.id.as_str();
+            if provider.client_auth != ClientAuthMethod::None
+                && config.secrets.oidc_client_secret(pid).is_none()
+            {
+                let env_name = provider
+                    .client_secret_env
+                    .as_deref()
+                    .unwrap_or("LIFECONTEXT_OIDC_CLIENT_SECRET");
+                bail!(
+                    "OIDC provider {pid:?} uses client_auth={:?} but {env_name} / {env_name}_FILE is not set",
+                    provider.client_auth
+                );
+            }
+            if let Some(path) = config.secrets.oidc_client_secret_path(pid) {
+                let perm = check_key_file_permissions(path, "OIDC client secret file")?;
+                oidc_secret_parts.push(format!("{pid}:{perm}"));
+            } else if config.secrets.oidc_client_secret(pid).is_some() {
+                oidc_secret_parts.push(format!("{pid}:env var"));
+            }
+        }
+        if !oidc_secret_parts.is_empty() {
+            parts.push(format!(
+                "OIDC client secrets ok ({})",
+                oidc_secret_parts.join(", ")
+            ));
+        }
+
+        // 2. Optional RFC 7662 introspection secret
+        if config.auth.external_as.introspect {
+            if config.secrets.introspection_client_secret().is_none() {
+                let env_name = config
+                    .auth
+                    .external_as
+                    .introspection_client_secret_env
+                    .as_deref()
+                    .unwrap_or("LIFECONTEXT_INTROSPECTION_CLIENT_SECRET");
+                bail!("auth.external_as.introspect = true requires {env_name} or {env_name}_FILE");
+            }
+            if let Some(ref path) = config.secrets.introspection_client_secret_path {
+                let perm = check_key_file_permissions(path, "introspection client secret file")?;
+                parts.push(format!("introspection secret ok ({perm})"));
+            } else {
+                parts.push("introspection secret ok (env var)".to_string());
+            }
+        }
+
+        // 3. Sources AEAD encryption key
+        if config.sources.enabled {
             let key = config.secrets.parse_sources_key()?;
             if key.is_none() {
                 bail!(
@@ -103,61 +168,44 @@ pub fn check_config_and_signing_key(config: &Config) -> DoctorCheck {
             }
             if let Some(ref path) = config.secrets.sources_key_path {
                 let s_perm = check_key_file_permissions(path, "sources encryption key file")?;
-                format!("; sources AEAD key ok ({s_perm})")
+                parts.push(format!("sources AEAD key ok ({s_perm})"));
             } else {
-                "; sources AEAD key ok (env var)".to_string()
+                parts.push("sources AEAD key ok (env var)".to_string());
             }
         } else if config.secrets.sources_key.is_some() || config.secrets.sources_key_path.is_some()
         {
             let _ = config.secrets.parse_sources_key()?;
             if let Some(ref path) = config.secrets.sources_key_path {
                 let s_perm = check_key_file_permissions(path, "sources encryption key file")?;
-                format!("; sources AEAD key ok ({s_perm}; sources.enabled = false)")
+                parts.push(format!(
+                    "sources AEAD key ok ({s_perm}; sources.enabled = false)"
+                ));
             } else {
-                "; sources AEAD key ok (env var; sources.enabled = false)".to_string()
-            }
-        } else {
-            String::new()
-        };
-        let mut oidc_secret_parts = Vec::new();
-        for provider in config.auth.oidc_providers() {
-            let pid = provider.id.as_str();
-            if let Some(path) = config.secrets.oidc_client_secret_path(pid) {
-                let perm = check_key_file_permissions(path, "OIDC client secret file")?;
-                oidc_secret_parts.push(format!("{pid}:{perm}"));
-            } else if config.secrets.oidc_client_secret(pid).is_some() {
-                oidc_secret_parts.push(format!("{pid}:env var"));
+                parts.push("sources AEAD key ok (env var; sources.enabled = false)".to_string());
             }
         }
-        let oidc_secret_note = if oidc_secret_parts.is_empty() {
-            String::new()
+
+        if parts.is_empty() {
+            Ok("config valid (stateless RS mode; no local OAuth signing key required)".to_string())
         } else {
-            format!("; OIDC client secret ok ({})", oidc_secret_parts.join(", "))
-        };
-        Ok(format!(
-            "valid PKCS#8 Ed25519 key ({perm_note}){oidc_secret_note}{sources_note}"
-        ))
+            Ok(format!("config valid; {}", parts.join("; ")))
+        }
     })();
 
     match result {
         Ok(detail) => DoctorCheck {
             index: 1,
-            name: "Config & Ed25519 signing key",
+            name: "Config & secret files",
             passed: true,
             detail,
         },
         Err(err) => DoctorCheck {
             index: 1,
-            name: "Config & Ed25519 signing key",
+            name: "Config & secret files",
             passed: false,
             detail: err.to_string(),
         },
     }
-}
-
-/// Verify that a signing key file on disk is not group- or world-accessible (`0600` or `0400`).
-pub fn check_signing_key_permissions(path: &Path) -> Result<String> {
-    check_key_file_permissions(path, "signing key file")
 }
 
 /// Verify that a secret key file on disk is not group- or world-accessible (`0600` or `0400`).
@@ -184,7 +232,7 @@ pub fn check_key_file_permissions(path: &Path, label: &str) -> Result<String> {
     }
 }
 
-/// `[2]` Connect PostgreSQL pools and run O(1) fail-closed `boot_self_check` (static roles + empty-GUC RLS + `mcp.users_ro`).
+/// `[2]` Connect PostgreSQL pools and run O(1) fail-closed `boot_self_check` (static roles + empty-GUC/empty-scope RLS + `mcp.*` tables).
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
         let pools = DbPools::connect(config).await?;
@@ -200,7 +248,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
         let users = check_res?;
         let usernames: Vec<&str> = users.iter().map(|u| u.username.as_str()).collect();
         let users_summary = if usernames.is_empty() {
-            "0 enabled users in mcp.users_ro (run `lifecontext bootstrap --username <name>` before first login)".to_string()
+            format_zero_users_hint(config).to_string()
         } else {
             format!(
                 "{} enabled user(s) in mcp.users_ro: [{}]",
@@ -214,7 +262,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
             ""
         };
         Ok::<String, anyhow::Error>(format!(
-            "connected as lifecontext_mcp; zero context/vault grants; static roles + empty-GUC fail-closed RLS ok; mcp.users_ro/user_identities/user_invites ro ok{ingest_summary}; {users_summary}"
+            "connected as lifecontext_mcp; zero context/vault grants; static roles + fail-closed scoped RLS ok; mcp.* tables ok{ingest_summary}; {users_summary}"
         ))
     }
     .await;
@@ -230,7 +278,6 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
             index: 2,
             name: "PostgreSQL pools & fail-closed RLS",
             passed: false,
-            // Display top-level error chain cleanly without ever exposing secrets or DSNs.
             detail: format!("{err:#}"),
         },
     }
@@ -472,7 +519,7 @@ async fn check_s3_store(
 /// `[4]` Probe OIDC Discovery (`/.well-known/openid-configuration`) and JWKS (`EdDSA`/`ES256`/`RS256`)
 /// across all configured OIDC providers.
 pub async fn check_oidc_discovery_and_jwks(config: &Config) -> DoctorCheck {
-    let providers = config.auth.oidc_providers();
+    let providers = config.auth.providers();
     let mut details = Vec::with_capacity(providers.len());
     let mut failures = Vec::new();
     for provider in providers {
@@ -513,32 +560,31 @@ pub async fn check_oidc_discovery_and_jwks(config: &Config) -> DoctorCheck {
     }
 }
 
-/// `[5]` Verify OAuth broker public URL, host/origins, and configured clients.
-pub fn check_oauth_broker_sanity(config: &Config) -> DoctorCheck {
+/// `[5]` Verify external-AS RFC 9728 resource server config, public URL, host/origins, and policy flags.
+pub fn check_external_as_sanity(config: &Config) -> DoctorCheck {
     let result = (|| -> Result<String> {
         let base = config.server.public_base_url_trimmed();
         let host = config.server.public_host()?;
-        let rmcp_origins = config.auth.rmcp_allowed_origins()?;
+        let rmcp_origins = config.server.rmcp_allowed_origins()?;
         let https_note = if base.starts_with("https://") {
             "HTTPS"
         } else {
             "WARNING: non-HTTPS public_base_url (expected https:// in production)"
         };
-
-        let clients_desc = if config.auth.clients.is_empty() {
-            "dcr-only".to_string()
-        } else {
-            let client_ids: Vec<&str> = config
-                .auth
-                .clients
-                .iter()
-                .map(|c| c.client_id.as_str())
-                .collect();
-            format!("[{}]+dcr", client_ids.join(", "))
+        let ext = &config.auth.external_as;
+        let provider = config.auth.external_as_provider();
+        let reg_str = match provider.registration {
+            ProviderRegistrationMode::InviteOnly => "invite_only",
+            ProviderRegistrationMode::Group => "group",
+            ProviderRegistrationMode::Anyone => "anyone",
         };
-
         Ok(format!(
-            "host={host} ({https_note}), origins={}, clients={clients_desc}",
+            "provider={}, issuer={}, registration={reg_str}, required_scopes=[{}], introspect={}, allow_secrets={}, host={host} ({https_note}), origins={}",
+            ext.provider_id,
+            ext.issuer,
+            ext.required_scopes.join(", "),
+            ext.introspect,
+            config.server.allow_secrets,
             rmcp_origins.len(),
         ))
     })();
@@ -546,13 +592,13 @@ pub fn check_oauth_broker_sanity(config: &Config) -> DoctorCheck {
     match result {
         Ok(detail) => DoctorCheck {
             index: 5,
-            name: "OAuth broker sanity",
+            name: "External AS & resource server sanity",
             passed: true,
             detail,
         },
         Err(err) => DoctorCheck {
             index: 5,
-            name: "OAuth broker sanity",
+            name: "External AS & resource server sanity",
             passed: false,
             detail: err.to_string(),
         },
@@ -564,8 +610,8 @@ mod tests {
     use axum::http::{HeaderMap, header};
     use axum::routing::get;
     use axum::{Json, Router};
-    use base64::Engine as _;
-    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
+    use jsonwebtoken::{Algorithm, EncodingKey};
     use secrecy::SecretString;
     use tokio::net::TcpListener;
 
@@ -573,25 +619,27 @@ mod tests {
     use crate::config::RuntimeSecrets;
     use crate::oauth::probe_oidc_discovery_and_jwks;
 
-    fn test_pem_bytes() -> String {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[19u8; 32]);
+    const ED25519_PKCS8_PREFIX: [u8; 16] = [
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ];
+
+    fn ed25519_test_jwk(seed_byte: u8, kid: &str, key_use: PublicKeyUse) -> anyhow::Result<Jwk> {
         let mut der = [0u8; 48];
-        der[..16].copy_from_slice(&[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ]);
-        der[16..].copy_from_slice(&key.to_bytes());
-        format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            STANDARD.encode(der)
-        )
+        der[..16].copy_from_slice(&ED25519_PKCS8_PREFIX);
+        der[16..].fill(seed_byte);
+        let enc = EncodingKey::from_ed_der(&der);
+        let mut jwk = Jwk::from_encoding_key(&enc, Algorithm::EdDSA)?;
+        jwk.common.key_id = Some(kid.to_string());
+        jwk.common.public_key_use = Some(key_use);
+        Ok(jwk)
     }
 
     fn build_test_config(
         public_base_url: &str,
         rauthy_internal_url: &str,
         blob_dir: &Path,
-        key_path: Option<std::path::PathBuf>,
+        registration_block: &str,
     ) -> anyhow::Result<Config> {
         let toml = format!(
             r#"
@@ -599,21 +647,21 @@ mod tests {
 bind_addr = "127.0.0.1:8090"
 public_base_url = "{public_base_url}"
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "{rauthy_internal_url}"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai", "https://grok.com"]
+[server.origins]
+base = "bundled"
 
-[[auth.clients]]
-client_id = "claude-lifecontext"
-actor = "claude-mcp"
-redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+internal_url = "{rauthy_internal_url}"
+forward_public_host = true
+client_id = "lifecontext-console"
+{registration_block}
 
-[[auth.clients]]
-client_id = "grok-lifecontext"
-actor = "grok-mcp"
-redirect_uris = ["https://grok.com/connectors-oauth-exchange-code"]
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read"]
+required_scopes = ["context:read"]
 
 [files]
 blob_dir = "{}"
@@ -625,12 +673,10 @@ blob_dir = "{}"
             db_url: SecretString::from(
                 "postgres://lifecontext_mcp:supersecret@127.0.0.1:5432/context".to_string(),
             ),
-            oauth_signing_key_pem: SecretString::from(test_pem_bytes()),
-            oauth_signing_key_path: key_path,
-            oidc_client_secret: None,
-            oidc_client_secret_path: None,
             oidc_client_secrets: Default::default(),
             oidc_client_secret_paths: Default::default(),
+            introspection_client_secret: None,
+            introspection_client_secret_path: None,
             sources_key: None,
             sources_key_path: None,
             store_secrets: Default::default(),
@@ -643,10 +689,10 @@ blob_dir = "{}"
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let k1 = ed25519_dalek::SigningKey::from_bytes(&[1u8; 32]);
-        let k2 = ed25519_dalek::SigningKey::from_bytes(&[2u8; 32]);
-        let x1 = URL_SAFE_NO_PAD.encode(k1.verifying_key().as_bytes());
-        let x2 = URL_SAFE_NO_PAD.encode(k2.verifying_key().as_bytes());
+        let jwk1 = ed25519_test_jwk(1, "k1", PublicKeyUse::Signature)?;
+        let jwk2 = ed25519_test_jwk(2, "k2", PublicKeyUse::Signature)?;
+        let jwk_enc = ed25519_test_jwk(3, "k-enc", PublicKeyUse::Encryption)?;
+        let jwks_val = serde_json::json!({ "keys": [jwk1, jwk2, jwk_enc] });
 
         let app = Router::new()
             .route(
@@ -673,8 +719,7 @@ blob_dir = "{}"
             .route(
                 "/auth/v1/oidc/certs",
                 get(move |headers: HeaderMap| {
-                    let x1 = x1.clone();
-                    let x2 = x2.clone();
+                    let jwks_val = jwks_val.clone();
                     async move {
                         assert_eq!(
                             headers.get(header::HOST).and_then(|v| v.to_str().ok()),
@@ -690,13 +735,7 @@ blob_dir = "{}"
                             headers.get("X-Forwarded-For").and_then(|v| v.to_str().ok()),
                             Some("127.0.0.1")
                         );
-                        Json(serde_json::json!({
-                            "keys": [
-                                { "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k1", "x": x1 },
-                                { "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k2", "x": x2 },
-                                { "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "enc", "kid": "k-enc", "x": x2 }
-                            ]
-                        }))
+                        Json(jwks_val)
                     }
                 }),
             );
@@ -710,7 +749,7 @@ blob_dir = "{}"
             "https://ctx.example.com",
             &format!("http://{addr}"),
             &blob_dir,
-            None,
+            "",
         )?;
         let summary = probe_oidc_discovery_and_jwks(&cfg).await?;
         assert_eq!(summary.total_keys, 3);
@@ -736,8 +775,8 @@ blob_dir = "{}"
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let k1 = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
-        let x1 = URL_SAFE_NO_PAD.encode(k1.verifying_key().as_bytes());
+        let jwk_enc = ed25519_test_jwk(9, "enc-only", PublicKeyUse::Encryption)?;
+        let jwks_val = serde_json::json!({ "keys": [jwk_enc] });
         let app = Router::new()
             .route(
                 "/auth/v1/.well-known/openid-configuration",
@@ -753,14 +792,8 @@ blob_dir = "{}"
             .route(
                 "/auth/v1/oidc/certs",
                 get(move || {
-                    let x1 = x1.clone();
-                    async move {
-                        Json(serde_json::json!({
-                            "keys": [
-                                { "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "enc", "kid": "enc-only", "x": x1 }
-                            ]
-                        }))
-                    }
+                    let jwks_val = jwks_val.clone();
+                    async move { Json(jwks_val) }
                 }),
             );
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -772,7 +805,7 @@ blob_dir = "{}"
             "https://ctx.example.com",
             &format!("http://{addr}"),
             &blob_dir,
-            None,
+            "",
         )?;
         assert!(probe_oidc_discovery_and_jwks(&cfg).await.is_err());
 
@@ -782,85 +815,67 @@ blob_dir = "{}"
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
-    fn signing_key_permission_check_enforces_0600_or_0400() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+    fn zero_users_hint_is_registration_aware_and_never_mentions_bootstrap() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("lc-doc-reg-{}", Uuid::now_v7()));
 
-        let dir = std::env::temp_dir().join(format!("lc-doc-perm-{}", Uuid::now_v7()));
-        fs::create_dir_all(&dir)?;
-        let key_file = dir.join("oauth_ed25519.pem");
-        fs::write(&key_file, test_pem_bytes())?;
-
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
-        assert!(check_signing_key_permissions(&key_file).is_ok());
-
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o400))?;
-        assert!(check_signing_key_permissions(&key_file).is_ok());
-
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o644))?;
-        assert!(check_signing_key_permissions(&key_file).is_err());
-
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o640))?;
-        assert!(check_signing_key_permissions(&key_file).is_err());
-
-        let cfg = build_test_config(
+        let group_cfg = build_test_config(
             "https://ctx.example.com",
             "http://127.0.0.1:8085",
             &dir,
-            Some(key_file.clone()),
+            "registration = \"group\"\nallowed_groups = [\"lifecontext\"]",
         )?;
-        assert!(!check_config_and_signing_key(&cfg).passed);
+        let group_hint = format_zero_users_hint(&group_cfg);
+        assert!(group_hint.contains("auto-provision"));
+        assert!(!group_hint.contains("bootstrap"));
 
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
-        assert!(check_config_and_signing_key(&cfg).passed);
-
-        let _ = fs::remove_dir_all(&dir);
+        let invite_cfg = build_test_config(
+            "https://ctx.example.com",
+            "http://127.0.0.1:8085",
+            &dir,
+            "registration = \"invite_only\"",
+        )?;
+        let invite_hint = format_zero_users_hint(&invite_cfg);
+        assert!(invite_hint.contains("lifecontext users add"));
+        assert!(!invite_hint.contains("bootstrap"));
         Ok(())
     }
 
     #[test]
-    fn oauth_broker_sanity_and_report_formatting_never_leak_secrets() -> anyhow::Result<()> {
+    fn external_as_sanity_and_report_formatting_never_leak_secrets() -> anyhow::Result<()> {
         let dir = std::env::temp_dir().join(format!("lc-doc-sanity-{}", Uuid::now_v7()));
         let https_cfg = build_test_config(
             "https://ctx.example.com",
             "http://127.0.0.1:8085",
             &dir,
-            None,
+            "registration = \"group\"\nallowed_groups = [\"lifecontext\"]",
         )?;
-        let c_https = check_oauth_broker_sanity(&https_cfg);
-        assert!(c_https.passed);
+        let c_https = check_external_as_sanity(&https_cfg);
+        assert!(c_https.passed, "unexpected fail: {}", c_https.detail);
         assert!(c_https.detail.contains("HTTPS"));
-        assert!(c_https.detail.contains("claude-lifecontext"));
-        assert!(c_https.detail.contains("grok-lifecontext"));
+        assert!(c_https.detail.contains("provider=rauthy"));
+        assert!(c_https.detail.contains("registration=group"));
+        assert!(c_https.detail.contains("required_scopes=[context:read]"));
 
         let http_cfg =
-            build_test_config("http://127.0.0.1:8090", "http://127.0.0.1:8085", &dir, None)?;
-        let c_http = check_oauth_broker_sanity(&http_cfg);
+            build_test_config("http://127.0.0.1:8090", "http://127.0.0.1:8085", &dir, "")?;
+        let c_http = check_external_as_sanity(&http_cfg);
         assert!(c_http.passed);
         assert!(c_http.detail.contains("WARNING: non-HTTPS"));
 
-        let mut dcr_only_cfg = https_cfg.clone();
-        dcr_only_cfg.auth.clients.clear();
-        let c_dcr = check_oauth_broker_sanity(&dcr_only_cfg);
-        assert!(c_dcr.passed);
-        assert!(c_dcr.detail.contains("clients=dcr-only"));
-
         let report = DoctorReport {
-            checks: vec![check_config_and_signing_key(&https_cfg), c_https],
+            checks: vec![check_config_and_secrets(&https_cfg), c_https],
         };
         let rendered = report.format_report();
         assert!(rendered.contains("[PASS] [1]"));
         assert!(rendered.contains("[PASS] [5]"));
         assert!(!rendered.contains("supersecret"));
-        assert!(!rendered.contains("BEGIN PRIVATE KEY"));
         Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn check_1_validates_sources_key_when_enabled_and_when_set_while_disabled() -> anyhow::Result<()>
-    {
+    fn check_1_validates_sources_key_and_secret_file_permissions() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = std::env::temp_dir().join(format!("lc-doc-sources-{}", Uuid::now_v7()));
@@ -878,16 +893,15 @@ blob_dir = "{}"
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 
-[auth]
-rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
-rauthy_internal_url = "http://127.0.0.1:8085"
-rauthy_client_id = "lifecontext-mcp"
-allowed_origins = ["https://claude.ai"]
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "lifecontext-console"
 
-[[auth.clients]]
-client_id = "claude-lifecontext"
-actor = "claude-mcp"
-redirect_uris = ["https://claude.ai/api/mcp/auth_callback"]
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read"]
+required_scopes = ["context:read"]
 
 [files]
 blob_dir = "{}"
@@ -901,12 +915,10 @@ enabled = {enabled}
                 db_url: SecretString::from(
                     "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
                 ),
-                oauth_signing_key_pem: SecretString::from(test_pem_bytes()),
-                oauth_signing_key_path: None,
-                oidc_client_secret: None,
-                oidc_client_secret_path: None,
                 oidc_client_secrets: Default::default(),
                 oidc_client_secret_paths: Default::default(),
+                introspection_client_secret: None,
+                introspection_client_secret_path: None,
                 sources_key: sources_key.map(SecretString::from),
                 sources_key_path,
                 store_secrets: Default::default(),
@@ -915,28 +927,23 @@ enabled = {enabled}
         };
 
         // 1. sources.enabled = true without key -> FAIL
-        let c_missing = check_config_and_signing_key(&make_cfg(true, None, None)?);
+        let c_missing = check_config_and_secrets(&make_cfg(true, None, None)?);
         assert!(!c_missing.passed);
         assert!(c_missing.detail.contains("LIFECONTEXT_SOURCES_KEY"));
 
-        // 2. sources.enabled = true with 0644 key file -> FAIL with accurate label (not "signing key file")
+        // 2. sources.enabled = true with 0644 key file -> FAIL
         fs::set_permissions(&src_key_file, fs::Permissions::from_mode(0o644))?;
-        let c_bad_perm = check_config_and_signing_key(&make_cfg(
+        let c_bad_perm = check_config_and_secrets(&make_cfg(
             true,
             Some(valid_hex.clone()),
             Some(src_key_file.clone()),
         )?);
         assert!(!c_bad_perm.passed);
-        assert!(
-            c_bad_perm.detail.contains("sources encryption key file"),
-            "unexpected detail: {}",
-            c_bad_perm.detail
-        );
-        assert!(!c_bad_perm.detail.contains("signing key file"));
+        assert!(c_bad_perm.detail.contains("sources encryption key file"));
 
         // 3. sources.enabled = true with 0600 key file -> PASS
         fs::set_permissions(&src_key_file, fs::Permissions::from_mode(0o600))?;
-        let c_ok = check_config_and_signing_key(&make_cfg(
+        let c_ok = check_config_and_secrets(&make_cfg(
             true,
             Some(valid_hex.clone()),
             Some(src_key_file.clone()),
@@ -944,17 +951,14 @@ enabled = {enabled}
         assert!(c_ok.passed, "expected pass, got: {}", c_ok.detail);
         assert!(c_ok.detail.contains("sources AEAD key ok"));
 
-        // 4. sources.enabled = false with INVALID sources_key -> FAIL (matches serve)
-        let c_disabled_bad = check_config_and_signing_key(&make_cfg(
-            false,
-            Some("not-a-valid-key".to_string()),
-            None,
-        )?);
+        // 4. sources.enabled = false with INVALID sources_key -> FAIL
+        let c_disabled_bad =
+            check_config_and_secrets(&make_cfg(false, Some("not-a-valid-key".to_string()), None)?);
         assert!(!c_disabled_bad.passed);
 
         // 5. sources.enabled = false with 0644 sources_key_path -> FAIL
         fs::set_permissions(&src_key_file, fs::Permissions::from_mode(0o644))?;
-        let c_disabled_perm = check_config_and_signing_key(&make_cfg(
+        let c_disabled_perm = check_config_and_secrets(&make_cfg(
             false,
             Some(valid_hex),
             Some(src_key_file.clone()),

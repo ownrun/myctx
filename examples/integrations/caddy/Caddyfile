@@ -1,5 +1,6 @@
 # Caddy reverse proxy for https://ctx.example.com -> lifecontext (:8090).
 # For a public VPS -> Tailscale -> homelab split edge, replace `127.0.0.1:8090` with `<homelab-ts-ip>:8090`.
+# For self-hosted Rauthy v0.38.x on a public edge, see `Caddyfile.rauthy` (default-deny allowlist).
 # If you enable access logs, always redact `/f/*`, `/u/*`, `/invite/*`, `/api/draft/*`, and `/oauth/callback?code=...`.
 
 ctx.example.com {

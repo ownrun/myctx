@@ -31,15 +31,15 @@ The module starts Caddy and Docker. Keep the app checkout and generated secrets 
 
 ## Register the OIDC client
 
-In your identity provider, register a public client. See the [Pocket ID walkthrough](../examples/integrations/pocket-id/README.md) or [Rauthy template](../examples/integrations/rauthy/client.json).
+`lifecontext` delegates MCP OAuth 2.1 and Web Console sign-in to an external MCP-capable Authorization Server / OIDC provider. See the [Rauthy external-AS stack](../examples/integrations/rauthy-external-as/README.md), [Rauthy client template](../examples/integrations/rauthy/client.json), or [Pocket ID notes](../examples/integrations/pocket-id/README.md).
 
 | Field | Value |
 | --- | --- |
 | Redirect URI | `https://ctx.example.com/oauth/callback` |
 | Flow | Authorization code with PKCE S256 |
-| Scopes | `openid profile email` |
+| Scopes | `openid profile email groups` |
 
-The provider must support discovery and sign ID tokens with EdDSA, ES256 or RS256. Copy the **issuer URL** and **client ID**. The issuer belongs to your sign-in provider, for example `https://id.example.com`.
+The provider must support discovery, sign tokens with EdDSA, ES256 or RS256, and for `/mcp` support RFC 8707 `resource` -> `aud` binding, MCP client registration (CIMD and/or DCR), and custom scopes (`context:read`, `context:write`, etc.). Copy the **issuer URL** and **client ID** (for example `https://auth.example.com/auth/v1`).
 
 ## Docker Compose
 
@@ -66,18 +66,17 @@ echo 'LIFECONTEXT_IMAGE=lifecontext:local' >> .env
 
 ### Start PostgreSQL and lifecontext
 
-Run each command after the previous one succeeds. Replace `alice` with your first administrator's username. Save the printed invitation privately.
+Run each command after the previous one succeeds.
 
 ```sh
 docker compose up -d --wait postgres
 docker compose run --rm admin migrate
 docker compose run --rm admin check
-docker compose run --rm admin bootstrap --username alice --public-base-url https://ctx.example.com
 docker compose up -d --wait lifecontext
 curl -fsS http://127.0.0.1:8090/readyz
 ```
 
-Only the one-off `admin` container mounts the database owner connection. The running app uses `lifecontext_mcp`. PostgreSQL data lives in the `pgdata` volume. The signing key and local files live in `lifecontext_state`. Continue to [HTTPS](#enable-https).
+Only the one-off `admin` container mounts the database owner connection. The running app uses `lifecontext_mcp`. PostgreSQL data lives in the `pgdata` volume and local uploaded files live in `lifecontext_state`. Continue to [HTTPS](#enable-https).
 
 ## Linux with systemd
 
@@ -99,7 +98,10 @@ CREATE EXTENSION pg_trgm;
 CREATE EXTENSION unaccent;
 SQL
 lifecontext roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
-sudo -u postgres psql -d context -v ON_ERROR_STOP=1 -c 'ALTER DATABASE context OWNER TO context'
+sudo -u postgres psql -d context -v ON_ERROR_STOP=1 <<'SQL'
+ALTER DATABASE context OWNER TO context;
+ALTER ROLE context SET search_path = public;
+SQL
 ```
 
 For a [restore](operations.md#restore-a-backup), return to the restore instructions here. For a new installation, apply and check the schema.
@@ -112,14 +114,13 @@ sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/lifecontext check
 
 ### Start the service
 
-From the repository root, install the configuration and [systemd unit](../examples/integrations/systemd/lifecontext.service). Set `server.public_base_url` to your HTTPS address and fill in `issuer` and `client_id` under `[auth.oidc]`. Keep the loopback bind address. For a confidential client, pass the client secret through `LIFECONTEXT_OIDC_CLIENT_SECRET_FILE`.
+From the repository root, install the configuration and [systemd unit](../examples/integrations/systemd/lifecontext.service). Set `server.public_base_url` to your HTTPS address and configure `[auth.provider]` (or `[[auth.providers]]`) and `[auth.external_as]`. Keep the loopback bind address. For a confidential client, set `client_auth` and `client_secret_env` (passing the secret via env or `*_FILE`, never in TOML).
 
 ```sh
 sudo install -D -m 0644 examples/config/config.toml /etc/lifecontext/config.toml
 sudoedit /etc/lifecontext/config.toml
 sudo install -m 0644 examples/integrations/systemd/lifecontext.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/lifecontext bootstrap --username alice --public-base-url https://ctx.example.com
 sudo systemctl enable --now lifecontext.service
 ```
 
@@ -146,6 +147,7 @@ Caddy forwards the whole site to `127.0.0.1:8090`, including the console, OAuth 
 
 ## First sign-in
 
-Open the `/invite/` link printed by `bootstrap` and sign in with the intended administrator identity. See `lifecontext bootstrap --help` for the invitation lifetime. If it expires before any identity is linked, repeat the bootstrap command for the same user with `--force-invite`.
+- With `registration = "group"` (recommended for self-hosted IdPs such as Rauthy) or `registration = "anyone"`, open your HTTPS address and sign in with an eligible identity provider account. `lifecontext` auto-provisions a flat peer user on the first Web Console login or `/mcp` call.
+- With `registration = "invite_only"`, pre-create the user and print a one-time `/invite/` link offline using `lifecontext users add` and `lifecontext users invite` (see `lifecontext users --help`), then open the link to bind your identity.
 
-Confirm that the console opens at your HTTPS address and **Settings > People** is visible with the default configuration. Then [check the service](operations.md#check-the-service), [schedule backups](operations.md#back-up-the-instance), and [connect a client](agent-setup.md).
+Confirm that the console opens at your HTTPS address and **Settings > Account** shows your linked identity and active browser session. Then [check the service](operations.md#check-the-service), [schedule backups](operations.md#back-up-the-instance), and [connect a client](agent-setup.md).

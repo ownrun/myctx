@@ -23,11 +23,11 @@ BEGIN
   PERFORM context.grant_static_roles();
 END $$;
 
-INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+INSERT INTO context.users (username, display_name, enabled)
 VALUES
-  ('b_alice', 'Alice', TRUE,  FALSE, TRUE),
-  ('b_bob',   'Bob',   FALSE, FALSE, TRUE),
-  ('b_carol', 'Carol', TRUE,  FALSE, TRUE);
+  ('b_alice', 'Alice', TRUE),
+  ('b_bob',   'Bob',   TRUE),
+  ('b_carol', 'Carol', TRUE);
 
 DO $$
 DECLARE
@@ -85,9 +85,10 @@ BEGIN
     RAISE EXCEPTION 'FAIL: lifecontext_user must NOT have SELECT on vault.active_files';
   END IF;
 
-  -- 4. Insert items and vault.files as b_alice (vault-enabled)
+  -- 4. Insert items and vault.files as b_alice (scoped vault+context access)
   SET LOCAL ROLE lifecontext_vault;
   PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('lifecontext.actor', 's3-phase1-test', true);
   PERFORM pg_catalog.set_config('lifecontext.reason', 'verify external_size_bytes', true);
 

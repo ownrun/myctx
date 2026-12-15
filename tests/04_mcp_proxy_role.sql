@@ -23,13 +23,13 @@ BEGIN
 END $$;
 
 -- Seed SQL-managed test users, identity & circle as owner/superuser before switching to proxy
-INSERT INTO context.users (username, display_name, can_access_vault, is_admin, enabled)
+INSERT INTO context.users (username, display_name, enabled)
 VALUES
-  ('t_mcp_alice', 'MCP Alice', TRUE,  FALSE, TRUE),
-  ('t_mcp_bob',   'MCP Bob',   TRUE,  FALSE, TRUE);
+  ('t_mcp_alice', 'MCP Alice', TRUE),
+  ('t_mcp_bob',   'MCP Bob',   TRUE);
 
-INSERT INTO mcp.user_identities (issuer, subject, user_id, email)
-VALUES ('https://id.example.com', 'sub-t-mcp-alice', context.resolve_user_id('t_mcp_alice'), 'alice@example.com');
+INSERT INTO mcp.user_identities (issuer, subject, user_id, email, email_verified)
+VALUES ('https://id.example.com', 'sub-t-mcp-alice', context.resolve_user_id('t_mcp_alice'), 'alice@example.com', TRUE);
 
 INSERT INTO context.circles (name, description, auto_co_own, created_by)
 VALUES ('t_mcp_family', 'MCP proxy test circle', FALSE, 't_mcp_alice')
@@ -50,9 +50,12 @@ DECLARE
   v_source_id_2 UUID;
   v_triage_key  TEXT;
   v_triage_key2 TEXT;
-  v_family_id   UUID := uuidv7();
-  v_hash_1      BYTEA := sha256('test-refresh-token-1'::bytea);
-  v_hash_2      BYTEA := sha256('test-refresh-token-2'::bytea);
+  v_sess_id     UUID := uuidv7();
+  v_tx_id       UUID := uuidv7();
+  v_hash_1      BYTEA := sha256('test-web-session-1'::bytea);
+  v_csrf_1      BYTEA := sha256('test-csrf-secret-1'::bytea);
+  v_tx_hash     BYTEA := sha256('test-auth-tx-1'::bytea);
+  v_state_hash  BYTEA := sha256('test-auth-state-1'::bytea);
   v_who_uid     UUID;
   v_who         TEXT;
   v_actor       TEXT;
@@ -132,32 +135,45 @@ BEGIN
     RAISE EXCEPTION 'FAIL: lifecontext_mcp read vault.files without switching role';
   END IF;
 
-  -- 2. Proxy CAN manage mcp.refresh_tokens (INSERT, SELECT FOR UPDATE, UPDATE, DELETE)
-  INSERT INTO mcp.refresh_tokens (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at)
-  VALUES (v_hash_1, v_family_id, 'https://id.example.com', 'sub-t-mcp-alice', v_alice_uid, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '30 days');
+  -- 2. Proxy CAN manage mcp.web_sessions, mcp.auth_transactions, mcp.logout_token_jtis
+  --    and append-only mcp.auth_audit_log (SELECT, INSERT ONLY; NO UPDATE/DELETE)
+  INSERT INTO mcp.web_sessions (
+    id, token_hash, user_id, identity_issuer, identity_subject, upstream_sid,
+    csrf_secret, authenticated_at, eligibility_checked_at, last_seen_at,
+    idle_expires_at, absolute_expires_at, user_agent
+  )
+  VALUES (
+    v_sess_id, v_hash_1, v_alice_uid, 'https://id.example.com', 'sub-t-mcp-alice', 'sid-1',
+    v_csrf_1, now(), now(), now(),
+    now() + interval '7 days', now() + interval '30 days', 'test-browser'
+  );
 
   -- Invalid token_hash length rejected by CHECK constraint
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO mcp.refresh_tokens (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at)
-    VALUES ('\xdeadbeef'::bytea, v_family_id, 'https://id.example.com', 'sub-t-mcp-alice', v_alice_uid, 'claude-lifecontext', 'lifecontext', now() + interval '1 day');
+    INSERT INTO mcp.web_sessions (
+      id, token_hash, user_id, identity_issuer, identity_subject,
+      csrf_secret, authenticated_at, eligibility_checked_at, last_seen_at,
+      idle_expires_at, absolute_expires_at
+    )
+    VALUES (
+      uuidv7(), '\xdeadbeef'::bytea, v_alice_uid, 'https://id.example.com', 'sub-t-mcp-alice',
+      v_csrf_1, now(), now(), now(),
+      now() + interval '7 days', now() + interval '30 days'
+    );
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: short token_hash was accepted into mcp.refresh_tokens';
+    RAISE EXCEPTION 'FAIL: short token_hash was accepted into mcp.web_sessions';
   END IF;
 
-  -- Simulate rotation via SELECT ... FOR UPDATE + UPDATE + INSERT
-  PERFORM 1 FROM mcp.refresh_tokens WHERE token_hash = v_hash_1 FOR UPDATE;
-  UPDATE mcp.refresh_tokens
-  SET replaced_by = v_hash_2, replaced_at = now(), last_used_at = now()
-  WHERE token_hash = v_hash_1;
-
-  INSERT INTO mcp.refresh_tokens (token_hash, family_id, oidc_issuer, oidc_subject, user_id, client_id, scope, expires_at)
-  VALUES (v_hash_2, v_family_id, 'https://id.example.com', 'sub-t-mcp-alice', v_alice_uid, 'claude-lifecontext', 'lifecontext offline_access', now() + interval '30 days');
-
-  DELETE FROM mcp.refresh_tokens WHERE token_hash = v_hash_1;
+  -- Sliding update + revoke + delete on mcp.web_sessions
+  PERFORM 1 FROM mcp.web_sessions WHERE id = v_sess_id FOR UPDATE;
+  UPDATE mcp.web_sessions
+  SET last_seen_at = now(), idle_expires_at = now() + interval '7 days'
+  WHERE id = v_sess_id;
+  DELETE FROM mcp.web_sessions WHERE id = v_sess_id;
 
   -- 2b. Proxy has SELECT ONLY on mcp.users_ro, mcp.user_identities, mcp.user_invites
   SELECT count(*) INTO v_cnt
@@ -174,8 +190,8 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO mcp.users_ro (user_id, username, display_name, can_access_vault, is_admin, enabled)
-    VALUES (uuidv7(), 'evil_user', 'Evil', TRUE, TRUE, TRUE);
+    INSERT INTO mcp.users_ro (user_id, username, display_name, enabled)
+    VALUES (uuidv7(), 'evil_user', 'Evil', TRUE);
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
@@ -225,16 +241,57 @@ BEGIN
     RAISE EXCEPTION 'FAIL: lifecontext_mcp was allowed to INSERT into mcp.user_invites';
   END IF;
 
-  -- 2c. Proxy has RW on mcp.oauth_clients
-  INSERT INTO mcp.oauth_clients (client_id, client_name, redirect_uris, actor)
-  VALUES ('dcr_test_client_001', 'Test CLI', ARRAY['http://127.0.0.1:43210/callback'], 'test-cli');
-
-  UPDATE mcp.oauth_clients SET last_used_at = now() WHERE client_id = 'dcr_test_client_001';
-  SELECT count(*) INTO v_cnt FROM mcp.oauth_clients WHERE client_id = 'dcr_test_client_001';
+  -- 2c. Proxy has RW on mcp.auth_transactions and mcp.logout_token_jtis,
+  --     and append-only (SELECT, INSERT ONLY) on mcp.auth_audit_log
+  INSERT INTO mcp.auth_transactions (
+    id, tx_hash, purpose, provider_id, state_hash, nonce, pkce_verifier,
+    return_to, expires_at
+  )
+  VALUES (
+    v_tx_id, v_tx_hash, 'login', 'rauthy', v_state_hash, 'nonce-1', 'verifier-1',
+    '/', now() + interval '10 minutes'
+  );
+  UPDATE mcp.auth_transactions SET consumed_at = now() WHERE id = v_tx_id;
+  SELECT count(*) INTO v_cnt FROM mcp.auth_transactions WHERE id = v_tx_id AND consumed_at IS NOT NULL;
   IF v_cnt <> 1 THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_mcp could not read inserted mcp.oauth_clients row';
+    RAISE EXCEPTION 'FAIL: lifecontext_mcp could not read updated mcp.auth_transactions row';
   END IF;
-  DELETE FROM mcp.oauth_clients WHERE client_id = 'dcr_test_client_001';
+  DELETE FROM mcp.auth_transactions WHERE id = v_tx_id;
+
+  INSERT INTO mcp.logout_token_jtis (issuer, jti, expires_at)
+  VALUES ('https://id.example.com', 'jti-bcl-1', now() + interval '1 hour');
+  SELECT count(*) INTO v_cnt FROM mcp.logout_token_jtis WHERE issuer = 'https://id.example.com' AND jti = 'jti-bcl-1';
+  IF v_cnt <> 1 THEN
+    RAISE EXCEPTION 'FAIL: lifecontext_mcp could not read mcp.logout_token_jtis row';
+  END IF;
+  DELETE FROM mcp.logout_token_jtis WHERE issuer = 'https://id.example.com' AND jti = 'jti-bcl-1';
+
+  INSERT INTO mcp.auth_audit_log (user_id, action, actor, provider_id, session_id, details)
+  VALUES (v_alice_uid, 'session.login', 'console-bff', 'rauthy', v_sess_id, '{"method":"oidc"}'::jsonb);
+  SELECT count(*) INTO v_cnt FROM mcp.auth_audit_log WHERE user_id = v_alice_uid AND action = 'session.login';
+  IF v_cnt <> 1 THEN
+    RAISE EXCEPTION 'FAIL: lifecontext_mcp could not SELECT inserted mcp.auth_audit_log row';
+  END IF;
+
+  v_blocked := FALSE;
+  BEGIN
+    UPDATE mcp.auth_audit_log SET action = 'tampered' WHERE user_id = v_alice_uid;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := TRUE;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL: lifecontext_mcp was allowed to UPDATE mcp.auth_audit_log';
+  END IF;
+
+  v_blocked := FALSE;
+  BEGIN
+    DELETE FROM mcp.auth_audit_log WHERE user_id = v_alice_uid;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := TRUE;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL: lifecontext_mcp was allowed to DELETE from mcp.auth_audit_log';
+  END IF;
 
   -- 2d. Proxy CAN manage ingest.sources & ingest.imap_cursors (encrypted credentials stay isolated from users)
   INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
@@ -402,12 +459,9 @@ BEGIN
 
   -- 3. Atomic 1-RTT user role switch via mcp.users_ro (identical to DbPools::with_user_tx)
   PERFORM
-    pg_catalog.set_config(
-      'role',
-      CASE WHEN u.can_access_vault THEN 'lifecontext_vault' ELSE 'lifecontext_user' END,
-      true
-    ),
+    pg_catalog.set_config('role', 'lifecontext_vault', true),
     pg_catalog.set_config('lifecontext.user_id', u.user_id::text, true),
+    pg_catalog.set_config('lifecontext.scopes', 'console:full', true),
     pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
     pg_catalog.set_config('lifecontext.actor', 'claude-mcp', true),
     pg_catalog.set_config('lifecontext.reason', 'mcp proxy write test', true)
@@ -437,12 +491,12 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM count(*) FROM mcp.refresh_tokens;
+    PERFORM count(*) FROM mcp.web_sessions;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_vault read mcp.refresh_tokens';
+    RAISE EXCEPTION 'FAIL: lifecontext_vault read mcp.web_sessions';
   END IF;
 
   v_blocked := FALSE;
@@ -457,12 +511,32 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM count(*) FROM mcp.oauth_clients;
+    PERFORM count(*) FROM mcp.auth_transactions;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_vault read mcp.oauth_clients';
+    RAISE EXCEPTION 'FAIL: lifecontext_vault read mcp.auth_transactions';
+  END IF;
+
+  v_blocked := FALSE;
+  BEGIN
+    PERFORM count(*) FROM mcp.logout_token_jtis;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := TRUE;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL: lifecontext_vault read mcp.logout_token_jtis';
+  END IF;
+
+  v_blocked := FALSE;
+  BEGIN
+    PERFORM count(*) FROM mcp.auth_audit_log;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := TRUE;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL: lifecontext_vault read mcp.auth_audit_log';
   END IF;
 
   IF pg_catalog.has_schema_privilege(current_user, 'ingest', 'USAGE') THEN
@@ -537,12 +611,13 @@ BEGIN
     encode(sha256('dummy'::bytea), 'hex')
   );
 
-  -- 4. Switch to t_mcp_bob: cannot see alice's item, files, or mcp.refresh_tokens
+  -- 4. Switch to t_mcp_bob: cannot see alice's item, files, or mcp.web_sessions
   RESET ROLE;
   PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
   PERFORM
     pg_catalog.set_config('role', 'lifecontext_vault', true),
-    pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+    pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true),
+    pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
 
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_item_id;
   IF v_cnt <> 0 THEN
@@ -556,12 +631,12 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM count(*) FROM mcp.refresh_tokens;
+    PERFORM count(*) FROM mcp.web_sessions;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: t_mcp_bob read mcp.refresh_tokens';
+    RAISE EXCEPTION 'FAIL: t_mcp_bob read mcp.web_sessions';
   END IF;
 
   v_blocked := FALSE;
@@ -574,9 +649,10 @@ BEGIN
     RAISE EXCEPTION 'FAIL: t_mcp_bob read ingest.email_triage';
   END IF;
 
-  -- 5. RESET ROLE + clear GUC (end of tx / after_release): returns to lifecontext_mcp with zero privilege on context.*
+  -- 5. RESET ROLE + clear GUCs (end of tx / after_release): returns to lifecontext_mcp with zero privilege on context.*
   RESET ROLE;
   PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
+  PERFORM pg_catalog.set_config('lifecontext.scopes', '', true);
 
   v_blocked := FALSE;
   BEGIN
@@ -600,11 +676,12 @@ BEGIN
     RAISE EXCEPTION 'FAIL: disabled t_mcp_alice still matched enabled lookup in mcp.users_ro';
   END IF;
 
-  -- Belt-and-suspenders: even if lifecontext_vault role is set manually, disabled user fails closed across ALL RLS!
+  -- Belt-and-suspenders: even if lifecontext_vault + console:full are set manually, disabled user fails closed across ALL RLS!
   PERFORM pg_catalog.set_config('role', 'lifecontext_vault', true);
   PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  IF context.my_can_access_vault() THEN
-    RAISE EXCEPTION 'FAIL: disabled user retained my_can_access_vault() = TRUE';
+  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+  IF context.my_is_enabled() THEN
+    RAISE EXCEPTION 'FAIL: disabled user retained my_is_enabled() = TRUE';
   END IF;
   IF context.acting_user() IS NOT NULL THEN
     RAISE EXCEPTION 'FAIL: disabled user retained non-null acting_user()';

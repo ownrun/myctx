@@ -1,6 +1,11 @@
 use std::collections::{BTreeSet, HashSet};
 
 use chrono::{DateTime, Utc};
+pub use lifecontext_core::audit::{
+    AUDIT_ACTOR_CLI, AUDIT_ACTOR_SCHEDULER, AUDIT_ACTOR_UI, AuditEvent, AuditLogRow,
+    SourceAuditAction, SourceAuditActor, SourceAuditMeta, insert_audit_event,
+    insert_audit_event_in_tx, list_user_audit_log,
+};
 use lifecontext_core::error::AppError;
 use lifecontext_core::validated::{ImapFolder, SourceName, Tag, UserId};
 use serde::{Deserialize, Serialize};
@@ -12,12 +17,6 @@ use crate::crypto::{
     PaperlessCredentials, PaperlessEndpointBinding, SourceCipher,
 };
 use crate::paperless::validate_and_normalize_base_url;
-
-pub use lifecontext_core::audit::{
-    AUDIT_ACTOR_CLI, AUDIT_ACTOR_SCHEDULER, AUDIT_ACTOR_UI, AuditEvent, AuditLogRow,
-    SourceAuditAction, SourceAuditActor, SourceAuditMeta, insert_audit_event,
-    insert_audit_event_in_tx, list_user_audit_log,
-};
 
 pub const SOURCE_KIND_IMAP: &str = "imap";
 pub const SOURCE_KIND_PAPERLESS: &str = "paperless";
@@ -573,6 +572,40 @@ impl SourceRecord {
                 source_id: self.id,
                 base_url: &cfg.base_url,
             })
+    }
+
+    /// Verify that this source's stored AES-256-GCM credentials decrypt cleanly using `self.aad_owner`
+    /// without returning plaintext secrets (used by offline `users merge` preflight/verification).
+    pub fn verify_credentials_decryptable(&self, cipher: &SourceCipher) -> anyhow::Result<()> {
+        match self.kind {
+            SourceKind::Imap => {
+                let binding = self.endpoint_binding().ok_or_else(|| {
+                    anyhow::anyhow!("source {} has kind=imap but non-IMAP config", self.id)
+                })?;
+                let _creds = cipher.decrypt_for_endpoint(
+                    &binding,
+                    self.key_version,
+                    &self.credentials_enc,
+                    &self.credentials_nonce,
+                )?;
+                Ok(())
+            }
+            SourceKind::Paperless => {
+                let binding = self.paperless_endpoint_binding().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "source {} has kind=paperless but non-Paperless config",
+                        self.id
+                    )
+                })?;
+                let _creds = cipher.decrypt_paperless_for_endpoint(
+                    &binding,
+                    self.key_version,
+                    &self.credentials_enc,
+                    &self.credentials_nonce,
+                )?;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -2105,6 +2138,26 @@ teacher@school.edu
             &pl_rec.credentials_nonce,
         )?;
         assert_eq!(dec_pl.api_token, "plx-token-uuid");
+
+        // 3. Reassigning owner_user_id (e.g. `users merge`) while preserving aad_owner keeps
+        // both IMAP and Paperless credentials decryptable, while changing aad_owner fails closed.
+        let mut merged_imap = legacy_rec.clone();
+        merged_imap.owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
+        merged_imap.verify_credentials_decryptable(&cipher)?;
+        let mut tampered_imap = merged_imap;
+        tampered_imap.aad_owner = tampered_imap.owner_user_id.to_string();
+        assert!(
+            tampered_imap
+                .verify_credentials_decryptable(&cipher)
+                .is_err()
+        );
+
+        let mut merged_pl = pl_rec.clone();
+        merged_pl.owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
+        merged_pl.verify_credentials_decryptable(&cipher)?;
+        let mut tampered_pl = merged_pl;
+        tampered_pl.aad_owner = tampered_pl.owner_user_id.to_string();
+        assert!(tampered_pl.verify_credentials_decryptable(&cipher).is_err());
         Ok(())
     }
 }

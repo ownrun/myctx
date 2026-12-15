@@ -1,12 +1,16 @@
 {
-  "name": "lifecontext MCP",
-  "confidential": false,
+  "id": "lifecontext-console",
+  "name": "lifecontext Web Console",
   "redirect_uris": [
     "https://ctx.example.com/oauth/callback"
+  ],
+  "post_logout_redirect_uris": [
+    "https://ctx.example.com/"
   ],
   "allowed_origins": [
     "https://ctx.example.com"
   ],
+  "backchannel_logout_uri": "https://ctx.example.com/oauth/backchannel-logout/rauthy",
   "enabled": true,
   "flows_enabled": [
     "authorization_code"
@@ -18,12 +22,14 @@
   "scopes": [
     "openid",
     "profile",
-    "email"
+    "email",
+    "groups"
   ],
   "default_scopes": [
     "openid",
     "profile",
-    "email"
+    "email",
+    "groups"
   ],
   "challenges": [
     "S256"

@@ -1,0 +1,110 @@
+# Self-contained local stack: Rauthy v0.38.2 (external OAuth 2.1 AS + OIDC IdP)
+# + PostgreSQL 18 + lifecontext (RFC 9728 MCP Resource Server + scoped RLS).
+#
+# LOCAL DEVELOPMENT ONLY: defaults below use plain HTTP on 127.0.0.1 and
+# throwaway credentials. Do not expose this stack outside localhost.
+#
+# Config files are layered into tiny local images (Dockerfile.*) so the stack works
+# without host bind-mount issues on both Docker and macOS Podman (even on /Volumes/*).
+#
+# First build the base lifecontext image from the repository root (see README.md), then:
+#   docker compose up -d --build
+
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: Dockerfile.postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: context
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-postgres-dev-pass}
+      CONTEXT_OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:-local-owner-dev-pass}
+      LIFECONTEXT_MCP_PASSWORD: ${LIFECONTEXT_MCP_PASSWORD:-local-mcp-dev-pass}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d context"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    networks:
+      - internal
+
+  lifecontext-migrate:
+    image: localhost/lifecontext-local:dev
+    pull_policy: never
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:-local-owner-dev-pass}@postgres:5432/context
+      RUST_LOG: info,lifecontext=info,sqlx=warn
+    command: ["migrate"]
+    networks:
+      - internal
+
+  rauthy:
+    build:
+      context: .
+      dockerfile: Dockerfile.rauthy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8085:8085"
+    command: ["serve", "--config-file", "/app/rauthy.toml"]
+    environment:
+      BOOTSTRAP_ADMIN_EMAIL: ${RAUTHY_ADMIN_EMAIL:-admin@localhost}
+      BOOTSTRAP_ADMIN_PASSWORD_PLAIN: ${RAUTHY_ADMIN_PASSWORD:-LocalDevAdmin123!}
+      ENC_KEYS: ${RAUTHY_ENC_KEYS:-devkey1/UzluN29DZW41M3hTSkx6Y3NtZmRuQkR2TnJxUTYzcjQ=}
+      ENC_KEY_ACTIVE: ${RAUTHY_ENC_KEY_ACTIVE:-devkey1}
+      HQL_SECRET_RAFT: ${RAUTHY_HQL_SECRET_RAFT:-LocalDevRaftSecret123456}
+      HQL_SECRET_API: ${RAUTHY_HQL_SECRET_API:-LocalDevApiSecret1234567}
+    volumes:
+      - rauthy_data:/app/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - internal
+
+  lifecontext:
+    build:
+      context: .
+      dockerfile: Dockerfile.lifecontext
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      lifecontext-migrate:
+        condition: service_completed_successfully
+      rauthy:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8090:8090"
+    environment:
+      LIFECONTEXT_CONFIG: /etc/lifecontext/config.toml
+      LIFECONTEXT_DB_URL: postgresql://lifecontext_mcp:${LIFECONTEXT_MCP_PASSWORD:-local-mcp-dev-pass}@postgres:5432/context
+      RUST_LOG: info,lifecontext=info,lifecontext_oauth=debug,sqlx=warn
+    volumes:
+      - lifecontext_state:/var/lib/lifecontext
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - internal
+
+volumes:
+  pgdata:
+  rauthy_data:
+  lifecontext_state:
+
+networks:
+  internal:
+    driver: bridge

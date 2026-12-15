@@ -21,6 +21,7 @@ DECLARE
 BEGIN
   SET LOCAL ROLE lifecontext_user;
   PERFORM set_config('lifecontext.user_id', mom::text, true);
+  PERFORM set_config('lifecontext.scopes', 'console:full', true);
   PERFORM set_config('lifecontext.actor', 'demo-client-a', true);
 
   -- 1. Two actors use the same account. The second searches without the part number.

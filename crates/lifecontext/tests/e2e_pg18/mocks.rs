@@ -5,9 +5,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
-use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use http::{HeaderMap, StatusCode, header};
+use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use lifecontext::error::AppError;
 use lifecontext::sources::{
@@ -18,7 +17,7 @@ use lifecontext::sources::{
     PaperlessTransport,
 };
 use lifecontext::types::BoxFuture;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
@@ -39,22 +38,20 @@ YPjEvkW6eqPqNhPvdiHcVjOO4SKhRANCAAQ0CjVFKtx7h30TK9M+mzzDBkYYP5wE
 6hqgWeZu/MXcHQsIRczj1vMLGt2aHAdu6BY4jmxrRS32HUkx0JEhpHTq
 -----END PRIVATE KEY-----";
 
-pub(crate) fn ed25519_pkcs8_der(key: &ed25519_dalek::SigningKey) -> [u8; 48] {
-    let mut der = [0u8; 48];
-    der[..16].copy_from_slice(&[
-        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
-        0x20,
-    ]);
-    der[16..].copy_from_slice(&key.to_bytes());
-    der
-}
+const ED25519_PKCS8_PREFIX: [u8; 16] = [
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+];
 
-pub(crate) fn ed25519_pkcs8_pem(key: &ed25519_dalek::SigningKey) -> String {
-    let der = ed25519_pkcs8_der(key);
-    format!(
-        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-        B64_STD.encode(der)
-    )
+/// Generate an ephemeral Ed25519 `(EncodingKey, Jwk)` pair using `jsonwebtoken` (no `ed25519-dalek` dep).
+pub(crate) fn ed25519_test_key(seed: [u8; 32], kid: &str) -> Result<(EncodingKey, Jwk)> {
+    let mut der = [0u8; 48];
+    der[..16].copy_from_slice(&ED25519_PKCS8_PREFIX);
+    der[16..].copy_from_slice(&seed);
+    let enc = EncodingKey::from_ed_der(&der);
+    let mut jwk = Jwk::from_encoding_key(&enc, Algorithm::EdDSA)?;
+    jwk.common.key_id = Some(kid.to_string());
+    jwk.common.public_key_use = Some(PublicKeyUse::Signature);
+    Ok((enc, jwk))
 }
 
 pub(crate) struct MockImapTransport;
@@ -406,8 +403,8 @@ pub(crate) struct MockRauthyIdentity {
 
 pub(crate) struct MockRauthy {
     pub(crate) addr: SocketAddr,
+    pub(crate) ed_enc: EncodingKey,
     pub(crate) captured_nonce: Arc<Mutex<String>>,
-    pub(crate) next_identity: Arc<Mutex<MockRauthyIdentity>>,
     pub(crate) task: tokio::task::JoinHandle<()>,
 }
 
@@ -427,15 +424,19 @@ fn assert_rauthy_forwarded_headers(headers: &HeaderMap, endpoint: &str) {
 }
 
 impl MockRauthy {
+    pub(crate) fn issuer_url(&self) -> String {
+        super::harness::TEST_OIDC_ISSUER.to_string()
+    }
+
     pub(crate) async fn start() -> Result<Self> {
-        let rauthy_key = ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]);
-        let x_b64 = B64_URL.encode(rauthy_key.verifying_key().to_bytes());
-        let rauthy_pem = ed25519_pkcs8_pem(&rauthy_key);
+        let (ed_enc, ed_jwk) = ed25519_test_key([42u8; 32], "rauthy-e2e-kid")?;
+        let ed_jwk_json = serde_json::to_value(&ed_jwk)?;
         let es_enc = EncodingKey::from_ec_pem(TEST_E2E_ES256_PEM.as_bytes())?;
-        let mut es_jwk = jsonwebtoken::jwk::Jwk::from_encoding_key(&es_enc, Algorithm::ES256)?;
+        let mut es_jwk = Jwk::from_encoding_key(&es_enc, Algorithm::ES256)?;
         es_jwk.common.key_id = Some("rauthy-es256-kid".to_string());
-        es_jwk.common.public_key_use = Some(jsonwebtoken::jwk::PublicKeyUse::Signature);
+        es_jwk.common.public_key_use = Some(PublicKeyUse::Signature);
         let es_jwk_json = serde_json::to_value(&es_jwk)?;
+        let ed_enc_token = ed_enc.clone();
 
         let captured_nonce = Arc::new(Mutex::new(String::new()));
         let next_identity = Arc::new(Mutex::new(MockRauthyIdentity {
@@ -453,32 +454,23 @@ impl MockRauthy {
                         "issuer": "https://id.ts.example.com/auth/v1",
                         "authorization_endpoint": "https://id.ts.example.com/auth/v1/oidc/authorize",
                         "token_endpoint": "https://id.ts.example.com/auth/v1/oidc/token",
-                        "jwks_uri": "https://id.ts.example.com/auth/v1/oidc/certs"
+                        "jwks_uri": "https://id.ts.example.com/auth/v1/oidc/certs",
+                        "end_session_endpoint": "https://id.ts.example.com/auth/v1/oidc/logout"
                     }))
                 }),
             )
             .route(
                 "/auth/v1/oidc/certs",
                 get({
-                    let x_b64 = x_b64.clone();
+                    let ed_jwk_json = ed_jwk_json.clone();
                     let es_jwk_json = es_jwk_json.clone();
                     move |headers: HeaderMap| {
-                        let x_b64 = x_b64.clone();
+                        let ed_jwk_json = ed_jwk_json.clone();
                         let es_jwk_json = es_jwk_json.clone();
                         async move {
                             assert_rauthy_forwarded_headers(&headers, "certs");
                             Json(json!({
-                                "keys": [
-                                    {
-                                        "kty": "OKP",
-                                        "crv": "Ed25519",
-                                        "kid": "rauthy-e2e-kid",
-                                        "alg": "EdDSA",
-                                        "use": "sig",
-                                        "x": x_b64
-                                    },
-                                    es_jwk_json
-                                ]
+                                "keys": [ed_jwk_json, es_jwk_json]
                             }))
                         }
                     }
@@ -492,7 +484,7 @@ impl MockRauthy {
                     move |headers: HeaderMap, Form(form): Form<HashMap<String, String>>| {
                         let captured_nonce = captured_nonce.clone();
                         let next_identity = next_identity.clone();
-                        let rauthy_pem = rauthy_pem.clone();
+                        let ed_enc_token = ed_enc_token.clone();
                         async move {
                             assert_rauthy_forwarded_headers(&headers, "token");
                             assert_eq!(
@@ -516,21 +508,20 @@ impl MockRauthy {
                             } else {
                                 let mut h = Header::new(Algorithm::EdDSA);
                                 h.kid = Some("rauthy-e2e-kid".to_string());
-                                let e = EncodingKey::from_ed_pem(rauthy_pem.as_bytes())
-                                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                                (h, e)
+                                (h, ed_enc_token)
                             };
                             let id_token = jsonwebtoken::encode(
                                 &hdr,
                                 &json!({
                                     "iss": "https://id.ts.example.com/auth/v1",
                                     "sub": sub,
-                                    "aud": "lifecontext-mcp",
+                                    "aud": "lifecontext-console",
                                     "exp": now + 300,
                                     "iat": now,
                                     "nonce": nonce,
                                     "email": email,
-                                    "email_verified": true
+                                    "email_verified": true,
+                                    "groups": ["lifecontext"]
                                 }),
                                 &enc,
                             )
@@ -554,164 +545,37 @@ impl MockRauthy {
 
         Ok(Self {
             addr,
+            ed_enc,
             captured_nonce,
-            next_identity,
             task,
         })
     }
 
-    pub(crate) async fn set_identity(&self, sub: &str, email: &str, use_es256: bool) {
-        let mut id = self.next_identity.lock().await;
-        id.sub = sub.to_string();
-        id.email = email.to_string();
-        id.use_es256 = use_es256;
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct MockProviderIdClaims {
-    pub(crate) sub: String,
-    pub(crate) email: Option<String>,
-    pub(crate) email_verified: Option<bool>,
-    pub(crate) preferred_username: Option<String>,
-    pub(crate) name: Option<String>,
-}
-
-pub(crate) struct MockOidcProviderServer {
-    pub(crate) issuer: String,
-    pub(crate) captured_nonce: Arc<Mutex<String>>,
-    pub(crate) next_claims: Arc<Mutex<MockProviderIdClaims>>,
-    pub(crate) task: tokio::task::JoinHandle<()>,
-}
-
-impl MockOidcProviderServer {
-    pub(crate) async fn start(
-        key_seed: [u8; 32],
-        kid: &'static str,
-        expected_client_id: &'static str,
-        expected_client_secret: &'static str,
-    ) -> Result<Self> {
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(&key_seed);
-        let pub_x = B64_URL.encode(signing_key.verifying_key().as_bytes());
-        let pkcs8 = ed25519_pkcs8_der(&signing_key);
-        let enc_key = Arc::new(EncodingKey::from_ed_der(&pkcs8));
-
-        let captured_nonce = Arc::new(Mutex::new(String::new()));
-        let next_claims = Arc::new(Mutex::new(MockProviderIdClaims {
-            sub: "default-sub".to_string(),
-            email: Some("default@example.com".to_string()),
-            email_verified: Some(true),
-            preferred_username: Some("default".to_string()),
-            name: Some("Default User".to_string()),
-        }));
-
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let issuer = format!("http://{addr}");
-
-        let iss_disc = issuer.clone();
-        let iss_tok = issuer.clone();
-        let nonce_tok = captured_nonce.clone();
-        let claims_tok = next_claims.clone();
-        let expected_basic = format!(
-            "Basic {}",
-            B64_STD.encode(format!("{expected_client_id}:{expected_client_secret}"))
-        );
-
-        let app = Router::new()
-            .route(
-                "/.well-known/openid-configuration",
-                get(move || {
-                    let iss = iss_disc.clone();
-                    async move {
-                        Json(json!({
-                            "issuer": iss,
-                            "authorization_endpoint": format!("{iss}/authorize"),
-                            "token_endpoint": format!("{iss}/token"),
-                            "jwks_uri": format!("{iss}/jwks"),
-                            "token_endpoint_auth_methods_supported": ["client_secret_basic"]
-                        }))
-                    }
-                }),
-            )
-            .route(
-                "/jwks",
-                get(move || {
-                    let x = pub_x.clone();
-                    async move {
-                        Json(json!({
-                            "keys": [{
-                                "kty": "OKP",
-                                "crv": "Ed25519",
-                                "alg": "EdDSA",
-                                "use": "sig",
-                                "kid": kid,
-                                "x": x
-                            }]
-                        }))
-                    }
-                }),
-            )
-            .route(
-                "/token",
-                post(move |headers: HeaderMap, _body: String| {
-                    let iss = iss_tok.clone();
-                    let enc = enc_key.clone();
-                    let nonce_lock = nonce_tok.clone();
-                    let claims_lock = claims_tok.clone();
-                    let expected_auth = expected_basic.clone();
-                    async move {
-                        let got_auth = headers
-                            .get(header::AUTHORIZATION)
-                            .and_then(|v| v.to_str().ok());
-                        if got_auth != Some(expected_auth.as_str()) {
-                            return Err(StatusCode::UNAUTHORIZED);
-                        }
-                        let nonce = nonce_lock.lock().await.clone();
-                        let c = claims_lock.lock().await.clone();
-                        let now = chrono::Utc::now().timestamp();
-                        let mut hdr = Header::new(Algorithm::EdDSA);
-                        hdr.kid = Some(kid.to_string());
-                        let mut payload = json!({
-                            "iss": iss,
-                            "sub": c.sub,
-                            "aud": expected_client_id,
-                            "exp": now + 300,
-                            "iat": now,
-                            "nonce": nonce,
-                        });
-                        if let Some(email) = c.email {
-                            payload["email"] = Value::String(email);
-                        }
-                        if let Some(ev) = c.email_verified {
-                            payload["email_verified"] = Value::Bool(ev);
-                        }
-                        if let Some(pu) = c.preferred_username {
-                            payload["preferred_username"] = Value::String(pu);
-                        }
-                        if let Some(name) = c.name {
-                            payload["name"] = Value::String(name);
-                        }
-                        let id_token = jsonwebtoken::encode(&hdr, &payload, &enc)
-                            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                        Ok::<_, StatusCode>(Json(json!({
-                            "access_token": "mock-idp-at",
-                            "token_type": "Bearer",
-                            "id_token": id_token
-                        })))
-                    }
-                }),
-            );
-
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        Ok(Self {
-            issuer,
-            captured_nonce,
-            next_claims,
-            task,
-        })
+    /// Sign an external-AS OAuth 2.1 access token (EdDSA) targeting `resource_aud` (`<base_url>/mcp`).
+    pub(crate) fn sign_access_token(
+        &self,
+        resource_aud: &str,
+        sub: &str,
+        scope: &str,
+    ) -> Result<String> {
+        let now = chrono::Utc::now().timestamp();
+        let mut hdr = Header::new(Algorithm::EdDSA);
+        hdr.kid = Some("rauthy-e2e-kid".to_string());
+        hdr.typ = Some("at+jwt".to_string());
+        Ok(jsonwebtoken::encode(
+            &hdr,
+            &json!({
+                "iss": "https://id.ts.example.com/auth/v1",
+                "sub": sub,
+                "aud": resource_aud,
+                "scope": scope,
+                "client_id": "claude-lifecontext",
+                "azp": "claude-lifecontext",
+                "jti": uuid::Uuid::now_v7().to_string(),
+                "iat": now,
+                "exp": now + 600,
+            }),
+            &self.ed_enc,
+        )?)
     }
 }
