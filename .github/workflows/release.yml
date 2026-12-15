@@ -87,11 +87,6 @@ jobs:
             rust_target: aarch64-unknown-linux-gnu
             zig_target: aarch64-unknown-linux-gnu.2.36
 
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      CARGO_TERM_COLOR: always
-
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,58 +94,13 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - name: Build release binary
+        uses: ./.github/actions/build-release-binary
         with:
-          toolchain: stable
-          targets: ${{ matrix.rust_target }}
-
-      - name: Setup Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          cache-key: ${{ matrix.arch }}
-
-      - name: Install cargo-zigbuild
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: cargo-zigbuild@0.24.1
-
-      - name: Cache Sources UI bundle
-        id: ui-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/lifecontext-console/ui/dist
-          key: v1-ui-dist-node24-${{ hashFiles('crates/lifecontext-console/ui/package.json', 'crates/lifecontext-console/ui/package-lock.json', 'crates/lifecontext-console/ui/index.html', 'crates/lifecontext-console/ui/vite.config.ts', 'crates/lifecontext-console/ui/tsconfig.json', 'crates/lifecontext-console/ui/src/**') }}
-
-      - name: Setup Node.js
-        if: steps.ui-cache.outputs.cache-hit != 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: crates/lifecontext-console/ui/package-lock.json
-
-      - name: Build Sources UI
-        if: steps.ui-cache.outputs.cache-hit != 'true'
-        working-directory: crates/lifecontext-console/ui
-        run: |
-          npm ci
-          npm run build
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci-release-${{ matrix.arch }}
-          cache-on-failure: true
-
-      - name: Build stripped release binary (${{ matrix.zig_target }})
-        run: |
-          set -euo pipefail
-          cargo zigbuild --release --locked -p lifecontext --bin lifecontext --target "${{ matrix.zig_target }}"
-          mkdir -p dist
-          cp "target/${{ matrix.rust_target }}/release/lifecontext" "dist/${{ matrix.asset }}"
-          chmod 0755 "dist/${{ matrix.asset }}"
-          file "dist/${{ matrix.asset }}"
+          arch: ${{ matrix.arch }}
+          asset: ${{ matrix.asset }}
+          rust_target: ${{ matrix.rust_target }}
+          zig_target: ${{ matrix.zig_target }}
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -8,17 +8,17 @@ Name the MCP server **`lifecontext`** (or a short alias like **`ctx`**). Short, 
 
 ## 2. Connect Your Clients
 
+- **Claude (iOS / Web):** Settings -> Connectors -> Add custom connector -> `https://ctx.example.com/mcp`
 - **Claude Code:** `claude mcp add --transport http lifecontext https://ctx.example.com/mcp` (then run `/mcp` to sign in).
+- **ChatGPT (OpenAI):** Settings -> Apps / Connectors -> Create custom MCP connector -> `https://ctx.example.com/mcp`
 - **Codex CLI:** `codex mcp add lifecontext --url https://ctx.example.com/mcp`
-- **Claude iOS / Web, ChatGPT, Grok, Gemini, Cursor & Antigravity:** Add a custom remote MCP server for `https://ctx.example.com/mcp` and sign in via your OIDC provider.
+- **Gemini and other remote MCP clients:** Add a custom remote MCP server pointing to `https://ctx.example.com/mcp` and sign in via your OIDC provider.
 
 > **OAuth callback tip:** If a web client fails on the OAuth redirect, disable cross-site cookie or shield blocking for that app (e.g. Brave Shields on `chatgpt.com`).
 
-## 3. Agent Rules & Skill
+## 3. Server-Provided Instructions
 
-`lifecontext` automatically sends concise runtime instructions (`InitializeResult.instructions`) during MCP `initialize`, so connected clients know the core workflow and safety rules out of the box.
-
-For clients that support Agent Skills (Claude Code, Codex, Antigravity, Cursor), you can also install [skills/lifecontext/SKILL.md](../skills/lifecontext/SKILL.md) for the full 17-tool playbook.
+`lifecontext` automatically sends concise runtime instructions (`InitializeResult.instructions`) and live tool schemas during MCP `initialize`, so connected clients learn the workflow, safety rules, and available tools directly from the server.
 
 ## 4. Verify & Revoke
 

@@ -51,28 +51,28 @@
 
   <!-- Left Column: AI Clients + Browser -->
   <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
-    <!-- Claude -->
+    <!-- Mobile -->
     <rect x="36" y="92" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
     <circle cx="56" cy="116" r="5" fill="#38bdf8"/>
-    <text x="72" y="113" fill="#f1f5f9" font-size="13.5" font-weight="600">Claude</text>
-    <text x="72" y="130" fill="#94a3b8" font-size="11">iOS, Web, Claude Code</text>
+    <text x="72" y="113" fill="#f1f5f9" font-size="13.5" font-weight="600">Mobile AI Clients</text>
+    <text x="72" y="130" fill="#94a3b8" font-size="11">iOS &amp; Android MCP apps</text>
 
-    <!-- ChatGPT / Codex -->
+    <!-- Web -->
     <rect x="36" y="152" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
     <circle cx="56" cy="176" r="5" fill="#38bdf8"/>
-    <text x="72" y="173" fill="#f1f5f9" font-size="13.5" font-weight="600">ChatGPT &amp; Codex</text>
-    <text x="72" y="190" fill="#94a3b8" font-size="11">OpenAI Web &amp; CLI</text>
+    <text x="72" y="173" fill="#f1f5f9" font-size="13.5" font-weight="600">Web AI Clients</text>
+    <text x="72" y="190" fill="#94a3b8" font-size="11">Browser chat connectors</text>
 
-    <!-- Gemini / Antigravity -->
+    <!-- CLI -->
     <rect x="36" y="212" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
     <circle cx="56" cy="236" r="5" fill="#38bdf8"/>
-    <text x="72" y="233" fill="#f1f5f9" font-size="13.5" font-weight="600">Gemini &amp; Antigravity</text>
-    <text x="72" y="250" fill="#94a3b8" font-size="11">Web, IDE &amp; CLI agents</text>
+    <text x="72" y="233" fill="#f1f5f9" font-size="13.5" font-weight="600">CLI Coding Agents</text>
+    <text x="72" y="250" fill="#94a3b8" font-size="11">Terminal MCP workflows</text>
 
-    <!-- Grok / Cursor -->
+    <!-- IDE & Desktop -->
     <rect x="36" y="272" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
     <circle cx="56" cy="296" r="5" fill="#38bdf8"/>
-    <text x="72" y="293" fill="#f1f5f9" font-size="13.5" font-weight="600">Grok, Cursor &amp; more</text>
+    <text x="72" y="293" fill="#f1f5f9" font-size="13.5" font-weight="600">IDE &amp; Desktop Clients</text>
     <text x="72" y="310" fill="#94a3b8" font-size="11">Any remote MCP client</text>
 
     <!-- Browser Web Console -->
@@ -102,13 +102,13 @@
 
   <!-- Server Title -->
   <text x="398" y="176" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="700">lifecontext</text>
-  <text x="398" y="195" fill="#94a3b8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Single Rust binary (x86_64 &amp; arm64)</text>
+  <text x="398" y="195" fill="#94a3b8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Single Rust binary</text>
 
   <!-- Feature Pills inside server -->
   <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
     <rect x="396" y="212" width="250" height="36" rx="8" fill="#0d182b" stroke="#253856" stroke-width="1"/>
     <text x="410" y="228" fill="#e2e8f0" font-size="12" font-weight="600">OAuth 2.1 + Standard OIDC</text>
-    <text x="410" y="242" fill="#94a3b8" font-size="10.5">Pocket ID, Rauthy, Authentik, Keycloak</text>
+    <text x="410" y="242" fill="#94a3b8" font-size="10.5">Any standard OIDC provider</text>
 
     <rect x="396" y="256" width="250" height="36" rx="8" fill="#0d182b" stroke="#253856" stroke-width="1"/>
     <text x="410" y="272" fill="#e2e8f0" font-size="12" font-weight="600">Versioned &amp; Non-Destructive</text>
@@ -119,7 +119,7 @@
     <text x="410" y="330" fill="#94a3b8" font-size="10.5">IMAP email threads &amp; Paperless-ngx</text>
 
     <rect x="396" y="344" width="250" height="36" rx="8" fill="#0d182b" stroke="#253856" stroke-width="1"/>
-    <text x="410" y="360" fill="#e2e8f0" font-size="12" font-weight="600">17-Tool MCP + File Gateway</text>
+    <text x="410" y="360" fill="#e2e8f0" font-size="12" font-weight="600">Remote MCP + File Gateway</text>
     <text x="410" y="374" fill="#94a3b8" font-size="10.5">Short-lived /f/ and /u/ capability URLs</text>
   </g>
 
@@ -134,7 +134,7 @@
 
   <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#cbd5e1">
     <rect x="754" y="156" width="8" height="8" rx="2" fill="#34d399"/>
-    <text x="770" y="164">Row-Level Security (4 static roles)</text>
+    <text x="770" y="164">Fail-closed Row-Level Security</text>
 
     <rect x="754" y="180" width="8" height="8" rx="2" fill="#34d399"/>
     <text x="770" y="188">Private spaces &amp; shared circles</text>

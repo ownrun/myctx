@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # Weekly Monday 06:00 UTC supply-chain and RustSec advisory audit
+    # Weekly Monday 06:00 UTC supply-chain, RustSec advisory, and release build verification
     - cron: "0 6 * * 1"
 
 permissions:
@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build_needed: ${{ steps.changes.outputs.build_needed }}
+      ui_changed: ${{ steps.changes.outputs.ui_changed }}
       release_check_needed: ${{ steps.changes.outputs.release_check_needed }}
 
     steps:
@@ -29,7 +30,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Detect docs-only changes
+      - name: Detect changed paths
         id: changes
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -39,9 +40,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == "schedule" ]]; then
-            echo "Scheduled advisory audit: skipping heavy DB/build jobs."
+            echo "Scheduled run: running advisory audit + multi-arch release smoke."
             echo "build_needed=false" >> "$GITHUB_OUTPUT"
-            echo "release_check_needed=false" >> "$GITHUB_OUTPUT"
+            echo "ui_changed=false" >> "$GITHUB_OUTPUT"
+            echo "release_check_needed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -50,26 +52,33 @@ jobs:
           elif [[ "$EVENT_NAME" == "push" && -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
             FILES="$(git diff --name-only "${BEFORE_SHA}" "${HEAD_SHA}")"
           else
-            echo "Cannot determine diff base safely; running full build."
+            echo "Cannot determine diff base safely; running full CI."
             echo "build_needed=true" >> "$GITHUB_OUTPUT"
+            echo "ui_changed=true" >> "$GITHUB_OUTPUT"
             echo "release_check_needed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if [[ -z "$FILES" ]]; then
-            echo "Empty diff; running full build defensively."
+            echo "Empty diff; running full CI defensively."
             echo "build_needed=true" >> "$GITHUB_OUTPUT"
+            echo "ui_changed=true" >> "$GITHUB_OUTPUT"
             echo "release_check_needed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           BUILD_NEEDED=false
+          UI_CHANGED=false
           RELEASE_CHECK_NEEDED=false
           while IFS= read -r f; do
             [[ -z "$f" ]] && continue
             case "$f" in
               *.md|*.svg|LICENSE) ;;
-              .github/workflows/ci.yml|.github/workflows/release.yml|.github/docker/*)
+              crates/lifecontext-console/ui/*)
+                BUILD_NEEDED=true
+                UI_CHANGED=true
+                ;;
+              .github/workflows/*|.github/docker/*|.github/actions/*|Cargo.toml|Cargo.lock|crates/*/Cargo.toml)
                 BUILD_NEEDED=true
                 RELEASE_CHECK_NEEDED=true
                 ;;
@@ -79,13 +88,10 @@ jobs:
             esac
           done <<< "$FILES"
 
-          if [[ "$EVENT_NAME" == "push" && "$BUILD_NEEDED" == "true" ]]; then
-            RELEASE_CHECK_NEEDED=true
-          fi
-
           echo "build_needed=${BUILD_NEEDED}" >> "$GITHUB_OUTPUT"
+          echo "ui_changed=${UI_CHANGED}" >> "$GITHUB_OUTPUT"
           echo "release_check_needed=${RELEASE_CHECK_NEEDED}" >> "$GITHUB_OUTPUT"
-          echo "build_needed=${BUILD_NEEDED} release_check_needed=${RELEASE_CHECK_NEEDED}"
+          echo "build_needed=${BUILD_NEEDED} ui_changed=${UI_CHANGED} release_check_needed=${RELEASE_CHECK_NEEDED}"
 
       - name: Setup Rust toolchain
         if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
@@ -250,6 +256,41 @@ jobs:
         if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
         run: cargo deny check licenses sources advisories
 
+  ui:
+    needs: [lint]
+    if: needs.lint.outputs.ui_changed == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: crates/lifecontext-console/ui/package-lock.json
+
+      - name: Check and build Console UI
+        working-directory: crates/lifecontext-console/ui
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run check
+          npm run build
+
+      - name: Verify committed UI dist matches build output
+        run: |
+          set -euo pipefail
+          if ! git diff --exit-code crates/lifecontext-console/ui/dist; then
+            echo "::error::crates/lifecontext-console/ui/dist is out of date; run 'npm run build' in crates/lifecontext-console/ui and commit the result."
+            exit 1
+          fi
+
   sql-and-cli:
     needs: [lint]
     if: needs.lint.outputs.build_needed == 'true'
@@ -288,29 +329,6 @@ jobs:
           toolchain: stable
           components: clippy
 
-      - name: Cache Sources UI bundle
-        id: ui-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/lifecontext-console/ui/dist
-          key: v1-ui-dist-node24-${{ hashFiles('crates/lifecontext-console/ui/package.json', 'crates/lifecontext-console/ui/package-lock.json', 'crates/lifecontext-console/ui/index.html', 'crates/lifecontext-console/ui/vite.config.ts', 'crates/lifecontext-console/ui/tsconfig.json', 'crates/lifecontext-console/ui/src/**') }}
-
-      - name: Setup Node.js
-        if: steps.ui-cache.outputs.cache-hit != 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: crates/lifecontext-console/ui/package-lock.json
-
-      - name: Build Sources UI
-        if: steps.ui-cache.outputs.cache-hit != 'true'
-        working-directory: crates/lifecontext-console/ui
-        run: |
-          npm ci
-          npm run check
-          npm run build
-
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -329,13 +347,19 @@ jobs:
           CREATE EXTENSION unaccent;
           SQL
 
-      - name: Lint Rust workspace and apply sqlx migrations
-        env:
-          DATABASE_URL: postgresql://context:context@127.0.0.1:5432/context
+      - name: Clippy and compile workspace binaries and tests
         run: |
           set -euo pipefail
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo build --locked -p lifecontext
+          cargo clippy -p lifecontext-core --no-default-features --all-targets --locked -- -D warnings
+          cargo test --workspace --no-run --locked
+
+      - name: Apply sqlx migrations and verify roles-sql
+        env:
+          PGPASSWORD: postgres
+          DATABASE_URL: postgresql://context:context@127.0.0.1:5432/context
+        run: |
+          set -euo pipefail
           ./target/debug/lifecontext migrate
           STATUS_OUT=$(./target/debug/lifecontext status)
           echo "$STATUS_OUT"
@@ -343,12 +367,6 @@ jobs:
           APPLIED_COUNT=$(printf '%s\n' "$STATUS_OUT" | grep -c '^applied ')
           test "$APPLIED_COUNT" -eq "$UP_COUNT"
           ./target/debug/lifecontext check
-
-      - name: Verify lifecontext roles-sql applies cleanly
-        env:
-          PGPASSWORD: postgres
-        run: |
-          set -euo pipefail
           {
             echo "BEGIN;"
             ./target/debug/lifecontext roles-sql
@@ -361,79 +379,7 @@ jobs:
         env:
           PGPASSWORD: postgres
           DATABASE_URL: postgresql://context:context@127.0.0.1:5432/context
-        run: |
-          set -euo pipefail
-          # Guardrail checks: --dry-run succeeds without mutating; missing --yes fails closed.
-          ./target/debug/lifecontext revert --dry-run
-          if ./target/debug/lifecontext revert --steps 1 >/dev/null 2>&1; then
-            echo "FAIL: lifecontext revert without --yes must fail closed" >&2
-            exit 1
-          fi
-
-          # Automatic up -> down -> up verification for any future migrations > 20261214000003 (13+).
-          LATEST_VER=$(ls migrations/*.up.sql | sed 's|.*/||; s|_.*||' | sort | tail -n 1)
-          if [ "$LATEST_VER" -gt 20261214000003 ]; then
-            echo "=== Testing up -> down -> up for migrations > 20261214000003 ==="
-            ./target/debug/lifecontext revert --to 20261214000003 --yes
-            ./target/debug/lifecontext migrate
-            ./target/debug/lifecontext check
-          fi
-
-          # Exercise reversible down migrations 01..06 and 08..11 on a scratch DB.
-          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 <<'SQL'
-          CREATE DATABASE context_down_test OWNER context;
-          \c context_down_test
-          CREATE EXTENSION pg_trgm;
-          CREATE EXTENSION unaccent;
-          SQL
-
-          for stem in \
-            20261213000001_init \
-            20261213000002_mcp_oauth \
-            20261213000003_mcp_users \
-            20261213000004_mcp_oauth_clients \
-            20261213000005_vault_secret_versions \
-            20261213000006_ingest_sources; do
-            PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_down_test -v ON_ERROR_STOP=1 -f "migrations/${stem}.up.sql" >/dev/null
-          done
-          for stem in \
-            20261213000006_ingest_sources \
-            20261213000005_vault_secret_versions \
-            20261213000004_mcp_oauth_clients \
-            20261213000003_mcp_users \
-            20261213000002_mcp_oauth \
-            20261213000001_init; do
-            PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_down_test -v ON_ERROR_STOP=1 -f "migrations/${stem}.down.sql" >/dev/null
-          done
-          for stem in \
-            20261213000001_init \
-            20261213000002_mcp_oauth \
-            20261213000003_mcp_users \
-            20261213000004_mcp_oauth_clients \
-            20261213000005_vault_secret_versions \
-            20261213000006_ingest_sources \
-            20261213000007_circles_and_item_acl \
-            20261213000008_security_hardening \
-            20261213000009_item_links \
-            20261214000001_email_triage \
-            20261214000002_paperless_triage; do
-            PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_down_test -v ON_ERROR_STOP=1 -f "migrations/${stem}.up.sql" >/dev/null
-          done
-          for stem in \
-            20261214000002_paperless_triage \
-            20261214000001_email_triage \
-            20261213000009_item_links \
-            20261213000008_security_hardening; do
-            PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_down_test -v ON_ERROR_STOP=1 -f "migrations/${stem}.down.sql" >/dev/null
-          done
-          for stem in \
-            20261213000008_security_hardening \
-            20261213000009_item_links \
-            20261214000001_email_triage \
-            20261214000002_paperless_triage; do
-            PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_down_test -v ON_ERROR_STOP=1 -f "migrations/${stem}.up.sql" >/dev/null
-          done
-          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE context_down_test;"
+        run: ./tests/verify_migrations.sh
 
       - name: Run SQL test suites
         env:
@@ -447,212 +393,18 @@ jobs:
       - name: Verify live upgrade from Migrations 01..11 to Migration 12
         env:
           PGPASSWORD: postgres
-        run: |
-          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 <<'SQL'
-          CREATE DATABASE context_upgrade_test OWNER context;
-          CREATE ROLE legacy_alice LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD 'alice';
-          CREATE ROLE legacy_bob   LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD 'bob';
-          \c context_upgrade_test
-          CREATE EXTENSION pg_trgm;
-          CREATE EXTENSION unaccent;
-          SQL
+        run: ./tests/verify_upgrade_12.sh
 
-          for m in $(ls migrations/*.up.sql | grep -v 20261214000003_sql_users_and_admin.up.sql | sort); do
-            PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_upgrade_test -v ON_ERROR_STOP=1 -f "$m" >/dev/null
-          done
-
-          PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_upgrade_test -v ON_ERROR_STOP=1 <<'SQL'
-          GRANT USAGE ON SCHEMA context, vault TO legacy_alice;
-          GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA context, vault TO legacy_alice;
-          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA context, vault TO legacy_alice;
-          GRANT USAGE ON SCHEMA context TO legacy_bob;
-          GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA context TO legacy_bob;
-          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA context TO legacy_bob;
-
-          INSERT INTO mcp.users (rauthy_sub, db_role, enabled) VALUES
-            ('legacy-sub-alice', 'legacy_alice', TRUE),
-            ('legacy-sub-bob',   'legacy_bob',   TRUE);
-          INSERT INTO mcp.refresh_tokens (token_hash, family_id, rauthy_sub, db_role, client_id, scope, expires_at) VALUES
-            (sha256('legacy-rt-1'::bytea), uuidv7(), 'legacy-sub-alice', 'legacy_alice', 'cli', 'lifecontext', now() + interval '7 days');
-
-          -- Seed legacy IMAP + Paperless sources, email/paperless triage, and ingest.audit_log
-          DO $$
-          DECLARE
-            v_imap_id UUID := '01950000-0000-7000-8000-000000000001'::uuid;
-            v_pl_id   UUID := '01950000-0000-7000-8000-000000000002'::uuid;
-          BEGIN
-            INSERT INTO ingest.sources (id, owner_role, name, kind, config, credentials_enc, credentials_nonce, key_version) VALUES
-              (v_imap_id, 'legacy_alice', 'Legacy IMAP', 'imap', '{"host":"imap.example.com","port":993}'::jsonb, '\x0102'::bytea, '\x0102030405060708090a0b0c'::bytea, 2),
-              (v_pl_id,   'legacy_alice', 'Legacy Paperless', 'paperless', '{"base_url":"https://paperless.example.com"}'::jsonb, '\x0304'::bytea, '\x0c0b0a090807060504030201'::bytea, 2);
-            INSERT INTO ingest.email_triage (owner_role, source_id, external_key) VALUES
-              ('legacy_alice', v_imap_id, 'email:' || replace(v_imap_id::text, '-', '') || ':0123456789abcdef01234567'),
-              ('legacy_alice', v_pl_id,   'paperless:' || replace(v_pl_id::text, '-', '') || ':42');
-            INSERT INTO ingest.audit_log (owner_role, source_id, action, actor, details) VALUES
-              ('legacy_alice', v_imap_id, 'source.created', 'sources-ui', '{"kind":"imap"}'::jsonb);
-          END $$;
-          SQL
-
-          # Seed pre-upgrade circle, items, vault secret, and vault file as legacy_alice
-          PGPASSWORD=alice psql -h 127.0.0.1 -U legacy_alice -d context_upgrade_test -v ON_ERROR_STOP=1 <<'SQL'
-          DO $$
-          DECLARE
-            v_priv_id UUID;
-            v_fam_id  UUID;
-          BEGIN
-            INSERT INTO context.circles (name, description, auto_co_own)
-            VALUES ('family', 'Legacy shared circle', FALSE);
-            INSERT INTO context.circle_members (circle, member, role)
-            VALUES ('family', 'legacy_bob', 'write');
-
-            INSERT INTO context.items (space, title, body, tags)
-            VALUES ('legacy_alice', 'Alice Private Passport', 'Personal doc', ARRAY['passport'])
-            RETURNING id INTO v_priv_id;
-            INSERT INTO vault.secrets (item_id, data)
-            VALUES (v_priv_id, '{"number":"LEGACY-1234"}'::jsonb);
-            INSERT INTO vault.files (item_id, filename, mime_type, external_uri, checksum)
-            VALUES (v_priv_id, 'scan.pdf', 'application/pdf', 'paperless:doc/42', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
-
-            INSERT INTO context.items (space, title, body, tags)
-            VALUES ('family', 'Family Lease', 'Shared lease', ARRAY['home'])
-            RETURNING id INTO v_fam_id;
-            INSERT INTO context.item_members (item_id, member, role)
-            VALUES (v_fam_id, 'legacy_bob', 'read');
-          END $$;
-          SQL
-
-          PRE_ACL_AUDIT=$(psql -h 127.0.0.1 -U postgres -d context_upgrade_test -tAc \
-            "SELECT count(*) FROM context.audit_log WHERE table_name IN ('context.circle_members', 'context.item_members')")
-
-          ./target/debug/lifecontext roles-sql | psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1
-          PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_upgrade_test -v ON_ERROR_STOP=1 -f migrations/20261214000003_sql_users_and_admin.up.sql
-          ./target/debug/lifecontext roles-sql | psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1
-
-          psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1 -v pre_acl_audit="$PRE_ACL_AUDIT" <<'SQL'
-          SELECT pg_catalog.set_config('my.pre_acl_audit', :'pre_acl_audit', false);
-
-          DO $$
-          DECLARE
-            v_alice_id    UUID;
-            v_bob_id      UUID;
-            v_alice_vault BOOLEAN;
-            v_bob_vault   BOOLEAN;
-            v_cnt         INTEGER;
-            v_pre_acl     INTEGER := current_setting('my.pre_acl_audit')::INTEGER;
-            v_post_acl    INTEGER;
-          BEGIN
-            SELECT id, can_access_vault INTO v_alice_id, v_alice_vault
-            FROM context.users WHERE username = 'legacy_alice' AND enabled AND NOT is_admin;
-            IF v_alice_id IS NULL OR NOT COALESCE(v_alice_vault, FALSE) THEN
-              RAISE EXCEPTION 'FAIL: legacy_alice backfill id/vault flag mismatch';
-            END IF;
-            SELECT id, can_access_vault INTO v_bob_id, v_bob_vault
-            FROM context.users WHERE username = 'legacy_bob' AND enabled AND NOT is_admin;
-            IF v_bob_id IS NULL OR v_bob_vault IS DISTINCT FROM FALSE THEN
-              RAISE EXCEPTION 'FAIL: legacy_bob backfill id/vault flag mismatch';
-            END IF;
-            IF pg_catalog.has_schema_privilege('legacy_alice', 'context', 'USAGE')
-               OR pg_catalog.has_schema_privilege('legacy_alice', 'vault', 'USAGE')
-               OR pg_catalog.has_schema_privilege('legacy_bob', 'context', 'USAGE') THEN
-              RAISE EXCEPTION 'FAIL: legacy per-user PG roles retained schema privileges after Migration 12';
-            END IF;
-            SELECT count(*) INTO v_cnt
-            FROM mcp.user_identities ui
-            JOIN context.users u ON u.id = ui.user_id
-            WHERE ui.issuer = '__legacy__' AND u.username IN ('legacy_alice', 'legacy_bob');
-            IF v_cnt <> 2 THEN
-              RAISE EXCEPTION 'FAIL: expected 2 __legacy__ identities, got %', v_cnt;
-            END IF;
-            SELECT count(*) INTO v_cnt FROM mcp.refresh_tokens WHERE user_id = v_alice_id;
-            IF v_cnt <> 1 THEN
-              RAISE EXCEPTION 'FAIL: expected 1 migrated refresh token for legacy_alice, got %', v_cnt;
-            END IF;
-            SELECT count(*) INTO v_cnt FROM context.circle_members WHERE circle = 'family' AND user_id IN (v_alice_id, v_bob_id);
-            IF v_cnt <> 2 THEN
-              RAISE EXCEPTION 'FAIL: expected 2 migrated circle_members, got %', v_cnt;
-            END IF;
-            SELECT count(*) INTO v_cnt FROM context.item_members WHERE user_id IN (v_alice_id, v_bob_id);
-            IF v_cnt < 3 THEN
-              RAISE EXCEPTION 'FAIL: expected >=3 migrated item_members, got %', v_cnt;
-            END IF;
-            SELECT count(*) INTO v_cnt FROM ingest.sources
-            WHERE owner_user_id = v_alice_id AND aad_owner = 'legacy_alice' AND kind IN ('imap', 'paperless');
-            IF v_cnt <> 2 THEN
-              RAISE EXCEPTION 'FAIL: expected 2 migrated sources (imap+paperless) preserving aad_owner, got %', v_cnt;
-            END IF;
-            SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE owner_user_id = v_alice_id;
-            IF v_cnt <> 2 THEN
-              RAISE EXCEPTION 'FAIL: expected 2 migrated triage rows (email+paperless), got %', v_cnt;
-            END IF;
-            SELECT count(*) INTO v_cnt FROM ingest.audit_log WHERE owner_user_id = v_alice_id;
-            IF v_cnt <> 1 THEN
-              RAISE EXCEPTION 'FAIL: expected 1 migrated ingest.audit_log row, got %', v_cnt;
-            END IF;
-            SELECT count(*) INTO v_post_acl
-            FROM context.audit_log
-            WHERE table_name IN ('context.circle_members', 'context.item_members');
-            IF v_post_acl <> v_pre_acl THEN
-              RAISE EXCEPTION 'FAIL: Migration 12 emitted spurious ACL audit rows (% -> %)', v_pre_acl, v_post_acl;
-            END IF;
-          END $$;
-
-          -- Verify post-upgrade fail-closed RLS under lifecontext.user_id + username rename
-          BEGIN;
-          DO $$
-          DECLARE
-            v_alice_id UUID;
-            v_bob_id   UUID;
-            v_cnt      INTEGER;
-            v_aad      TEXT;
-          BEGIN
-            SELECT id INTO v_alice_id FROM context.users WHERE username = 'legacy_alice';
-            SELECT id INTO v_bob_id   FROM context.users WHERE username = 'legacy_bob';
-
-            PERFORM pg_catalog.set_config('role', 'lifecontext_vault', true),
-                    pg_catalog.set_config('lifecontext.user_id', v_alice_id::text, true);
-            SELECT count(*) INTO v_cnt FROM context.items;
-            IF v_cnt <> 2 THEN
-              RAISE EXCEPTION 'FAIL: post-upgrade alice expected 2 visible items, got %', v_cnt;
-            END IF;
-            SELECT count(*) INTO v_cnt FROM vault.secrets;
-            IF v_cnt <> 1 THEN
-              RAISE EXCEPTION 'FAIL: post-upgrade alice expected 1 visible secret, got %', v_cnt;
-            END IF;
-
-            PERFORM pg_catalog.set_config('role', 'lifecontext_user', true),
-                    pg_catalog.set_config('lifecontext.user_id', v_bob_id::text, true);
-            SELECT count(*) INTO v_cnt FROM context.items;
-            IF v_cnt <> 1 THEN
-              RAISE EXCEPTION 'FAIL: post-upgrade bob expected 1 visible item, got %', v_cnt;
-            END IF;
-
-            RESET ROLE;
-            UPDATE context.users SET username = 'legacy_alice_renamed' WHERE id = v_alice_id;
-            SELECT count(*) INTO v_cnt FROM context.items WHERE space = 'legacy_alice_renamed';
-            IF v_cnt <> 1 THEN
-              RAISE EXCEPTION 'FAIL: post-upgrade rename did not sync personal space';
-            END IF;
-            SELECT count(*) INTO v_cnt FROM ingest.sources
-            WHERE owner_user_id = v_alice_id AND aad_owner = 'legacy_alice';
-            IF v_cnt <> 2 THEN
-              RAISE EXCEPTION 'FAIL: post-upgrade rename mutated ingest.sources.aad_owner';
-            END IF;
-          END $$;
-          ROLLBACK;
-          SQL
-
-          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 <<'SQL'
-          DROP DATABASE context_upgrade_test;
-          DROP ROLE legacy_alice;
-          DROP ROLE legacy_bob;
-          SQL
-
-      - name: Run Rust workspace unit & PG18 E2E integration tests
+      - name: Run Rust workspace unit, no-default-features, and PG18 E2E tests
         env:
           LIFECONTEXT_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/context
-        run: cargo test --workspace --locked -- --nocapture
+        run: |
+          set -euo pipefail
+          cargo test --workspace --locked -- --nocapture
+          cargo test -p lifecontext-core --no-default-features --locked
 
   release-binary:
-    needs: [lint, sql-and-cli]
+    needs: [lint]
     if: needs.lint.outputs.release_check_needed == 'true'
     runs-on: ubuntu-latest
     strategy:
@@ -668,11 +420,6 @@ jobs:
             rust_target: aarch64-unknown-linux-gnu
             zig_target: aarch64-unknown-linux-gnu.2.36
 
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      CARGO_TERM_COLOR: always
-
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -680,59 +427,14 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - name: Build release binary
+        uses: ./.github/actions/build-release-binary
         with:
-          toolchain: stable
-          targets: ${{ matrix.rust_target }}
-
-      - name: Setup Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          cache-key: ${{ matrix.arch }}
-
-      - name: Install cargo-zigbuild
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: cargo-zigbuild@0.24.1
-
-      - name: Cache Sources UI bundle
-        id: ui-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/lifecontext-console/ui/dist
-          key: v1-ui-dist-node24-${{ hashFiles('crates/lifecontext-console/ui/package.json', 'crates/lifecontext-console/ui/package-lock.json', 'crates/lifecontext-console/ui/index.html', 'crates/lifecontext-console/ui/vite.config.ts', 'crates/lifecontext-console/ui/tsconfig.json', 'crates/lifecontext-console/ui/src/**') }}
-
-      - name: Setup Node.js
-        if: steps.ui-cache.outputs.cache-hit != 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: crates/lifecontext-console/ui/package-lock.json
-
-      - name: Build Sources UI
-        if: steps.ui-cache.outputs.cache-hit != 'true'
-        working-directory: crates/lifecontext-console/ui
-        run: |
-          npm ci
-          npm run build
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci-release-${{ matrix.arch }}
-          cache-on-failure: true
-
-      - name: Build stripped release binary (${{ matrix.zig_target }})
-        run: |
-          set -euo pipefail
-          cargo zigbuild --release --locked -p lifecontext --bin lifecontext --target "${{ matrix.zig_target }}"
-          mkdir -p dist
-          cp "target/${{ matrix.rust_target }}/release/lifecontext" "dist/${{ matrix.asset }}"
-          chmod 0755 "dist/${{ matrix.asset }}"
-          file "dist/${{ matrix.asset }}"
-          (cd dist && sha256sum "${{ matrix.asset }}" > "SHA256SUMS.${{ matrix.arch }}")
+          arch: ${{ matrix.arch }}
+          asset: ${{ matrix.asset }}
+          rust_target: ${{ matrix.rust_target }}
+          zig_target: ${{ matrix.zig_target }}
+          write_checksum: "true"
 
       - name: Upload release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -792,3 +494,36 @@ jobs:
             --platform linux/amd64,linux/arm64 \
             --file .github/docker/Dockerfile.release \
             .
+
+  ci:
+    needs: [lint, ui, sql-and-cli, release-binary, release-docker-smoke]
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verify all required CI jobs passed
+        env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          UI_RESULT: ${{ needs.ui.result }}
+          SQL_AND_CLI_RESULT: ${{ needs.sql-and-cli.result }}
+          RELEASE_BINARY_RESULT: ${{ needs.release-binary.result }}
+          RELEASE_DOCKER_SMOKE_RESULT: ${{ needs.release-docker-smoke.result }}
+        run: |
+          set -euo pipefail
+          echo "lint=${LINT_RESULT} ui=${UI_RESULT} sql-and-cli=${SQL_AND_CLI_RESULT} release-binary=${RELEASE_BINARY_RESULT} release-docker-smoke=${RELEASE_DOCKER_SMOKE_RESULT}"
+          if [[ "${LINT_RESULT}" != "success" ]]; then
+            echo "::error::lint did not succeed (${LINT_RESULT})"
+            exit 1
+          fi
+          for pair in \
+            "ui:${UI_RESULT}" \
+            "sql-and-cli:${SQL_AND_CLI_RESULT}" \
+            "release-binary:${RELEASE_BINARY_RESULT}" \
+            "release-docker-smoke:${RELEASE_DOCKER_SMOKE_RESULT}"; do
+            name="${pair%%:*}"
+            res="${pair#*:}"
+            if [[ "$res" != "success" && "$res" != "skipped" ]]; then
+              echo "::error::${name} did not succeed (${res})"
+              exit 1
+            fi
+          done

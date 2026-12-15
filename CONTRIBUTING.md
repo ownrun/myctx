@@ -9,6 +9,7 @@ Contributions are welcome. Keep pull requests focused, tested, and aligned with 
 3. **Licenses:** All Rust and UI dependencies must be Apache-2.0 compatible (enforced by [deny.toml](deny.toml); no GPL/AGPL-only crates or npm packages).
 4. **Code & character hygiene:** Follow [AGENTS.md](AGENTS.md) (no `unsafe`, `unwrap`, or `expect` in non-test code; strict `std -> external -> crate` import grouping; printable ASCII + letters only in tracked non-`dist` files).
 5. **Web Console UI:** If you edit `crates/lifecontext-console/ui/src/`, rebuild and commit `crates/lifecontext-console/ui/dist/` (`npm run check && npm run build`).
+6. **Documentation (single source of truth):** Document *why*, invariants, and boundaries; link to owning code, migrations, `--help`, or `examples/` instead of duplicating volatile counts, subcommand/vendor/table lists, or numeric defaults across docs.
 
 ## Local Verification
 

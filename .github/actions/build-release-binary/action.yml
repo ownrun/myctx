@@ -1,0 +1,67 @@
+name: Build release binary
+description: Cross-compile and strip the lifecontext Linux binary for a target architecture with cargo-zigbuild.
+
+inputs:
+  arch:
+    description: Short architecture key for cache and checksum naming (amd64 or arm64)
+    required: true
+  asset:
+    description: Output asset filename inside dist/ (e.g. lifecontext-linux-x86_64)
+    required: true
+  rust_target:
+    description: Rust target triple (e.g. x86_64-unknown-linux-gnu)
+    required: true
+  zig_target:
+    description: Zig target triple with glibc floor (e.g. x86_64-unknown-linux-gnu.2.36)
+    required: true
+  write_checksum:
+    description: Whether to write dist/SHA256SUMS.<arch>
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Rust toolchain
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: stable
+        targets: ${{ inputs.rust_target }}
+
+    - name: Setup Zig
+      uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      with:
+        cache-key: ${{ inputs.arch }}
+
+    - name: Install cargo-zigbuild
+      uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      with:
+        tool: cargo-zigbuild@0.24.1
+
+    - name: Cache Cargo artifacts
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: ci-release-${{ inputs.arch }}
+        cache-on-failure: true
+
+    - name: Build stripped release binary (${{ inputs.zig_target }})
+      shell: bash
+      env:
+        CARGO_INCREMENTAL: 0
+        CARGO_PROFILE_RELEASE_STRIP: symbols
+        CARGO_TERM_COLOR: always
+        INPUT_ARCH: ${{ inputs.arch }}
+        INPUT_ASSET: ${{ inputs.asset }}
+        INPUT_RUST_TARGET: ${{ inputs.rust_target }}
+        INPUT_ZIG_TARGET: ${{ inputs.zig_target }}
+        INPUT_WRITE_CHECKSUM: ${{ inputs.write_checksum }}
+      run: |
+        set -euo pipefail
+        cargo zigbuild --release --locked -p lifecontext --bin lifecontext --target "${INPUT_ZIG_TARGET}"
+        mkdir -p dist
+        cp "target/${INPUT_RUST_TARGET}/release/lifecontext" "dist/${INPUT_ASSET}"
+        chmod 0755 "dist/${INPUT_ASSET}"
+        file "dist/${INPUT_ASSET}"
+        if [[ "${INPUT_WRITE_CHECKSUM}" == "true" ]]; then
+          (cd dist && sha256sum "${INPUT_ASSET}" > "SHA256SUMS.${INPUT_ARCH}")
+        fi

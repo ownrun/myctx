@@ -4,15 +4,14 @@ Repo conventions and verification gates for contributors and coding agents worki
 
 ## Layout
 
-- `crates/lifecontext/` - unified `lifecontext` binary (`serve`, `migrate`, `revert`, `roles-sql`, `status`, `check`, `bootstrap`, `users`, `doctor`, `gc-blobs`, `revoke`, `healthcheck`, `sync-sources`, `upsert-source`), embedded 4-role bootstrap (`sql/roles.sql`), and PG18 E2E tests (`tests/e2e_pg18.rs`).
+- `crates/lifecontext/` - unified `lifecontext` binary (`lifecontext --help`), embedded role bootstrap (`sql/roles.sql`), and PG18 E2E tests (`tests/e2e_pg18.rs`).
 - `crates/lifecontext-core/` - config, DB pools (`with_user_tx`), audit, types, validated domain newtypes (also tested with `--no-default-features`).
-- `crates/lifecontext-mcp/` - Streamable HTTP `/mcp` protocol and 17 MCP tool handlers (library-only; see [RFC 0004](docs/rfc/0004-mcp-tool-surface.md)).
-- `crates/lifecontext-{oauth,files,sources,console}/` - OAuth 2.1/OIDC broker, blob gateway, IMAP/Paperless connectors, and embedded Svelte Web Console (`crates/lifecontext-console/ui/`).
+- `crates/lifecontext-mcp/` - Streamable HTTP `/mcp` protocol and MCP tool handlers (library-only; see [RFC 0004](docs/rfc/0004-mcp-tool-surface.md)).
+- `crates/lifecontext-{oauth,files,sources,console}/` - OAuth 2.1/OIDC broker, blob gateway, external source connectors, and embedded Svelte Web Console (`crates/lifecontext-console/ui/`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
-- `tests/` - transactional SQL RLS and smoke tests (`tests/*.sql`).
-- `docs/` - pure Markdown guides and design RFCs (`docs/rfc/0001..0004`).
-- `skills/lifecontext/SKILL.md` - installable Agent Skill for AI clients using `lifecontext` over MCP.
-- `examples/` - CI-validated `config/config.toml` and per-tool integration templates.
+- `tests/` - transactional SQL RLS/smoke suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
+- `docs/` - pure Markdown guides and design RFCs (`docs/rfc/`).
+- `examples/` - CI-validated `config/config.toml` and integration templates.
 
 ## Hard Rules
 
@@ -21,7 +20,8 @@ Repo conventions and verification gates for contributors and coding agents worki
 - **Printable characters:** Only printable ASCII (`0x20..=0x7E`), `\t`, `\r`, and Unicode letters are allowed in git-tracked non-`dist` files (no em-dashes, smart quotes, or Unicode arrows).
 - **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates or npm packages.
 - **SQL & RLS invariants:** All `migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass CI `up -> down -> up` (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `lifecontext_user` / `lifecontext_vault` via `with_user_tx` (never app-only checks, never grant `lifecontext_mcp` `USAGE` on `context` or `vault`).
-- **MCP tools:** Follow [RFC 0004](docs/rfc/0004-mcp-tool-surface.md) (`<verb>_<noun>`, `manage_<domain>(action)`, `< 18,000` B `tools/list` schema budget, `< 1,600` B `SERVER_INSTRUCTIONS`, flat schemas, never accept raw external credentials as tool parameters).
+- **MCP tools:** Follow [RFC 0004](docs/rfc/0004-mcp-tool-surface.md) (enforced by schema and instruction budget tests in `crates/lifecontext-mcp/src/lib.rs`).
+- **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the owning file or `--help` instead.
 - **Web Console UI:** Whenever editing `crates/lifecontext-console/ui/src/`, run `npm run check && npm run build` and commit the updated `crates/lifecontext-console/ui/dist/`.
 
 ## Verification Commands
