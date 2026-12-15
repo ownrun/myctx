@@ -5,6 +5,8 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::postgres::PgDatabaseError;
 
+pub use lifecontext_types::blob::BlobError;
+
 use crate::validated::{
     AgeRecipientError, AllowedEmailError, AuditReasonError, AuthScope, BlobIdError,
     BootstrapTtlMinutesError, CircleNameError, DisplayNameError, EmailDomainError,
@@ -540,6 +542,19 @@ impl From<sqlx::Error> for AppError {
     }
 }
 
+impl From<BlobError> for AppError {
+    fn from(err: BlobError) -> Self {
+        match err {
+            BlobError::BadRequest(msg) => Self::BadRequest(msg),
+            BlobError::Forbidden(msg) => Self::Forbidden(msg),
+            BlobError::NotFound(msg) => Self::NotFound(msg),
+            BlobError::PayloadTooLarge(msg) => Self::PayloadTooLarge(msg),
+            BlobError::Io(io_err) => Self::Io(io_err),
+            BlobError::Internal(inner) => Self::Internal(inner),
+        }
+    }
+}
+
 macro_rules! impl_from_validation_error {
     ($($err:ty),* $(,)?) => {
         $(
@@ -737,6 +752,66 @@ mod tests {
         let payload = err.mcp_error_payload();
         assert_eq!(payload.error.code, McpErrorCode::InvalidInput);
         assert!(payload.error.message.contains("postgres"));
+        Ok(())
+    }
+
+    #[test]
+    fn blob_errors_convert_to_expected_app_error_status_and_mcp_code() -> anyhow::Result<()> {
+        let bad_req: AppError = BlobError::BadRequest("bad blob uri".to_string()).into();
+        assert!(matches!(bad_req, AppError::BadRequest(ref m) if m == "bad blob uri"));
+        assert_eq!(bad_req.status_code(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            bad_req.mcp_error_payload().error.code,
+            McpErrorCode::InvalidInput
+        );
+
+        let forbidden: AppError = BlobError::Forbidden("store read-only".to_string()).into();
+        assert!(matches!(forbidden, AppError::Forbidden(ref m) if m == "store read-only"));
+        assert_eq!(forbidden.status_code(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            forbidden.mcp_error_payload().error.code,
+            McpErrorCode::SpaceAccessDenied
+        );
+
+        let not_found: AppError = BlobError::NotFound("blob missing".to_string()).into();
+        assert!(matches!(not_found, AppError::NotFound(ref m) if m == "blob missing"));
+        assert_eq!(not_found.status_code(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            not_found.mcp_error_payload().error.code,
+            McpErrorCode::NotFound
+        );
+
+        let too_large: AppError = BlobError::PayloadTooLarge("exceeds limit".to_string()).into();
+        assert!(matches!(too_large, AppError::PayloadTooLarge(ref m) if m == "exceeds limit"));
+        assert_eq!(too_large.status_code(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            too_large.mcp_error_payload().error.code,
+            McpErrorCode::InvalidInput
+        );
+
+        let io_err: AppError = BlobError::Io(std::io::Error::other("disk error")).into();
+        assert!(matches!(io_err, AppError::Io(_)));
+        assert_eq!(io_err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            io_err.mcp_error_payload().error.code,
+            McpErrorCode::InternalError
+        );
+
+        let internal: AppError = BlobError::Internal(anyhow::anyhow!("lcb2 auth failed")).into();
+        assert!(matches!(internal, AppError::Internal(_)));
+        assert_eq!(internal.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            internal.mcp_error_payload().error.code,
+            McpErrorCode::InternalError
+        );
+
+        let parse_err: AppError = "paperless:doc/42"
+            .parse::<crate::types::BlobRef>()
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("invalid blob URI must error"))?
+            .into();
+        assert!(matches!(parse_err, AppError::BadRequest(_)));
+        assert_eq!(parse_err.status_code(), StatusCode::BAD_REQUEST);
         Ok(())
     }
 

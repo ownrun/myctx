@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, NaiveDate, Utc};
+use lifecontext_blobs::{StoreLockGuard, StoreRegistry};
 use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::{AuthUser, BlobStore, BoxFuture};
 use lifecontext_core::validated::{AuthScope, EffectiveScopes, LinkRelation, SpaceName, UserId};
-use lifecontext_files::{StoreLockGuard, StoreRegistry};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::{Connection as _, Row};

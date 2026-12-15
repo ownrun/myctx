@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
-use lifecontext_files::security::{enforce_mime_extension, sanitize_filename, sniff_mime};
+use lifecontext_types::mime::{enforce_mime_extension, sanitize_filename, sniff_mime};
 use mail_parser::{AddressList, MessageParser, PartRole};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;

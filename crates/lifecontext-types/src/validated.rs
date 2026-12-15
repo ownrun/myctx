@@ -3122,8 +3122,8 @@ impl_json_schema_delegate! {
     AgeRecipient => String,
 }
 
-#[cfg(test)]
-pub(crate) fn test_encode_bech32(hrp: &str, payload: &[u8]) -> String {
+#[cfg(any(test, feature = "test-util"))]
+pub fn test_encode_bech32(hrp: &str, payload: &[u8]) -> String {
     const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
     const GEN: [u32; 5] = [
         0x3b6a_57b2,
@@ -3186,8 +3186,8 @@ pub(crate) fn test_encode_bech32(hrp: &str, payload: &[u8]) -> String {
     out
 }
 
-#[cfg(test)]
-pub(crate) fn test_pq_age_recipient(seed: u8) -> String {
+#[cfg(any(test, feature = "test-util"))]
+pub fn test_pq_age_recipient(seed: u8) -> String {
     let mut payload = [0u8; AGE_PQ_PUBLIC_KEY_BYTES];
     for (i, b) in payload.iter_mut().enumerate() {
         *b = seed.wrapping_add((i % 251) as u8);
@@ -3195,9 +3195,8 @@ pub(crate) fn test_pq_age_recipient(seed: u8) -> String {
     test_encode_bech32("age1pq", &payload)
 }
 
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn test_classical_age_recipient(seed: u8) -> String {
+#[cfg(any(test, feature = "test-util"))]
+pub fn test_classical_age_recipient(seed: u8) -> String {
     let mut payload = [0u8; AGE_X25519_PUBLIC_KEY_BYTES];
     for (i, b) in payload.iter_mut().enumerate() {
         *b = seed.wrapping_add(i as u8);

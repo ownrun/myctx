@@ -2200,10 +2200,9 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "chrono",
- "nutype",
+ "lifecontext-types",
  "rand",
  "rstest",
- "schemars",
  "secrecy",
  "serde",
  "serde_json",
@@ -2230,6 +2229,7 @@ dependencies = [
  "futures-util",
  "lifecontext-blobs",
  "lifecontext-core",
+ "lifecontext-types",
  "percent-encoding",
  "rand",
  "reqwest",
@@ -2310,8 +2310,9 @@ dependencies = [
  "async-imap",
  "chrono",
  "futures-util",
+ "lifecontext-blobs",
  "lifecontext-core",
- "lifecontext-files",
+ "lifecontext-types",
  "mail-parser",
  "rand",
  "reqwest",
@@ -2340,6 +2341,21 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "lifecontext-types"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nutype",
+ "rstest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "url",
  "uuid",
 ]
 

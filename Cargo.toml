@@ -7,6 +7,7 @@ members = [
   "crates/lifecontext-oauth",
   "crates/lifecontext-sources",
   "crates/lifecontext-store",
+  "crates/lifecontext-types",
   "crates/lifecontext-console",
   "crates/lifecontext-mcp",
 ]
@@ -44,6 +45,7 @@ lifecontext-mcp = { path = "crates/lifecontext-mcp" }
 lifecontext-oauth = { path = "crates/lifecontext-oauth" }
 lifecontext-sources = { path = "crates/lifecontext-sources" }
 lifecontext-store = { path = "crates/lifecontext-store" }
+lifecontext-types = { path = "crates/lifecontext-types" }
 mail-parser = "1"
 md-5 = "0.11"
 nutype = { version = "0.8", features = ["serde"] }

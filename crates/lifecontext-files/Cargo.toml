@@ -17,6 +17,7 @@ chrono = { workspace = true }
 futures-util = { workspace = true }
 lifecontext-blobs = { workspace = true }
 lifecontext-core = { workspace = true }
+lifecontext-types = { workspace = true }
 percent-encoding = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }

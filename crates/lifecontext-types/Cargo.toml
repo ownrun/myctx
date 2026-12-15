@@ -1,0 +1,26 @@
+[package]
+name = "lifecontext-types"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers for lifecontext"
+
+[features]
+schemars = ["dep:schemars"]
+test-util = []
+
+[dependencies]
+anyhow = { workspace = true }
+nutype = { workspace = true }
+schemars = { workspace = true, optional = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
