@@ -2381,37 +2381,19 @@ blob_dir = "{}"
     }
 
     #[test]
-    fn deploy_config_examples_parse_and_validate() -> anyhow::Result<()> {
-        let deploy_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
+    fn example_config_parses_and_validates() -> anyhow::Result<()> {
+        let examples_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
 
-        let minimal_toml =
-            fs::read_to_string(deploy_dir.join("config/config.minimal.toml.example"))?;
-        let minimal = Config::from_toml_and_secrets(&minimal_toml, minimal_secrets())?;
-        assert_eq!(minimal.server.public_base_url, "https://ctx.example.com");
-        assert!(minimal.auth.dcr_enabled);
+        let config_toml = fs::read_to_string(examples_dir.join("config/config.toml"))?;
+        let parsed = Config::from_toml_and_secrets(&config_toml, minimal_secrets())?;
+        assert_eq!(parsed.server.public_base_url, "https://ctx.example.com");
+        assert!(parsed.auth.dcr_enabled);
+        assert!(parsed.admin.web_ui_enabled);
 
-        let full_toml = fs::read_to_string(deploy_dir.join("config/config.full.toml.example"))?;
-        let full = Config::from_toml_and_secrets(&full_toml, minimal_secrets())?;
-        assert_eq!(full.server.public_base_url, "https://ctx.example.com");
-        assert_eq!(full.auth.clients.len(), 2);
-        assert!(
-            full.auth
-                .allowed_origins
-                .contains(&"https://new-ai.example".to_string())
-        );
-
-        let multi_toml = fs::read_to_string(deploy_dir.join("config/multi-provider.toml.example"))?;
-        let multi = Config::from_toml_and_secrets(&multi_toml, minimal_secrets())?;
-        assert_eq!(multi.auth.oidc_providers().len(), 2);
-        assert_eq!(multi.auth.oidc_providers()[0].id.as_str(), "google");
-        assert!(multi.auth.oidc_providers()[0].auto_provision);
-        assert_eq!(multi.auth.oidc_providers()[1].id.as_str(), "pocketid");
-        assert!(!multi.auth.oidc_providers()[1].auto_provision);
-
-        let rauthy_json = fs::read_to_string(deploy_dir.join("idp/rauthy-client.json.example"))?;
-        let parsed: serde_json::Value = serde_json::from_str(&rauthy_json)?;
+        let rauthy_json = fs::read_to_string(examples_dir.join("integrations/rauthy/client.json"))?;
+        let rauthy: serde_json::Value = serde_json::from_str(&rauthy_json)?;
         assert_eq!(
-            parsed["redirect_uris"][0],
+            rauthy["redirect_uris"][0],
             "https://ctx.example.com/oauth/callback"
         );
         Ok(())

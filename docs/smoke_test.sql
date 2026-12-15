@@ -6,7 +6,7 @@
 -- transaction using the static `lifecontext_vault` capability role and rolls everything
 -- back cleanly at the end (leaves ZERO data or roles behind).
 --
--- Run as superuser `postgres` AFTER `cargo migrate`:
+-- Run as superuser `postgres` AFTER `cargo run -- migrate`:
 --   psql -d context -v ON_ERROR_STOP=1 < docs/smoke_test.sql
 
 BEGIN;

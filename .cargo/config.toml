@@ -1,6 +1,0 @@
-[alias]
-migrate = "run -p lifecontext -- migrate"
-migrate-status = "run -p lifecontext -- status"
-db-check = "run -p lifecontext -- check"
-serve = "run -p lifecontext -- serve"
-doctor = "run -p lifecontext -- doctor"

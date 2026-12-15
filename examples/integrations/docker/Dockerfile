@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Multi-stage container build for lifecontext (Edition 2024, pure-Rust rustls+ring).
 # Build from repository root:
-#   docker build -f deploy/Dockerfile -t lifecontext:latest .
+#   docker build -f examples/integrations/docker/Dockerfile -t lifecontext:latest .
 
 FROM node:24-bookworm-slim AS ui-builder
 

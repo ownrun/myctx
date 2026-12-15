@@ -1,28 +1,30 @@
 [Unit]
-Description=lifecontext Remote MCP Server, OAuth 2.1 Broker & File Gateway
+Description=lifecontext Server (Web Console, Remote MCP & File Gateway)
 After=network-online.target postgresql.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-# Running as `lifecontext_mcp` matches the PostgreSQL proxy role name so Unix-socket
-# `peer` auth works passwordlessly (`postgresql:///context?host=/run/postgresql`).
-# If you prefer OS user `lifecontext`, map it via `deploy/systemd/pg_ident.conf.example`.
+# Runs as `lifecontext_mcp` for passwordless Unix-socket `peer` auth.
 User=lifecontext_mcp
 Group=lifecontext_mcp
 StateDirectory=lifecontext
 StateDirectoryMode=0700
 ConfigurationDirectory=lifecontext
-# Populate /etc/lifecontext/lifecontext.env from deploy/config/lifecontext.env.example (chmod 0600, owned by lifecontext_mcp)
-# and /etc/lifecontext/config.toml from deploy/config/config.minimal.toml.example (or config.full.toml.example).
-EnvironmentFile=/etc/lifecontext/lifecontext.env
+# Copy examples/config/config.toml -> /etc/lifecontext/config.toml.
+# Passwordless Unix-socket `peer` auth works out of the box with 1 file (/etc/lifecontext/config.toml).
+Environment="LIFECONTEXT_CONFIG=/etc/lifecontext/config.toml"
+Environment="LIFECONTEXT_DB_URL=postgresql:///context?host=/run/postgresql"
+Environment="RUST_LOG=info,lifecontext=info,sqlx=warn"
+# Optional: uncomment for confidential OIDC secrets, sources_key, or TCP DB URL:
+# EnvironmentFile=-/etc/lifecontext/env
+# LoadCredential=oidc_client_secret:/etc/lifecontext/oidc_client_secret
 ExecStart=/usr/local/bin/lifecontext serve
 Restart=on-failure
 RestartSec=3s
 KillSignal=SIGTERM
 TimeoutStopSec=30s
 
-# Hardening
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
@@ -39,7 +41,6 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-# `/run/postgresql` must be writable under `ProtectSystem=strict` for Unix-socket `connect(2)`.
 ReadWritePaths=/var/lib/lifecontext /run/postgresql
 MemoryMax=512M
 UMask=0077

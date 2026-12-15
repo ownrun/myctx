@@ -1,0 +1,38 @@
+# Configuration for `lifecontext` (`/etc/lifecontext/config.toml`).
+#
+# Built-in defaults cover Claude, Codex, ChatGPT, Grok, Gemini, Cursor, and Antigravity
+# via OAuth 2.1 DCR, standard OIDC scopes (`openid profile email`), and `/var/lib/lifecontext/blobs`.
+#
+# Secrets NEVER live in TOML. Pass runtime env vars (inline or `*_FILE`):
+#   LIFECONTEXT_DB_URL=postgresql:///context?host=/run/postgresql   # or LIFECONTEXT_DB_URL_FILE=...
+#   LIFECONTEXT_OIDC_CLIENT_SECRET_FILE=/etc/lifecontext/oidc_secret # confidential OIDC clients only
+#   LIFECONTEXT_SOURCES_KEY_FILE=/etc/lifecontext/sources_key        # only when [sources] enabled = true
+#   RUST_LOG=info,lifecontext=info,sqlx=warn
+
+[server]
+bind_addr = "127.0.0.1:8090"         # use "0.0.0.0:8090" inside Docker
+public_base_url = "https://ctx.example.com"
+state_dir = "/var/lib/lifecontext"   # stores auto-generated 0600 oauth_ed25519.pem
+# allow_secrets = true
+
+[auth.oidc]
+# Any OIDC provider supporting Discovery, PKCE S256, and EdDSA/ES256/RS256.
+# For multiple providers, replace [auth.oidc] with [[auth.oidc.providers]] entries.
+issuer = "https://id.example.com"
+client_id = "lifecontext-mcp"
+display_name = "SSO"
+# internal_url = "http://127.0.0.1:8085"   # optional loopback/mesh IdP URL
+# forward_public_host = false              # set true for Rauthy PROXY_MODE=true
+# auto_provision = false                   # optional JIT signup (never creates admins)
+# allowed_email_domains = ["example.com"]
+
+[admin]
+web_ui_enabled = true                # enables Settings -> People; set false for CLI-only admin
+
+# [files]
+# blob_dir = "/var/lib/lifecontext/blobs"
+# max_blob_bytes = 99614720          # 95 MiB (match reverse-proxy body limit)
+
+# [sources]
+# enabled = true                     # per-user IMAP & Paperless-ngx (requires LIFECONTEXT_SOURCES_KEY_FILE)
+# default_poll_interval_secs = 300

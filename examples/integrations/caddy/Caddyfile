@@ -1,0 +1,31 @@
+# Caddy reverse proxy for https://ctx.example.com -> lifecontext (:8090).
+# For a public VPS -> Tailscale -> homelab split edge, replace `127.0.0.1:8090` with `<homelab-ts-ip>:8090`.
+# If you enable access logs, always redact `/f/*`, `/u/*`, `/invite/*`, `/api/draft/*`, and `/oauth/callback?code=...`.
+
+ctx.example.com {
+    header {
+        Strict-Transport-Security "max-age=63072000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+    }
+
+    @internal path /readyz /readyz/*
+    handle @internal {
+        respond 404
+    }
+
+    handle /u/* {
+        request_body { max_size 96MB }
+        reverse_proxy http://127.0.0.1:8090
+    }
+
+    handle /mcp {
+        request_body { max_size 2MB }
+        reverse_proxy http://127.0.0.1:8090
+    }
+
+    handle {
+        request_body { max_size 64KB }
+        reverse_proxy http://127.0.0.1:8090
+    }
+}
