@@ -50,56 +50,52 @@ pub const INLINE_IMAGE_MIME_TYPES: &[&str] =
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OrientInput {
-    /// Optional space name to filter catalog, recent items, and expiring summary.
     pub space: Option<String>,
-    /// Number of recently updated active items to return (0..=20, default 10).
+    /// 0..=20 (default 10).
     pub recent_limit: Option<u32>,
-    /// Maximum number of (space, tag) catalog entries to return (1..=200, default 100).
+    /// 1..=200 (default 100).
     pub catalog_limit: Option<u32>,
-    /// Lookahead window in days for expiring items summary (1..=365, default 90).
+    /// 1..=365 (default 90).
     pub expiring_days: Option<i32>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchItemsInput {
-    /// Search query (EN/RU stemming, "exact phrase", OR, -exclude, typo fuzzy). Omit to browse by space/tags.
+    /// FTS/fuzzy query; omit to browse.
     pub query: Option<String>,
-    /// Restrict results to a single space (e.g. "family" or your personal space).
     pub space: Option<String>,
-    /// Require ALL listed lowercase tags (max 20).
+    /// All required lowercase tags.
     pub tags: Option<Vec<String>>,
-    /// Filter to items expiring within N days (1..=3650). When set without `query`, queries `context.expiring_soon` ordered by soonest expiry.
+    /// Expiring within N days (1..=3650).
     pub expiring_within_days: Option<i32>,
-    /// Include already-overdue items (`days_left < 0`) when `expiring_within_days` is set (default true).
+    /// Default true.
     pub include_overdue: Option<bool>,
-    /// Include soft-archived items (default false; ignored in `expiring_soon` browse mode).
+    /// Default false.
     pub include_archived: Option<bool>,
-    /// Maximum results to return (1..=30, default 10).
+    /// 1..=30 (default 10).
     pub limit: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetItemInput {
-    /// Item UUID (provide either `id`, or both `space` and `external_key`).
+    /// Pass `id`, or `space` + `external_key`.
     pub id: Option<String>,
-    /// Space name when looking up an active item by `external_key`.
     pub space: Option<String>,
-    /// Stable external key when looking up an active item in `space`.
     pub external_key: Option<String>,
-    /// Allow reading soft-archived items when looking up by `id` (default false).
     pub include_archived: Option<bool>,
-    /// Character offset into `body` for chunked reading of long documents (default 0).
+    /// Body char offset (default 0).
     pub body_offset: Option<u32>,
-    /// Maximum body characters to return (200..=40000, default 12000).
+    /// 200..=40000 (default 12000).
     pub max_body_chars: Option<u32>,
-    /// Optional historical version number (`>= 1`) to read from `context.item_versions` instead of the current revision.
+    /// Historical version (`>= 1`).
     pub version: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum ClearableField {
     StartsOn,
     EndsOn,
@@ -108,6 +104,7 @@ pub enum ClearableField {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum AclRole {
     Owner,
     Write,
@@ -126,6 +123,7 @@ impl AclRole {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum CircleLinkAccess {
     Write,
     Read,
@@ -142,127 +140,132 @@ impl CircleLinkAccess {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline)]
 pub struct SaveItemCircleLink {
-    /// Active circle name to link on create.
     pub circle: String,
-    /// Optional per-document access ceiling (`write` or `read`; defaults to `write`).
     pub access: Option<CircleLinkAccess>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveItemInput {
-    /// Existing item UUID for partial update mode. Omit to create a new item (or upsert by `external_key`).
+    /// Omit to create/upsert; pass with `expected_version` to update.
     pub id: Option<String>,
-    /// Current item `version` (required when updating an existing `id` for optimistic locking).
     pub expected_version: Option<i32>,
-    /// Target space or circle when creating a new item (defaults to your personal space if omitted). Forbidden on update (use `move_item_space`).
+    /// Create only (default personal).
     pub space: Option<String>,
-    /// Document title (required on create; max 300 chars).
     pub title: Option<String>,
-    /// Markdown body (lead with 1-2 line summary + EN/RU aliases; NEVER include raw secrets; max 250000 chars).
+    /// Markdown (no raw secrets).
     pub body: Option<String>,
-    /// Lowercase tags for people & topics (replaces full tag list on update; max 50).
+    /// Lowercase tags.
     pub tags: Option<Vec<String>>,
-    /// Start date (`YYYY-MM-DD` normalized to UTC midnight) or RFC 3339 timestamp.
+    /// `YYYY-MM-DD` or RFC 3339.
     pub starts_on: Option<String>,
-    /// Expiry/end date (`YYYY-MM-DD` normalized to UTC midnight) or RFC 3339 timestamp.
+    /// `YYYY-MM-DD` or RFC 3339.
     pub ends_on: Option<String>,
-    /// Optional stable key for idempotent upsert on `(space, external_key)` (max 200 chars).
+    /// Upsert slug in `space`.
     pub external_key: Option<String>,
-    /// Optional additional circles to link ONLY when creating a new item (forbidden on `id` updates; ignored on existing `external_key` upserts).
+    /// Create-only circle links.
     pub circles: Option<Vec<SaveItemCircleLink>>,
-    /// Optional additional direct co-owners (DB role names) ONLY when creating a new item (forbidden on `id` updates; ignored on existing `external_key` upserts).
+    /// Create-only co-owner roles.
     pub co_owners: Option<Vec<String>>,
-    /// Nullable fields to explicitly set to NULL during an update (`starts_on`, `ends_on`, `external_key`).
+    /// Fields to set NULL on update.
     pub clear_fields: Option<Vec<ClearableField>>,
-    /// Short audit reason recorded in `context.audit_log` (1..=200 chars).
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum ManageItemAction {
+    Archive,
+    Restore,
+    MoveSpace,
+}
+
+impl ManageItemAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Archive => "archive",
+            Self::Restore => "restore",
+            Self::MoveSpace => "move_space",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct MoveItemSpaceInput {
-    /// Item UUID to move across spaces.
-    pub id: String,
-    /// Current item `version` for optimistic locking.
-    pub expected_version: i32,
-    /// Destination space (must be in your `allowed_spaces`).
-    pub target_space: String,
-    /// Must be set to `true` after user confirmation if the item has an attached `vault.secrets` row.
-    pub confirm_share_secret: Option<bool>,
-    /// Short audit reason recorded in `context.audit_log` (1..=200 chars).
-    pub reason: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ArchiveItemInput {
-    /// Item UUID to soft-archive (required with `expected_version` when `file_id` and `ids` are omitted; optional item check when `file_id` is set).
+pub struct ManageItemInput {
+    pub action: ManageItemAction,
     pub id: Option<String>,
-    /// Current item `version` for optimistic locking (required for single item archive; omit when archiving `file_id` or bulk `ids`).
-    pub expected_version: Option<i32>,
-    /// Active file UUID in `vault.files` to soft-archive (omit `expected_version` and `ids`).
-    pub file_id: Option<String>,
-    /// Optional list of 1..=50 item UUIDs to bulk soft-archive atomically (mutually exclusive with `id`, `file_id`, and `expected_version`).
+    /// Bulk `archive` (1..=50 UUIDs).
     pub ids: Option<Vec<String>>,
-    /// Short audit reason recorded in `context.audit_log` (1..=200 chars).
+    /// File `archive`/`restore`.
+    pub file_id: Option<String>,
+    pub expected_version: Option<i32>,
+    /// For `move_space`.
+    pub target_space: Option<String>,
+    /// Confirm secret share (`move_space`).
+    pub confirm_share_secret: Option<bool>,
     pub reason: String,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RestoreItemInput {
-    /// Archived item UUID to restore (required with `expected_version`; mutually exclusive with `file_id`).
+#[derive(Debug)]
+pub struct MoveItemSpaceInput {
+    pub id: String,
+    pub expected_version: i32,
+    pub target_space: String,
+    pub confirm_share_secret: Option<bool>,
+    pub reason: String,
+}
+
+#[derive(Debug)]
+pub struct ArchiveItemInput {
     pub id: Option<String>,
-    /// Current item `version` for optimistic locking (required when restoring an item by `id`; omit when restoring `file_id`).
     pub expected_version: Option<i32>,
-    /// Archived file UUID in `vault.files` to restore (mutually exclusive with `id` and `expected_version`).
     pub file_id: Option<String>,
-    /// Short audit reason recorded in `context.audit_log` (1..=200 chars).
+    pub ids: Option<Vec<String>>,
+    pub reason: String,
+}
+
+#[derive(Debug)]
+pub struct RestoreItemInput {
+    pub id: Option<String>,
+    pub expected_version: Option<i32>,
+    pub file_id: Option<String>,
     pub reason: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetFileInput {
-    /// Active file UUID from `get_item`.
     pub file_id: String,
-    /// If true and file is a safe raster image (`jpeg`/`png`/`gif`/`webp`) within the inline size cap, include an MCP image block for visual inspection.
+    /// Return MCP image block for small raster images.
     pub inline_image: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateUploadLinkInput {
-    /// Active item UUID to attach the uploaded scan/photo to.
     pub item_id: String,
-    /// Optional description pre-filled on the mobile upload page (max 500 chars).
     pub description: Option<String>,
-    /// Optional existing active file UUID on this item to soft-archive atomically when the replacement uploads.
+    /// File UUID to archive on upload.
     pub replace_file_id: Option<String>,
-    /// Optional audit reason recorded when the upload commits (max 200 chars).
     pub reason: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UploadFileInput {
-    /// Active item UUID to attach the uploaded file to.
     pub item_id: String,
-    /// Filename including extension (e.g. "receipt.pdf", "notes.txt", "data.json"; max 255 chars).
     pub filename: String,
-    /// UTF-8 text file content (provide exactly one of `content_text` or `content_base64`).
+    /// UTF-8 text (exclusive with `content_base64`).
     pub content_text: Option<String>,
-    /// Base64-encoded binary file content - standard or URL-safe base64 (provide exactly one of `content_text` or `content_base64`).
+    /// Base64 binary (exclusive with `content_text`).
     pub content_base64: Option<String>,
-    /// Optional MIME type (e.g. "application/pdf", "text/plain", "image/jpeg"); sniffed automatically if omitted.
     pub mime_type: Option<String>,
-    /// Optional description for this attachment (max 500 chars).
     pub description: Option<String>,
-    /// Optional existing active file UUID on this item to soft-archive atomically when uploading the replacement.
     pub replace_file_id: Option<String>,
-    /// Short audit reason recorded in `context.audit_log` (1..=200 chars).
     pub reason: String,
 }
 
@@ -290,30 +293,24 @@ impl fmt::Debug for UploadFileInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetSecretInput {
-    /// Item UUID (provide either `id`, or both `space` and `external_key`).
+    /// Pass `id`, or `space` + `external_key`.
     pub id: Option<String>,
-    /// Space name when looking up an active item's vault secret by `external_key`.
     pub space: Option<String>,
-    /// Stable external key when looking up an active item's vault secret in `space`.
     pub external_key: Option<String>,
-    /// Optional historical secret version number (`>= 1`) to read from `vault.secret_versions`.
+    /// Historical version (`>= 1`).
     pub version: Option<i32>,
-    /// Optional audit reason recorded in `context.audit_log` for this secret read (max 200 chars; default `"mcp get_secret"`).
     pub reason: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetSecretInput {
-    /// Active item UUID to attach or update the vault secret on.
     pub id: String,
-    /// Optional current secret `version` (`>= 1`) for optimistic locking (returns `VERSION_CONFLICT` on mismatch).
     pub expected_version: Option<i32>,
-    /// Non-empty JSON object of raw sensitive key-value pairs (max 64 KiB serialized).
+    /// Sensitive key-value JSON object.
     pub secret: serde_json::Map<String, serde_json::Value>,
-    /// When true (default), merges keys into existing secret data; when false, replaces the full object.
+    /// Merge (default true) or replace (false).
     pub merge: Option<bool>,
-    /// Short audit reason recorded in `context.audit_log` (1..=200 chars; never include secret values).
     pub reason: String,
 }
 
@@ -332,6 +329,7 @@ impl fmt::Debug for SetSecretInput {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum ManageCircleAction {
     List,
     Create,
@@ -363,26 +361,22 @@ impl ManageCircleAction {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageCircleInput {
-    /// Circle or membership operation to perform (`list` discovers active & archived circles plus `known_users`).
     pub action: ManageCircleAction,
-    /// Circle slug (`^[a-z][a-z0-9_-]*$`, max 63 chars; required for all actions except `list`).
+    /// Required except `list`.
     pub circle: Option<String>,
-    /// Include soft-archived circles (for `action: "list"` only; defaults to `true`).
+    /// `list` only (default true).
     pub include_archived: Option<bool>,
-    /// Circle description (for `create` or `update`; max 500 chars).
     pub description: Option<String>,
-    /// If true, current circle owners are automatically stamped as joint document owners on write links (for `create` or `update`).
     pub auto_co_own: Option<bool>,
-    /// Target user DB role name (for `invite`, `set_role`, `remove`).
     pub member: Option<String>,
-    /// Role (`owner`, `write`, or `read`; for `invite` or `set_role`, including voluntary owner self-demote).
     pub role: Option<AclRole>,
-    /// Short audit reason recorded in `context.audit_log` (1..=200 chars; required for all actions except `list`).
+    /// Required except `list`.
     pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum ManageItemAccessAction {
     AddMember,
     SetMemberRole,
@@ -410,26 +404,19 @@ impl ManageItemAccessAction {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageItemAccessInput {
-    /// Target item UUID.
     pub id: String,
-    /// Access control operation to perform on the item.
     pub action: ManageItemAccessAction,
-    /// Target user DB role name (for `add_member`, `set_member_role`, `remove_member`).
     pub member: Option<String>,
-    /// Role (`owner`, `write`, or `read`; for `add_member` or `set_member_role`).
     pub role: Option<AclRole>,
-    /// Target circle name (for `link_circle`, `set_circle_access`, `unlink_circle`).
     pub circle: Option<String>,
-    /// Circle link access cap (`write` or `read`; for `link_circle` [default `write`] or `set_circle_access`).
     pub access: Option<CircleLinkAccess>,
-    /// Must be `true` after user confirmation when sharing (`add_member` or `link_circle`) an item that has an attached `vault.secrets` row.
     pub confirm_share_secret: Option<bool>,
-    /// Short audit reason recorded in `context.audit_log` (1..=200 chars).
     pub reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum ManageItemLinksAction {
     Link,
     Unlink,
@@ -447,17 +434,12 @@ impl ManageItemLinksAction {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageItemLinksInput {
-    /// Link operation to perform (`link` upserts a directional link; `unlink` removes it).
     pub action: ManageItemLinksAction,
-    /// Source item UUID (requires `write` or `owner` access on this item).
     pub from_id: String,
-    /// Target item UUID (requires at least `read` access on this item; must differ from `from_id`).
     pub to_id: String,
-    /// Lowercase snake_case relation slug (`^[a-z][a-z0-9_]{0,31}$`). Canonical values: `part_of`, `evidence_for`, `supersedes`, `related_to`.
+    /// `part_of`, `evidence_for`, `supersedes`, `related_to`.
     pub relation: String,
-    /// Optional short annotation on the link (max 500 chars; only valid for `action: "link"`).
     pub note: Option<String>,
-    /// Short audit reason recorded in `context.audit_log` (1..=200 chars).
     pub reason: String,
 }
 
@@ -521,6 +503,20 @@ pub struct CircleSummary {
 }
 
 #[derive(Debug, Serialize)]
+pub struct OrientSourceSummary {
+    pub id: Uuid,
+    pub kind: String,
+    pub name: String,
+    pub sync_mode: String,
+    pub enabled: bool,
+    pub imported_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_sync_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct OrientOutput {
     pub db_user: String,
     pub allowed_spaces: Vec<String>,
@@ -531,6 +527,10 @@ pub struct OrientOutput {
     pub recent_items: Vec<RecentItemSummary>,
     pub expiring_soon: Vec<ExpiringItemSummary>,
     pub expiring_has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<OrientSourceSummary>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources_console_url: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -876,184 +876,32 @@ pub struct ManageItemLinksOutput {
 }
 
 // ============================================================================
-// Data Sources MCP Tool Schemas (enabled when `[sources] enabled = true`)
+// Unified External Sources MCP Tool Schemas (enabled when `[sources] enabled = true`)
 // ============================================================================
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ListSourcesInput {}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ImportedEmailSummary {
-    pub id: Uuid,
-    pub title: String,
-    pub space: String,
-    pub updated_at: DateTime<Utc>,
-    pub link_count: i64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SourceSummaryOutput {
-    pub id: Uuid,
-    pub kind: String,
-    pub name: String,
-    pub host: String,
-    pub port: u16,
-    pub tls_mode: String,
-    pub username: String,
-    pub folders: Vec<String>,
-    pub default_tags: Vec<String>,
-    pub sender_rules_text: String,
-    pub only_matching_rules: bool,
-    pub save_attachments: bool,
-    pub max_initial_messages: u32,
-    pub poll_interval_secs: u64,
-    pub sync_mode: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub include_tags: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub save_pdf: Option<bool>,
-    pub enabled: bool,
-    pub last_sync_at: Option<String>,
-    pub last_success_at: Option<String>,
-    pub next_sync_at: Option<String>,
-    pub last_sync_count: i32,
-    pub consecutive_errors: i16,
-    pub last_error: Option<String>,
-    pub imported_count: i64,
-    pub recent_imported: Vec<ImportedEmailSummary>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ListSourcesOutput {
-    pub target_space: String,
-    pub console_url: String,
-    pub sources: Vec<SourceSummaryOutput>,
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CreateSourceSetupLinkInput {
-    /// Optional existing source UUID to pre-fill for editing (must belong to the calling user).
-    #[serde(default)]
+pub struct SearchSourcesInput {
+    /// Omit to search all enabled sources.
     pub source_id: Option<String>,
-    /// Connector kind: `"imap"` (default) or `"paperless"`.
-    #[serde(default)]
+    /// `imap` or `paperless`.
     pub kind: Option<String>,
-    /// Human-friendly source name (e.g. "Personal Gmail" or "Home Paperless").
-    #[serde(default)]
-    pub name: Option<String>,
-    /// Paperless-ngx server URL (e.g. "https://paperless.example.com"). Only for `kind = "paperless"`.
-    #[serde(default)]
-    pub base_url: Option<String>,
-    /// Optional Paperless-ngx tag filter (only show documents matching any of these tags).
-    #[serde(default)]
-    pub include_tags: Option<Vec<String>>,
-    /// Whether to save an inline PDF copy into `vault.files` by default for Paperless imports (default false: zero-copy `paperless:doc/<id>` reference).
-    #[serde(default)]
-    pub save_pdf: Option<bool>,
-    /// IMAP hostname (e.g. "imap.gmail.com", "imap.fastmail.com", "imap.mail.me.com").
-    #[serde(default)]
-    pub host: Option<String>,
-    /// IMAP port (1..=65535; default 993 for implicit TLS, 143 for STARTTLS).
-    #[serde(default)]
-    pub port: Option<u16>,
-    /// TLS mode: "implicit" (default) or "starttls".
-    #[serde(default)]
-    pub tls_mode: Option<String>,
-    /// IMAP login username or email address (never ask for or pass passwords here).
-    #[serde(default)]
-    pub username: Option<String>,
-    /// IMAP folders to monitor (e.g. ["INBOX", "School"]).
-    #[serde(default)]
-    pub folders: Option<Vec<String>>,
-    /// Default lowercase tags applied to imported items (e.g. ["email", "personal"]).
-    #[serde(default)]
-    pub default_tags: Option<Vec<String>>,
-    /// Optional sender/subject tagging rules, one per line (`from_contains[|subject]=tag1,tag2`).
-    #[serde(default)]
-    pub sender_rules_text: Option<String>,
-    /// When true, only import emails matching at least one rule in `sender_rules_text`.
-    #[serde(default)]
-    pub only_matching_rules: Option<bool>,
-    /// Whether to save safe PDF & image attachments into vault.files (default true).
-    #[serde(default)]
-    pub save_attachments: Option<bool>,
-    /// Maximum messages imported on initial sync of a new folder.
-    #[serde(default)]
-    pub max_initial_messages: Option<u32>,
-    /// Background sync interval in seconds (60..=86400).
-    #[serde(default)]
-    pub poll_interval_secs: Option<u64>,
-    /// Sync mode: `"manual"` (default - on-demand search/read/import only, no background polling) or `"auto"` (periodic background sync).
-    #[serde(default)]
-    pub sync_mode: Option<String>,
-    /// Whether this source is enabled (default true).
-    #[serde(default)]
-    pub enabled: Option<bool>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct CreateSourceSetupLinkOutput {
-    pub url: String,
-    pub expires_at: String,
-    pub mode: &'static str,
-    pub instructions: String,
-}
-
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SyncSourceInput {
-    /// UUID of an `auto`-mode connected source to sync (from `list_sources`). Refuses `manual` (on-demand) sources.
-    pub source_id: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SyncSourceOutput {
-    pub source_id: Uuid,
-    pub source_name: String,
-    pub target_space: String,
-    pub fetched_messages: u32,
-    pub imported_items: u32,
-    pub attached_files: u32,
-    pub skipped_filtered: u32,
-    pub skipped_oversized: u32,
-}
-
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SearchEmailsInput {
-    /// Optional UUID of a specific email source to search (from `list_sources`). Omit to search across ALL connected enabled mailboxes concurrently.
-    #[serde(default)]
-    pub source_id: Option<String>,
-    /// Optional IMAP folder to search (defaults to each source's configured primary folder, typically `"INBOX"`).
-    #[serde(default)]
-    pub folder: Option<String>,
-    /// Search term across message headers and body (`IMAP TEXT`; max 500 chars).
-    #[serde(default)]
     pub query: Option<String>,
-    /// Filter by sender address or display name (`IMAP FROM`; max 254 chars).
-    #[serde(default)]
+    /// IMAP only.
+    pub folder: Option<String>,
+    /// IMAP sender filter.
     pub from: Option<String>,
-    /// Filter by subject substring (`IMAP SUBJECT`; max 300 chars).
-    #[serde(default)]
-    pub subject: Option<String>,
-    /// Return messages on or after this date (`YYYY-MM-DD`, inclusive; `IMAP SINCE`).
-    #[serde(default)]
+    /// IMAP `YYYY-MM-DD` (inclusive).
     pub since: Option<String>,
-    /// Return messages before this date (`YYYY-MM-DD`, exclusive; `IMAP BEFORE`).
-    #[serde(default)]
+    /// IMAP `YYYY-MM-DD` (exclusive).
     pub before: Option<String>,
-    /// Only return unread messages (`IMAP UNSEEN`; default false).
-    #[serde(default)]
-    pub unseen_only: Option<bool>,
-    /// Filter returned messages by import status: `"new"`, `"imported"`, `"archived"`, `"dismissed"`, or `"all"` (default `"all"`).
-    #[serde(default)]
+    /// `new`, `imported`, `archived`, `dismissed`, `all`.
     pub status: Option<String>,
-    /// Maximum newest matching messages to return (1..=30, default 15).
-    #[serde(default)]
+    /// 1..=30 (default 15).
     pub limit: Option<u32>,
 }
 
@@ -1078,40 +926,73 @@ pub struct EmailSearchThreadMember {
 }
 
 #[derive(Debug, Serialize)]
-pub struct EmailSearchHit {
+pub struct SourceSearchHit {
     pub source_id: Uuid,
     pub source_name: String,
-    pub folder: String,
-    pub uidvalidity: u32,
-    pub uid: u32,
-    pub from: String,
-    pub subject: String,
+    pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub date: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
-    pub size_bytes: u32,
-    pub unseen: bool,
-    pub has_attachments: bool,
+    pub external_key: Option<String>,
     pub import_status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_item_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    // IMAP fields
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uidvalidity: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_attachments: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
-    pub thread_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_count: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub thread_participants: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub thread_messages: Vec<EmailSearchThreadMember>,
+    // Paperless fields
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correspondent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paperless_tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_file_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_serial_number: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct SearchEmailSourceStatus {
+pub struct SearchSourceStatus {
     pub source_id: Uuid,
     pub source_name: String,
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub folder: String,
+    #[serde(skip_serializing_if = "is_zero_u32")]
     pub uidvalidity: u32,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1121,7 +1002,7 @@ pub struct SearchEmailSourceStatus {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SearchEmailsOutput {
+pub struct SearchSourcesOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1133,23 +1014,23 @@ pub struct SearchEmailsOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_matches: Option<usize>,
     pub returned: usize,
-    pub sources: Vec<SearchEmailSourceStatus>,
-    pub messages: Vec<EmailSearchHit>,
+    pub sources: Vec<SearchSourceStatus>,
+    pub items: Vec<SourceSearchHit>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetEmailInput {
-    /// UUID of the connected email source (from `list_sources`).
+pub struct GetSourceItemInput {
     pub source_id: String,
-    /// IMAP folder containing the message (e.g. `"INBOX"`).
-    pub folder: String,
-    /// IMAP message UID returned by `search_emails`.
-    pub uid: u32,
-    /// Mailbox `uidvalidity` returned by `search_emails` (guards against UID reassignment).
-    pub uidvalidity: u32,
-    /// Maximum body characters to return (200..=40000, default 12000).
-    #[serde(default)]
+    /// Paperless only.
+    pub document_id: Option<u64>,
+    /// IMAP only.
+    pub folder: Option<String>,
+    /// IMAP only.
+    pub uid: Option<u32>,
+    /// IMAP only.
+    pub uidvalidity: Option<u32>,
+    /// 100..=40000 (default 8000).
     pub max_body_chars: Option<u32>,
 }
 
@@ -1162,77 +1043,193 @@ pub struct EmailAttachmentSummary {
 }
 
 #[derive(Debug, Serialize)]
-pub struct GetEmailOutput {
+pub struct GetSourceItemOutput {
     pub source_id: Uuid,
     pub source_name: String,
-    pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
-    pub from: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub to: Option<String>,
-    pub subject: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub date: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
+    pub kind: &'static str,
     pub external_key: String,
     pub body: String,
     pub body_total_chars: usize,
     pub body_truncated: bool,
-    pub attachments: Vec<EmailAttachmentSummary>,
     pub import_status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_item_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_space: Option<String>,
+    // IMAP fields
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uidvalidity: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<EmailAttachmentSummary>>,
+    // Paperless fields
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correspondent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_serial_number: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_file_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_save_pdf: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ImportEmailInput {
-    /// UUID of the connected email source (from `list_sources`).
-    pub source_id: String,
-    /// IMAP folder containing the message (e.g. `"INBOX"`).
+#[schemars(inline)]
+pub struct ImportThreadMessageInput {
     pub folder: String,
-    /// IMAP message UID returned by `search_emails`.
     pub uid: u32,
-    /// Mailbox `uidvalidity` returned by `search_emails` (guards against UID reassignment).
     pub uidvalidity: u32,
-    /// Target space or active circle (defaults to your personal space if omitted).
-    #[serde(default)]
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportSourceItemInput {
+    pub source_id: String,
+    /// Paperless only.
+    pub document_id: Option<u64>,
+    /// Single IMAP email.
+    pub folder: Option<String>,
+    pub uid: Option<u32>,
+    pub uidvalidity: Option<u32>,
+    /// IMAP thread as one item.
+    pub thread_messages: Option<Vec<ImportThreadMessageInput>>,
     pub space: Option<String>,
-    /// Optional title override for the imported item (defaults to the email subject; max 300 chars).
-    #[serde(default)]
     pub title: Option<String>,
-    /// Optional extra lowercase tags merged with `email` and source defaults (max 50).
-    #[serde(default)]
     pub tags: Option<Vec<String>>,
-    /// Whether to save safe PDF & image attachments into `vault.files` (default true).
-    #[serde(default)]
+    /// Save attachments/PDF.
     pub save_attachments: Option<bool>,
-    /// Optional existing item UUID to link this email to via `context.item_links` (`from_id = imported_item`, `to_id = link_to_id`).
-    #[serde(default)]
+    /// Optional target item to link.
     pub link_to_id: Option<String>,
-    /// Optional link relation slug when `link_to_id` is set (default `"related_to"`; canonical: `part_of`, `evidence_for`, `supersedes`, `related_to`).
-    #[serde(default)]
     pub link_relation: Option<String>,
-    /// Optional short note on the created link when `link_to_id` is set (max 500 chars).
-    #[serde(default)]
     pub link_note: Option<String>,
-    /// Short audit reason recorded in `context.audit_log` (1..=200 chars).
     pub reason: String,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ImportEmailOutput {
+pub struct ImportSourceItemOutput {
+    pub kind: &'static str,
     pub outcome: &'static str,
     pub item_id: Uuid,
     pub space: String,
     pub title: String,
     pub external_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf_saved: Option<bool>,
     pub attachments_saved: u32,
     pub link_added: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messages_imported: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum ManageSourceAction {
+    SetupLink,
+    Sync,
+    Update,
+    Dismiss,
+    Undismiss,
+}
+
+impl ManageSourceAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SetupLink => "setup_link",
+            Self::Sync => "sync",
+            Self::Update => "update",
+            Self::Dismiss => "dismiss",
+            Self::Undismiss => "undismiss",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSourceInput {
+    pub action: ManageSourceAction,
+    /// Optional for `setup_link`; required otherwise.
+    pub source_id: Option<String>,
+    /// `imap` or `paperless` (`setup_link`).
+    pub kind: Option<String>,
+    pub name: Option<String>,
+    /// IMAP host or Paperless URL (`setup_link`; no secrets).
+    pub host_or_url: Option<String>,
+    /// IMAP login (`setup_link`; never passwords).
+    pub username: Option<String>,
+    /// `manual` or `auto` (`setup_link`/`update`).
+    pub sync_mode: Option<String>,
+    pub enabled: Option<bool>,
+    /// Feed item key (`dismiss`/`undismiss`).
+    pub external_key: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManageSourceSetupLinkOutput {
+    pub action: &'static str,
+    pub url: String,
+    pub expires_at: String,
+    pub mode: &'static str,
+    pub instructions: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManageSourceSyncOutput {
+    pub action: &'static str,
+    pub source_id: Uuid,
+    pub source_name: String,
+    pub target_space: String,
+    pub fetched_messages: u32,
+    pub imported_items: u32,
+    pub attached_files: u32,
+    pub skipped_filtered: u32,
+    pub skipped_oversized: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManageSourceUpdateOutput {
+    pub action: &'static str,
+    pub source_id: Uuid,
+    pub kind: &'static str,
+    pub name: String,
+    pub sync_mode: &'static str,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManageSourceTriageOutput {
+    pub action: &'static str,
+    pub source_id: Uuid,
+    pub external_key: String,
+    pub import_status: &'static str,
 }
 
 // ============================================================================
@@ -1713,24 +1710,21 @@ mod tests {
             serde_json::to_value(schema_for!(SearchItemsInput))?,
             serde_json::to_value(schema_for!(GetItemInput))?,
             serde_json::to_value(schema_for!(SaveItemInput))?,
-            serde_json::to_value(schema_for!(MoveItemSpaceInput))?,
-            serde_json::to_value(schema_for!(ArchiveItemInput))?,
-            serde_json::to_value(schema_for!(RestoreItemInput))?,
+            serde_json::to_value(schema_for!(ManageItemInput))?,
             serde_json::to_value(schema_for!(GetFileInput))?,
             serde_json::to_value(schema_for!(CreateUploadLinkInput))?,
             serde_json::to_value(schema_for!(UploadFileInput))?,
             serde_json::to_value(schema_for!(GetSecretInput))?,
             serde_json::to_value(schema_for!(SetSecretInput))?,
-            serde_json::to_value(schema_for!(ListSourcesInput))?,
-            serde_json::to_value(schema_for!(CreateSourceSetupLinkInput))?,
-            serde_json::to_value(schema_for!(SyncSourceInput))?,
-            serde_json::to_value(schema_for!(SearchEmailsInput))?,
-            serde_json::to_value(schema_for!(GetEmailInput))?,
-            serde_json::to_value(schema_for!(ImportEmailInput))?,
+            serde_json::to_value(schema_for!(SearchSourcesInput))?,
+            serde_json::to_value(schema_for!(GetSourceItemInput))?,
+            serde_json::to_value(schema_for!(ImportSourceItemInput))?,
+            serde_json::to_value(schema_for!(ManageSourceInput))?,
             serde_json::to_value(schema_for!(ManageCircleInput))?,
             serde_json::to_value(schema_for!(ManageItemAccessInput))?,
             serde_json::to_value(schema_for!(ManageItemLinksInput))?,
         ];
+        assert_eq!(schemas.len(), 17);
 
         for schema in &schemas {
             assert_eq!(schema.get("type").and_then(|v| v.as_str()), Some("object"));
@@ -1958,28 +1952,31 @@ mod tests {
     }
 
     #[test]
-    fn email_tool_inputs_reject_unknown_fields_and_control_chars() -> anyhow::Result<()> {
-        let search: SearchEmailsInput = serde_json::from_value(serde_json::json!({
+    fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyhow::Result<()> {
+        let search: SearchSourcesInput = serde_json::from_value(serde_json::json!({
             "source_id": "00000000-0000-0000-0000-000000000001",
+            "kind": "imap",
             "folder": "INBOX",
             "query": "invoice",
             "from": "billing@example.com",
             "since": "2026-01-01",
             "before": "2026-12-31",
-            "unseen_only": true,
             "status": "new",
             "limit": 10
         }))?;
         assert_eq!(search.limit, Some(10));
         assert_eq!(search.status.as_deref(), Some("new"));
+        assert_eq!(search.kind.as_deref(), Some("imap"));
 
-        // Unified cross-mailbox search omits `source_id`
-        let unified_search: SearchEmailsInput = serde_json::from_value(serde_json::json!({
+        // Unified cross-source search omits `source_id`
+        let unified_search: SearchSourcesInput = serde_json::from_value(serde_json::json!({
+            "kind": "paperless",
+            "query": "passport",
             "status": "new",
             "limit": 15
         }))?;
         assert!(unified_search.source_id.is_none());
-        assert_eq!(unified_search.status.as_deref(), Some("new"));
+        assert_eq!(unified_search.kind.as_deref(), Some("paperless"));
 
         assert_eq!(parse_email_status_filter(None)?, None);
         assert_eq!(parse_email_status_filter(Some("all"))?, None);
@@ -2004,54 +2001,79 @@ mod tests {
             Err(err) if err.mcp_error_payload().error.code == McpErrorCode::InvalidInput
         ));
         assert!(
-            serde_json::from_value::<SearchEmailsInput>(serde_json::json!({
+            serde_json::from_value::<SearchSourcesInput>(serde_json::json!({
                 "source_id": "00000000-0000-0000-0000-000000000001",
                 "extra": true
             }))
             .is_err()
         );
 
-        let get: GetEmailInput = serde_json::from_value(serde_json::json!({
+        let get_imap: GetSourceItemInput = serde_json::from_value(serde_json::json!({
             "source_id": "00000000-0000-0000-0000-000000000001",
             "folder": "INBOX",
             "uid": 42,
             "uidvalidity": 1001,
             "max_body_chars": 8000
         }))?;
-        assert_eq!(get.uid, 42);
+        assert_eq!(get_imap.uid, Some(42));
+        let get_pl: GetSourceItemInput = serde_json::from_value(serde_json::json!({
+            "source_id": "00000000-0000-0000-0000-000000000001",
+            "document_id": 77
+        }))?;
+        assert_eq!(get_pl.document_id, Some(77));
         assert!(
-            serde_json::from_value::<GetEmailInput>(serde_json::json!({
+            serde_json::from_value::<GetSourceItemInput>(serde_json::json!({
                 "source_id": "00000000-0000-0000-0000-000000000001",
-                "folder": "INBOX",
-                "uid": 42,
-                "uidvalidity": 1001,
+                "document_id": 77,
                 "unknown": 1
             }))
             .is_err()
         );
 
-        let imp: ImportEmailInput = serde_json::from_value(serde_json::json!({
+        let imp_thread: ImportSourceItemInput = serde_json::from_value(serde_json::json!({
             "source_id": "00000000-0000-0000-0000-000000000001",
-            "folder": "INBOX",
-            "uid": 42,
-            "uidvalidity": 1001,
+            "thread_messages": [
+                { "folder": "INBOX", "uid": 10, "uidvalidity": 1001 },
+                { "folder": "INBOX", "uid": 11, "uidvalidity": 1001 }
+            ],
             "space": "home",
             "tags": ["tax", "2026"],
             "save_attachments": true,
             "link_to_id": "00000000-0000-0000-0000-000000000002",
             "link_relation": "evidence_for",
             "link_note": "Exhibit B",
-            "reason": "import tax receipt"
+            "reason": "import tax receipt thread"
         }))?;
-        assert_eq!(imp.link_relation.as_deref(), Some("evidence_for"));
+        assert_eq!(imp_thread.thread_messages.as_ref().map(Vec::len), Some(2));
+        assert_eq!(imp_thread.link_relation.as_deref(), Some("evidence_for"));
         assert!(
-            serde_json::from_value::<ImportEmailInput>(serde_json::json!({
+            serde_json::from_value::<ImportSourceItemInput>(serde_json::json!({
                 "source_id": "00000000-0000-0000-0000-000000000001",
-                "folder": "INBOX",
-                "uid": 42,
-                "uidvalidity": 1001,
+                "document_id": 42,
                 "reason": "test",
                 "bogus": "nope"
+            }))
+            .is_err()
+        );
+
+        let ms_setup: ManageSourceInput = serde_json::from_value(serde_json::json!({
+            "action": "setup_link",
+            "kind": "paperless",
+            "name": "Home Paperless",
+            "host_or_url": "https://paperless.example.com"
+        }))?;
+        assert_eq!(ms_setup.action, ManageSourceAction::SetupLink);
+        let ms_dismiss: ManageSourceInput = serde_json::from_value(serde_json::json!({
+            "action": "dismiss",
+            "source_id": "00000000-0000-0000-0000-000000000001",
+            "external_key": "paperless:00000000000000000000000000000001:42"
+        }))?;
+        assert_eq!(ms_dismiss.action, ManageSourceAction::Dismiss);
+        assert!(
+            serde_json::from_value::<ManageSourceInput>(serde_json::json!({
+                "action": "sync",
+                "source_id": "00000000-0000-0000-0000-000000000001",
+                "password": "never"
             }))
             .is_err()
         );
@@ -2064,32 +2086,42 @@ mod tests {
     }
 
     #[test]
-    fn bulk_archive_and_restore_item_inputs_reject_unknown_fields() -> anyhow::Result<()> {
-        let bulk: ArchiveItemInput = serde_json::from_value(serde_json::json!({
+    fn manage_item_input_accepts_all_actions_and_rejects_unknown_fields() -> anyhow::Result<()> {
+        let bulk: ManageItemInput = serde_json::from_value(serde_json::json!({
+            "action": "archive",
             "ids": [
                 "00000000-0000-0000-0000-000000000001",
                 "00000000-0000-0000-0000-000000000002"
             ],
             "reason": "clean up duplicates"
         }))?;
+        assert_eq!(bulk.action, ManageItemAction::Archive);
         assert_eq!(bulk.ids.as_ref().map(Vec::len), Some(2));
         assert!(bulk.id.is_none());
 
-        let restore_item: RestoreItemInput = serde_json::from_value(serde_json::json!({
+        let restore_item: ManageItemInput = serde_json::from_value(serde_json::json!({
+            "action": "restore",
             "id": "00000000-0000-0000-0000-000000000001",
             "expected_version": 3,
             "reason": "restore mistakenly archived note"
         }))?;
+        assert_eq!(restore_item.action, ManageItemAction::Restore);
         assert_eq!(restore_item.expected_version, Some(3));
 
-        let restore_file: RestoreItemInput = serde_json::from_value(serde_json::json!({
-            "file_id": "00000000-0000-0000-0000-000000000009",
-            "reason": "restore scan"
+        let move_space: ManageItemInput = serde_json::from_value(serde_json::json!({
+            "action": "move_space",
+            "id": "00000000-0000-0000-0000-000000000001",
+            "expected_version": 2,
+            "target_space": "family",
+            "confirm_share_secret": true,
+            "reason": "promote to family"
         }))?;
-        assert!(restore_file.file_id.is_some());
+        assert_eq!(move_space.action, ManageItemAction::MoveSpace);
+        assert_eq!(move_space.target_space.as_deref(), Some("family"));
 
         assert!(
-            serde_json::from_value::<RestoreItemInput>(serde_json::json!({
+            serde_json::from_value::<ManageItemInput>(serde_json::json!({
+                "action": "restore",
                 "id": "00000000-0000-0000-0000-000000000001",
                 "expected_version": 1,
                 "reason": "test",
@@ -2101,41 +2133,54 @@ mod tests {
     }
 
     #[test]
-    fn email_search_hit_serializes_standalone_and_threaded_chains() -> anyhow::Result<()> {
+    fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow::Result<()> {
         let src_id = Uuid::now_v7();
-        let standalone = EmailSearchHit {
+        let standalone = SourceSearchHit {
             source_id: src_id,
             source_name: "Gmail".to_string(),
-            folder: "INBOX".to_string(),
-            uidvalidity: 9001,
-            uid: 10,
-            from: "Alice <alice@example.com>".to_string(),
-            subject: "Standalone".to_string(),
-            date: Some("2026-12-12T10:00:00Z".to_string()),
-            message_id: Some("m1@example.com".to_string()),
-            size_bytes: 512,
-            unseen: true,
-            has_attachments: false,
+            kind: "imap",
+            external_key: Some(format!(
+                "email:{}:000000000000000000000001",
+                src_id.simple()
+            )),
             import_status: "new",
             existing_item_id: None,
             existing_space: None,
+            date: Some("2026-12-12T10:00:00Z".to_string()),
+            folder: Some("INBOX".to_string()),
+            uidvalidity: Some(9001),
+            uid: Some(10),
+            from: Some("Alice <alice@example.com>".to_string()),
+            subject: Some("Standalone".to_string()),
+            message_id: Some("m1@example.com".to_string()),
+            size_bytes: Some(512),
+            unseen: Some(true),
+            has_attachments: Some(false),
             thread_id: None,
-            thread_count: 1,
+            thread_count: Some(1),
             thread_participants: Vec::new(),
             thread_messages: Vec::new(),
+            document_id: None,
+            title: None,
+            correspondent: None,
+            document_type: None,
+            paperless_tags: None,
+            original_file_name: None,
+            external_uri: None,
+            archive_serial_number: None,
         };
         let standalone_json = serde_json::to_value(&standalone)?;
+        assert_eq!(standalone_json["kind"], "imap");
         assert_eq!(standalone_json["thread_count"], 1);
         assert!(standalone_json.get("thread_id").is_none());
-        assert!(standalone_json.get("thread_participants").is_none());
-        assert!(standalone_json.get("thread_messages").is_none());
+        assert!(standalone_json.get("document_id").is_none());
 
-        let chain = EmailSearchHit {
+        let chain = SourceSearchHit {
             thread_id: Some(format!(
                 "thread:{}:0123456789abcdef01234567",
                 src_id.simple()
             )),
-            thread_count: 2,
+            thread_count: Some(2),
             thread_participants: vec!["Dr. Elena Rossi".to_string(), "Yuri".to_string()],
             thread_messages: vec![
                 EmailSearchThreadMember {
@@ -2177,10 +2222,6 @@ mod tests {
         };
         let chain_json = serde_json::to_value(&chain)?;
         assert_eq!(chain_json["thread_count"], 2);
-        assert_eq!(
-            chain_json["thread_participants"].as_array().map(Vec::len),
-            Some(2)
-        );
         assert_eq!(
             chain_json["thread_messages"].as_array().map(Vec::len),
             Some(2)

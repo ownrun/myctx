@@ -27,7 +27,9 @@ use lifecontext_mcp::sources::store::list_due_sources;
 use lifecontext_mcp::sources::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
     ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig, ImapTransport,
-    SourceCipher, SourceDraftStore, SourceSyncEngine, SourcesState,
+    PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
+    PaperlessDownloadedPdf, PaperlessListResult, PaperlessSourceConfig, PaperlessTestResult,
+    PaperlessTransport, SourceCipher, SourceDraftStore, SourceSyncEngine, SourcesState,
 };
 use lifecontext_mcp::types::{BlobStore, BoxFuture, CapabilityStore, parse_blob_sha256_uri};
 use reqwest::Client;
@@ -222,38 +224,189 @@ impl ImapTransport for MockImapTransport {
                     "IMAP mailbox UIDVALIDITY changed (expected {expected_uidvalidity}, server {server_uidvalidity}). Re-run search_emails."
                 )));
             }
-            if uid != 202 {
-                return Err(AppError::NotFound(format!("Message UID {uid} not found.")));
+            if uid == 202 {
+                let raw = concat!(
+                    "From: USCIS <no-reply@uscis.dhs.gov>\r\n",
+                    "To: Alice <alice@gmail.com>\r\n",
+                    "Subject: I-485 Receipt Notice\r\n",
+                    "Date: Sat, 12 Dec 2026 10:15:00 +0000\r\n",
+                    "Message-ID: <uscis-receipt-202@uscis.dhs.gov>\r\n",
+                    "MIME-Version: 1.0\r\n",
+                    "Content-Type: multipart/mixed; boundary=\"USCISBOUND\"\r\n",
+                    "\r\n",
+                    "--USCISBOUND\r\n",
+                    "Content-Type: text/plain; charset=utf-8\r\n",
+                    "\r\n",
+                    "Your Form I-485 receipt notice is attached.\r\n",
+                    "--USCISBOUND\r\n",
+                    "Content-Type: application/pdf; name=\"receipt-i485.pdf\"\r\n",
+                    "Content-Disposition: attachment; filename=\"receipt-i485.pdf\"\r\n",
+                    "Content-Transfer-Encoding: base64\r\n",
+                    "\r\n",
+                    "JVBERi0xLjQKJSBlMmUgdXNjaXMgcmVjZWlwdAolJUVPRgo=\r\n",
+                    "--USCISBOUND--\r\n"
+                );
+                let raw_bytes = raw.as_bytes().to_vec();
+                let size_bytes = raw_bytes.len();
+                return Ok(FetchedSingleMessage {
+                    folder: folder.to_string(),
+                    uid: 202,
+                    uidvalidity: server_uidvalidity,
+                    size_bytes,
+                    raw_rfc822: raw_bytes,
+                });
             }
-            let raw = concat!(
-                "From: USCIS <no-reply@uscis.dhs.gov>\r\n",
-                "To: Alice <alice@gmail.com>\r\n",
-                "Subject: I-485 Receipt Notice\r\n",
-                "Date: Sat, 12 Dec 2026 10:15:00 +0000\r\n",
-                "Message-ID: <uscis-receipt-202@uscis.dhs.gov>\r\n",
-                "MIME-Version: 1.0\r\n",
-                "Content-Type: multipart/mixed; boundary=\"USCISBOUND\"\r\n",
-                "\r\n",
-                "--USCISBOUND\r\n",
-                "Content-Type: text/plain; charset=utf-8\r\n",
-                "\r\n",
-                "Your Form I-485 receipt notice is attached.\r\n",
-                "--USCISBOUND\r\n",
-                "Content-Type: application/pdf; name=\"receipt-i485.pdf\"\r\n",
-                "Content-Disposition: attachment; filename=\"receipt-i485.pdf\"\r\n",
-                "Content-Transfer-Encoding: base64\r\n",
-                "\r\n",
-                "JVBERi0xLjQKJSBlMmUgdXNjaXMgcmVjZWlwdAolJUVPRgo=\r\n",
-                "--USCISBOUND--\r\n"
-            );
-            let raw_bytes = raw.as_bytes().to_vec();
-            let size_bytes = raw_bytes.len();
-            Ok(FetchedSingleMessage {
-                folder: folder.to_string(),
-                uid: 202,
-                uidvalidity: server_uidvalidity,
-                size_bytes,
-                raw_rfc822: raw_bytes,
+            if uid == 203 {
+                let raw = concat!(
+                    "From: Alice <alice@gmail.com>\r\n",
+                    "To: USCIS <no-reply@uscis.dhs.gov>\r\n",
+                    "Subject: Re: I-485 Receipt Notice\r\n",
+                    "Date: Sat, 12 Dec 2026 12:00:00 +0000\r\n",
+                    "Message-ID: <uscis-receipt-203@alice.example>\r\n",
+                    "In-Reply-To: <uscis-receipt-202@uscis.dhs.gov>\r\n",
+                    "References: <uscis-receipt-202@uscis.dhs.gov>\r\n",
+                    "Content-Type: text/plain; charset=utf-8\r\n",
+                    "\r\n",
+                    "Confirming receipt saved to family records.\r\n"
+                );
+                let raw_bytes = raw.as_bytes().to_vec();
+                let size_bytes = raw_bytes.len();
+                return Ok(FetchedSingleMessage {
+                    folder: folder.to_string(),
+                    uid: 203,
+                    uidvalidity: server_uidvalidity,
+                    size_bytes,
+                    raw_rfc822: raw_bytes,
+                });
+            }
+            Err(AppError::NotFound(format!("Message UID {uid} not found.")))
+        })
+    }
+}
+
+struct MockPaperlessTransport;
+
+impl PaperlessTransport for MockPaperlessTransport {
+    fn test_connection<'a>(
+        &'a self,
+        _cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        _allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessTestResult, AppError>> {
+        Box::pin(async move {
+            if creds.api_token != "pl-test-token-secret" {
+                return Err(AppError::Unauthorized(
+                    "Invalid Paperless API token.".to_string(),
+                ));
+            }
+            Ok(PaperlessTestResult {
+                document_count: 1,
+                tags: vec!["housing".to_string(), "lease".to_string()],
+            })
+        })
+    }
+
+    fn list_documents<'a>(
+        &'a self,
+        _cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        query: Option<&'a str>,
+        limit: usize,
+        _allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessListResult, AppError>> {
+        Box::pin(async move {
+            if creds.api_token != "pl-test-token-secret" {
+                return Err(AppError::Unauthorized(
+                    "Invalid Paperless API token.".to_string(),
+                ));
+            }
+            let title = "2026 Lease Agreement";
+            let matches = query.is_none_or(|q| {
+                let ql = q.to_ascii_lowercase();
+                title.to_ascii_lowercase().contains(&ql)
+                    || "oakwood realty".contains(&ql)
+                    || "lease".contains(&ql)
+            });
+            let mut documents = Vec::new();
+            if matches && limit > 0 {
+                documents.push(PaperlessDocumentSummary {
+                    doc_id: 418,
+                    title: title.to_string(),
+                    correspondent: Some("Oakwood Realty".to_string()),
+                    document_type: Some("Contract".to_string()),
+                    tags: vec!["housing".to_string(), "lease".to_string()],
+                    created: chrono::DateTime::parse_from_rfc3339("2026-12-10T09:00:00Z")
+                        .ok()
+                        .map(|d| d.with_timezone(&chrono::Utc)),
+                    archive_serial_number: Some(42),
+                    original_file_name: Some("lease-2026.pdf".to_string()),
+                });
+            }
+            let total_count = documents.len() as u64;
+            Ok(PaperlessListResult {
+                total_count,
+                has_more: false,
+                documents,
+            })
+        })
+    }
+
+    fn get_document<'a>(
+        &'a self,
+        _cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        doc_id: u64,
+        _allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, AppError>> {
+        Box::pin(async move {
+            if creds.api_token != "pl-test-token-secret" {
+                return Err(AppError::Unauthorized(
+                    "Invalid Paperless API token.".to_string(),
+                ));
+            }
+            if doc_id != 418 {
+                return Err(AppError::NotFound(format!(
+                    "Paperless document {doc_id} not found."
+                )));
+            }
+            Ok(PaperlessDocumentDetail {
+                doc_id: 418,
+                title: "2026 Lease Agreement".to_string(),
+                content: "Signed 2026 lease agreement for 123 Main St. Monthly rent $2,500."
+                    .to_string(),
+                correspondent: Some("Oakwood Realty".to_string()),
+                document_type: Some("Contract".to_string()),
+                tags: vec!["housing".to_string(), "lease".to_string()],
+                created: chrono::DateTime::parse_from_rfc3339("2026-12-10T09:00:00Z")
+                    .ok()
+                    .map(|d| d.with_timezone(&chrono::Utc)),
+                archive_serial_number: Some(42),
+                original_file_name: Some("lease-2026.pdf".to_string()),
+            })
+        })
+    }
+
+    fn download_document_pdf<'a>(
+        &'a self,
+        _cfg: &'a PaperlessSourceConfig,
+        creds: &'a PaperlessCredentials,
+        doc_id: u64,
+        _allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, AppError>> {
+        Box::pin(async move {
+            if creds.api_token != "pl-test-token-secret" {
+                return Err(AppError::Unauthorized(
+                    "Invalid Paperless API token.".to_string(),
+                ));
+            }
+            if doc_id != 418 {
+                return Err(AppError::NotFound(format!(
+                    "Paperless document {doc_id} not found."
+                )));
+            }
+            Ok(PaperlessDownloadedPdf {
+                filename: "lease-2026.pdf".to_string(),
+                bytes: b"%PDF-1.4\n%mock-paperless-lease-418\n%%EOF\n".to_vec(),
             })
         })
     }
@@ -760,12 +913,13 @@ max_initial_messages = 25
                 .parse_sources_key()?
                 .context("expected sources encryption key")?,
         )?);
-        let sync_engine = Arc::new(SourceSyncEngine::with_transport(
+        let sync_engine = Arc::new(SourceSyncEngine::with_transports(
             config.clone(),
             pools.clone(),
             blobs.clone(),
             cipher,
             Arc::new(MockImapTransport),
+            Arc::new(MockPaperlessTransport),
         ));
         let sources_state = Arc::new(SourcesState {
             config: config.clone(),
@@ -1550,29 +1704,37 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
         .context("missing tools array in tools/list response")?;
     assert_eq!(
         tools.len(),
-        21,
-        "expected 21 MCP tools with allow_secrets, circles/ACL, upload_file, item_links, restore_item, and on-demand email sources enabled"
+        17,
+        "expected 17 unified MCP tools with allow_secrets and sources enabled"
+    );
+    let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
+    assert!(
+        tools_json_bytes < 18_000,
+        "tools/list payload must stay < 18,000 bytes (actual: {tools_json_bytes})"
     );
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(tool_names.contains(&"get_secret"));
     assert!(tool_names.contains(&"set_secret"));
     assert!(tool_names.contains(&"upload_file"));
-    assert!(tool_names.contains(&"restore_item"));
+    assert!(tool_names.contains(&"manage_item"));
     assert!(tool_names.contains(&"manage_circle"));
     assert!(tool_names.contains(&"manage_item_access"));
     assert!(tool_names.contains(&"manage_item_links"));
-    assert!(tool_names.contains(&"list_sources"));
-    assert!(tool_names.contains(&"create_source_setup_link"));
-    assert!(tool_names.contains(&"sync_source"));
-    assert!(tool_names.contains(&"search_emails"));
-    assert!(tool_names.contains(&"get_email"));
-    assert!(tool_names.contains(&"import_email"));
+    assert!(tool_names.contains(&"search_sources"));
+    assert!(tool_names.contains(&"get_source_item"));
+    assert!(tool_names.contains(&"import_source_item"));
+    assert!(tool_names.contains(&"manage_source"));
 
-    // 3.1 orient
+    // 3.1 orient (includes `sources` + `sources_console_url` when sources are enabled)
     let (is_err, orient_out, _) = env.call_tool(&alice_jwt, "orient", json!({})).await?;
     assert!(!is_err);
     assert_eq!(orient_out["db_user"], env.alice_role);
     assert_eq!(orient_out["can_access_vault"], true);
+    assert_eq!(
+        orient_out["sources_console_url"],
+        format!("{}/?tab=sources", env.base_url)
+    );
+    assert!(orient_out["sources"].is_array());
 
     // 3.2 save_item: create, idempotent external_key upsert (`unchanged`), update, VERSION_CONFLICT
     let (is_err, created, _) = env
@@ -1987,12 +2149,13 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     assert!(is_err);
     assert_eq!(bob_priv_set["error"]["code"], "NOT_FOUND");
 
-    // 3.5 move_item_space pre-commit secret gate: MUST abort BEFORE commit when confirm_share_secret omitted!
+    // 3.5 manage_item(move_space) pre-commit secret gate: MUST abort BEFORE commit when confirm_share_secret omitted!
     let (is_err, gate_err, _) = env
         .call_tool(
             &alice_jwt,
-            "move_item_space",
+            "manage_item",
             json!({
+                "action": "move_space",
                 "id": item_id,
                 "expected_version": 3,
                 "target_space": "family",
@@ -2006,6 +2169,24 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
         "SECRET_SHARE_CONFIRMATION_REQUIRED"
     );
 
+    // Stray parameter on manage_item(move_space) -> INVALID_INPUT
+    let (is_err, stray_move_err, _) = env
+        .call_tool(
+            &alice_jwt,
+            "manage_item",
+            json!({
+                "action": "move_space",
+                "id": item_id,
+                "ids": [item_id],
+                "expected_version": 3,
+                "target_space": "family",
+                "reason": "stray ids rejected"
+            }),
+        )
+        .await?;
+    assert!(is_err);
+    assert_eq!(stray_move_err["error"]["code"], "INVALID_INPUT");
+
     // Verify space is STILL alice's private space (aborted before commit!)
     let (_, still_priv, _) = env
         .call_tool(&alice_jwt, "get_item", json!({ "id": item_id }))
@@ -2013,12 +2194,13 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     assert_eq!(still_priv["space"], env.alice_space);
     assert_eq!(still_priv["version"], 3);
 
-    // Retry move_item_space WITH confirm_share_secret: true -> succeeds!
+    // Retry manage_item(move_space) WITH confirm_share_secret: true -> succeeds!
     let (is_err, moved, _) = env
         .call_tool(
             &alice_jwt,
-            "move_item_space",
+            "manage_item",
             json!({
+                "action": "move_space",
                 "id": item_id,
                 "expected_version": 3,
                 "target_space": "family",
@@ -2027,7 +2209,7 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
             }),
         )
         .await?;
-    assert!(!is_err, "move_item_space failed: {moved}");
+    assert!(!is_err, "manage_item(move_space) failed: {moved}");
     assert_eq!(moved["to_space"], "family");
     assert_eq!(moved["audit_redaction"], "old_data_redacted");
     assert_eq!(moved["has_attached_secret"], true);
@@ -2457,8 +2639,8 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let (is_err, arch_f, _) = env
         .call_tool(
             &alice_jwt,
-            "archive_item",
-            json!({ "file_id": archived_file_id, "reason": "superseded scan" }),
+            "manage_item",
+            json!({ "action": "archive", "file_id": archived_file_id, "reason": "superseded scan" }),
         )
         .await?;
     assert!(!is_err);
@@ -2676,8 +2858,8 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let (is_err, arch_item, _) = env
         .call_tool(
             &alice_jwt,
-            "archive_item",
-            json!({ "id": priv_item_id, "expected_version": 1, "reason": "done testing" }),
+            "manage_item",
+            json!({ "action": "archive", "id": priv_item_id, "expected_version": 1, "reason": "done testing" }),
         )
         .await?;
     assert!(!is_err);
@@ -2688,8 +2870,8 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let (is_err, arch_again, _) = env
         .call_tool(
             &alice_jwt,
-            "archive_item",
-            json!({ "id": priv_item_id, "expected_version": 1, "reason": "idempotent archive" }),
+            "manage_item",
+            json!({ "action": "archive", "id": priv_item_id, "expected_version": 1, "reason": "idempotent archive" }),
         )
         .await?;
     assert!(!is_err);
@@ -2928,20 +3110,18 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let (is_err, draft_out, _) = env
         .call_tool(
             &alice_jwt,
-            "create_source_setup_link",
+            "manage_source",
             json!({
+                "action": "setup_link",
+                "kind": "imap",
                 "name": "Alice Private Inbox",
-                "host": "imap.gmail.com",
-                "port": 993,
-                "tls_mode": "implicit",
-                "username": "alice@gmail.com",
-                "folders": ["INBOX"],
-                "default_tags": ["email", "personal"],
-                "sender_rules_text": "school-portal.example=school"
+                "host_or_url": "imap.gmail.com",
+                "username": "alice@gmail.com"
             }),
         )
         .await?;
-    assert!(!is_err, "create_source_setup_link failed: {draft_out}");
+    assert!(!is_err, "manage_source(setup_link) failed: {draft_out}");
+    assert_eq!(draft_out["action"], "setup_link");
     assert_eq!(draft_out["mode"], "create");
     let draft_url = Url::parse(
         draft_out["url"]
@@ -3459,30 +3639,29 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
         .await?;
     assert_eq!(alice_draft_replay.status(), StatusCode::NOT_FOUND);
 
-    // Verify MCP tools `list_sources` & `sync_source` (per-user isolated)
-    let (is_err, alice_sources_mcp, _) =
-        env.call_tool(&alice_jwt, "list_sources", json!({})).await?;
-    assert!(!is_err, "alice list_sources failed: {alice_sources_mcp}");
+    // Verify `orient` folded sources + `manage_source(sync/update)` (per-user isolated)
+    let (is_err, alice_orient_src, _) = env.call_tool(&alice_jwt, "orient", json!({})).await?;
+    assert!(!is_err, "alice orient failed: {alice_orient_src}");
     assert_eq!(
-        alice_sources_mcp["console_url"],
+        alice_orient_src["sources_console_url"],
         format!("{}/?tab=sources", env.base_url)
     );
     assert_eq!(
-        alice_sources_mcp["sources"]
+        alice_orient_src["sources"]
             .as_array()
-            .context("missing sources array in alice list_sources")?
+            .context("missing sources array in alice orient")?
             .len(),
         1
     );
-    assert_eq!(alice_sources_mcp["sources"][0]["kind"], "imap");
-    assert!(alice_sources_mcp["sources"][0].get("password").is_none());
+    assert_eq!(alice_orient_src["sources"][0]["kind"], "imap");
+    assert!(alice_orient_src["sources"][0].get("password").is_none());
 
-    let (is_err, bob_sources_mcp, _) = env.call_tool(&bob_jwt, "list_sources", json!({})).await?;
+    let (is_err, bob_orient_src, _) = env.call_tool(&bob_jwt, "orient", json!({})).await?;
     assert!(!is_err);
     assert_eq!(
-        bob_sources_mcp["sources"]
+        bob_orient_src["sources"]
             .as_array()
-            .context("missing sources array in bob list_sources")?
+            .context("missing sources array in bob orient")?
             .len(),
         0
     );
@@ -3490,24 +3669,39 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let (is_err, bob_sync_mcp, _) = env
         .call_tool(
             &bob_jwt,
-            "sync_source",
-            json!({ "source_id": source_id.to_string() }),
+            "manage_source",
+            json!({ "action": "sync", "source_id": source_id.to_string() }),
         )
         .await?;
     assert!(is_err, "bob must not be able to sync alice's source");
     assert_eq!(bob_sync_mcp["error"]["code"], "NOT_FOUND");
 
-    // MCP `sync_source` refuses `manual` (on-demand) sources with clear guidance
+    // Edit setup_link anti-phishing guard: cannot swap `host_or_url` on existing source
+    let (is_err, edit_endpoint_err, _) = env
+        .call_tool(
+            &alice_jwt,
+            "manage_source",
+            json!({
+                "action": "setup_link",
+                "source_id": source_id.to_string(),
+                "host_or_url": "evil.example.com"
+            }),
+        )
+        .await?;
+    assert!(is_err);
+    assert_eq!(edit_endpoint_err["error"]["code"], "INVALID_INPUT");
+
+    // MCP `manage_source(sync)` refuses `manual` (on-demand) sources with clear guidance
     let (is_err, manual_sync_refused, _) = env
         .call_tool(
             &alice_jwt,
-            "sync_source",
-            json!({ "source_id": source_id.to_string() }),
+            "manage_source",
+            json!({ "action": "sync", "source_id": source_id.to_string() }),
         )
         .await?;
     assert!(
         is_err,
-        "MCP sync_source must refuse manual-mode sources: {manual_sync_refused}"
+        "MCP manage_source(sync) must refuse manual-mode sources: {manual_sync_refused}"
     );
     assert_eq!(manual_sync_refused["error"]["code"], "INVALID_INPUT");
     let refused_msg = manual_sync_refused["error"]["message"]
@@ -3515,49 +3709,42 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
         .unwrap_or_default();
     assert!(
         refused_msg.contains("configured for on-demand (manual) mode")
-            && refused_msg.contains("search_emails"),
+            && refused_msg.contains("search_sources"),
         "expected clear manual-mode refusal message, got: {refused_msg}"
     );
 
-    // Switch source to `auto` mode -> MCP `sync_source` succeeds cleanly
-    let switch_auto_resp = env
-        .sources_api(
-            reqwest::Method::PUT,
-            &format!("/api/sources/{source_id}"),
-            Some(&alice_session_cookie),
-            Some(&alice_csrf),
-            Some(json!({
+    // Switch source to `auto` mode directly via MCP `manage_source(action: "update")`!
+    let (is_err, upd_auto, _) = env
+        .call_tool(
+            &alice_jwt,
+            "manage_source",
+            json!({
+                "action": "update",
+                "source_id": source_id.to_string(),
                 "name": "Alice Private Inbox Updated",
-                "host": "imap.gmail.com",
-                "port": 993,
-                "tls_mode": "implicit",
-                "username": "alice@gmail.com",
-                "password": "",
-                "folders": ["INBOX"],
-                "default_tags": ["email", "personal"],
-                "sender_rules_text": "school-portal.example=school",
-                "only_matching_rules": false,
-                "save_attachments": true,
-                "max_initial_messages": 50,
-                "poll_interval_secs": 300,
                 "sync_mode": "auto",
                 "enabled": true
-            })),
+            }),
         )
         .await?;
-    assert_eq!(switch_auto_resp.status(), StatusCode::OK);
+    assert!(!is_err, "alice manage_source(update) failed: {upd_auto}");
+    assert_eq!(upd_auto["action"], "update");
+    assert_eq!(upd_auto["name"], "Alice Private Inbox Updated");
+    assert_eq!(upd_auto["sync_mode"], "auto");
+    assert_eq!(upd_auto["enabled"], true);
 
     let (is_err, alice_sync_mcp, _) = env
         .call_tool(
             &alice_jwt,
-            "sync_source",
-            json!({ "source_id": source_id.to_string() }),
+            "manage_source",
+            json!({ "action": "sync", "source_id": source_id.to_string() }),
         )
         .await?;
     assert!(
         !is_err,
-        "alice sync_source via MCP failed on auto source: {alice_sync_mcp}"
+        "alice manage_source(sync) via MCP failed on auto source: {alice_sync_mcp}"
     );
+    assert_eq!(alice_sync_mcp["action"], "sync");
     assert_eq!(alice_sync_mcp["source_id"], source_id.to_string());
 
     // Console Auth tab: GET /api/auth + per-session & revoke-all MCP session revocation
@@ -4613,8 +4800,9 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let (is_err, bob_arch_item_err, _) = env
         .call_tool(
             &bob_jwt,
-            "archive_item",
+            "manage_item",
             json!({
+                "action": "archive",
                 "id": acl_item_id,
                 "expected_version": 2,
                 "reason": "should fail"
@@ -4627,8 +4815,9 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let (is_err, bob_arch_file_err, _) = env
         .call_tool(
             &bob_jwt,
-            "archive_item",
+            "manage_item",
             json!({
+                "action": "archive",
                 "file_id": acl_file_id,
                 "reason": "should fail"
             }),
@@ -4640,8 +4829,9 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let (is_err, bob_move_err, _) = env
         .call_tool(
             &bob_jwt,
-            "move_item_space",
+            "manage_item",
             json!({
+                "action": "move_space",
                 "id": acl_item_id,
                 "expected_version": 2,
                 "target_space": "family",
@@ -5601,8 +5791,9 @@ async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     let (is_err, _, _) = env
         .call_tool(
             &alice_jwt,
-            "archive_item",
+            "manage_item",
             json!({
+                "action": "archive",
                 "id": old_doc_id,
                 "expected_version": 1,
                 "reason": "archive superseded lease"
@@ -6194,47 +6385,41 @@ async fn run_flow_13_on_demand_email(
         "list_due_sources must skip sync_mode = 'manual' sources, got {due_sources:?}"
     );
 
-    // `list_sources` reports `sync_mode: "manual"`, `imported_count: 0`, `recent_imported: []`
-    let (is_err, ls_before, _) = env.call_tool(alice_jwt, "list_sources", json!({})).await?;
-    assert!(!is_err, "list_sources failed: {ls_before}");
+    // `orient` reports `sync_mode: "manual"`, `imported_count: 0`
+    let (is_err, ls_before, _) = env.call_tool(alice_jwt, "orient", json!({})).await?;
+    assert!(!is_err, "orient failed: {ls_before}");
     let manual_src_summary = ls_before["sources"]
         .as_array()
         .context("missing sources array in ls_before")?
         .iter()
         .find(|s| s["id"] == manual_source_id)
-        .context("manual source must appear in list_sources")?;
+        .context("manual source must appear in orient.sources")?;
     assert_eq!(manual_src_summary["sync_mode"], "manual");
     assert_eq!(manual_src_summary["imported_count"], 0);
-    assert_eq!(
-        manual_src_summary["recent_imported"]
-            .as_array()
-            .context("missing recent_imported array on manual_src_summary")?
-            .len(),
-        0
-    );
 
     let items_before_search: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.items")
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
 
-    // 13.1 `search_emails` returns matching header with `import_status: "new"` and ZERO DB writes!
+    // 13.1 `search_sources` returns matching header with `import_status: "new"` and ZERO DB writes!
     let (is_err, searched, _) = env
         .call_tool(
             alice_jwt,
-            "search_emails",
+            "search_sources",
             json!({
                 "source_id": manual_source_id,
                 "query": "I-485"
             }),
         )
         .await?;
-    assert!(!is_err, "search_emails failed: {searched}");
+    assert!(!is_err, "search_sources failed: {searched}");
     assert_eq!(searched["folder"], "INBOX");
     assert_eq!(searched["uidvalidity"], 9001);
     assert_eq!(searched["total_matches"], 1);
     assert_eq!(searched["returned"], 1);
-    let hit0 = &searched["messages"][0];
+    let hit0 = &searched["items"][0];
     assert_eq!(hit0["source_id"], manual_source_id);
+    assert_eq!(hit0["kind"], "imap");
     assert_eq!(hit0["folder"], "INBOX");
     assert_eq!(hit0["uidvalidity"], 9001);
     assert_eq!(hit0["uid"], 202);
@@ -6242,15 +6427,64 @@ async fn run_flow_13_on_demand_email(
     assert_eq!(hit0["has_attachments"], true);
     assert_eq!(hit0["import_status"], "new");
     assert!(hit0.get("existing_item_id").is_none());
+    let imap_ext_key = hit0["external_key"]
+        .as_str()
+        .context("IMAP search hit must carry external_key")?
+        .to_string();
     assert_eq!(searched["sources"][0]["source_id"], manual_source_id);
     assert_eq!(searched["sources"][0]["hit_count"], 1);
     assert_eq!(searched["sources"][0]["new_count"], 1);
 
-    // 13.2 `get_email` reads full body + attachment summary (`import_status: "new"`) with ZERO DB writes!
+    // 13.1b `manage_source(dismiss / undismiss)` on IMAP email + cross-user NOT_FOUND!
+    let (is_err, bob_dis_err, _) = env
+        .call_tool(
+            bob_jwt,
+            "manage_source",
+            json!({
+                "action": "dismiss",
+                "source_id": manual_source_id,
+                "external_key": imap_ext_key
+            }),
+        )
+        .await?;
+    assert!(is_err);
+    assert_eq!(bob_dis_err["error"]["code"], "NOT_FOUND");
+
+    let (is_err, dis_res, _) = env
+        .call_tool(
+            alice_jwt,
+            "manage_source",
+            json!({
+                "action": "dismiss",
+                "source_id": manual_source_id,
+                "external_key": imap_ext_key
+            }),
+        )
+        .await?;
+    assert!(!is_err, "manage_source(dismiss) failed: {dis_res}");
+    assert_eq!(dis_res["action"], "dismiss");
+    assert_eq!(dis_res["import_status"], "dismissed");
+
+    let (is_err, undis_res, _) = env
+        .call_tool(
+            alice_jwt,
+            "manage_source",
+            json!({
+                "action": "undismiss",
+                "source_id": manual_source_id,
+                "external_key": imap_ext_key
+            }),
+        )
+        .await?;
+    assert!(!is_err, "manage_source(undismiss) failed: {undis_res}");
+    assert_eq!(undis_res["action"], "undismiss");
+    assert_eq!(undis_res["import_status"], "new");
+
+    // 13.2 `get_source_item` reads full body + attachment summary (`import_status: "new"`) with ZERO DB writes!
     let (is_err, got_email, _) = env
         .call_tool(
             alice_jwt,
-            "get_email",
+            "get_source_item",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -6259,7 +6493,8 @@ async fn run_flow_13_on_demand_email(
             }),
         )
         .await?;
-    assert!(!is_err, "get_email failed: {got_email}");
+    assert!(!is_err, "get_source_item failed: {got_email}");
+    assert_eq!(got_email["kind"], "imap");
     assert_eq!(got_email["uid"], 202);
     assert_eq!(got_email["uidvalidity"], 9001);
     assert_eq!(got_email["subject"], "I-485 Receipt Notice");
@@ -6268,31 +6503,31 @@ async fn run_flow_13_on_demand_email(
     assert!(
         got_email["body"]
             .as_str()
-            .context("missing body in get_email response")?
+            .context("missing body in get_source_item response")?
             .contains("Form I-485 receipt notice")
     );
     let email_atts = got_email["attachments"]
         .as_array()
-        .context("missing attachments array in get_email response")?;
+        .context("missing attachments array in get_source_item response")?;
     assert_eq!(email_atts.len(), 1);
     assert_eq!(email_atts[0]["filename"], "receipt-i485.pdf");
     assert_eq!(email_atts[0]["mime_type"], "application/pdf");
     assert_eq!(email_atts[0]["importable"], true);
 
-    // Confirm search_emails + get_email performed ZERO context.items writes!
+    // Confirm search_sources + get_source_item performed ZERO context.items writes!
     let items_after_preview: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.items")
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
     assert_eq!(
         items_after_preview, items_before_search,
-        "search_emails and get_email must be strictly read-only"
+        "search_sources and get_source_item must be strictly read-only"
     );
 
-    // 13.3 `import_email` imports email + PDF attachment + links `evidence_for` -> `dossier_id`
+    // 13.3 `import_source_item` imports email + PDF attachment + links `evidence_for` -> `dossier_id`
     let (is_err, imp1, _) = env
         .call_tool(
             alice_jwt,
-            "import_email",
+            "import_source_item",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -6306,14 +6541,15 @@ async fn run_flow_13_on_demand_email(
             }),
         )
         .await?;
-    assert!(!is_err, "import_email failed: {imp1}");
+    assert!(!is_err, "import_source_item failed: {imp1}");
+    assert_eq!(imp1["kind"], "imap");
     assert_eq!(imp1["outcome"], "created");
     assert_eq!(imp1["space"], env.alice_space);
     assert_eq!(imp1["attachments_saved"], 1);
     assert_eq!(imp1["link_added"], true);
     let imported_email_item_id = imp1["item_id"]
         .as_str()
-        .context("missing item_id in import_email response")?
+        .context("missing item_id in import_source_item response")?
         .to_string();
 
     // Verify get_item shows PDF attachment + outgoing `evidence_for` link to dossier_id
@@ -6341,8 +6577,8 @@ async fn run_flow_13_on_demand_email(
     assert_eq!(imp_out_links[0]["relation"], "evidence_for");
     assert_eq!(imp_out_links[0]["note"], "USCIS I-485 receipt");
 
-    // Verify list_sources now shows imported_count: 1 and recent_imported with link_count: 1
-    let (is_err, ls_after, _) = env.call_tool(alice_jwt, "list_sources", json!({})).await?;
+    // Verify orient.sources now shows imported_count: 1
+    let (is_err, ls_after, _) = env.call_tool(alice_jwt, "orient", json!({})).await?;
     assert!(!is_err);
     let src_after = ls_after["sources"]
         .as_array()
@@ -6351,19 +6587,43 @@ async fn run_flow_13_on_demand_email(
         .find(|s| s["id"] == manual_source_id)
         .context("manual source missing from ls_after")?;
     assert_eq!(src_after["imported_count"], 1);
-    let recent_imp = src_after["recent_imported"]
-        .as_array()
-        .context("missing recent_imported array on src_after")?;
-    assert_eq!(recent_imp.len(), 1);
-    assert_eq!(recent_imp[0]["id"], imported_email_item_id);
-    assert_eq!(recent_imp[0]["link_count"], 1);
 
-    // 13.4 Idempotent re-import: search_emails reports `imported` + existing_item_id;
-    //      calling import_email again with a second link returns `existing`, attachments_saved: 0, link_added: true!
+    // 13.3b `import_source_item(thread_messages: [...])` imports a multi-message IMAP thread as one item!
+    let (is_err, imp_thread, _) = env
+        .call_tool(
+            alice_jwt,
+            "import_source_item",
+            json!({
+                "source_id": manual_source_id,
+                "thread_messages": [
+                    { "folder": "INBOX", "uid": 202, "uidvalidity": 9001 },
+                    { "folder": "INBOX", "uid": 203, "uidvalidity": 9001 }
+                ],
+                "tags": ["thread-test"],
+                "reason": "import I-485 email thread"
+            }),
+        )
+        .await?;
+    assert!(
+        !is_err,
+        "import_source_item(thread_messages) failed: {imp_thread}"
+    );
+    assert_eq!(imp_thread["kind"], "imap");
+    assert_eq!(imp_thread["outcome"], "created");
+    assert_eq!(imp_thread["messages_imported"], 2);
+    assert!(
+        imp_thread["external_key"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("thread:")
+    );
+
+    // 13.4 Idempotent re-import: search_sources reports `imported` + existing_item_id;
+    //      calling import_source_item again with a second link returns `existing`, attachments_saved: 0, link_added: true!
     let (is_err, searched2, _) = env
         .call_tool(
             alice_jwt,
-            "search_emails",
+            "search_sources",
             json!({
                 "source_id": manual_source_id,
                 "query": "I-485"
@@ -6371,17 +6631,17 @@ async fn run_flow_13_on_demand_email(
         )
         .await?;
     assert!(!is_err);
-    assert_eq!(searched2["messages"][0]["import_status"], "imported");
+    assert_eq!(searched2["items"][0]["import_status"], "imported");
     assert_eq!(
-        searched2["messages"][0]["existing_item_id"],
+        searched2["items"][0]["existing_item_id"],
         imported_email_item_id
     );
-    assert_eq!(searched2["messages"][0]["existing_space"], env.alice_space);
+    assert_eq!(searched2["items"][0]["existing_space"], env.alice_space);
 
     let (is_err, imp2, _) = env
         .call_tool(
             alice_jwt,
-            "import_email",
+            "import_source_item",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -6426,13 +6686,14 @@ async fn run_flow_13_on_demand_email(
         2
     );
 
-    // 13.5 Archived skip: archive the imported item -> search_emails reports `archived`,
-    //      import_email returns `archived_skip` (zero zombie re-import!)
+    // 13.5 Archived skip: archive the imported item -> search_sources reports `archived`,
+    //      import_source_item returns `archived_skip` (zero zombie re-import!)
     let (is_err, _, _) = env
         .call_tool(
             alice_jwt,
-            "archive_item",
+            "manage_item",
             json!({
+                "action": "archive",
                 "id": imported_email_item_id,
                 "expected_version": 1,
                 "reason": "archive imported email"
@@ -6444,7 +6705,7 @@ async fn run_flow_13_on_demand_email(
     let (is_err, searched_arch, _) = env
         .call_tool(
             alice_jwt,
-            "search_emails",
+            "search_sources",
             json!({
                 "source_id": manual_source_id,
                 "query": "I-485"
@@ -6452,12 +6713,12 @@ async fn run_flow_13_on_demand_email(
         )
         .await?;
     assert!(!is_err);
-    assert_eq!(searched_arch["messages"][0]["import_status"], "archived");
+    assert_eq!(searched_arch["items"][0]["import_status"], "archived");
 
     let (is_err, imp_arch, _) = env
         .call_tool(
             alice_jwt,
-            "import_email",
+            "import_source_item",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -6467,7 +6728,10 @@ async fn run_flow_13_on_demand_email(
             }),
         )
         .await?;
-    assert!(!is_err, "archived_skip import_email failed: {imp_arch}");
+    assert!(
+        !is_err,
+        "archived_skip import_source_item failed: {imp_arch}"
+    );
     assert_eq!(imp_arch["outcome"], "archived_skip");
     assert_eq!(imp_arch["item_id"], imported_email_item_id);
     assert_eq!(imp_arch["attachments_saved"], 0);
@@ -6476,7 +6740,7 @@ async fn run_flow_13_on_demand_email(
     let (is_err, bad_uv_get, _) = env
         .call_tool(
             alice_jwt,
-            "get_email",
+            "get_source_item",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -6485,19 +6749,19 @@ async fn run_flow_13_on_demand_email(
             }),
         )
         .await?;
-    assert!(is_err, "UIDVALIDITY mismatch on get_email must fail");
+    assert!(is_err, "UIDVALIDITY mismatch on get_source_item must fail");
     assert_eq!(bad_uv_get["error"]["code"], "EXTERNAL_KEY_CONFLICT");
     assert!(
         bad_uv_get["error"]["message"]
             .as_str()
-            .context("missing error message on bad UIDVALIDITY get_email")?
+            .context("missing error message on bad UIDVALIDITY get_source_item")?
             .contains("UIDVALIDITY")
     );
 
     let (is_err, bad_uv_imp, _) = env
         .call_tool(
             alice_jwt,
-            "import_email",
+            "import_source_item",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -6507,14 +6771,17 @@ async fn run_flow_13_on_demand_email(
             }),
         )
         .await?;
-    assert!(is_err, "UIDVALIDITY mismatch on import_email must fail");
+    assert!(
+        is_err,
+        "UIDVALIDITY mismatch on import_source_item must fail"
+    );
     assert_eq!(bad_uv_imp["error"]["code"], "EXTERNAL_KEY_CONFLICT");
 
     // 13.7 Cross-user isolation: Bob gets NOT_FOUND on Alice's source across all 3 tools
     let (is_err, bob_search_err, _) = env
         .call_tool(
             bob_jwt,
-            "search_emails",
+            "search_sources",
             json!({
                 "source_id": manual_source_id,
                 "query": "I-485"
@@ -6527,7 +6794,7 @@ async fn run_flow_13_on_demand_email(
     let (is_err, bob_get_err, _) = env
         .call_tool(
             bob_jwt,
-            "get_email",
+            "get_source_item",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -6542,7 +6809,7 @@ async fn run_flow_13_on_demand_email(
     let (is_err, bob_imp_err, _) = env
         .call_tool(
             bob_jwt,
-            "import_email",
+            "import_source_item",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -6554,6 +6821,203 @@ async fn run_flow_13_on_demand_email(
         .await?;
     assert!(is_err);
     assert_eq!(bob_imp_err["error"]["code"], "NOT_FOUND");
+
+    // 13.7b Paperless-ngx MCP E2E (`setup_link`, `search_sources`, `get_source_item`, `import_source_item`, `manage_source(update/dismiss/undismiss)`)
+    let (is_err, pl_setup_link, _) = env
+        .call_tool(
+            alice_jwt,
+            "manage_source",
+            json!({
+                "action": "setup_link",
+                "kind": "paperless",
+                "name": "Home Paperless",
+                "host_or_url": "https://paperless.example.com"
+            }),
+        )
+        .await?;
+    assert!(!is_err, "Paperless setup_link failed: {pl_setup_link}");
+    assert_eq!(pl_setup_link["action"], "setup_link");
+    assert!(
+        pl_setup_link["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("API token")
+    );
+
+    let pl_create_resp = env
+        .sources_api(
+            reqwest::Method::POST,
+            "/api/sources",
+            Some(&alice_session_cookie2),
+            Some(&alice_csrf2),
+            Some(json!({
+                "kind": "paperless",
+                "name": "Home Paperless",
+                "base_url": "https://paperless.example.com",
+                "api_token": "pl-test-token-secret",
+                "default_tags": ["paperless"],
+                "save_pdf": false,
+                "sync_mode": "manual",
+                "enabled": true
+            })),
+        )
+        .await?;
+    assert_eq!(pl_create_resp.status(), StatusCode::CREATED);
+    let pl_created: Value = pl_create_resp.json().await?;
+    let pl_source_id = pl_created["source"]["id"]
+        .as_str()
+        .context("missing Paperless source id")?
+        .to_string();
+
+    // Paperless rejects IMAP-only filters on `search_sources`
+    let (is_err, pl_imap_filter_err, _) = env
+        .call_tool(
+            alice_jwt,
+            "search_sources",
+            json!({ "kind": "paperless", "folder": "INBOX" }),
+        )
+        .await?;
+    assert!(is_err);
+    assert_eq!(pl_imap_filter_err["error"]["code"], "INVALID_INPUT");
+
+    // Paperless `search_sources` finds doc 418
+    let (is_err, pl_searched, _) = env
+        .call_tool(
+            alice_jwt,
+            "search_sources",
+            json!({ "kind": "paperless", "query": "Lease" }),
+        )
+        .await?;
+    assert!(!is_err, "Paperless search_sources failed: {pl_searched}");
+    assert_eq!(pl_searched["returned"], 1);
+    let pl_hit = &pl_searched["items"][0];
+    assert_eq!(pl_hit["kind"], "paperless");
+    assert_eq!(pl_hit["document_id"], 418);
+    assert_eq!(pl_hit["title"], "2026 Lease Agreement");
+    assert_eq!(pl_hit["correspondent"], "Oakwood Realty");
+    assert_eq!(pl_hit["import_status"], "new");
+    let pl_ext_key = pl_hit["external_key"]
+        .as_str()
+        .context("Paperless hit must include external_key")?
+        .to_string();
+
+    // Paperless `manage_source(dismiss / undismiss)` + `update` (name ok, sync_mode=auto refused)
+    let (is_err, pl_dis, _) = env
+        .call_tool(
+            alice_jwt,
+            "manage_source",
+            json!({
+                "action": "dismiss",
+                "source_id": pl_source_id,
+                "external_key": pl_ext_key
+            }),
+        )
+        .await?;
+    assert!(!is_err, "Paperless dismiss failed: {pl_dis}");
+    assert_eq!(pl_dis["import_status"], "dismissed");
+
+    let (is_err, pl_undis, _) = env
+        .call_tool(
+            alice_jwt,
+            "manage_source",
+            json!({
+                "action": "undismiss",
+                "source_id": pl_source_id,
+                "external_key": pl_ext_key
+            }),
+        )
+        .await?;
+    assert!(!is_err, "Paperless undismiss failed: {pl_undis}");
+    assert_eq!(pl_undis["import_status"], "new");
+
+    let (is_err, pl_auto_err, _) = env
+        .call_tool(
+            alice_jwt,
+            "manage_source",
+            json!({
+                "action": "update",
+                "source_id": pl_source_id,
+                "sync_mode": "auto"
+            }),
+        )
+        .await?;
+    assert!(is_err);
+    assert_eq!(pl_auto_err["error"]["code"], "INVALID_INPUT");
+
+    let (is_err, pl_renamed, _) = env
+        .call_tool(
+            alice_jwt,
+            "manage_source",
+            json!({
+                "action": "update",
+                "source_id": pl_source_id,
+                "name": "Home Paperless Vault"
+            }),
+        )
+        .await?;
+    assert!(!is_err, "Paperless update name failed: {pl_renamed}");
+    assert_eq!(pl_renamed["name"], "Home Paperless Vault");
+
+    // Paperless `get_source_item(document_id: 418)`
+    let (is_err, pl_preview, _) = env
+        .call_tool(
+            alice_jwt,
+            "get_source_item",
+            json!({
+                "source_id": pl_source_id,
+                "document_id": 418
+            }),
+        )
+        .await?;
+    assert!(!is_err, "Paperless get_source_item failed: {pl_preview}");
+    assert_eq!(pl_preview["kind"], "paperless");
+    assert_eq!(pl_preview["document_id"], 418);
+    assert_eq!(pl_preview["title"], "2026 Lease Agreement");
+    assert!(
+        pl_preview["body"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("123 Main St")
+    );
+
+    // Paperless `import_source_item(document_id: 418, save_attachments: true, link_to_id: dossier_id)`
+    let (is_err, pl_imp, _) = env
+        .call_tool(
+            alice_jwt,
+            "import_source_item",
+            json!({
+                "source_id": pl_source_id,
+                "document_id": 418,
+                "tags": ["lease"],
+                "save_attachments": true,
+                "link_to_id": dossier_id,
+                "link_relation": "evidence_for",
+                "link_note": "Lease PDF from Paperless",
+                "reason": "import 2026 lease from Paperless"
+            }),
+        )
+        .await?;
+    assert!(!is_err, "Paperless import_source_item failed: {pl_imp}");
+    assert_eq!(pl_imp["kind"], "paperless");
+    assert_eq!(pl_imp["outcome"], "created");
+    assert_eq!(pl_imp["pdf_saved"], true);
+    assert_eq!(pl_imp["external_uri"], "paperless:doc/418");
+    assert_eq!(pl_imp["link_added"], true);
+
+    // Pause Paperless source via `manage_source(update, enabled: false)` so subsequent IMAP-only feed counts stay clean
+    let (is_err, pl_paused, _) = env
+        .call_tool(
+            alice_jwt,
+            "manage_source",
+            json!({
+                "action": "update",
+                "source_id": pl_source_id,
+                "enabled": false
+            }),
+        )
+        .await?;
+    assert!(!is_err, "Paperless pause failed: {pl_paused}");
+    assert_eq!(pl_paused["enabled"], false);
 
     // 13.8 Console HTTP Selective Email API (`/api/sources/{id}/emails/{search,preview,import}`)
     let bob_web_tok = env
@@ -6854,14 +7318,14 @@ async fn run_flow_13_on_demand_email(
         .context("feed hit must carry source-bound external_key")?
         .to_string();
 
-    // Cross-mailbox MCP `search_emails` with `source_id` omitted across BOTH enabled sources:
+    // Cross-mailbox MCP `search_sources` with `source_id` omitted across BOTH enabled sources:
     // `manual_source_id` (1 archived hit, new_count=0) + `console_source_id` (1 new hit, new_count=1).
     let (is_err, unified_all, _) = env
-        .call_tool(alice_jwt, "search_emails", json!({ "query": "I-485" }))
+        .call_tool(alice_jwt, "search_sources", json!({ "query": "I-485" }))
         .await?;
     assert!(
         !is_err,
-        "unified cross-mailbox search_emails failed: {unified_all}"
+        "unified cross-mailbox search_sources failed: {unified_all}"
     );
     assert!(unified_all.get("source_id").is_none());
     assert_eq!(unified_all["returned"], 2);
@@ -6883,9 +7347,9 @@ async fn run_flow_13_on_demand_email(
     assert_eq!(unified_console_src["ok"], true);
     assert_eq!(unified_console_src["hit_count"], 1);
     assert_eq!(unified_console_src["new_count"], 1);
-    for hit in unified_all["messages"]
+    for hit in unified_all["items"]
         .as_array()
-        .context("unified_all.messages must be array")?
+        .context("unified_all.items must be array")?
     {
         assert!(hit["source_id"].is_string());
         assert!(hit["source_name"].is_string());
@@ -6893,20 +7357,20 @@ async fn run_flow_13_on_demand_email(
         assert_eq!(hit["uidvalidity"], 9001);
     }
 
-    // Cross-mailbox MCP `search_emails` with `status: "new"` returns ONLY the un-imported hit
+    // Cross-mailbox MCP `search_sources` with `status: "new"` returns ONLY the un-imported hit
     let (is_err, unified_new, _) = env
         .call_tool(
             alice_jwt,
-            "search_emails",
+            "search_sources",
             json!({ "query": "I-485", "status": "new" }),
         )
         .await?;
     assert!(
         !is_err,
-        "unified search_emails(status=new) failed: {unified_new}"
+        "unified search_sources(status=new) failed: {unified_new}"
     );
     assert_eq!(unified_new["returned"], 1);
-    let new_hit = &unified_new["messages"][0];
+    let new_hit = &unified_new["items"][0];
     assert_eq!(new_hit["source_id"], console_source_id);
     assert_eq!(new_hit["import_status"], "new");
     assert_eq!(new_hit["folder"], "INBOX");
@@ -6919,11 +7383,11 @@ async fn run_flow_13_on_demand_email(
         2
     );
 
-    // Invalid `status` on `search_emails` returns INVALID_INPUT
+    // Invalid `status` on `search_sources` returns INVALID_INPUT
     let (is_err, bad_status_res, _) = env
         .call_tool(
             alice_jwt,
-            "search_emails",
+            "search_sources",
             json!({ "status": "unknown_status" }),
         )
         .await?;
@@ -7585,8 +8049,8 @@ async fn run_flow_14_archive_restore(
     let (is_err, _, _) = env
         .call_tool(
             alice_jwt,
-            "archive_item",
-            json!({ "id": dup_web_id, "expected_version": 1, "reason": "clear duplicate key" }),
+            "manage_item",
+            json!({ "action": "archive", "id": dup_web_id, "expected_version": 1, "reason": "clear duplicate key" }),
         )
         .await?;
     assert!(!is_err);
@@ -7751,14 +8215,15 @@ async fn run_flow_14_archive_restore(
     let (is_err, mcp_bulk, _) = env
         .call_tool(
             alice_jwt,
-            "archive_item",
+            "manage_item",
             json!({
+                "action": "archive",
                 "ids": [mb1_id, mb2_id, bulk_a_id, bob_shared_ro_id, bob_priv_id],
                 "reason": "mcp bulk archive"
             }),
         )
         .await?;
-    assert!(!is_err, "MCP bulk archive_item failed: {mcp_bulk}");
+    assert!(!is_err, "MCP bulk manage_item(archive) failed: {mcp_bulk}");
     assert_eq!(mcp_bulk["outcome"], "bulk_archived");
     assert_eq!(
         mcp_bulk["archived_ids"]
@@ -7849,11 +8314,12 @@ async fn run_flow_14_archive_restore(
     let (is_err, mcp_arch_res, _) = env
         .call_tool(
             alice_jwt,
-            "archive_item",
+            "manage_item",
             json!({
+                "action": "archive",
                 "id": mcp_res_id,
                 "expected_version": 1,
-                "reason": "archive for restore_item test"
+                "reason": "archive for restore test"
             }),
         )
         .await?;
@@ -7866,8 +8332,9 @@ async fn run_flow_14_archive_restore(
     let (is_err, bob_wr_mcp_res, _) = env
         .call_tool(
             bob_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "id": mcp_res_id,
                 "expected_version": mcp_arch_ver,
                 "reason": "non-owner cannot restore"
@@ -7896,8 +8363,9 @@ async fn run_flow_14_archive_restore(
     let (is_err, bob_ro_mcp_res, _) = env
         .call_tool(
             bob_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "id": mcp_res_id,
                 "expected_version": mcp_arch_ver,
                 "reason": "readonly non-owner cannot restore"
@@ -7911,8 +8379,9 @@ async fn run_flow_14_archive_restore(
     let (is_err, stale_mcp_res, _) = env
         .call_tool(
             alice_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "id": mcp_res_id,
                 "expected_version": 99,
                 "reason": "stale version"
@@ -7944,8 +8413,9 @@ async fn run_flow_14_archive_restore(
     let (is_err, dup_mcp_res, _) = env
         .call_tool(
             alice_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "id": mcp_res_id,
                 "expected_version": mcp_arch_ver,
                 "reason": "should conflict on external_key"
@@ -7959,18 +8429,18 @@ async fn run_flow_14_archive_restore(
     let (is_err, _, _) = env
         .call_tool(
             alice_jwt,
-            "archive_item",
-            json!({ "id": mcp_dup_id, "expected_version": 1, "reason": "clear duplicate" }),
+            "manage_item",
+            json!({ "action": "archive", "id": mcp_dup_id, "expected_version": 1, "reason": "clear duplicate" }),
         )
         .await?;
     assert!(!is_err);
 
-    // 14.6 MCP `restore_item` (file mode) - first test ITEM_ARCHIVED while parent is archived!
+    // 14.6 MCP `manage_item(restore)` (file mode) - first test ITEM_ARCHIVED while parent is archived!
     let (is_err, _, _) = env
         .call_tool(
             alice_jwt,
-            "archive_item",
-            json!({ "file_id": f14_file_id, "reason": "archive file before restore checks" }),
+            "manage_item",
+            json!({ "action": "archive", "file_id": f14_file_id, "reason": "archive file before restore checks" }),
         )
         .await?;
     assert!(!is_err);
@@ -7978,8 +8448,9 @@ async fn run_flow_14_archive_restore(
     let (is_err, file_res_parent_arch, _) = env
         .call_tool(
             alice_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "file_id": f14_file_id,
                 "reason": "cannot restore file on archived parent item"
             }),
@@ -7992,15 +8463,16 @@ async fn run_flow_14_archive_restore(
     let (is_err, restored_item, _) = env
         .call_tool(
             alice_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "id": mcp_res_id,
                 "expected_version": mcp_arch_ver,
                 "reason": "restore mcp_res_item"
             }),
         )
         .await?;
-    assert!(!is_err, "restore_item(id) failed: {restored_item}");
+    assert!(!is_err, "manage_item(restore, id) failed: {restored_item}");
     assert_eq!(restored_item["target"], "item");
     assert_eq!(restored_item["archived"], false);
     assert_eq!(restored_item["changed"], true);
@@ -8009,8 +8481,9 @@ async fn run_flow_14_archive_restore(
     let (is_err, restored_item_idem, _) = env
         .call_tool(
             alice_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "id": mcp_res_id,
                 "expected_version": mcp_arch_ver,
                 "reason": "idempotent restore"
@@ -8025,8 +8498,9 @@ async fn run_flow_14_archive_restore(
     let (is_err, bob_ro_file_res, _) = env
         .call_tool(
             bob_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "file_id": f14_file_id,
                 "reason": "readonly cannot restore file"
             }),
@@ -8038,8 +8512,9 @@ async fn run_flow_14_archive_restore(
     let (is_err, kid_novault_file_res, _) = env
         .call_tool(
             kid_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "file_id": f14_file_id,
                 "reason": "non-vault cannot restore file"
             }),
@@ -8070,8 +8545,9 @@ async fn run_flow_14_archive_restore(
     let (is_err, dup_file_res, _) = env
         .call_tool(
             alice_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "file_id": f14_file_id,
                 "reason": "duplicate active uri should conflict"
             }),
@@ -8084,8 +8560,8 @@ async fn run_flow_14_archive_restore(
     let (is_err, _, _) = env
         .call_tool(
             alice_jwt,
-            "archive_item",
-            json!({ "file_id": dup_f14_file_id, "reason": "clear duplicate file uri" }),
+            "manage_item",
+            json!({ "action": "archive", "file_id": dup_f14_file_id, "reason": "clear duplicate file uri" }),
         )
         .await?;
     assert!(!is_err);
@@ -8093,14 +8569,18 @@ async fn run_flow_14_archive_restore(
     let (is_err, file_restored, _) = env
         .call_tool(
             alice_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "file_id": f14_file_id,
                 "reason": "restore archived file"
             }),
         )
         .await?;
-    assert!(!is_err, "restore_item(file_id) failed: {file_restored}");
+    assert!(
+        !is_err,
+        "manage_item(restore, file_id) failed: {file_restored}"
+    );
     assert_eq!(file_restored["target"], "file");
     assert_eq!(file_restored["archived"], false);
     assert_eq!(file_restored["changed"], true);
@@ -8108,8 +8588,9 @@ async fn run_flow_14_archive_restore(
     let (is_err, file_restored_idem, _) = env
         .call_tool(
             alice_jwt,
-            "restore_item",
+            "manage_item",
             json!({
+                "action": "restore",
                 "file_id": f14_file_id,
                 "reason": "idempotent file restore"
             }),
@@ -9219,11 +9700,11 @@ async fn run_flow_15b_document_access(
     let (is_err, arch_res, _) = env
         .call_tool(
             alice_jwt,
-            "archive_item",
-            json!({ "id": arch_item_id, "expected_version": 1, "reason": "archive before share" }),
+            "manage_item",
+            json!({ "action": "archive", "id": arch_item_id, "expected_version": 1, "reason": "archive before share" }),
         )
         .await?;
-    assert!(!is_err, "archive_item failed: {arch_res}");
+    assert!(!is_err, "manage_item(archive) failed: {arch_res}");
 
     let share_archived_member = env
         .sources_api(
@@ -10416,8 +10897,9 @@ async fn verify_content_preview_api(
     let (is_err, arch_res, _) = env
         .call_tool(
             alice_jwt,
-            "archive_item",
+            "manage_item",
             json!({
+                "action": "archive",
                 "id": archived_item_id.to_string(),
                 "expected_version": 1,
                 "reason": "Archive for preview test"
@@ -11690,8 +12172,9 @@ async fn verify_content_preview_api(
     let (is_err, _, _) = env
         .call_tool(
             alice_jwt,
-            "archive_item",
+            "manage_item",
             json!({
+                "action": "archive",
                 "id": pred_item_id.to_string(),
                 "expected_version": 1,
                 "reason": "Archive predecessor"

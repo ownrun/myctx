@@ -17,36 +17,40 @@ use crate::files::{DirectUploadRequest, store_direct_upload};
 use crate::mcp::schema::{
     ACCEPTED_UPLOAD_MIME_TYPES, AclRole, ArchiveItemInput, ArchiveItemOutput, BulkArchiveOutput,
     CatalogEntry, CircleLinkAccess, CircleMemberSummary, CircleSummary, ClearableField,
-    CreateSourceSetupLinkInput, CreateSourceSetupLinkOutput, CreateUploadLinkInput,
-    CreateUploadLinkOutput, DEFAULT_GET_BODY_CHARS, EmailAttachmentSummary, EmailSearchHit,
-    EmailSearchThreadMember, ExpiringItemSummary, GetEmailInput, GetEmailOutput, GetFileInput,
-    GetFileOutput, GetItemInput, GetItemOutput, GetSecretInput, GetSecretOutput,
-    INLINE_IMAGE_MIME_TYPES, ImportEmailInput, ImportEmailOutput, ImportedEmailSummary,
-    ItemCircleInfo, ItemLinkEntry, ItemLinks, ItemMemberInfo, ListSourcesInput, ListSourcesOutput,
-    MAX_BODY_CHARS, MAX_BULK_ARCHIVE_IDS, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS,
-    MAX_DESCRIPTION_CHARS, MAX_GET_BODY_CHARS, MAX_LINK_NOTE_CHARS, MAX_QUERY_CHARS,
-    MAX_SEARCH_TAGS_COUNT, MAX_SECRET_BYTES, MAX_TAGS_COUNT, MAX_TITLE_CHARS, MIN_GET_BODY_CHARS,
-    ManageCircleAction, ManageCircleInput, ManageCircleListOutput, ManageCircleOutput,
-    ManageItemAccessAction, ManageItemAccessInput, ManageItemAccessOutput, ManageItemLinksAction,
-    ManageItemLinksInput, ManageItemLinksOutput, MoveItemSpaceInput, MoveItemSpaceOutput,
-    OrientInput, OrientOutput, RecentItemSummary, ReplacingFileInfo, RestoreItemInput,
-    RestoreItemOutput, SaveItemInput, SaveItemOutput, SearchEmailSourceStatus, SearchEmailsInput,
-    SearchEmailsOutput, SearchHit, SearchItemsInput, SearchItemsOutput, SetSecretInput,
-    SetSecretOutput, SourceSummaryOutput, SyncSourceInput, SyncSourceOutput, UploadFileInput,
-    UploadFileOutput, decode_upload_content, normalize_link_relation, normalize_member_role,
-    normalize_opt_space, normalize_space, normalize_tags, parse_email_status_filter,
-    parse_opt_imap_date_filter, parse_opt_timestamp, parse_opt_uuid, parse_uuid,
-    validate_body_offset, validate_external_key, validate_imap_folder, validate_imap_search_term,
-    validate_opt_reason, validate_reason, validate_upload_filename,
+    CreateUploadLinkInput, CreateUploadLinkOutput, DEFAULT_GET_BODY_CHARS, EmailAttachmentSummary,
+    EmailSearchThreadMember, ExpiringItemSummary, GetFileInput, GetFileOutput, GetItemInput,
+    GetItemOutput, GetSecretInput, GetSecretOutput, GetSourceItemInput, GetSourceItemOutput,
+    INLINE_IMAGE_MIME_TYPES, ImportSourceItemInput, ImportSourceItemOutput, ItemCircleInfo,
+    ItemLinkEntry, ItemLinks, ItemMemberInfo, MAX_BODY_CHARS, MAX_BULK_ARCHIVE_IDS,
+    MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, MAX_DESCRIPTION_CHARS, MAX_GET_BODY_CHARS,
+    MAX_LINK_NOTE_CHARS, MAX_QUERY_CHARS, MAX_SEARCH_TAGS_COUNT, MAX_SECRET_BYTES, MAX_TAGS_COUNT,
+    MAX_TITLE_CHARS, MIN_GET_BODY_CHARS, ManageCircleAction, ManageCircleInput,
+    ManageCircleListOutput, ManageCircleOutput, ManageItemAccessAction, ManageItemAccessInput,
+    ManageItemAccessOutput, ManageItemAction, ManageItemInput, ManageItemLinksAction,
+    ManageItemLinksInput, ManageItemLinksOutput, ManageSourceAction, ManageSourceInput,
+    ManageSourceSetupLinkOutput, ManageSourceSyncOutput, ManageSourceTriageOutput,
+    ManageSourceUpdateOutput, MoveItemSpaceInput, MoveItemSpaceOutput, OrientInput, OrientOutput,
+    OrientSourceSummary, RecentItemSummary, ReplacingFileInfo, RestoreItemInput, RestoreItemOutput,
+    SaveItemInput, SaveItemOutput, SearchHit, SearchItemsInput, SearchItemsOutput,
+    SearchSourceStatus, SearchSourcesInput, SearchSourcesOutput, SetSecretInput, SetSecretOutput,
+    SourceSearchHit, UploadFileInput, UploadFileOutput, decode_upload_content,
+    normalize_link_relation, normalize_member_role, normalize_opt_space, normalize_space,
+    normalize_tags, parse_email_status_filter, parse_opt_imap_date_filter, parse_opt_timestamp,
+    parse_opt_uuid, parse_uuid, validate_body_offset, validate_external_key, validate_imap_folder,
+    validate_imap_search_term, validate_opt_reason, validate_reason, validate_upload_filename,
 };
 use crate::sources::store::{
-    AuditEvent, ImapTlsMode, SourceAuditAction, SourceAuditActor, SourceConfig, SourceKind,
-    SyncMode, get_user_source, insert_audit_event, list_user_sources, parse_sender_rules_lines,
-    validate_source_name,
+    AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
+    SourceConfig, SourceKind, SyncMode, dismiss_triage_key_with_audit, get_user_source,
+    insert_audit_event, list_user_sources, undismiss_triage_key_with_audit,
+    update_source_tx_with_options, validate_email_external_key, validate_paperless_doc_id,
+    validate_paperless_external_key, validate_source_name,
 };
 use crate::sources::{
-    EmailFeedRequest, EmailImportStatus, ImapSearchRequest, ImportEmailRequest, SourceDraft,
-    SourcesState, SyncAuditContext, query_source_import_stats, validate_and_normalize_base_url,
+    EmailFeedRequest, EmailImportStatus, ImapSearchRequest, ImportEmailRequest,
+    ImportEmailThreadRequest, ImportPaperlessRequest, ImportThreadMessageRef,
+    MAX_THREAD_IMPORT_MESSAGES, SourceDraft, SourcesState, SyncAuditContext,
+    query_source_import_stats, validate_and_normalize_base_url,
 };
 use crate::types::{
     AuthUser, BlobStore, CapabilityStore, FileLinkInfo, FileStorageKind, MintUploadRequest,
@@ -133,7 +137,7 @@ pub async fn orient(
         deps.pools.default_statement_timeout_ms(),
     );
 
-    let output =
+    let mut output =
         deps.pools
             .with_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
@@ -304,10 +308,45 @@ pub async fn orient(
                         recent_items,
                         expiring_soon,
                         expiring_has_more,
+                        sources: None,
+                        sources_console_url: None,
                     })
                 })
             })
             .await?;
+
+    if deps.sources.as_ref().is_some_and(|s| s.sources_enabled()) {
+        let records = list_user_sources(deps.pools.main_pool(), auth.db_role.as_str()).await?;
+        let source_ids: Vec<Uuid> = records.iter().map(|s| s.id).collect();
+        let mut stats_by_source = if source_ids.is_empty() {
+            HashMap::new()
+        } else {
+            query_source_import_stats(&deps.pools, auth, &source_ids).await?
+        };
+        let summaries = records
+            .into_iter()
+            .map(|src| {
+                let imported_count = stats_by_source
+                    .remove(&src.id)
+                    .map_or(0, |st| st.imported_count);
+                OrientSourceSummary {
+                    id: src.id,
+                    kind: src.kind.as_str().to_string(),
+                    name: src.name,
+                    sync_mode: src.config.sync_mode().as_str().to_string(),
+                    enabled: src.enabled,
+                    imported_count,
+                    last_sync_at: src
+                        .last_sync_at
+                        .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                    last_error: src.last_error,
+                }
+            })
+            .collect();
+        let base = deps.config.server.public_base_url_trimmed();
+        output.sources = Some(summaries);
+        output.sources_console_url = Some(format!("{base}/?tab=sources"));
+    }
 
     json_success(&output)
 }
@@ -1029,7 +1068,7 @@ pub async fn save_item(
         if input.space.is_some() {
             return Err(AppError::tool(
                 McpErrorCode::InvalidInput,
-                "`space` cannot be changed via `save_item`; call `move_item_space` instead.",
+                "`space` cannot be changed via `save_item`; call `manage_item` with `action: \"move_space\"` instead.",
             ));
         }
         if input.circles.is_some() || input.co_owners.is_some() {
@@ -1409,10 +1448,99 @@ pub async fn save_item(
 }
 
 // ============================================================================
-// 5. move_item_space
+// 5. manage_item (unified archive / restore / move_space)
 // ============================================================================
 
-pub async fn move_item_space(
+pub async fn manage_item(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    input: ManageItemInput,
+) -> Result<CallToolResult, AppError> {
+    match input.action {
+        ManageItemAction::Archive => {
+            if input.target_space.is_some() || input.confirm_share_secret.is_some() {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`target_space` and `confirm_share_secret` are only valid for `action: \"move_space\"`.",
+                ));
+            }
+            archive_item(
+                deps,
+                auth,
+                ArchiveItemInput {
+                    id: input.id,
+                    expected_version: input.expected_version,
+                    file_id: input.file_id,
+                    ids: input.ids,
+                    reason: input.reason,
+                },
+            )
+            .await
+        }
+        ManageItemAction::Restore => {
+            if input.ids.is_some()
+                || input.target_space.is_some()
+                || input.confirm_share_secret.is_some()
+            {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`ids`, `target_space`, and `confirm_share_secret` are not valid for `action: \"restore\"`.",
+                ));
+            }
+            restore_item(
+                deps,
+                auth,
+                RestoreItemInput {
+                    id: input.id,
+                    expected_version: input.expected_version,
+                    file_id: input.file_id,
+                    reason: input.reason,
+                },
+            )
+            .await
+        }
+        ManageItemAction::MoveSpace => {
+            if input.ids.is_some() || input.file_id.is_some() {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`ids` and `file_id` are not valid for `action: \"move_space\"`.",
+                ));
+            }
+            let id = input.id.ok_or_else(|| {
+                AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`id` is required for `action: \"move_space\"`.",
+                )
+            })?;
+            let expected_version = input.expected_version.ok_or_else(|| {
+                AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`expected_version` is required for `action: \"move_space\"`.",
+                )
+            })?;
+            let target_space = input.target_space.ok_or_else(|| {
+                AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`target_space` is required for `action: \"move_space\"`.",
+                )
+            })?;
+            move_item_space(
+                deps,
+                auth,
+                MoveItemSpaceInput {
+                    id,
+                    expected_version,
+                    target_space,
+                    confirm_share_secret: input.confirm_share_secret,
+                    reason: input.reason,
+                },
+            )
+            .await
+        }
+    }
+}
+
+async fn move_item_space(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: MoveItemSpaceInput,
@@ -1622,7 +1750,7 @@ pub async fn move_item_space(
 // 6. archive_item (soft-archives item OR file)
 // ============================================================================
 
-pub async fn archive_item(
+async fn archive_item(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ArchiveItemInput,
@@ -1998,7 +2126,7 @@ pub async fn archive_item(
 // 6b. restore_item (restores soft-archived item OR file)
 // ============================================================================
 
-pub async fn restore_item(
+async fn restore_item(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: RestoreItemInput,
@@ -3257,7 +3385,7 @@ pub async fn set_secret(
 }
 
 // ============================================================================
-// 11. list_sources
+// 11. Unified External Sources Tools
 // ============================================================================
 
 struct EnabledSources<'a> {
@@ -3286,446 +3414,116 @@ fn require_sources(deps: &ToolDeps) -> Result<EnabledSources<'_>, AppError> {
     })
 }
 
-pub async fn list_sources(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    _input: ListSourcesInput,
-) -> Result<CallToolResult, AppError> {
-    let enabled = require_sources(deps)?;
-    let records = list_user_sources(deps.pools.main_pool(), auth.db_role.as_str()).await?;
-    let source_ids: Vec<Uuid> = records.iter().map(|s| s.id).collect();
-    let mut stats_by_source = query_source_import_stats(&deps.pools, auth, &source_ids).await?;
-
-    let mut items = Vec::with_capacity(records.len());
-    for src in records {
-        let stats = stats_by_source.remove(&src.id).unwrap_or_default();
-        let recent_imported = stats
-            .recent_imported
-            .into_iter()
-            .map(|r| ImportedEmailSummary {
-                id: r.id,
-                title: r.title,
-                space: r.space,
-                updated_at: r.updated_at,
-                link_count: r.link_count,
-            })
-            .collect();
-        let last_sync_at = src
-            .last_sync_at
-            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
-        let last_success_at = src
-            .last_success_at
-            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
-        let next_sync_at = src
-            .next_sync_at
-            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
-
-        match &src.config {
-            SourceConfig::Imap(imap_cfg) => {
-                let username = src
-                    .endpoint_binding()
-                    .and_then(|binding| {
-                        enabled
-                            .sync
-                            .cipher()
-                            .decrypt_for_endpoint(
-                                &binding,
-                                src.key_version,
-                                &src.credentials_enc,
-                                &src.credentials_nonce,
-                            )
-                            .ok()
-                    })
-                    .map(|c| c.username.clone())
-                    .unwrap_or_else(|| "(unable to decrypt username)".to_string());
-                items.push(SourceSummaryOutput {
-                    id: src.id,
-                    kind: src.kind.as_str().to_string(),
-                    name: src.name,
-                    host: imap_cfg.host.clone(),
-                    port: imap_cfg.port,
-                    tls_mode: imap_cfg.tls_mode.as_str().to_string(),
-                    username,
-                    folders: imap_cfg.folders.clone(),
-                    default_tags: imap_cfg.default_tags.clone(),
-                    sender_rules_text: imap_cfg.format_rules_lines(),
-                    only_matching_rules: imap_cfg.only_matching_rules,
-                    save_attachments: imap_cfg.save_attachments,
-                    max_initial_messages: imap_cfg.max_initial_messages,
-                    poll_interval_secs: imap_cfg.poll_interval_secs,
-                    sync_mode: imap_cfg.sync_mode.as_str().to_string(),
-                    base_url: None,
-                    include_tags: None,
-                    save_pdf: None,
-                    enabled: src.enabled,
-                    last_sync_at,
-                    last_success_at,
-                    next_sync_at,
-                    last_sync_count: src.last_sync_count,
-                    consecutive_errors: src.consecutive_errors,
-                    last_error: src.last_error,
-                    imported_count: stats.imported_count,
-                    recent_imported,
-                });
-            }
-            SourceConfig::Paperless(pl_cfg) => {
-                items.push(SourceSummaryOutput {
-                    id: src.id,
-                    kind: src.kind.as_str().to_string(),
-                    name: src.name,
-                    host: String::new(),
-                    port: 0,
-                    tls_mode: String::new(),
-                    username: String::new(),
-                    folders: Vec::new(),
-                    default_tags: pl_cfg.default_tags.clone(),
-                    sender_rules_text: String::new(),
-                    only_matching_rules: false,
-                    save_attachments: pl_cfg.save_pdf,
-                    max_initial_messages: 0,
-                    poll_interval_secs: 0,
-                    sync_mode: pl_cfg.sync_mode.as_str().to_string(),
-                    base_url: Some(pl_cfg.base_url.clone()),
-                    include_tags: Some(pl_cfg.include_tags.clone()),
-                    save_pdf: Some(pl_cfg.save_pdf),
-                    enabled: src.enabled,
-                    last_sync_at,
-                    last_success_at,
-                    next_sync_at,
-                    last_sync_count: src.last_sync_count,
-                    consecutive_errors: src.consecutive_errors,
-                    last_error: src.last_error,
-                    imported_count: stats.imported_count,
-                    recent_imported,
-                });
-            }
-        }
+fn map_thread_member(m: crate::sources::EmailThreadMember) -> EmailSearchThreadMember {
+    EmailSearchThreadMember {
+        uid: m.uid,
+        uidvalidity: m.uidvalidity,
+        folder: m.folder,
+        from: m.from,
+        subject: m.subject,
+        date: m
+            .date
+            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+        has_attachments: m.has_attachments,
+        external_key: m.external_key,
+        import_status: m.import_status.as_str(),
+        existing_item_id: m.existing_item_id,
+        existing_space: m.existing_space,
+        matched: m.matched,
     }
-
-    let base = deps.config.server.public_base_url_trimmed();
-    json_success(&ListSourcesOutput {
-        target_space: auth.db_role.as_str().to_string(),
-        console_url: format!("{base}/?tab=sources"),
-        sources: items,
-    })
 }
 
-// ============================================================================
-// 12. create_source_setup_link
-// ============================================================================
+fn map_feed_hit(h: crate::sources::EmailFeedHit) -> SourceSearchHit {
+    let date = h
+        .date
+        .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
+    match h.kind {
+        SourceKind::Imap => SourceSearchHit {
+            source_id: h.source_id,
+            source_name: h.source_name,
+            kind: "imap",
+            external_key: h.external_key,
+            import_status: h.import_status.as_str(),
+            existing_item_id: h.existing_item_id,
+            existing_space: h.existing_space,
+            date,
+            folder: Some(h.folder),
+            uidvalidity: Some(h.uidvalidity),
+            uid: Some(h.uid),
+            from: Some(h.from),
+            subject: Some(h.subject),
+            message_id: h.message_id,
+            size_bytes: Some(h.size_bytes),
+            unseen: Some(h.unseen),
+            has_attachments: Some(h.has_attachments),
+            thread_id: h.thread_id,
+            thread_count: Some(h.thread_count),
+            thread_participants: h.thread_participants,
+            thread_messages: h
+                .thread_messages
+                .into_iter()
+                .map(map_thread_member)
+                .collect(),
+            document_id: None,
+            title: None,
+            correspondent: None,
+            document_type: None,
+            paperless_tags: None,
+            original_file_name: None,
+            external_uri: None,
+            archive_serial_number: None,
+        },
+        SourceKind::Paperless => SourceSearchHit {
+            source_id: h.source_id,
+            source_name: h.source_name,
+            kind: "paperless",
+            external_key: h.external_key,
+            import_status: h.import_status.as_str(),
+            existing_item_id: h.existing_item_id,
+            existing_space: h.existing_space,
+            date,
+            folder: None,
+            uidvalidity: None,
+            uid: None,
+            from: None,
+            subject: None,
+            message_id: None,
+            size_bytes: None,
+            unseen: None,
+            has_attachments: None,
+            thread_id: None,
+            thread_count: None,
+            thread_participants: Vec::new(),
+            thread_messages: Vec::new(),
+            document_id: h.doc_id,
+            title: Some(h.subject),
+            correspondent: h.correspondent,
+            document_type: h.document_type,
+            paperless_tags: h.paperless_tags,
+            original_file_name: h.original_file_name,
+            external_uri: h.external_uri,
+            archive_serial_number: h.archive_serial_number,
+        },
+    }
+}
 
-pub async fn create_source_setup_link(
+pub async fn search_sources(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: CreateSourceSetupLinkInput,
+    input: SearchSourcesInput,
 ) -> Result<CallToolResult, AppError> {
     let enabled = require_sources(deps)?;
-
     let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
-    if let Some(id) = source_id {
-        let owned = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), id).await?;
-        if owned.is_none() {
-            return Err(AppError::tool(
-                McpErrorCode::NotFound,
-                "Source not found in your account.",
-            ));
-        }
-    }
-
     let kind = match input.kind.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(SourceKind::parse_user_input(raw)?),
         _ => None,
     };
-
-    let base_url = match input.base_url {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_and_normalize_base_url(&raw)?),
-        _ => None,
-    };
-
-    let include_tags = match input.include_tags {
-        Some(tags) => Some(normalize_tags(&tags, MAX_TAGS_COUNT)?),
-        None => None,
-    };
-
-    let name = match input.name {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_source_name(&raw)?),
-        _ => None,
-    };
-
-    let host = match input.host {
-        Some(raw) if !raw.trim().is_empty() => {
-            let norm = raw.trim().to_ascii_lowercase();
-            if norm.len() > 253
-                || norm
-                    .chars()
-                    .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
-            {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "Invalid `host`: must be a hostname or IP address without scheme or path.",
-                ));
-            }
-            Some(norm)
-        }
-        _ => None,
-    };
-
-    if let Some(port) = input.port
-        && port == 0
-    {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "`port` must be between 1 and 65535.",
-        ));
-    }
-
-    let tls_mode = match input.tls_mode.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(ImapTlsMode::parse(raw)?),
-        _ => None,
-    };
-
-    let username = match input.username {
-        Some(raw) if !raw.trim().is_empty() => {
-            let trimmed = raw.trim().to_string();
-            if trimmed.len() > 254 || trimmed.chars().any(char::is_control) {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`username` is invalid or too long.",
-                ));
-            }
-            Some(trimmed)
-        }
-        _ => None,
-    };
-
-    if let Some(ref rules_text) = input.sender_rules_text {
-        if rules_text.len() > 16 * 1024 {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
-                "`sender_rules_text` exceeds the 16 KiB maximum length.",
-            ));
-        }
-        if !rules_text.trim().is_empty() {
-            let _ = parse_sender_rules_lines(rules_text)?;
-        }
-    }
-
-    let max_cap = deps.config.sources.max_initial_messages;
-    if let Some(max_init) = input.max_initial_messages
-        && (max_init == 0 || max_init > max_cap)
-    {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!("`max_initial_messages` must be between 1 and {max_cap}."),
-        ));
-    }
-
-    if let Some(poll) = input.poll_interval_secs
-        && !(60..=86_400).contains(&poll)
-    {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "`poll_interval_secs` must be between 60 and 86400.",
-        ));
-    }
-
-    let folders = input.folders.map(|list| {
-        list.into_iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control))
-            .take(20)
-            .collect::<Vec<_>>()
-    });
-
-    let default_tags = match input.default_tags {
-        Some(tags) => Some(normalize_tags(&tags, MAX_TAGS_COUNT)?),
-        None => None,
-    };
-
-    // Guard against indirect prompt injection phishing: edit drafts may adjust folders/tags/rules/polling
-    // but must NEVER swap an existing source's connector kind, IMAP endpoint, or Paperless URL.
-    if source_id.is_some()
-        && (kind.is_some()
-            || base_url.is_some()
-            || host.is_some()
-            || input.port.is_some()
-            || tls_mode.is_some())
-    {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "Edit setup links cannot modify `kind`, `base_url`, `host`, `port`, or `tls_mode`; ask the user to edit connection endpoints directly in /sources.",
-        ));
-    }
-
-    let mode = if source_id.is_some() {
-        "edit"
-    } else {
-        "create"
-    };
-    let audit_host = host.clone();
-    let audit_base_url = base_url.clone();
-    let is_paperless = kind == Some(SourceKind::Paperless);
-
-    let sync_mode = match input.sync_mode.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(SyncMode::parse(raw)?),
-        _ if source_id.is_none() => Some(SyncMode::Manual),
-        _ => None,
-    };
-
-    let draft = SourceDraft {
-        source_id,
-        kind,
-        name,
-        base_url,
-        include_tags,
-        save_pdf: input.save_pdf,
-        host,
-        port: input.port,
-        tls_mode,
-        username,
-        folders,
-        default_tags,
-        sender_rules_text: input.sender_rules_text,
-        only_matching_rules: input.only_matching_rules,
-        save_attachments: input.save_attachments,
-        max_initial_messages: input.max_initial_messages,
-        poll_interval_secs: input.poll_interval_secs,
-        sync_mode,
-        enabled: input.enabled,
-    };
-
-    let (token, expires_at) = enabled.drafts.mint(auth.db_role.as_str(), draft);
-    insert_audit_event(
-        deps.pools.main_pool(),
-        &AuditEvent {
-            owner_role: auth.db_role.as_str(),
-            source_id,
-            action: SourceAuditAction::SourceDraftCreated,
-            actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-            auth_key_id: Some(enabled.state.oauth.jwt_kid()),
-            session_jti: None,
-            enc_key_id: None,
-            details: json!({
-                "mode": mode,
-                "kind": kind.map(SourceKind::as_str),
-                "host": audit_host,
-                "base_url": audit_base_url,
-            }),
-        },
-    )
-    .await;
-
-    let base = deps.config.server.public_base_url_trimmed();
-    let secret_label = if is_paperless {
-        "API token"
-    } else {
-        "password"
-    };
-    json_success(&CreateSourceSetupLinkOutput {
-        url: format!("{base}/?draft={token}"),
-        expires_at: expires_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-        mode,
-        instructions: format!(
-            "Share this link with the user. It expires in 15 minutes, is single-use, and is bound to their account. They will sign in with their Passkey, review the pre-filled settings, and enter their {secret_label} directly in the browser."
-        ),
-    })
-}
-
-// ============================================================================
-// 13. sync_source
-// ============================================================================
-
-pub async fn sync_source(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: SyncSourceInput,
-) -> Result<CallToolResult, AppError> {
-    let enabled = require_sources(deps)?;
-    let source_id = parse_uuid(&input.source_id, "source_id")?;
-
-    let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), source_id)
-        .await?
-        .ok_or_else(|| {
-            AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
-        })?;
-
-    if src.kind == SourceKind::Paperless {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!(
-                "Source '{}' is a Paperless-ngx connector and operates on-demand. Browse and selectively import Paperless documents in the web console Feed.",
-                src.name
-            ),
-        ));
-    }
-
-    if src.config.sync_mode() == SyncMode::Manual {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!(
-                "Source '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use search_emails, get_email, and import_email to selectively inspect and import individual messages (or switch the source to auto mode in Settings for a dedicated curated folder).",
-                src.name
-            ),
-        ));
-    }
-
-    let outcome = enabled
-        .sync
-        .sync_source_record_with_audit(
-            &src,
-            SyncAuditContext {
-                actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-                auth_key_id: Some(enabled.state.oauth.jwt_kid()),
-                session_jti: None,
-            },
-        )
-        .await
-        .map_err(|err| {
-            tracing::warn!(
-                source_id = %src.id,
-                owner_role = %auth.db_role,
-                error = %format!("{err:#}"),
-                "MCP sync_source failed"
-            );
-            AppError::tool(
-                McpErrorCode::InternalError,
-                format!(
-                    "Sync failed for {:?}. Check /sources for error details.",
-                    src.name
-                ),
-            )
-        })?;
-
-    json_success(&SyncSourceOutput {
-        source_id: outcome.source_id,
-        source_name: outcome.source_name,
-        target_space: outcome.owner_role,
-        fetched_messages: outcome.fetched_messages,
-        imported_items: outcome.imported_items,
-        attached_files: outcome.attached_files,
-        skipped_filtered: outcome.skipped_filtered,
-        skipped_oversized: outcome.skipped_oversized,
-    })
-}
-
-// ============================================================================
-// 13b. search_emails (on-demand read-only IMAP search)
-// ============================================================================
-
-pub async fn search_emails(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: SearchEmailsInput,
-) -> Result<CallToolResult, AppError> {
-    let enabled = require_sources(deps)?;
-    let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
     let folder = match input.folder.as_deref() {
         Some(raw) if !raw.trim().is_empty() => validate_imap_folder(raw)?,
         _ => String::new(),
     };
     let query = validate_imap_search_term(input.query.as_deref(), "query", MAX_QUERY_CHARS)?;
     let from = validate_imap_search_term(input.from.as_deref(), "from", 254)?;
-    let subject = validate_imap_search_term(input.subject.as_deref(), "subject", MAX_TITLE_CHARS)?;
     let since = parse_opt_imap_date_filter(input.since.as_deref(), "since")?;
     let before = parse_opt_imap_date_filter(input.before.as_deref(), "before")?;
     if let (Some(s), Some(b)) = (since, before)
@@ -3745,214 +3543,191 @@ pub async fn search_emails(
         ));
     }
 
-    if let Some(source_id) = source_id {
-        let req = ImapSearchRequest {
-            folder,
-            query,
-            from,
-            subject,
-            since,
-            before,
-            unseen_only: input.unseen_only.unwrap_or(false),
-            limit: limit as usize,
-        };
+    let has_imap_only_filters =
+        !folder.is_empty() || from.is_some() || since.is_some() || before.is_some();
+    if has_imap_only_filters && kind == Some(SourceKind::Paperless) {
+        return Err(AppError::tool(
+            McpErrorCode::InvalidInput,
+            "`folder`, `from`, `since`, and `before` are only valid for IMAP sources.",
+        ));
+    }
 
-        let outcome = enabled
-            .sync
-            .search_source_emails(auth, source_id, &req)
-            .await?;
-        let pre_filter_hit_count = outcome.messages.len();
-        let pre_filter_new_count = outcome
-            .messages
-            .iter()
-            .filter(|h| h.import_status == EmailImportStatus::New)
-            .count();
+    if let Some(sid) = source_id {
+        let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), sid)
+            .await?
+            .ok_or_else(|| {
+                AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+            })?;
 
-        let messages: Vec<EmailSearchHit> = outcome
-            .messages
-            .into_iter()
-            .filter(|h| status_filter.is_none_or(|st| h.import_status == st))
-            .map(|h| EmailSearchHit {
+        if has_imap_only_filters && src.kind == SourceKind::Paperless {
+            return Err(AppError::tool(
+                McpErrorCode::InvalidInput,
+                "`folder`, `from`, `since`, and `before` are only valid for IMAP sources.",
+            ));
+        }
+
+        if kind.is_some_and(|k| k != src.kind) {
+            return json_success(&SearchSourcesOutput {
+                source_id: Some(src.id),
+                source_name: Some(src.name),
+                folder: None,
+                uidvalidity: None,
+                total_matches: Some(0),
+                returned: 0,
+                sources: Vec::new(),
+                items: Vec::new(),
+            });
+        }
+
+        if src.kind == SourceKind::Imap {
+            let req = ImapSearchRequest {
+                folder,
+                query,
+                from,
+                subject: None,
+                since,
+                before,
+                unseen_only: false,
+                limit: limit as usize,
+            };
+            let outcome = enabled.sync.search_source_emails(auth, sid, &req).await?;
+            let pre_filter_hit_count = outcome.messages.len();
+            let pre_filter_new_count = outcome
+                .messages
+                .iter()
+                .filter(|h| h.import_status == EmailImportStatus::New)
+                .count();
+
+            let items: Vec<SourceSearchHit> = outcome
+                .messages
+                .into_iter()
+                .filter(|h| status_filter.is_none_or(|st| h.import_status == st))
+                .map(|h| SourceSearchHit {
+                    source_id: outcome.source_id,
+                    source_name: outcome.source_name.clone(),
+                    kind: "imap",
+                    external_key: h.external_key,
+                    import_status: h.import_status.as_str(),
+                    existing_item_id: h.existing_item_id,
+                    existing_space: h.existing_space,
+                    date: h
+                        .date
+                        .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                    folder: Some(outcome.folder.clone()),
+                    uidvalidity: Some(outcome.uidvalidity),
+                    uid: Some(h.uid),
+                    from: Some(h.from),
+                    subject: Some(h.subject),
+                    message_id: h.message_id,
+                    size_bytes: Some(h.size_bytes),
+                    unseen: Some(h.unseen),
+                    has_attachments: Some(h.has_attachments),
+                    thread_id: h.thread_id,
+                    thread_count: Some(h.thread_count),
+                    thread_participants: h.thread_participants,
+                    thread_messages: h
+                        .thread_messages
+                        .into_iter()
+                        .map(map_thread_member)
+                        .collect(),
+                    document_id: None,
+                    title: None,
+                    correspondent: None,
+                    document_type: None,
+                    paperless_tags: None,
+                    original_file_name: None,
+                    external_uri: None,
+                    archive_serial_number: None,
+                })
+                .collect();
+            let returned = items.len();
+            let sources = vec![SearchSourceStatus {
                 source_id: outcome.source_id,
                 source_name: outcome.source_name.clone(),
+                kind: "imap",
                 folder: outcome.folder.clone(),
                 uidvalidity: outcome.uidvalidity,
-                uid: h.uid,
-                from: h.from,
-                subject: h.subject,
-                date: h
-                    .date
-                    .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-                message_id: h.message_id,
-                size_bytes: h.size_bytes,
-                unseen: h.unseen,
-                has_attachments: h.has_attachments,
-                import_status: h.import_status.as_str(),
-                existing_item_id: h.existing_item_id,
-                existing_space: h.existing_space,
-                thread_id: h.thread_id,
-                thread_count: h.thread_count,
-                thread_participants: h.thread_participants,
-                thread_messages: h
-                    .thread_messages
-                    .into_iter()
-                    .map(|m| EmailSearchThreadMember {
-                        uid: m.uid,
-                        uidvalidity: m.uidvalidity,
-                        folder: m.folder,
-                        from: m.from,
-                        subject: m.subject,
-                        date: m
-                            .date
-                            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-                        has_attachments: m.has_attachments,
-                        external_key: m.external_key,
-                        import_status: m.import_status.as_str(),
-                        existing_item_id: m.existing_item_id,
-                        existing_space: m.existing_space,
-                        matched: m.matched,
-                    })
-                    .collect(),
-            })
-            .collect();
-        let returned = messages.len();
-        let sources = vec![SearchEmailSourceStatus {
-            source_id: outcome.source_id,
-            source_name: outcome.source_name.clone(),
-            folder: outcome.folder.clone(),
-            uidvalidity: outcome.uidvalidity,
-            ok: true,
-            error: None,
-            hit_count: pre_filter_hit_count,
-            new_count: pre_filter_new_count,
-        }];
+                ok: true,
+                error: None,
+                hit_count: pre_filter_hit_count,
+                new_count: pre_filter_new_count,
+            }];
 
-        json_success(&SearchEmailsOutput {
-            source_id: Some(outcome.source_id),
-            source_name: Some(outcome.source_name),
-            folder: Some(outcome.folder),
-            uidvalidity: Some(outcome.uidvalidity),
-            total_matches: Some(outcome.total_matches),
-            returned,
-            sources,
-            messages,
-        })
-    } else {
-        let feed_req = EmailFeedRequest {
-            source_id: None,
-            kind: Some(SourceKind::Imap),
-            folder: (!folder.is_empty()).then_some(folder),
-            query,
-            from,
-            subject,
-            since,
-            before,
-            unseen_only: input.unseen_only.unwrap_or(false),
-            limit: limit as usize,
-            refresh: false,
-        };
-
-        let outcome = enabled.sync.fetch_email_feed(auth, &feed_req).await?;
-        let sources: Vec<SearchEmailSourceStatus> = outcome
-            .sources
-            .into_iter()
-            .map(|s| SearchEmailSourceStatus {
-                source_id: s.source_id,
-                source_name: s.source_name,
-                folder: s.folder,
-                uidvalidity: s.uidvalidity,
-                ok: s.ok,
-                error: s.error,
-                hit_count: s.hit_count,
-                new_count: s.new_count,
-            })
-            .collect();
-        let messages: Vec<EmailSearchHit> = outcome
-            .messages
-            .into_iter()
-            .filter(|h| status_filter.is_none_or(|st| h.import_status == st))
-            .map(|h| EmailSearchHit {
-                source_id: h.source_id,
-                source_name: h.source_name,
-                folder: h.folder,
-                uidvalidity: h.uidvalidity,
-                uid: h.uid,
-                from: h.from,
-                subject: h.subject,
-                date: h
-                    .date
-                    .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-                message_id: h.message_id,
-                size_bytes: h.size_bytes,
-                unseen: h.unseen,
-                has_attachments: h.has_attachments,
-                import_status: h.import_status.as_str(),
-                existing_item_id: h.existing_item_id,
-                existing_space: h.existing_space,
-                thread_id: h.thread_id,
-                thread_count: h.thread_count,
-                thread_participants: h.thread_participants,
-                thread_messages: h
-                    .thread_messages
-                    .into_iter()
-                    .map(|m| EmailSearchThreadMember {
-                        uid: m.uid,
-                        uidvalidity: m.uidvalidity,
-                        folder: m.folder,
-                        from: m.from,
-                        subject: m.subject,
-                        date: m
-                            .date
-                            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-                        has_attachments: m.has_attachments,
-                        external_key: m.external_key,
-                        import_status: m.import_status.as_str(),
-                        existing_item_id: m.existing_item_id,
-                        existing_space: m.existing_space,
-                        matched: m.matched,
-                    })
-                    .collect(),
-            })
-            .collect();
-        let returned = messages.len();
-
-        json_success(&SearchEmailsOutput {
-            source_id: None,
-            source_name: None,
-            folder: None,
-            uidvalidity: None,
-            total_matches: None,
-            returned,
-            sources,
-            messages,
-        })
+            return json_success(&SearchSourcesOutput {
+                source_id: Some(outcome.source_id),
+                source_name: Some(outcome.source_name),
+                folder: Some(outcome.folder),
+                uidvalidity: Some(outcome.uidvalidity),
+                total_matches: Some(outcome.total_matches),
+                returned,
+                sources,
+                items,
+            });
+        }
     }
+
+    let effective_kind = if has_imap_only_filters {
+        Some(SourceKind::Imap)
+    } else {
+        kind
+    };
+    let feed_req = EmailFeedRequest {
+        source_id,
+        kind: effective_kind,
+        folder: (!folder.is_empty()).then_some(folder),
+        query,
+        from,
+        subject: None,
+        since,
+        before,
+        unseen_only: false,
+        limit: limit as usize,
+        refresh: false,
+    };
+
+    let outcome = enabled.sync.fetch_sources_feed(auth, &feed_req).await?;
+    let sources: Vec<SearchSourceStatus> = outcome
+        .sources
+        .into_iter()
+        .map(|s| SearchSourceStatus {
+            source_id: s.source_id,
+            source_name: s.source_name,
+            kind: s.kind.as_str(),
+            folder: s.folder,
+            uidvalidity: s.uidvalidity,
+            ok: s.ok,
+            error: s.error,
+            hit_count: s.hit_count,
+            new_count: s.new_count,
+        })
+        .collect();
+    let items: Vec<SourceSearchHit> = outcome
+        .messages
+        .into_iter()
+        .filter(|h| status_filter.is_none_or(|st| h.import_status == st))
+        .map(map_feed_hit)
+        .collect();
+    let returned = items.len();
+
+    json_success(&SearchSourcesOutput {
+        source_id,
+        source_name: None,
+        folder: None,
+        uidvalidity: None,
+        total_matches: None,
+        returned,
+        sources,
+        items,
+    })
 }
 
-// ============================================================================
-// 13c. get_email (on-demand read-only IMAP preview; zero DB writes)
-// ============================================================================
-
-pub async fn get_email(
+pub async fn get_source_item(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: GetEmailInput,
+    input: GetSourceItemInput,
 ) -> Result<CallToolResult, AppError> {
     let enabled = require_sources(deps)?;
     let source_id = parse_uuid(&input.source_id, "source_id")?;
-    let folder = validate_imap_folder(&input.folder)?;
-    if input.uid == 0 {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "`uid` must be >= 1.",
-        ));
-    }
-    if input.uidvalidity == 0 {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "`uidvalidity` must be >= 1.",
-        ));
-    }
     let max_body_chars = input.max_body_chars.unwrap_or(8_000);
     if !(100..=MAX_GET_BODY_CHARS).contains(&max_body_chars) {
         return Err(AppError::tool(
@@ -3961,77 +3736,173 @@ pub async fn get_email(
         ));
     }
 
-    let outcome = enabled
-        .sync
-        .get_source_email(
-            auth,
-            source_id,
-            &folder,
-            input.uid,
-            input.uidvalidity,
-            max_body_chars as usize,
-        )
-        .await?;
+    let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), source_id)
+        .await?
+        .ok_or_else(|| {
+            AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+        })?;
 
-    let attachments = outcome
-        .attachments
-        .into_iter()
-        .map(|a| EmailAttachmentSummary {
-            filename: a.filename,
-            mime_type: a.mime_type,
-            size_bytes: a.size_bytes,
-            importable: a.importable,
-        })
-        .collect();
+    match src.kind {
+        SourceKind::Imap => {
+            if input.document_id.is_some() {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`document_id` is only valid for Paperless sources; pass `folder`, `uid`, and `uidvalidity` for IMAP.",
+                ));
+            }
+            let raw_folder = input.folder.as_deref().ok_or_else(|| {
+                AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`folder` is required for IMAP sources.",
+                )
+            })?;
+            let folder = validate_imap_folder(raw_folder)?;
+            let uid = input.uid.ok_or_else(|| {
+                AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`uid` is required for IMAP sources.",
+                )
+            })?;
+            let uidvalidity = input.uidvalidity.ok_or_else(|| {
+                AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`uidvalidity` is required for IMAP sources.",
+                )
+            })?;
+            if uid == 0 {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`uid` must be >= 1.",
+                ));
+            }
+            if uidvalidity == 0 {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`uidvalidity` must be >= 1.",
+                ));
+            }
 
-    json_success(&GetEmailOutput {
-        source_id: outcome.source_id,
-        source_name: outcome.source_name,
-        folder: outcome.folder,
-        uid: outcome.uid,
-        uidvalidity: outcome.uidvalidity,
-        from: outcome.from,
-        to: outcome.to,
-        subject: outcome.subject,
-        date: outcome
-            .date
-            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
-        message_id: outcome.message_id,
-        external_key: outcome.external_key,
-        body: outcome.body,
-        body_total_chars: outcome.body_total_chars,
-        body_truncated: outcome.body_truncated,
-        attachments,
-        import_status: outcome.import_status.as_str(),
-        existing_item_id: outcome.existing_item_id,
-        existing_space: outcome.existing_space,
-    })
+            let outcome = enabled
+                .sync
+                .get_source_email(
+                    auth,
+                    source_id,
+                    &folder,
+                    uid,
+                    uidvalidity,
+                    max_body_chars as usize,
+                )
+                .await?;
+
+            let attachments = outcome
+                .attachments
+                .into_iter()
+                .map(|a| EmailAttachmentSummary {
+                    filename: a.filename,
+                    mime_type: a.mime_type,
+                    size_bytes: a.size_bytes,
+                    importable: a.importable,
+                })
+                .collect();
+
+            json_success(&GetSourceItemOutput {
+                source_id: outcome.source_id,
+                source_name: outcome.source_name,
+                kind: "imap",
+                external_key: outcome.external_key,
+                body: outcome.body,
+                body_total_chars: outcome.body_total_chars,
+                body_truncated: outcome.body_truncated,
+                import_status: outcome.import_status.as_str(),
+                existing_item_id: outcome.existing_item_id,
+                existing_space: outcome.existing_space,
+                folder: Some(outcome.folder),
+                uid: Some(outcome.uid),
+                uidvalidity: Some(outcome.uidvalidity),
+                from: Some(outcome.from),
+                to: outcome.to,
+                subject: Some(outcome.subject),
+                date: outcome
+                    .date
+                    .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                message_id: outcome.message_id,
+                attachments: Some(attachments),
+                document_id: None,
+                title: None,
+                correspondent: None,
+                document_type: None,
+                tags: None,
+                created: None,
+                archive_serial_number: None,
+                original_file_name: None,
+                external_uri: None,
+                default_save_pdf: None,
+            })
+        }
+        SourceKind::Paperless => {
+            if input.folder.is_some() || input.uid.is_some() || input.uidvalidity.is_some() {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`folder`, `uid`, and `uidvalidity` are only valid for IMAP sources; pass `document_id` for Paperless.",
+                ));
+            }
+            let doc_id = input.document_id.ok_or_else(|| {
+                AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`document_id` is required for Paperless sources.",
+                )
+            })?;
+            validate_paperless_doc_id(doc_id)?;
+
+            let outcome = enabled
+                .sync
+                .preview_paperless_document(auth, source_id, doc_id, max_body_chars as usize)
+                .await?;
+
+            json_success(&GetSourceItemOutput {
+                source_id: outcome.source_id,
+                source_name: outcome.source_name,
+                kind: "paperless",
+                external_key: outcome.external_key,
+                body: outcome.content,
+                body_total_chars: outcome.content_total_chars,
+                body_truncated: outcome.content_truncated,
+                import_status: outcome.import_status.as_str(),
+                existing_item_id: outcome.existing_item_id,
+                existing_space: outcome.existing_space,
+                folder: None,
+                uid: None,
+                uidvalidity: None,
+                from: None,
+                to: None,
+                subject: None,
+                date: None,
+                message_id: None,
+                attachments: None,
+                document_id: Some(outcome.doc_id),
+                title: Some(outcome.title),
+                correspondent: outcome.correspondent,
+                document_type: outcome.document_type,
+                tags: Some(outcome.tags),
+                created: outcome
+                    .created
+                    .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                archive_serial_number: outcome.archive_serial_number,
+                original_file_name: outcome.original_file_name,
+                external_uri: Some(outcome.external_uri),
+                default_save_pdf: Some(outcome.default_save_pdf),
+            })
+        }
+    }
 }
 
-// ============================================================================
-// 13d. import_email (selective idempotent import + optional item link)
-// ============================================================================
-
-pub async fn import_email(
+pub async fn import_source_item(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ImportEmailInput,
+    input: ImportSourceItemInput,
 ) -> Result<CallToolResult, AppError> {
     let enabled = require_sources(deps)?;
     let source_id = parse_uuid(&input.source_id, "source_id")?;
-    let folder = validate_imap_folder(&input.folder)?;
-    if input.uid == 0 {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "`uid` must be >= 1.",
-        ));
-    }
-    if input.uidvalidity == 0 {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "`uidvalidity` must be >= 1.",
-        ));
-    }
     let space = normalize_opt_space(input.space.as_deref())?;
     let title = match input.title {
         None => None,
@@ -4054,7 +3925,7 @@ pub async fn import_email(
     let (link_relation, link_note) = if link_to_id.is_some() {
         let rel = match input.link_relation.as_deref() {
             Some(raw) if !raw.trim().is_empty() => normalize_link_relation(raw)?,
-            _ => "evidence_for".to_string(),
+            _ => "related_to".to_string(),
         };
         let note = match input.link_note {
             None => None,
@@ -4083,33 +3954,712 @@ pub async fn import_email(
     };
     let reason = validate_reason(&input.reason)?;
 
-    let req = ImportEmailRequest {
-        source_id,
-        folder,
-        uid: input.uid,
-        uidvalidity: input.uidvalidity,
-        space,
-        title,
-        tags,
-        save_attachments: input.save_attachments,
-        attachment_indices: None,
-        link_to_id,
-        link_relation,
-        link_note,
-        reason,
+    let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), source_id)
+        .await?
+        .ok_or_else(|| {
+            AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+        })?;
+
+    let audit_ctx = SyncAuditContext {
+        actor: SourceAuditActor::McpClient(auth.actor.as_str()),
+        auth_key_id: Some(enabled.state.oauth.jwt_kid()),
+        session_jti: None,
     };
 
-    let outcome = enabled.sync.import_source_email(auth, req).await?;
+    match src.kind {
+        SourceKind::Imap => {
+            if input.document_id.is_some() {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`document_id` is only valid for Paperless sources.",
+                ));
+            }
+            if let Some(raw_messages) = input.thread_messages {
+                if input.folder.is_some() || input.uid.is_some() || input.uidvalidity.is_some() {
+                    return Err(AppError::tool(
+                        McpErrorCode::InvalidInput,
+                        "`thread_messages` is mutually exclusive with `folder`, `uid`, and `uidvalidity`.",
+                    ));
+                }
+                if raw_messages.is_empty() || raw_messages.len() > MAX_THREAD_IMPORT_MESSAGES {
+                    return Err(AppError::tool(
+                        McpErrorCode::InvalidInput,
+                        format!(
+                            "`thread_messages` must contain 1..={MAX_THREAD_IMPORT_MESSAGES} messages."
+                        ),
+                    ));
+                }
+                let mut messages = Vec::with_capacity(raw_messages.len());
+                for m in raw_messages {
+                    let folder = validate_imap_folder(&m.folder)?;
+                    if m.uid == 0 || m.uidvalidity == 0 {
+                        return Err(AppError::tool(
+                            McpErrorCode::InvalidInput,
+                            "Each entry in `thread_messages` must have `uid >= 1` and `uidvalidity >= 1`.",
+                        ));
+                    }
+                    messages.push(ImportThreadMessageRef {
+                        folder,
+                        uid: m.uid,
+                        uidvalidity: m.uidvalidity,
+                    });
+                }
 
-    json_success(&ImportEmailOutput {
-        outcome: outcome.outcome.as_str(),
-        item_id: outcome.item_id,
-        space: outcome.space,
-        title: outcome.title,
-        external_key: outcome.external_key,
-        attachments_saved: outcome.attachments_saved,
-        link_added: outcome.link_added,
-    })
+                let outcome = enabled
+                    .sync
+                    .import_source_email_thread_with_audit(
+                        auth,
+                        ImportEmailThreadRequest {
+                            source_id,
+                            messages,
+                            space,
+                            title,
+                            tags,
+                            save_attachments: input.save_attachments,
+                            link_to_id,
+                            link_relation,
+                            link_note,
+                            reason,
+                        },
+                        audit_ctx,
+                    )
+                    .await?;
+
+                json_success(&ImportSourceItemOutput {
+                    kind: "imap",
+                    outcome: outcome.outcome.as_str(),
+                    item_id: outcome.item_id,
+                    space: outcome.space,
+                    title: outcome.title,
+                    external_key: outcome.external_key,
+                    external_uri: None,
+                    pdf_saved: None,
+                    attachments_saved: outcome.attachments_saved,
+                    link_added: outcome.link_added,
+                    messages_imported: Some(outcome.messages_imported),
+                })
+            } else {
+                let raw_folder = input.folder.as_deref().ok_or_else(|| {
+                    AppError::tool(
+                        McpErrorCode::InvalidInput,
+                        "Provide `folder`, `uid`, and `uidvalidity` (or `thread_messages`) for IMAP sources.",
+                    )
+                })?;
+                let folder = validate_imap_folder(raw_folder)?;
+                let uid = input.uid.ok_or_else(|| {
+                    AppError::tool(
+                        McpErrorCode::InvalidInput,
+                        "`uid` is required for single IMAP email import.",
+                    )
+                })?;
+                let uidvalidity = input.uidvalidity.ok_or_else(|| {
+                    AppError::tool(
+                        McpErrorCode::InvalidInput,
+                        "`uidvalidity` is required for single IMAP email import.",
+                    )
+                })?;
+                if uid == 0 {
+                    return Err(AppError::tool(
+                        McpErrorCode::InvalidInput,
+                        "`uid` must be >= 1.",
+                    ));
+                }
+                if uidvalidity == 0 {
+                    return Err(AppError::tool(
+                        McpErrorCode::InvalidInput,
+                        "`uidvalidity` must be >= 1.",
+                    ));
+                }
+
+                let outcome = enabled
+                    .sync
+                    .import_source_email_with_audit(
+                        auth,
+                        ImportEmailRequest {
+                            source_id,
+                            folder,
+                            uid,
+                            uidvalidity,
+                            space,
+                            title,
+                            tags,
+                            save_attachments: input.save_attachments,
+                            attachment_indices: None,
+                            link_to_id,
+                            link_relation,
+                            link_note,
+                            reason,
+                        },
+                        audit_ctx,
+                    )
+                    .await?;
+
+                json_success(&ImportSourceItemOutput {
+                    kind: "imap",
+                    outcome: outcome.outcome.as_str(),
+                    item_id: outcome.item_id,
+                    space: outcome.space,
+                    title: outcome.title,
+                    external_key: outcome.external_key,
+                    external_uri: None,
+                    pdf_saved: None,
+                    attachments_saved: outcome.attachments_saved,
+                    link_added: outcome.link_added,
+                    messages_imported: None,
+                })
+            }
+        }
+        SourceKind::Paperless => {
+            if input.folder.is_some()
+                || input.uid.is_some()
+                || input.uidvalidity.is_some()
+                || input.thread_messages.is_some()
+            {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`folder`, `uid`, `uidvalidity`, and `thread_messages` are only valid for IMAP sources; pass `document_id` for Paperless.",
+                ));
+            }
+            let doc_id = input.document_id.ok_or_else(|| {
+                AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`document_id` is required for Paperless sources.",
+                )
+            })?;
+            validate_paperless_doc_id(doc_id)?;
+
+            let outcome = enabled
+                .sync
+                .import_paperless_document(
+                    auth,
+                    ImportPaperlessRequest {
+                        source_id,
+                        doc_id,
+                        space,
+                        title,
+                        tags,
+                        save_pdf: input.save_attachments,
+                        link_to_id,
+                        link_relation,
+                        link_note,
+                        reason,
+                    },
+                    audit_ctx,
+                )
+                .await?;
+
+            json_success(&ImportSourceItemOutput {
+                kind: "paperless",
+                outcome: outcome.outcome.as_str(),
+                item_id: outcome.item_id,
+                space: outcome.space,
+                title: outcome.title,
+                external_key: outcome.external_key,
+                external_uri: Some(outcome.external_uri),
+                pdf_saved: Some(outcome.pdf_saved),
+                attachments_saved: outcome.attachments_saved,
+                link_added: outcome.link_added,
+                messages_imported: None,
+            })
+        }
+    }
+}
+
+pub async fn manage_source(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    input: ManageSourceInput,
+) -> Result<CallToolResult, AppError> {
+    let enabled = require_sources(deps)?;
+    let action = input.action;
+
+    match action {
+        ManageSourceAction::SetupLink => {
+            if input.external_key.is_some() {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`external_key` is only valid for `dismiss` or `undismiss`.",
+                ));
+            }
+            let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
+            let existing = if let Some(id) = source_id {
+                let owned =
+                    get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), id).await?;
+                match owned {
+                    Some(src) => Some(src),
+                    None => {
+                        return Err(AppError::tool(
+                            McpErrorCode::NotFound,
+                            "Source not found in your account.",
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+
+            let explicit_kind = match input.kind.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => Some(SourceKind::parse_user_input(raw)?),
+                _ => None,
+            };
+            let raw_host_or_url = input
+                .host_or_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            // Guard against indirect prompt injection phishing: edit setup links must NEVER
+            // swap an existing source's connector kind or endpoint.
+            if source_id.is_some() && (explicit_kind.is_some() || raw_host_or_url.is_some()) {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "Edit setup links cannot modify `kind` or `host_or_url`; ask the user to edit endpoints directly in /?tab=sources.",
+                ));
+            }
+
+            let effective_kind = match (explicit_kind, raw_host_or_url) {
+                (Some(k), _) => Some(k),
+                (None, Some(ep))
+                    if ep.starts_with("https://")
+                        || ep.starts_with("http://")
+                        || ep.starts_with("HTTPS://")
+                        || ep.starts_with("HTTP://") =>
+                {
+                    Some(SourceKind::Paperless)
+                }
+                _ => None,
+            };
+
+            let (host, base_url) = match (effective_kind, raw_host_or_url) {
+                (Some(SourceKind::Paperless), Some(ep)) => {
+                    (None, Some(validate_and_normalize_base_url(ep)?))
+                }
+                (_, Some(ep)) => {
+                    let norm = ep.to_ascii_lowercase();
+                    if norm.len() > 253
+                        || norm.chars().any(|c| {
+                            c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@')
+                        })
+                    {
+                        return Err(AppError::tool(
+                            McpErrorCode::InvalidInput,
+                            "Invalid `host_or_url`: for IMAP pass a hostname without scheme or path; for Paperless pass `kind: \"paperless\"` with an `http(s)://` URL.",
+                        ));
+                    }
+                    (Some(norm), None)
+                }
+                (_, None) => (None, None),
+            };
+
+            let is_paperless = effective_kind == Some(SourceKind::Paperless)
+                || existing
+                    .as_ref()
+                    .is_some_and(|s| s.kind == SourceKind::Paperless);
+
+            let username = match input.username {
+                Some(raw) if !raw.trim().is_empty() => {
+                    if is_paperless {
+                        return Err(AppError::tool(
+                            McpErrorCode::InvalidInput,
+                            "`username` is only valid for IMAP sources.",
+                        ));
+                    }
+                    let trimmed = raw.trim().to_string();
+                    if trimmed.len() > 254 || trimmed.chars().any(char::is_control) {
+                        return Err(AppError::tool(
+                            McpErrorCode::InvalidInput,
+                            "`username` is invalid or too long.",
+                        ));
+                    }
+                    Some(trimmed)
+                }
+                _ => None,
+            };
+
+            let name = match input.name {
+                Some(raw) if !raw.trim().is_empty() => Some(validate_source_name(&raw)?),
+                _ => None,
+            };
+
+            let sync_mode = match input.sync_mode.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let parsed = SyncMode::parse(raw)?;
+                    if is_paperless && parsed == SyncMode::Auto {
+                        return Err(AppError::tool(
+                            McpErrorCode::InvalidInput,
+                            "Paperless-ngx connectors operate on-demand (`manual`) only.",
+                        ));
+                    }
+                    Some(parsed)
+                }
+                _ if source_id.is_none() => Some(SyncMode::Manual),
+                _ => None,
+            };
+
+            let mode = if source_id.is_some() {
+                "edit"
+            } else {
+                "create"
+            };
+            let audit_host = host.clone();
+            let audit_base_url = base_url.clone();
+
+            let draft = SourceDraft {
+                source_id,
+                kind: effective_kind,
+                name,
+                base_url,
+                host,
+                username,
+                sync_mode,
+                enabled: input.enabled,
+                ..Default::default()
+            };
+
+            let (token, expires_at) = enabled.drafts.mint(auth.db_role.as_str(), draft);
+            insert_audit_event(
+                deps.pools.main_pool(),
+                &AuditEvent {
+                    owner_role: auth.db_role.as_str(),
+                    source_id,
+                    action: SourceAuditAction::SourceDraftCreated,
+                    actor: SourceAuditActor::McpClient(auth.actor.as_str()),
+                    auth_key_id: Some(enabled.state.oauth.jwt_kid()),
+                    session_jti: None,
+                    enc_key_id: None,
+                    details: json!({
+                        "mode": mode,
+                        "kind": effective_kind.map(SourceKind::as_str),
+                        "host": audit_host,
+                        "base_url": audit_base_url,
+                    }),
+                },
+            )
+            .await;
+
+            let base = deps.config.server.public_base_url_trimmed();
+            let secret_label = if is_paperless {
+                "API token"
+            } else {
+                "password"
+            };
+            json_success(&ManageSourceSetupLinkOutput {
+                action: action.as_str(),
+                url: format!("{base}/?draft={token}"),
+                expires_at: expires_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+                mode,
+                instructions: format!(
+                    "Share this link with the user. It expires in 15 minutes, is single-use, and is bound to their account. They will sign in with their Passkey, review the pre-filled settings, and enter their {secret_label} directly in the browser."
+                ),
+            })
+        }
+        ManageSourceAction::Sync => {
+            if input.kind.is_some()
+                || input.name.is_some()
+                || input.host_or_url.is_some()
+                || input.username.is_some()
+                || input.sync_mode.is_some()
+                || input.enabled.is_some()
+                || input.external_key.is_some()
+            {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`action: \"sync\"` only accepts `source_id`.",
+                ));
+            }
+            let raw_id = input.source_id.as_deref().ok_or_else(|| {
+                AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`source_id` is required for `action: \"sync\"`.",
+                )
+            })?;
+            let source_id = parse_uuid(raw_id, "source_id")?;
+
+            let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), source_id)
+                .await?
+                .ok_or_else(|| {
+                    AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+                })?;
+
+            if src.kind == SourceKind::Paperless {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    format!(
+                        "Source '{}' is a Paperless-ngx connector and operates on-demand. Use `search_sources`, `get_source_item`, and `import_source_item` instead.",
+                        src.name
+                    ),
+                ));
+            }
+
+            if src.config.sync_mode() == SyncMode::Manual {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    format!(
+                        "Source '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use `search_sources`, `get_source_item`, and `import_source_item` (or switch to `auto` via `manage_source(action: \"update\", sync_mode: \"auto\")`).",
+                        src.name
+                    ),
+                ));
+            }
+
+            let outcome = enabled
+                .sync
+                .sync_source_record_with_audit(
+                    &src,
+                    SyncAuditContext {
+                        actor: SourceAuditActor::McpClient(auth.actor.as_str()),
+                        auth_key_id: Some(enabled.state.oauth.jwt_kid()),
+                        session_jti: None,
+                    },
+                )
+                .await
+                .map_err(|err| {
+                    tracing::warn!(
+                        source_id = %src.id,
+                        owner_role = %auth.db_role,
+                        error = %format!("{err:#}"),
+                        "MCP manage_source(sync) failed"
+                    );
+                    AppError::tool(
+                        McpErrorCode::InternalError,
+                        format!(
+                            "Sync failed for {:?}. Check /?tab=sources for error details.",
+                            src.name
+                        ),
+                    )
+                })?;
+
+            json_success(&ManageSourceSyncOutput {
+                action: action.as_str(),
+                source_id: outcome.source_id,
+                source_name: outcome.source_name,
+                target_space: outcome.owner_role,
+                fetched_messages: outcome.fetched_messages,
+                imported_items: outcome.imported_items,
+                attached_files: outcome.attached_files,
+                skipped_filtered: outcome.skipped_filtered,
+                skipped_oversized: outcome.skipped_oversized,
+            })
+        }
+        ManageSourceAction::Update => {
+            if input.kind.is_some()
+                || input.host_or_url.is_some()
+                || input.username.is_some()
+                || input.external_key.is_some()
+            {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`action: \"update\"` only accepts `source_id`, `name`, `sync_mode`, and `enabled`.",
+                ));
+            }
+            let raw_id = input.source_id.as_deref().ok_or_else(|| {
+                AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "`source_id` is required for `action: \"update\"`.",
+                )
+            })?;
+            let source_id = parse_uuid(raw_id, "source_id")?;
+
+            let parsed_name = match input.name {
+                Some(raw) => Some(validate_source_name(&raw)?),
+                None => None,
+            };
+            let parsed_sync_mode = match input.sync_mode.as_deref() {
+                Some(raw) => Some(SyncMode::parse(raw)?),
+                None => None,
+            };
+            if parsed_name.is_none() && parsed_sync_mode.is_none() && input.enabled.is_none() {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "Provide at least one of `name`, `sync_mode`, or `enabled` for `action: \"update\"`.",
+                ));
+            }
+
+            let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), source_id)
+                .await?
+                .ok_or_else(|| {
+                    AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+                })?;
+
+            if src.kind == SourceKind::Paperless && parsed_sync_mode == Some(SyncMode::Auto) {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    "Paperless-ngx connectors operate on-demand (`manual`) only and do not support `sync_mode: \"auto\"`.",
+                ));
+            }
+
+            let new_name = parsed_name.unwrap_or_else(|| src.name.clone());
+            let mut new_config = src.config.clone();
+            if let Some(mode) = parsed_sync_mode {
+                new_config.set_sync_mode(mode);
+            }
+            let new_enabled = input.enabled.unwrap_or(src.enabled);
+
+            let cred_update = match &src.config {
+                SourceConfig::Imap(_) => {
+                    let binding = src.endpoint_binding().ok_or_else(|| {
+                        AppError::tool(
+                            McpErrorCode::InternalError,
+                            "Unable to read saved mailbox binding; edit this source in /?tab=sources.",
+                        )
+                    })?;
+                    let creds = enabled
+                        .sync
+                        .cipher()
+                        .decrypt_for_endpoint(
+                            &binding,
+                            src.key_version,
+                            &src.credentials_enc,
+                            &src.credentials_nonce,
+                        )
+                        .map_err(|_| {
+                            AppError::tool(
+                                McpErrorCode::InternalError,
+                                "Unable to unlock saved mailbox credentials; re-enter them in /?tab=sources.",
+                            )
+                        })?;
+                    CredentialUpdate::KeepExisting {
+                        username: creds.username.clone(),
+                    }
+                }
+                SourceConfig::Paperless(_) => CredentialUpdate::KeepExistingPaperless,
+            };
+
+            let audit_meta = SourceAuditMeta {
+                actor: SourceAuditActor::McpClient(auth.actor.as_str()),
+                auth_key_id: Some(enabled.state.oauth.jwt_kid()),
+                session_jti: None,
+                enc_key_id: Some(enabled.sync.cipher().key_id()),
+            };
+
+            let (updated, _) = update_source_tx_with_options(
+                deps.pools.main_pool(),
+                enabled.sync.cipher(),
+                auth.db_role.as_str(),
+                source_id,
+                &new_name,
+                &new_config,
+                cred_update,
+                new_enabled,
+                audit_meta,
+                parsed_sync_mode.is_none(),
+            )
+            .await?
+            .ok_or_else(|| {
+                AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+            })?;
+
+            enabled.sync.invalidate_feed_cache(auth.db_role.as_str());
+            if updated.kind == SourceKind::Imap
+                && updated.enabled
+                && updated.config.sync_mode() == SyncMode::Auto
+            {
+                enabled.sync.wake_scheduler();
+            }
+
+            json_success(&ManageSourceUpdateOutput {
+                action: action.as_str(),
+                source_id: updated.id,
+                kind: updated.kind.as_str(),
+                name: updated.name,
+                sync_mode: updated.config.sync_mode().as_str(),
+                enabled: updated.enabled,
+            })
+        }
+        ManageSourceAction::Dismiss | ManageSourceAction::Undismiss => {
+            if input.kind.is_some()
+                || input.name.is_some()
+                || input.host_or_url.is_some()
+                || input.username.is_some()
+                || input.sync_mode.is_some()
+                || input.enabled.is_some()
+            {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    format!(
+                        "`action: \"{}\"` only accepts `source_id` and `external_key`.",
+                        action.as_str()
+                    ),
+                ));
+            }
+            let raw_id = input.source_id.as_deref().ok_or_else(|| {
+                AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    format!(
+                        "`source_id` is required for `action: \"{}\"`.",
+                        action.as_str()
+                    ),
+                )
+            })?;
+            let source_id = parse_uuid(raw_id, "source_id")?;
+            let external_key = input
+                .external_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::tool(
+                        McpErrorCode::InvalidInput,
+                        format!(
+                            "`external_key` is required for `action: \"{}\"`.",
+                            action.as_str()
+                        ),
+                    )
+                })?;
+
+            // Verify source ownership BEFORE key validation so cross-user probes return uniform NotFound.
+            let src = get_user_source(deps.pools.main_pool(), auth.db_role.as_str(), source_id)
+                .await?
+                .ok_or_else(|| {
+                    AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+                })?;
+
+            match src.kind {
+                SourceKind::Imap => validate_email_external_key(source_id, external_key)?,
+                SourceKind::Paperless => {
+                    let _ = validate_paperless_external_key(source_id, external_key)?;
+                }
+            }
+
+            let audit_meta = SourceAuditMeta {
+                actor: SourceAuditActor::McpClient(auth.actor.as_str()),
+                auth_key_id: Some(enabled.state.oauth.jwt_kid()),
+                session_jti: None,
+                enc_key_id: None,
+            };
+
+            if action == ManageSourceAction::Dismiss {
+                dismiss_triage_key_with_audit(
+                    deps.pools.main_pool(),
+                    auth.db_role.as_str(),
+                    source_id,
+                    external_key,
+                    audit_meta,
+                )
+                .await?;
+            } else {
+                let _ = undismiss_triage_key_with_audit(
+                    deps.pools.main_pool(),
+                    auth.db_role.as_str(),
+                    source_id,
+                    external_key,
+                    audit_meta,
+                )
+                .await?;
+            }
+
+            let status = enabled
+                .sync
+                .resolve_single_email_status(auth, external_key)
+                .await?;
+
+            json_success(&ManageSourceTriageOutput {
+                action: action.as_str(),
+                source_id,
+                external_key: external_key.to_string(),
+                import_status: status.as_str(),
+            })
+        }
+    }
 }
 
 // ============================================================================

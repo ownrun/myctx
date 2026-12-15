@@ -19,11 +19,10 @@ use crate::config::Config;
 use crate::db::DbPools;
 use crate::error::AppError;
 use crate::mcp::schema::{
-    ArchiveItemInput, CreateSourceSetupLinkInput, CreateUploadLinkInput, GetEmailInput,
-    GetFileInput, GetItemInput, GetSecretInput, ImportEmailInput, ListSourcesInput,
-    ManageCircleInput, ManageItemAccessInput, ManageItemLinksInput, MoveItemSpaceInput,
-    OrientInput, RestoreItemInput, SaveItemInput, SearchEmailsInput, SearchItemsInput,
-    SetSecretInput, SyncSourceInput, UploadFileInput,
+    CreateUploadLinkInput, GetFileInput, GetItemInput, GetSecretInput, GetSourceItemInput,
+    ImportSourceItemInput, ManageCircleInput, ManageItemAccessInput, ManageItemInput,
+    ManageItemLinksInput, ManageSourceInput, OrientInput, SaveItemInput, SearchItemsInput,
+    SearchSourcesInput, SetSecretInput, UploadFileInput,
 };
 use crate::mcp::tools::ToolDeps;
 use crate::sources::SourcesState;
@@ -39,26 +38,23 @@ impl AppErrorMcpExt for AppError {
     }
 }
 
-/// Concise server-level instructions injected into Claude iOS / Grok iOS via `InitializeResult.instructions`.
+/// Concise server-level instructions injected into MCP clients via `InitializeResult.instructions`.
 pub const SERVER_INSTRUCTIONS: &str = "\
-You are connected to lifecontext, a personal & family context vault on PostgreSQL 18 with per-user RLS (personal space + SQL-managed circles).
+You are connected to lifecontext, a personal & family context vault on PostgreSQL 18 with per-user RLS.
 
 Workflow (Orient -> Search -> Inspect):
-1. Call `orient` once at start for `allowed_spaces`, `circles`, tags, recent items, and expirations.
-2. Search via `search_items` (EN/RU stemming, \"phrase\", OR, -exclude, typos, space/tag browse, `expiring_within_days`) before `get_item` (`my_access`, `members`, `circles`, `links`).
-3. Page long docs (`body_truncated: true`) via `get_item(body_offset=next_body_offset)`.
+1. Call `orient` once at start for spaces, circles, tags, recent items, expirations, and connected `sources`.
+2. Use `search_items` (EN/RU FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_item`; page long bodies with `body_offset=next_body_offset`.
 
-Writing & Enriching:
-- Lead `body` with a 1-2 line summary + EN/RU aliases; reuse tags from `orient`.
-- Use lowercase `external_key` slugs on recurring docs (e.g. `alice-us-passport`, `trip-italy-2026`) for `save_item` upserts.
-- NEVER write raw SSNs, full passport/visa/policy numbers, or PINs in `title`/`body` (`Last 4: 4821`; use `get_secret`/`set_secret` only when raw values are needed).
-- Pass `expected_version` + brief `reason` on `save_item` updates, `move_item_space`, `archive_item` (or bulk `ids`), and `restore_item`.
-- Use `manage_item_links` (`part_of`, `evidence_for`, `supersedes`, `related_to`) for dossiers & renewed docs (new `save_item` + `archive_item` old).
+Writing & Lifecycle:
+- Lead `body` with a 1-2 line summary + EN/RU aliases; reuse tags from `orient`; use lowercase `external_key` slugs for `save_item` upserts.
+- NEVER write raw SSNs, passport/visa/policy numbers, or PINs in `title`/`body` (masked metadata only; use `get_secret`/`set_secret` only when raw values are needed).
+- Pass `expected_version` + `reason` on `save_item` updates and single-item `manage_item` (`archive`, `restore`, `move_space`). Use `manage_item_links` for dossiers & renewed docs.
 
-Access, Circles & Files:
-- NEVER call `manage_circle`/`manage_item_access` unless asked; confirm before adding an `owner`, `move_item_space`, or sharing `has_secret: true`.
-- Files: `get_file` (`/f/<tok>`, `inline_image: true` for small raster scans); `upload_file` (<= 1 MiB); `create_upload_link` (`raw_upload_url` HTTP PUT for CLI/agents, `upload_url` for browser/mobile).
-- When enabled: `list_sources`, on-demand `search_emails`/`get_email`/`import_email`, `sync_source`, `create_source_setup_link` (never ask for IMAP passwords).";
+Access, Files & Sources:
+- Only call `manage_circle`/`manage_item_access` when asked; confirm before adding an `owner`, `move_space`, or sharing `has_secret: true`.
+- Files: `get_file`, `upload_file` (<= 1 MiB), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`).
+- Sources (IMAP + Paperless): `search_sources`, `get_source_item`, `import_source_item`, `manage_source` (never ask for passwords/tokens in chat).";
 
 /// Stateless `rmcp 3.13` server handler exposing the typed lifecontext tools.
 #[derive(Clone)]
@@ -81,12 +77,10 @@ impl LifecontextMcpServer {
             tool_router.remove_route("set_secret");
         }
         if !sources.as_ref().is_some_and(|s| s.sources_enabled()) {
-            tool_router.remove_route("list_sources");
-            tool_router.remove_route("create_source_setup_link");
-            tool_router.remove_route("sync_source");
-            tool_router.remove_route("search_emails");
-            tool_router.remove_route("get_email");
-            tool_router.remove_route("import_email");
+            tool_router.remove_route("search_sources");
+            tool_router.remove_route("get_source_item");
+            tool_router.remove_route("import_source_item");
+            tool_router.remove_route("manage_source");
         }
         Self {
             deps: ToolDeps {
@@ -118,7 +112,7 @@ impl LifecontextMcpServer {
 impl LifecontextMcpServer {
     #[tool(
         name = "orient",
-        description = "Call once at session start to discover your allowed spaces, shared circles (with roles and members), vault access, tag catalog, recent items, and upcoming expirations.",
+        description = "Call once at start to list spaces, circles, tag catalog, recent items, expirations, and connected external sources.",
         annotations(
             title = "Orient",
             read_only_hint = true,
@@ -141,7 +135,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "search_items",
-        description = "Search items using weighted EN+RU full-text & typo fuzzy search, browse by space/tags (omit query), or filter upcoming expirations with expiring_within_days.",
+        description = "Search items (EN/RU FTS + fuzzy), browse by space/tags, or list items expiring within N days.",
         annotations(
             title = "Search Items",
             read_only_hint = true,
@@ -164,7 +158,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "get_item",
-        description = "Read an item's full metadata, effective access (`my_access`), direct `members`, linked `circles`, bidirectional `links` (omitted when none), chunked Markdown body, active file list, and whether a vault secret is attached (never returns raw secret values). Pass optional `version` (>= 1) to inspect a historical revision.",
+        description = "Read an item's metadata, ACLs, links, chunked Markdown body, files, and secret presence (never raw secrets). Optional `version` reads history.",
         annotations(
             title = "Get Item",
             read_only_hint = true,
@@ -187,7 +181,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "save_item",
-        description = "Create a new item (omit id; space defaults to personal space; optional external_key upserts; optional create-only circles/co_owners) or update an existing item with optimistic locking (pass id + expected_version). Lead body with a 1-2 line summary + EN/RU aliases; never put raw secrets in title/body.",
+        description = "Create/upsert an item (omit `id`; optional `external_key`) or update an existing item (`id` + `expected_version`). Never put raw secrets in title/body.",
         annotations(
             title = "Save Item",
             read_only_hint = false,
@@ -209,77 +203,31 @@ impl LifecontextMcpServer {
     }
 
     #[tool(
-        name = "move_item_space",
-        description = "Move an item to another space (e.g. personal -> family). Changes RLS visibility for the item AND all attached vault files/secrets; requires confirm_share_secret=true if a vault secret is attached.",
+        name = "manage_item",
+        description = "Soft-archive (`archive`: single item, bulk `ids`, or `file_id`), restore (`restore`: item or `file_id`), or move an item across spaces (`move_space`; needs `confirm_share_secret` if secret attached).",
         annotations(
-            title = "Move Item Space",
+            title = "Manage Item",
             read_only_hint = false,
             destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = false
         )
     )]
-    async fn move_item_space(
+    async fn manage_item(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<MoveItemSpaceInput>,
+        Parameters(input): Parameters<ManageItemInput>,
     ) -> Result<CallToolResult, McpError> {
         let auth = match Self::extract_auth(&parts) {
             Ok(a) => a,
             Err(e) => return Ok(e.to_mcp_call_result()),
         };
-        Self::map_result(tools::move_item_space(&self.deps, auth, input).await)
-    }
-
-    #[tool(
-        name = "archive_item",
-        description = "Soft-archive a single item (id + expected_version), bulk soft-archive 1..=50 owned items atomically (ids), or soft-archive a vault file attachment (file_id). Reversible via restore_item; never hard-deletes.",
-        annotations(
-            title = "Archive Item or File",
-            read_only_hint = false,
-            destructive_hint = true,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn archive_item(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<ArchiveItemInput>,
-    ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::archive_item(&self.deps, auth, input).await)
-    }
-
-    #[tool(
-        name = "restore_item",
-        description = "Restore a soft-archived item (pass id + expected_version; owner only) or a soft-archived vault file attachment (pass file_id; requires write access and an active parent item). Idempotent.",
-        annotations(
-            title = "Restore Item or File",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn restore_item(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<RestoreItemInput>,
-    ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::restore_item(&self.deps, auth, input).await)
+        Self::map_result(tools::manage_item(&self.deps, auth, input).await)
     }
 
     #[tool(
         name = "get_file",
-        description = "Get file metadata and a short 1-tap clickable download link (/f/<tok>). Optionally set inline_image=true to visually inspect a small JPEG/PNG/GIF/WebP image.",
+        description = "Get file metadata and a short-lived download link (/f/<tok>). Set `inline_image: true` to inspect small raster images.",
         annotations(
             title = "Get File Link",
             read_only_hint = true,
@@ -302,7 +250,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "create_upload_link",
-        description = "Create a short-lived upload link returning both `upload_url` (/u/<tok> mobile/browser form) and `raw_upload_url` (HTTP PUT /u/<tok>/raw with `X-Filename` header for streaming CLI/agent files up to `max_bytes`). Use for files larger than `upload_file`'s 1 MiB direct limit or mobile camera scans.",
+        description = "Create a short-lived upload link (`upload_url` browser form + `raw_upload_url` HTTP PUT for files > 1 MiB).",
         annotations(
             title = "Create Upload Link",
             read_only_hint = false,
@@ -325,7 +273,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "upload_file",
-        description = "Directly attach a small text (`content_text`) or base64 binary (`content_base64`) file up to `max_direct_upload_bytes` (default 1 MiB) to an active item, with optional atomic `replace_file_id`. For larger files, call `create_upload_link` and stream to `raw_upload_url` (HTTP PUT) or share `upload_url`.",
+        description = "Directly attach a small text or base64 file (<= 1 MiB) to an active item, optionally replacing `replace_file_id`.",
         annotations(
             title = "Upload File",
             read_only_hint = false,
@@ -348,7 +296,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "get_secret",
-        description = "Read the raw sensitive JSON object from vault.secrets for an item (by id, or space + external_key), or pass optional `version` (>= 1) to inspect a historical secret snapshot from vault.secret_versions. Use only when full passport/SSN/SIN/policy numbers are needed.",
+        description = "Read raw sensitive JSON from `vault.secrets` (or historical `version`) only when full ID/policy numbers are needed.",
         annotations(
             title = "Get Vault Secret",
             read_only_hint = true,
@@ -371,7 +319,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "set_secret",
-        description = "Store or merge raw sensitive key-value pairs (passport/SSN/SIN/policy numbers) into vault.secrets for an active item. Merges keys by default (merge=true) or replaces (merge=false), supports optional expected_version optimistic locking, and snapshots history in vault.secret_versions (audit logs key names only).",
+        description = "Store or merge raw sensitive key-value pairs in `vault.secrets` (audited by key names only).",
         annotations(
             title = "Set Vault Secret",
             read_only_hint = false,
@@ -393,146 +341,100 @@ impl LifecontextMcpServer {
     }
 
     #[tool(
-        name = "list_sources",
-        description = "List your connected personal email sources (sync_mode, status, imported_count, recent_imported, console URL). Never returns passwords.",
+        name = "search_sources",
+        description = "Read-only live search across connected IMAP mailboxes (with thread grouping) and Paperless-ngx sources.",
         annotations(
-            title = "List Sources",
+            title = "Search Sources",
             read_only_hint = true,
             destructive_hint = false,
             idempotent_hint = true,
-            open_world_hint = false
+            open_world_hint = true
         )
     )]
-    async fn list_sources(
+    async fn search_sources(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<ListSourcesInput>,
+        Parameters(input): Parameters<SearchSourcesInput>,
     ) -> Result<CallToolResult, McpError> {
         let auth = match Self::extract_auth(&parts) {
             Ok(a) => a,
             Err(e) => return Ok(e.to_mcp_call_result()),
         };
-        Self::map_result(tools::list_sources(&self.deps, auth, input).await)
+        Self::map_result(tools::search_sources(&self.deps, auth, input).await)
     }
 
     #[tool(
-        name = "create_source_setup_link",
-        description = "Create a single-use, 15-minute, owner-bound /?draft=<tok> link pre-filled with non-secret IMAP settings so the user can sign in with their Passkey and enter their password directly in the browser. Never ask for passwords in chat.",
+        name = "get_source_item",
+        description = "Read-only preview of an IMAP email (`folder`+`uid`+`uidvalidity`) or Paperless document (`document_id`). Zero DB writes.",
         annotations(
-            title = "Create Source Setup Link",
+            title = "Get Source Item",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn get_source_item(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<GetSourceItemInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let auth = match Self::extract_auth(&parts) {
+            Ok(a) => a,
+            Err(e) => return Ok(e.to_mcp_call_result()),
+        };
+        Self::map_result(tools::get_source_item(&self.deps, auth, input).await)
+    }
+
+    #[tool(
+        name = "import_source_item",
+        description = "Idempotently import an IMAP email, IMAP `thread_messages`, or Paperless `document_id` with optional tags, attachments, and item link.",
+        annotations(
+            title = "Import Source Item",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn import_source_item(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<ImportSourceItemInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let auth = match Self::extract_auth(&parts) {
+            Ok(a) => a,
+            Err(e) => return Ok(e.to_mcp_call_result()),
+        };
+        Self::map_result(tools::import_source_item(&self.deps, auth, input).await)
+    }
+
+    #[tool(
+        name = "manage_source",
+        description = "Manage connected sources: `setup_link` (15-min passkey link; never ask for passwords/tokens), `sync` (`auto` IMAP), `update` (name/sync_mode/enabled), or `dismiss`/`undismiss` feed items.",
+        annotations(
+            title = "Manage Source",
             read_only_hint = false,
             destructive_hint = false,
             idempotent_hint = false,
-            open_world_hint = false
-        )
-    )]
-    async fn create_source_setup_link(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<CreateSourceSetupLinkInput>,
-    ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::create_source_setup_link(&self.deps, auth, input).await)
-    }
-
-    #[tool(
-        name = "sync_source",
-        description = "Trigger an immediate incremental sync for one of your `auto`-mode connected data sources (by source_id from list_sources) into your private space. Refuses `manual` (on-demand) sources - use `search_emails`, `get_email`, and `import_email` for on-demand mailboxes.",
-        annotations(
-            title = "Sync Source",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
             open_world_hint = true
         )
     )]
-    async fn sync_source(
+    async fn manage_source(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<SyncSourceInput>,
+        Parameters(input): Parameters<ManageSourceInput>,
     ) -> Result<CallToolResult, McpError> {
         let auth = match Self::extract_auth(&parts) {
             Ok(a) => a,
             Err(e) => return Ok(e.to_mcp_call_result()),
         };
-        Self::map_result(tools::sync_source(&self.deps, auth, input).await)
-    }
-
-    #[tool(
-        name = "search_emails",
-        description = "Read-only live IMAP header search across one mailbox or ALL connected mailboxes (omit `source_id` for a unified cross-mailbox feed; pass `status: \"new\"` to see only un-imported, un-skipped emails).",
-        annotations(
-            title = "Search Emails",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = true
-        )
-    )]
-    async fn search_emails(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<SearchEmailsInput>,
-    ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::search_emails(&self.deps, auth, input).await)
-    }
-
-    #[tool(
-        name = "get_email",
-        description = "Read a single email's full headers, truncated clean text body, attachment list, and import_status read-only via IMAP EXAMINE (never marks Seen; zero DB writes).",
-        annotations(
-            title = "Get Email",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = true
-        )
-    )]
-    async fn get_email(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<GetEmailInput>,
-    ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::get_email(&self.deps, auth, input).await)
-    }
-
-    #[tool(
-        name = "import_email",
-        description = "Selectively import one email (by source_id, folder, uid, uidvalidity) idempotently into lifecontext with optional target space/circle, tags, safe PDF/image attachments, and optional item_links attachment (link_to_id).",
-        annotations(
-            title = "Import Email",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = true
-        )
-    )]
-    async fn import_email(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<ImportEmailInput>,
-    ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::import_email(&self.deps, auth, input).await)
+        Self::map_result(tools::manage_source(&self.deps, auth, input).await)
     }
 
     #[tool(
         name = "manage_circle",
-        description = "List your circles (including archived circles and enabled `known_users` via `action: \"list\"`), or create, update, soft-archive, restore, and manage membership (`invite`, `set_role`, `remove`, `leave`) on a shared circle. Only mutate circles when explicitly requested by the user; owners cannot demote or remove other owners, and the last owner cannot leave.",
+        description = "List circles (incl. archived) + `known_users` (`list`), or mutate circles/membership (`create`, `update`, `archive`, `restore`, `invite`, `set_role`, `remove`, `leave`) when asked.",
         annotations(
             title = "Manage Circle",
             read_only_hint = false,
@@ -555,7 +457,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "manage_item_access",
-        description = "Manage direct user access (add_member, set_member_role, remove_member, leave) or circle links (link_circle, set_circle_access, unlink_circle) on a document. Only call when explicitly requested; requires confirm_share_secret=true when sharing an item with an attached vault secret.",
+        description = "Manage direct user ACLs or circle links on a document when asked. Requires `confirm_share_secret: true` if a vault secret is attached.",
         annotations(
             title = "Manage Item Access",
             read_only_hint = false,
@@ -578,7 +480,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "manage_item_links",
-        description = "Create/update (`link`, idempotent) or remove (`unlink`) a typed directional link between two items (e.g. `part_of`, `evidence_for`, `supersedes`, `related_to`). Requires write access on `from_id` and read access on `to_id`; links stay two-sided privacy-safe under RLS.",
+        description = "Upsert (`link`) or remove (`unlink`) a typed directional link between two items (requires write on `from_id`, read on `to_id`).",
         annotations(
             title = "Manage Item Links",
             read_only_hint = false,
@@ -668,9 +570,8 @@ mod tests {
         assert!(SERVER_INSTRUCTIONS.contains("get_secret"));
         assert!(SERVER_INSTRUCTIONS.contains("set_secret"));
         assert!(SERVER_INSTRUCTIONS.contains("expected_version"));
-        assert!(SERVER_INSTRUCTIONS.contains("move_item_space"));
-        assert!(SERVER_INSTRUCTIONS.contains("archive_item"));
-        assert!(SERVER_INSTRUCTIONS.contains("restore_item"));
+        assert!(SERVER_INSTRUCTIONS.contains("manage_item"));
+        assert!(SERVER_INSTRUCTIONS.contains("move_space"));
         assert!(SERVER_INSTRUCTIONS.contains("create_upload_link"));
         assert!(SERVER_INSTRUCTIONS.contains("upload_file"));
         assert!(SERVER_INSTRUCTIONS.contains("raw_upload_url"));
@@ -678,22 +579,63 @@ mod tests {
         assert!(SERVER_INSTRUCTIONS.contains("manage_circle"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_item_access"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_item_links"));
-        assert!(SERVER_INSTRUCTIONS.contains("search_emails"));
-        assert!(SERVER_INSTRUCTIONS.contains("get_email"));
-        assert!(SERVER_INSTRUCTIONS.contains("import_email"));
+        assert!(SERVER_INSTRUCTIONS.contains("search_sources"));
+        assert!(SERVER_INSTRUCTIONS.contains("get_source_item"));
+        assert!(SERVER_INSTRUCTIONS.contains("import_source_item"));
+        assert!(SERVER_INSTRUCTIONS.contains("manage_source"));
         assert!(
-            SERVER_INSTRUCTIONS.len() < 1800,
+            SERVER_INSTRUCTIONS.len() < 1600,
             "instructions should stay compact for mobile context windows (actual: {} bytes)",
             SERVER_INSTRUCTIONS.len()
         );
     }
 
     #[test]
-    fn tool_router_registers_all_twenty_one_tools_with_expected_annotations() -> anyhow::Result<()>
-    {
+    fn tool_router_registers_all_seventeen_tools_with_expected_annotations_and_budget()
+    -> anyhow::Result<()> {
         let router = LifecontextMcpServer::tool_router();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 17);
+
+        let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
+        names.sort_unstable();
+        let mut expected = vec![
+            "create_upload_link",
+            "get_file",
+            "get_item",
+            "get_secret",
+            "get_source_item",
+            "import_source_item",
+            "manage_circle",
+            "manage_item",
+            "manage_item_access",
+            "manage_item_links",
+            "manage_source",
+            "orient",
+            "save_item",
+            "search_items",
+            "search_sources",
+            "set_secret",
+            "upload_file",
+        ];
+        expected.sort_unstable();
+        assert_eq!(names, expected);
+
+        let mut per_tool: Vec<(&str, usize)> = tools
+            .iter()
+            .map(|t| {
+                (
+                    t.name.as_ref(),
+                    serde_json::to_string(t).unwrap_or_default().len(),
+                )
+            })
+            .collect();
+        per_tool.sort_by_key(|(_, sz)| std::cmp::Reverse(*sz));
+        let serialized_bytes = serde_json::to_string(&tools)?.len();
+        assert!(
+            serialized_bytes < 18_000,
+            "serialized tools/list JSON must stay < 18,000 bytes (actual: {serialized_bytes} bytes; breakdown: {per_tool:?})"
+        );
 
         let by_name = |name: &str| {
             tools
@@ -708,7 +650,6 @@ mod tests {
             "get_item",
             "get_file",
             "get_secret",
-            "list_sources",
         ] {
             let ann = by_name(ro)?.annotations.as_ref().context("annotations")?;
             assert_eq!(ann.read_only_hint, Some(true), "{ro} read_only_hint");
@@ -717,12 +658,7 @@ mod tests {
             assert_eq!(ann.open_world_hint, Some(false), "{ro} open_world_hint");
         }
 
-        for destructive in [
-            "move_item_space",
-            "archive_item",
-            "manage_circle",
-            "manage_item_access",
-        ] {
+        for destructive in ["manage_item", "manage_circle", "manage_item_access"] {
             let ann = by_name(destructive)?
                 .annotations
                 .as_ref()
@@ -744,6 +680,12 @@ mod tests {
             );
         }
 
+        let manage_item_ann = by_name("manage_item")?
+            .annotations
+            .as_ref()
+            .context("annotations")?;
+        assert_eq!(manage_item_ann.idempotent_hint, Some(true));
+
         for non_idempotent_acl in ["manage_circle", "manage_item_access"] {
             let ann = by_name(non_idempotent_acl)?
                 .annotations
@@ -758,11 +700,9 @@ mod tests {
 
         for non_destructive_write in [
             "save_item",
-            "restore_item",
             "create_upload_link",
             "upload_file",
             "set_secret",
-            "create_source_setup_link",
             "manage_item_links",
         ] {
             let ann = by_name(non_destructive_write)?
@@ -786,16 +726,7 @@ mod tests {
             );
         }
 
-        let sync_ann = by_name("sync_source")?
-            .annotations
-            .as_ref()
-            .context("annotations")?;
-        assert_eq!(sync_ann.read_only_hint, Some(false));
-        assert_eq!(sync_ann.destructive_hint, Some(false));
-        assert_eq!(sync_ann.idempotent_hint, Some(true));
-        assert_eq!(sync_ann.open_world_hint, Some(true));
-
-        for ro_open_world in ["search_emails", "get_email"] {
+        for ro_open_world in ["search_sources", "get_source_item"] {
             let ann = by_name(ro_open_world)?
                 .annotations
                 .as_ref()
@@ -822,7 +753,7 @@ mod tests {
             );
         }
 
-        let import_ann = by_name("import_email")?
+        let import_ann = by_name("import_source_item")?
             .annotations
             .as_ref()
             .context("annotations")?;
@@ -830,6 +761,15 @@ mod tests {
         assert_eq!(import_ann.destructive_hint, Some(false));
         assert_eq!(import_ann.idempotent_hint, Some(true));
         assert_eq!(import_ann.open_world_hint, Some(true));
+
+        let manage_source_ann = by_name("manage_source")?
+            .annotations
+            .as_ref()
+            .context("annotations")?;
+        assert_eq!(manage_source_ann.read_only_hint, Some(false));
+        assert_eq!(manage_source_ann.destructive_hint, Some(false));
+        assert_eq!(manage_source_ann.idempotent_hint, Some(false));
+        assert_eq!(manage_source_ann.open_world_hint, Some(true));
 
         let set_secret_ann = by_name("set_secret")?
             .annotations
@@ -848,12 +788,6 @@ mod tests {
             .as_ref()
             .context("annotations")?;
         assert_eq!(links_ann.idempotent_hint, Some(true));
-
-        let restore_ann = by_name("restore_item")?
-            .annotations
-            .as_ref()
-            .context("annotations")?;
-        assert_eq!(restore_ann.idempotent_hint, Some(true));
 
         Ok(())
     }
@@ -898,7 +832,7 @@ rauthy_internal_url = "http://127.0.0.1:8085"
             db_url: SecretString::from(
                 "postgres://lifecontext_mcp:pw@127.0.0.1/context".to_string(),
             ),
-            oauth_signing_key_pem: SecretString::from(pem),
+            oauth_signing_key_pem: SecretString::from(pem.clone()),
             oauth_signing_key_path: None,
             sources_key: None,
             sources_key_path: None,
@@ -915,7 +849,94 @@ rauthy_internal_url = "http://127.0.0.1:8085"
         let caps: Arc<dyn CapabilityStore> = Arc::new(
             crate::files::InMemoryCapabilityStore::from_config(&config.files),
         );
-        let server = LifecontextMcpServer::new(config, pools, caps, blobs, None);
+        let server = LifecontextMcpServer::new(
+            config.clone(),
+            pools.clone(),
+            caps.clone(),
+            blobs.clone(),
+            None,
+        );
+        // With allow_secrets = true (default) and sources disabled -> 13 tools.
+        assert_eq!(server.tool_router.list_all().len(), 13);
+
+        // With allow_secrets = false and sources enabled -> 15 tools; with both enabled -> 17 tools.
+        let toml_no_secrets = format!(
+            r#"
+[server]
+public_base_url = "https://ctx.example.com/"
+allow_secrets = false
+
+[auth]
+rauthy_public_issuer = "https://id.ts.example.com/auth/v1"
+rauthy_internal_url = "http://127.0.0.1:8085"
+
+[files]
+blob_dir = "{blob_dir}"
+
+[sources]
+enabled = true
+"#,
+            blob_dir = blob_dir.display()
+        );
+        let secrets_with_sources = crate::config::RuntimeSecrets {
+            db_url: SecretString::from(
+                "postgres://lifecontext_mcp:pw@127.0.0.1/context".to_string(),
+            ),
+            oauth_signing_key_pem: SecretString::from(pem),
+            oauth_signing_key_path: None,
+            sources_key: Some(SecretString::from("a5".repeat(32))),
+            sources_key_path: None,
+        };
+        let cfg_no_secrets = Arc::new(Config::from_toml_and_secrets(
+            &toml_no_secrets,
+            secrets_with_sources,
+        )?);
+        let verified_key = cfg_no_secrets.verify_runtime_prereqs()?;
+        let oauth = Arc::new(crate::oauth::OAuthState::new(
+            cfg_no_secrets.clone(),
+            pools.clone(),
+            verified_key,
+        )?);
+        let cipher = Arc::new(crate::sources::SourceCipher::new(
+            &*cfg_no_secrets
+                .secrets
+                .parse_sources_key()?
+                .context("expected sources key")?,
+        )?);
+        let sync = Arc::new(crate::sources::SourceSyncEngine::new(
+            cfg_no_secrets.clone(),
+            pools.clone(),
+            blobs.clone(),
+            cipher,
+        ));
+        let sources_state = Arc::new(SourcesState {
+            config: cfg_no_secrets.clone(),
+            pools: pools.clone(),
+            oauth,
+            sync: Some(sync),
+            drafts: Some(Arc::new(crate::sources::SourceDraftStore::new())),
+            blobs: blobs.clone(),
+            transfer_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+        });
+
+        let server_no_secrets = LifecontextMcpServer::new(
+            cfg_no_secrets.clone(),
+            pools.clone(),
+            caps.clone(),
+            blobs.clone(),
+            Some(sources_state.clone()),
+        );
+        assert_eq!(server_no_secrets.tool_router.list_all().len(), 15);
+        assert!(
+            !server_no_secrets
+                .tool_router
+                .list_all()
+                .iter()
+                .any(|t| matches!(t.name.as_ref(), "get_secret" | "set_secret"))
+        );
+
+        let server_all = LifecontextMcpServer::new(config, pools, caps, blobs, Some(sources_state));
+        assert_eq!(server_all.tool_router.list_all().len(), 17);
 
         let info = server.get_info();
         assert_eq!(info.server_info.name, "lifecontext-mcp");
