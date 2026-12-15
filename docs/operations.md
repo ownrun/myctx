@@ -22,7 +22,7 @@ sudo -u lifecontext_mcp env LIFECONTEXT_CONFIG=/etc/lifecontext/config.toml \
   LIFECONTEXT_DB_URL='postgresql:///context?host=/run/postgresql' /usr/local/bin/lifecontext doctor
 ```
 
-A successful local probe does not test the public proxy. Sign in through the public URL and [check an MCP connection](agent-setup.md#check-the-connection) after changes to DNS, HTTPS, or OIDC.
+A successful local probe does not test the public proxy. Sign in through the public URL and [check an MCP connection](agent-setup.md#3-check-the-connection) after changes to DNS, HTTPS, or OIDC.
 
 ## Run administration commands
 

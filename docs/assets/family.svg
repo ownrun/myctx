@@ -388,7 +388,7 @@
         <path d="M-23 10L-19 14M-20 0L-22 1" stroke="#b48068" stroke-width="1.6"/>
       </g>
     </g>
-    <use href="#lock" x="65" y="983"/><use href="#lock" x="827" y="983"/>
+    <use href="#lock" x="43" y="983"/><use href="#lock" x="859" y="983"/>
   </g>
   <g font-family="Arial, Helvetica, 'Liberation Sans', sans-serif" font-size="25" font-weight="bold" fill="#153c38" text-anchor="middle">
     <text x="560" y="140" font-family="Georgia, 'Times New Roman', serif" font-size="26">Household circle</text>
@@ -401,7 +401,7 @@
       <text x="152" y="344">Vibe coding for pay</text><text x="967" y="344">AA meeting notes</text>
       <text x="205" y="545">Parents can edit</text><text x="583" y="545">Parents can edit</text><text x="964" y="545">Parents can only read</text>
       <text x="202" y="761">Roman Empire notes</text><text x="580" y="761">HOI4 fan fiction</text><text x="958" y="761">Cooking classes</text>
-      <text x="202" y="991">Notes on communism</text><text x="958" y="991">Colonialism research</text>
+      <text x="202" y="991">Communist nostalgia notes</text><text x="958" y="991">Hot pot secrets</text>
       <text x="560" y="991">Read only</text>
     </g>
     <text x="182" y="719">James</text><text x="560" y="719">Alan</text><text x="938" y="719">Audre</text>

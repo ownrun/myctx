@@ -1,0 +1,254 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1216" height="440" viewBox="0 0 1216 440" role="img" aria-labelledby="title desc">
+  <title id="title">Me, every Monday</title>
+  <desc id="desc">Professor Fortran sits at his laptop and announces another model switch. GPT, Claude, Gemini and Grok orbit an overflowing folder of old files, receipts and drafts. DeepSeek and Kimi watch from the corner.</desc>
+  <style>
+    /* Pause at each quarter turn so the caption and faces are easy to read. */
+    @keyframes turn {
+      0%, 9% { transform: rotate(0deg) }
+      16%, 34% { transform: rotate(90deg) }
+      41%, 59% { transform: rotate(180deg) }
+      66%, 84% { transform: rotate(270deg) }
+      91%, 100% { transform: rotate(360deg) }
+    }
+    @keyframes switch {
+      0% { transform: translateY(0) }
+      12.5% { transform: translateY(-100px) }
+      37.5% { transform: translateY(-200px) }
+      62.5% { transform: translateY(-300px) }
+      87.5%, 100% { transform: translateY(0) }
+    }
+    .orbit, .upright { animation: turn 28s ease-in-out infinite }
+    .upright { animation-direction: reverse }
+    .quotes { animation: switch 28s steps(1, end) infinite }
+    /* One shared starting frame. Older browsers start at frame zero. */
+    .orbit, .upright, .quotes { animation-delay: random(--favorite, -21s, 0s, 7s) }
+    @media (prefers-reduced-motion: reduce) {
+      .orbit, .upright, .quotes { animation-play-state: paused }
+    }
+    text { fill: #153c38; stroke: none; font: bold 25px Arial, sans-serif; text-anchor: middle }
+    .caption { font: bold 30px Georgia, serif }
+  </style>
+  <defs>
+    <clipPath id="bubble"><rect x="24" y="89" width="349" height="80"/></clipPath>
+    <pattern id="shade" width="7" height="7" patternUnits="userSpaceOnUse">
+      <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#153c38" stroke-width="1.5"/>
+    </pattern>
+    <!-- Model marks from https://github.com/lobehub/lobe-icons
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+    -->
+    <!-- Friendly operator -->
+    <g id="gpt">
+      <rect x="-49" y="-10" width="98" height="31" rx="6" fill="#8ed3b6"/>
+      <rect x="-40" y="-36" width="80" height="74" rx="22" fill="#62b99c"/>
+      <rect x="-32" y="-8" width="64" height="37" rx="12" fill="#153c38"/>
+      <g fill="#fffef8" stroke="none">
+        <circle cx="-14" cy="6" r="6.5"/>
+        <circle cx="14" cy="6" r="6.5"/>
+      </g>
+      <path d="M-7 16Q0 24 7 16" stroke="#fffef8" stroke-width="4"/>
+      <circle cy="-30" r="22" fill="#fffef8" stroke-width="2.5"/>
+      <g transform="translate(-18.5 -48.5) scale(1.54167)" stroke="none" fill="#0a8068" fill-rule="evenodd"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></g>
+    </g>
+    <!-- Wide-eyed reader -->
+    <g id="claude">
+      <path d="M-45 10H45" stroke-width="7"/>
+      <g transform="translate(-25.5 -53.5) scale(2.12500)" stroke="none" fill="#111" fill-rule="evenodd"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z" fill="#D97757" fill-rule="nonzero"/></g>
+      <path d="M-39 -6Q-39 -16 -28 -16H28Q39 -16 39 -6V27Q39 37 29 37H-29Q-39 37 -39 27Z" fill="#ee8868"/>
+      <circle cx="-17" cy="5" r="15" fill="#fffef8"/>
+      <circle cx="17" cy="5" r="15" fill="#fffef8"/>
+      <path d="M-13 2V6M21 2V6" stroke-width="7"/>
+      <path d="M-7 27H7" stroke-width="3.6"/>
+    </g>
+    <!-- Spark antenna -->
+    <g id="gemini">
+      <path d="M-46 12H46" stroke-width="7"/>
+      <path d="M-40 9Q-40 -21 0 -21Q40 -21 40 9V17Q40 38 0 38Q-40 38 -40 17Z" fill="#87b8d7"/>
+      <rect x="-32" y="-4" width="64" height="29" rx="14" fill="#fffef8"/>
+      <path d="M-22 13Q-15 0 -8 13M8 13Q15 0 22 13" stroke-width="4"/>
+      <path d="M-6 30Q0 34 6 30"/>
+      <g transform="translate(-27.5 -58.5) scale(2.29167)" stroke="none" fill="#111" fill-rule="evenodd"><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="#3186FF"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gem0)"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gem1)"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gem2)"/><defs><linearGradient gradientUnits="userSpaceOnUse" id="gem0" x1="7" x2="11" y1="15.5" y2="12"><stop stop-color="#08B962"/><stop offset="1" stop-color="#08B962" stop-opacity="0"/></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="gem1" x1="8" x2="11.5" y1="5.5" y2="11"><stop stop-color="#F94543"/><stop offset="1" stop-color="#F94543" stop-opacity="0"/></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="gem2" x1="3.5" x2="17.5" y1="13.5" y2="12"><stop stop-color="#FABC12"/><stop offset=".46" stop-color="#FABC12" stop-opacity="0"/></linearGradient></defs></g>
+    </g>
+    <!-- Dark helmet -->
+    <g id="grok">
+      <path d="M-41 8L-46 -36 -22 -25H22L46 -36 41 8V21L22 38H-22L-41 21Z" fill="#454f58"/>
+      <path d="M-34 -3H34V12L21 23H-21L-34 12Z" fill="#11191e"/>
+      <path d="M-23 5L-10 10M23 5L10 10" stroke="#ffce69" stroke-width="5"/>
+      <path d="M-6 30L7 28" stroke="#fffef8"/>
+      <circle cy="-26" r="23" fill="#11191e"/>
+      <g transform="translate(-21 -47) scale(1.75000)" stroke="none" fill="#fffef8" fill-rule="evenodd"><path d="M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815"/></g>
+    </g>
+    <!-- Whale and crescent moon spectators -->
+    <g id="deepseek">
+      <path d="M18 8Q32 7 34 -8Q23 -14 25 -29Q36 -28 41 -16Q49 -26 62 -19Q58 -6 45 -5Q45 21 22 27Z" fill="#547df2"/>
+      <path d="M-46 5Q-46 -30 -9 -30Q25 -30 28 4Q28 35 -9 36Q-46 35 -46 5Z" fill="#547df2"/>
+      <path d="M-44 13Q-11 6 20 23L28 23Q15 37 -8 36Q-37 36 -44 13Z" fill="#f5faff"/>
+      <rect x="-41" y="-14" width="56" height="25" rx="12" fill="#142e50" stroke-width="2"/>
+      <path d="M-31 -1H-21M-7 -1H3" stroke="#fffef8" stroke-width="4"/>
+      <path d="M-14 -37Q-15 -46 -24 -47M-7 -37Q-5 -49 3 -50" stroke="#547df2" stroke-width="5"/>
+    </g>
+    <g id="kimi">
+      <path d="M23 -18L40 -29V-38"/>
+      <path d="M45 -57Q37 -42 53 -41A13 13 0 1 1 45 -57Z" fill="#ffcd71" stroke-width="2.5"/>
+      <rect x="-40" y="-34" width="80" height="69" rx="23" fill="#fffef8"/>
+      <g transform="translate(-20 -35) scale(1.66667)" stroke="none" fill="#111" fill-rule="evenodd"><path d="M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z" fill="#1783FF"/><path d="M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z" fill="#111"/></g>
+      <rect x="-33" y="1" width="66" height="29" rx="14" fill="#1b2843" stroke-width="2.5"/>
+      <path d="M-22 14H-11M6 14H17" stroke="#83d3ff" stroke-width="4.6"/>
+    </g>
+  </defs>
+  <rect width="1216" height="440" fill="#faf9f2"/>
+  <g stroke="#153c38" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- The weekly ritual -->
+    <path d="M37 25H357L349 65H29Z" fill="#ffcd71"/>
+    <text x="193" y="55" class="caption">Me, every Monday</text>
+    <path d="M47 86H351Q376 86 376 111V150Q376 174 351 174H219L182 199 189 174H47Q22 174 22 150V111Q22 86 47 86Z" fill="#fffef8"/>
+    <g clip-path="url(#bubble)">
+      <g class="quotes">
+        <text x="199" y="123">Grok gets me.</text>
+        <text x="199" y="154">I'm switching.</text>
+        <text x="199" y="223">Gemini gets me.</text>
+        <text x="199" y="254">I'm switching.</text>
+        <text x="199" y="323">Claude gets me.</text>
+        <text x="199" y="354">I'm switching.</text>
+        <text x="199" y="423">GPT gets me.</text>
+        <text x="199" y="454">I'm switching.</text>
+      </g>
+    </g>
+    <path d="M15 399H372L394 415H41Z" fill="url(#shade)" stroke="none"/>
+    <path d="M31 391V342Q31 314 60 314H108V391" fill="#87b8d7"/>
+    <!-- Professor at the laptop -->
+    <path d="M54 399Q51 359 72 342Q89 329 112 323L145 324Q175 325 191 347L210 390L169 399Z" fill="#685448"/>
+    <path d="M85 357Q89 378 84 398M132 378V386" stroke="#423c34" stroke-width="2.5"/>
+    <path d="M110 311L107 325 139 379 149 325 143 316Z" fill="#fffcf0"/>
+    <path d="M129 332L141 344 137 351 144 369 139 379 128 361 130 350 123 343Z" fill="#48a58c" stroke-width="2.3"/>
+    <path d="M105 323L115 350 130 332 145 347 149 323L143 318 115 315Z" fill="#fffef8" stroke-width="2.3"/>
+    <path d="M110 318L90 329 97 349 108 344 101 355 139 380Q119 348 110 318ZM147 323L161 328 170 348 155 346 162 355 139 380Q149 343 147 323Z" fill="#827061" stroke-width="2.6"/>
+    <path d="M91 378L101 370 111 377M90 377H113V382H90Z" fill="#fffcf0" stroke-width="2"/>
+    <!-- Professor Fortran faces the laptop. -->
+    <g transform="rotate(4 132 326) translate(563 -175) scale(-.664 .664)" stroke="#382f2a" stroke-width="3.6">
+      <path d="M681 571C704 567 719 592 723 631Q732 708 713 739Q707 749 688 740L672 717Z" fill="#e7ad78"/>
+      <path d="M700 588Q715 605 715 652M714 618Q725 655 716 704M710 687Q707 725 702 730M718 685L716 715" stroke-width="2.6"/>
+      <path d="M595 672C594 620 585 558 640 553C706 546 705 602 693 676C713 666 711 698 696 704Q694 728 686 740C672 759 636 762 613 748Q591 737 595 696Z" fill="#ffead0"/>
+      <path d="M700 685Q698 680 695 691L696 696" stroke-width="2"/>
+      <path d="M617 593Q625 590 633 593M614 602Q625 599 636 601M613 614Q623 610 636 612" stroke-width="2.4"/>
+      <path d="M601 649Q607 639 619 648Q621 653 615 651Q609 648 605 652Q601 653 601 649ZM640 639Q651 623 665 637Q666 642 660 640Q652 635 644 642Q639 644 640 639Z" fill="#e6b27f" stroke-width="2.6"/>
+      <g stroke="#194d49" stroke-width="4.5">
+        <ellipse cx="604" cy="680" rx="18" ry="20" fill="#fffdf2"/>
+        <circle cx="653" cy="680" r="22" fill="#fffdf2"/>
+        <path d="M622 677Q627 673 631 677M675 678L694 681"/>
+      </g>
+      <ellipse cx="600" cy="684" rx="5.5" ry="8" fill="#382f2a" stroke="none"/>
+      <ellipse cx="646" cy="684" rx="6" ry="8.5" fill="#382f2a" stroke="none"/>
+      <path d="M602 681V682M648 681V682" stroke="#fffdf3" stroke-width="3"/>
+      <path d="M615 695Q611 699 608 705Q606 712 617 710L629 707" fill="#ffead0" stroke-width="3"/>
+      <path d="M619 734Q630 743 645 732" stroke-width="3.8"/>
+      <path d="M613 713Q620 712 629 707Q636 705 641 712Q654 726 646 729Q639 732 628 723Q624 731 614 729Q608 726 613 713Z" fill="#e5a568" stroke-width="3.3"/>
+      <path d="M618 716L616 723M623 715L621 722M631 713L637 720" stroke-width="2.1"/>
+    </g>
+    <path d="M200 249L214 230M213 259L238 251M191 223L195 212" stroke="#ed875d" stroke-width="6"/>
+    <path d="M156 389L199 302Q202 296 212 296H333Q344 296 339 308L303 389Z" fill="#87b8d7"/>
+    <path d="M159 388L201 303H330L293 388Z" fill="#b6d7e5"/>
+    <circle cx="248" cy="347" r="18" fill="#fffef8"/>
+    <path d="M239 341L246 347 239 353M248 353H256"/>
+    <path d="M96 386H304V399H108Q96 399 96 386Z" fill="#87b8d7"/>
+    <path d="M373 359Q398 352 393 371Q391 381 375 379" stroke-width="5"/>
+    <path d="M335 354H378V387Q378 399 367 399H346Q335 399 335 387Z" fill="#ed875d"/>
+    <path d="M349 341C340 329 358 327 351 315M363 339C354 326 375 323 367 305" stroke="#649780"/>
+    <path d="M16 400H394" stroke-width="4"/>
+    <path d="M414 29V410" stroke="#b3c9bb" stroke-width="2"/>
+
+    <path d="M429 199L441 205M426 219H438M429 239L441 233" stroke="#ed875d" stroke-width="5"/>
+    <!-- Only the four models move. Counter-rotation keeps the faces upright. -->
+    <g transform="translate(758 220)">
+      <ellipse rx="252" ry="156" stroke="#648c79" stroke-dasharray="6 10"/>
+      <path d="M162 -128L179 -111 157 -115M-162 128L-179 111 -157 115" fill="#196852" stroke="#196852"/>
+      <g id="context" transform="scale(.9)" stroke-width="2.6">
+        <!-- A meticulously maintained archive. -->
+        <path d="M-126 63H95L139 79H-90Z" fill="url(#shade)" stroke="none"/>
+        <g transform="rotate(-12 -80 10)">
+          <rect x="-132" y="-34" width="108" height="38" rx="5" fill="#87b8d7"/>
+          <path d="M-124 -32V1M-114 -24H-80M-114 -15H-92M-114 -7H-75"/>
+          <circle cx="-51" cy="-16" r="7" fill="#fffef8"/>
+        </g>
+        <g transform="translate(92 -22) rotate(19)">
+          <path d="M-32 -34H24L32 -26V30H-32Z" fill="#516379"/>
+          <path d="M-19 -34H14V-10H-19Z" fill="#c9d8d7"/>
+          <path d="M2 -29H8V-15H2Z" fill="#153c38"/>
+          <path d="M-24 30V-3H24V30Z" fill="#fffef8"/>
+          <path d="M-15 6H17M-15 14H8" stroke-width="2"/>
+        </g>
+        <path d="M-115 35L-110 -20 -91 -29 -77 -24 -57 -41 -10 -41 7 -62 66 -66 91 -39 77 -10 120 5 87 49Z" fill="#ffebbd"/>
+        <g transform="rotate(7)">
+          <path d="M-70 -34V-58H81V-34Z" fill="#ed875d"/>
+          <path d="M-60 -53H80V-39H-60Z" fill="#fffef8"/>
+          <path d="M-44 -46H59" stroke-width="1.5"/>
+        </g>
+        <g transform="translate(-82 -36) rotate(-21)">
+          <path d="M-31 -25H32V28H-31Z" fill="#fffef8"/>
+          <path d="M-24 -18H25V15H-24Z" fill="#94cce1"/>
+          <circle cx="-13" cy="-8" r="5" fill="#ffbf53" stroke="none"/>
+          <path d="M-22 13L-8 -1 1 7 12 -8 24 13Z" fill="#49977e" stroke-width="1.8"/>
+        </g>
+        <path d="M-87 -29L-65 -45 -36 -42 28 -48 97 -32 87 -9 102 -1 76 24H-80Z" fill="#deeee2"/>
+        <path d="M-78 -18L52 -37M-63 -12L82 -29M-45 -4L87 -21" stroke-width="2"/>
+        <g transform="translate(-2 -72) rotate(6)">
+          <path d="M-54 -14H54V8H-54Z" fill="#fffef8"/>
+          <text y="1" style="font:bold 16px Menlo,monospace">FINAL</text>
+        </g>
+        <g transform="translate(-3 -49) rotate(-6)">
+          <path d="M-67 -15H68V13H-67Z" fill="#ffda7a"/>
+          <text y="6" style="font:bold 17px Menlo,monospace">FINAL_final</text>
+        </g>
+        <path d="M-97 41L-112 -19 -51 -28 -37 -16 97 -14 91 55Z" fill="#e08d44"/>
+        <path d="M-73 3L-81 -17 -27 -24 -2 -18 8 -27 56 -28 58 -16 89 -15 91 7Z" fill="#fffef8"/>
+        <path d="M-59 -12L12 -16M5 -9H74" stroke-width="2"/>
+        <path d="M-114 6L-108 -4 113 -8 99 62 -103 68Z" fill="#ffbf53"/>
+        <path d="M-113 5L111 1" stroke="#ffe5a4" stroke-width="4"/>
+        <path d="M-78 16L65 13 64 48 -77 51Z" fill="#fffef8"/>
+        <text x="-7" y="41" transform="rotate(-1 -7 41)">My context</text>
+        <g transform="translate(91 18) rotate(19)">
+          <path d="M-12 -35Q-19 -47 -38 -43L-27 -55Q-2 -54 9 -39L15 21C20 35 31 33 43 24L47 36Q15 57 -4 34Z" fill="#fffef8"/>
+          <path d="M-5 -31L4 -34M-3 -22L7 -24M-2 -14L8 -16M-1 -5L8 -7M1 4L9 2M3 13L11 11M7 24L14 20" stroke-width="1.8"/>
+        </g>
+        <path d="M-131 65L-135 51 -124 38 -109 42 -98 39 -88 52 -94 68 -114 73Z" fill="#fffef8"/>
+        <path d="M-124 38L-114 55 -98 39M-131 65L-114 55 -108 68M-114 55L-96 56" stroke-width="1.8"/>
+        <path d="M-76 -76L-87 -86M-66 -78L-69 -92M56 -83L68 -91" stroke="#ed875d" stroke-width="3.6"/>
+      </g>
+      <g transform="scale(1.615385 1)">
+        <g class="orbit">
+          <g transform="translate(0 -156)"><g class="upright"><g transform="scale(.619048 1)"><use href="#gpt"/></g></g></g>
+          <g transform="translate(156 0)"><g class="upright"><g transform="scale(.619048 1)"><use href="#claude"/></g></g></g>
+          <g transform="translate(0 156)"><g class="upright"><g transform="scale(.619048 1)"><use href="#gemini"/></g></g></g>
+          <g transform="translate(-156 0)"><g class="upright"><g transform="scale(.619048 1)"><use href="#grok"/></g></g></g>
+        </g>
+      </g>
+    </g>
+    <!-- Both spectators stay outside the orbit. -->
+    <g transform="translate(1098 382)">
+      <use href="#deepseek" transform="translate(-52 -2) scale(.91)"/>
+      <use href="#kimi" transform="translate(54 -2) scale(.91)"/>
+      <path d="M-97 29H98V37H-97Z" fill="#e3bf8e"/>
+      <path d="M-79 30a8 7 0 0 1 16 0ZM-50 30a8 7 0 0 1 16 0Z" fill="#547df2"/>
+      <path d="M26 30a9 8 0 0 1 18 0ZM66 30a9 8 0 0 1 18 0Z" fill="#fffef8"/>
+    </g>
+  </g>
+</svg>
