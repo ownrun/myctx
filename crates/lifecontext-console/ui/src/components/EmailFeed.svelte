@@ -452,7 +452,11 @@
         label: src.name,
         icon: isPl ? 'file-text' : 'mail',
         group: hasMultipleKinds ? 'Connectors' : undefined,
-        detail: !src.enabled ? 'Paused' : undefined,
+        detail: !src.enabled
+          ? 'Paused'
+          : !isPl && src.sync_mode === 'auto'
+            ? 'Auto-import'
+            : undefined,
         checked: selectedSourceId === src.id,
       });
     }
@@ -590,6 +594,26 @@
     }
     return list;
   });
+
+  const feedCounts = $derived.by(() => {
+    let imported = 0;
+    for (const m of allMessages) {
+      if (m.import_status === 'imported') imported += 1;
+    }
+    return { imported };
+  });
+
+  const activeAutoSources = $derived.by(() => {
+    if (selectedKind === 'paperless') return [];
+    const pool = selectedSource ? [selectedSource] : sources;
+    return pool.filter(
+      (s) => s.enabled && getSourceKind(s) === 'imap' && s.sync_mode === 'auto',
+    );
+  });
+
+  const activeAutoSourceNames = $derived(
+    activeAutoSources.map((s) => s.name).join(', '),
+  );
 
   const batchSelectableHits = $derived(
     visibleMessages.filter(
@@ -3492,8 +3516,18 @@
                 <strong>No emails with attachments</strong>
                 <p>Clear the attachments filter to see all messages.</p>
               {:else if statusFilter === 'new'}
-                <strong>All caught up</strong>
-                <p>No new messages waiting for review.</p>
+                {#if activeAutoSources.length > 0 && feedCounts.imported > 0}
+                  <strong>Auto-imported to Documents</strong>
+                  <p>
+                    {feedCounts.imported} recent {feedCounts.imported === 1 ? 'email was' : 'emails were'} auto-imported ({activeAutoSourceNames} {activeAutoSources.length === 1 ? 'uses' : 'use'} Auto-import). Switch to Triage in Feed to review new emails first.
+                  </p>
+                {:else if feedCounts.imported > 0}
+                  <strong>All caught up</strong>
+                  <p>No unreviewed emails left ({feedCounts.imported} already imported).</p>
+                {:else}
+                  <strong>All caught up</strong>
+                  <p>No new messages waiting for review.</p>
+                {/if}
               {:else if statusFilter === 'imported'}
                 <strong>No imported emails in this window</strong>
                 <p>Messages you import appear in both your spaces and this view.</p>
@@ -3509,6 +3543,25 @@
               <button type="button" class="btn btn-sm" onclick={clearAllFilters}>
                 Clear all
               </button>
+            {:else if statusFilter === 'new' && feedCounts.imported > 0}
+              <div class="flush-empty-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onclick={() => onStatusChange('imported')}
+                >
+                  View Imported ({feedCounts.imported})
+                </button>
+                {#if activeAutoSources.length > 0}
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={onNavigateSources}
+                  >
+                    Connectors
+                  </button>
+                {/if}
+              </div>
             {/if}
           </div>
         {:else}
@@ -3893,8 +3946,18 @@
               <strong>No emails with attachments</strong>
               <p>Clear the attachments filter to see all messages.</p>
             {:else if statusFilter === 'new'}
-              <strong>All caught up</strong>
-              <p>No new messages waiting for review.</p>
+              {#if activeAutoSources.length > 0 && feedCounts.imported > 0}
+                <strong>Auto-imported to Documents</strong>
+                <p>
+                  {feedCounts.imported} recent {feedCounts.imported === 1 ? 'email was' : 'emails were'} auto-imported ({activeAutoSourceNames} {activeAutoSources.length === 1 ? 'uses' : 'use'} Auto-import). Switch to Triage in Feed to review new emails first.
+                </p>
+              {:else if feedCounts.imported > 0}
+                <strong>All caught up</strong>
+                <p>No unreviewed emails left ({feedCounts.imported} already imported).</p>
+              {:else}
+                <strong>All caught up</strong>
+                <p>No new messages waiting for review.</p>
+              {/if}
             {:else if statusFilter === 'imported'}
               <strong>No imported emails in this window</strong>
               <p>Messages you import appear in both your spaces and this view.</p>
@@ -3910,6 +3973,25 @@
             <button type="button" class="btn btn-sm" onclick={clearAllFilters}>
               Clear all
             </button>
+          {:else if statusFilter === 'new' && feedCounts.imported > 0}
+            <div class="flush-empty-actions">
+              <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() => onStatusChange('imported')}
+              >
+                View Imported ({feedCounts.imported})
+              </button>
+              {#if activeAutoSources.length > 0}
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onclick={onNavigateSources}
+                >
+                  Connectors
+                </button>
+              {/if}
+            </div>
           {/if}
         </div>
       {:else}

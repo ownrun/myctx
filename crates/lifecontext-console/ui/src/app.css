@@ -5025,6 +5025,13 @@ input[type="text"].invite-text-input {
   line-height: 1.45;
 }
 
+.flush-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .flush-note {
   margin: 0 0 14px;
   padding: 10px 0;

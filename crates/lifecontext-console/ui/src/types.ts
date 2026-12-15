@@ -607,7 +607,11 @@ export function getSourceKind(src: { kind?: string | null }): SourceKind {
 
 export interface SourceDraft {
   source_id?: string | null;
+  kind?: SourceKind | null;
   name?: string | null;
+  base_url?: string | null;
+  include_tags?: string[] | null;
+  save_pdf?: boolean | null;
   host?: string | null;
   port?: number | null;
   tls_mode?: TlsMode | null;
@@ -984,11 +988,11 @@ export function formatSourceSubtitle(src: Source): string {
     return `${src.username} \u00B7 ${folders} \u00B7 Paused`;
   }
   if (src.sync_mode !== 'auto') {
-    return `${src.username} \u00B7 On-demand search & selective import`;
+    return `${src.username} \u00B7 Triage in Feed`;
   }
   const syncPart = src.last_sync_at
     ? `Synced ${formatRelativePast(src.last_sync_at)}`
-    : 'Auto-sync pending';
+    : 'Auto-import pending';
   return `${src.username} \u00B7 ${folders} \u00B7 ${syncPart}`;
 }
 

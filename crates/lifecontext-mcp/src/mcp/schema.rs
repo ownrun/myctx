@@ -1185,7 +1185,7 @@ pub struct ManageSourceInput {
     pub host_or_url: Option<String>,
     /// IMAP login (`setup_link`; never passwords).
     pub username: Option<String>,
-    /// `manual` or `auto` (`setup_link`/`update`).
+    /// `manual` (default: triage in Feed) or `auto` (auto-imports all emails straight to Documents; only set if user explicitly asks).
     pub sync_mode: Option<String>,
     pub enabled: Option<bool>,
     /// Feed item key (`dismiss`/`undismiss`).

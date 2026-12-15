@@ -5,12 +5,15 @@
     type BusyKind,
     type PaperlessSourcePayload,
     type Source,
+    type SourceDraft,
   } from '../types';
 
   interface Props {
     mode: 'add' | 'edit';
     source: Source | null;
     focusToken: boolean;
+    draft?: SourceDraft | null;
+    draftNotice?: string | null;
     saving: boolean;
     serverError: string | null;
     sourceBusy: BusyKind | null;
@@ -20,12 +23,15 @@
     onTest: (src: Source) => void;
     onToggle: (src: Source) => void;
     onRequestDelete: (src: Source) => void;
+    onDismissDraftNotice?: () => void;
   }
 
   let {
     mode,
     source,
     focusToken,
+    draft = null,
+    draftNotice = null,
     saving,
     serverError,
     sourceBusy,
@@ -35,6 +41,7 @@
     onTest,
     onToggle,
     onRequestDelete,
+    onDismissDraftNotice,
   }: Props = $props();
 
   let tokenInput = $state<HTMLInputElement | null>(null);
@@ -66,10 +73,31 @@
       formSavePdf = false;
       formEnabled = true;
     }
+
+    if (draft) {
+      if (typeof draft.name === 'string' && draft.name.trim()) {
+        formName = draft.name;
+      }
+      if (typeof draft.base_url === 'string') {
+        formBaseUrl = draft.base_url;
+      }
+      if (Array.isArray(draft.default_tags)) {
+        formDefaultTags = draft.default_tags.join(', ');
+      }
+      if (Array.isArray(draft.include_tags)) {
+        formIncludeTags = draft.include_tags.join(', ');
+      }
+      if (typeof draft.save_pdf === 'boolean') {
+        formSavePdf = draft.save_pdf;
+      }
+      if (typeof draft.enabled === 'boolean') {
+        formEnabled = draft.enabled;
+      }
+    }
   }
 
   $effect(() => {
-    const key = mode === 'edit' ? `edit:${source?.id ?? ''}` : 'add:paperless';
+    const key = `${mode}:${source?.id ?? 'paperless'}:${draft ? 'draft' : 'plain'}`;
     if (key !== initializedKey) {
       initializedKey = key;
       initForm();
@@ -169,6 +197,25 @@
         <span class="flash-icon"><Icon name="alert" size="sm" /></span>
         <span>{validationError || serverError}</span>
       </span>
+    </div>
+  {/if}
+
+  {#if draftNotice}
+    <div class="flash paperless-editor-flash" role="status">
+      <span class="flash-content">
+        <span class="flash-icon"><Icon name="key" size="sm" /></span>
+        <span>{draftNotice}</span>
+      </span>
+      {#if onDismissDraftNotice}
+        <button
+          type="button"
+          class="flash-dismiss"
+          aria-label="Dismiss notice"
+          onclick={onDismissDraftNotice}
+        >
+          <Icon name="close" size="sm" />
+        </button>
+      {/if}
     </div>
   {/if}
 

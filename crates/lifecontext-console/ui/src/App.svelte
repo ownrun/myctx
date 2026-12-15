@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import AuthView from './AuthView.svelte';
   import ConfirmModal from './ConfirmModal.svelte';
   import AppRail from './components/AppRail.svelte';
@@ -1583,6 +1584,7 @@
 
   async function consumeDraft(tok: string) {
     pendingDraftToken = null;
+    syncUrl('replace');
     try {
       const res = await request<DraftResponse>(
         `/api/draft/${encodeURIComponent(tok)}`,
@@ -1594,13 +1596,21 @@
       const existing = draft.source_id
         ? sources.find((s) => s.id === draft.source_id) ?? null
         : null;
+      const isPaperlessDraft = existing
+        ? getSourceKind(existing) === 'paperless'
+        : draft.kind === 'paperless';
       clearActiveItemState();
       activeTab = 'sources';
-      drawerMode = existing ? 'edit' : 'add';
+      drawerMode = existing
+        ? 'edit'
+        : draft.kind === 'paperless'
+          ? 'add-paperless'
+          : 'add';
       drawerSourceId = existing?.id ?? null;
       drawerDraft = draft;
-      drawerDraftNotice =
-        'Pre-filled by your AI agent - review settings and enter your password to save.';
+      drawerDraftNotice = isPaperlessDraft
+        ? 'Pre-filled by your AI agent - review settings and enter your API token to save.'
+        : 'Pre-filled by your AI agent - review settings and enter your password to save.';
       drawerError = null;
       syncUrl('replace');
       void loadContentOverview('', []);
@@ -1659,7 +1669,7 @@
     }
   }
 
-  $effect(() => {
+  onMount(() => {
     const params = new URLSearchParams(window.location.search);
     const errParam = params.get('err');
     const msgParam = params.get('msg');
@@ -1799,7 +1809,13 @@
         sources = sources.map((s) => (s.id === res.source.id ? res.source : s));
         drawerSaving = false;
         closeDrawer(true);
-        showFlash('ok', `Saved changes to "${res.source.name}".`);
+        if (getSourceKind(res.source) === 'paperless') {
+          showFlash('ok', `Saved changes to "${res.source.name}".`);
+        } else if (res.source.sync_mode === 'auto') {
+          showFlash('ok', `Saved ${res.source.name} (Auto-import to Documents).`);
+        } else {
+          showFlash('ok', `Saved ${res.source.name} (Triage in Feed).`);
+        }
       } else {
         const res = await request<{ source: Source }>('/api/sources', {
           method: 'POST',
@@ -1836,10 +1852,17 @@
               ...discoveredBySource,
               [created.id]: folders,
             };
-            showFlash(
-              'ok',
-              `Connected "${created.name}" - login verified (${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} found). Tap folders below to customize.`,
-            );
+            if (created.sync_mode === 'auto') {
+              showFlash(
+                'ok',
+                `Connected ${created.name} in Auto-import mode. New emails save directly to Documents (${targetSpace}).`,
+              );
+            } else {
+              showFlash(
+                'ok',
+                `Connected ${created.name}. Open Feed to review and import emails.`,
+              );
+            }
           }
         } catch (testErr) {
           const reason =
@@ -3157,6 +3180,8 @@
                       mode={drawerMode === 'add-paperless' ? 'add' : 'edit'}
                       source={drawerMode === 'edit' ? drawerSource : null}
                       focusToken={editorFocusPassword}
+                      draft={drawerDraft}
+                      draftNotice={drawerDraftNotice}
                       saving={drawerSaving}
                       serverError={drawerError}
                       sourceBusy={drawerSourceId ? (busyBySource[drawerSourceId] ?? null) : null}
@@ -3169,6 +3194,9 @@
                       onToggle={handleToggle}
                       onRequestDelete={(source) => {
                         confirmModal = { kind: 'delete-source', source };
+                      }}
+                      onDismissDraftNotice={() => {
+                        drawerDraftNotice = null;
                       }}
                     />
                   {:else}
@@ -3289,8 +3317,8 @@
                                     {isPaperless
                                       ? 'Paperless-ngx'
                                       : src.sync_mode === 'auto'
-                                        ? 'Auto-sync'
-                                        : 'On-demand'}
+                                        ? 'Auto-import'
+                                        : 'Triage in Feed'}
                                   </span>
                                 </span>
                                 {#if src.last_error}

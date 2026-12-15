@@ -247,6 +247,12 @@
     }
   });
 
+  $effect(() => {
+    if (formSyncMode === 'auto') {
+      advancedOpen = true;
+    }
+  });
+
   const connectionChanged = $derived(
     mode === 'edit' &&
       source !== null &&
@@ -269,6 +275,13 @@
   );
 
   const formFolderSet = $derived(new Set(parseCsvList(formFolders, false)));
+  const NOISY_FOLDER_PATTERNS = ['junk', 'spam', 'trash', 'drafts'];
+  const noisySelectedFolders = $derived.by(() =>
+    parseCsvList(formFolders, false).filter((folder) => {
+      const lower = folder.toLowerCase();
+      return NOISY_FOLDER_PATTERNS.some((pat) => lower.includes(pat));
+    }),
+  );
   const displayError = $derived(validationError ?? serverError);
 
   function handleEmailInput() {
@@ -309,14 +322,14 @@
   const syncModeOptions = $derived<DropdownOption[]>([
     {
       value: 'manual',
-      label: 'On-demand (recommended)',
-      hint: 'Agents search read-only & selectively import',
+      label: 'Triage in Feed (recommended)',
+      hint: 'Browse live emails in Feed and import only what you choose. Nothing is saved automatically.',
       checked: formSyncMode === 'manual',
     },
     {
       value: 'auto',
-      label: 'Auto-sync',
-      hint: 'Poll curated folders automatically on schedule',
+      label: 'Auto-import to Documents',
+      hint: 'Saves every new email in the folders above directly into Documents (skips Feed review).',
       checked: formSyncMode === 'auto',
     },
   ]);
@@ -678,6 +691,11 @@
             bind:value={formFolders}
             placeholder="INBOX, lifecontext"
           />
+          {#if formSyncMode === 'auto' && noisySelectedFolders.length > 0}
+            <span class="hint hint-warn">
+              Auto-import is enabled with noisy folders ({noisySelectedFolders.join(', ')}) - every message in them will be saved directly to Documents.
+            </span>
+          {/if}
         </div>
 
         <div class="field">
@@ -806,16 +824,18 @@
           <span class="disclosure-chevron">
             <Icon name="chevron" size="sm" />
           </span>
-          <span>Sync options (attachments, limits &amp; schedule)</span>
+          <span>Import mode &amp; sync options</span>
         </summary>
         <div class="disclosure-body">
           <div class="field">
-            <label for="src-sync-mode">Sync mode</label>
+            <label for="src-sync-mode">Import mode</label>
             <DropdownMenu
               id="src-sync-mode"
-              label={formSyncMode === 'auto' ? 'Auto-sync' : 'On-demand (recommended)'}
-              ariaLabel="Sync mode"
-              sheetTitle="Sync mode"
+              label={formSyncMode === 'auto'
+                ? 'Auto-import to Documents'
+                : 'Triage in Feed (recommended)'}
+              ariaLabel="Import mode"
+              sheetTitle="Import mode"
               variant="select"
               size="md"
               fullWidth={true}
@@ -824,13 +844,23 @@
               disabled={saving}
               onSelect={(val) => (formSyncMode = val as SyncMode)}
             />
-            <span class="hint">
-              {#if formSyncMode === 'manual'}
-                Background polling is off. AI agents and the Console search headers read-only and selectively import only what belongs in your vault.
-              {:else}
-                Recommended only for a dedicated curated folder (e.g. lifecontext). Polls matching emails every {formPollInterval}s.
-              {/if}
-            </span>
+            {#if formSyncMode === 'manual'}
+              <span class="hint">
+                Browse live emails in Feed and import only what you choose. Nothing is saved automatically.
+              </span>
+            {:else if noisySelectedFolders.length > 0}
+              <span class="hint hint-warn">
+                Auto-import is enabled with noisy folders ({noisySelectedFolders.join(', ')}) - every message in them will be saved directly to Documents.
+              </span>
+            {:else if formOnlyMatching}
+              <span class="hint">
+                Saves rule-matching emails directly into Documents (skips Feed -&gt; New). Polls every {formPollInterval}s.
+              </span>
+            {:else}
+              <span class="hint">
+                Saves every new email in the folders above directly into Documents (skips Feed -&gt; New). Polls every {formPollInterval}s.
+              </span>
+            {/if}
           </div>
 
           <div class="checks">
