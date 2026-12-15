@@ -72,6 +72,7 @@
     onSecretSaved: (resp: PutSecretResponse) => void;
     onExpandRail: () => void;
     onOpenMobileMenu: () => void;
+    onOpenCommandPalette: () => void;
     onBack: () => void;
     onSubTabChange: (tab: ReaderSubTab) => void;
     onHistoryStateChange: (
@@ -134,6 +135,7 @@
     onSecretSaved,
     onExpandRail,
     onOpenMobileMenu,
+    onOpenCommandPalette,
     onBack,
     onSubTabChange,
     onHistoryStateChange,
@@ -547,6 +549,15 @@
           >
             <Icon name="menu" size="sm" />
           </button>
+          <button
+            type="button"
+            class="rail-icon-btn"
+            aria-label="Search everything and jump"
+            title="Search everything & jump (&#x2318;K)"
+            onclick={onOpenCommandPalette}
+          >
+            <Icon name="search" size="sm" />
+          </button>
         {:else if showRailExpand}
           <button
             type="button"
@@ -556,6 +567,15 @@
             onclick={onExpandRail}
           >
             <Icon name="sidebar" size="sm" />
+          </button>
+          <button
+            type="button"
+            class="rail-icon-btn"
+            aria-label="Search everything and jump"
+            title="Search everything & jump (&#x2318;K)"
+            onclick={onOpenCommandPalette}
+          >
+            <Icon name="search" size="sm" />
           </button>
         {/if}
 

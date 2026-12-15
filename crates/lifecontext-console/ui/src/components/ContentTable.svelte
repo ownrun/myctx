@@ -43,6 +43,7 @@
     isDesktopRail: boolean;
     showRailExpand: boolean;
     onExpandRail: () => void;
+    onOpenCommandPalette: () => void;
     onSearchChange: (value: string) => void;
     onAddTag: (tag: string) => void;
     onRemoveTag: (tag: string) => void;
@@ -90,6 +91,7 @@
     isDesktopRail,
     showRailExpand,
     onExpandRail,
+    onOpenCommandPalette,
     onSearchChange,
     onAddTag,
     onRemoveTag,
@@ -637,6 +639,15 @@
               onclick={onExpandRail}
             >
               <Icon name="sidebar" size="sm" />
+            </button>
+            <button
+              type="button"
+              class="rail-icon-btn"
+              aria-label="Search everything and jump"
+              title="Search everything & jump (&#x2318;K)"
+              onclick={onOpenCommandPalette}
+            >
+              <Icon name="search" size="sm" />
             </button>
           {/if}
 

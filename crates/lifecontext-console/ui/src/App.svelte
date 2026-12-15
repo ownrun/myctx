@@ -2601,6 +2601,17 @@
               <Icon name="arrow-left" size="sm" />
               <span>Back</span>
             </button>
+            <div class="rail-brand-actions">
+              <button
+                type="button"
+                class="rail-icon-btn"
+                aria-label="Search everything and jump"
+                title="Search everything & jump (&#x2318;K)"
+                onclick={openCommandPalette}
+              >
+                <Icon name="search" size="sm" />
+              </button>
+            </div>
           </div>
 
           <nav class="rail-nav-scroll" aria-label="Settings sections">
@@ -2807,6 +2818,7 @@
                 onSecretSaved={handleSecretSaved}
                 onExpandRail={() => (railCollapsed = false)}
                 onOpenMobileMenu={() => (mobileDrawerOpen = true)}
+                onOpenCommandPalette={openCommandPalette}
                 onBack={() => closeContentReader(true)}
                 onSubTabChange={handleReaderSubTabChange}
                 onHistoryStateChange={handleHistoryStateChange}
@@ -2862,6 +2874,7 @@
                 {isDesktopRail}
                 showRailExpand={isDesktopRail && railCollapsed}
                 onExpandRail={() => (railCollapsed = false)}
+                onOpenCommandPalette={openCommandPalette}
                 onSearchChange={handleContentSearchChange}
                 onAddTag={handleAddTag}
                 onRemoveTag={handleRemoveTag}
