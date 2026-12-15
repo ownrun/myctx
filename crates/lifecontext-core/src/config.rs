@@ -1501,6 +1501,12 @@ impl FilesConfig {
         self.stores.get(&self.default_store)
     }
 
+    /// Validate that no configured S3 stores share a `store_id` or have overlapping physical
+    /// `(canonical_endpoint, bucket, prefix)` namespaces (RFC 0006 Sections 6.2 & 7.4).
+    pub fn validate_s3_namespaces(&self) -> Result<()> {
+        validate_s3_store_namespaces(&self.stores)
+    }
+
     /// Maximum plaintext byte length accepted in a single proxied multipart part request
     /// (`max_proxied_chunks_per_part * LCB2_CHUNK_BYTES`, default `64 MiB`).
     pub fn max_proxied_plaintext_part_bytes(&self) -> u64 {
@@ -1634,6 +1640,43 @@ fn prefixes_overlap(a: &S3Prefix, b: &S3Prefix) -> bool {
     }
     (b.starts_with(a) && b.as_bytes().get(a.len()) == Some(&b'/'))
         || (a.starts_with(b) && a.as_bytes().get(b.len()) == Some(&b'/'))
+}
+
+fn validate_s3_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Result<()> {
+    let mut s3_entries: Vec<(&StoreName, &S3StoreConfig, String)> = Vec::new();
+    for (name, cfg) in stores {
+        if let StoreConfig::S3(s3) = cfg {
+            let label = format!("files.stores.{name}");
+            let canonical = canonicalize_s3_endpoint(&s3.endpoint, s3.allow_insecure_http, &label)?;
+            s3_entries.push((name, s3.as_ref(), canonical));
+        }
+    }
+
+    let mut seen_store_ids: HashMap<StoreId, &StoreName> = HashMap::new();
+    for (idx, (name_a, s3_a, endpoint_a)) in s3_entries.iter().enumerate() {
+        if let Some(store_id) = s3_a.encryption.store_id
+            && let Some(prev) = seen_store_ids.insert(store_id, name_a)
+        {
+            bail!(
+                "duplicate encryption.store_id ({store_id}) shared by stores {prev:?} and {name_a:?}"
+            );
+        }
+        for (name_b, s3_b, endpoint_b) in &s3_entries[idx + 1..] {
+            if endpoint_a == endpoint_b
+                && s3_a.bucket == s3_b.bucket
+                && prefixes_overlap(&s3_a.prefix, &s3_b.prefix)
+            {
+                bail!(
+                    "S3 stores {name_a:?} (prefix {:?}) and {name_b:?} (prefix {:?}) have overlapping physical namespaces on endpoint {} bucket {}",
+                    s3_a.prefix.as_str(),
+                    s3_b.prefix.as_str(),
+                    endpoint_a,
+                    s3_a.bucket
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_store_encryption(
@@ -1983,38 +2026,7 @@ fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<F
     }
 
     // Enforce non-overlapping physical namespaces and unique store_id across all S3 stores.
-    let s3_entries: Vec<(&StoreName, &S3StoreConfig)> = stores
-        .iter()
-        .filter_map(|(name, cfg)| match cfg {
-            StoreConfig::S3(s3) => Some((name, s3.as_ref())),
-            StoreConfig::Local(_) => None,
-        })
-        .collect();
-
-    let mut seen_store_ids: HashMap<StoreId, &StoreName> = HashMap::new();
-    for (idx, (name_a, s3_a)) in s3_entries.iter().enumerate() {
-        if let Some(store_id) = s3_a.encryption.store_id
-            && let Some(prev) = seen_store_ids.insert(store_id, name_a)
-        {
-            bail!(
-                "duplicate encryption.store_id ({store_id}) shared by stores {prev:?} and {name_a:?}"
-            );
-        }
-        for (name_b, s3_b) in &s3_entries[idx + 1..] {
-            if s3_a.endpoint == s3_b.endpoint
-                && s3_a.bucket == s3_b.bucket
-                && prefixes_overlap(&s3_a.prefix, &s3_b.prefix)
-            {
-                bail!(
-                    "S3 stores {name_a:?} (prefix {:?}) and {name_b:?} (prefix {:?}) have overlapping physical namespaces on endpoint {} bucket {}",
-                    s3_a.prefix.as_str(),
-                    s3_b.prefix.as_str(),
-                    s3_a.endpoint,
-                    s3_a.bucket
-                );
-            }
-        }
-    }
+    validate_s3_store_namespaces(&stores)?;
 
     let default_store = match raw.default_store {
         Some(raw_default) => {
@@ -2200,7 +2212,13 @@ impl Config {
             );
         }
         let s3_stores = files.s3_store_names();
-        let all_secrets = resolve_all_store_secrets(&s3_stores, lookup_var, read_file)?;
+        let all_secrets = resolve_all_store_secrets_filtered(
+            &s3_stores,
+            Some(store_name),
+            false,
+            lookup_var,
+            read_file,
+        )?;
         let credentials = all_secrets
             .get(store_name)
             .and_then(|s| s.s3.clone())
@@ -2213,11 +2231,83 @@ impl Config {
         })
     }
 
+    /// Load a single S3 store configuration + credentials for `lifecontext s3-qualify --store <name>`.
+    /// Works pre-init (bootstrap mode), post-init, and on `legacy-read-only` stores without
+    /// requiring DB URLs, OAuth signing keys, or `age` private identities.
+    pub fn load_for_s3_qualify(store_name: &StoreName) -> Result<S3StoreBootstrapConfig> {
+        let config_path = resolve_config_path();
+        let toml_str = fs::read_to_string(&config_path)
+            .with_context(|| format!("failed to read config file {config_path}"))?;
+        let bundle = Self::from_toml_for_s3_qualify_with_env(
+            &toml_str,
+            store_name,
+            |k| std::env::var(k).ok(),
+            |p| fs::read_to_string(p),
+        )?;
+        verify_s3_credentials_file_modes(store_name, &bundle.credentials)?;
+        Ok(bundle)
+    }
+
+    /// Pure/testable loader for `s3-qualify --store <name>` (accepts pre-init, active, and
+    /// `legacy-read-only` S3 stores; never reads `age` identity files).
+    pub fn from_toml_for_s3_qualify_with_env<F, R>(
+        toml_str: &str,
+        store_name: &StoreName,
+        lookup_var: F,
+        read_file: R,
+    ) -> Result<S3StoreBootstrapConfig>
+    where
+        F: Fn(&str) -> Option<String>,
+        R: Fn(&str) -> io::Result<String>,
+    {
+        let raw: RawFilesOnlyConfig =
+            toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
+        let files = resolve_raw_files(raw.files, FilesValidationMode::Bootstrap)?;
+        let Some(store) = files.s3_store(store_name).cloned() else {
+            bail!("store {store_name:?} is not configured as type = \"s3\" in [files.stores]");
+        };
+        let s3_stores = files.s3_store_names();
+        let all_secrets = resolve_all_store_secrets_filtered(
+            &s3_stores,
+            Some(store_name),
+            false,
+            lookup_var,
+            read_file,
+        )?;
+        let credentials = all_secrets
+            .get(store_name)
+            .and_then(|s| s.s3.clone())
+            .with_context(|| missing_s3_creds_message(store_name, s3_stores.len() == 1))?;
+        Ok(S3StoreBootstrapConfig {
+            store_name: store_name.clone(),
+            files,
+            store,
+            credentials,
+        })
+    }
+
+    /// Load a strictly validated S3 store configuration + credentials WITHOUT reading any `age`
+    /// private identity files (for identity-free S3 maintenance commands like `keys drain-uploads`).
+    pub fn load_s3_store_for_cli_no_identities(store_name: &StoreName) -> Result<S3StoreCliConfig> {
+        let config_path = resolve_config_path();
+        let toml_str = fs::read_to_string(&config_path)
+            .with_context(|| format!("failed to read config file {config_path}"))?;
+        let bundle = Self::from_toml_for_cli_with_env_opts(
+            &toml_str,
+            store_name,
+            false,
+            |k| std::env::var(k).ok(),
+            |p| fs::read_to_string(p),
+        )?;
+        verify_s3_credentials_file_modes(store_name, &bundle.credentials)?;
+        Ok(bundle)
+    }
+
     /// Load a strictly validated S3 store configuration + credentials + optional env identities
-    /// for S3-only CLI commands (`keys rewrap`, `recover-blob --store`) without requiring DB or OAuth secrets.
+    /// for S3-only CLI commands (`keys rewrap`, `keys rotate-gen`, `keys drain-uploads`,
+    /// `recover-blob --store`, `verify-blobs --store`) without requiring DB or OAuth secrets.
     pub fn load_s3_store_for_cli(store_name: &StoreName) -> Result<S3StoreCliConfig> {
-        let config_path = std::env::var("LIFECONTEXT_MCP_CONFIG")
-            .unwrap_or_else(|_| "/etc/lifecontext/mcp.toml".to_string());
+        let config_path = resolve_config_path();
         let toml_str = fs::read_to_string(&config_path)
             .with_context(|| format!("failed to read config file {config_path}"))?;
         let bundle = Self::from_toml_for_cli_with_env(
@@ -2234,6 +2324,99 @@ impl Config {
         Ok(bundle)
     }
 
+    /// Load configuration + store secrets for offline blob administration CLIs (`gc-blobs`,
+    /// `migrate-blobs`, `verify-blobs --all-stores`) without requiring OAuth signing keys or
+    /// `LIFECONTEXT_DB_URL`.
+    ///
+    /// - When `require_identities == false` (`gc-blobs`), S3 `age` private identities are NOT
+    ///   required (preserving least-privilege identity-free orphan sweeping).
+    /// - When `target_store` is `Some(name)`, credential/identity checks apply only to that store
+    ///   (while full `[files.stores]` namespace validation still runs across all configured stores).
+    pub fn load_for_blobs_cli(
+        db_url: &str,
+        require_identities: bool,
+        target_store: Option<&StoreName>,
+    ) -> Result<Self> {
+        let config_path = resolve_config_path();
+        let toml_str = fs::read_to_string(&config_path)
+            .with_context(|| format!("failed to read config file {config_path}"))?;
+        let cfg = Self::from_toml_for_blobs_cli_with_env(
+            &toml_str,
+            db_url,
+            require_identities,
+            target_store,
+            |k| std::env::var(k).ok(),
+            |p| fs::read_to_string(p),
+        )?;
+        for name in cfg.files.s3_store_names() {
+            if let Some(filter) = target_store
+                && &name != filter
+            {
+                continue;
+            }
+            if let Some(creds) = cfg.secrets.s3_credentials(&name) {
+                verify_s3_credentials_file_modes(&name, creds)?;
+            }
+            if require_identities && let Some(path) = cfg.secrets.store_identities_path(&name) {
+                let label = format!("age identities file for store {name:?}");
+                check_owner_only_file_mode(path, &label)?;
+            }
+        }
+        Ok(cfg)
+    }
+
+    /// Pure/testable loader for offline blob administration CLIs (no OAuth signing key required).
+    pub fn from_toml_for_blobs_cli_with_env<F, R>(
+        toml_str: &str,
+        db_url: &str,
+        require_identities: bool,
+        target_store: Option<&StoreName>,
+        lookup_var: F,
+        read_file: R,
+    ) -> Result<Self>
+    where
+        F: Fn(&str) -> Option<String>,
+        R: Fn(&str) -> io::Result<String>,
+    {
+        let raw: RawConfig = toml::from_str(toml_str).context("failed to parse config.toml")?;
+        let auth = resolve_raw_auth(raw.auth)?;
+        let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
+        let s3_stores = files.s3_store_names();
+        let store_secrets = resolve_all_store_secrets_filtered(
+            &s3_stores,
+            target_store,
+            require_identities,
+            lookup_var,
+            read_file,
+        )?;
+        let secrets = RuntimeSecrets {
+            db_url: SecretString::from(normalize_database_url(db_url)),
+            oauth_signing_key_pem: SecretString::from(String::new()),
+            oauth_signing_key_path: None,
+            oidc_client_secret: None,
+            oidc_client_secret_path: None,
+            oidc_client_secrets: HashMap::new(),
+            oidc_client_secret_paths: HashMap::new(),
+            sources_key: None,
+            sources_key_path: None,
+            store_secrets,
+        };
+        let mut cfg = Self {
+            server: raw.server,
+            auth,
+            files,
+            sources: raw.sources,
+            admin: raw.admin,
+            secrets,
+        };
+        cfg.validate_and_normalize_with_store_policy(
+            FilesValidationMode::Strict,
+            require_identities,
+            target_store,
+        )?;
+        Ok(cfg)
+    }
+
     /// Pure/testable strict S3 CLI loader (no DB or OAuth secrets required).
     pub fn from_toml_for_cli_with_env<F, R>(
         toml_str: &str,
@@ -2245,14 +2428,34 @@ impl Config {
         F: Fn(&str) -> Option<String>,
         R: Fn(&str) -> io::Result<String>,
     {
+        Self::from_toml_for_cli_with_env_opts(toml_str, store_name, true, lookup_var, read_file)
+    }
+
+    fn from_toml_for_cli_with_env_opts<F, R>(
+        toml_str: &str,
+        store_name: &StoreName,
+        load_identities: bool,
+        lookup_var: F,
+        read_file: R,
+    ) -> Result<S3StoreCliConfig>
+    where
+        F: Fn(&str) -> Option<String>,
+        R: Fn(&str) -> io::Result<String>,
+    {
         let raw: RawFilesOnlyConfig =
-            toml::from_str(toml_str).context("failed to parse [files] in mcp.toml")?;
+            toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
         let Some(store) = files.s3_store(store_name).cloned() else {
             bail!("store {store_name:?} is not configured as type = \"s3\" in [files.stores]");
         };
         let s3_stores = files.s3_store_names();
-        let all_secrets = resolve_all_store_secrets(&s3_stores, lookup_var, read_file)?;
+        let all_secrets = resolve_all_store_secrets_filtered(
+            &s3_stores,
+            Some(store_name),
+            load_identities,
+            lookup_var,
+            read_file,
+        )?;
         let entry = all_secrets.get(store_name);
         let credentials = entry
             .and_then(|s| s.s3.clone())
@@ -2327,6 +2530,19 @@ impl Config {
     }
 
     fn validate_and_normalize(&mut self, files_mode: FilesValidationMode) -> Result<()> {
+        self.validate_and_normalize_with_store_policy(
+            files_mode,
+            files_mode == FilesValidationMode::Strict,
+            None,
+        )
+    }
+
+    fn validate_and_normalize_with_store_policy(
+        &mut self,
+        files_mode: FilesValidationMode,
+        require_identities: bool,
+        target_store: Option<&StoreName>,
+    ) -> Result<()> {
         // Validate public_base_url
         let public_url = Url::parse(&self.server.public_base_url).with_context(|| {
             format!(
@@ -2467,10 +2683,15 @@ impl Config {
         let s3_names = self.files.s3_store_names();
         let single_s3 = s3_names.len() == 1;
         for name in &s3_names {
+            if let Some(filter) = target_store
+                && name != filter
+            {
+                continue;
+            }
             if self.secrets.s3_credentials(name).is_none() {
                 bail!("{}", missing_s3_creds_message(name, single_s3));
             }
-            if files_mode == FilesValidationMode::Strict {
+            if files_mode == FilesValidationMode::Strict && require_identities {
                 let Some(identities) = self.secrets.store_identities(name) else {
                     let upper = name.env_suffix();
                     bail!(
@@ -2912,6 +3133,7 @@ fn missing_s3_creds_message(store_name: &StoreName, single_s3_store: bool) -> St
 fn resolve_store_secrets_with<F, R>(
     store_name: &StoreName,
     single_s3_store: bool,
+    load_identities: bool,
     lookup_var: &F,
     read_file: &R,
 ) -> Result<StoreSecrets>
@@ -2999,19 +3221,25 @@ where
     };
 
     // Per-store identities strictly override shared LIFECONTEXT_BLOBS_IDENTITIES(_FILE) (no implicit union).
-    let per_id_var = format!("LIFECONTEXT_STORE_{upper}_IDENTITIES");
-    let per_id_file = format!("{per_id_var}_FILE");
-    let (per_id, per_id_path) =
-        load_optional_var_or_file_with(&per_id_var, &per_id_file, lookup_var, read_file)?;
-    let (identities, identities_path) = if per_id.is_some() {
-        (per_id, per_id_path)
+    // When `load_identities == false` (e.g. `gc-blobs`, `s3-qualify`, `drain-uploads`), skip reading
+    // identity env/files completely so least-privilege maintenance users never need read access to private keys.
+    let (identities, identities_path) = if load_identities {
+        let per_id_var = format!("LIFECONTEXT_STORE_{upper}_IDENTITIES");
+        let per_id_file = format!("{per_id_var}_FILE");
+        let (per_id, per_id_path) =
+            load_optional_var_or_file_with(&per_id_var, &per_id_file, lookup_var, read_file)?;
+        if per_id.is_some() {
+            (per_id, per_id_path)
+        } else {
+            load_optional_var_or_file_with(
+                "LIFECONTEXT_BLOBS_IDENTITIES",
+                "LIFECONTEXT_BLOBS_IDENTITIES_FILE",
+                lookup_var,
+                read_file,
+            )?
+        }
     } else {
-        load_optional_var_or_file_with(
-            "LIFECONTEXT_BLOBS_IDENTITIES",
-            "LIFECONTEXT_BLOBS_IDENTITIES_FILE",
-            lookup_var,
-            read_file,
-        )?
+        (None, None)
     };
 
     if let Some(ref id_secret) = identities
@@ -3031,6 +3259,20 @@ where
 
 fn resolve_all_store_secrets<F, R>(
     s3_stores: &[StoreName],
+    lookup_var: F,
+    read_file: R,
+) -> Result<HashMap<StoreName, StoreSecrets>>
+where
+    F: Fn(&str) -> Option<String>,
+    R: Fn(&str) -> io::Result<String>,
+{
+    resolve_all_store_secrets_filtered(s3_stores, None, true, lookup_var, read_file)
+}
+
+fn resolve_all_store_secrets_filtered<F, R>(
+    s3_stores: &[StoreName],
+    target_store: Option<&StoreName>,
+    load_identities: bool,
     lookup_var: F,
     read_file: R,
 ) -> Result<HashMap<StoreName, StoreSecrets>>
@@ -3060,7 +3302,18 @@ where
         );
     }
     for name in s3_stores {
-        let entry = resolve_store_secrets_with(name, single_s3_store, &lookup_var, &read_file)?;
+        if let Some(filter) = target_store
+            && name != filter
+        {
+            continue;
+        }
+        let entry = resolve_store_secrets_with(
+            name,
+            single_s3_store,
+            load_identities,
+            &lookup_var,
+            &read_file,
+        )?;
         map.insert(name.clone(), entry);
     }
     Ok(map)

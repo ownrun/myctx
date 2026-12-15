@@ -8,4 +8,5 @@ pub(crate) mod mocks;
 pub(crate) mod multipart_uploads;
 pub(crate) mod oidc_and_jit;
 pub(crate) mod s3_blobs;
+pub(crate) mod s3_ops_phase3;
 pub(crate) mod sources_and_preview;

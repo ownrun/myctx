@@ -221,8 +221,16 @@ impl S3BlobStore {
 
     /// Strict `<prefix>/blobs/` key prefix used for `BlobStoreAdmin::list_page`.
     pub fn blobs_list_prefix(&self) -> String {
-        let base = self.store_config.prefix.join_key("blobs");
-        format!("{base}/")
+        blobs_list_prefix_for(&self.store_config)
+    }
+
+    /// Construct a least-privilege [`S3AdminStore`] handle sharing this store's `S3Client`.
+    pub fn admin_store(&self) -> S3AdminStore {
+        S3AdminStore::from_client(
+            self.store_name.clone(),
+            self.store_config.clone(),
+            self.client.clone(),
+        )
     }
 
     /// Verify a single S3 blob's 160-byte EOF footer (and optionally every encrypted record +
@@ -292,17 +300,7 @@ impl S3BlobStore {
     }
 
     fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, AppError> {
-        match blob_ref {
-            BlobRef::StoreV1 { store, blob_id } if store == &self.store_name => Ok(*blob_id),
-            BlobRef::StoreV1 { store, .. } => Err(AppError::BadRequest(format!(
-                "Blob reference belongs to store {store:?}, not {:?}.",
-                self.store_name
-            ))),
-            BlobRef::LocalSha256(_) => Err(AppError::BadRequest(format!(
-                "Local sha256 blob reference cannot be served by S3 store {:?}.",
-                self.store_name
-            ))),
-        }
+        extract_blob_id_for(&self.store_name, blob_ref)
     }
 
     async fn fetch_authenticated_footer(
@@ -705,6 +703,111 @@ impl S3BlobStore {
         })
     }
 
+    /// Encrypt and upload a stream explicitly under `target_gen_id` (which must be loaded in this
+    /// store's `StoreKeyRuntime`), allocating a fresh `BlobId` (UUIDv7) and fresh `per_blob_dek`.
+    ///
+    /// Used by `keys rotate-gen --from <X> --to <Y>` so re-encryption targets `Y` cleanly even
+    /// when `active_gen != Y`. Always rejects `RecipientPolicy::LegacyReadOnly`.
+    pub async fn put_with_gen(
+        &self,
+        reader: Pin<Box<dyn AsyncRead + Send>>,
+        max_bytes: u64,
+        target_gen_id: u32,
+    ) -> Result<BlobPutResult, AppError> {
+        if self.store_config.encryption.recipient_policy == RecipientPolicy::LegacyReadOnly {
+            return Err(AppError::Forbidden(format!(
+                "S3 store {:?} is legacy-read-only and cannot accept writes.",
+                self.store_name
+            )));
+        }
+        let Some(gen_kek_ref) = self.runtime.gen_kek(target_gen_id) else {
+            return Err(AppError::BadRequest(format!(
+                "Generation {target_gen_id} is not loaded in S3 store {:?}.",
+                self.store_name
+            )));
+        };
+        let gen_kek = Zeroizing::new(*gen_kek_ref);
+        self.put_with_resolved_gen(reader, max_bytes, target_gen_id, gen_kek)
+            .await
+    }
+
+    async fn put_with_resolved_gen(
+        &self,
+        mut reader: Pin<Box<dyn AsyncRead + Send>>,
+        max_bytes: u64,
+        gen_id: u32,
+        gen_kek: Zeroizing<[u8; 32]>,
+    ) -> Result<BlobPutResult, AppError> {
+        let store_id = self.runtime.store_id();
+        let blob_id = BlobId::now_v7();
+        let key = self.store_config.blob_object_key(blob_id);
+
+        let cutoff_usize = usize::try_from(self.upload_cutoff_bytes).unwrap_or(usize::MAX);
+        let mut buf = Vec::new();
+        let mut scratch = vec![0u8; 64 * 1024];
+        let mut hit_eof = false;
+
+        while buf.len() <= cutoff_usize {
+            let want = (cutoff_usize + 1 - buf.len()).min(scratch.len());
+            let n = reader
+                .read(&mut scratch[..want])
+                .await
+                .map_err(AppError::Io)?;
+            if n == 0 {
+                hit_eof = true;
+                break;
+            }
+            let next_len = (buf.len() as u64).checked_add(n as u64).ok_or_else(|| {
+                AppError::PayloadTooLarge("File exceeds maximum size.".to_string())
+            })?;
+            if next_len > max_bytes {
+                return Err(AppError::PayloadTooLarge(format!(
+                    "File exceeds maximum allowed size of {max_bytes} bytes."
+                )));
+            }
+            buf.extend_from_slice(&scratch[..n]);
+        }
+
+        if hit_eof && (buf.len() as u64) <= self.upload_cutoff_bytes {
+            let plaintext_len = buf.len() as u64;
+            let (ct, plaintext_sha256) =
+                encrypt_lcb2_bytes(&buf, store_id, gen_id, &gen_kek, blob_id).map_err(|e| {
+                    AppError::Internal(anyhow::anyhow!("LCB2 encryption failed: {e}"))
+                })?;
+            let ct_len = ct.len() as u64;
+            if ct_len > self.store_config.provider_max_object_bytes {
+                return Err(AppError::PayloadTooLarge(
+                    "Encrypted file exceeds S3 provider maximum object size.".to_string(),
+                ));
+            }
+
+            self.client
+                .put_object(
+                    &key,
+                    Bytes::from(ct),
+                    Some("application/octet-stream"),
+                    PutCondition::IfNoneMatchStar,
+                )
+                .await
+                .map_err(|e| {
+                    AppError::Internal(anyhow::anyhow!("S3 PutObject failed for {key}: {e}"))
+                })?;
+
+            return Ok(BlobPutResult {
+                blob_ref: BlobRef::StoreV1 {
+                    store: self.store_name.clone(),
+                    blob_id,
+                },
+                sha256_hex: encode_hex_lower(&plaintext_sha256),
+                size_bytes: plaintext_len,
+                stored_size_bytes: Some(ct_len),
+            });
+        }
+
+        self.put_multipart_streaming(reader, buf, max_bytes, blob_id, key, gen_id, &gen_kek)
+            .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn put_multipart_streaming(
         &self,
@@ -960,7 +1063,7 @@ struct Lcb2StreamDecryptState {
 impl BlobStore for S3BlobStore {
     fn put(
         &self,
-        mut reader: Pin<Box<dyn AsyncRead + Send>>,
+        reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<BlobPutResult, AppError>> {
         Box::pin(async move {
@@ -973,73 +1076,7 @@ impl BlobStore for S3BlobStore {
             let (gen_id, gen_kek_ref) =
                 self.runtime.active_gen_kek().map_err(AppError::Internal)?;
             let gen_kek = Zeroizing::new(*gen_kek_ref);
-            let store_id = self.runtime.store_id();
-            let blob_id = BlobId::now_v7();
-            let key = self.store_config.blob_object_key(blob_id);
-
-            let cutoff_usize = usize::try_from(self.upload_cutoff_bytes).unwrap_or(usize::MAX);
-            let mut buf = Vec::new();
-            let mut scratch = vec![0u8; 64 * 1024];
-            let mut hit_eof = false;
-
-            while buf.len() <= cutoff_usize {
-                let want = (cutoff_usize + 1 - buf.len()).min(scratch.len());
-                let n = reader
-                    .read(&mut scratch[..want])
-                    .await
-                    .map_err(AppError::Io)?;
-                if n == 0 {
-                    hit_eof = true;
-                    break;
-                }
-                let next_len = (buf.len() as u64).checked_add(n as u64).ok_or_else(|| {
-                    AppError::PayloadTooLarge("File exceeds maximum size.".to_string())
-                })?;
-                if next_len > max_bytes {
-                    return Err(AppError::PayloadTooLarge(format!(
-                        "File exceeds maximum allowed size of {max_bytes} bytes."
-                    )));
-                }
-                buf.extend_from_slice(&scratch[..n]);
-            }
-
-            if hit_eof && (buf.len() as u64) <= self.upload_cutoff_bytes {
-                let plaintext_len = buf.len() as u64;
-                let (ct, plaintext_sha256) =
-                    encrypt_lcb2_bytes(&buf, store_id, gen_id, &gen_kek, blob_id).map_err(|e| {
-                        AppError::Internal(anyhow::anyhow!("LCB2 encryption failed: {e}"))
-                    })?;
-                let ct_len = ct.len() as u64;
-                if ct_len > self.store_config.provider_max_object_bytes {
-                    return Err(AppError::PayloadTooLarge(
-                        "Encrypted file exceeds S3 provider maximum object size.".to_string(),
-                    ));
-                }
-
-                self.client
-                    .put_object(
-                        &key,
-                        Bytes::from(ct),
-                        Some("application/octet-stream"),
-                        PutCondition::IfNoneMatchStar,
-                    )
-                    .await
-                    .map_err(|e| {
-                        AppError::Internal(anyhow::anyhow!("S3 PutObject failed for {key}: {e}"))
-                    })?;
-
-                return Ok(BlobPutResult {
-                    blob_ref: BlobRef::StoreV1 {
-                        store: self.store_name.clone(),
-                        blob_id,
-                    },
-                    sha256_hex: encode_hex_lower(&plaintext_sha256),
-                    size_bytes: plaintext_len,
-                    stored_size_bytes: Some(ct_len),
-                });
-            }
-
-            self.put_multipart_streaming(reader, buf, max_bytes, blob_id, key, gen_id, &gen_kek)
+            self.put_with_resolved_gen(reader, max_bytes, gen_id, gen_kek)
                 .await
         })
     }
@@ -1171,7 +1208,190 @@ impl BlobStore for S3BlobStore {
     }
 }
 
-impl BlobStoreAdmin for S3BlobStore {
+/// Least-privilege S3 administrative handle implementing [`BlobStoreAdmin`] without requiring
+/// `age` private decryption identities.
+///
+/// Used by offline `gc-blobs` so orphan sweeps need only S3 credentials + `context` DB role and
+/// structurally NEVER list, read, or delete `<prefix>/keys/*`.
+#[derive(Clone)]
+pub struct S3AdminStore {
+    store_name: StoreName,
+    store_config: S3StoreConfig,
+    client: S3Client,
+}
+
+impl std::fmt::Debug for S3AdminStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3AdminStore")
+            .field("store_name", &self.store_name)
+            .field("bucket", &self.store_config.bucket)
+            .field("prefix", &self.store_config.prefix)
+            .finish()
+    }
+}
+
+impl S3AdminStore {
+    /// Open an identity-free administrative S3 handle using ONLY S3 credentials and config.
+    pub fn open(
+        store_name: StoreName,
+        store_config: S3StoreConfig,
+        credentials: &S3Credentials,
+    ) -> Result<Self> {
+        let client = S3Client::new(&store_config, credentials).with_context(|| {
+            format!("failed initializing S3 admin client for store {store_name:?}")
+        })?;
+        Ok(Self {
+            store_name,
+            store_config,
+            client,
+        })
+    }
+
+    /// Construct an administrative handle from an already-initialized [`S3Client`].
+    pub fn from_client(
+        store_name: StoreName,
+        store_config: S3StoreConfig,
+        client: S3Client,
+    ) -> Self {
+        Self {
+            store_name,
+            store_config,
+            client,
+        }
+    }
+
+    pub fn store_name(&self) -> &StoreName {
+        &self.store_name
+    }
+
+    pub fn store_config(&self) -> &S3StoreConfig {
+        &self.store_config
+    }
+
+    /// Strict `<prefix>/blobs/` key prefix used for `BlobStoreAdmin::list_page`.
+    pub fn blobs_list_prefix(&self) -> String {
+        blobs_list_prefix_for(&self.store_config)
+    }
+}
+
+fn blobs_list_prefix_for(store_config: &S3StoreConfig) -> String {
+    let base = store_config.prefix.join_key("blobs");
+    format!("{base}/")
+}
+
+fn extract_blob_id_for(store_name: &StoreName, blob_ref: &BlobRef) -> Result<BlobId, AppError> {
+    match blob_ref {
+        BlobRef::StoreV1 { store, blob_id } if store == store_name => Ok(*blob_id),
+        BlobRef::StoreV1 { store, .. } => Err(AppError::BadRequest(format!(
+            "Blob reference belongs to store {store:?}, not {store_name:?}."
+        ))),
+        BlobRef::LocalSha256(_) => Err(AppError::BadRequest(format!(
+            "Local sha256 blob reference cannot be served by S3 store {store_name:?}."
+        ))),
+    }
+}
+
+async fn s3_list_blobs_page(
+    client: &S3Client,
+    store_name: &StoreName,
+    store_config: &S3StoreConfig,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<BlobListPage, AppError> {
+    // Strictly scoped to `<prefix>/blobs/` -- NEVER lists `<prefix>/keys/`!
+    let blobs_prefix = blobs_list_prefix_for(store_config);
+    let page = client
+        .list_objects_v2(&blobs_prefix, cursor, limit)
+        .await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("S3 ListObjectsV2 failed: {e}")))?;
+
+    let mut entries = Vec::with_capacity(page.objects.len());
+    for obj in page.objects {
+        let Some(rel) = obj.key.strip_prefix(&blobs_prefix) else {
+            continue;
+        };
+        let parts: Vec<&str> = rel.split('/').collect();
+        if parts.len() != 3 {
+            continue;
+        }
+        let Ok(blob_id) = BlobId::parse_canonical(parts[2]) else {
+            continue;
+        };
+        let bytes = blob_id.as_bytes();
+        let expected_hh = format!("{:02x}", bytes[14]);
+        let expected_jj = format!("{:02x}", bytes[15]);
+        if parts[0] != expected_hh || parts[1] != expected_jj {
+            continue;
+        }
+        entries.push(BlobListEntry {
+            blob_ref: BlobRef::StoreV1 {
+                store: store_name.clone(),
+                blob_id,
+            },
+            key: obj.key,
+            size_bytes: obj.size,
+            modified_at: obj.last_modified,
+        });
+    }
+
+    Ok(BlobListPage {
+        entries,
+        next_cursor: page.next_continuation_token,
+    })
+}
+
+async fn s3_delete_blobs_batch(
+    client: &S3Client,
+    store_name: &StoreName,
+    store_config: &S3StoreConfig,
+    blobs: &[BlobRef],
+) -> Result<BlobDeleteBatchResult, AppError> {
+    let mut key_to_ref: HashMap<String, BlobRef> = HashMap::with_capacity(blobs.len());
+    let mut keys: Vec<String> = Vec::with_capacity(blobs.len());
+    for b in blobs {
+        let blob_id = extract_blob_id_for(store_name, b)?;
+        let key = store_config.blob_object_key(blob_id);
+        if key_to_ref.insert(key.clone(), b.clone()).is_none() {
+            keys.push(key);
+        }
+    }
+
+    let mut out = BlobDeleteBatchResult::default();
+    for chunk in keys.chunks(MAX_DELETE_OBJECTS_BATCH) {
+        let res = client
+            .delete_objects(chunk)
+            .await
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("S3 DeleteObjects failed: {e}")))?;
+        let mut accounted: std::collections::HashSet<String> =
+            std::collections::HashSet::with_capacity(res.deleted.len() + res.errors.len());
+        for del_key in res.deleted {
+            accounted.insert(del_key.clone());
+            if let Some(bref) = key_to_ref.get(&del_key) {
+                out.deleted.push(bref.clone());
+            }
+        }
+        for err in res.errors {
+            accounted.insert(err.key.clone());
+            if let Some(bref) = key_to_ref.get(&err.key) {
+                out.failed
+                    .push((bref.clone(), format!("{}: {}", err.code, err.message)));
+            }
+        }
+        for req_key in chunk {
+            if !accounted.contains(req_key)
+                && let Some(bref) = key_to_ref.get(req_key)
+            {
+                out.failed.push((
+                    bref.clone(),
+                    "key omitted from S3 DeleteObjects response".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+impl BlobStoreAdmin for S3AdminStore {
     fn list_page(
         &self,
         cursor: Option<&str>,
@@ -1179,47 +1399,14 @@ impl BlobStoreAdmin for S3BlobStore {
     ) -> BoxFuture<'_, Result<BlobListPage, AppError>> {
         let cursor = cursor.map(str::to_string);
         Box::pin(async move {
-            // Strictly scoped to `<prefix>/blobs/` -- NEVER lists `<prefix>/keys/`!
-            let blobs_prefix = self.blobs_list_prefix();
-            let page = self
-                .client
-                .list_objects_v2(&blobs_prefix, cursor.as_deref(), limit)
-                .await
-                .map_err(|e| AppError::Internal(anyhow::anyhow!("S3 ListObjectsV2 failed: {e}")))?;
-
-            let mut entries = Vec::with_capacity(page.objects.len());
-            for obj in page.objects {
-                let Some(rel) = obj.key.strip_prefix(&blobs_prefix) else {
-                    continue;
-                };
-                let parts: Vec<&str> = rel.split('/').collect();
-                if parts.len() != 3 {
-                    continue;
-                }
-                let Ok(blob_id) = BlobId::parse_canonical(parts[2]) else {
-                    continue;
-                };
-                let bytes = blob_id.as_bytes();
-                let expected_hh = format!("{:02x}", bytes[14]);
-                let expected_jj = format!("{:02x}", bytes[15]);
-                if parts[0] != expected_hh || parts[1] != expected_jj {
-                    continue;
-                }
-                entries.push(BlobListEntry {
-                    blob_ref: BlobRef::StoreV1 {
-                        store: self.store_name.clone(),
-                        blob_id,
-                    },
-                    key: obj.key,
-                    size_bytes: obj.size,
-                    modified_at: obj.last_modified,
-                });
-            }
-
-            Ok(BlobListPage {
-                entries,
-                next_cursor: page.next_continuation_token,
-            })
+            s3_list_blobs_page(
+                &self.client,
+                &self.store_name,
+                &self.store_config,
+                cursor.as_deref(),
+                limit,
+            )
+            .await
         })
     }
 
@@ -1229,48 +1416,37 @@ impl BlobStoreAdmin for S3BlobStore {
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>> {
         let blobs = blobs.to_vec();
         Box::pin(async move {
-            let mut key_to_ref: HashMap<String, BlobRef> = HashMap::with_capacity(blobs.len());
-            let mut keys: Vec<String> = Vec::with_capacity(blobs.len());
-            for b in &blobs {
-                let blob_id = self.extract_blob_id(b)?;
-                let key = self.store_config.blob_object_key(blob_id);
-                if key_to_ref.insert(key.clone(), b.clone()).is_none() {
-                    keys.push(key);
-                }
-            }
+            s3_delete_blobs_batch(&self.client, &self.store_name, &self.store_config, &blobs).await
+        })
+    }
+}
 
-            let mut out = BlobDeleteBatchResult::default();
-            for chunk in keys.chunks(MAX_DELETE_OBJECTS_BATCH) {
-                let res = self.client.delete_objects(chunk).await.map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!("S3 DeleteObjects failed: {e}"))
-                })?;
-                let mut accounted: std::collections::HashSet<String> =
-                    std::collections::HashSet::with_capacity(res.deleted.len() + res.errors.len());
-                for del_key in res.deleted {
-                    accounted.insert(del_key.clone());
-                    if let Some(bref) = key_to_ref.get(&del_key) {
-                        out.deleted.push(bref.clone());
-                    }
-                }
-                for err in res.errors {
-                    accounted.insert(err.key.clone());
-                    if let Some(bref) = key_to_ref.get(&err.key) {
-                        out.failed
-                            .push((bref.clone(), format!("{}: {}", err.code, err.message)));
-                    }
-                }
-                for req_key in chunk {
-                    if !accounted.contains(req_key)
-                        && let Some(bref) = key_to_ref.get(req_key)
-                    {
-                        out.failed.push((
-                            bref.clone(),
-                            "key omitted from S3 DeleteObjects response".to_string(),
-                        ));
-                    }
-                }
-            }
-            Ok(out)
+impl BlobStoreAdmin for S3BlobStore {
+    fn list_page(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<BlobListPage, AppError>> {
+        let cursor = cursor.map(str::to_string);
+        Box::pin(async move {
+            s3_list_blobs_page(
+                &self.client,
+                &self.store_name,
+                &self.store_config,
+                cursor.as_deref(),
+                limit,
+            )
+            .await
+        })
+    }
+
+    fn delete_batch(
+        &self,
+        blobs: &[BlobRef],
+    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, AppError>> {
+        let blobs = blobs.to_vec();
+        Box::pin(async move {
+            s3_delete_blobs_batch(&self.client, &self.store_name, &self.store_config, &blobs).await
         })
     }
 }
@@ -1629,6 +1805,134 @@ mod tests {
             .err()
             .context("truncated S3 object must fail")?;
         assert!(matches!(err_trunc, AppError::Internal(_)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_invalid()
+    -> Result<()> {
+        let mock = MockS3Server::start("put-with-gen-bucket").await?;
+        let pq_id = age::pq::Identity::generate();
+        let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
+        let store_id = StoreId::now_v7();
+        let (env1, _kek1, commit1) = GenKekEnvelope::generate(store_id, 1)?;
+        let (env2, _kek2, commit2) = GenKekEnvelope::generate(store_id, 2)?;
+        mock.put_raw_object(
+            "prod/keys/gen-1.age",
+            encrypt_gen_kek_envelope(
+                &env1,
+                std::slice::from_ref(&recipient),
+                RecipientPolicy::PqRequired,
+            )?,
+        );
+        mock.put_raw_object(
+            "prod/keys/gen-2.age",
+            encrypt_gen_kek_envelope(
+                &env2,
+                std::slice::from_ref(&recipient),
+                RecipientPolicy::PqRequired,
+            )?,
+        );
+
+        let store_name = StoreName::try_new("myb2")?;
+        let store_cfg = S3StoreConfig {
+            endpoint: mock.endpoint(),
+            region: S3Region::try_new("auto")?,
+            bucket: S3Bucket::try_new(mock.bucket())?,
+            prefix: S3Prefix::try_new("prod")?,
+            path_style: true,
+            allow_insecure_http: true,
+            upload_cutoff_bytes: Some(1024 * 1024),
+            chunks_per_part: Some(5),
+            provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
+            provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+            sse: S3SseMode::None,
+            request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
+            connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+            encryption: StoreEncryptionConfig {
+                mode: EncryptionMode::Encrypted,
+                store_id: Some(store_id),
+                recipient_policy: RecipientPolicy::PqRequired,
+                active_gen: Some(1),
+                min_next_gen: Some(3),
+                generations: vec![
+                    GenerationConfig {
+                        id: 1,
+                        commitment: commit1,
+                    },
+                    GenerationConfig {
+                        id: 2,
+                        commitment: commit2,
+                    },
+                ],
+                recipients: vec![recipient],
+            },
+        };
+        let creds = S3Credentials {
+            access_key_id: SecretString::from("AKIA_TEST".to_string()),
+            access_key_id_path: None,
+            secret_access_key: SecretString::from("SECRET_TEST".to_string()),
+            secret_access_key_path: None,
+            session_token: None,
+            session_token_path: None,
+        };
+        let ids_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
+        let store = S3BlobStore::open(
+            store_name.clone(),
+            store_cfg.clone(),
+            &FilesConfig::default(),
+            &creds,
+            &ids_raw,
+        )
+        .await?;
+
+        // Even though active_gen == 1, put_with_gen(..., 2) encrypts under gen 2 with fresh BlobId.
+        let payload = b"explicit generation 2 payload".to_vec();
+        let put2 = store
+            .put_with_gen(Box::pin(Cursor::new(payload.clone())), 1024 * 1024, 2)
+            .await?;
+        let BlobRef::StoreV1 {
+            blob_id: blob_id_2, ..
+        } = put2.blob_ref
+        else {
+            bail!("expected StoreV1");
+        };
+        let rep = store
+            .verify_blob(
+                blob_id_2,
+                Some(put2.size_bytes),
+                Some(&put2.sha256_hex),
+                false,
+            )
+            .await?;
+        assert_eq!(rep.gen_id, 2);
+        assert!(rep.full_payload_verified);
+
+        // Missing generation fails closed.
+        let missing_err = store
+            .put_with_gen(Box::pin(Cursor::new(payload.clone())), 1024 * 1024, 99)
+            .await
+            .err()
+            .context("unloaded target_gen_id must fail")?;
+        assert!(matches!(missing_err, AppError::BadRequest(_)));
+
+        // LegacyReadOnly store rejects put_with_gen.
+        let mut ro_cfg = store_cfg;
+        ro_cfg.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
+        let ro_store = S3BlobStore::open(
+            store_name,
+            ro_cfg,
+            &FilesConfig::default(),
+            &creds,
+            &ids_raw,
+        )
+        .await?;
+        let ro_err = ro_store
+            .put_with_gen(Box::pin(Cursor::new(payload)), 1024 * 1024, 2)
+            .await
+            .err()
+            .context("LegacyReadOnly store must reject put_with_gen")?;
+        assert!(matches!(ro_err, AppError::Forbidden(_)));
         Ok(())
     }
 }

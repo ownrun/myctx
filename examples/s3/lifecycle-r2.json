@@ -1,0 +1,10 @@
+{
+  "Rules": [
+    {
+      "ID": "lifecontext-abort-incomplete-multipart",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "prod/blobs/" },
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 2 }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "Rules": [
+    {
+      "ID": "lifecontext-abort-incomplete-multipart",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "prod/blobs/" },
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 2 }
+    },
+    {
+      "ID": "lifecontext-retain-noncurrent-versions",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "prod/" },
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 60 }
+    },
+    {
+      "ID": "lifecontext-clean-expired-delete-markers",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "prod/" },
+      "Expiration": { "ExpiredObjectDeleteMarker": true }
+    }
+  ]
+}

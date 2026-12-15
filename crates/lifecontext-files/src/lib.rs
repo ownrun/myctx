@@ -2,6 +2,7 @@ pub mod blob_store;
 pub mod capability;
 pub mod crypto;
 pub mod gc;
+pub mod migrate;
 #[cfg(any(test, feature = "test-util"))]
 pub mod mock_s3;
 pub mod multipart;
@@ -31,7 +32,17 @@ pub use crypto::{
     seal_lcb2_footer, seal_lcb2_footer_with_nonce, serialize_sha256_checkpoint, unwrap_session_dek,
     verify_gen_kek_commitment, wrap_session_dek, wrap_session_dek_with_nonce,
 };
-pub use gc::{GC_GRACE_PERIOD, GcStats, run_gc_blobs, sweep_unreferenced_blobs};
+pub use gc::{
+    GC_GRACE_PERIOD, GcBlobsOptions, GcBlobsReport, GcStats, StoreGcReport,
+    min_safe_gc_grace_period, run_gc_blobs, run_gc_blobs_with_options, sweep_unreferenced_blobs,
+    sweep_unreferenced_blobs_with_options,
+};
+pub use migrate::{
+    DEFAULT_MIGRATE_CONCURRENCY, LocalPreflightConflict, MAX_MIGRATE_CONCURRENCY,
+    MigrateBlobFailure, MigrateBlobsOptions, MigrateBlobsReport, MigrateCandidateRow,
+    check_local_destination_preflight, copy_and_verify_single_blob,
+    format_local_preflight_conflicts, run_migrate_blobs,
+};
 #[cfg(any(test, feature = "test-util"))]
 pub use mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
 pub use multipart::{
@@ -47,7 +58,7 @@ pub use s3::{
     MAX_DELETE_OBJECTS_BATCH, PutCondition, PutObjectOutput, S3Client, S3Error, S3ListedObject,
     normalize_etag, run_s3_provider_qualification,
 };
-pub use s3_store::{S3BlobStore, VerifiedBlobReport};
+pub use s3_store::{S3AdminStore, S3BlobStore, VerifiedBlobReport};
 pub use security::{
     INLINE_PREVIEW_MIMES, ParsedRange, SniffedMime, build_content_disposition,
     decode_header_filename, escape_html, extract_and_validate_filename, extract_cookie,

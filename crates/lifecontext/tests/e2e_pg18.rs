@@ -17,6 +17,7 @@ use crate::suite::harness::run_e2e_test;
 use crate::suite::multipart_uploads::run_multipart_uploads_phase2_e2e;
 use crate::suite::oidc_and_jit::{run_multi_provider_jit_e2e, run_oidc_and_invite_e2e};
 use crate::suite::s3_blobs::run_s3_blob_store_phase1_e2e;
+use crate::suite::s3_ops_phase3::run_s3_ops_phase3_e2e;
 
 #[tokio::test]
 async fn e2e_lifecontext_mcp_against_postgres_18() -> Result<()> {
@@ -86,4 +87,9 @@ async fn e2e_multipart_uploads_phase2() -> Result<()> {
         run_multipart_uploads_phase2_e2e,
     )
     .await
+}
+
+#[tokio::test]
+async fn e2e_s3_ops_phase3() -> Result<()> {
+    run_e2e_test("e2e_s3_ops_phase3", run_s3_ops_phase3_e2e).await
 }

@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use lifecontext_core::config::{Config, StoreConfig};
+use lifecontext_core::config::{Config, RecipientPolicy, StoreConfig};
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::{
     BlobMeta, BlobPutResult, BlobRangeStream, BlobRef, BlobStore, BlobStoreAdmin, BoxFuture,
@@ -146,9 +146,55 @@ impl StoreRegistry {
         self.stores.keys().cloned().collect()
     }
 
+    /// Return `true` when `name` is registered in this registry.
+    pub fn contains_store(&self, name: &StoreName) -> bool {
+        self.stores.contains_key(name)
+    }
+
+    /// Return `true` when `name` is registered as a `type = "local"` store.
+    pub fn is_local(&self, name: &StoreName) -> bool {
+        matches!(self.stores.get(name), Some(ManagedStore::Local(_)))
+    }
+
+    /// Return `true` when `name` is registered as a `type = "s3"` store.
+    pub fn is_s3(&self, name: &StoreName) -> bool {
+        matches!(self.stores.get(name), Some(ManagedStore::S3(_)))
+    }
+
     /// Look up any store by `StoreName` as a trait object.
     pub fn store(&self, name: &StoreName) -> Option<Arc<dyn BlobStore>> {
         self.stores.get(name).map(ManagedStore::as_blob_store)
+    }
+
+    /// Look up a named store for writing, rejecting missing stores and `legacy-read-only` S3 stores.
+    pub fn open_store_for_write(&self, name: &StoreName) -> Result<Arc<dyn BlobStore>, AppError> {
+        match self.stores.get(name) {
+            Some(ManagedStore::Local(local)) => Ok(local.clone()),
+            Some(ManagedStore::S3(s3)) => {
+                if s3.store_config().encryption.recipient_policy == RecipientPolicy::LegacyReadOnly
+                {
+                    return Err(AppError::Forbidden(format!(
+                        "S3 store {name:?} has recipient_policy = \"legacy-read-only\" and cannot accept writes."
+                    )));
+                }
+                Ok(s3.clone())
+            }
+            None => Err(AppError::BadRequest(format!(
+                "Blob store {name:?} is not registered on this server."
+            ))),
+        }
+    }
+
+    /// Stream plaintext bytes into an explicitly selected target store (bypassing `default_store`),
+    /// enforcing write eligibility (rejects `legacy-read-only` S3 stores).
+    pub async fn put_to_store(
+        &self,
+        store: &StoreName,
+        reader: Pin<Box<dyn AsyncRead + Send>>,
+        max_bytes: u64,
+    ) -> Result<BlobPutResult, AppError> {
+        let target = self.open_store_for_write(store)?;
+        target.put(reader, max_bytes).await
     }
 
     /// Return the single configured `LocalFsBlobStore`, if any.

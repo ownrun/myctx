@@ -69,6 +69,43 @@ Review the [restic script](../examples/integrations/restic/backup.sh) before sch
 
 Run `lifecontext gc-blobs` separately with the owner database connection and filesystem access to the configured blob directory. On a peer-authenticated host the database owner's OS account may lack that access. Use a maintenance process with both permissions.
 
+## Operate encrypted S3 blob stores
+
+For encrypted remote object stores, see [RFC 0006](rfc/0006-s3-blob-store.md) for the full design and run `lifecontext --help` (and `<subcommand> --help`) for exact flags and defaults. Configure each store under `[files.stores.<name>]` in `config.toml` and supply credentials and owner-only (`0600` or `0400`) hybrid post-quantum `age` identities through environment variables or `*_FILE` paths.
+
+### Qualify a bucket and initialize keys
+
+Before writing production data to a new bucket, qualify the backend and initialize generation 1:
+
+```sh
+lifecontext s3-qualify --store myb2
+lifecontext keys --store myb2 init
+```
+
+Add the printed `[files.stores.myb2.encryption]` block to `config.toml`, then run `lifecontext doctor` before starting the service. Apply a matching bucket lifecycle policy from [lifecycle-versioned.json](../examples/s3/lifecycle-versioned.json) (versioned buckets) or [lifecycle-r2.json](../examples/s3/lifecycle-r2.json) (unversioned buckets), adjusting `Prefix` to match your store and ensuring `DaysAfterInitiation` is strictly longer than `files.multipart_session_ttl_secs` so live resumable uploads are never aborted mid-session.
+
+### Key lifecycle playbooks
+
+Follow the step-by-step controlled-restart procedures in [RFC 0006 Section 7.2](rfc/0006-s3-blob-store.md#72-three-key-lifecycle-playbooks-explicit-controlled-restart-steps):
+
+- **Playbook A (routine key rotation):** Add the new private identity alongside the old one, restart, update `recipients` in `config.toml`, run `lifecontext keys --store <name> rewrap --all`, remove the retired private identity, verify with `doctor`, and restart.
+- **Playbook B (confirmed key leak):** Update `recipients` if needed, mint the next generation (`lifecontext keys --store <name> rotate-gen --init-only`), add the new generation while switching `active_gen` and advancing `min_next_gen`, verify with `doctor`, and restart to fence new writes. Then, as DB owner `context`, drain in-flight uploads (`lifecontext keys --store <name> drain-uploads --gen <X>`), re-encrypt active and soft-archived blobs onto `active_gen` (`lifecontext keys --store <name> rotate-gen --from <X> --to <Y>`), and verify zero blobs remain on generation `X` (`lifecontext verify-blobs --store <name> --headers-only --forbid-gen <X>`) before removing generation `X` and purging old key/object versions.
+- **Playbook C (lost server key):** Generate a fresh server keypair, update `recipients`, temporarily mount the offline recovery identity, run `lifecontext keys --store <name> rewrap --all --identity /path/to/recovery.key`, unmount the recovery key, verify with `doctor`, and start the service. For individual object recovery without PostgreSQL, use `lifecontext recover-blob`.
+
+### Migrate, verify, and garbage-collect blobs
+
+- **Optional migration:** Local and S3 stores coexist permanently. When moving blobs between configured stores, run `lifecontext migrate-blobs` as DB owner `context` (see `lifecontext migrate-blobs --help`). Migration never deletes source objects, so it is crash-resumable and reversible until a subsequent `gc-blobs` sweep reaps unreferenced source blobs.
+- **Verification:** Run `lifecontext verify-blobs` (`--store <name>` or `--all-stores`) as DB owner `context` to verify encrypted footers and payloads against `vault.files`.
+- **Orphan garbage collection & mutual exclusion:** Run `lifecontext gc-blobs` as DB owner `context` (S3 sweeps require only S3 credentials, with no `age` private identities). Never run `gc-blobs` concurrently with `migrate-blobs`, `keys rotate-gen`, or a backup window. Keep the default safe grace floor unless live uploads and maintenance jobs are fully quiesced (see `lifecontext gc-blobs --help`).
+
+### Back up and restore with S3 stores (`T1 >= T`)
+
+Keep `gc-blobs`, `keys rewrap`, `keys rotate-gen`, and key configuration edits outside the backup window (see [RFC 0006 Section 7.5](rfc/0006-s3-blob-store.md#75-backup-consistency-append-only-mirroring--restore-runbook)):
+
+1. **Snapshot `T`:** Run `pg_dump -Fc` on `context` and wait for completion, then archive the matching non-secret `config.toml` store and commitment metadata.
+2. **Append-only S3 mirror `T1 >= T`:** Copy `<prefix>/blobs/` append-only (never destructive sync) into a versioned offsite mirror and snapshot `<prefix>/keys/` alongside timestamp `T`.
+3. **Restore:** Restore the PostgreSQL dump, matching `config.toml`, S3 buckets/keys, and `age` identities, run `lifecontext keys --store <name> drain-uploads --all-gens` as DB owner `context`, then run `lifecontext doctor` and `lifecontext verify-blobs --all-stores` before starting traffic.
+
 ## Restore a backup
 
 Test recovery on an isolated host with the same release. Keep the application stopped until the database and files are in place.

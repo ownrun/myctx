@@ -12,6 +12,7 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 dotenvy = { workspace = true }
+futures-util = { workspace = true }
 http = { workspace = true }
 lifecontext-console = { workspace = true }
 lifecontext-core = { workspace = true }
@@ -38,7 +39,6 @@ zeroize = { workspace = true }
 [dev-dependencies]
 age = { workspace = true }
 ed25519-dalek = { workspace = true }
-futures-util = { workspace = true }
 jsonwebtoken = { workspace = true }
 lifecontext-files = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
