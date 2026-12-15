@@ -81,6 +81,7 @@ struct MockS3State {
     inner: Arc<Mutex<MockS3Inner>>,
     request_count: Arc<AtomicUsize>,
     ignore_range_return_200: Arc<AtomicBool>,
+    reject_conditional_put: Arc<AtomicBool>,
 }
 
 /// Reusable in-process Mock S3 HTTP server enforcing strict Cloudflare R2 rules.
@@ -122,6 +123,7 @@ impl MockS3Server {
             inner: Arc::new(Mutex::new(MockS3Inner::default())),
             request_count: Arc::new(AtomicUsize::new(0)),
             ignore_range_return_200: Arc::new(AtomicBool::new(false)),
+            reject_conditional_put: Arc::new(AtomicBool::new(false)),
         };
 
         let app = Router::new()
@@ -250,6 +252,15 @@ impl MockS3Server {
             .lock()
             .map(|g| g.objects.keys().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Simulate an S3 provider (such as Backblaze B2) that rejects conditional `PutObject`
+    /// headers (`If-None-Match` / `If-Match`) with `501 NotImplemented`, while still supporting
+    /// `GetObject` `Range` + `If-Match`.
+    pub fn set_reject_conditional_put(&self, reject: bool) {
+        self.state
+            .reject_conditional_put
+            .store(reject, Ordering::Relaxed);
     }
 
     pub fn active_multipart_uploads(&self) -> usize {
@@ -485,6 +496,16 @@ async fn handle_object_op(
 }
 
 fn handle_put_object(state: &MockS3State, key: &str, headers: &HeaderMap, body: Bytes) -> Response {
+    if state.reject_conditional_put.load(Ordering::Relaxed)
+        && (headers.contains_key(header::IF_NONE_MATCH) || headers.contains_key(header::IF_MATCH))
+    {
+        return xml_error_response(
+            StatusCode::NOT_IMPLEMENTED,
+            "NotImplemented",
+            "A header you provided implies functionality that is not implemented",
+        );
+    }
+
     let Ok(mut guard) = state.inner.lock() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -1175,7 +1196,8 @@ mod tests {
     async fn provider_qualification_suite_passes_against_strict_r2_mock() -> Result<()> {
         let mock = MockS3Server::start("lifecontext-test").await?;
         let client = make_client_for_mock(&mock, S3SseMode::Aes256, Some("temp-sts-token"))?;
-        run_s3_provider_qualification(&client, "prod").await?;
+        let report = run_s3_provider_qualification(&client, "prod").await?;
+        assert!(report.conditional_put);
 
         assert!(!mock.seen_session_tokens().is_empty());
         assert!(
@@ -1184,6 +1206,22 @@ mod tests {
                 .all(|t| t == "temp-sts-token")
         );
         assert!(mock.seen_sse_headers().iter().any(|h| h == "AES256"));
+        assert_eq!(mock.active_multipart_uploads(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn provider_qualification_auto_falls_back_on_501_like_b2() -> Result<()> {
+        let mock = MockS3Server::start("lifecontext-b2-test").await?;
+        mock.set_reject_conditional_put(true);
+
+        // Zero-config: detects 501 NotImplemented on conditional PutObject, reports
+        // conditional_put = false, passes GetObject Range+If-Match, HeadObject, multipart,
+        // ListObjectsV2, and DeleteObjects probes, and leaves zero probe keys behind.
+        let client = make_client_for_mock(&mock, S3SseMode::None, None)?;
+        let report = run_s3_provider_qualification(&client, "prod").await?;
+        assert!(!report.conditional_put);
+        assert!(mock.list_keys().is_empty());
         assert_eq!(mock.active_multipart_uploads(), 0);
         Ok(())
     }

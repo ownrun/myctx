@@ -56,7 +56,7 @@ pub use s3::{
     CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectError,
     DeleteObjectsOutput, GetObjectOutput, HeadObjectOutput, ListObjectsV2Output,
     MAX_DELETE_OBJECTS_BATCH, PutCondition, PutObjectOutput, S3Client, S3Error, S3ListedObject,
-    normalize_etag, run_s3_provider_qualification,
+    S3QualificationReport, normalize_etag, run_s3_provider_qualification,
 };
 pub use s3_store::{S3AdminStore, S3BlobStore, VerifiedBlobReport};
 pub use security::{

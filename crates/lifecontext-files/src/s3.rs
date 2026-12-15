@@ -113,6 +113,14 @@ impl S3Error {
         matches!(self, Self::RangeNotSatisfiable { .. })
     }
 
+    pub fn is_not_implemented(&self) -> bool {
+        matches!(
+            self,
+            Self::HttpStatus { status, code, .. }
+                if *status == StatusCode::NOT_IMPLEMENTED.as_u16() || code == "NotImplemented"
+        )
+    }
+
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::HttpStatus { status, code, .. } => {
@@ -1707,18 +1715,32 @@ fn parse_delete_objects_xml(xml: &str) -> Result<DeleteObjectsOutput, S3Error> {
 // RFC 0006 Section 6.1 Provider Qualification Test Suite
 // ============================================================================
 
+/// Result of [`run_s3_provider_qualification`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S3QualificationReport {
+    /// Whether the backend enforced conditional `PutObject` headers (`If-None-Match: *` / `If-Match`).
+    /// `false` when the backend returned `501 NotImplemented` (e.g. Backblaze B2), in which case
+    /// key-management commands automatically fall back to `HeadObject` pre-checks.
+    pub conditional_put: bool,
+}
+
 /// Automated S3 Provider Qualification Suite (RFC 0006 Section 6.1).
 ///
 /// Proves that the target S3 backend genuinely enforces:
-/// 1. `PutObject` `If-None-Match: *` -> `412 Precondition Failed` on existing key.
-/// 2. `PutObject` `If-Match: "<stale>"` -> `412 Precondition Failed`, and `If-Match: "<live>"` succeeds.
-/// 3. `GetObject` `Range` + `If-Match` -> `206` on live ETag, `412` on stale ETag, `416` on OOB range.
-/// 4. `HeadObject` metadata & `404` -> `None`.
-/// 5. Equal-size non-final multipart upload (`K = 5` `LCB2` records = `5_243_080` B/part >= 5 MiB)
+/// 1. `PutObject` `If-None-Match: *` -> `412 Precondition Failed` on existing key, and `If-Match`
+///    CAS (`412` on stale ETag, `200` on live ETag) -- or if the provider explicitly returns
+///    `501 NotImplemented` (e.g. Backblaze B2), records `conditional_put = false` and verifies
+///    unconditional `PutObject` + ETag updates instead.
+/// 2. `GetObject` `Range` + `If-Match` -> `206` on live ETag, `412` on stale ETag, `416` on OOB range.
+/// 3. `HeadObject` metadata & `404` -> `None`.
+/// 4. Equal-size non-final multipart upload (`K = 5` `LCB2` records = `5_243_080` B/part >= 5 MiB)
 ///    + `CompleteMultipartUpload` + `AbortMultipartUpload`.
-/// 6. Paginated `ListObjectsV2` (`IsTruncated` + `continuation-token`).
-/// 7. `DeleteObjects` (`Content-MD5` + zero partial `<Error>`).
-pub async fn run_s3_provider_qualification(client: &S3Client, key_prefix: &str) -> Result<()> {
+/// 5. Paginated `ListObjectsV2` (`IsTruncated` + `continuation-token`).
+/// 6. `DeleteObjects` (`Content-MD5` + zero partial `<Error>`).
+pub async fn run_s3_provider_qualification(
+    client: &S3Client,
+    key_prefix: &str,
+) -> Result<S3QualificationReport> {
     let prefix = key_prefix.trim_matches('/');
     let qualify_key = |suffix: &str| {
         if prefix.is_empty() {
@@ -1735,9 +1757,12 @@ pub async fn run_s3_provider_qualification(client: &S3Client, key_prefix: &str) 
     let abort_key = format!("{base_prefix}/abort.bin");
 
     let mut open_mpu: Option<(String, String)> = None;
-    let res: Result<()> = async {
-        // 1. PutObject If-None-Match: * succeeds on fresh key
-        let put1 = client
+    let res: Result<S3QualificationReport> = async {
+        let v2_bytes = Bytes::from_static(b"0123456789abcdef");
+        let stale_etag = "\"00000000000000000000000000000000\"";
+
+        // 1-4. Try strict conditional PutObject first; fall back automatically only on explicit 501 NotImplemented.
+        let (put2, conditional_put) = match client
             .put_object(
                 &cas_key,
                 Bytes::from_static(b"v1-payload-bytes"),
@@ -1745,54 +1770,85 @@ pub async fn run_s3_provider_qualification(client: &S3Client, key_prefix: &str) 
                 PutCondition::IfNoneMatchStar,
             )
             .await
-            .context("qualification: initial PutObject If-None-Match: * failed")?;
+        {
+            Ok(put1) => {
+                // 2. Second PutObject If-None-Match: * MUST fail with 412 Precondition Failed
+                let dup_err = client
+                    .put_object(
+                        &cas_key,
+                        Bytes::from_static(b"overwrite-attempt"),
+                        None,
+                        PutCondition::IfNoneMatchStar,
+                    )
+                    .await
+                    .err()
+                    .context("qualification: provider ignored If-None-Match: * on existing key!")?;
+                if !dup_err.is_precondition_failed() {
+                    bail!(
+                        "qualification: expected 412 PreconditionFailed for If-None-Match: *, got {dup_err}"
+                    );
+                }
 
-        // 2. Second PutObject If-None-Match: * MUST fail with 412 Precondition Failed
-        let dup_err = client
-            .put_object(
-                &cas_key,
-                Bytes::from_static(b"overwrite-attempt"),
-                None,
-                PutCondition::IfNoneMatchStar,
-            )
-            .await
-            .err()
-            .context("qualification: provider ignored If-None-Match: * on existing key!")?;
-        if !dup_err.is_precondition_failed() {
-            bail!(
-                "qualification: expected 412 PreconditionFailed for If-None-Match: *, got {dup_err}"
-            );
-        }
+                // 3. PutObject with stale If-Match MUST fail with 412
+                let stale_err = client
+                    .put_object(
+                        &cas_key,
+                        Bytes::from_static(b"stale-cas"),
+                        None,
+                        PutCondition::IfMatch(stale_etag.to_string()),
+                    )
+                    .await
+                    .err()
+                    .context("qualification: provider ignored stale If-Match on PutObject!")?;
+                if !stale_err.is_precondition_failed() {
+                    bail!(
+                        "qualification: expected 412 PreconditionFailed for stale If-Match, got {stale_err}"
+                    );
+                }
 
-        // 3. PutObject with stale If-Match MUST fail with 412
-        let stale_etag = "\"00000000000000000000000000000000\"";
-        let stale_err = client
-            .put_object(
-                &cas_key,
-                Bytes::from_static(b"stale-cas"),
-                None,
-                PutCondition::IfMatch(stale_etag.to_string()),
-            )
-            .await
-            .err()
-            .context("qualification: provider ignored stale If-Match on PutObject!")?;
-        if !stale_err.is_precondition_failed() {
-            bail!(
-                "qualification: expected 412 PreconditionFailed for stale If-Match, got {stale_err}"
-            );
-        }
-
-        // 4. PutObject with live If-Match succeeds
-        let v2_bytes = Bytes::from_static(b"0123456789abcdef");
-        let put2 = client
-            .put_object(
-                &cas_key,
-                v2_bytes.clone(),
-                Some("application/octet-stream"),
-                PutCondition::IfMatch(put1.etag.clone()),
-            )
-            .await
-            .context("qualification: PutObject with live If-Match failed")?;
+                // 4. PutObject with live If-Match succeeds
+                let put2 = client
+                    .put_object(
+                        &cas_key,
+                        v2_bytes.clone(),
+                        Some("application/octet-stream"),
+                        PutCondition::IfMatch(put1.etag.clone()),
+                    )
+                    .await
+                    .context("qualification: PutObject with live If-Match failed")?;
+                (put2, true)
+            }
+            Err(err) if err.is_not_implemented() => {
+                tracing::warn!(
+                    bucket = client.bucket(),
+                    "S3 provider returned 501 NotImplemented for conditional PutObject; \
+                     qualifying with unconditional PutObject (enable bucket versioning)"
+                );
+                let _put1 = client
+                    .put_object(
+                        &cas_key,
+                        Bytes::from_static(b"v1-payload-bytes"),
+                        Some("application/octet-stream"),
+                        PutCondition::None,
+                    )
+                    .await
+                    .context("qualification: initial unconditional PutObject failed")?;
+                let put2 = client
+                    .put_object(
+                        &cas_key,
+                        v2_bytes.clone(),
+                        Some("application/octet-stream"),
+                        PutCondition::None,
+                    )
+                    .await
+                    .context("qualification: unconditional overwrite PutObject failed")?;
+                (put2, false)
+            }
+            Err(err) => {
+                return Err(anyhow::Error::new(err))
+                    .context("qualification: initial PutObject If-None-Match: * failed");
+            }
+        };
 
         // 5. GetObject Range + live If-Match -> 206 Partial Content
         let got_range = client
@@ -1960,7 +2016,7 @@ pub async fn run_s3_provider_qualification(client: &S3Client, key_prefix: &str) 
                 bail!("qualification: key {k} still exists after DeleteObjects");
             }
         }
-        Ok(())
+        Ok(S3QualificationReport { conditional_put })
     }
     .await;
 

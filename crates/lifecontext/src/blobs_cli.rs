@@ -16,9 +16,9 @@ use zeroize::Zeroizing;
 
 use crate::config::{RecipientPolicy, S3StoreBootstrapConfig, S3StoreCliConfig};
 use crate::files::{
-    GenKekEnvelope, MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, PutCondition, RecoveredBlobInfo,
-    S3BlobStore, S3Client, decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_unpinned,
-    decrypt_lcb2_reader_to_writer, encrypt_gen_kek_envelope,
+    GenKekEnvelope, MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, PutCondition, PutObjectOutput,
+    RecoveredBlobInfo, S3BlobStore, S3Client, decrypt_gen_kek_envelope,
+    decrypt_gen_kek_envelope_unpinned, decrypt_lcb2_reader_to_writer, encrypt_gen_kek_envelope,
 };
 use crate::types::{BlobRef, BlobStore as _, is_valid_sha256_hex};
 use crate::validated::{BlobId, GenerationCommitment, StoreId, StoreName};
@@ -60,6 +60,123 @@ impl KeysInitOutcome {
         }
         out.push_str("]\n");
         out
+    }
+}
+
+/// Upload a new generation key envelope, refusing to overwrite an existing key.
+///
+/// Tries atomic S3 `If-None-Match: *` first. If the backend explicitly returns `501 NotImplemented`
+/// (e.g. Backblaze B2), logs a warning and falls back to a fail-closed `HeadObject` existence check
+/// followed by an unconditional `PutObject`.
+async fn put_key_envelope_create(
+    client: &S3Client,
+    key: &str,
+    body: Bytes,
+    label: &str,
+) -> Result<PutObjectOutput> {
+    match client
+        .put_object(
+            key,
+            body.clone(),
+            Some("application/octet-stream"),
+            PutCondition::IfNoneMatchStar,
+        )
+        .await
+    {
+        Ok(out) => Ok(out),
+        Err(err) if err.is_not_implemented() => {
+            tracing::warn!(
+                bucket = client.bucket(),
+                key,
+                "S3 provider returned 501 NotImplemented for If-None-Match: *; \
+                 falling back to HeadObject pre-check + unconditional PutObject (ensure bucket versioning is enabled)"
+            );
+            if client
+                .head_object(key)
+                .await
+                .with_context(|| format!("failed checking existing {label} {key:?} before upload"))?
+                .is_some()
+            {
+                bail!("{label} {key:?} already exists in S3 (refusing to overwrite existing key)");
+            }
+            client
+                .put_object(
+                    key,
+                    body,
+                    Some("application/octet-stream"),
+                    PutCondition::None,
+                )
+                .await
+                .with_context(|| format!("failed uploading {label} {key:?}"))
+        }
+        Err(err) => Err(anyhow::Error::new(err)).with_context(|| {
+            format!(
+                "failed uploading {label} {key:?} with If-None-Match: * (refusing to overwrite existing key)"
+            )
+        }),
+    }
+}
+
+/// Replace an existing generation key envelope with optimistic concurrency protection.
+///
+/// Tries atomic S3 `If-Match: <etag>` first. If the backend explicitly returns `501 NotImplemented`
+/// (e.g. Backblaze B2), logs a warning and re-verifies the live ETag via `HeadObject` before an
+/// unconditional `PutObject` (relying on bucket versioning to retain prior envelopes).
+async fn put_key_envelope_replace(
+    client: &S3Client,
+    key: &str,
+    body: Bytes,
+    old_etag: &str,
+    gen_id: u32,
+) -> Result<PutObjectOutput> {
+    match client
+        .put_object(
+            key,
+            body.clone(),
+            Some("application/octet-stream"),
+            PutCondition::IfMatch(old_etag.to_string()),
+        )
+        .await
+    {
+        Ok(out) => Ok(out),
+        Err(err) if err.is_not_implemented() => {
+            tracing::warn!(
+                bucket = client.bucket(),
+                key,
+                gen_id,
+                "S3 provider returned 501 NotImplemented for If-Match on PutObject; \
+                 falling back to HeadObject ETag check + unconditional PutObject (ensure bucket versioning is enabled)"
+            );
+            let head = client
+                .head_object(key)
+                .await
+                .with_context(|| {
+                    format!("failed re-checking generation {gen_id} ({key:?}) before rewrap upload")
+                })?
+                .with_context(|| {
+                    format!("generation {gen_id} ({key:?}) disappeared in S3 before rewrap upload")
+                })?;
+            if head.etag.as_deref() != Some(old_etag) {
+                bail!(
+                    "generation {gen_id} ({key:?}) ETag changed concurrently (expected {old_etag}, observed {:?}); refusing to overwrite",
+                    head.etag
+                );
+            }
+            client
+                .put_object(
+                    key,
+                    body,
+                    Some("application/octet-stream"),
+                    PutCondition::None,
+                )
+                .await
+                .with_context(|| format!("failed uploading rewrapped generation {gen_id} ({key:?})"))
+        }
+        Err(err) => Err(anyhow::Error::new(err)).with_context(|| {
+            format!(
+                "failed uploading rewrapped generation {gen_id} ({key:?}) with If-Match CAS (concurrent modification or unsupported conditional header)"
+            )
+        }),
     }
 }
 
@@ -131,19 +248,13 @@ pub async fn run_keys_init(
     })?;
     let key = bundle.store.gen_key_object_key(gen_id);
     let envelope_bytes = ciphertext.len();
-    let put = client
-        .put_object(
-            &key,
-            Bytes::from(ciphertext),
-            Some("application/octet-stream"),
-            PutCondition::IfNoneMatchStar,
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "failed uploading initial generation key {key:?} with If-None-Match: * (refusing to overwrite existing key)"
-            )
-        })?;
+    let put = put_key_envelope_create(
+        &client,
+        &key,
+        Bytes::from(ciphertext),
+        "initial generation key",
+    )
+    .await?;
 
     Ok(KeysInitOutcome {
         store_name: bundle.store_name.clone(),
@@ -362,20 +473,8 @@ pub async fn run_keys_rewrap_with_parsed_identities(
         }
 
         let envelope_bytes = new_ct.len();
-        let put = client
-            .put_object(
-                &key,
-                Bytes::from(new_ct),
-                Some("application/octet-stream"),
-                PutCondition::IfMatch(old_etag.clone()),
-            )
-            .await
-            .with_context(|| {
-                format!(
-                    "failed uploading rewrapped generation {} ({key:?}) with If-Match CAS (concurrent modification or unsupported conditional header)",
-                    g.id
-                )
-            })?;
+        let put =
+            put_key_envelope_replace(&client, &key, Bytes::from(new_ct), &old_etag, g.id).await?;
 
         rewrapped.push(RewrappedGenSummary {
             gen_id: g.id,
@@ -879,19 +978,8 @@ pub async fn run_keys_rotate_gen_init(
 
     let key = bundle.store.gen_key_object_key(next_id);
     let envelope_bytes = ciphertext.len();
-    let put = client
-        .put_object(
-            &key,
-            Bytes::from(ciphertext),
-            Some("application/octet-stream"),
-            PutCondition::IfNoneMatchStar,
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "failed uploading new generation key {key:?} with If-None-Match: * (refusing to overwrite existing key)"
-            )
-        })?;
+    let put = put_key_envelope_create(&client, &key, Bytes::from(ciphertext), "new generation key")
+        .await?;
 
     Ok(KeysRotateGenInitOutcome {
         store_name: bundle.store_name.clone(),
@@ -2370,6 +2458,140 @@ recipients = ["{pub1}"]
         );
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result<()> {
+        let mock = crate::files::mock_s3::MockS3Server::start("b2-cli-test").await?;
+        mock.set_reject_conditional_put(true);
+        let store_name = StoreName::try_new("myb2")?;
+
+        let id1 = age::pq::Identity::generate();
+        let pub1 = id1.to_public().to_string();
+        let id1_str = id1.to_string().expose_secret().to_string();
+        let parsed_id1 = ParsedIdentities::parse(&id1_str, false)?;
+
+        let id2 = age::pq::Identity::generate();
+        let pub2 = id2.to_public().to_string();
+        let id2_str = id2.to_string().expose_secret().to_string();
+        let both_ids = ParsedIdentities::parse(&format!("{id1_str}\n{id2_str}"), false)?;
+
+        // 1. Zero-config: keys init automatically falls back on 501 and refuses duplicate overwrite.
+        let boot_toml = format!(
+            r#"
+[files]
+default_store = "myb2"
+
+[files.stores.myb2]
+type = "s3"
+endpoint = "{ep}"
+region = "us-east-005"
+bucket = "{bkt}"
+prefix = "prod"
+path_style = true
+allow_insecure_http = true
+
+[files.stores.myb2.encryption]
+mode = "encrypted"
+recipient_policy = "pq-required"
+recipients = ["{pub1}"]
+"#,
+            ep = mock.endpoint(),
+            bkt = mock.bucket(),
+        );
+        let boot = Config::from_toml_for_keys_init_with_env(
+            &boot_toml,
+            &store_name,
+            |v| match v {
+                "LIFECONTEXT_STORE_MYB2_ACCESS_KEY_ID" => Some("AKIAUNIT".to_string()),
+                "LIFECONTEXT_STORE_MYB2_SECRET_ACCESS_KEY" => Some("secretunit".to_string()),
+                _ => None,
+            },
+            |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
+        )?;
+        let init = run_keys_init(&boot, Some(&parsed_id1), false).await?;
+        assert_eq!(init.gen_id, 1);
+
+        let dup_err = run_keys_init(&boot, Some(&parsed_id1), false)
+            .await
+            .err()
+            .context("second keys init must refuse to overwrite existing gen-1.age")?;
+        assert!(format!("{dup_err:#}").contains("already exists"));
+
+        // 2. keys rewrap automatically falls back on 501 and rotates recipients cleanly.
+        let strict_toml = format!(
+            r#"
+[files]
+default_store = "myb2"
+
+[files.stores.myb2]
+type = "s3"
+endpoint = "{ep}"
+region = "us-east-005"
+bucket = "{bkt}"
+prefix = "prod"
+path_style = true
+allow_insecure_http = true
+
+[files.stores.myb2.encryption]
+mode = "encrypted"
+store_id = "{sid}"
+recipient_policy = "pq-required"
+active_gen = 1
+min_next_gen = 2
+generations = [{{ id = 1, commitment = "{commit}" }}]
+recipients = ["{pub2}"]
+"#,
+            ep = mock.endpoint(),
+            bkt = mock.bucket(),
+            sid = init.store_id,
+            commit = init.commitment,
+        );
+        let bundle = Config::from_toml_for_cli_with_env(
+            &strict_toml,
+            &store_name,
+            |v| match v {
+                "LIFECONTEXT_STORE_MYB2_ACCESS_KEY_ID" => Some("AKIAUNIT".to_string()),
+                "LIFECONTEXT_STORE_MYB2_SECRET_ACCESS_KEY" => Some("secretunit".to_string()),
+                "LIFECONTEXT_STORE_MYB2_IDENTITIES" => Some(format!("{id1_str}\n{id2_str}")),
+                _ => None,
+            },
+            |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
+        )?;
+        let rewrap = run_keys_rewrap_with_parsed_identities(&bundle, None, both_ids, false).await?;
+        assert_eq!(rewrap.rewrapped.len(), 1);
+        assert_ne!(rewrap.rewrapped[0].old_etag, rewrap.rewrapped[0].new_etag);
+
+        // 3. rotate-gen --init-only automatically falls back on 501 and refuses duplicates.
+        let parsed_id2 = ParsedIdentities::parse(&id2_str, false)?;
+        let rot = run_keys_rotate_gen_init(&bundle, Some(&parsed_id2)).await?;
+        assert_eq!(rot.gen_id, 2);
+        assert_eq!(rot.min_next_gen, 3);
+
+        let client = S3Client::new(&bundle.store, &bundle.credentials)?;
+        assert!(
+            put_key_envelope_create(
+                &client,
+                &rot.object_key,
+                Bytes::from_static(b"overwrite"),
+                "new generation key",
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            put_key_envelope_replace(
+                &client,
+                &init.object_key,
+                Bytes::from_static(b"stale"),
+                "\"stale-etag-mismatch\"",
+                1,
+            )
+            .await
+            .is_err()
+        );
+
         Ok(())
     }
 }

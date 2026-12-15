@@ -700,7 +700,7 @@ async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
         }
         None => bundle.store.prefix.join_key("_qualify"),
     };
-    run_s3_provider_qualification(&client, &probe_prefix).await?;
+    let report = run_s3_provider_qualification(&client, &probe_prefix).await?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
@@ -708,6 +708,7 @@ async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
             "endpoint": bundle.store.endpoint,
             "bucket": bundle.store.bucket.as_str(),
             "probe_prefix": probe_prefix,
+            "conditional_put": report.conditional_put,
             "passed": true,
         }))?
     );

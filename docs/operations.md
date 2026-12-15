@@ -82,7 +82,7 @@ lifecontext s3-qualify --store myb2
 lifecontext keys --store myb2 init
 ```
 
-Add the printed `[files.stores.myb2.encryption]` block to `config.toml`, then run `lifecontext doctor` before starting the service. Apply a matching bucket lifecycle policy from [lifecycle-versioned.json](../examples/s3/lifecycle-versioned.json) (versioned buckets) or [lifecycle-r2.json](../examples/s3/lifecycle-r2.json) (unversioned buckets), adjusting `Prefix` to match your store and ensuring `DaysAfterInitiation` is strictly longer than `files.multipart_session_ttl_secs` so live resumable uploads are never aborted mid-session.
+Add the printed `[files.stores.myb2.encryption]` block to `config.toml`, then run `lifecontext doctor` before starting the service. On versioned S3 backends that return `501 NotImplemented` for conditional `PutObject` headers (such as Backblaze B2), `s3-qualify` and `keys` commands automatically fall back to `HeadObject` pre-checks with no extra configuration. Apply a matching bucket lifecycle policy from [lifecycle-versioned.json](../examples/s3/lifecycle-versioned.json) (versioned buckets) or [lifecycle-r2.json](../examples/s3/lifecycle-r2.json) (unversioned buckets), adjusting `Prefix` to match your store and ensuring `DaysAfterInitiation` is strictly longer than `files.multipart_session_ttl_secs` so live resumable uploads are never aborted mid-session.
 
 ### Key lifecycle playbooks
 
