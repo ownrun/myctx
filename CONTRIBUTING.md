@@ -41,7 +41,7 @@ Use a disposable PostgreSQL 18 cluster. The tests create databases and change cl
 )
 ```
 
-For the [live Rust suite](crates/lifecontext/tests/e2e_pg18.rs), set `LIFECONTEXT_TEST_ADMIN_URL` to an administrator connection URL for that test cluster over TCP and run `cargo test -p lifecontext --test e2e_pg18 --locked -- --nocapture`. Check that the output does not say `SKIPPED`.
+For the [live Rust suite](crates/lifecontext-e2e/tests/e2e_pg18.rs), set `LIFECONTEXT_TEST_ADMIN_URL` to an administrator connection URL for that test cluster over TCP and run `cargo test -p lifecontext-e2e --test e2e_pg18 --locked -- --nocapture`. Check that the output does not say `SKIPPED`.
 
 - Add matching `<timestamp>_<name>.up.sql` and `.down.sql` files. Leave applied migrations intact. Test each reversible migration up, down, then up again as `context`. See the [migration checks](tests/verify_migrations.sh) and [upgrade test](tests/verify_upgrade_12.sh). An irreversible rewrite must raise SQLSTATE `0A000` on rollback.
 - Enforce record access in PostgreSQL. Use `with_user_tx` and test both an allowed request and one that must be denied. Keep `lifecontext_mcp` out of the `context` and `vault` schemas.

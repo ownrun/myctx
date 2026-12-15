@@ -4,6 +4,7 @@ members = [
   "crates/lifecontext-blobs",
   "crates/lifecontext-config",
   "crates/lifecontext-core",
+  "crates/lifecontext-e2e",
   "crates/lifecontext-files",
   "crates/lifecontext-oauth",
   "crates/lifecontext-sources",

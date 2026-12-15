@@ -45,77 +45,6 @@ pub(crate) const TEST_PROXY_PW: &str = "lifecontext_mcp_e2e_pw";
 
 pub(crate) static ROLE_BOOTSTRAP_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
-const MIGRATIONS: &[(&str, &str)] = &[
-    (
-        "20261213000001_init.sql",
-        include_str!("../../../../migrations/20261213000001_init.up.sql"),
-    ),
-    (
-        "20261213000002_mcp_oauth.sql",
-        include_str!("../../../../migrations/20261213000002_mcp_oauth.up.sql"),
-    ),
-    (
-        "20261213000003_mcp_users.sql",
-        include_str!("../../../../migrations/20261213000003_mcp_users.up.sql"),
-    ),
-    (
-        "20261213000004_mcp_oauth_clients.sql",
-        include_str!("../../../../migrations/20261213000004_mcp_oauth_clients.up.sql"),
-    ),
-    (
-        "20261213000005_vault_secret_versions.sql",
-        include_str!("../../../../migrations/20261213000005_vault_secret_versions.up.sql"),
-    ),
-    (
-        "20261213000006_ingest_sources.sql",
-        include_str!("../../../../migrations/20261213000006_ingest_sources.up.sql"),
-    ),
-    (
-        "20261213000007_circles_and_item_acl.sql",
-        include_str!("../../../../migrations/20261213000007_circles_and_item_acl.up.sql"),
-    ),
-    (
-        "20261213000008_security_hardening.sql",
-        include_str!("../../../../migrations/20261213000008_security_hardening.up.sql"),
-    ),
-    (
-        "20261213000009_item_links.sql",
-        include_str!("../../../../migrations/20261213000009_item_links.up.sql"),
-    ),
-    (
-        "20261214000001_email_triage.sql",
-        include_str!("../../../../migrations/20261214000001_email_triage.up.sql"),
-    ),
-    (
-        "20261214000002_paperless_triage.sql",
-        include_str!("../../../../migrations/20261214000002_paperless_triage.up.sql"),
-    ),
-    (
-        "20261214000003_sql_users_and_admin.sql",
-        include_str!("../../../../migrations/20261214000003_sql_users_and_admin.up.sql"),
-    ),
-    (
-        "20261215000001_s3_blob_store_phase1.sql",
-        include_str!("../../../../migrations/20261215000001_s3_blob_store_phase1.up.sql"),
-    ),
-    (
-        "20261215000002_blob_uploads.sql",
-        include_str!("../../../../migrations/20261215000002_blob_uploads.up.sql"),
-    ),
-    (
-        "20261215000003_external_as_scoped_auth.sql",
-        include_str!("../../../../migrations/20261215000003_external_as_scoped_auth.up.sql"),
-    ),
-    (
-        "20261215000004_search_ranking_rework.sql",
-        include_str!("../../../../migrations/20261215000004_search_ranking_rework.up.sql"),
-    ),
-    (
-        "20261215000005_item_search_aliases.sql",
-        include_str!("../../../../migrations/20261215000005_item_search_aliases.up.sql"),
-    ),
-];
-
 pub(crate) fn test_admin_url(test_name: &str) -> Option<String> {
     let Ok(admin_url) = std::env::var("LIFECONTEXT_TEST_ADMIN_URL") else {
         eprintln!(
@@ -435,10 +364,12 @@ impl E2eEnv {
         {
             let mut conn = ephemeral_admin_pool.acquire().await?;
             conn.execute("SET ROLE context").await?;
-            for (name, sql) in MIGRATIONS {
-                conn.execute(*sql)
+            for m in lifecontext::up_migrations() {
+                conn.execute(sqlx::AssertSqlSafe(m.sql.as_ref()))
                     .await
-                    .with_context(|| format!("failed applying {name}"))?;
+                    .with_context(|| {
+                        format!("failed applying {} ({})", m.version, m.description)
+                    })?;
             }
             conn.execute("RESET ROLE").await?;
         }

@@ -375,6 +375,7 @@ jobs:
           cargo clippy -p lifecontext-types --no-default-features --all-targets --locked -- -D warnings
           cargo clippy -p lifecontext-config --all-targets --locked -- -D warnings
           cargo clippy -p lifecontext-blobs --all-targets --locked -- -D warnings
+          cargo build --locked -p lifecontext --bin lifecontext
           cargo test --workspace --no-run --locked
 
       - name: Apply sqlx migrations and verify roles-sql
@@ -423,8 +424,10 @@ jobs:
           LIFECONTEXT_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/context
         run: |
           set -euo pipefail
-          cargo test --workspace --locked -- --nocapture
+          cargo test --workspace --exclude lifecontext-e2e --locked -- --nocapture
           cargo test -p lifecontext-types --no-default-features --locked
+          test -n "${LIFECONTEXT_TEST_ADMIN_URL}"
+          cargo test -p lifecontext-e2e --test e2e_pg18 --locked -- --nocapture
 
   release-binary:
     needs: [lint]

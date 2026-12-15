@@ -4,7 +4,8 @@ Repo conventions and verification gates for contributors and coding agents worki
 
 ## Layout
 
-- `crates/lifecontext/` - unified `lifecontext` binary (`lifecontext --help`), embedded role bootstrap (`sql/roles.sql`), and PG18 E2E tests (`tests/e2e_pg18.rs`).
+- `crates/lifecontext/` - unified `lifecontext` binary (`lifecontext --help`) and embedded role bootstrap (`sql/roles.sql`).
+- `crates/lifecontext-e2e/` - end-to-end PostgreSQL 18 integration test crate (`tests/e2e_pg18.rs`, `publish = false`).
 - `crates/lifecontext-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers (also tested with `--no-default-features`).
 - `crates/lifecontext-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
 - `crates/lifecontext-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
@@ -34,7 +35,8 @@ CARGO_INCREMENTAL=0 cargo clippy --workspace --all-targets --locked -- -D warnin
 CARGO_INCREMENTAL=0 cargo clippy -p lifecontext-types --no-default-features --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p lifecontext-config --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p lifecontext-blobs --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo test --workspace --locked
+CARGO_INCREMENTAL=0 cargo test --workspace --exclude lifecontext-e2e --locked
+CARGO_INCREMENTAL=0 cargo test -p lifecontext-e2e --test e2e_pg18 --locked
 CARGO_INCREMENTAL=0 cargo test -p lifecontext-types --no-default-features --locked
 cargo deny check licenses sources advisories
 

@@ -42,7 +42,6 @@ age = { workspace = true }
 jsonwebtoken = { workspace = true }
 lifecontext-files = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
-url = { workspace = true }
 
 [lints]
 workspace = true
