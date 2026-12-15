@@ -12,7 +12,6 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 jsonwebtoken = { workspace = true }
 lifecontext-core = { workspace = true }
-lifecontext-files = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
 secrecy = { workspace = true }

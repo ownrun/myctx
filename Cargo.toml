@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/lifecontext",
+  "crates/lifecontext-blobs",
   "crates/lifecontext-core",
   "crates/lifecontext-files",
   "crates/lifecontext-oauth",
@@ -34,6 +35,7 @@ futures-util = "0.3"
 hkdf = "0.13"
 http = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
+lifecontext-blobs = { path = "crates/lifecontext-blobs" }
 lifecontext-console = { path = "crates/lifecontext-console" }
 lifecontext-core = { path = "crates/lifecontext-core" }
 lifecontext-files = { path = "crates/lifecontext-files" }

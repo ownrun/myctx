@@ -91,7 +91,7 @@ impl LocalFsBlobStore {
 
     /// Open an existing local CAS root for administrative GC without creating directories,
     /// changing permissions, or sweeping `.tmp/*.part` prior to PostgreSQL validation.
-    pub(crate) fn open_existing_for_gc(root: PathBuf) -> Result<Self> {
+    pub fn open_existing_for_gc(root: PathBuf) -> Result<Self> {
         Self::open_existing_inner(root, false)
     }
 

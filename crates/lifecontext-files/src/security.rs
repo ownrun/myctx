@@ -2,6 +2,8 @@ use axum::http::{HeaderMap, header};
 use lifecontext_core::error::AppError;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 
+pub use lifecontext_core::http_util::{escape_html, extract_cookie};
+
 /// Strict 6-type allowlist permitted for `Content-Disposition: inline` previews.
 /// Every other MIME type (including `text/plain`, `text/html`, `image/svg+xml`,
 /// `application/octet-stream`) MUST be forced to `attachment` + sandboxed CSP.
@@ -303,22 +305,6 @@ pub fn build_content_disposition(filename: &str, inline: bool) -> String {
     format!("{disposition}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}")
 }
 
-/// Strict HTML entity escaper for all DB-sourced and dynamic strings interpolated into HTML.
-pub fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#x27;"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 /// Verify same-origin for browser POST endpoints (`/f/{tok}`, `/u/{tok}`).
 /// Accepts if `Origin` matches `public_base_url` (exact trimmed match), OR if `Origin` is absent
 /// and `Sec-Fetch-Site: same-origin` is present. Rejects cross-origin, `Origin: null`, or missing both.
@@ -437,24 +423,6 @@ pub fn parse_byte_range(headers: &HeaderMap, total_size: u64) -> ParsedRange {
         start,
         end_inclusive,
     }
-}
-
-/// Extract a named cookie value from the HTTP `Cookie` request header.
-pub fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    for val in headers.get_all(header::COOKIE) {
-        let Ok(s) = val.to_str() else {
-            continue;
-        };
-        for pair in s.split(';') {
-            let Some((k, v)) = pair.trim().split_once('=') else {
-                continue;
-            };
-            if k.trim() == name {
-                return Some(v.trim());
-            }
-        }
-    }
-    None
 }
 
 /// Apply upload MIME & canonical filename extension policy to an ALREADY-validated filename:

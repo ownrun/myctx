@@ -29,6 +29,7 @@ use lifecontext_core::db::{
     RedeemedInvite, TxContext, UserIdentity,
 };
 use lifecontext_core::error::{AppError, McpErrorCode};
+use lifecontext_core::http_util::{escape_html, extract_cookie};
 use lifecontext_core::types::{
     AuthAuditAction, AuthTransactionPurpose, AuthTransactionRecord, AuthUser, NewAuthTransaction,
     WebSessionRecord,
@@ -37,7 +38,6 @@ use lifecontext_core::validated::{
     AuthScope, EffectiveScopes, InvalidScopeCombination, UserId, Username,
     derive_username_candidate, is_loopback_url, sanitize_display_name,
 };
-use lifecontext_files::security::{escape_html, extract_cookie};
 use rand::Rng as _;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
