@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly Monday 06:00 UTC supply-chain and RustSec advisory audit
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -12,23 +18,75 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    outputs:
+      build_needed: ${{ steps.changes.outputs.build_needed }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect docs-only changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "schedule" ]]; then
+            echo "Scheduled advisory audit: skipping heavy DB/build jobs."
+            echo "build_needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            FILES="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
+          elif [[ "$EVENT_NAME" == "push" && -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            FILES="$(git diff --name-only "${BEFORE_SHA}" "${HEAD_SHA}")"
+          else
+            echo "Cannot determine diff base safely; running full build."
+            echo "build_needed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ -z "$FILES" ]]; then
+            echo "Empty diff; running full build defensively."
+            echo "build_needed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BUILD_NEEDED=false
+          while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            case "$f" in
+              *.md|LICENSE) ;;
+              *)
+                BUILD_NEEDED=true
+                break
+                ;;
+            esac
+          done <<< "$FILES"
+
+          echo "build_needed=${BUILD_NEEDED}" >> "$GITHUB_OUTPUT"
+          echo "build_needed=${BUILD_NEEDED}"
 
       - name: Setup Rust toolchain
+        if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           components: rustfmt
 
       - name: Check Rust formatting and alphabetical import order
+        if: steps.changes.outputs.build_needed == 'true'
         run: cargo fmt --all -- --check
 
       - name: Check top-level import grouping (std -> external -> crate)
+        if: steps.changes.outputs.build_needed == 'true'
         run: |
           python3 - <<'PY'
           import glob, sys
@@ -118,15 +176,43 @@ jobs:
           print("No non-typeable characters found.")
           PY
 
-      - name: Install cargo-machete
+      - name: Check UI npm licenses (anti-GPL/AGPL)
+        run: |
+          python3 - <<'PY'
+          import json, re, sys
+
+          DENY = re.compile(r"\b(A?GPL|LGPL|SSPL|CPAL|EUPL|OSL)\b", re.IGNORECASE)
+          lock = json.load(open("crates/lifecontext-console/ui/package-lock.json", encoding="utf-8"))
+          bad = []
+          for path, info in lock.get("packages", {}).items():
+              if not path:
+                  continue
+              lic = info.get("license") or "UNLICENSED"
+              if lic == "UNLICENSED" or DENY.search(lic):
+                  bad.append(f"{path}: {lic}")
+          if bad:
+              print("\n".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print("UI npm licenses OK (no copyleft/unlicensed packages).")
+          PY
+
+      - name: Install cargo-machete and cargo-deny
+        if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-machete@0.10.1
+          tool: cargo-machete@0.10.1, cargo-deny@0.22.3
 
       - name: Check for unused crate dependencies
+        if: steps.changes.outputs.build_needed == 'true'
         run: cargo machete --with-metadata
 
+      - name: Check crate licenses, sources, and RustSec advisories
+        if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
+        run: cargo deny check licenses sources advisories
+
   sql-and-cli:
+    needs: [lint]
+    if: needs.lint.outputs.build_needed == 'true'
     runs-on: ubuntu-latest
 
     env:
@@ -154,6 +240,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -212,23 +299,23 @@ jobs:
           ./target/debug/lifecontext status
           ./target/debug/lifecontext check
 
-      - name: Verify docs/roles.sql applies cleanly
+      - name: Verify sql/roles.sql applies cleanly
         env:
           PGPASSWORD: postgres
         run: |
           {
             echo "BEGIN;"
-            cat docs/roles.sql
+            cat sql/roles.sql
             echo "ROLLBACK;"
           } | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
-          psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < docs/roles.sql
-          psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < docs/roles.sql
+          psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < sql/roles.sql
+          psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < sql/roles.sql
 
       - name: Run SQL test suites
         env:
           PGPASSWORD: postgres
         run: |
-          for f in tests/*.sql docs/smoke_test.sql; do
+          for f in tests/*.sql; do
             echo "=== Running $f ==="
             psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < "$f"
           done
@@ -312,9 +399,9 @@ jobs:
           PRE_ACL_AUDIT=$(psql -h 127.0.0.1 -U postgres -d context_upgrade_test -tAc \
             "SELECT count(*) FROM context.audit_log WHERE table_name IN ('context.circle_members', 'context.item_members')")
 
-          psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1 -f docs/roles.sql
+          psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1 -f sql/roles.sql
           PGPASSWORD=context psql -h 127.0.0.1 -U context -d context_upgrade_test -v ON_ERROR_STOP=1 -f migrations/20261214000003_sql_users_and_admin.sql
-          psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1 -f docs/roles.sql
+          psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1 -f sql/roles.sql
 
           psql -h 127.0.0.1 -U postgres -d context_upgrade_test -v ON_ERROR_STOP=1 -v pre_acl_audit="$PRE_ACL_AUDIT" <<'SQL'
           SELECT pg_catalog.set_config('my.pre_acl_audit', :'pre_acl_audit', false);
@@ -442,7 +529,7 @@ jobs:
 
   release-binary:
     needs: [lint, sql-and-cli]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.lint.outputs.build_needed == 'true'
     runs-on: ubuntu-latest
 
     env:
@@ -454,6 +541,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master

@@ -4,7 +4,7 @@
 
 ## 1. 4-Role Security Model & Fail-Closed RLS
 
-Users live in SQL tables (`context.users`) keyed by immutable UUIDv7 `id`s, so the cluster only ever needs 4 static non-superuser roles ([docs/roles.sql](roles.sql)):
+Users live in SQL tables (`context.users`) keyed by immutable UUIDv7 `id`s, so the cluster only ever needs 4 static non-superuser roles ([sql/roles.sql](../sql/roles.sql)):
 
 | Role | Purpose | Schema Access |
 | --- | --- | --- |
@@ -65,3 +65,4 @@ All primary keys use native PostgreSQL 18 `uuidv7()`.
 - [RFC 0001: Remote MCP Server, OAuth 2.1 Broker & File Gateway](rfc/0001-remote-mcp-server.md)
 - [RFC 0002: SQL-Managed Circles & Joint Ownership](rfc/0002-circles-and-item-ownership.md)
 - [RFC 0003: SQL-Managed Users, Generic OIDC Discovery & Admin UI](rfc/0003-sql-users-oidc-and-admin.md)
+- [RFC 0004: MCP Tool Surface, Naming & Security Rules](rfc/0004-mcp-tool-surface.md)

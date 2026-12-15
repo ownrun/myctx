@@ -455,7 +455,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         println!("Roles:    OK (all 4 static roles present)");
     } else {
         println!(
-            "Roles:    MISSING [{}] (apply docs/roles.sql)",
+            "Roles:    MISSING [{}] (apply sql/roles.sql)",
             missing.join(", ")
         );
     }

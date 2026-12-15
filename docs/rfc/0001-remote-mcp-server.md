@@ -1,7 +1,7 @@
 # RFC 0001: Remote MCP Server (`lifecontext-mcp`)
 
 - **RFC:** 0001
-- **Status:** Draft
+- **Status:** Implemented (partially superseded by RFC 0002, RFC 0003, RFC 0004)
 - **Date:** 2026-12-13
 - **Applies to:** `lifecontext` (PostgreSQL 18; zero changes to `context.*` / `vault.*`, one isolated migration adding `mcp.refresh_tokens`)
 

@@ -1,7 +1,7 @@
 # RFC 0002: SQL-Managed Circles & Direct Document Ownership (`item_members` + `item_circles`)
 
 - **RFC:** 0002
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-13
 - **Applies to:** `lifecontext` (PostgreSQL 18 migration `20261213000007_circles_and_item_acl.sql`, `docs/roles.sql`, `lifecontext-mcp`, SQL & PG18 E2E test suites)
 - **Supersedes (Access Model):** `space_<name>` PostgreSQL group-role RLS from `migrations/20261213000001_init.sql` (while preserving `context.items.space`, `external_key` upserts, `context.whoami()`, and `src/sources/` with zero downtime)

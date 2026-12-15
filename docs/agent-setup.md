@@ -14,9 +14,11 @@ Name the MCP server **`lifecontext`** (or a short alias like **`ctx`**). Short, 
 
 > **OAuth callback tip:** If a web client fails on the OAuth redirect, disable cross-site cookie or shield blocking for that app (e.g. Brave Shields on `chatgpt.com`).
 
-## 3. Agent Rules
+## 3. Agent Rules & Skill
 
-`lifecontext` automatically injects concise usage instructions (`InitializeResult.instructions`) on connect. For deeper project or coding-agent rules, reference or copy [AGENTS.md](../AGENTS.md) into your workspace (`AGENTS.md` / `CLAUDE.md`).
+`lifecontext` automatically sends concise runtime instructions (`InitializeResult.instructions`) during MCP `initialize`, so connected clients know the core workflow and safety rules out of the box.
+
+For clients that support Agent Skills (Claude Code, Codex, Antigravity, Cursor), you can also install [skills/lifecontext/SKILL.md](../skills/lifecontext/SKILL.md) for the full 17-tool playbook.
 
 ## 4. Verify & Revoke
 

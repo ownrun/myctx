@@ -638,7 +638,7 @@ impl DbPools {
             .with_context(|| format!("boot self-check failed inspecting role {role_name:?}"))?
             .with_context(|| {
                 format!(
-                    "boot self-check failed: static role {role_name:?} does not exist (apply docs/roles.sql)"
+                    "boot self-check failed: static role {role_name:?} does not exist (apply sql/roles.sql)"
                 )
             })?;
 
@@ -1187,7 +1187,7 @@ impl DbPools {
         )
         .fetch_one(&self.main)
         .await
-        .context("ingest self-check failed checking USAGE on schema ingest (run `lifecontext migrate` and apply `docs/roles.sql`)")?;
+        .context("ingest self-check failed checking USAGE on schema ingest (run `lifecontext migrate` and apply `sql/roles.sql`)")?;
         if !has_ingest {
             bail!("ingest self-check failed: lifecontext_mcp lacks USAGE on schema ingest");
         }

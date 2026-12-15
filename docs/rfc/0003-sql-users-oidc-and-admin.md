@@ -1,7 +1,7 @@
 # RFC 0003: SQL-Managed Users, Generic OIDC Discovery, Passwordless Deploy, and Self-Service Admin UI
 
 - **RFC:** 0003
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-14
 - **Applies to:** `lifecontext` (PostgreSQL 18 migration `20261214000003_sql_users_and_admin.sql`, `docs/roles.sql`, all 7 workspace crates under `crates/`, Svelte Console UI, `deploy/`, CI, and user-facing docs)
 - **Supersedes:** Per-user PostgreSQL login roles, `mcp.users`, hardcoded Rauthy OIDC endpoints, and direct per-user `psql` access from RFC 0001 and `migrations/20261213000003_mcp_users.sql` (while preserving 100% of RFC 0002 circles/item ACLs, `context.items.space`, `context.whoami()`, `context.item_links`, tamper-proof audit logs, and existing live data)

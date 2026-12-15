@@ -24,6 +24,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release-linux-x86_64:
@@ -113,6 +115,11 @@ jobs:
           cp target/release/lifecontext dist/lifecontext-linux-x86_64
           strip dist/lifecontext-linux-x86_64
           (cd dist && sha256sum lifecontext-linux-x86_64 > SHA256SUMS)
+
+      - name: Attest release binary provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/lifecontext-linux-x86_64
 
       - name: Publish GitHub Release
         env:

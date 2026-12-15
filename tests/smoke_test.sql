@@ -7,7 +7,7 @@
 -- back cleanly at the end (leaves ZERO data or roles behind).
 --
 -- Run as superuser `postgres` AFTER `cargo run -- migrate`:
---   psql -d context -v ON_ERROR_STOP=1 < docs/smoke_test.sql
+--   psql -d context -v ON_ERROR_STOP=1 < tests/smoke_test.sql
 
 BEGIN;
 

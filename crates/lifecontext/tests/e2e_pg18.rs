@@ -61,7 +61,7 @@ const MIGRATION_10: &str = include_str!("../../../migrations/20261214000001_emai
 const MIGRATION_11: &str = include_str!("../../../migrations/20261214000002_paperless_triage.sql");
 const MIGRATION_12: &str =
     include_str!("../../../migrations/20261214000003_sql_users_and_admin.sql");
-const ROLES_SQL: &str = include_str!("../../../docs/roles.sql");
+const ROLES_SQL: &str = include_str!("../../../sql/roles.sql");
 const TEST_OIDC_ISSUER: &str = "https://id.ts.example.com/auth/v1";
 const TEST_PROXY_PW: &str = "lifecontext_mcp_e2e_pw";
 static ROLE_BOOTSTRAP_LOCK: std::sync::LazyLock<Mutex<()>> =
@@ -806,13 +806,13 @@ impl E2eEnv {
             conn.execute("RESET ROLE").await?;
         }
 
-        // Apply static 4-role bootstrap (`docs/roles.sql`) + set test password on `lifecontext_mcp`.
+        // Apply static 4-role bootstrap (`sql/roles.sql`) + set test password on `lifecontext_mcp`.
         {
             let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
             ephemeral_admin_pool
                 .execute(ROLES_SQL)
                 .await
-                .context("failed applying docs/roles.sql")?;
+                .context("failed applying sql/roles.sql")?;
             ephemeral_admin_pool
                 .execute(sqlx::AssertSqlSafe(format!(
                     "ALTER ROLE lifecontext_mcp PASSWORD '{proxy_pw}' CONNECTION LIMIT 100"
