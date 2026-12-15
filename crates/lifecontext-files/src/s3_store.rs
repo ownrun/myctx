@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::{Cursor, ErrorKind};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result, bail};
@@ -54,6 +55,7 @@ pub struct S3BlobStore {
     upload_cutoff_bytes: u64,
     chunks_per_part: u32,
     loaded_identity_count: usize,
+    conditional_put_unsupported: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for S3BlobStore {
@@ -196,6 +198,7 @@ impl S3BlobStore {
             upload_cutoff_bytes,
             chunks_per_part,
             loaded_identity_count,
+            conditional_put_unsupported: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -781,17 +784,57 @@ impl S3BlobStore {
                 ));
             }
 
-            self.client
+            let ct_bytes = Bytes::from(ct);
+            let condition = if self.conditional_put_unsupported.load(Ordering::Relaxed) {
+                PutCondition::None
+            } else {
+                PutCondition::IfNoneMatchStar
+            };
+            match self
+                .client
                 .put_object(
                     &key,
-                    Bytes::from(ct),
+                    ct_bytes.clone(),
                     Some("application/octet-stream"),
-                    PutCondition::IfNoneMatchStar,
+                    condition.clone(),
                 )
                 .await
-                .map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!("S3 PutObject failed for {key}: {e}"))
-                })?;
+            {
+                Ok(_) => {}
+                Err(err)
+                    if !matches!(condition, PutCondition::None) && err.is_not_implemented() =>
+                {
+                    if !self
+                        .conditional_put_unsupported
+                        .swap(true, Ordering::Relaxed)
+                    {
+                        tracing::warn!(
+                            store = self.store_name.as_str(),
+                            bucket = self.client.bucket(),
+                            "S3 provider returned 501 NotImplemented for PutObject If-None-Match: *; \
+                             switching single-shot UUIDv7 blob uploads to unconditional PutObject"
+                        );
+                    }
+                    self.client
+                        .put_object(
+                            &key,
+                            ct_bytes,
+                            Some("application/octet-stream"),
+                            PutCondition::None,
+                        )
+                        .await
+                        .map_err(|e| {
+                            AppError::Internal(anyhow::anyhow!(
+                                "S3 PutObject failed for {key}: {e}"
+                            ))
+                        })?;
+                }
+                Err(e) => {
+                    return Err(AppError::Internal(anyhow::anyhow!(
+                        "S3 PutObject failed for {key}: {e}"
+                    )));
+                }
+            }
 
             return Ok(BlobPutResult {
                 blob_ref: BlobRef::StoreV1 {
@@ -1933,6 +1976,49 @@ mod tests {
             .err()
             .context("LegacyReadOnly store must reject put_with_gen")?;
         assert!(matches!(ro_err, AppError::Forbidden(_)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn single_shot_put_falls_back_on_501_and_caches_for_subsequent_puts() -> Result<()> {
+        let (mock, store) = setup_s3_store(1024 * 1024, 5, 5 * 1024 * 1024).await?;
+        mock.set_reject_conditional_put(true);
+
+        // First small put hits 501 once, caches the fallback, and succeeds on immediate retry.
+        let p1 = b"small B2 blob payload 1".to_vec();
+        let before1 = mock.request_count();
+        let res1 = store
+            .put(Box::pin(Cursor::new(p1.clone())), 1024 * 1024)
+            .await?;
+        let reqs1 = mock.request_count() - before1;
+        assert_eq!(
+            reqs1, 2,
+            "first put should try conditional once then retry unconditional"
+        );
+
+        // Second small put skips conditional PutObject completely (1 HTTP request, zero 501s).
+        let p2 = b"small B2 blob payload 2".to_vec();
+        let before2 = mock.request_count();
+        let res2 = store
+            .put(Box::pin(Cursor::new(p2.clone())), 1024 * 1024)
+            .await?;
+        let reqs2 = mock.request_count() - before2;
+        assert_eq!(
+            reqs2, 1,
+            "subsequent puts should skip conditional PutObject"
+        );
+
+        // Both blobs decrypt and verify cleanly (GetObject Range + If-Match still enforced).
+        for (res, expected) in [(&res1, &p1), (&res2, &p2)] {
+            let BlobRef::StoreV1 { blob_id, .. } = res.blob_ref else {
+                bail!("expected StoreV1");
+            };
+            let report = store
+                .verify_blob(blob_id, Some(res.size_bytes), Some(&res.sha256_hex), false)
+                .await?;
+            assert!(report.full_payload_verified);
+            assert_eq!(report.plaintext_len, expected.len() as u64);
+        }
         Ok(())
     }
 }
