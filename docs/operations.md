@@ -103,7 +103,7 @@ Follow the step-by-step controlled-restart procedures in [RFC 0006 Section 7.2](
 Keep `gc-blobs`, `keys rewrap`, `keys rotate-gen`, and key configuration edits outside the backup window (see [RFC 0006 Section 7.5](rfc/0006-s3-blob-store.md#75-backup-consistency-append-only-mirroring--restore-runbook)):
 
 1. **Snapshot `T`:** Run `pg_dump -Fc` on `context` and wait for completion, then archive the matching non-secret `config.toml` store and commitment metadata.
-2. **Append-only S3 mirror `T1 >= T`:** Copy `<prefix>/blobs/` append-only (never destructive sync) into a versioned offsite mirror and snapshot `<prefix>/keys/` alongside timestamp `T`.
+2. **Capture S3 ciphertext at `T1 >= T`:** Either mirror `<prefix>/blobs/` append-only (never destructive sync) into a versioned offsite bucket alongside dated `<prefix>/keys/` snapshots, or incrementally stage `<prefix>/` into `restic` (see [backup.sh](../examples/integrations/restic/backup.sh)) so blob retention matches your PostgreSQL snapshots and can be copied offsite with `restic copy`.
 3. **Restore:** Restore the PostgreSQL dump, matching `config.toml`, S3 buckets/keys, and `age` identities, run `lifecontext keys --store <name> drain-uploads --all-gens` as DB owner `context`, then run `lifecontext doctor` and `lifecontext verify-blobs --all-stores` before starting traffic.
 
 ## Restore a backup
