@@ -165,12 +165,6 @@
     <h1>Account</h1>
     <p class="settings-d2-pane-sub">Profile, MCP endpoint, and active sessions.</p>
   </div>
-  <div class="section-head-actions">
-    <button type="button" class="btn btn-sm" disabled={loading} onclick={onRefresh}>
-      <Icon name="refresh" size="sm" />
-      <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
-    </button>
-  </div>
 </div>
 
 <section class="section-block" aria-label="Account profile and MCP endpoint">
@@ -332,38 +326,42 @@
     <div class="section-head">
       <button
         type="button"
-        class="activity-toggle"
+        class="activity-toggle {activityOpen ? 'activity-toggle-open' : ''}"
         aria-expanded={activityOpen}
         onclick={() => {
           activityOpen = !activityOpen;
         }}
       >
-        <Icon name={activityOpen ? 'chevron-down' : 'chevron'} size="sm" />
+        <span class="activity-chevron" aria-hidden="true">
+          <Icon name="chevron" size="sm" />
+        </span>
         <span>Recent activity</span>
         <span class="micro-mono">({recentEntries.length})</span>
       </button>
-
-      {#if activityOpen && recentEntries.length > 0}
-        <div class="filter-chips" role="group" aria-label="Filter activity">
-          {#each [
-            ['all', 'All'],
-            ['sessions', 'Sessions'],
-            ['identities', 'Identities'],
-          ] as const as [filterId, filterLabel]}
-            <button
-              type="button"
-              class="filter-chip {auditFilter === filterId ? 'filter-chip-active' : ''}"
-              onclick={() => onAuditFilterChange(filterId)}
-            >
-              <span>{filterLabel}</span>
-            </button>
-          {/each}
-        </div>
-      {/if}
     </div>
 
     {#if activityOpen}
       <div class="surface-box">
+        {#if recentEntries.length > 0}
+          <div class="activity-toolbar">
+            <div class="filter-chips" role="group" aria-label="Filter activity">
+              {#each [
+                ['all', 'All'],
+                ['sessions', 'Sessions'],
+                ['identities', 'Identities'],
+              ] as const as [filterId, filterLabel]}
+                <button
+                  type="button"
+                  class="filter-chip {auditFilter === filterId ? 'filter-chip-active' : ''}"
+                  onclick={() => onAuditFilterChange(filterId)}
+                >
+                  <span>{filterLabel}</span>
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
         {#if filteredEntries.length === 0}
           <div class="empty-row">
             {recentEntries.length === 0

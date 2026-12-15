@@ -1076,16 +1076,30 @@ code {
 .activity-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--fg);
-  font-size: 14px;
-  font-weight: 600;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
   cursor: pointer;
 }
-.activity-toggle:hover { color: var(--accent); }
+.activity-toggle:hover { color: var(--fg); }
+.activity-chevron {
+  display: inline-flex;
+  align-items: center;
+  transition: transform 0.14s ease;
+}
+.activity-toggle-open .activity-chevron { transform: rotate(90deg); }
+.activity-toolbar {
+  display: flex;
+  align-items: center;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
 
 /* Flash Banners */
 .flash {
