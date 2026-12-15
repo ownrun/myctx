@@ -7,6 +7,20 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use lifecontext_console::SourcesState;
 use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
+use lifecontext_core::domain::circles::{
+    self as circles_domain, AddItemMemberParams, CircleDetail, CircleDetailOptions,
+    LinkItemCircleParams, MoveItemSpaceParams, load_members_by_circle,
+};
+use lifecontext_core::domain::items::{
+    self as items_domain, ExpiringItemsQuery, ExpiringSearchFilter, GetItemParams, ItemLookup,
+    ItemSortOrder, SearchItemsQuery,
+};
+use lifecontext_core::domain::secrets::{self as secrets_domain, SecretLookup, UpsertSecretParams};
+use lifecontext_core::domain::{
+    ItemCircleRow, ItemMemberRow, MemberOrder, access_level_str, classify_file_storage,
+    load_active_file_meta, load_my_circles, load_whoami, lock_active_item_for_share,
+    require_vault_usage, resolve_file_size,
+};
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::{
     AuthUser, BlobStore, CapabilityStore, FileLinkInfo, FileStorageKind, MintUploadRequest,
@@ -33,7 +47,7 @@ use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
 use crate::schema::{
-    ACCEPTED_UPLOAD_MIME_TYPES, AclRole, ArchiveItemInput, ArchiveItemOutput, BulkArchiveOutput,
+    ACCEPTED_UPLOAD_MIME_TYPES, ArchiveItemInput, ArchiveItemOutput, BulkArchiveOutput,
     CatalogEntry, CircleLinkAccess, CircleMemberSummary, CircleSummary, ClearableField,
     CreateUploadLinkInput, CreateUploadLinkOutput, DEFAULT_GET_BODY_CHARS, EmailAttachmentSummary,
     EmailSearchThreadMember, ExpiringItemSummary, GetFileInput, GetFileOutput, GetItemInput,
@@ -72,32 +86,84 @@ fn json_success<T: serde::Serialize>(val: &T) -> Result<CallToolResult, AppError
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
-fn classify_file_storage(has_data: bool, external_uri: Option<&str>) -> FileStorageKind {
-    if external_uri.and_then(parse_blob_sha256_uri).is_some() {
-        FileStorageKind::Blob
-    } else if has_data {
-        FileStorageKind::Inline
+fn ro_ctx(deps: &ToolDeps, auth: &AuthUser) -> TxContext {
+    TxContext::read_only(
+        auth.user_id,
+        auth.actor.clone(),
+        deps.pools.default_statement_timeout_ms(),
+    )
+}
+
+fn rw_ctx(deps: &ToolDeps, auth: &AuthUser, reason: String) -> TxContext {
+    TxContext::read_write(
+        auth.user_id,
+        auth.actor.clone(),
+        Some(reason),
+        deps.pools.default_statement_timeout_ms(),
+    )
+}
+
+fn invalid_input(msg: impl Into<String>) -> AppError {
+    AppError::tool(McpErrorCode::InvalidInput, msg)
+}
+
+fn reject_if(cond: bool, msg: impl Into<String>) -> Result<(), AppError> {
+    if cond {
+        Err(invalid_input(msg))
     } else {
-        FileStorageKind::External
+        Ok(())
     }
 }
 
-async fn resolve_file_size(
-    blobs: &dyn BlobStore,
-    sql_size_bytes: Option<i32>,
-    external_uri: Option<&str>,
-) -> Option<u64> {
-    if let Some(sz) = sql_size_bytes
-        && sz >= 0
-    {
-        return Some(sz as u64);
+fn require_field<T>(opt: Option<T>, msg: impl Into<String>) -> Result<T, AppError> {
+    opt.ok_or_else(|| invalid_input(msg))
+}
+
+fn map_item_members_mcp(rows: Vec<ItemMemberRow>) -> Vec<ItemMemberInfo> {
+    rows.into_iter()
+        .map(|m| ItemMemberInfo {
+            member: m.member,
+            role: m.role,
+            from_version: m.from_version,
+        })
+        .collect()
+}
+
+fn map_item_circles_mcp(rows: Vec<ItemCircleRow>) -> Vec<ItemCircleInfo> {
+    rows.into_iter()
+        .map(|c| ItemCircleInfo {
+            circle: c.circle,
+            access: c.access,
+            from_version: c.from_version,
+        })
+        .collect()
+}
+
+const MCP_CIRCLE_DETAIL: CircleDetailOptions =
+    CircleDetailOptions::new(MemberOrder::UsernameAsc, false);
+
+fn circle_detail_to_output(
+    c: CircleDetail,
+    action: &'static str,
+    detached_item_count: Option<i64>,
+) -> ManageCircleOutput {
+    ManageCircleOutput {
+        circle: c.name,
+        action,
+        description: Some(c.description),
+        auto_co_own: Some(c.auto_co_own),
+        archived_at: c.archived_at,
+        my_role: c.my_role,
+        members: c
+            .members
+            .into_iter()
+            .map(|m| CircleMemberSummary {
+                member: m.member,
+                role: m.role,
+            })
+            .collect(),
+        detached_item_count,
     }
-    if let Some(hex) = external_uri.and_then(parse_blob_sha256_uri)
-        && let Ok(Some(meta)) = blobs.stat(hex).await
-    {
-        return Some(meta.size_bytes);
-    }
-    None
 }
 
 // ============================================================================
@@ -111,126 +177,89 @@ pub async fn orient(
 ) -> Result<CallToolResult, AppError> {
     let space = normalize_opt_space(input.space.as_deref())?;
     let recent_limit = input.recent_limit.unwrap_or(10);
-    if recent_limit > 20 {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "`recent_limit` must be between 0 and 20.",
-        ));
-    }
+    reject_if(
+        recent_limit > 20,
+        "`recent_limit` must be between 0 and 20.",
+    )?;
     let catalog_limit = input.catalog_limit.unwrap_or(100);
-    if !(1..=200).contains(&catalog_limit) {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "`catalog_limit` must be between 1 and 200.",
-        ));
-    }
+    reject_if(
+        !(1..=200).contains(&catalog_limit),
+        "`catalog_limit` must be between 1 and 200.",
+    )?;
     let expiring_days = input.expiring_days.unwrap_or(90);
-    if !(1..=365).contains(&expiring_days) {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "`expiring_days` must be between 1 and 365.",
-        ));
-    }
+    reject_if(
+        !(1..=365).contains(&expiring_days),
+        "`expiring_days` must be between 1 and 365.",
+    )?;
 
-    let ctx = TxContext::read_only(
-        auth.user_id,
-        auth.actor.clone(),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = ro_ctx(deps, auth);
 
-    let mut output =
-        deps.pools
-            .with_user_tx(&ctx, move |tx| {
-                Box::pin(async move {
-                    let who = sqlx::query(
-                        "SELECT user_id, username, allowed_spaces, can_access_vault
-                         FROM context.whoami()",
-                    )
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
+    let mut output = deps
+        .pools
+        .with_user_tx(&ctx, move |tx| {
+            Box::pin(async move {
+                let who = load_whoami(tx).await?;
+                let db_user = who.username;
+                let allowed_spaces = who.allowed_spaces;
+                let can_access_vault = who.can_access_vault;
 
-                    let _user_id: Option<Uuid> = who.get("user_id");
-                    let db_user: String = who.get("username");
-                    let allowed_spaces: Vec<String> = who.get("allowed_spaces");
-                    let can_access_vault: bool = who.get("can_access_vault");
+                let circle_rows = load_my_circles(tx).await?;
+                let (mut members_by_circle, _) =
+                    load_members_by_circle(tx, None, None, MemberOrder::UsernameAsc).await?;
 
-                    let circle_rows = sqlx::query(
-                        "SELECT circle, role, auto_co_own, description, member_count, item_count
-                     FROM context.my_circles()",
-                    )
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
+                let circles: Vec<CircleSummary> = circle_rows
+                    .into_iter()
+                    .map(|r| {
+                        let members = members_by_circle
+                            .remove(&r.circle)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|m| CircleMemberSummary {
+                                member: m.member,
+                                role: m.role,
+                            })
+                            .collect();
+                        CircleSummary {
+                            name: r.circle,
+                            description: r.description,
+                            my_role: r.role,
+                            auto_co_own: r.auto_co_own,
+                            member_count: r.member_count,
+                            item_count: r.item_count,
+                            members,
+                            archived_at: None,
+                        }
+                    })
+                    .collect();
 
-                    let member_rows = sqlx::query(
-                        "SELECT cm.circle, u.username AS member, cm.role
-                         FROM context.circle_members cm
-                         JOIN context.user_directory u ON u.id = cm.user_id
-                         ORDER BY cm.circle, u.username",
-                    )
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let mut members_by_circle: HashMap<String, Vec<CircleMemberSummary>> =
-                        HashMap::new();
-                    for mr in member_rows {
-                        let circle_name: String = mr.get("circle");
-                        members_by_circle.entry(circle_name).or_default().push(
-                            CircleMemberSummary {
-                                member: mr.get("member"),
-                                role: mr.get("role"),
-                            },
-                        );
-                    }
-
-                    let circles: Vec<CircleSummary> = circle_rows
-                        .into_iter()
-                        .map(|r| {
-                            let name: String = r.get("circle");
-                            let members = members_by_circle.remove(&name).unwrap_or_default();
-                            CircleSummary {
-                                name,
-                                description: r.get("description"),
-                                my_role: r.get("role"),
-                                auto_co_own: r.get("auto_co_own"),
-                                member_count: r.get("member_count"),
-                                item_count: r.get("item_count"),
-                                members,
-                                archived_at: None,
-                            }
-                        })
-                        .collect();
-
-                    let cat_rows = sqlx::query(
-                        "SELECT space, tag, item_count, latest_update, next_expiry
+                let cat_rows = sqlx::query(
+                    "SELECT space, tag, item_count, latest_update, next_expiry
                      FROM context.catalog
                      WHERE ($1::text IS NULL OR space = $1)
                      ORDER BY space, item_count DESC, tag
                      LIMIT $2",
-                    )
-                    .bind(space.as_deref())
-                    .bind(i64::from(catalog_limit) + 1)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
+                )
+                .bind(space.as_deref())
+                .bind(i64::from(catalog_limit) + 1)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
 
-                    let catalog_truncated = cat_rows.len() > catalog_limit as usize;
-                    let catalog: Vec<CatalogEntry> = cat_rows
-                        .into_iter()
-                        .take(catalog_limit as usize)
-                        .map(|r| CatalogEntry {
-                            space: r.get("space"),
-                            tag: r.get("tag"),
-                            item_count: r.get("item_count"),
-                            latest_update: r.get("latest_update"),
-                            next_expiry: r.get("next_expiry"),
-                        })
-                        .collect();
+                let catalog_truncated = cat_rows.len() > catalog_limit as usize;
+                let catalog: Vec<CatalogEntry> = cat_rows
+                    .into_iter()
+                    .take(catalog_limit as usize)
+                    .map(|r| CatalogEntry {
+                        space: r.get("space"),
+                        tag: r.get("tag"),
+                        item_count: r.get("item_count"),
+                        latest_update: r.get("latest_update"),
+                        next_expiry: r.get("next_expiry"),
+                    })
+                    .collect();
 
-                    let recent_items = if recent_limit > 0 {
-                        sqlx::query(
+                let recent_items = if recent_limit > 0 {
+                    sqlx::query(
                         "SELECT id, space, title, tags, external_key, ends_on, version, updated_at
                          FROM context.active_items
                          WHERE (
@@ -261,12 +290,12 @@ pub async fn orient(
                         updated_at: r.get("updated_at"),
                     })
                     .collect()
-                    } else {
-                        Vec::new()
-                    };
+                } else {
+                    Vec::new()
+                };
 
-                    let exp_rows = sqlx::query(
-                        "SELECT id, space, title, tags, starts_on, ends_on, days_left, updated_at
+                let exp_rows = sqlx::query(
+                    "SELECT id, space, title, tags, starts_on, ends_on, days_left, updated_at
                      FROM context.expiring_soon
                      WHERE days_left <= $1
                        AND (
@@ -279,45 +308,45 @@ pub async fn orient(
                        )
                      ORDER BY ends_on ASC
                      LIMIT 11",
-                    )
-                    .bind(expiring_days)
-                    .bind(space.as_deref())
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
+                )
+                .bind(expiring_days)
+                .bind(space.as_deref())
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
 
-                    let expiring_has_more = exp_rows.len() > 10;
-                    let expiring_soon: Vec<ExpiringItemSummary> = exp_rows
-                        .into_iter()
-                        .take(10)
-                        .map(|r| ExpiringItemSummary {
-                            id: r.get("id"),
-                            space: r.get("space"),
-                            title: r.get("title"),
-                            tags: r.get("tags"),
-                            starts_on: r.get("starts_on"),
-                            ends_on: r.get("ends_on"),
-                            days_left: r.get("days_left"),
-                            updated_at: r.get("updated_at"),
-                        })
-                        .collect();
-
-                    Ok(OrientOutput {
-                        db_user,
-                        allowed_spaces,
-                        circles,
-                        can_access_vault,
-                        catalog,
-                        catalog_truncated,
-                        recent_items,
-                        expiring_soon,
-                        expiring_has_more,
-                        sources: None,
-                        sources_console_url: None,
+                let expiring_has_more = exp_rows.len() > 10;
+                let expiring_soon: Vec<ExpiringItemSummary> = exp_rows
+                    .into_iter()
+                    .take(10)
+                    .map(|r| ExpiringItemSummary {
+                        id: r.get("id"),
+                        space: r.get("space"),
+                        title: r.get("title"),
+                        tags: r.get("tags"),
+                        starts_on: r.get("starts_on"),
+                        ends_on: r.get("ends_on"),
+                        days_left: r.get("days_left"),
+                        updated_at: r.get("updated_at"),
                     })
+                    .collect();
+
+                Ok(OrientOutput {
+                    db_user,
+                    allowed_spaces,
+                    circles,
+                    can_access_vault,
+                    catalog,
+                    catalog_truncated,
+                    recent_items,
+                    expiring_soon,
+                    expiring_has_more,
+                    sources: None,
+                    sources_console_url: None,
                 })
             })
-            .await?;
+        })
+        .await?;
 
     if deps.sources.as_ref().is_some_and(|s| s.sources_enabled()) {
         let records = list_user_sources(deps.pools.main_pool(), auth.user_id).await?;
@@ -409,11 +438,7 @@ pub async fn search_items(
     let include_archived = input.include_archived.unwrap_or(false);
     let expiring_within_days = input.expiring_within_days;
 
-    let ctx = TxContext::read_only(
-        auth.user_id,
-        auth.actor.clone(),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = ro_ctx(deps, auth);
 
     let output = deps
         .pools
@@ -423,53 +448,46 @@ pub async fn search_items(
                 if let Some(days) = expiring_within_days
                     && query.is_none()
                 {
-                    let rows = sqlx::query(
-                        "SELECT id, space, title, tags, starts_on, ends_on, days_left, updated_at,
-                                context.my_item_access_name(id) AS my_access
-                         FROM context.expiring_soon
-                         WHERE days_left <= $1
-                           AND ($2 OR days_left >= 0)
-                           AND (
-                             $3::text IS NULL
-                             OR space = $3
-                             OR EXISTS (
-                               SELECT 1 FROM context.item_circles ic
-                               WHERE ic.item_id = context.expiring_soon.id AND ic.circle = $3
-                             )
-                           )
-                           AND ($4::text[] IS NULL OR tags @> $4)
-                         ORDER BY ends_on ASC
-                         LIMIT $5",
+                    let rows = items_domain::query_expiring_items(
+                        tx,
+                        &ExpiringItemsQuery {
+                            days,
+                            include_overdue,
+                            include_snippet: false,
+                            space: space.as_deref(),
+                            tags: tags.as_deref(),
+                            origin: None,
+                            source_prefix: None,
+                            sort: ItemSortOrder::Expiring,
+                            limit: i64::from(limit) + 1,
+                            offset: 0,
+                        },
                     )
-                    .bind(days)
-                    .bind(include_overdue)
-                    .bind(space.as_deref())
-                    .bind(tags.as_deref())
-                    .bind(i64::from(limit) + 1)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
+                    .await?;
 
                     let has_more = rows.len() > limit as usize;
                     let items: Vec<SearchHit> = rows
                         .into_iter()
                         .take(limit as usize)
-                        .map(|r| SearchHit {
-                            id: r.get("id"),
-                            space: r.get("space"),
-                            title: r.get("title"),
-                            snippet: None,
-                            tags: r.get("tags"),
-                            external_key: None,
-                            starts_on: r.get("starts_on"),
-                            ends_on: r.get("ends_on"),
-                            days_left: Some(r.get("days_left")),
-                            version: None,
-                            updated_at: r.get("updated_at"),
-                            updated_by: None,
-                            score: None,
-                            match_type: "expiring".to_string(),
-                            my_access: r.get("my_access"),
+                        .map(|r| {
+                            let my_access = r.my_access_name().map(str::to_string);
+                            SearchHit {
+                                id: r.id,
+                                space: r.space,
+                                title: r.title,
+                                snippet: None,
+                                tags: r.tags,
+                                external_key: None,
+                                starts_on: r.starts_on,
+                                ends_on: r.ends_on,
+                                days_left: r.days_left,
+                                version: None,
+                                updated_at: r.updated_at,
+                                updated_by: None,
+                                score: None,
+                                match_type: "expiring".to_string(),
+                                my_access,
+                            }
                         })
                         .collect();
 
@@ -488,58 +506,52 @@ pub async fn search_items(
                     (limit + 1) as i32
                 };
 
-                let rows = sqlx::query(
-                    "SELECT
-                       id, space, title, snippet, tags, external_key,
-                       starts_on, ends_on, version, updated_at, updated_by,
-                       score, match_type,
-                       context.my_item_access_name(id) AS my_access
-                     FROM context.search(
-                       p_query            => $1::text,
-                       p_space            => $2::text,
-                       p_tags             => $3::text[],
-                       p_include_archived => $4::boolean,
-                       p_limit            => $5::integer
-                     )
-                     WHERE ($6::integer IS NULL OR (
-                       ends_on IS NOT NULL
-                       AND ends_on <= now() + make_interval(days => $6)
-                       AND ($7::boolean OR ends_on >= now())
-                     ))
-                     LIMIT $8",
+                let rows = items_domain::query_search_items(
+                    tx,
+                    &SearchItemsQuery {
+                        query: query.as_deref(),
+                        space: space.as_deref(),
+                        tags: tags.as_deref(),
+                        include_archived,
+                        include_archived_at: false,
+                        sql_limit: p_limit,
+                        expiring: expiring_within_days.map(|days| {
+                            ExpiringSearchFilter::McpWindow {
+                                days,
+                                include_overdue,
+                            }
+                        }),
+                        origin: None,
+                        source_prefix: None,
+                        sort: ItemSortOrder::Relevance,
+                        row_limit: Some(i64::from(limit) + 1),
+                    },
                 )
-                .bind(query.as_deref())
-                .bind(space.as_deref())
-                .bind(tags.as_deref())
-                .bind(include_archived)
-                .bind(p_limit)
-                .bind(expiring_within_days)
-                .bind(include_overdue)
-                .bind(i64::from(limit) + 1)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
+                .await?;
 
                 let has_more = rows.len() > limit as usize;
                 let items: Vec<SearchHit> = rows
                     .into_iter()
                     .take(limit as usize)
-                    .map(|r| SearchHit {
-                        id: r.get("id"),
-                        space: r.get("space"),
-                        title: r.get("title"),
-                        snippet: Some(r.get("snippet")),
-                        tags: r.get("tags"),
-                        external_key: r.get("external_key"),
-                        starts_on: r.get("starts_on"),
-                        ends_on: r.get("ends_on"),
-                        days_left: None,
-                        version: Some(r.get("version")),
-                        updated_at: r.get("updated_at"),
-                        updated_by: Some(r.get("updated_by")),
-                        score: Some(r.get("score")),
-                        match_type: r.get("match_type"),
-                        my_access: r.get("my_access"),
+                    .map(|r| {
+                        let my_access = r.my_access_name().map(str::to_string);
+                        SearchHit {
+                            id: r.id,
+                            space: r.space,
+                            title: r.title,
+                            snippet: r.snippet,
+                            tags: r.tags,
+                            external_key: r.external_key,
+                            starts_on: r.starts_on,
+                            ends_on: r.ends_on,
+                            days_left: None,
+                            version: Some(r.version),
+                            updated_at: r.updated_at,
+                            updated_by: Some(r.updated_by),
+                            score: r.score,
+                            match_type: r.match_type.unwrap_or_default(),
+                            my_access,
+                        }
                     })
                     .collect();
 
@@ -559,20 +571,6 @@ pub async fn search_items(
 // ============================================================================
 // 3. get_item
 // ============================================================================
-
-struct RawFileRow {
-    id: Uuid,
-    item_id: Uuid,
-    filename: String,
-    description: String,
-    mime_type: String,
-    external_uri: Option<String>,
-    has_data: bool,
-    size_bytes: Option<i32>,
-    checksum: String,
-    created_by: String,
-    created_at: DateTime<Utc>,
-}
 
 pub async fn get_item(
     deps: &ToolDeps,
@@ -630,367 +628,29 @@ pub async fn get_item(
         ));
     }
 
-    let ctx = TxContext::read_only(
-        auth.user_id,
-        auth.actor.clone(),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = ro_ctx(deps, auth);
 
-    let (mut item, raw_files) = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                let row = match lookup {
-                    ItemLookup::ById {
-                        id,
-                        include_archived: false,
-                    } => {
-                        sqlx::query(
-                            "SELECT
-                               id, space, title,
-                               substring(body FROM ($2::integer + 1) FOR $3::integer) AS body,
-                               char_length(body)::integer AS body_total_chars,
-                               tags, external_key, starts_on, ends_on,
-                               version, NULL::timestamptz AS archived_at,
-                               created_by, updated_by, created_at, updated_at,
-                               context.my_item_access_name(id) AS my_access,
-                               pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS can_access_vault
-                             FROM context.active_items
-                             WHERE id = $1::uuid",
-                        )
-                        .bind(id)
-                        .bind(body_offset_i32)
-                        .bind(max_body_chars as i32)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                    }
-                    ItemLookup::ById {
-                        id,
-                        include_archived: true,
-                    } => {
-                        sqlx::query(
-                            "SELECT
-                               id, space, title,
-                               substring(body FROM ($2::integer + 1) FOR $3::integer) AS body,
-                               char_length(body)::integer AS body_total_chars,
-                               tags, external_key, starts_on, ends_on,
-                               version, archived_at,
-                               created_by, updated_by, created_at, updated_at,
-                               context.my_item_access_name(id) AS my_access,
-                               pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS can_access_vault
-                             FROM context.items
-                             WHERE id = $1::uuid",
-                        )
-                        .bind(id)
-                        .bind(body_offset_i32)
-                        .bind(max_body_chars as i32)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                    }
-                    ItemLookup::ByExternalKey {
-                        space,
-                        external_key,
-                    } => {
-                        sqlx::query(
-                            "SELECT
-                               id, space, title,
-                               substring(body FROM ($3::integer + 1) FOR $4::integer) AS body,
-                               char_length(body)::integer AS body_total_chars,
-                               tags, external_key, starts_on, ends_on,
-                               version, NULL::timestamptz AS archived_at,
-                               created_by, updated_by, created_at, updated_at,
-                               context.my_item_access_name(id) AS my_access,
-                               pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS can_access_vault
-                             FROM context.active_items
-                             WHERE space = $1 AND external_key = $2",
-                        )
-                        .bind(space)
-                        .bind(external_key)
-                        .bind(body_offset_i32)
-                        .bind(max_body_chars as i32)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                    }
-                }
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
-
-                let item_id: Uuid = row.get("id");
-                let latest_version: i32 = row.get("version");
-                let my_access: String = row
-                    .get::<Option<String>, _>("my_access")
-                    .unwrap_or_else(|| "read".to_string());
-                let can_access_vault: bool = row.get("can_access_vault");
-
-                let members: Vec<ItemMemberInfo> = sqlx::query(
-                    "SELECT u.username AS member, im.role, im.from_version
-                     FROM context.item_members im
-                     JOIN context.user_directory u ON u.id = im.user_id
-                     WHERE im.item_id = $1::uuid
-                     ORDER BY u.username",
-                )
-                .bind(item_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .into_iter()
-                .map(|r| ItemMemberInfo {
-                    member: r.get("member"),
-                    role: r.get("role"),
-                    from_version: r.get("from_version"),
-                })
-                .collect();
-
-                let circles: Vec<ItemCircleInfo> = sqlx::query(
-                    "SELECT circle, access, from_version
-                     FROM context.item_circles
-                     WHERE item_id = $1::uuid
-                     ORDER BY circle",
-                )
-                .bind(item_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .into_iter()
-                .map(|r| ItemCircleInfo {
-                    circle: r.get("circle"),
-                    access: r.get("access"),
-                    from_version: r.get("from_version"),
-                })
-                .collect();
-
-                let outgoing: Vec<ItemLinkEntry> = sqlx::query(
-                    "SELECT
-                       l.to_id AS item_id,
-                       i.title,
-                       i.space,
-                       i.external_key,
-                       (i.archived_at IS NOT NULL) AS archived,
-                       l.relation,
-                       l.note
-                     FROM context.item_links l
-                     JOIN context.items i ON i.id = l.to_id
-                     WHERE l.from_id = $1::uuid
-                     ORDER BY l.relation, i.title, l.to_id
-                     LIMIT 50",
-                )
-                .bind(item_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .into_iter()
-                .map(|r| ItemLinkEntry {
-                    item_id: r.get("item_id"),
-                    title: r.get("title"),
-                    space: r.get("space"),
-                    external_key: r.get("external_key"),
-                    archived: r.get("archived"),
-                    relation: r.get("relation"),
-                    note: r.get("note"),
-                })
-                .collect();
-
-                let incoming: Vec<ItemLinkEntry> = sqlx::query(
-                    "SELECT
-                       l.from_id AS item_id,
-                       i.title,
-                       i.space,
-                       i.external_key,
-                       (i.archived_at IS NOT NULL) AS archived,
-                       l.relation,
-                       l.note
-                     FROM context.item_links l
-                     JOIN context.items i ON i.id = l.from_id
-                     WHERE l.to_id = $1::uuid
-                     ORDER BY l.relation, i.title, l.from_id
-                     LIMIT 50",
-                )
-                .bind(item_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .into_iter()
-                .map(|r| ItemLinkEntry {
-                    item_id: r.get("item_id"),
-                    title: r.get("title"),
-                    space: r.get("space"),
-                    external_key: r.get("external_key"),
-                    archived: r.get("archived"),
-                    relation: r.get("relation"),
-                    note: r.get("note"),
-                })
-                .collect();
-
-                let links = if outgoing.is_empty() && incoming.is_empty() {
-                    None
-                } else {
-                    Some(ItemLinks { outgoing, incoming })
-                };
-
-                // Only query vault.* when current_user has USAGE on schema vault (avoids plan-time 42501).
-                let (raw_files, has_secret) = if can_access_vault {
-                    let files = sqlx::query(
-                        "SELECT id, item_id, filename, description, mime_type, external_uri,
-                                has_data, size_bytes, checksum, created_by, created_at
-                         FROM vault.active_files
-                         WHERE item_id = $1::uuid
-                         ORDER BY created_at DESC, id DESC
-                         LIMIT 50",
-                    )
-                    .bind(item_id)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                    .into_iter()
-                    .map(|r| RawFileRow {
-                        id: r.get("id"),
-                        item_id: r.get("item_id"),
-                        filename: r.get("filename"),
-                        description: r.get("description"),
-                        mime_type: r.get("mime_type"),
-                        external_uri: r.get("external_uri"),
-                        has_data: r.get("has_data"),
-                        size_bytes: r.get("size_bytes"),
-                        checksum: r.get("checksum"),
-                        created_by: r.get("created_by"),
-                        created_at: r.get("created_at"),
-                    })
-                    .collect();
-
-                    let has_sec: bool = sqlx::query_scalar(
-                        "SELECT EXISTS (SELECT 1 FROM vault.secrets WHERE item_id = $1::uuid)",
-                    )
-                    .bind(item_id)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    (files, Some(has_sec))
-                } else {
-                    (Vec::new(), None)
-                };
-
-                if let Some(req_ver) = requested_version {
-                    let ver_row = sqlx::query(
-                        "SELECT
-                           version, changed_at, changed_by, actor_app, change_reason, changed_fields,
-                           space, title,
-                           substring(COALESCE(body, '') FROM ($3::integer + 1) FOR $4::integer) AS body,
-                           char_length(COALESCE(body, ''))::integer AS body_total_chars,
-                           tags, starts_on, ends_on, archived_at
-                         FROM context.item_versions
-                         WHERE item_id = $1::uuid AND version = $2::integer
-                         ORDER BY changed_at DESC
-                         LIMIT 1",
-                    )
-                    .bind(item_id)
-                    .bind(req_ver)
-                    .bind(body_offset_i32)
-                    .bind(max_body_chars as i32)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                    .ok_or_else(|| {
-                        AppError::tool(
-                            McpErrorCode::NotFound,
-                            "Requested item version not found.",
-                        )
-                    })?;
-
-                    let body: String = ver_row.get("body");
-                    let body_total_chars: i32 = ver_row.get("body_total_chars");
-                    let returned_chars = body.chars().count() as u32;
-                    let end_pos = body_offset.saturating_add(returned_chars);
-                    let body_truncated = (end_pos as i64) < i64::from(body_total_chars);
-                    let next_body_offset = body_truncated.then_some(end_pos);
-                    let changed_at: DateTime<Utc> = ver_row.get("changed_at");
-                    let changed_by: String = ver_row.get("changed_by");
-
-                    let out = GetItemOutput {
-                        id: item_id,
-                        space: ver_row.get("space"),
-                        my_access,
-                        title: ver_row.get("title"),
-                        body,
-                        body_offset,
-                        body_total_chars,
-                        body_truncated,
-                        next_body_offset,
-                        tags: ver_row.get("tags"),
-                        external_key: row.get("external_key"),
-                        starts_on: ver_row.get("starts_on"),
-                        ends_on: ver_row.get("ends_on"),
-                        version: ver_row.get("version"),
-                        latest_version,
-                        is_historical: true,
-                        archived_at: ver_row.get("archived_at"),
-                        created_by: row.get("created_by"),
-                        updated_by: changed_by.clone(),
-                        created_at: row.get("created_at"),
-                        updated_at: changed_at,
-                        changed_at: Some(changed_at),
-                        changed_by: Some(changed_by),
-                        actor_app: ver_row.get("actor_app"),
-                        change_reason: ver_row.get("change_reason"),
-                        changed_fields: Some(ver_row.get("changed_fields")),
-                        files: Vec::new(),
-                        has_secret,
-                        members,
-                        circles,
-                        links,
-                    };
-                    return Ok((out, raw_files));
-                }
-
-                let body: String = row.get("body");
-                let body_total_chars: i32 = row.get("body_total_chars");
-                let returned_chars = body.chars().count() as u32;
-                let end_pos = body_offset.saturating_add(returned_chars);
-                let body_truncated = (end_pos as i64) < i64::from(body_total_chars);
-                let next_body_offset = body_truncated.then_some(end_pos);
-
-                let out = GetItemOutput {
-                    id: item_id,
-                    space: row.get("space"),
-                    my_access,
-                    title: row.get("title"),
-                    body,
-                    body_offset,
-                    body_total_chars,
-                    body_truncated,
-                    next_body_offset,
-                    tags: row.get("tags"),
-                    external_key: row.get("external_key"),
-                    starts_on: row.get("starts_on"),
-                    ends_on: row.get("ends_on"),
-                    version: latest_version,
-                    latest_version,
-                    is_historical: false,
-                    archived_at: row.get("archived_at"),
-                    created_by: row.get("created_by"),
-                    updated_by: row.get("updated_by"),
-                    created_at: row.get("created_at"),
-                    updated_at: row.get("updated_at"),
-                    changed_at: None,
-                    changed_by: None,
-                    actor_app: None,
-                    change_reason: None,
-                    changed_fields: None,
-                    files: Vec::new(),
-                    has_secret,
-                    members,
-                    circles,
-                    links,
-                };
-                Ok((out, raw_files))
-            })
-        })
-        .await?;
+    let rec = items_domain::get_item_detail(
+        &deps.pools,
+        &ctx,
+        GetItemParams {
+            lookup,
+            body_offset: body_offset_i32,
+            max_body_chars: max_body_chars as i32,
+            requested_version,
+            member_order: MemberOrder::UsernameAsc,
+            include_links: true,
+            links_limit: 50,
+            files_newest_first: true,
+            files_limit: 50,
+            include_secret_privileges: false,
+        },
+    )
+    .await?;
 
     // Resolve Tier-2 blob sizes from disk outside the DB transaction.
-    for rf in raw_files {
+    let mut files = Vec::with_capacity(rec.files.len());
+    for rf in rec.files {
         let storage = classify_file_storage(rf.has_data, rf.external_uri.as_deref());
         let size_bytes = resolve_file_size(
             deps.blobs.as_ref(),
@@ -998,7 +658,7 @@ pub async fn get_item(
             rf.external_uri.as_deref(),
         )
         .await;
-        item.files.push(FileLinkInfo {
+        files.push(FileLinkInfo {
             id: rf.id,
             item_id: rf.item_id,
             filename: rf.filename,
@@ -1013,12 +673,64 @@ pub async fn get_item(
         });
     }
 
-    json_success(&item)
-}
+    let returned_chars = rec.body.chars().count() as u32;
+    let end_pos = body_offset.saturating_add(returned_chars);
+    let body_truncated = (end_pos as i64) < i64::from(rec.body_total_chars);
+    let next_body_offset = body_truncated.then_some(end_pos);
 
-enum ItemLookup {
-    ById { id: Uuid, include_archived: bool },
-    ByExternalKey { space: String, external_key: String },
+    let map_link = |l: lifecontext_core::domain::items::ItemLinkDetailRow| ItemLinkEntry {
+        item_id: l.item_id,
+        title: l.title,
+        space: l.space,
+        external_key: l.external_key,
+        archived: l.archived_at.is_some(),
+        relation: l.relation,
+        note: l.note,
+    };
+    let outgoing: Vec<ItemLinkEntry> = rec.outgoing_links.into_iter().map(map_link).collect();
+    let incoming: Vec<ItemLinkEntry> = rec.incoming_links.into_iter().map(map_link).collect();
+    let links = if outgoing.is_empty() && incoming.is_empty() {
+        None
+    } else {
+        Some(ItemLinks { outgoing, incoming })
+    };
+
+    let my_access = access_level_str(rec.my_access_level).to_string();
+    let item = GetItemOutput {
+        id: rec.id,
+        space: rec.space,
+        my_access,
+        title: rec.title,
+        body: rec.body,
+        body_offset,
+        body_total_chars: rec.body_total_chars,
+        body_truncated,
+        next_body_offset,
+        tags: rec.tags,
+        external_key: rec.external_key,
+        starts_on: rec.starts_on,
+        ends_on: rec.ends_on,
+        version: rec.version,
+        latest_version: rec.latest_version,
+        is_historical: rec.is_historical,
+        archived_at: rec.archived_at,
+        created_by: rec.created_by,
+        updated_by: rec.updated_by,
+        created_at: rec.created_at,
+        updated_at: rec.updated_at,
+        changed_at: rec.changed_at,
+        changed_by: rec.changed_by,
+        actor_app: rec.actor_app,
+        change_reason: rec.change_reason,
+        changed_fields: rec.changed_fields,
+        files,
+        has_secret: rec.has_secret,
+        members: map_item_members_mcp(rec.members),
+        circles: map_item_circles_mcp(rec.circles),
+        links,
+    };
+
+    json_success(&item)
 }
 
 // ============================================================================
@@ -1061,12 +773,7 @@ pub async fn save_item(
         Some(raw) => Some(normalize_tags(raw, MAX_TAGS_COUNT)?),
     };
 
-    let ctx = TxContext::read_write(
-        auth.user_id,
-        auth.actor.clone(),
-        Some(reason),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = rw_ctx(deps, auth, reason);
 
     // Update mode (`id` provided)
     if let Some(id) = parse_opt_uuid(input.id.as_deref(), "id")? {
@@ -1475,12 +1182,10 @@ pub async fn manage_item(
 ) -> Result<CallToolResult, AppError> {
     match input.action {
         ManageItemAction::Archive => {
-            if input.target_space.is_some() || input.confirm_share_secret.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`target_space` and `confirm_share_secret` are only valid for `action: \"move_space\"`.",
-                ));
-            }
+            reject_if(
+                input.target_space.is_some() || input.confirm_share_secret.is_some(),
+                "`target_space` and `confirm_share_secret` are only valid for `action: \"move_space\"`.",
+            )?;
             archive_item(
                 deps,
                 auth,
@@ -1495,15 +1200,12 @@ pub async fn manage_item(
             .await
         }
         ManageItemAction::Restore => {
-            if input.ids.is_some()
-                || input.target_space.is_some()
-                || input.confirm_share_secret.is_some()
-            {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`ids`, `target_space`, and `confirm_share_secret` are not valid for `action: \"restore\"`.",
-                ));
-            }
+            reject_if(
+                input.ids.is_some()
+                    || input.target_space.is_some()
+                    || input.confirm_share_secret.is_some(),
+                "`ids`, `target_space`, and `confirm_share_secret` are not valid for `action: \"restore\"`.",
+            )?;
             restore_item(
                 deps,
                 auth,
@@ -1517,30 +1219,19 @@ pub async fn manage_item(
             .await
         }
         ManageItemAction::MoveSpace => {
-            if input.ids.is_some() || input.file_id.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`ids` and `file_id` are not valid for `action: \"move_space\"`.",
-                ));
-            }
-            let id = input.id.ok_or_else(|| {
-                AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`id` is required for `action: \"move_space\"`.",
-                )
-            })?;
-            let expected_version = input.expected_version.ok_or_else(|| {
-                AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`expected_version` is required for `action: \"move_space\"`.",
-                )
-            })?;
-            let target_space = input.target_space.ok_or_else(|| {
-                AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`target_space` is required for `action: \"move_space\"`.",
-                )
-            })?;
+            reject_if(
+                input.ids.is_some() || input.file_id.is_some(),
+                "`ids` and `file_id` are not valid for `action: \"move_space\"`.",
+            )?;
+            let id = require_field(input.id, "`id` is required for `action: \"move_space\"`.")?;
+            let expected_version = require_field(
+                input.expected_version,
+                "`expected_version` is required for `action: \"move_space\"`.",
+            )?;
+            let target_space = require_field(
+                input.target_space,
+                "`target_space` is required for `action: \"move_space\"`.",
+            )?;
             move_item_space(
                 deps,
                 auth,
@@ -1572,195 +1263,38 @@ async fn move_item_space(
     let reason = validate_reason(&input.reason)?;
     let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
     let item_id = parse_uuid(&input.id, "id")?;
-    let expected_version = input.expected_version;
 
-    let ctx = TxContext::read_write(
-        auth.user_id,
-        auth.actor.clone(),
-        Some(reason),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = rw_ctx(deps, auth, reason);
 
-    let out = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                // Q1: Check item visibility & owner access FIRST (plain SELECT avoids FOR UPDATE filtering read-only users).
-                let access_check = sqlx::query(
-                    "SELECT context.my_item_access(id) AS my_access
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
+    let moved = circles_domain::move_item_space(
+        &deps.pools,
+        &ctx,
+        MoveItemSpaceParams {
+            item_id,
+            target_space,
+            expected_version: Some(input.expected_version),
+            confirm_share_secret,
+            skip_secret_confirm_space: None,
+            include_acl: false,
+            include_move_summary: true,
+            member_order: MemberOrder::UsernameAsc,
+        },
+    )
+    .await
+    .map_err(|e| e.into_app_error("Call `get_item` to reload before retrying."))?;
 
-                let my_access: i16 = access_check.get("my_access");
-                if my_access < 3 {
-                    return Err(AppError::tool(
-                        McpErrorCode::OwnerAccessRequired,
-                        "Only a document owner can move an item to another space.",
-                    ));
-                }
-
-                // Q1b: Canonical lock order - lock target circle FOR SHARE (if it is a circle) BEFORE locking context.items FOR UPDATE
-                // (prevents AB-BA deadlock with circle_members delete triggers that lock circles -> items).
-                let _ = sqlx::query(
-                    "SELECT 1 FROM context.circles WHERE name = $1 FOR SHARE",
-                )
-                .bind(&target_space)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                // Q1c: Lock row FOR UPDATE & check current space, version, archive status, and vault USAGE
-                let row = sqlx::query(
-                    "SELECT
-                       space, title, version, archived_at, updated_at, updated_by,
-                       pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS can_access_vault
-                     FROM context.items
-                     WHERE id = $1::uuid
-                     FOR UPDATE",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
-
-                let from_space: String = row.get("space");
-                let title: String = row.get("title");
-                let current_version: i32 = row.get("version");
-                let archived_at: Option<DateTime<Utc>> = row.get("archived_at");
-                let updated_at: DateTime<Utc> = row.get("updated_at");
-                let updated_by: String = row.get("updated_by");
-                let can_access_vault: bool = row.get("can_access_vault");
-
-                if archived_at.is_some() {
-                    return Err(AppError::tool(
-                        McpErrorCode::ItemArchived,
-                        "Item is archived and cannot be moved.",
-                    ));
-                }
-                if current_version != expected_version {
-                    return Err(AppError::tool_with_details(
-                        McpErrorCode::VersionConflict,
-                        format!(
-                            "Item was modified concurrently (expected v{expected_version}, current v{current_version}). Call `get_item` to reload before retrying."
-                        ),
-                        json!({
-                            "expected_version": expected_version,
-                            "current_version": current_version,
-                            "updated_by": updated_by,
-                            "updated_at": updated_at,
-                        }),
-                    ));
-                }
-
-                // Short-circuit no-op if already in target space
-                if from_space == target_space {
-                    return Ok(MoveItemSpaceOutput {
-                        id: item_id,
-                        title,
-                        from_space,
-                        to_space: target_space,
-                        version: current_version,
-                        changed: false,
-                        audit_redaction: "none",
-                        attached_file_count: None,
-                        has_attached_secret: None,
-                        updated_at,
-                    });
-                }
-
-                // Pre-commit secret gate BEFORE modifying context.items!
-                let (has_secret, attached_file_count) = if can_access_vault {
-                    let has_sec: bool = sqlx::query_scalar(
-                        "SELECT EXISTS (SELECT 1 FROM vault.secrets WHERE item_id = $1::uuid)",
-                    )
-                    .bind(item_id)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    if has_sec && !confirm_share_secret {
-                        return Err(AppError::tool_with_details(
-                            McpErrorCode::SecretShareConfirmationRequired,
-                            format!(
-                                "This item has an attached `vault.secrets` entry. Moving it from `{from_space}` to `{target_space}` will immediately change RLS visibility of its secret for members of `{target_space}`. Confirm with the user and retry with `confirm_share_secret: true`."
-                            ),
-                            json!({
-                                "id": item_id,
-                                "from_space": from_space,
-                                "to_space": target_space,
-                                "has_secret": true,
-                            }),
-                        ));
-                    }
-
-                    let file_cnt: i32 = sqlx::query_scalar(
-                        "SELECT COUNT(*)::integer FROM vault.active_files WHERE item_id = $1::uuid",
-                    )
-                    .bind(item_id)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    (Some(has_sec), Some(file_cnt))
-                } else {
-                    (None, None)
-                };
-
-                // Q2: Perform move (RLS WITH CHECK validates membership in space_<target_space>)
-                let moved = sqlx::query(
-                    "UPDATE context.items
-                     SET space = $2
-                     WHERE id = $1::uuid
-                       AND version = $3::integer
-                       AND archived_at IS NULL
-                     RETURNING id, space, title, version, updated_at",
-                )
-                .bind(item_id)
-                .bind(&target_space)
-                .bind(expected_version)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let to_space: String = moved.get("space");
-                let to_is_circle: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM context.circles WHERE name = $1)",
-                )
-                .bind(&to_space)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let audit_redaction = if to_is_circle {
-                    "old_data_redacted"
-                } else {
-                    "new_data_redacted"
-                };
-
-                Ok(MoveItemSpaceOutput {
-                    id: moved.get("id"),
-                    title: moved.get("title"),
-                    from_space,
-                    to_space,
-                    version: moved.get("version"),
-                    changed: true,
-                    audit_redaction,
-                    attached_file_count,
-                    has_attached_secret: has_secret,
-                    updated_at: moved.get("updated_at"),
-                })
-            })
-        })
-        .await?;
-
-    json_success(&out)
+    json_success(&MoveItemSpaceOutput {
+        id: moved.item_id,
+        title: moved.title,
+        from_space: moved.from_space,
+        to_space: moved.to_space,
+        version: moved.version,
+        changed: moved.changed,
+        audit_redaction: moved.audit_redaction.unwrap_or("none"),
+        attached_file_count: moved.attached_file_count,
+        has_attached_secret: moved.has_attached_secret,
+        updated_at: moved.updated_at,
+    })
 }
 
 // ============================================================================
@@ -1774,12 +1308,7 @@ async fn archive_item(
 ) -> Result<CallToolResult, AppError> {
     let reason = validate_reason(&input.reason)?;
 
-    let ctx = TxContext::read_write(
-        auth.user_id,
-        auth.actor.clone(),
-        Some(reason),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = rw_ctx(deps, auth, reason);
 
     // Bulk item archive path (`ids` provided; mutually exclusive with `id`, `file_id`, `expected_version`)
     if let Some(raw_ids) = input.ids {
@@ -1802,123 +1331,13 @@ async fn archive_item(
         requested_ids.sort();
         requested_ids.dedup();
 
-        let out = deps
-            .pools
-            .with_user_tx(&ctx, move |tx| {
-                Box::pin(async move {
-                    // Plain SELECT first so non-owner / invisible rows stay indistinguishable (zero existence oracle).
-                    let rows = sqlx::query(
-                        "SELECT id, archived_at IS NOT NULL AS is_archived,
-                                context.my_item_access(id) AS my_access
-                         FROM context.items
-                         WHERE id = ANY($1::uuid[])
-                         ORDER BY id ASC",
-                    )
-                    .bind(&requested_ids)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let mut visible_by_id: HashMap<Uuid, (bool, i16)> =
-                        HashMap::with_capacity(rows.len());
-                    for r in rows {
-                        visible_by_id
-                            .insert(r.get("id"), (r.get("is_archived"), r.get("my_access")));
-                    }
-
-                    let mut owner_active_ids = Vec::new();
-                    let mut already_archived_ids = Vec::new();
-                    let mut skipped_ids = Vec::new();
-
-                    for &id in &requested_ids {
-                        match visible_by_id.get(&id) {
-                            Some(&(is_archived, 3)) => {
-                                if is_archived {
-                                    already_archived_ids.push(id);
-                                } else {
-                                    owner_active_ids.push(id);
-                                }
-                            }
-                            _ => skipped_ids.push(id),
-                        }
-                    }
-
-                    let mut archived_ids = Vec::new();
-                    if !owner_active_ids.is_empty() {
-                        // Lock and archive strictly in canonical `ORDER BY id ASC` order to prevent deadlocks.
-                        let updated_ids: Vec<Uuid> = sqlx::query_scalar(
-                            "WITH locked AS (
-                               SELECT id
-                               FROM context.items
-                               WHERE id = ANY($1::uuid[])
-                                 AND archived_at IS NULL
-                                 AND context.my_item_access(id) = 3
-                               ORDER BY id ASC
-                               FOR UPDATE
-                             )
-                             UPDATE context.items i
-                             SET archived_at = now()
-                             FROM locked
-                             WHERE i.id = locked.id
-                             RETURNING i.id",
-                        )
-                        .bind(&owner_active_ids)
-                        .fetch_all(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        let updated_set: HashSet<Uuid> = updated_ids.iter().copied().collect();
-                        archived_ids = updated_ids;
-
-                        // Re-classify any row missed due to a concurrent archive or ownership change.
-                        let missed: Vec<Uuid> = owner_active_ids
-                            .into_iter()
-                            .filter(|id| !updated_set.contains(id))
-                            .collect();
-                        if !missed.is_empty() {
-                            let recheck_rows = sqlx::query(
-                                "SELECT id, archived_at IS NOT NULL AS is_archived,
-                                        context.my_item_access(id) AS my_access
-                                 FROM context.items
-                                 WHERE id = ANY($1::uuid[])",
-                            )
-                            .bind(&missed)
-                            .fetch_all(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-
-                            let mut recheck_map: HashMap<Uuid, (bool, i16)> =
-                                HashMap::with_capacity(recheck_rows.len());
-                            for r in recheck_rows {
-                                recheck_map.insert(
-                                    r.get("id"),
-                                    (r.get("is_archived"), r.get("my_access")),
-                                );
-                            }
-                            for id in missed {
-                                match recheck_map.get(&id) {
-                                    Some(&(true, 3)) => already_archived_ids.push(id),
-                                    _ => skipped_ids.push(id),
-                                }
-                            }
-                        }
-                    }
-
-                    archived_ids.sort();
-                    already_archived_ids.sort();
-                    skipped_ids.sort();
-
-                    Ok(BulkArchiveOutput {
-                        outcome: "bulk_archived",
-                        archived_ids,
-                        already_archived_ids,
-                        skipped_ids,
-                    })
-                })
-            })
-            .await?;
-
-        return json_success(&out);
+        let res = items_domain::bulk_archive_items(&deps.pools, &ctx, requested_ids, true).await?;
+        return json_success(&BulkArchiveOutput {
+            outcome: "bulk_archived",
+            archived_ids: res.archived_ids,
+            already_archived_ids: res.already_archived_ids,
+            skipped_ids: res.skipped_ids,
+        });
     }
 
     // File archive path (`file_id` provided)
@@ -1935,18 +1354,11 @@ async fn archive_item(
             .pools
             .with_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
-                    let has_vault: bool = sqlx::query_scalar(
-                        "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
+                    require_vault_usage(
+                        tx,
+                        "Your account does not have vault access to archive files.",
                     )
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                    if !has_vault {
-                        return Err(AppError::tool(
-                            McpErrorCode::VaultAccessDenied,
-                            "Your account does not have vault access to archive files.",
-                        ));
-                    }
+                    .await?;
 
                     let updated = sqlx::query(
                         "UPDATE vault.files
@@ -2046,97 +1458,22 @@ async fn archive_item(
         ));
     }
 
-    let out = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                let updated = sqlx::query(
-                    "UPDATE context.items
-                     SET archived_at = now()
-                     WHERE id = $1::uuid
-                       AND version = $2::integer
-                       AND archived_at IS NULL
-                     RETURNING id, space, title, version, archived_at",
-                )
-                .bind(item_id)
-                .bind(expected_version)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                if let Some(row) = updated {
-                    return Ok(ArchiveItemOutput {
-                        target: "item",
-                        id: row.get("id"),
-                        item_id: None,
-                        space: Some(row.get("space")),
-                        title: Some(row.get("title")),
-                        filename: None,
-                        version: Some(row.get("version")),
-                        archived: true,
-                        changed: true,
-                        archived_at: row.get("archived_at"),
-                    });
-                }
-
-                let existing = sqlx::query(
-                    "SELECT id, space, title, version, archived_at, updated_at, updated_by,
-                            context.my_item_access(id) AS my_access
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                match existing {
-                    None => Err(AppError::tool(McpErrorCode::NotFound, "Item not found.")),
-                    Some(row) => {
-                        let my_access: i16 = row.get("my_access");
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                "Only a document owner can archive an item.",
-                            ));
-                        }
-                        let archived_at: Option<DateTime<Utc>> = row.get("archived_at");
-                        if let Some(ts) = archived_at {
-                            return Ok(ArchiveItemOutput {
-                                target: "item",
-                                id: row.get("id"),
-                                item_id: None,
-                                space: Some(row.get("space")),
-                                title: Some(row.get("title")),
-                                filename: None,
-                                version: Some(row.get("version")),
-                                archived: true,
-                                changed: false,
-                                archived_at: ts,
-                            });
-                        }
-                        let current_version: i32 = row.get("version");
-                        let updated_by: String = row.get("updated_by");
-                        let updated_at: DateTime<Utc> = row.get("updated_at");
-                        Err(AppError::tool_with_details(
-                            McpErrorCode::VersionConflict,
-                            format!(
-                                "Item was modified concurrently (expected v{expected_version}, current v{current_version}). Call `get_item` to reload before retrying."
-                            ),
-                            json!({
-                                "expected_version": expected_version,
-                                "current_version": current_version,
-                                "updated_by": updated_by,
-                                "updated_at": updated_at,
-                            }),
-                        ))
-                    }
-                }
-            })
-        })
-        .await?;
-
-    json_success(&out)
+    let res = items_domain::set_item_archived(&deps.pools, &ctx, item_id, expected_version, true)
+        .await
+        .map_err(|e| e.into_app_error("Call `get_item` to reload before retrying."))?;
+    let archived_at = res.archived_at.unwrap_or_else(Utc::now);
+    json_success(&ArchiveItemOutput {
+        target: "item",
+        id: res.id,
+        item_id: None,
+        space: Some(res.space),
+        title: Some(res.title),
+        filename: None,
+        version: Some(res.version),
+        archived: true,
+        changed: res.changed,
+        archived_at,
+    })
 }
 
 // ============================================================================
@@ -2152,12 +1489,7 @@ async fn restore_item(
     let opt_item_id = parse_opt_uuid(input.id.as_deref(), "id")?;
     let opt_file_id = parse_opt_uuid(input.file_id.as_deref(), "file_id")?;
 
-    let ctx = TxContext::read_write(
-        auth.user_id,
-        auth.actor.clone(),
-        Some(reason),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = rw_ctx(deps, auth, reason);
 
     match (opt_item_id, opt_file_id) {
         (Some(_), Some(_)) | (None, None) => Err(AppError::tool(
@@ -2176,18 +1508,11 @@ async fn restore_item(
                 .pools
                 .with_user_tx(&ctx, move |tx| {
                     Box::pin(async move {
-                        let has_vault: bool = sqlx::query_scalar(
-                            "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
+                        require_vault_usage(
+                            tx,
+                            "Your account does not have vault access to restore files.",
                         )
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                        if !has_vault {
-                            return Err(AppError::tool(
-                                McpErrorCode::VaultAccessDenied,
-                                "Your account does not have vault access to restore files.",
-                            ));
-                        }
+                        .await?;
 
                         let can_update: bool = sqlx::query_scalar(
                             "SELECT pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE')",
@@ -2250,32 +1575,12 @@ async fn restore_item(
                         }
 
                         // Lock parent item FOR SHARE (write access confirmed) to serialize against concurrent item archive.
-                        let locked_active: Option<bool> = sqlx::query_scalar(
-                            "SELECT archived_at IS NULL
-                             FROM context.items
-                             WHERE id = $1::uuid
-                             FOR SHARE",
+                        lock_active_item_for_share(
+                            tx,
+                            item_id,
+                            "Cannot restore a file while its parent item is archived; restore the item first.",
                         )
-                        .bind(item_id)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        match locked_active {
-                            Some(true) => {}
-                            Some(false) => {
-                                return Err(AppError::tool(
-                                    McpErrorCode::ItemArchived,
-                                    "Cannot restore a file while its parent item is archived; restore the item first.",
-                                ));
-                            }
-                            None => {
-                                return Err(AppError::tool(
-                                    McpErrorCode::WriteAccessDenied,
-                                    "Write access to this item is no longer available.",
-                                ));
-                            }
-                        }
+                        .await?;
 
                         let updated = sqlx::query(
                             "UPDATE vault.files
@@ -2333,149 +1638,30 @@ async fn restore_item(
                 ));
             }
 
-            let out = deps
-                .pools
-                .with_user_tx(&ctx, move |tx| {
-                    Box::pin(async move {
-                        let existing = sqlx::query(
-                            "SELECT id, space, title, version, archived_at, updated_at, updated_by,
-                                    context.my_item_access(id) AS my_access
-                             FROM context.items
-                             WHERE id = $1::uuid",
-                        )
-                        .bind(item_id)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
-
-                        let my_access: i16 = existing.get("my_access");
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                "Only a document owner can restore an item.",
-                            ));
-                        }
-
-                        let archived_at: Option<DateTime<Utc>> = existing.get("archived_at");
-                        if archived_at.is_none() {
-                            return Ok(RestoreItemOutput {
-                                target: "item",
-                                id: existing.get("id"),
-                                item_id: None,
-                                space: Some(existing.get("space")),
-                                title: Some(existing.get("title")),
-                                filename: None,
-                                version: Some(existing.get("version")),
-                                archived: false,
-                                changed: false,
-                            });
-                        }
-
-                        let current_version: i32 = existing.get("version");
-                        if current_version != expected_version {
-                            let updated_by: String = existing.get("updated_by");
-                            let updated_at: DateTime<Utc> = existing.get("updated_at");
-                            return Err(AppError::tool_with_details(
-                                McpErrorCode::VersionConflict,
-                                format!(
-                                    "Item was modified concurrently (expected v{expected_version}, current v{current_version}). Call `get_item(include_archived=true)` to reload before retrying."
-                                ),
-                                json!({
-                                    "expected_version": expected_version,
-                                    "current_version": current_version,
-                                    "updated_by": updated_by,
-                                    "updated_at": updated_at,
-                                }),
-                            ));
-                        }
-
-                        let updated = sqlx::query(
-                            "UPDATE context.items
-                             SET archived_at = NULL
-                             WHERE id = $1::uuid
-                               AND version = $2::integer
-                               AND archived_at IS NOT NULL
-                             RETURNING id, space, title, version",
-                        )
-                        .bind(item_id)
-                        .bind(expected_version)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        if let Some(row) = updated {
-                            return Ok(RestoreItemOutput {
-                                target: "item",
-                                id: row.get("id"),
-                                item_id: None,
-                                space: Some(row.get("space")),
-                                title: Some(row.get("title")),
-                                filename: None,
-                                version: Some(row.get("version")),
-                                archived: false,
-                                changed: true,
-                            });
-                        }
-
-                        // Diagnostic re-check on concurrent modification
-                        let recheck = sqlx::query(
-                            "SELECT id, space, title, version, archived_at, updated_at, updated_by,
-                                    context.my_item_access(id) AS my_access
-                             FROM context.items
-                             WHERE id = $1::uuid",
-                        )
-                        .bind(item_id)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        match recheck {
-                            None => Err(AppError::tool(McpErrorCode::NotFound, "Item not found.")),
-                            Some(row) => {
-                                let acc: i16 = row.get("my_access");
-                                if acc < 3 {
-                                    return Err(AppError::tool(
-                                        McpErrorCode::OwnerAccessRequired,
-                                        "Only a document owner can restore an item.",
-                                    ));
-                                }
-                                let arch: Option<DateTime<Utc>> = row.get("archived_at");
-                                if arch.is_none() {
-                                    return Ok(RestoreItemOutput {
-                                        target: "item",
-                                        id: row.get("id"),
-                                        item_id: None,
-                                        space: Some(row.get("space")),
-                                        title: Some(row.get("title")),
-                                        filename: None,
-                                        version: Some(row.get("version")),
-                                        archived: false,
-                                        changed: false,
-                                    });
-                                }
-                                let cur_ver: i32 = row.get("version");
-                                let upd_by: String = row.get("updated_by");
-                                let upd_at: DateTime<Utc> = row.get("updated_at");
-                                Err(AppError::tool_with_details(
-                                    McpErrorCode::VersionConflict,
-                                    format!(
-                                        "Item was modified concurrently (expected v{expected_version}, current v{cur_ver}). Call `get_item(include_archived=true)` to reload before retrying."
-                                    ),
-                                    json!({
-                                        "expected_version": expected_version,
-                                        "current_version": cur_ver,
-                                        "updated_by": upd_by,
-                                        "updated_at": upd_at,
-                                    }),
-                                ))
-                            }
-                        }
-                    })
-                })
-                .await?;
-
-            json_success(&out)
+            let res = items_domain::set_item_archived(
+                &deps.pools,
+                &ctx,
+                item_id,
+                expected_version,
+                false,
+            )
+            .await
+            .map_err(|e| {
+                e.into_app_error(
+                    "Call `get_item(include_archived=true)` to reload before retrying.",
+                )
+            })?;
+            json_success(&RestoreItemOutput {
+                target: "item",
+                id: res.id,
+                item_id: None,
+                space: Some(res.space),
+                title: Some(res.title),
+                filename: None,
+                version: Some(res.version),
+                archived: false,
+                changed: res.changed,
+            })
         }
     }
 }
@@ -2483,13 +1669,6 @@ async fn restore_item(
 // ============================================================================
 // 7. get_file
 // ============================================================================
-
-struct FileQueryMeta {
-    raw: RawFileRow,
-    space: String,
-    item_title: String,
-    item_archived: bool,
-}
 
 pub async fn get_file(
     deps: &ToolDeps,
@@ -2499,63 +1678,19 @@ pub async fn get_file(
     let file_id = parse_uuid(&input.file_id, "file_id")?;
     let want_inline = input.inline_image.unwrap_or(false);
 
-    let ctx = TxContext::read_only(
-        auth.user_id,
-        auth.actor.clone(),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = ro_ctx(deps, auth);
 
     let meta = deps
         .pools
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
-                let has_vault: bool = sqlx::query_scalar(
-                    "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
+                load_active_file_meta(
+                    tx,
+                    file_id,
+                    Some("Your account does not have vault access to read files."),
                 )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                if !has_vault {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account does not have vault access to read files.",
-                    ));
-                }
-
-                let row = sqlx::query(
-                    "SELECT
-                       f.id, f.item_id, i.space, i.title AS item_title,
-                       (i.archived_at IS NOT NULL) AS item_archived,
-                       f.filename, f.description, f.mime_type, f.external_uri,
-                       f.has_data, f.size_bytes, f.checksum, f.created_by, f.created_at
-                     FROM vault.active_files f
-                     JOIN context.items i ON i.id = f.item_id
-                     WHERE f.id = $1::uuid",
-                )
-                .bind(file_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "File not found."))?;
-
-                Ok(FileQueryMeta {
-                    raw: RawFileRow {
-                        id: row.get("id"),
-                        item_id: row.get("item_id"),
-                        filename: row.get("filename"),
-                        description: row.get("description"),
-                        mime_type: row.get("mime_type"),
-                        external_uri: row.get("external_uri"),
-                        has_data: row.get("has_data"),
-                        size_bytes: row.get("size_bytes"),
-                        checksum: row.get("checksum"),
-                        created_by: row.get("created_by"),
-                        created_at: row.get("created_at"),
-                    },
-                    space: row.get("space"),
-                    item_title: row.get("item_title"),
-                    item_archived: row.get("item_archived"),
-                })
+                .await?
+                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "File not found."))
             })
         })
         .await?;
@@ -2719,11 +1854,7 @@ pub async fn create_upload_link(
     let item_id = parse_uuid(&input.item_id, "item_id")?;
     let replace_file_id = parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
 
-    let ctx = TxContext::read_only(
-        auth.user_id,
-        auth.actor.clone(),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = ro_ctx(deps, auth);
 
     let (space, item_title, replacing_file) = deps
         .pools
@@ -2929,11 +2060,6 @@ pub async fn upload_file(
 // 9. get_secret
 // ============================================================================
 
-enum SecretLookup {
-    ById(Uuid),
-    ByExternalKey { space: String, external_key: String },
-}
-
 pub async fn get_secret(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -2981,181 +2107,27 @@ pub async fn get_secret(
         raw_reason
     };
 
-    let ctx = TxContext::read_write(
-        auth.user_id,
-        auth.actor.clone(),
-        Some(reason),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = rw_ctx(deps, auth, reason);
 
-    let output = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                // Q1: Check schema USAGE first (never call has_table_privilege before USAGE!).
-                let has_vault_usage: bool = sqlx::query_scalar(
-                    "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                if !has_vault_usage {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account does not have vault access.",
-                    ));
-                }
+    let revealed =
+        secrets_domain::reveal_secret(&deps.pools, &ctx, lookup, requested_version, true).await?;
 
-                // Q2: Verify SELECT privilege on vault.secrets (and vault.secret_versions).
-                let priv_row = sqlx::query(
-                    "SELECT
-                       pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT') AS can_select_secrets,
-                       pg_catalog.has_table_privilege(current_user, 'vault.secret_versions', 'SELECT') AS can_select_versions",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                let can_select_secrets: bool = priv_row.get("can_select_secrets");
-                let can_select_versions: bool = priv_row.get("can_select_versions");
-                if !can_select_secrets || (requested_version.is_some() && !can_select_versions) {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account lacks `vault.secrets` read privilege.",
-                    ));
-                }
-
-                // Q3: Fetch current secret joined with context.items (native space_<name> RLS enforced).
-                let row = match lookup {
-                    SecretLookup::ById(id) => {
-                        sqlx::query(
-                            "SELECT i.id, i.space, i.title, i.ends_on,
-                                    s.version, s.data, s.updated_at, s.updated_by
-                             FROM context.items i
-                             JOIN vault.secrets s ON s.item_id = i.id
-                             WHERE i.id = $1::uuid",
-                        )
-                        .bind(id)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                    }
-                    SecretLookup::ByExternalKey {
-                        space,
-                        external_key,
-                    } => {
-                        sqlx::query(
-                            "SELECT i.id, i.space, i.title, i.ends_on,
-                                    s.version, s.data, s.updated_at, s.updated_by
-                             FROM context.items i
-                             JOIN vault.secrets s ON s.item_id = i.id
-                             WHERE i.space = $1 AND i.external_key = $2 AND i.archived_at IS NULL",
-                        )
-                        .bind(space)
-                        .bind(external_key)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                    }
-                }
-                .ok_or_else(|| {
-                    AppError::tool(McpErrorCode::NotFound, "Secret not found for this item.")
-                })?;
-
-                let item_id: Uuid = row.get("id");
-                let latest_version: i32 = row.get("version");
-                let versions_available: Vec<i32> = if can_select_versions {
-                    sqlx::query_scalar(
-                        "SELECT version
-                         FROM vault.secret_versions
-                         WHERE item_id = $1::uuid
-                         ORDER BY version ASC",
-                    )
-                    .bind(item_id)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                } else {
-                    Vec::new()
-                };
-
-                let out = if let Some(req_ver) = requested_version {
-                    let ver_row = sqlx::query(
-                        "SELECT version, space, data, changed_at, changed_by, actor_app, change_reason, changed_fields
-                         FROM vault.secret_versions
-                         WHERE item_id = $1::uuid AND version = $2::integer",
-                    )
-                    .bind(item_id)
-                    .bind(req_ver)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                    .ok_or_else(|| {
-                        AppError::tool(
-                            McpErrorCode::NotFound,
-                            "Requested secret version not found.",
-                        )
-                    })?;
-
-                    GetSecretOutput {
-                        item_id,
-                        space: ver_row.get("space"),
-                        title: row.get("title"),
-                        ends_on: row.get("ends_on"),
-                        version: ver_row.get("version"),
-                        latest_version,
-                        versions_available,
-                        is_historical: true,
-                        secret: ver_row.get("data"),
-                        updated_at: ver_row.get("changed_at"),
-                        updated_by: ver_row.get("changed_by"),
-                        actor_app: ver_row.get("actor_app"),
-                        change_reason: ver_row.get("change_reason"),
-                        changed_fields: Some(ver_row.get("changed_fields")),
-                    }
-                } else {
-                    GetSecretOutput {
-                        item_id,
-                        space: row.get("space"),
-                        title: row.get("title"),
-                        ends_on: row.get("ends_on"),
-                        version: latest_version,
-                        latest_version,
-                        versions_available,
-                        is_historical: false,
-                        secret: row.get("data"),
-                        updated_at: row.get("updated_at"),
-                        updated_by: row.get("updated_by"),
-                        actor_app: None,
-                        change_reason: None,
-                        changed_fields: None,
-                    }
-                };
-
-                // Q4: Fail-closed atomic read audit inside the exact same transaction (key names ONLY!).
-                let mut audit_keys: Vec<String> = out
-                    .secret
-                    .as_object()
-                    .map(|m| m.keys().cloned().collect())
-                    .unwrap_or_default();
-                audit_keys.sort();
-
-                sqlx::query(
-                    "SELECT vault.log_secret_read($1::uuid, $2::integer, $3::text, $4::text[])",
-                )
-                .bind(out.item_id)
-                .bind(out.version)
-                .bind(&out.space)
-                .bind(&audit_keys)
-                .execute(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                Ok(out)
-            })
-        })
-        .await?;
-
-    json_success(&output)
+    json_success(&GetSecretOutput {
+        item_id: revealed.item_id,
+        space: revealed.space,
+        title: revealed.title,
+        ends_on: revealed.ends_on,
+        version: revealed.version,
+        latest_version: revealed.latest_version,
+        versions_available: revealed.versions_available,
+        is_historical: revealed.is_historical,
+        secret: revealed.data,
+        updated_at: revealed.updated_at,
+        updated_by: revealed.updated_by,
+        actor_app: revealed.actor_app,
+        change_reason: revealed.change_reason,
+        changed_fields: revealed.changed_fields,
+    })
 }
 
 // ============================================================================
@@ -3210,199 +2182,30 @@ pub async fn set_secret(
     }
     let merge = input.merge.unwrap_or(true);
 
-    let ctx = TxContext::read_write(
-        auth.user_id,
-        auth.actor.clone(),
-        Some(reason),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = rw_ctx(deps, auth, reason);
 
-    let output = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                // Q1: Check schema USAGE first.
-                let has_vault_usage: bool = sqlx::query_scalar(
-                    "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                if !has_vault_usage {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account does not have vault access.",
-                    ));
-                }
+    let saved = secrets_domain::upsert_secret(
+        &deps.pools,
+        &ctx,
+        UpsertSecretParams {
+            item_id,
+            secret_value,
+            merge,
+            expected_version,
+        },
+    )
+    .await?;
 
-                // Q2: Check SELECT + INSERT + UPDATE privileges on vault.secrets.
-                let priv_row = sqlx::query(
-                    "SELECT
-                       pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT') AS can_select,
-                       pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'INSERT') AS can_insert,
-                       pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'UPDATE') AS can_update",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                let can_select: bool = priv_row.get("can_select");
-                let can_insert: bool = priv_row.get("can_insert");
-                let can_update: bool = priv_row.get("can_update");
-                if !can_select || !can_insert || !can_update {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account lacks required `vault.secrets` write privileges.",
-                    ));
-                }
-
-                // Q3a: Plain SELECT first (FOR SHARE evaluates UPDATE RLS `my_item_access >= 2` and would
-                // hide the row from read-only callers as NOT_FOUND instead of WRITE_ACCESS_DENIED).
-                let item_row = sqlx::query(
-                    "SELECT
-                       archived_at IS NOT NULL AS is_archived,
-                       context.my_item_access(id) AS my_access
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                match item_row {
-                    None => {
-                        return Err(AppError::tool(McpErrorCode::NotFound, "Item not found."));
-                    }
-                    Some(row) => {
-                        let my_access: i16 = row.get("my_access");
-                        if my_access < 2 {
-                            return Err(AppError::tool(
-                                McpErrorCode::WriteAccessDenied,
-                                "You only have read access to this item and cannot modify its vault secret.",
-                            ));
-                        }
-                        let is_archived: bool = row.get("is_archived");
-                        if is_archived {
-                            return Err(AppError::tool(
-                                McpErrorCode::ItemArchived,
-                                "Cannot set secrets on an archived item.",
-                            ));
-                        }
-                    }
-                }
-
-                // Q3b: Now that write access is confirmed, lock parent item FOR SHARE against concurrent archive/space move.
-                let locked_active: Option<bool> = sqlx::query_scalar(
-                    "SELECT archived_at IS NULL
-                     FROM context.items
-                     WHERE id = $1::uuid
-                     FOR SHARE",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                match locked_active {
-                    Some(true) => {}
-                    Some(false) => {
-                        return Err(AppError::tool(
-                            McpErrorCode::ItemArchived,
-                            "Cannot set secrets on an archived item.",
-                        ));
-                    }
-                    None => {
-                        return Err(AppError::tool(
-                            McpErrorCode::WriteAccessDenied,
-                            "Write access to this item is no longer available.",
-                        ));
-                    }
-                }
-
-                // Q4: Lock existing secret row (if any) and enforce optional optimistic lock.
-                let existing_version: Option<i32> = sqlx::query_scalar(
-                    "SELECT version
-                     FROM vault.secrets
-                     WHERE item_id = $1::uuid
-                     FOR UPDATE",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                if let Some(expected) = expected_version {
-                    match existing_version {
-                        Some(current) if current == expected => {}
-                        Some(current) => {
-                            return Err(AppError::tool_with_details(
-                                McpErrorCode::VersionConflict,
-                                format!(
-                                    "Secret version conflict: expected version {expected}, current version is {current}."
-                                ),
-                                json!({
-                                    "expected_version": expected,
-                                    "current_version": current,
-                                }),
-                            ));
-                        }
-                        None => {
-                            return Err(AppError::tool_with_details(
-                                McpErrorCode::VersionConflict,
-                                format!(
-                                    "Secret version conflict: expected version {expected}, but no secret exists yet (current version is 0)."
-                                ),
-                                json!({
-                                    "expected_version": expected,
-                                    "current_version": 0,
-                                }),
-                            ));
-                        }
-                    }
-                }
-
-                // Q5: Upsert vault.secrets (merge or replace); trigger snapshots vault.secret_versions
-                // and logs key names ONLY in context.audit_log.
-                let row = sqlx::query(
-                    "INSERT INTO vault.secrets (item_id, data)
-                     VALUES ($1::uuid, $2::jsonb)
-                     ON CONFLICT (item_id) DO UPDATE
-                       SET data = CASE WHEN $3 THEN vault.secrets.data || EXCLUDED.data ELSE EXCLUDED.data END
-                     RETURNING
-                       version,
-                       updated_at,
-                       updated_by,
-                       ARRAY(SELECT k FROM jsonb_object_keys(data) AS k ORDER BY k) AS keys",
-                )
-                .bind(item_id)
-                .bind(secret_value)
-                .bind(merge)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let new_version: i32 = row.get("version");
-                let (outcome, changed) = match existing_version {
-                    None => ("created", true),
-                    Some(prev) if new_version > prev => ("updated", true),
-                    Some(_) => ("unchanged", false),
-                };
-
-                Ok(SetSecretOutput {
-                    item_id,
-                    version: new_version,
-                    outcome,
-                    changed,
-                    keys: row.get("keys"),
-                    merge,
-                    updated_at: row.get("updated_at"),
-                    updated_by: row.get("updated_by"),
-                })
-            })
-        })
-        .await?;
-
-    json_success(&output)
+    json_success(&SetSecretOutput {
+        item_id: saved.item_id,
+        version: saved.version,
+        outcome: saved.outcome,
+        changed: saved.changed,
+        keys: saved.keys,
+        merge: saved.merge,
+        updated_at: saved.updated_at,
+        updated_by: saved.updated_by,
+    })
 }
 
 // ============================================================================
@@ -4690,31 +3493,6 @@ pub async fn manage_source(
 // 14. manage_circle
 // ============================================================================
 
-async fn load_circle_members(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    circle: &str,
-) -> Result<Vec<CircleMemberSummary>, AppError> {
-    let rows = sqlx::query(
-        "SELECT u.username AS member, cm.role
-         FROM context.circle_members cm
-         JOIN context.user_directory u ON u.id = cm.user_id
-         WHERE cm.circle = $1
-         ORDER BY u.username",
-    )
-    .bind(circle)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-
-    Ok(rows
-        .into_iter()
-        .map(|r| CircleMemberSummary {
-            member: r.get("member"),
-            role: r.get("role"),
-        })
-        .collect())
-}
-
 pub async fn manage_circle(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -4725,108 +3503,47 @@ pub async fn manage_circle(
     let caller_role = auth.db_role.as_str().to_string();
 
     if action == ManageCircleAction::List {
-        if input.circle.is_some()
-            || input.description.is_some()
-            || input.auto_co_own.is_some()
-            || input.member.is_some()
-            || input.role.is_some()
-        {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
-                "Only `include_archived` (optional) is valid for `action: \"list\"`.",
-            ));
-        }
+        reject_if(
+            input.circle.is_some()
+                || input.description.is_some()
+                || input.auto_co_own.is_some()
+                || input.member.is_some()
+                || input.role.is_some(),
+            "Only `include_archived` (optional) is valid for `action: \"list\"`.",
+        )?;
         let _ = validate_opt_reason(input.reason.as_deref())?;
         let include_archived = input.include_archived.unwrap_or(true);
+        let known_users = circles_domain::list_known_users(&deps.pools).await?;
+        let ro = ro_ctx(deps, auth);
 
-        let known_users: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT username
-             FROM mcp.users_ro
-             WHERE enabled = TRUE
-             ORDER BY username ASC",
+        let circles: Vec<CircleSummary> = circles_domain::list_circles(
+            &deps.pools,
+            &ro,
+            caller_user_id,
+            include_archived,
+            false,
+            MemberOrder::UsernameAsc,
         )
-        .fetch_all(deps.pools.main_pool())
-        .await
-        .map_err(AppError::from_sqlx)?;
-
-        let ro_ctx = TxContext::read_only(
-            auth.user_id,
-            auth.actor.clone(),
-            deps.pools.default_statement_timeout_ms(),
-        );
-
-        let circles = deps
-            .pools
-            .with_user_tx(&ro_ctx, move |tx| {
-                Box::pin(async move {
-                    let circle_rows = sqlx::query(
-                        "SELECT
-                           c.name AS circle,
-                           c.description,
-                           c.auto_co_own,
-                           c.archived_at,
-                           cm.role AS my_role,
-                           (SELECT COUNT(*)::bigint FROM context.circle_members m WHERE m.circle = c.name) AS member_count,
-                           (SELECT COUNT(*)::bigint
-                            FROM context.item_circles ic
-                            JOIN context.items i ON i.id = ic.item_id
-                            WHERE ic.circle = c.name AND i.archived_at IS NULL) AS item_count
-                         FROM context.circles c
-                         JOIN context.circle_members cm
-                           ON cm.circle = c.name AND cm.user_id = context.acting_user_id()
-                         WHERE ($1::boolean OR c.archived_at IS NULL)
-                         ORDER BY (c.archived_at IS NOT NULL) ASC, c.name ASC",
-                    )
-                    .bind(include_archived)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let member_rows = sqlx::query(
-                        "SELECT cm.circle, u.username AS member, cm.role
-                         FROM context.circle_members cm
-                         JOIN context.user_directory u ON u.id = cm.user_id
-                         ORDER BY cm.circle, u.username",
-                    )
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let mut members_by_circle: HashMap<String, Vec<CircleMemberSummary>> =
-                        HashMap::new();
-                    for mr in member_rows {
-                        let circle_name: String = mr.get("circle");
-                        members_by_circle
-                            .entry(circle_name)
-                            .or_default()
-                            .push(CircleMemberSummary {
-                                member: mr.get("member"),
-                                role: mr.get("role"),
-                            });
-                    }
-
-                    let circles: Vec<CircleSummary> = circle_rows
-                        .into_iter()
-                        .map(|r| {
-                            let name: String = r.get("circle");
-                            let members = members_by_circle.remove(&name).unwrap_or_default();
-                            CircleSummary {
-                                name,
-                                description: r.get("description"),
-                                my_role: r.get("my_role"),
-                                auto_co_own: r.get("auto_co_own"),
-                                member_count: r.get("member_count"),
-                                item_count: r.get("item_count"),
-                                members,
-                                archived_at: r.get("archived_at"),
-                            }
-                        })
-                        .collect();
-
-                    Ok(circles)
+        .await?
+        .into_iter()
+        .map(|c| CircleSummary {
+            name: c.name,
+            description: c.description,
+            my_role: c.my_role.unwrap_or_default(),
+            auto_co_own: c.auto_co_own,
+            member_count: c.member_count,
+            item_count: c.item_count.unwrap_or(0),
+            members: c
+                .members
+                .into_iter()
+                .map(|m| CircleMemberSummary {
+                    member: m.member,
+                    role: m.role,
                 })
-            })
-            .await?;
+                .collect(),
+            archived_at: c.archived_at,
+        })
+        .collect();
 
         return json_success(&ManageCircleListOutput {
             action: action.as_str(),
@@ -4835,751 +3552,191 @@ pub async fn manage_circle(
         });
     }
 
-    if input.include_archived.is_some() {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "`include_archived` is only valid for `action: \"list\"`.",
-        ));
-    }
-
-    let raw_circle = input.circle.as_deref().ok_or_else(|| {
-        AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!(
-                "`circle` is required for `action: \"{}\"`.",
-                action.as_str()
-            ),
-        )
-    })?;
-    let circle = normalize_space(raw_circle)?;
-
-    let raw_reason = input.reason.as_deref().ok_or_else(|| {
-        AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!(
-                "`reason` is required for `action: \"{}\"`.",
-                action.as_str()
-            ),
-        )
-    })?;
-    let reason = validate_reason(raw_reason)?;
-
+    reject_if(
+        input.include_archived.is_some(),
+        "`include_archived` is only valid for `action: \"list\"`.",
+    )?;
+    let act = action.as_str();
+    let circle = normalize_space(require_field(
+        input.circle.as_deref(),
+        format!("`circle` is required for `action: \"{act}\"`."),
+    )?)?;
+    let reason = validate_reason(require_field(
+        input.reason.as_deref(),
+        format!("`reason` is required for `action: \"{act}\"`."),
+    )?)?;
     let description = match input.description {
         None => None,
         Some(raw) => {
             let trimmed = raw.trim().to_string();
-            if trimmed.chars().count() > MAX_DESCRIPTION_CHARS {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    format!(
-                        "`description` exceeds maximum length of {MAX_DESCRIPTION_CHARS} characters."
-                    ),
-                ));
-            }
+            reject_if(
+                trimmed.chars().count() > MAX_DESCRIPTION_CHARS,
+                format!(
+                    "`description` exceeds maximum length of {MAX_DESCRIPTION_CHARS} characters."
+                ),
+            )?;
             Some(trimmed)
         }
     };
     let auto_co_own = input.auto_co_own;
     let role = input.role;
-    let target_member = match input.member.as_deref() {
-        None => None,
-        Some(raw) => Some(normalize_member_role(raw, "member")?),
-    };
+    let target_member = input
+        .member
+        .as_deref()
+        .map(|raw| normalize_member_role(raw, "member"))
+        .transpose()?;
+    let ctx = rw_ctx(deps, auth, reason);
 
-    match action {
+    let output = match action {
         ManageCircleAction::List => {
             return Err(AppError::Internal(anyhow::anyhow!(
                 "ManageCircleAction::List handled above"
             )));
         }
         ManageCircleAction::Create => {
-            if target_member.is_some() || role.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`member` and `role` are not valid for `action: \"create\"`.",
-                ));
-            }
+            reject_if(
+                target_member.is_some() || role.is_some(),
+                "`member` and `role` are not valid for `action: \"create\"`.",
+            )?;
+            let detail = circles_domain::create_circle(
+                &deps.pools,
+                &ctx,
+                caller_user_id,
+                circle,
+                description.unwrap_or_default(),
+                auto_co_own.unwrap_or(false),
+                MCP_CIRCLE_DETAIL,
+            )
+            .await?;
+            circle_detail_to_output(detail, act, None)
         }
         ManageCircleAction::Update => {
-            if target_member.is_some() || role.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`member` and `role` are not valid for `action: \"update\"`.",
-                ));
-            }
-            if description.is_none() && auto_co_own.is_none() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "Provide `description` and/or `auto_co_own` for `action: \"update\"`.",
-                ));
-            }
+            reject_if(
+                target_member.is_some() || role.is_some(),
+                "`member` and `role` are not valid for `action: \"update\"`.",
+            )?;
+            reject_if(
+                description.is_none() && auto_co_own.is_none(),
+                "Provide `description` and/or `auto_co_own` for `action: \"update\"`.",
+            )?;
+            let detail = circles_domain::update_circle(
+                &deps.pools,
+                &ctx,
+                caller_user_id,
+                circle,
+                description,
+                auto_co_own,
+                McpErrorCode::InvalidInput,
+                MCP_CIRCLE_DETAIL,
+            )
+            .await?;
+            circle_detail_to_output(detail, act, None)
         }
-        ManageCircleAction::Archive | ManageCircleAction::Restore | ManageCircleAction::Leave => {
-            if description.is_some()
-                || auto_co_own.is_some()
-                || target_member.is_some()
-                || role.is_some()
-            {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    format!(
-                        "`description`, `auto_co_own`, `member`, and `role` are not valid for `action: \"{}\"`.",
-                        action.as_str()
-                    ),
-                ));
-            }
+        ManageCircleAction::Archive | ManageCircleAction::Restore => {
+            reject_if(
+                description.is_some()
+                    || auto_co_own.is_some()
+                    || target_member.is_some()
+                    || role.is_some(),
+                format!(
+                    "`description`, `auto_co_own`, `member`, and `role` are not valid for `action: \"{act}\"`."
+                ),
+            )?;
+            let detail = circles_domain::set_circle_archived(
+                &deps.pools,
+                &ctx,
+                caller_user_id,
+                circle,
+                action == ManageCircleAction::Archive,
+                MCP_CIRCLE_DETAIL,
+            )
+            .await?;
+            circle_detail_to_output(detail, act, None)
         }
         ManageCircleAction::Invite | ManageCircleAction::SetRole => {
-            if description.is_some() || auto_co_own.is_some() {
-                return Err(AppError::tool(
+            reject_if(
+                description.is_some() || auto_co_own.is_some(),
+                format!("`description` and `auto_co_own` are not valid for `action: \"{act}\"`."),
+            )?;
+            let (Some(member), Some(new_role)) = (target_member, role) else {
+                return Err(invalid_input(format!(
+                    "`member` and `role` are required for `action: \"{act}\"`."
+                )));
+            };
+            let detail = if action == ManageCircleAction::Invite {
+                circles_domain::invite_circle_member(
+                    &deps.pools,
+                    &ctx,
+                    caller_user_id,
+                    circle,
+                    member,
+                    new_role.as_str(),
                     McpErrorCode::InvalidInput,
-                    format!(
-                        "`description` and `auto_co_own` are not valid for `action: \"{}\"`.",
-                        action.as_str()
-                    ),
-                ));
-            }
-            if target_member.is_none() || role.is_none() {
-                return Err(AppError::tool(
+                    MCP_CIRCLE_DETAIL,
+                )
+                .await?
+            } else {
+                circles_domain::set_circle_member_role(
+                    &deps.pools,
+                    &ctx,
+                    caller_user_id,
+                    circle,
+                    member,
+                    new_role.as_str(),
                     McpErrorCode::InvalidInput,
-                    format!(
-                        "`member` and `role` are required for `action: \"{}\"`.",
-                        action.as_str()
-                    ),
-                ));
-            }
+                    MCP_CIRCLE_DETAIL,
+                )
+                .await?
+            };
+            circle_detail_to_output(detail, act, None)
         }
         ManageCircleAction::Remove => {
-            if description.is_some() || auto_co_own.is_some() || role.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`description`, `auto_co_own`, and `role` are not valid for `action: \"remove\"`.",
-                ));
-            }
-            let Some(ref m) = target_member else {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`member` is required for `action: \"remove\"`.",
-                ));
-            };
-            if m == &caller_role {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "Use `action: \"leave\"` to leave a circle yourself.",
-                ));
+            reject_if(
+                description.is_some() || auto_co_own.is_some() || role.is_some(),
+                "`description`, `auto_co_own`, and `role` are not valid for `action: \"remove\"`.",
+            )?;
+            let member = require_field(
+                target_member,
+                "`member` is required for `action: \"remove\"`.",
+            )?;
+            reject_if(
+                member == caller_role,
+                "Use `action: \"leave\"` to leave a circle yourself.",
+            )?;
+            let removed = circles_domain::remove_circle_member(
+                &deps.pools,
+                &ctx,
+                caller_user_id,
+                circle,
+                member,
+                McpErrorCode::InvalidInput,
+                MCP_CIRCLE_DETAIL,
+            )
+            .await?;
+            circle_detail_to_output(removed.circle, act, Some(removed.detached_item_count))
+        }
+        ManageCircleAction::Leave => {
+            reject_if(
+                description.is_some()
+                    || auto_co_own.is_some()
+                    || target_member.is_some()
+                    || role.is_some(),
+                "`description`, `auto_co_own`, `member`, and `role` are not valid for `action: \"leave\"`.",
+            )?;
+            let left =
+                circles_domain::leave_circle(&deps.pools, &ctx, caller_user_id, circle).await?;
+            ManageCircleOutput {
+                circle: left.name,
+                action: act,
+                description: Some(left.description),
+                auto_co_own: Some(left.auto_co_own),
+                archived_at: left.archived_at,
+                my_role: None,
+                members: Vec::new(),
+                detached_item_count: Some(left.detached_item_count),
             }
         }
-    }
-
-    let ctx = TxContext::read_write(
-        auth.user_id,
-        auth.actor.clone(),
-        Some(reason),
-        deps.pools.default_statement_timeout_ms(),
-    );
-
-    let output = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                match action {
-                    ManageCircleAction::List => Err(AppError::Internal(anyhow::anyhow!(
-                        "ManageCircleAction::List handled above"
-                    ))),
-                    ManageCircleAction::Create => {
-                        let desc = description.unwrap_or_default();
-                        let co_own = auto_co_own.unwrap_or(false);
-                        let row = sqlx::query(
-                            "INSERT INTO context.circles (name, description, auto_co_own)
-                             VALUES ($1, $2, $3)
-                             RETURNING name, description, auto_co_own, archived_at",
-                        )
-                        .bind(&circle)
-                        .bind(&desc)
-                        .bind(co_own)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        let members = load_circle_members(tx, &circle).await?;
-                        let my_role = members
-                            .iter()
-                            .find(|m| m.member == caller_role)
-                            .map(|m| m.role.clone());
-
-                        Ok(ManageCircleOutput {
-                            circle: row.get("name"),
-                            action: action.as_str(),
-                            description: Some(row.get("description")),
-                            auto_co_own: Some(row.get("auto_co_own")),
-                            archived_at: row.get("archived_at"),
-                            my_role,
-                            members,
-                            detached_item_count: None,
-                        })
-                    }
-                    ManageCircleAction::Update => {
-                        let existing = sqlx::query(
-                            "SELECT archived_at, context.my_circle_access_any(name) AS my_access
-                             FROM context.circles
-                             WHERE name = $1",
-                        )
-                        .bind(&circle)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(McpErrorCode::NotFound, "Circle not found.")
-                        })?;
-
-                        let my_access: i16 = existing.get("my_access");
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                "Only a circle owner can update circle settings.",
-                            ));
-                        }
-                        let archived_at: Option<DateTime<Utc>> = existing.get("archived_at");
-                        if archived_at.is_some() {
-                            return Err(AppError::tool(
-                                McpErrorCode::InvalidInput,
-                                "Circle is archived; restore it before updating settings.",
-                            ));
-                        }
-
-                        let row = sqlx::query(
-                            "UPDATE context.circles
-                             SET description = COALESCE($2::text, description),
-                                 auto_co_own = COALESCE($3::boolean, auto_co_own)
-                             WHERE name = $1
-                             RETURNING name, description, auto_co_own, archived_at",
-                        )
-                        .bind(&circle)
-                        .bind(description.as_deref())
-                        .bind(auto_co_own)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        let members = load_circle_members(tx, &circle).await?;
-                        let my_role = members
-                            .iter()
-                            .find(|m| m.member == caller_role)
-                            .map(|m| m.role.clone());
-
-                        Ok(ManageCircleOutput {
-                            circle: row.get("name"),
-                            action: action.as_str(),
-                            description: Some(row.get("description")),
-                            auto_co_own: Some(row.get("auto_co_own")),
-                            archived_at: row.get("archived_at"),
-                            my_role,
-                            members,
-                            detached_item_count: None,
-                        })
-                    }
-                    ManageCircleAction::Archive | ManageCircleAction::Restore => {
-                        let existing = sqlx::query(
-                            "SELECT context.my_circle_access_any(name) AS my_access
-                             FROM context.circles
-                             WHERE name = $1",
-                        )
-                        .bind(&circle)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(McpErrorCode::NotFound, "Circle not found.")
-                        })?;
-
-                        let my_access: i16 = existing.get("my_access");
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                format!(
-                                    "Only a circle owner can {} a circle.",
-                                    action.as_str()
-                                ),
-                            ));
-                        }
-
-                        let row = if action == ManageCircleAction::Archive {
-                            sqlx::query(
-                                "UPDATE context.circles
-                                 SET archived_at = COALESCE(archived_at, now())
-                                 WHERE name = $1
-                                 RETURNING name, description, auto_co_own, archived_at",
-                            )
-                            .bind(&circle)
-                            .fetch_one(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?
-                        } else {
-                            sqlx::query(
-                                "UPDATE context.circles
-                                 SET archived_at = NULL
-                                 WHERE name = $1
-                                 RETURNING name, description, auto_co_own, archived_at",
-                            )
-                            .bind(&circle)
-                            .fetch_one(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?
-                        };
-
-                        let members = load_circle_members(tx, &circle).await?;
-                        let my_role = members
-                            .iter()
-                            .find(|m| m.member == caller_role)
-                            .map(|m| m.role.clone());
-
-                        Ok(ManageCircleOutput {
-                            circle: row.get("name"),
-                            action: action.as_str(),
-                            description: Some(row.get("description")),
-                            auto_co_own: Some(row.get("auto_co_own")),
-                            archived_at: row.get("archived_at"),
-                            my_role,
-                            members,
-                            detached_item_count: None,
-                        })
-                    }
-                    ManageCircleAction::Invite => {
-                        let member = target_member.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`member` is required.")
-                        })?;
-                        let new_role = role.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`role` is required.")
-                        })?;
-
-                        let circle_row = sqlx::query(
-                            "SELECT description, auto_co_own, archived_at,
-                                    context.my_circle_access_any(name) AS my_access
-                             FROM context.circles
-                             WHERE name = $1",
-                        )
-                        .bind(&circle)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(McpErrorCode::NotFound, "Circle not found.")
-                        })?;
-
-                        let my_access: i16 = circle_row.get("my_access");
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                "Only a circle owner can invite members.",
-                            ));
-                        }
-                        let archived_at: Option<DateTime<Utc>> = circle_row.get("archived_at");
-                        if archived_at.is_some() {
-                            return Err(AppError::tool(
-                                McpErrorCode::InvalidInput,
-                                "Cannot invite members to an archived circle.",
-                            ));
-                        }
-
-                        let target_user_id: Option<Uuid> =
-                            sqlx::query_scalar("SELECT context.resolve_user_id($1)")
-                                .bind(&member)
-                                .fetch_one(&mut **tx)
-                                .await
-                                .map_err(AppError::from_sqlx)?;
-                        let Some(target_user_id) = target_user_id else {
-                            return Err(AppError::tool(
-                                McpErrorCode::InvalidInput,
-                                "Target member does not exist or is disabled.",
-                            ));
-                        };
-
-                        sqlx::query(
-                            "INSERT INTO context.circle_members (circle, user_id, role)
-                             VALUES ($1, $2, $3)",
-                        )
-                        .bind(&circle)
-                        .bind(target_user_id)
-                        .bind(new_role.as_str())
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        let members = load_circle_members(tx, &circle).await?;
-                        let my_role = members
-                            .iter()
-                            .find(|m| m.member == caller_role)
-                            .map(|m| m.role.clone());
-
-                        Ok(ManageCircleOutput {
-                            circle,
-                            action: action.as_str(),
-                            description: Some(circle_row.get("description")),
-                            auto_co_own: Some(circle_row.get("auto_co_own")),
-                            archived_at,
-                            my_role,
-                            members,
-                            detached_item_count: None,
-                        })
-                    }
-                    ManageCircleAction::SetRole => {
-                        let member = target_member.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`member` is required.")
-                        })?;
-                        let new_role = role.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`role` is required.")
-                        })?;
-
-                        // Plain SELECT first so non-owners receive OwnerAccessRequired instead of NotFound from FOR UPDATE RLS.
-                        let access_row = sqlx::query(
-                            "SELECT context.my_circle_access_any(name) AS my_access
-                             FROM context.circles
-                             WHERE name = $1",
-                        )
-                        .bind(&circle)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(McpErrorCode::NotFound, "Circle not found.")
-                        })?;
-
-                        let my_access: i16 = access_row.get("my_access");
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                "Only a circle owner can change member roles.",
-                            ));
-                        }
-
-                        // Canonical lock order: lock parent circle FOR UPDATE before mutating circle_members.
-                        let circle_row = sqlx::query(
-                            "SELECT description, auto_co_own, archived_at
-                             FROM context.circles
-                             WHERE name = $1
-                             FOR UPDATE",
-                        )
-                        .bind(&circle)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(McpErrorCode::NotFound, "Circle not found.")
-                        })?;
-
-                        let archived_at: Option<DateTime<Utc>> = circle_row.get("archived_at");
-                        if archived_at.is_some() {
-                            return Err(AppError::tool(
-                                McpErrorCode::InvalidInput,
-                                "Cannot change roles in an archived circle; restore it first.",
-                            ));
-                        }
-
-                        let member_row = sqlx::query(
-                            "SELECT cm.user_id, cm.role
-                             FROM context.circle_members cm
-                             JOIN context.user_directory u ON u.id = cm.user_id
-                             WHERE cm.circle = $1 AND u.username = $2",
-                        )
-                        .bind(&circle)
-                        .bind(&member)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(McpErrorCode::NotFound, "Member not found in circle.")
-                        })?;
-
-                        let target_user_id: Uuid = member_row.get("user_id");
-                        let current_role: String = member_row.get("role");
-
-                        if current_role == "owner"
-                            && target_user_id != caller_user_id.as_uuid()
-                            && new_role != AclRole::Owner
-                        {
-                            return Err(AppError::tool(
-                                McpErrorCode::CannotModifyCoOwner,
-                                "Cannot demote another circle owner; owners can only self-demote.",
-                            ));
-                        }
-
-                        if current_role != new_role.as_str() {
-                            let res = sqlx::query(
-                                "UPDATE context.circle_members
-                                 SET role = $3
-                                 WHERE circle = $1 AND user_id = $2",
-                            )
-                            .bind(&circle)
-                            .bind(target_user_id)
-                            .bind(new_role.as_str())
-                            .execute(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-
-                            if res.rows_affected() == 0 {
-                                let recheck_role: Option<String> = sqlx::query_scalar(
-                                    "SELECT role
-                                     FROM context.circle_members
-                                     WHERE circle = $1 AND user_id = $2",
-                                )
-                                .bind(&circle)
-                                .bind(target_user_id)
-                                .fetch_optional(&mut **tx)
-                                .await
-                                .map_err(AppError::from_sqlx)?;
-
-                                return match recheck_role.as_deref() {
-                                    None => Err(AppError::tool(
-                                        McpErrorCode::NotFound,
-                                        "Member not found in circle.",
-                                    )),
-                                    Some("owner") if target_user_id != caller_user_id.as_uuid() => {
-                                        Err(AppError::tool(
-                                            McpErrorCode::CannotModifyCoOwner,
-                                            "Cannot demote another circle owner; owners can only self-demote.",
-                                        ))
-                                    }
-                                    Some(_) => Err(AppError::tool(
-                                        McpErrorCode::OwnerAccessRequired,
-                                        "Only an owner of an active circle can change member roles.",
-                                    )),
-                                };
-                            }
-                        }
-
-                        let members = load_circle_members(tx, &circle).await?;
-                        let my_role = members
-                            .iter()
-                            .find(|m| m.member == caller_role)
-                            .map(|m| m.role.clone());
-
-                        Ok(ManageCircleOutput {
-                            circle,
-                            action: action.as_str(),
-                            description: Some(circle_row.get("description")),
-                            auto_co_own: Some(circle_row.get("auto_co_own")),
-                            archived_at,
-                            my_role,
-                            members,
-                            detached_item_count: None,
-                        })
-                    }
-                    ManageCircleAction::Remove => {
-                        let member = target_member.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`member` is required.")
-                        })?;
-
-                        // Plain SELECT first so non-owners receive OwnerAccessRequired instead of NotFound from FOR UPDATE RLS.
-                        let access_row = sqlx::query(
-                            "SELECT context.my_circle_access_any(name) AS my_access
-                             FROM context.circles
-                             WHERE name = $1",
-                        )
-                        .bind(&circle)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(McpErrorCode::NotFound, "Circle not found.")
-                        })?;
-
-                        let my_access: i16 = access_row.get("my_access");
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                "Only a circle owner can remove members.",
-                            ));
-                        }
-
-                        // Canonical lock order: lock parent circle FOR UPDATE (serializes archived check, membership check & detached count).
-                        let circle_row = sqlx::query(
-                            "SELECT description, auto_co_own, archived_at
-                             FROM context.circles
-                             WHERE name = $1
-                             FOR UPDATE",
-                        )
-                        .bind(&circle)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(McpErrorCode::NotFound, "Circle not found.")
-                        })?;
-
-                        let archived_at: Option<DateTime<Utc>> = circle_row.get("archived_at");
-                        if archived_at.is_some() {
-                            return Err(AppError::tool(
-                                McpErrorCode::InvalidInput,
-                                "Cannot remove members from an archived circle; restore it first.",
-                            ));
-                        }
-
-                        let member_row = sqlx::query(
-                            "SELECT cm.user_id, cm.role
-                             FROM context.circle_members cm
-                             JOIN context.user_directory u ON u.id = cm.user_id
-                             WHERE cm.circle = $1 AND u.username = $2",
-                        )
-                        .bind(&circle)
-                        .bind(&member)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(McpErrorCode::NotFound, "Member not found in circle.")
-                        })?;
-
-                        let target_user_id: Uuid = member_row.get("user_id");
-                        let current_role: String = member_row.get("role");
-
-                        if current_role == "owner" {
-                            return Err(AppError::tool(
-                                McpErrorCode::CannotModifyCoOwner,
-                                "Cannot remove another circle owner; owners can only leave voluntarily.",
-                            ));
-                        }
-
-                        // Count items whose sole owner inside this circle is the departing member (auto-detached by trigger).
-                        let detached_item_count: i64 = sqlx::query_scalar(
-                            "SELECT COUNT(*)::bigint
-                             FROM context.item_circles ic
-                             WHERE ic.circle = $1
-                               AND NOT EXISTS (
-                                 SELECT 1
-                                 FROM context.item_members im
-                                 JOIN context.circle_members cm
-                                   ON cm.circle = $1 AND cm.user_id = im.user_id
-                                 WHERE im.item_id = ic.item_id
-                                   AND im.role = 'owner'
-                                   AND im.user_id <> $2
-                               )",
-                        )
-                        .bind(&circle)
-                        .bind(target_user_id)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        let res = sqlx::query(
-                            "DELETE FROM context.circle_members
-                             WHERE circle = $1 AND user_id = $2",
-                        )
-                        .bind(&circle)
-                        .bind(target_user_id)
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        if res.rows_affected() == 0 {
-                            let recheck_role: Option<String> = sqlx::query_scalar(
-                                "SELECT role
-                                 FROM context.circle_members
-                                 WHERE circle = $1 AND user_id = $2",
-                            )
-                            .bind(&circle)
-                            .bind(target_user_id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-
-                            return match recheck_role.as_deref() {
-                                None => Err(AppError::tool(
-                                    McpErrorCode::NotFound,
-                                    "Member not found in circle.",
-                                )),
-                                Some("owner") => Err(AppError::tool(
-                                    McpErrorCode::CannotModifyCoOwner,
-                                    "Cannot remove another circle owner; owners can only leave voluntarily.",
-                                )),
-                                Some(_) => Err(AppError::tool(
-                                    McpErrorCode::OwnerAccessRequired,
-                                    "Only an owner of an active circle can remove members.",
-                                )),
-                            };
-                        }
-
-                        let members = load_circle_members(tx, &circle).await?;
-                        let my_role = members
-                            .iter()
-                            .find(|m| m.member == caller_role)
-                            .map(|m| m.role.clone());
-
-                        Ok(ManageCircleOutput {
-                            circle,
-                            action: action.as_str(),
-                            description: Some(circle_row.get("description")),
-                            auto_co_own: Some(circle_row.get("auto_co_own")),
-                            archived_at,
-                            my_role,
-                            members,
-                            detached_item_count: Some(detached_item_count),
-                        })
-                    }
-                    ManageCircleAction::Leave => {
-                        let circle_row = sqlx::query(
-                            "SELECT description, auto_co_own, archived_at
-                             FROM context.circles
-                             WHERE name = $1",
-                        )
-                        .bind(&circle)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(McpErrorCode::NotFound, "Circle not found.")
-                        })?;
-
-                        let detached_item_count: i64 = sqlx::query_scalar(
-                            "SELECT COUNT(*)::bigint
-                             FROM context.item_circles ic
-                             WHERE ic.circle = $1
-                               AND NOT EXISTS (
-                                 SELECT 1
-                                 FROM context.item_members im
-                                 JOIN context.circle_members cm
-                                   ON cm.circle = $1 AND cm.user_id = im.user_id
-                                 WHERE im.item_id = ic.item_id
-                                   AND im.role = 'owner'
-                                   AND im.user_id <> $2
-                               )",
-                        )
-                        .bind(&circle)
-                        .bind(caller_user_id.as_uuid())
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        let res = sqlx::query(
-                            "DELETE FROM context.circle_members
-                             WHERE circle = $1 AND user_id = context.acting_user_id()",
-                        )
-                        .bind(&circle)
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        if res.rows_affected() == 0 {
-                            return Err(AppError::tool(
-                                McpErrorCode::NotFound,
-                                "You are not a member of this circle.",
-                            ));
-                        }
-
-                        Ok(ManageCircleOutput {
-                            circle,
-                            action: action.as_str(),
-                            description: Some(circle_row.get("description")),
-                            auto_co_own: Some(circle_row.get("auto_co_own")),
-                            archived_at: circle_row.get("archived_at"),
-                            my_role: None,
-                            members: Vec::new(),
-                            detached_item_count: Some(detached_item_count),
-                        })
-                    }
-                }
-            })
-        })
-        .await?;
+    };
 
     json_success(&output)
 }
@@ -5587,61 +3744,6 @@ pub async fn manage_circle(
 // ============================================================================
 // 15. manage_item_access
 // ============================================================================
-
-async fn load_item_acl(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    item_id: Uuid,
-) -> Result<(Option<String>, Vec<ItemMemberInfo>, Vec<ItemCircleInfo>), AppError> {
-    let my_access: Option<String> =
-        sqlx::query_scalar("SELECT context.my_item_access_name($1::uuid)")
-            .bind(item_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
-
-    if my_access.is_none() {
-        return Ok((None, Vec::new(), Vec::new()));
-    }
-
-    let members: Vec<ItemMemberInfo> = sqlx::query(
-        "SELECT u.username AS member, im.role, im.from_version
-         FROM context.item_members im
-         JOIN context.user_directory u ON u.id = im.user_id
-         WHERE im.item_id = $1::uuid
-         ORDER BY u.username",
-    )
-    .bind(item_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?
-    .into_iter()
-    .map(|r| ItemMemberInfo {
-        member: r.get("member"),
-        role: r.get("role"),
-        from_version: r.get("from_version"),
-    })
-    .collect();
-
-    let circles: Vec<ItemCircleInfo> = sqlx::query(
-        "SELECT circle, access, from_version
-         FROM context.item_circles
-         WHERE item_id = $1::uuid
-         ORDER BY circle",
-    )
-    .bind(item_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?
-    .into_iter()
-    .map(|r| ItemCircleInfo {
-        circle: r.get("circle"),
-        access: r.get("access"),
-        from_version: r.get("from_version"),
-    })
-    .collect();
-
-    Ok((my_access, members, circles))
-}
 
 pub async fn manage_item_access(
     deps: &ToolDeps,
@@ -5651,634 +3753,179 @@ pub async fn manage_item_access(
     let item_id = parse_uuid(&input.id, "id")?;
     let reason = validate_reason(&input.reason)?;
     let action = input.action;
+    let act = action.as_str();
     let caller_user_id = auth.user_id;
     let caller_role = auth.db_role.as_str().to_string();
     let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
 
-    let target_member = match input.member.as_deref() {
-        None => None,
-        Some(raw) => Some(normalize_member_role(raw, "member")?),
-    };
-    let target_circle = match input.circle.as_deref() {
-        None => None,
-        Some(raw) => Some(normalize_space(raw)?),
-    };
+    let target_member = input
+        .member
+        .as_deref()
+        .map(|raw| normalize_member_role(raw, "member"))
+        .transpose()?;
+    let target_circle = input.circle.as_deref().map(normalize_space).transpose()?;
     let role = input.role;
     let access = input.access;
+    let ctx = rw_ctx(deps, auth, reason);
 
-    match action {
+    let acl = match action {
         ManageItemAccessAction::AddMember => {
-            if target_circle.is_some() || access.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`circle` and `access` are not valid for `action: \"add_member\"`.",
-                ));
-            }
-            if target_member.is_none() || role.is_none() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+            reject_if(
+                target_circle.is_some() || access.is_some(),
+                "`circle` and `access` are not valid for `action: \"add_member\"`.",
+            )?;
+            let (Some(member), Some(new_role)) = (target_member, role) else {
+                return Err(invalid_input(
                     "`member` and `role` are required for `action: \"add_member\"`.",
                 ));
-            }
+            };
+            circles_domain::add_item_member(
+                &deps.pools,
+                &ctx,
+                AddItemMemberParams {
+                    item_id,
+                    member,
+                    role: new_role.as_str(),
+                    confirm_share_secret,
+                    confirm_action: Some(act),
+                    member_order: MemberOrder::UsernameAsc,
+                },
+            )
+            .await?
         }
         ManageItemAccessAction::SetMemberRole => {
-            if target_circle.is_some() || access.is_some() || input.confirm_share_secret.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`circle`, `access`, and `confirm_share_secret` are not valid for `action: \"set_member_role\"`.",
-                ));
-            }
-            if target_member.is_none() || role.is_none() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+            reject_if(
+                target_circle.is_some() || access.is_some() || input.confirm_share_secret.is_some(),
+                "`circle`, `access`, and `confirm_share_secret` are not valid for `action: \"set_member_role\"`.",
+            )?;
+            let (Some(member), Some(new_role)) = (target_member, role) else {
+                return Err(invalid_input(
                     "`member` and `role` are required for `action: \"set_member_role\"`.",
                 ));
-            }
+            };
+            circles_domain::set_item_member_role(
+                &deps.pools,
+                &ctx,
+                caller_user_id,
+                item_id,
+                member,
+                new_role.as_str(),
+                MemberOrder::UsernameAsc,
+            )
+            .await?
         }
         ManageItemAccessAction::RemoveMember => {
-            if role.is_some()
-                || target_circle.is_some()
-                || access.is_some()
-                || input.confirm_share_secret.is_some()
-            {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`role`, `circle`, `access`, and `confirm_share_secret` are not valid for `action: \"remove_member\"`.",
-                ));
-            }
-            let Some(ref m) = target_member else {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`member` is required for `action: \"remove_member\"`.",
-                ));
-            };
-            if m == &caller_role {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "Use `action: \"leave\"` to leave an item yourself.",
-                ));
-            }
+            reject_if(
+                role.is_some()
+                    || target_circle.is_some()
+                    || access.is_some()
+                    || input.confirm_share_secret.is_some(),
+                "`role`, `circle`, `access`, and `confirm_share_secret` are not valid for `action: \"remove_member\"`.",
+            )?;
+            let member = require_field(
+                target_member,
+                "`member` is required for `action: \"remove_member\"`.",
+            )?;
+            reject_if(
+                member == caller_role,
+                "Use `action: \"leave\"` to leave an item yourself.",
+            )?;
+            circles_domain::remove_item_member(
+                &deps.pools,
+                &ctx,
+                item_id,
+                member,
+                MemberOrder::UsernameAsc,
+            )
+            .await?
         }
         ManageItemAccessAction::Leave => {
-            if target_member.is_some()
-                || role.is_some()
-                || target_circle.is_some()
-                || access.is_some()
-                || input.confirm_share_secret.is_some()
-            {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "Omit `member`, `role`, `circle`, `access`, and `confirm_share_secret` for `action: \"leave\"`.",
-                ));
-            }
+            reject_if(
+                target_member.is_some()
+                    || role.is_some()
+                    || target_circle.is_some()
+                    || access.is_some()
+                    || input.confirm_share_secret.is_some(),
+                "Omit `member`, `role`, `circle`, `access`, and `confirm_share_secret` for `action: \"leave\"`.",
+            )?;
+            circles_domain::leave_item(&deps.pools, &ctx, item_id, MemberOrder::UsernameAsc).await?
         }
         ManageItemAccessAction::LinkCircle => {
-            if target_member.is_some() || role.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`member` and `role` are not valid for `action: \"link_circle\"`.",
-                ));
-            }
-            if target_circle.is_none() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`circle` is required for `action: \"link_circle\"`.",
-                ));
-            }
+            reject_if(
+                target_member.is_some() || role.is_some(),
+                "`member` and `role` are not valid for `action: \"link_circle\"`.",
+            )?;
+            let circle = require_field(
+                target_circle,
+                "`circle` is required for `action: \"link_circle\"`.",
+            )?;
+            let link_access = access.unwrap_or(CircleLinkAccess::Write);
+            circles_domain::link_item_circle(
+                &deps.pools,
+                &ctx,
+                LinkItemCircleParams {
+                    item_id,
+                    circle,
+                    access: link_access.as_str(),
+                    confirm_share_secret,
+                    confirm_action: Some(act),
+                    archived_circle_code: McpErrorCode::InvalidInput,
+                    member_order: MemberOrder::UsernameAsc,
+                },
+            )
+            .await?
         }
         ManageItemAccessAction::SetCircleAccess => {
-            if target_member.is_some() || role.is_some() || input.confirm_share_secret.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`member`, `role`, and `confirm_share_secret` are not valid for `action: \"set_circle_access\"`.",
-                ));
-            }
-            if target_circle.is_none() || access.is_none() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+            reject_if(
+                target_member.is_some() || role.is_some() || input.confirm_share_secret.is_some(),
+                "`member`, `role`, and `confirm_share_secret` are not valid for `action: \"set_circle_access\"`.",
+            )?;
+            let (Some(circle), Some(link_access)) = (target_circle, access) else {
+                return Err(invalid_input(
                     "`circle` and `access` are required for `action: \"set_circle_access\"`.",
                 ));
-            }
+            };
+            circles_domain::set_item_circle_access(
+                &deps.pools,
+                &ctx,
+                item_id,
+                circle,
+                link_access.as_str(),
+                MemberOrder::UsernameAsc,
+            )
+            .await?
         }
         ManageItemAccessAction::UnlinkCircle => {
-            if target_member.is_some()
-                || role.is_some()
-                || access.is_some()
-                || input.confirm_share_secret.is_some()
-            {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`member`, `role`, `access`, and `confirm_share_secret` are not valid for `action: \"unlink_circle\"`.",
-                ));
-            }
-            if target_circle.is_none() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`circle` is required for `action: \"unlink_circle\"`.",
-                ));
-            }
+            reject_if(
+                target_member.is_some()
+                    || role.is_some()
+                    || access.is_some()
+                    || input.confirm_share_secret.is_some(),
+                "`member`, `role`, `access`, and `confirm_share_secret` are not valid for `action: \"unlink_circle\"`.",
+            )?;
+            let circle = require_field(
+                target_circle,
+                "`circle` is required for `action: \"unlink_circle\"`.",
+            )?;
+            circles_domain::unlink_item_circle(
+                &deps.pools,
+                &ctx,
+                item_id,
+                circle,
+                MemberOrder::UsernameAsc,
+            )
+            .await?
         }
-    }
+    };
 
-    let ctx = TxContext::read_write(
-        auth.user_id,
-        auth.actor.clone(),
-        Some(reason),
-        deps.pools.default_statement_timeout_ms(),
-    );
-
-    let output = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                // Plain SELECT (no FOR SHARE) on context.items and context.circles:
-                // - In PostgreSQL, FOR SHARE evaluates FOR UPDATE RLS USING policies, which would hide rows
-                //   from read-only item callers (returning NOT_FOUND instead of OWNER_ACCESS_REQUIRED) and
-                //   block write-only (non-owner) circle members from linking their own items into a circle.
-                // - The SECURITY DEFINER triggers (`trg_item_circles_before_write`, `trg_item_members_before_write`,
-                //   `trg_item_circles_after_delete_space_sync`) acquire locks directly in canonical order
-                //   (`circles -> items`) with zero lock inversion and zero SHARE -> UPDATE lock upgrade.
-                let item_row = sqlx::query(
-                    "SELECT
-                       archived_at,
-                       context.my_item_access(id) AS my_access,
-                       pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS can_access_vault
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
-
-                let archived_at: Option<DateTime<Utc>> = item_row.get("archived_at");
-                let my_access: i16 = item_row.get("my_access");
-                let can_access_vault: bool = item_row.get("can_access_vault");
-
-                let has_attached_secret = if can_access_vault {
-                    let has_sec: bool = sqlx::query_scalar(
-                        "SELECT EXISTS (SELECT 1 FROM vault.secrets WHERE item_id = $1::uuid)",
-                    )
-                    .bind(item_id)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                    Some(has_sec)
-                } else {
-                    None
-                };
-
-                match action {
-                    ManageItemAccessAction::AddMember => {
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                "Only a document owner can share an item with another user.",
-                            ));
-                        }
-                        if archived_at.is_some() {
-                            return Err(AppError::tool(
-                                McpErrorCode::ItemArchived,
-                                "Archived items cannot be shared; restore the item first.",
-                            ));
-                        }
-                        let member = target_member.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`member` is required.")
-                        })?;
-                        let new_role = role.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`role` is required.")
-                        })?;
-
-                        if has_attached_secret == Some(true) && !confirm_share_secret {
-                            return Err(AppError::tool_with_details(
-                                McpErrorCode::SecretShareConfirmationRequired,
-                                format!(
-                                    "This item has an attached `vault.secrets` entry. Granting `{member}` `{}` access will expose its secret (subject to their vault privilege). Confirm with the user and retry with `confirm_share_secret: true`.",
-                                    new_role.as_str()
-                                ),
-                                json!({
-                                    "item_id": item_id,
-                                    "action": action.as_str(),
-                                    "member": member,
-                                    "role": new_role.as_str(),
-                                    "has_secret": true,
-                                }),
-                            ));
-                        }
-
-                        let target_user_id: Option<Uuid> =
-                            sqlx::query_scalar("SELECT context.resolve_user_id($1)")
-                                .bind(&member)
-                                .fetch_one(&mut **tx)
-                                .await
-                                .map_err(AppError::from_sqlx)?;
-                        let Some(target_user_id) = target_user_id else {
-                            return Err(AppError::tool(
-                                McpErrorCode::InvalidInput,
-                                "Target member does not exist or is disabled.",
-                            ));
-                        };
-
-                        sqlx::query(
-                            "INSERT INTO context.item_members (item_id, user_id, role)
-                             VALUES ($1::uuid, $2, $3)",
-                        )
-                        .bind(item_id)
-                        .bind(target_user_id)
-                        .bind(new_role.as_str())
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                    }
-                    ManageItemAccessAction::SetMemberRole => {
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                "Only a document owner can change item member roles.",
-                            ));
-                        }
-                        let member = target_member.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`member` is required.")
-                        })?;
-                        let new_role = role.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`role` is required.")
-                        })?;
-
-                        let member_row = sqlx::query(
-                            "SELECT im.user_id, im.role
-                             FROM context.item_members im
-                             JOIN context.user_directory u ON u.id = im.user_id
-                             WHERE im.item_id = $1::uuid AND u.username = $2",
-                        )
-                        .bind(item_id)
-                        .bind(&member)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(
-                                McpErrorCode::NotFound,
-                                "Member does not have direct access to this item.",
-                            )
-                        })?;
-
-                        let target_user_id: Uuid = member_row.get("user_id");
-                        let current_role: String = member_row.get("role");
-
-                        if current_role == "owner"
-                            && target_user_id != caller_user_id.as_uuid()
-                            && new_role != AclRole::Owner
-                        {
-                            return Err(AppError::tool(
-                                McpErrorCode::CannotModifyCoOwner,
-                                "Cannot demote another document owner; owners can only self-demote.",
-                            ));
-                        }
-
-                        if current_role != new_role.as_str() {
-                            let res = sqlx::query(
-                                "UPDATE context.item_members
-                                 SET role = $3
-                                 WHERE item_id = $1::uuid AND user_id = $2",
-                            )
-                            .bind(item_id)
-                            .bind(target_user_id)
-                            .bind(new_role.as_str())
-                            .execute(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-
-                            if res.rows_affected() == 0 {
-                                let recheck_role: Option<String> = sqlx::query_scalar(
-                                    "SELECT role
-                                     FROM context.item_members
-                                     WHERE item_id = $1::uuid AND user_id = $2",
-                                )
-                                .bind(item_id)
-                                .bind(target_user_id)
-                                .fetch_optional(&mut **tx)
-                                .await
-                                .map_err(AppError::from_sqlx)?;
-
-                                return match recheck_role.as_deref() {
-                                    None => Err(AppError::tool(
-                                        McpErrorCode::NotFound,
-                                        "Member does not have direct access to this item.",
-                                    )),
-                                    Some("owner") if target_user_id != caller_user_id.as_uuid() => {
-                                        Err(AppError::tool(
-                                            McpErrorCode::CannotModifyCoOwner,
-                                            "Cannot demote another document owner; owners can only self-demote.",
-                                        ))
-                                    }
-                                    Some(_) => Err(AppError::tool(
-                                        McpErrorCode::OwnerAccessRequired,
-                                        "Only a document owner can change item member roles.",
-                                    )),
-                                };
-                            }
-                        }
-                    }
-                    ManageItemAccessAction::RemoveMember => {
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                "Only a document owner can remove item members.",
-                            ));
-                        }
-                        let member = target_member.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`member` is required.")
-                        })?;
-
-                        let member_row = sqlx::query(
-                            "SELECT im.user_id, im.role
-                             FROM context.item_members im
-                             JOIN context.user_directory u ON u.id = im.user_id
-                             WHERE im.item_id = $1::uuid AND u.username = $2",
-                        )
-                        .bind(item_id)
-                        .bind(&member)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(
-                                McpErrorCode::NotFound,
-                                "Member does not have direct access to this item.",
-                            )
-                        })?;
-
-                        let target_user_id: Uuid = member_row.get("user_id");
-                        let current_role: String = member_row.get("role");
-
-                        if current_role == "owner" {
-                            return Err(AppError::tool(
-                                McpErrorCode::CannotModifyCoOwner,
-                                "Cannot remove another document owner; owners can only leave voluntarily.",
-                            ));
-                        }
-
-                        let res = sqlx::query(
-                            "DELETE FROM context.item_members
-                             WHERE item_id = $1::uuid AND user_id = $2",
-                        )
-                        .bind(item_id)
-                        .bind(target_user_id)
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        if res.rows_affected() == 0 {
-                            let recheck_role: Option<String> = sqlx::query_scalar(
-                                "SELECT role
-                                 FROM context.item_members
-                                 WHERE item_id = $1::uuid AND user_id = $2",
-                            )
-                            .bind(item_id)
-                            .bind(target_user_id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-
-                            return match recheck_role.as_deref() {
-                                None => Err(AppError::tool(
-                                    McpErrorCode::NotFound,
-                                    "Member does not have direct access to this item.",
-                                )),
-                                Some("owner") => Err(AppError::tool(
-                                    McpErrorCode::CannotModifyCoOwner,
-                                    "Cannot remove another document owner; owners can only leave voluntarily.",
-                                )),
-                                Some(_) => Err(AppError::tool(
-                                    McpErrorCode::OwnerAccessRequired,
-                                    "Only a document owner can remove item members.",
-                                )),
-                            };
-                        }
-                    }
-                    ManageItemAccessAction::Leave => {
-                        let res = sqlx::query(
-                            "DELETE FROM context.item_members
-                             WHERE item_id = $1::uuid AND user_id = context.acting_user_id()",
-                        )
-                        .bind(item_id)
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        if res.rows_affected() == 0 {
-                            return Err(AppError::tool(
-                                McpErrorCode::NotFound,
-                                "You do not have a direct membership row on this item.",
-                            ));
-                        }
-                    }
-                    ManageItemAccessAction::LinkCircle => {
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                "Only a document owner can link an item to a circle.",
-                            ));
-                        }
-                        if archived_at.is_some() {
-                            return Err(AppError::tool(
-                                McpErrorCode::ItemArchived,
-                                "Archived items cannot be linked to circles; restore the item first.",
-                            ));
-                        }
-                        let circle = target_circle.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`circle` is required.")
-                        })?;
-                        let link_access = access.unwrap_or(CircleLinkAccess::Write);
-
-                        let circle_row = sqlx::query(
-                            "SELECT archived_at, context.my_circle_access(name) AS circle_access
-                             FROM context.circles
-                             WHERE name = $1",
-                        )
-                        .bind(&circle)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| {
-                            AppError::tool(
-                                McpErrorCode::SpaceAccessDenied,
-                                format!("Circle `{circle}` was not found or you are not a member of it."),
-                            )
-                        })?;
-
-                        let circle_archived: Option<DateTime<Utc>> = circle_row.get("archived_at");
-                        if circle_archived.is_some() {
-                            return Err(AppError::tool(
-                                McpErrorCode::InvalidInput,
-                                format!("Cannot link item to archived circle `{circle}`."),
-                            ));
-                        }
-                        let circle_access: i16 = circle_row.get("circle_access");
-                        if circle_access < 2 {
-                            return Err(AppError::tool(
-                                McpErrorCode::WriteAccessDenied,
-                                format!("You need write or owner access in circle `{circle}` to link items to it."),
-                            ));
-                        }
-
-                        if has_attached_secret == Some(true) && !confirm_share_secret {
-                            return Err(AppError::tool_with_details(
-                                McpErrorCode::SecretShareConfirmationRequired,
-                                format!(
-                                    "This item has an attached `vault.secrets` entry. Linking it to circle `{circle}` (`{}`) will expose its secret to vault-enabled members of `{circle}`. Confirm with the user and retry with `confirm_share_secret: true`.",
-                                    link_access.as_str()
-                                ),
-                                json!({
-                                    "item_id": item_id,
-                                    "action": action.as_str(),
-                                    "circle": circle,
-                                    "access": link_access.as_str(),
-                                    "has_secret": true,
-                                }),
-                            ));
-                        }
-
-                        sqlx::query(
-                            "INSERT INTO context.item_circles (item_id, circle, access)
-                             VALUES ($1::uuid, $2, $3)",
-                        )
-                        .bind(item_id)
-                        .bind(&circle)
-                        .bind(link_access.as_str())
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                    }
-                    ManageItemAccessAction::SetCircleAccess => {
-                        if my_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                "Only a document owner can update a circle link's access level.",
-                            ));
-                        }
-                        let circle = target_circle.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`circle` is required.")
-                        })?;
-                        let link_access = access.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`access` is required.")
-                        })?;
-
-                        let res = sqlx::query(
-                            "UPDATE context.item_circles
-                             SET access = $3
-                             WHERE item_id = $1::uuid AND circle = $2",
-                        )
-                        .bind(item_id)
-                        .bind(&circle)
-                        .bind(link_access.as_str())
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        if res.rows_affected() == 0 {
-                            return Err(AppError::tool(
-                                McpErrorCode::NotFound,
-                                format!("Item is not linked to circle `{circle}`."),
-                            ));
-                        }
-                    }
-                    ManageItemAccessAction::UnlinkCircle => {
-                        let circle = target_circle.ok_or_else(|| {
-                            AppError::tool(McpErrorCode::InvalidInput, "`circle` is required.")
-                        })?;
-
-                        let exists: bool = sqlx::query_scalar(
-                            "SELECT EXISTS (
-                               SELECT 1 FROM context.item_circles
-                               WHERE item_id = $1::uuid AND circle = $2
-                             )",
-                        )
-                        .bind(item_id)
-                        .bind(&circle)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        if !exists {
-                            return Err(AppError::tool(
-                                McpErrorCode::NotFound,
-                                format!("Item is not linked to circle `{circle}`."),
-                            ));
-                        }
-
-                        let circle_access: i16 = sqlx::query_scalar(
-                            "SELECT context.my_circle_access($1)",
-                        )
-                        .bind(&circle)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        if my_access < 3 && circle_access < 3 {
-                            return Err(AppError::tool(
-                                McpErrorCode::OwnerAccessRequired,
-                                format!(
-                                    "Only a document owner or an owner of circle `{circle}` can unlink this item from `{circle}`."
-                                ),
-                            ));
-                        }
-
-                        let res = sqlx::query(
-                            "DELETE FROM context.item_circles
-                             WHERE item_id = $1::uuid AND circle = $2",
-                        )
-                        .bind(item_id)
-                        .bind(&circle)
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        if res.rows_affected() == 0 {
-                            let still_exists: bool = sqlx::query_scalar(
-                                "SELECT EXISTS (
-                                   SELECT 1 FROM context.item_circles
-                                   WHERE item_id = $1::uuid AND circle = $2
-                                 )",
-                            )
-                            .bind(item_id)
-                            .bind(&circle)
-                            .fetch_one(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-
-                            return if still_exists {
-                                Err(AppError::tool(
-                                    McpErrorCode::OwnerAccessRequired,
-                                    format!(
-                                        "Only a document owner or an owner of circle `{circle}` can unlink this item from `{circle}`."
-                                    ),
-                                ))
-                            } else {
-                                Err(AppError::tool(
-                                    McpErrorCode::NotFound,
-                                    format!("Item is not linked to circle `{circle}`."),
-                                ))
-                            };
-                        }
-                    }
-                }
-
-                let (updated_access, members, circles) = load_item_acl(tx, item_id).await?;
-                Ok(ManageItemAccessOutput {
-                    item_id,
-                    action: action.as_str(),
-                    my_access: updated_access,
-                    members,
-                    circles,
-                    has_attached_secret,
-                })
-            })
-        })
-        .await?;
-
-    json_success(&output)
+    json_success(&ManageItemAccessOutput {
+        item_id: acl.item_id,
+        action: act,
+        my_access: acl.my_access,
+        members: map_item_members_mcp(acl.members),
+        circles: map_item_circles_mcp(acl.circles),
+        has_attached_secret: acl.has_attached_secret,
+    })
 }
 
 // ============================================================================
@@ -6324,133 +3971,50 @@ pub async fn manage_item_links(
         }
     };
 
-    let ctx = TxContext::read_write(
-        auth.user_id,
-        auth.actor.clone(),
-        Some(reason),
-        deps.pools.default_statement_timeout_ms(),
-    );
+    let ctx = rw_ctx(deps, auth, reason);
 
-    let output = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                // Verify source item exists and caller has write/owner access (plain SELECT so read-only gets WriteAccessDenied).
-                let from_access: Option<i16> = sqlx::query_scalar(
-                    "SELECT context.my_item_access(id)
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(from_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                match from_access {
-                    None => {
-                        return Err(AppError::tool(
-                            McpErrorCode::NotFound,
-                            "Source item `from_id` not found.",
-                        ));
-                    }
-                    Some(acc) if acc < 2 => {
-                        return Err(AppError::tool(
-                            McpErrorCode::WriteAccessDenied,
-                            "You need write or owner access on `from_id` to manage its outgoing links.",
-                        ));
-                    }
-                    Some(_) => {}
-                }
-
-                // Verify target item exists and is readable by caller.
-                let to_exists: Option<i32> = sqlx::query_scalar(
-                    "SELECT 1
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(to_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                if to_exists.is_none() {
-                    return Err(AppError::tool(
-                        McpErrorCode::NotFound,
-                        "Target item `to_id` not found.",
-                    ));
-                }
-
-                match action {
-                    ManageItemLinksAction::Link => {
-                        let existing_note: Option<String> = sqlx::query_scalar(
-                            "SELECT note
-                             FROM context.item_links
-                             WHERE from_id = $1::uuid AND to_id = $2::uuid AND relation = $3",
-                        )
-                        .bind(from_id)
-                        .bind(to_id)
-                        .bind(&relation)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        let saved_note: String = sqlx::query_scalar(
-                            "INSERT INTO context.item_links (from_id, to_id, relation, note)
-                             VALUES ($1::uuid, $2::uuid, $3, $4)
-                             ON CONFLICT (from_id, to_id, relation) DO UPDATE
-                               SET note = EXCLUDED.note
-                             RETURNING note",
-                        )
-                        .bind(from_id)
-                        .bind(to_id)
-                        .bind(&relation)
-                        .bind(&note)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        let changed = existing_note.as_deref() != Some(saved_note.as_str());
-                        Ok(ManageItemLinksOutput {
-                            action: action.as_str(),
-                            from_id,
-                            to_id,
-                            relation,
-                            note: Some(saved_note),
-                            changed,
-                        })
-                    }
-                    ManageItemLinksAction::Unlink => {
-                        let res = sqlx::query(
-                            "DELETE FROM context.item_links
-                             WHERE from_id = $1::uuid AND to_id = $2::uuid AND relation = $3",
-                        )
-                        .bind(from_id)
-                        .bind(to_id)
-                        .bind(&relation)
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        if res.rows_affected() == 0 {
-                            return Err(AppError::tool(
-                                McpErrorCode::NotFound,
-                                "Link not found.",
-                            ));
-                        }
-
-                        Ok(ManageItemLinksOutput {
-                            action: action.as_str(),
-                            from_id,
-                            to_id,
-                            relation,
-                            note: None,
-                            changed: true,
-                        })
-                    }
-                }
-            })
-        })
-        .await?;
+    let output = match action {
+        ManageItemLinksAction::Link => {
+            let saved = items_domain::upsert_item_link(
+                &deps.pools,
+                &ctx,
+                from_id,
+                to_id,
+                relation,
+                note,
+                false,
+            )
+            .await?;
+            ManageItemLinksOutput {
+                action: action.as_str(),
+                from_id: saved.from_id,
+                to_id: saved.to_id,
+                relation: saved.relation,
+                note: Some(saved.note),
+                changed: saved.changed,
+            }
+        }
+        ManageItemLinksAction::Unlink => {
+            items_domain::delete_item_link(
+                &deps.pools,
+                &ctx,
+                from_id,
+                to_id,
+                relation.clone(),
+                false,
+                true,
+            )
+            .await?;
+            ManageItemLinksOutput {
+                action: action.as_str(),
+                from_id,
+                to_id,
+                relation,
+                note: None,
+                changed: true,
+            }
+        }
+    };
 
     json_success(&output)
 }

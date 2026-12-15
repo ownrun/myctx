@@ -1,0 +1,628 @@
+pub mod circles;
+pub mod items;
+pub mod secrets;
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{Postgres, Row, Transaction};
+use uuid::Uuid;
+
+use crate::error::{AppError, McpErrorCode};
+use crate::types::{BlobStore, FileStorageKind, parse_blob_sha256_uri};
+
+/// Ordering strategy for member lists (`circle_members` and `item_members`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberOrder {
+    /// `owner`, `write`, `read`, then username ascending (Console UI).
+    RoleThenUsername,
+    /// Username ascending (MCP tools).
+    UsernameAsc,
+    /// Role alphabetical then username ascending (Console item relations).
+    RoleAlphaThenUsername,
+}
+
+pub(crate) fn role_rank(role: &str) -> u8 {
+    match role {
+        "owner" => 1,
+        "write" => 2,
+        _ => 3,
+    }
+}
+
+/// Caller identity and capability flags from `context.whoami()`.
+#[derive(Debug, Clone)]
+pub struct WhoamiRow {
+    pub user_id: Option<Uuid>,
+    pub username: String,
+    pub allowed_spaces: Vec<String>,
+    pub can_access_vault: bool,
+}
+
+/// Active circle membership summary from `context.my_circles()`.
+#[derive(Debug, Clone)]
+pub struct MyCircleRow {
+    pub circle: String,
+    pub role: String,
+    pub auto_co_own: bool,
+    pub description: String,
+    pub member_count: i64,
+    pub item_count: i64,
+}
+
+/// Direct user membership row on an item (`context.item_members`).
+#[derive(Debug, Clone)]
+pub struct ItemMemberRow {
+    pub member: String,
+    pub role: String,
+    pub from_version: i32,
+}
+
+/// Linked circle row on an item (`context.item_circles`).
+#[derive(Debug, Clone)]
+pub struct ItemCircleRow {
+    pub circle: String,
+    pub access: String,
+    pub from_version: i32,
+}
+
+/// File metadata row from `vault.active_files`.
+#[derive(Debug, Clone)]
+pub struct RawFileRow {
+    pub id: Uuid,
+    pub item_id: Uuid,
+    pub filename: String,
+    pub description: String,
+    pub mime_type: String,
+    pub external_uri: Option<String>,
+    pub has_data: bool,
+    pub size_bytes: Option<i32>,
+    pub checksum: String,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Active file metadata joined with parent item summary.
+#[derive(Debug, Clone)]
+pub struct ActiveFileMeta {
+    pub raw: RawFileRow,
+    pub space: String,
+    pub item_title: String,
+    pub item_archived: bool,
+}
+
+/// Vault table privileges checked AFTER confirming schema USAGE.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VaultSecretPrivileges {
+    pub can_select_secrets: bool,
+    pub can_select_versions: bool,
+    pub can_write_secrets: bool,
+}
+
+/// Structured optimistic-lock conflict details returned by versioned item mutations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionConflictDetails {
+    pub expected_version: i32,
+    pub current_version: i32,
+    pub updated_by: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl VersionConflictDetails {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "expected_version": self.expected_version,
+            "current_version": self.current_version,
+            "updated_by": self.updated_by,
+            "updated_at": self.updated_at,
+        })
+    }
+
+    pub fn into_app_error(&self, recovery_guidance: Option<&str>) -> AppError {
+        let message = match recovery_guidance {
+            Some(hint) if !hint.is_empty() => format!(
+                "Item was modified concurrently (expected v{}, current v{}). {hint}",
+                self.expected_version, self.current_version
+            ),
+            _ => format!(
+                "Item was modified concurrently (expected v{}, current v{}).",
+                self.expected_version, self.current_version
+            ),
+        };
+        AppError::tool_with_details(McpErrorCode::VersionConflict, message, self.to_json())
+    }
+
+    pub fn from_app_error(err: &AppError) -> Option<Self> {
+        match err {
+            AppError::Tool {
+                code: McpErrorCode::VersionConflict,
+                details: Some(details),
+                ..
+            } => serde_json::from_value(details.clone()).ok(),
+            _ => None,
+        }
+    }
+}
+
+/// Error returned by optimistic-locked domain mutations so each adapter (MCP vs Console)
+/// formats recovery guidance appropriate for its surface while preserving structured details.
+#[derive(Debug)]
+pub enum VersionedMutationError {
+    VersionConflict(VersionConflictDetails),
+    Other(AppError),
+}
+
+impl VersionedMutationError {
+    pub fn from_tx_error(err: AppError) -> Self {
+        match VersionConflictDetails::from_app_error(&err) {
+            Some(details) => Self::VersionConflict(details),
+            None => Self::Other(err),
+        }
+    }
+
+    pub fn into_app_error(self, conflict_guidance: &str) -> AppError {
+        match self {
+            Self::VersionConflict(details) => details.into_app_error(Some(conflict_guidance)),
+            Self::Other(err) => err,
+        }
+    }
+}
+
+pub fn format_ts(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+pub fn format_opt_ts(dt: Option<DateTime<Utc>>) -> Option<String> {
+    dt.map(format_ts)
+}
+
+pub fn access_level_name(level: i16) -> Option<&'static str> {
+    match level {
+        3 => Some("owner"),
+        2 => Some("write"),
+        1 => Some("read"),
+        _ => None,
+    }
+}
+
+pub fn access_level_str(level: i16) -> &'static str {
+    access_level_name(level).unwrap_or("read")
+}
+
+pub fn classify_file_storage(has_data: bool, external_uri: Option<&str>) -> FileStorageKind {
+    if external_uri.and_then(parse_blob_sha256_uri).is_some() {
+        FileStorageKind::Blob
+    } else if has_data {
+        FileStorageKind::Inline
+    } else {
+        FileStorageKind::External
+    }
+}
+
+pub async fn resolve_file_size(
+    blobs: &dyn BlobStore,
+    sql_size_bytes: Option<i32>,
+    external_uri: Option<&str>,
+) -> Option<u64> {
+    if let Some(sz) = sql_size_bytes
+        && sz >= 0
+    {
+        return Some(sz as u64);
+    }
+    if let Some(hex) = external_uri.and_then(parse_blob_sha256_uri)
+        && let Ok(Some(meta)) = blobs.stat(hex).await
+    {
+        return Some(meta.size_bytes);
+    }
+    None
+}
+
+pub fn compute_body_pagination(
+    body_offset: i32,
+    body_total_chars: i32,
+    returned_chars: usize,
+) -> (i64, i64, bool, Option<i64>) {
+    let total = i64::from(body_total_chars.max(0));
+    let offset = i64::from(body_offset.max(0));
+    let next_pos = offset.saturating_add(i64::try_from(returned_chars).unwrap_or(i64::MAX));
+    let truncated = next_pos < total;
+    (total, offset, truncated, truncated.then_some(next_pos))
+}
+
+/// Check schema USAGE on `vault` inside the current RLS transaction before touching any `vault.*` table.
+pub async fn has_vault_usage(tx: &mut Transaction<'_, Postgres>) -> Result<bool, AppError> {
+    sqlx::query_scalar("SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)
+}
+
+/// Fail closed with `VaultAccessDenied` when caller lacks schema USAGE on `vault`.
+pub async fn require_vault_usage(
+    tx: &mut Transaction<'_, Postgres>,
+    err_msg: &'static str,
+) -> Result<(), AppError> {
+    if !has_vault_usage(tx).await? {
+        return Err(AppError::tool(McpErrorCode::VaultAccessDenied, err_msg));
+    }
+    Ok(())
+}
+
+/// Check `vault.secrets` / `vault.secret_versions` table privileges.
+/// Callers MUST confirm `has_vault_usage(tx)` is true first to avoid plan-time 42501 errors.
+pub async fn vault_secret_privileges(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<VaultSecretPrivileges, AppError> {
+    let row = sqlx::query(
+        "SELECT
+           pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT') AS can_select_secrets,
+           pg_catalog.has_table_privilege(current_user, 'vault.secret_versions', 'SELECT') AS can_select_versions,
+           (
+             pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT')
+             AND pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'INSERT')
+             AND pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'UPDATE')
+           ) AS can_write_secrets",
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    Ok(VaultSecretPrivileges {
+        can_select_secrets: row.get("can_select_secrets"),
+        can_select_versions: row.get("can_select_versions"),
+        can_write_secrets: row.get("can_write_secrets"),
+    })
+}
+
+/// Existence-only check for an attached vault secret (never touches `vault.secrets.data`).
+/// When `can_access_vault` is false, returns `Ok(None)`.
+/// When `can_access_vault` is true and `fail_closed_on_missing_select` is true (used by sharing/move
+/// confirmation gates), fails closed with `VaultAccessDenied` if `vault.secrets` SELECT privilege
+/// is unavailable; otherwise returns `Ok(None)`.
+pub async fn check_item_has_secret(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    can_access_vault: bool,
+) -> Result<Option<bool>, AppError> {
+    check_item_has_secret_inner(tx, item_id, can_access_vault, false).await
+}
+
+/// Fail-closed existence check for sharing/move confirmation gates: if the caller has `vault`
+/// schema USAGE but lacks `SELECT` on `vault.secrets`, returns `VaultAccessDenied` instead of
+/// `Ok(None)` so confirmation can never be bypassed when secret presence cannot be verified.
+pub async fn check_item_has_secret_strict(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    can_access_vault: bool,
+) -> Result<Option<bool>, AppError> {
+    check_item_has_secret_inner(tx, item_id, can_access_vault, true).await
+}
+
+async fn check_item_has_secret_inner(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    can_access_vault: bool,
+    fail_closed_on_missing_select: bool,
+) -> Result<Option<bool>, AppError> {
+    if !can_access_vault {
+        return Ok(None);
+    }
+    let can_select: bool = sqlx::query_scalar(
+        "SELECT pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT')",
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    if !can_select {
+        if fail_closed_on_missing_select {
+            return Err(AppError::tool(
+                McpErrorCode::VaultAccessDenied,
+                "Your account lacks `vault.secrets` read privilege to verify attached secrets before sharing.",
+            ));
+        }
+        return Ok(None);
+    }
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vault.secrets WHERE item_id = $1::uuid)")
+            .bind(item_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+    Ok(Some(exists))
+}
+
+/// Lock an item row `FOR SHARE` (after write access is confirmed) to serialize against concurrent
+/// archive or space move. Fails closed with `ItemArchived` if archived or `WriteAccessDenied` if vanished.
+pub async fn lock_active_item_for_share(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    archived_msg: &'static str,
+) -> Result<(), AppError> {
+    let locked_active: Option<bool> = sqlx::query_scalar(
+        "SELECT archived_at IS NULL FROM context.items WHERE id = $1::uuid FOR SHARE",
+    )
+    .bind(item_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    match locked_active {
+        Some(true) => Ok(()),
+        Some(false) => Err(AppError::tool(McpErrorCode::ItemArchived, archived_msg)),
+        None => Err(AppError::tool(
+            McpErrorCode::WriteAccessDenied,
+            "Write access to this item is no longer available.",
+        )),
+    }
+}
+
+/// Resolve an enabled user's UUID by username via `context.resolve_user_id($1)`.
+pub async fn resolve_enabled_user_id(
+    tx: &mut Transaction<'_, Postgres>,
+    member: &str,
+    not_found_msg: &'static str,
+) -> Result<Uuid, AppError> {
+    let user_id: Option<Uuid> = sqlx::query_scalar("SELECT context.resolve_user_id($1)")
+        .bind(member)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    user_id.ok_or_else(|| AppError::tool(McpErrorCode::InvalidInput, not_found_msg))
+}
+
+/// Load `context.whoami()` inside an active RLS user transaction.
+/// Fails closed with `UserDisabled` when `username` is `NULL` (e.g. account disabled concurrently under `READ COMMITTED`).
+pub async fn load_whoami(tx: &mut Transaction<'_, Postgres>) -> Result<WhoamiRow, AppError> {
+    let row = sqlx::query(
+        "SELECT user_id, username, allowed_spaces, can_access_vault FROM context.whoami()",
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let username: Option<String> = row.try_get("username").map_err(AppError::from_sqlx)?;
+    let Some(username) = username else {
+        return Err(AppError::tool(
+            McpErrorCode::UserDisabled,
+            "User account is disabled.",
+        ));
+    };
+    Ok(WhoamiRow {
+        user_id: row.try_get("user_id").map_err(AppError::from_sqlx)?,
+        username,
+        allowed_spaces: row.try_get("allowed_spaces").map_err(AppError::from_sqlx)?,
+        can_access_vault: row
+            .try_get("can_access_vault")
+            .map_err(AppError::from_sqlx)?,
+    })
+}
+
+/// Load active circle memberships from `context.my_circles()`.
+pub async fn load_my_circles(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Vec<MyCircleRow>, AppError> {
+    let rows = sqlx::query(
+        "SELECT circle, role, auto_co_own, description, member_count, item_count
+         FROM context.my_circles()",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| MyCircleRow {
+            circle: r.get("circle"),
+            role: r.get("role"),
+            auto_co_own: r.get("auto_co_own"),
+            description: r.get("description"),
+            member_count: r.get("member_count"),
+            item_count: r.get("item_count"),
+        })
+        .collect())
+}
+
+/// Load direct member and circle ACL rows for an item (strictly omits `from_secret_version`).
+pub async fn load_item_acl_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    order: MemberOrder,
+) -> Result<(Vec<ItemMemberRow>, Vec<ItemCircleRow>), AppError> {
+    let mut members: Vec<ItemMemberRow> = sqlx::query(
+        "SELECT u.username AS member, im.role, im.from_version
+         FROM context.item_members im
+         JOIN context.user_directory u ON u.id = im.user_id
+         WHERE im.item_id = $1::uuid
+         ORDER BY u.username ASC",
+    )
+    .bind(item_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .map(|r| ItemMemberRow {
+        member: r.get("member"),
+        role: r.get("role"),
+        from_version: r.get("from_version"),
+    })
+    .collect();
+
+    match order {
+        MemberOrder::RoleThenUsername => members.sort_by(|a, b| {
+            role_rank(&a.role)
+                .cmp(&role_rank(&b.role))
+                .then_with(|| a.member.cmp(&b.member))
+        }),
+        MemberOrder::RoleAlphaThenUsername => {
+            members.sort_by(|a, b| a.role.cmp(&b.role).then_with(|| a.member.cmp(&b.member)));
+        }
+        MemberOrder::UsernameAsc => {}
+    }
+
+    // Do NOT inner-join `context.circles` so linked circles the viewer is not a member of remain visible.
+    let circles = sqlx::query(
+        "SELECT circle, access, from_version
+         FROM context.item_circles
+         WHERE item_id = $1::uuid
+         ORDER BY circle ASC",
+    )
+    .bind(item_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .map(|r| ItemCircleRow {
+        circle: r.get("circle"),
+        access: r.get("access"),
+        from_version: r.get("from_version"),
+    })
+    .collect();
+
+    Ok((members, circles))
+}
+
+fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> RawFileRow {
+    RawFileRow {
+        id: r.get("id"),
+        item_id: r.get("item_id"),
+        filename: r.get("filename"),
+        description: r.get("description"),
+        mime_type: r.get("mime_type"),
+        external_uri: r.get("external_uri"),
+        has_data: r.get("has_data"),
+        size_bytes: r.get("size_bytes"),
+        checksum: r.get("checksum"),
+        created_by: r.get("created_by"),
+        created_at: r.get("created_at"),
+    }
+}
+
+/// Load active file attachments for an item. Callers MUST confirm `can_access_vault` first.
+pub async fn load_item_files(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    newest_first: bool,
+    limit: i64,
+) -> Result<Vec<RawFileRow>, AppError> {
+    macro_rules! files_sql {
+        ($order:literal) => {
+            concat!(
+                "SELECT id, item_id, filename, description, mime_type, external_uri,
+                        has_data, size_bytes, checksum, created_by, created_at
+                 FROM vault.active_files
+                 WHERE item_id = $1::uuid
+                 ORDER BY ",
+                $order,
+                " LIMIT $2"
+            )
+        };
+    }
+    let sql = if newest_first {
+        files_sql!("created_at DESC, id DESC")
+    } else {
+        files_sql!("created_at ASC, id ASC")
+    };
+    let rows = sqlx::query(sql)
+        .bind(item_id)
+        .bind(limit)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    Ok(rows.iter().map(map_raw_file_row).collect())
+}
+
+/// Load metadata for a single active file (checks vault USAGE first; returns `Ok(None)` when absent or no vault access).
+pub async fn load_active_file_meta(
+    tx: &mut Transaction<'_, Postgres>,
+    file_id: Uuid,
+    require_vault_error: Option<&'static str>,
+) -> Result<Option<ActiveFileMeta>, AppError> {
+    if !has_vault_usage(tx).await? {
+        if let Some(msg) = require_vault_error {
+            return Err(AppError::tool(McpErrorCode::VaultAccessDenied, msg));
+        }
+        return Ok(None);
+    }
+
+    let row = sqlx::query(
+        "SELECT
+           f.id, f.item_id, i.space, i.title AS item_title,
+           (i.archived_at IS NOT NULL) AS item_archived,
+           f.filename, f.description, f.mime_type, f.external_uri,
+           f.has_data, f.size_bytes, f.checksum, f.created_by, f.created_at
+         FROM vault.active_files f
+         JOIN context.items i ON i.id = f.item_id
+         WHERE f.id = $1::uuid",
+    )
+    .bind(file_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    Ok(row.map(|r| ActiveFileMeta {
+        raw: map_raw_file_row(&r),
+        space: r.get("space"),
+        item_title: r.get("item_title"),
+        item_archived: r.get("item_archived"),
+    }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_level_mapping_matches_sql_semantics() {
+        assert_eq!(access_level_name(3), Some("owner"));
+        assert_eq!(access_level_name(2), Some("write"));
+        assert_eq!(access_level_name(1), Some("read"));
+        assert_eq!(access_level_name(0), None);
+        assert_eq!(access_level_name(-1), None);
+
+        assert_eq!(access_level_str(3), "owner");
+        assert_eq!(access_level_str(2), "write");
+        assert_eq!(access_level_str(1), "read");
+        assert_eq!(access_level_str(0), "read");
+    }
+
+    #[test]
+    fn version_conflict_details_roundtrip_and_adapter_messages() {
+        let updated_at = DateTime::parse_from_rfc3339("2026-12-15T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let details = VersionConflictDetails {
+            expected_version: 2,
+            current_version: 5,
+            updated_by: "alice".to_string(),
+            updated_at,
+        };
+
+        let neutral = details.into_app_error(None);
+        assert_eq!(
+            VersionConflictDetails::from_app_error(&neutral),
+            Some(details.clone())
+        );
+
+        let wrapped = VersionedMutationError::from_tx_error(neutral);
+        let console_err = wrapped.into_app_error("Reload and try again.");
+        let console_payload = console_err.mcp_error_payload();
+        assert_eq!(console_payload.error.code, McpErrorCode::VersionConflict);
+        assert_eq!(
+            console_payload.error.message,
+            "Item was modified concurrently (expected v2, current v5). Reload and try again."
+        );
+        assert!(!console_payload.error.message.contains("get_item"));
+        assert_eq!(
+            console_payload.error.details.as_ref().unwrap()["current_version"],
+            5
+        );
+
+        let mcp_err = VersionedMutationError::VersionConflict(details)
+            .into_app_error("Call `get_item(include_archived=true)` to reload before retrying.");
+        assert!(
+            mcp_err
+                .mcp_error_payload()
+                .error
+                .message
+                .contains("get_item(include_archived=true)")
+        );
+    }
+}

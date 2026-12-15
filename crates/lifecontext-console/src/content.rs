@@ -8,11 +8,20 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use lifecontext_core::db::TxContext;
-use lifecontext_core::error::{AppError, McpErrorCode};
-use lifecontext_core::types::MAX_QUERY_CHARS;
-use lifecontext_core::types::parse_blob_sha256_uri;
+use lifecontext_core::domain::items::{
+    self as items_domain, BrowseItemsQuery, ExpiringItemsQuery, ExpiringSearchFilter,
+    GetItemParams, ItemListRow, ItemLookup, ItemSortOrder as SortOrder, SearchItemsQuery,
+    load_item_links_by_dir, load_item_version_detail, load_items_vault_counts,
+};
+use lifecontext_core::domain::secrets::{self as secrets_domain, SecretLookup, UpsertSecretParams};
+use lifecontext_core::domain::{
+    MemberOrder, access_level_str, compute_body_pagination, format_opt_ts, format_ts,
+    load_active_file_meta, load_item_acl_rows, load_my_circles, load_whoami, resolve_file_size,
+};
+use lifecontext_core::error::AppError;
+use lifecontext_core::types::{MAX_QUERY_CHARS, parse_blob_sha256_uri};
 use lifecontext_core::validated::{AuditReason, LinkRelation, ShortDescription};
 use lifecontext_files::routes::{DOWNLOAD_CHUNK_BYTES, PermitStream};
 use lifecontext_files::security::{
@@ -25,10 +34,11 @@ use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
-use crate::routes::{
-    SourcesState, api_error, api_error_with_code, api_json, app_error_response, check_api_guards,
-    current_session,
+use crate::circles::{
+    ApiErr, ApiResult, bad_request, map_item_circles, map_item_members, parse_item_id, parse_json,
+    parse_query, require_session, require_write_session, ui_ro_tx, ui_rw_tx,
 };
+use crate::routes::{SourcesState, api_error, api_error_with_code, api_json};
 
 const DEFAULT_ITEMS_LIMIT: i64 = 30;
 const MIN_ITEMS_LIMIT: i64 = 1;
@@ -560,29 +570,6 @@ enum ContentFileDisposition {
     InlinePdf,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SortOrder {
-    Updated,
-    Created,
-    Title,
-    Expiring,
-    Version,
-    Relevance,
-}
-
-impl SortOrder {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Updated => "updated",
-            Self::Created => "created",
-            Self::Title => "title",
-            Self::Expiring => "expiring",
-            Self::Version => "version",
-            Self::Relevance => "relevance",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedItemsParams {
     query: Option<String>,
@@ -610,61 +597,9 @@ struct ParsedVersionDetailParams {
     max_body_chars: i32,
 }
 
-struct RawItemDetail {
-    id: Uuid,
-    space: String,
-    title: String,
-    body: String,
-    body_total_chars: i32,
-    tags: Vec<String>,
-    external_key: Option<String>,
-    starts_on: Option<DateTime<Utc>>,
-    ends_on: Option<DateTime<Utc>>,
-    days_left: Option<i32>,
-    version: i32,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    archived_at: Option<DateTime<Utc>>,
-    has_secret: bool,
-    secret_version: Option<i32>,
-    can_access_vault: bool,
-    can_select_secrets: bool,
-    can_write_secrets: bool,
-    my_access: i16,
-    members: Vec<ItemMemberAccess>,
-    circles: Vec<ItemCircleAccess>,
-    files: Vec<RawFileRow>,
-}
-
-struct RawFileRow {
-    id: Uuid,
-    filename: String,
-    description: String,
-    mime_type: String,
-    external_uri: Option<String>,
-    has_data: bool,
-    size_bytes: Option<i32>,
-    created_at: DateTime<Utc>,
-}
-
-struct DownloadFileMeta {
-    filename: String,
-    mime_type: String,
-    external_uri: Option<String>,
-    has_data: bool,
-}
-
 // ============================================================================
 // Parsing, clamping & formatting helpers
 // ============================================================================
-
-fn format_ts(ts: DateTime<Utc>) -> String {
-    ts.to_rfc3339_opts(SecondsFormat::Secs, true)
-}
-
-fn format_opt_ts(ts: Option<DateTime<Utc>>) -> Option<String> {
-    ts.map(format_ts)
-}
 
 fn normalize_opt_filter(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
@@ -698,40 +633,25 @@ fn parse_tags_filter(
 ) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-
-    if let Some(csv) = raw_tags {
-        for part in csv.split(',') {
-            let trimmed = part.trim();
-            if trimmed.is_empty() {
-                continue;
+    let iter = raw_tags
+        .into_iter()
+        .flat_map(|csv| csv.split(','))
+        .chain(legacy_tag);
+    for part in iter {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        if seen.insert(lower.clone()) {
+            if out.len() >= MAX_FILTER_TAGS_COUNT {
+                return Err(format!(
+                    "Too many tag filters (maximum {MAX_FILTER_TAGS_COUNT})."
+                ));
             }
-            let lower = trimmed.to_lowercase();
-            if seen.insert(lower.clone()) {
-                if out.len() >= MAX_FILTER_TAGS_COUNT {
-                    return Err(format!(
-                        "Too many tag filters (maximum {MAX_FILTER_TAGS_COUNT})."
-                    ));
-                }
-                out.push(lower);
-            }
+            out.push(lower);
         }
     }
-
-    if let Some(single) = legacy_tag {
-        let trimmed = single.trim();
-        if !trimmed.is_empty() {
-            let lower = trimmed.to_lowercase();
-            if seen.insert(lower.clone()) {
-                if out.len() >= MAX_FILTER_TAGS_COUNT {
-                    return Err(format!(
-                        "Too many tag filters (maximum {MAX_FILTER_TAGS_COUNT})."
-                    ));
-                }
-                out.push(lower);
-            }
-        }
-    }
-
     Ok(out)
 }
 
@@ -1104,17 +1024,125 @@ fn classify_file_for_ui(
     }
 }
 
-fn compute_body_pagination(
-    body_offset: i32,
-    body_total_chars: i32,
-    returned_chars: usize,
-) -> (i64, i64, bool, Option<i64>) {
-    let total = i64::from(body_total_chars.max(0));
-    let offset = i64::from(body_offset.max(0));
-    let next_pos = offset.saturating_add(i64::try_from(returned_chars).unwrap_or(i64::MAX));
-    let truncated = next_pos < total;
-    let next_offset = if truncated { Some(next_pos) } else { None };
-    (total, offset, truncated, next_offset)
+fn parse_file_id(raw: &str) -> Result<Uuid, ApiErr> {
+    Uuid::parse_str(raw).map_err(|_| bad_request("Invalid file ID."))
+}
+
+fn no_cache_json<T: Serialize>(body: &T) -> Response {
+    let mut resp = api_json(StatusCode::OK, body);
+    resp.headers_mut()
+        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    resp
+}
+
+fn require_secrets_enabled(state: &SourcesState, msg: &'static str) -> Result<(), ApiErr> {
+    if state.config.server.allow_secrets {
+        Ok(())
+    } else {
+        Err(ApiErr::from(api_error_with_code(
+            StatusCode::FORBIDDEN,
+            "secrets_disabled",
+            msg,
+        )))
+    }
+}
+
+async fn load_related_tags(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    expiring_days: Option<i32>,
+    include_archived: bool,
+    space: Option<&str>,
+    tags: Option<&[String]>,
+    origin: Option<&str>,
+    source_prefix: Option<&str>,
+) -> Result<Vec<TagSummary>, AppError> {
+    let sql = if expiring_days.is_some() {
+        "WITH matched AS (
+           SELECT e.tags
+           FROM context.expiring_soon e
+           JOIN context.items i ON i.id = e.id
+           WHERE e.days_left <= $1
+             AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
+                   SELECT 1 FROM context.item_circles ic
+                   WHERE ic.item_id = e.id AND ic.circle = $2
+                 ))
+             AND ($3::text[] IS NULL OR e.tags @> $3::text[])
+             AND (
+               $4::text IS NULL
+               OR ($4 = 'email' AND i.external_key IS NOT NULL AND starts_with(i.external_key, 'email:'))
+               OR ($4 = 'note'  AND (i.external_key IS NULL OR NOT starts_with(i.external_key, 'email:')))
+             )
+             AND (
+               $5::text IS NULL
+               OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $5))
+             )
+           ORDER BY e.ends_on ASC, e.id ASC
+           LIMIT $6
+         )
+         SELECT t.tag, COUNT(*)::bigint AS item_count
+         FROM matched m
+         CROSS JOIN LATERAL unnest(m.tags) AS t(tag)
+         WHERE t.tag <> '(untagged)'
+           AND ($3::text[] IS NULL OR NOT (t.tag = ANY($3::text[])))
+         GROUP BY t.tag
+         ORDER BY item_count DESC, t.tag ASC
+         LIMIT $7"
+    } else {
+        "WITH matched AS (
+           SELECT i.tags
+           FROM context.items i
+           WHERE ($1::boolean OR i.archived_at IS NULL)
+             AND ($2::text IS NULL OR i.space = $2 OR EXISTS (
+                   SELECT 1 FROM context.item_circles ic
+                   WHERE ic.item_id = i.id AND ic.circle = $2
+                 ))
+             AND ($3::text[] IS NULL OR i.tags @> $3::text[])
+             AND (
+               $4::text IS NULL
+               OR ($4 = 'email' AND i.external_key IS NOT NULL AND starts_with(i.external_key, 'email:'))
+               OR ($4 = 'note'  AND (i.external_key IS NULL OR NOT starts_with(i.external_key, 'email:')))
+             )
+             AND (
+               $5::text IS NULL
+               OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $5))
+             )
+           ORDER BY i.updated_at DESC, i.id DESC
+           LIMIT $6
+         )
+         SELECT t.tag, COUNT(*)::bigint AS item_count
+         FROM matched m
+         CROSS JOIN LATERAL unnest(m.tags) AS t(tag)
+         WHERE t.tag <> '(untagged)'
+           AND ($3::text[] IS NULL OR NOT (t.tag = ANY($3::text[])))
+         GROUP BY t.tag
+         ORDER BY item_count DESC, t.tag ASC
+         LIMIT $7"
+    };
+
+    let q = sqlx::query(sql);
+    let q = if let Some(days) = expiring_days {
+        q.bind(days)
+    } else {
+        q.bind(include_archived)
+    };
+    let rows = q
+        .bind(space)
+        .bind(tags)
+        .bind(origin)
+        .bind(source_prefix)
+        .bind(RELATED_TAGS_SLICE_LIMIT)
+        .bind(RELATED_TAGS_LIMIT)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| TagSummary {
+            tag: r.get("tag"),
+            item_count: r.get("item_count"),
+        })
+        .collect())
 }
 
 // ============================================================================
@@ -1125,56 +1153,32 @@ pub(crate) async fn get_api_content_overview(
     State(state): State<Arc<SourcesState>>,
     query: Result<Query<OverviewQuery>, QueryRejection>,
     headers: HeaderMap,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    let Ok(Query(query)) = query else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid query parameters.");
-    };
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let query = parse_query(query)?;
     let space_filter = normalize_opt_filter(query.space.as_deref());
-    let tags_filter = match parse_tags_filter(query.tags.as_deref(), None) {
-        Ok(t) => t,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-    };
+    let tags_filter = parse_tags_filter(query.tags.as_deref(), None).map_err(bad_request)?;
 
-    let tx_ctx = TxContext::read_only(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        state.pools.default_statement_timeout_ms(),
-    );
+    let tx_ctx = ui_ro_tx(&state, session.user_id);
 
-    let res = state
+    let overview = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
             Box::pin(async move {
-                let who = sqlx::query(
-                    "SELECT allowed_spaces, can_access_vault FROM context.whoami()",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
+                let who = load_whoami(tx).await?;
+                let allowed_spaces = who.allowed_spaces;
+                let can_access_vault = who.can_access_vault;
 
-                let allowed_spaces: Vec<String> = who.get("allowed_spaces");
-                let can_access_vault: bool = who.get("can_access_vault");
-
-                let circle_rows = sqlx::query(
-                    "SELECT circle, role, auto_co_own, description, member_count, item_count
-                     FROM context.my_circles()",
-                )
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let circles: Vec<CircleSummary> = circle_rows
+                let circles: Vec<CircleSummary> = load_my_circles(tx)
+                    .await?
                     .into_iter()
-                    .map(|r| CircleSummary {
-                        circle: r.get("circle"),
-                        role: r.get("role"),
-                        auto_co_own: r.get("auto_co_own"),
-                        description: r.get("description"),
-                        member_count: r.get("member_count"),
-                        item_count: r.get("item_count"),
+                    .map(|c| CircleSummary {
+                        circle: c.circle,
+                        role: c.role,
+                        auto_co_own: c.auto_co_own,
+                        description: c.description,
+                        member_count: c.member_count,
+                        item_count: c.item_count,
                     })
                     .collect();
 
@@ -1260,11 +1264,7 @@ pub(crate) async fn get_api_content_overview(
                         .then_with(|| a.space.cmp(&b.space))
                 });
 
-                let tags_arr: Option<Vec<String>> = if tags_filter.is_empty() {
-                    None
-                } else {
-                    Some(tags_filter)
-                };
+                let tags_arr: Option<Vec<String>> = (!tags_filter.is_empty()).then_some(tags_filter);
 
                 let tag_rows = sqlx::query(
                     "SELECT t.tag, COUNT(*)::bigint AS item_count
@@ -1325,530 +1325,215 @@ pub(crate) async fn get_api_content_overview(
                 })
             })
         })
-        .await;
+        .await?;
 
-    match res {
-        Ok(overview) => api_json(StatusCode::OK, &overview),
-        Err(err) => app_error_response(err),
-    }
+    Ok(api_json(StatusCode::OK, &overview))
 }
 
 // ============================================================================
 // 2. GET /api/content/items
 // ============================================================================
 
+fn item_list_row_to_summary(row: ItemListRow, is_search: bool) -> ContentItemSummary {
+    let raw_snippet = row.snippet.as_deref().unwrap_or_default();
+    let (snippet, snippet_segments) = if is_search {
+        let (plain, segments) = parse_search_snippet(raw_snippet);
+        (plain, (!segments.is_empty()).then_some(segments))
+    } else {
+        (clean_browse_snippet(raw_snippet), None)
+    };
+    ContentItemSummary {
+        id: row.id,
+        space: row.space,
+        title: row.title,
+        snippet,
+        snippet_segments,
+        tags: row.tags,
+        external_key: row.external_key,
+        starts_on: format_opt_ts(row.starts_on),
+        ends_on: format_opt_ts(row.ends_on),
+        days_left: row.days_left,
+        version: row.version,
+        updated_at: format_ts(row.updated_at),
+        archived_at: format_opt_ts(row.archived_at),
+        file_count: 0,
+        has_secret: false,
+        my_access: access_level_str(row.my_access_level),
+        score: row.score,
+        match_type: row.match_type,
+    }
+}
+
 pub(crate) async fn get_api_content_items(
     State(state): State<Arc<SourcesState>>,
     query: Result<Query<ItemsQuery>, QueryRejection>,
     headers: HeaderMap,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    let Ok(Query(query)) = query else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid query parameters.");
-    };
-    let params = match parse_items_params(&query) {
-        Ok(p) => p,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-    };
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let query = parse_query(query)?;
+    let params = parse_items_params(&query).map_err(bad_request)?;
+    let tx_ctx = ui_ro_tx(&state, session.user_id);
 
-    let tx_ctx = TxContext::read_only(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        state.pools.default_statement_timeout_ms(),
-    );
-
-    let res = state
+    let resp = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
             Box::pin(async move {
-                let tags_arr: Option<Vec<String>> = if params.tags.is_empty() {
-                    None
-                } else {
-                    Some(params.tags.clone())
-                };
+                let tags_arr: Option<Vec<String>> =
+                    (!params.tags.is_empty()).then(|| params.tags.clone());
                 let origin_str: Option<&'static str> = params.origin.map(OriginFilter::as_str);
                 let source_prefix_str: Option<&str> = params.source_prefix.as_deref();
                 let limit_usize = params.limit as usize;
 
-                macro_rules! search_items_sql {
-                    ($order:literal) => {
-                        concat!(
-                            "SELECT
-                               s.id, s.space, s.title, s.snippet, s.tags, s.external_key,
-                               s.starts_on, s.ends_on,
-                               CASE WHEN s.ends_on IS NOT NULL
-                                 THEN FLOOR(EXTRACT(EPOCH FROM (s.ends_on - now())) / 86400)::integer
-                                 ELSE NULL
-                               END AS days_left,
-                               s.version, s.updated_at, i.archived_at,
-                               context.my_item_access(i.id) AS my_access,
-                               s.score, s.match_type
-                             FROM context.search(
-                               p_query            => $1::text,
-                               p_space            => $2::text,
-                               p_tags             => $3::text[],
-                               p_include_archived => $4::boolean,
-                               p_limit            => $5::integer
-                             ) WITH ORDINALITY AS s
-                             JOIN context.items i ON i.id = s.id
-                             WHERE ($6::integer IS NULL OR (
-                               s.ends_on IS NOT NULL
-                               AND FLOOR(EXTRACT(EPOCH FROM (s.ends_on - now())) / 86400)::integer <= $6
-                               AND NOT ('travel' = ANY(s.tags) AND s.ends_on < now())
-                             ))
-                             AND (
-                               $7::text IS NULL
-                               OR ($7 = 'email' AND i.external_key IS NOT NULL AND starts_with(i.external_key, 'email:'))
-                               OR ($7 = 'note'  AND (i.external_key IS NULL OR NOT starts_with(i.external_key, 'email:')))
-                             )
-                             AND (
-                               $8::text IS NULL
-                               OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $8))
-                             )
-                             ORDER BY ",
-                            $order
+                let (mode, effective_sort, mut items, related_tags, has_more) =
+                    if let Some(ref q_text) = params.query {
+                        let effective_sort = params.sort.unwrap_or(SortOrder::Relevance);
+                        let rows = items_domain::query_search_items(
+                            tx,
+                            &SearchItemsQuery {
+                                query: Some(q_text),
+                                space: params.space.as_deref(),
+                                tags: tags_arr.as_deref(),
+                                include_archived: params.include_archived,
+                                include_archived_at: true,
+                                sql_limit: MAX_SEARCH_SQL_LIMIT as i32,
+                                expiring: params
+                                    .expiring_days
+                                    .map(|days| ExpiringSearchFilter::ConsoleWindow { days }),
+                                origin: origin_str,
+                                source_prefix: source_prefix_str,
+                                sort: effective_sort,
+                                row_limit: None,
+                            },
                         )
-                    };
-                }
+                        .await?;
 
-                macro_rules! expiring_items_sql {
-                    ($order:literal) => {
-                        concat!(
-                            "SELECT
-                               e.id, e.space, e.title,
-                               left(regexp_replace(i.body, E'[\\r\\n\\t ]+', ' ', 'g'), 240) AS snippet,
-                               e.tags, i.external_key, e.starts_on, e.ends_on, e.days_left,
-                               i.version, e.updated_at, i.archived_at,
-                               context.my_item_access(i.id) AS my_access
-                             FROM context.expiring_soon e
-                             JOIN context.items i ON i.id = e.id
-                             WHERE e.days_left <= $1
-                               AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
-                                     SELECT 1 FROM context.item_circles ic
-                                     WHERE ic.item_id = e.id AND ic.circle = $2
-                                   ))
-                               AND ($3::text[] IS NULL OR e.tags @> $3::text[])
-                               AND (
-                                 $4::text IS NULL
-                                 OR ($4 = 'email' AND i.external_key IS NOT NULL AND starts_with(i.external_key, 'email:'))
-                                 OR ($4 = 'note'  AND (i.external_key IS NULL OR NOT starts_with(i.external_key, 'email:')))
-                               )
-                               AND (
-                                 $5::text IS NULL
-                                 OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $5))
-                               )
-                             ORDER BY ",
-                            $order,
-                            " LIMIT $6 OFFSET $7"
-                        )
-                    };
-                }
-
-                macro_rules! browse_items_sql {
-                    ($order:literal) => {
-                        concat!(
-                            "SELECT
-                               i.id, i.space, i.title,
-                               left(regexp_replace(i.body, E'[\\r\\n\\t ]+', ' ', 'g'), 240) AS snippet,
-                               i.tags, i.external_key, i.starts_on, i.ends_on,
-                               CASE WHEN i.ends_on IS NOT NULL
-                                 THEN FLOOR(EXTRACT(EPOCH FROM (i.ends_on - now())) / 86400)::integer
-                                 ELSE NULL
-                               END AS days_left,
-                               i.version, i.updated_at, i.archived_at,
-                               context.my_item_access(i.id) AS my_access
-                             FROM context.items i
-                             WHERE ($1::boolean OR i.archived_at IS NULL)
-                               AND ($2::text IS NULL OR i.space = $2 OR EXISTS (
-                                     SELECT 1 FROM context.item_circles ic
-                                     WHERE ic.item_id = i.id AND ic.circle = $2
-                                   ))
-                               AND ($3::text[] IS NULL OR i.tags @> $3::text[])
-                               AND (
-                                 $4::text IS NULL
-                                 OR ($4 = 'email' AND i.external_key IS NOT NULL AND starts_with(i.external_key, 'email:'))
-                                 OR ($4 = 'note'  AND (i.external_key IS NULL OR NOT starts_with(i.external_key, 'email:')))
-                               )
-                               AND (
-                                 $5::text IS NULL
-                                 OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $5))
-                               )
-                             ORDER BY ",
-                            $order,
-                            " LIMIT $6 OFFSET $7"
-                        )
-                    };
-                }
-
-                let (mode, effective_sort, mut items, related_tags, has_more) = if let Some(ref q_text) =
-                    params.query
-                {
-                    let effective_sort = params.sort.unwrap_or(SortOrder::Relevance);
-                    let search_sql: &'static str = match effective_sort {
-                        SortOrder::Relevance => search_items_sql!("s.ordinality ASC"),
-                        SortOrder::Updated => search_items_sql!("i.updated_at DESC, i.id DESC"),
-                        SortOrder::Created => search_items_sql!("i.created_at DESC, i.id DESC"),
-                        SortOrder::Title => search_items_sql!("lower(i.title) ASC, i.id ASC"),
-                        SortOrder::Expiring => {
-                            search_items_sql!("i.ends_on ASC NULLS LAST, i.updated_at DESC, i.id DESC")
-                        }
-                        SortOrder::Version => {
-                            search_items_sql!("i.version DESC, i.updated_at DESC, i.id DESC")
-                        }
-                    };
-                    let rows = sqlx::query(search_sql)
-                    .bind(q_text)
-                    .bind(params.space.as_deref())
-                    .bind(tags_arr.as_deref())
-                    .bind(params.include_archived)
-                    .bind(MAX_SEARCH_SQL_LIMIT as i32)
-                    .bind(params.expiring_days)
-                    .bind(origin_str)
-                    .bind(source_prefix_str)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let selected_set: HashSet<&str> =
-                        params.tags.iter().map(String::as_str).collect();
-                    let mut tag_counts: HashMap<String, i64> = HashMap::new();
-                    for r in &rows {
-                        let row_tags: Vec<String> = r.get("tags");
-                        for t in row_tags {
-                            if t != "(untagged)" && !selected_set.contains(t.as_str()) {
-                                *tag_counts.entry(t).or_insert(0) += 1;
+                        let selected_set: HashSet<&str> =
+                            params.tags.iter().map(String::as_str).collect();
+                        let mut tag_counts: HashMap<String, i64> = HashMap::new();
+                        for r in &rows {
+                            for t in &r.tags {
+                                if t != "(untagged)" && !selected_set.contains(t.as_str()) {
+                                    *tag_counts.entry(t.clone()).or_insert(0) += 1;
+                                }
                             }
                         }
-                    }
-                    let mut related: Vec<TagSummary> = tag_counts
-                        .into_iter()
-                        .map(|(tag, item_count)| TagSummary { tag, item_count })
-                        .collect();
-                    related.sort_by(|a, b| {
-                        b.item_count
-                            .cmp(&a.item_count)
-                            .then_with(|| a.tag.cmp(&b.tag))
-                    });
-                    related.truncate(RELATED_TAGS_LIMIT as usize);
+                        let mut related: Vec<TagSummary> = tag_counts
+                            .into_iter()
+                            .map(|(tag, item_count)| TagSummary { tag, item_count })
+                            .collect();
+                        related.sort_by(|a, b| {
+                            b.item_count
+                                .cmp(&a.item_count)
+                                .then_with(|| a.tag.cmp(&b.tag))
+                        });
+                        related.truncate(RELATED_TAGS_LIMIT as usize);
 
-                    let sliced: Vec<_> = rows.into_iter().skip(params.offset as usize).collect();
-                    let has_more = sliced.len() > limit_usize;
-                    let page: Vec<ContentItemSummary> = sliced
-                        .into_iter()
-                        .take(limit_usize)
-                        .map(|r| {
-                            let raw_snippet: String = r.get("snippet");
-                            let (plain, segments) = parse_search_snippet(&raw_snippet);
-                            let snippet_segments = if segments.is_empty() {
-                                None
-                            } else {
-                                Some(segments)
-                            };
-                            ContentItemSummary {
-                                id: r.get("id"),
-                                space: r.get("space"),
-                                title: r.get("title"),
-                                snippet: plain,
-                                snippet_segments,
-                                tags: r.get("tags"),
-                                external_key: r.get("external_key"),
-                                starts_on: format_opt_ts(r.get("starts_on")),
-                                ends_on: format_opt_ts(r.get("ends_on")),
-                                days_left: r.get("days_left"),
-                                version: r.get("version"),
-                                updated_at: format_ts(r.get("updated_at")),
-                                archived_at: format_opt_ts(r.get("archived_at")),
-                                file_count: 0,
-                                has_secret: false,
-                                my_access: access_level_str(r.get("my_access")),
-                                score: Some(r.get("score")),
-                                match_type: Some(r.get("match_type")),
+                        let sliced: Vec<_> =
+                            rows.into_iter().skip(params.offset as usize).collect();
+                        let has_more = sliced.len() > limit_usize;
+                        let page: Vec<ContentItemSummary> = sliced
+                            .into_iter()
+                            .take(limit_usize)
+                            .map(|r| item_list_row_to_summary(r, true))
+                            .collect();
+
+                        ("search", effective_sort, page, related, has_more)
+                    } else if let Some(days) = params.expiring_days {
+                        let effective_sort = match params.sort {
+                            None | Some(SortOrder::Expiring | SortOrder::Relevance) => {
+                                SortOrder::Expiring
                             }
-                        })
-                        .collect();
+                            Some(other) => other,
+                        };
+                        let rows = items_domain::query_expiring_items(
+                            tx,
+                            &ExpiringItemsQuery {
+                                days,
+                                include_overdue: true,
+                                include_snippet: true,
+                                space: params.space.as_deref(),
+                                tags: tags_arr.as_deref(),
+                                origin: origin_str,
+                                source_prefix: source_prefix_str,
+                                sort: effective_sort,
+                                limit: params.limit + 1,
+                                offset: params.offset,
+                            },
+                        )
+                        .await?;
 
-                    ("search", effective_sort, page, related, has_more)
-                } else if let Some(days) = params.expiring_days {
-                    let effective_sort = match params.sort {
-                        None | Some(SortOrder::Expiring | SortOrder::Relevance) => {
-                            SortOrder::Expiring
-                        }
-                        Some(other) => other,
+                        let related = load_related_tags(
+                            tx,
+                            Some(days),
+                            false,
+                            params.space.as_deref(),
+                            tags_arr.as_deref(),
+                            origin_str,
+                            source_prefix_str,
+                        )
+                        .await?;
+                        let has_more = rows.len() > limit_usize;
+                        let page = rows
+                            .into_iter()
+                            .take(limit_usize)
+                            .map(|r| item_list_row_to_summary(r, false))
+                            .collect();
+
+                        ("expiring", effective_sort, page, related, has_more)
+                    } else {
+                        let effective_sort = match params.sort {
+                            None | Some(SortOrder::Updated | SortOrder::Relevance) => {
+                                SortOrder::Updated
+                            }
+                            Some(other) => other,
+                        };
+                        let rows = items_domain::query_browse_items(
+                            tx,
+                            &BrowseItemsQuery {
+                                include_archived: params.include_archived,
+                                space: params.space.as_deref(),
+                                tags: tags_arr.as_deref(),
+                                origin: origin_str,
+                                source_prefix: source_prefix_str,
+                                sort: effective_sort,
+                                limit: params.limit + 1,
+                                offset: params.offset,
+                            },
+                        )
+                        .await?;
+
+                        let related = load_related_tags(
+                            tx,
+                            None,
+                            params.include_archived,
+                            params.space.as_deref(),
+                            tags_arr.as_deref(),
+                            origin_str,
+                            source_prefix_str,
+                        )
+                        .await?;
+                        let has_more = rows.len() > limit_usize;
+                        let page = rows
+                            .into_iter()
+                            .take(limit_usize)
+                            .map(|r| item_list_row_to_summary(r, false))
+                            .collect();
+
+                        ("browse", effective_sort, page, related, has_more)
                     };
-                    let expiring_sql: &'static str = match effective_sort {
-                        SortOrder::Expiring | SortOrder::Relevance => {
-                            expiring_items_sql!("e.ends_on ASC, e.id ASC")
-                        }
-                        SortOrder::Updated => {
-                            expiring_items_sql!("i.updated_at DESC, i.id DESC")
-                        }
-                        SortOrder::Created => {
-                            expiring_items_sql!("i.created_at DESC, i.id DESC")
-                        }
-                        SortOrder::Title => {
-                            expiring_items_sql!("lower(i.title) ASC, i.id ASC")
-                        }
-                        SortOrder::Version => {
-                            expiring_items_sql!("i.version DESC, i.updated_at DESC, i.id DESC")
-                        }
-                    };
-                    let rows = sqlx::query(expiring_sql)
-                    .bind(days)
-                    .bind(params.space.as_deref())
-                    .bind(tags_arr.as_deref())
-                    .bind(origin_str)
-                    .bind(source_prefix_str)
-                    .bind(params.limit + 1)
-                    .bind(params.offset)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
 
-                    let rel_rows = sqlx::query(
-                        "WITH matched AS (
-                           SELECT e.tags
-                           FROM context.expiring_soon e
-                           JOIN context.items i ON i.id = e.id
-                           WHERE e.days_left <= $1
-                             AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
-                                   SELECT 1 FROM context.item_circles ic
-                                   WHERE ic.item_id = e.id AND ic.circle = $2
-                                 ))
-                             AND ($3::text[] IS NULL OR e.tags @> $3::text[])
-                             AND (
-                               $4::text IS NULL
-                               OR ($4 = 'email' AND i.external_key IS NOT NULL AND starts_with(i.external_key, 'email:'))
-                               OR ($4 = 'note'  AND (i.external_key IS NULL OR NOT starts_with(i.external_key, 'email:')))
-                             )
-                             AND (
-                               $5::text IS NULL
-                               OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $5))
-                             )
-                           ORDER BY e.ends_on ASC, e.id ASC
-                           LIMIT $6
-                         )
-                         SELECT t.tag, COUNT(*)::bigint AS item_count
-                         FROM matched m
-                         CROSS JOIN LATERAL unnest(m.tags) AS t(tag)
-                         WHERE t.tag <> '(untagged)'
-                           AND ($3::text[] IS NULL OR NOT (t.tag = ANY($3::text[])))
-                         GROUP BY t.tag
-                         ORDER BY item_count DESC, t.tag ASC
-                         LIMIT $7",
-                    )
-                    .bind(days)
-                    .bind(params.space.as_deref())
-                    .bind(tags_arr.as_deref())
-                    .bind(origin_str)
-                    .bind(source_prefix_str)
-                    .bind(RELATED_TAGS_SLICE_LIMIT)
-                    .bind(RELATED_TAGS_LIMIT)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let related: Vec<TagSummary> = rel_rows
-                        .into_iter()
-                        .map(|r| TagSummary {
-                            tag: r.get("tag"),
-                            item_count: r.get("item_count"),
-                        })
-                        .collect();
-
-                    let has_more = rows.len() > limit_usize;
-                    let page: Vec<ContentItemSummary> = rows
-                        .into_iter()
-                        .take(limit_usize)
-                        .map(|r| ContentItemSummary {
-                            id: r.get("id"),
-                            space: r.get("space"),
-                            title: r.get("title"),
-                            snippet: clean_browse_snippet(&r.get::<String, _>("snippet")),
-                            snippet_segments: None,
-                            tags: r.get("tags"),
-                            external_key: r.get("external_key"),
-                            starts_on: format_opt_ts(r.get("starts_on")),
-                            ends_on: format_opt_ts(r.get("ends_on")),
-                            days_left: Some(r.get("days_left")),
-                            version: r.get("version"),
-                            updated_at: format_ts(r.get("updated_at")),
-                            archived_at: format_opt_ts(r.get("archived_at")),
-                            file_count: 0,
-                            has_secret: false,
-                            my_access: access_level_str(r.get("my_access")),
-                            score: None,
-                            match_type: None,
-                        })
-                        .collect();
-
-                    ("expiring", effective_sort, page, related, has_more)
-                } else {
-                    let effective_sort = match params.sort {
-                        None | Some(SortOrder::Updated | SortOrder::Relevance) => {
-                            SortOrder::Updated
-                        }
-                        Some(other) => other,
-                    };
-                    let browse_sql: &'static str = match effective_sort {
-                        SortOrder::Updated | SortOrder::Relevance => {
-                            browse_items_sql!("i.updated_at DESC, i.id DESC")
-                        }
-                        SortOrder::Created => browse_items_sql!("i.created_at DESC, i.id DESC"),
-                        SortOrder::Title => browse_items_sql!("lower(i.title) ASC, i.id ASC"),
-                        SortOrder::Expiring => {
-                            browse_items_sql!("i.ends_on ASC NULLS LAST, i.updated_at DESC, i.id DESC")
-                        }
-                        SortOrder::Version => {
-                            browse_items_sql!("i.version DESC, i.updated_at DESC, i.id DESC")
-                        }
-                    };
-                    let rows = sqlx::query(browse_sql)
-                    .bind(params.include_archived)
-                    .bind(params.space.as_deref())
-                    .bind(tags_arr.as_deref())
-                    .bind(origin_str)
-                    .bind(source_prefix_str)
-                    .bind(params.limit + 1)
-                    .bind(params.offset)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let rel_rows = sqlx::query(
-                        "WITH matched AS (
-                           SELECT i.tags
-                           FROM context.items i
-                           WHERE ($1::boolean OR i.archived_at IS NULL)
-                             AND ($2::text IS NULL OR i.space = $2 OR EXISTS (
-                                   SELECT 1 FROM context.item_circles ic
-                                   WHERE ic.item_id = i.id AND ic.circle = $2
-                                 ))
-                             AND ($3::text[] IS NULL OR i.tags @> $3::text[])
-                             AND (
-                               $4::text IS NULL
-                               OR ($4 = 'email' AND i.external_key IS NOT NULL AND starts_with(i.external_key, 'email:'))
-                               OR ($4 = 'note'  AND (i.external_key IS NULL OR NOT starts_with(i.external_key, 'email:')))
-                             )
-                             AND (
-                               $5::text IS NULL
-                               OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $5))
-                             )
-                           ORDER BY i.updated_at DESC, i.id DESC
-                           LIMIT $6
-                         )
-                         SELECT t.tag, COUNT(*)::bigint AS item_count
-                         FROM matched m
-                         CROSS JOIN LATERAL unnest(m.tags) AS t(tag)
-                         WHERE t.tag <> '(untagged)'
-                           AND ($3::text[] IS NULL OR NOT (t.tag = ANY($3::text[])))
-                         GROUP BY t.tag
-                         ORDER BY item_count DESC, t.tag ASC
-                         LIMIT $7",
-                    )
-                    .bind(params.include_archived)
-                    .bind(params.space.as_deref())
-                    .bind(tags_arr.as_deref())
-                    .bind(origin_str)
-                    .bind(source_prefix_str)
-                    .bind(RELATED_TAGS_SLICE_LIMIT)
-                    .bind(RELATED_TAGS_LIMIT)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let related: Vec<TagSummary> = rel_rows
-                        .into_iter()
-                        .map(|r| TagSummary {
-                            tag: r.get("tag"),
-                            item_count: r.get("item_count"),
-                        })
-                        .collect();
-
-                    let has_more = rows.len() > limit_usize;
-                    let page: Vec<ContentItemSummary> = rows
-                        .into_iter()
-                        .take(limit_usize)
-                        .map(|r| ContentItemSummary {
-                            id: r.get("id"),
-                            space: r.get("space"),
-                            title: r.get("title"),
-                            snippet: clean_browse_snippet(&r.get::<String, _>("snippet")),
-                            snippet_segments: None,
-                            tags: r.get("tags"),
-                            external_key: r.get("external_key"),
-                            starts_on: format_opt_ts(r.get("starts_on")),
-                            ends_on: format_opt_ts(r.get("ends_on")),
-                            days_left: r.get("days_left"),
-                            version: r.get("version"),
-                            updated_at: format_ts(r.get("updated_at")),
-                            archived_at: format_opt_ts(r.get("archived_at")),
-                            file_count: 0,
-                            has_secret: false,
-                            my_access: access_level_str(r.get("my_access")),
-                            score: None,
-                            match_type: None,
-                        })
-                        .collect();
-
-                    ("browse", effective_sort, page, related, has_more)
-                };
-
-                // Check vault USAGE privilege inside tx BEFORE touching vault.* (avoids plan-time 42501).
-                let can_access_vault: bool = sqlx::query_scalar(
-                    "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                if can_access_vault && !items.is_empty() {
+                if !items.is_empty() {
                     let ids: Vec<Uuid> = items.iter().map(|i| i.id).collect();
-
-                    let file_rows = sqlx::query(
-                        "SELECT item_id, COUNT(*)::bigint AS cnt
-                         FROM vault.active_files
-                         WHERE item_id = ANY($1::uuid[])
-                         GROUP BY item_id",
-                    )
-                    .bind(&ids)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let mut file_counts: HashMap<Uuid, i64> =
-                        HashMap::with_capacity(file_rows.len());
-                    for r in file_rows {
-                        file_counts.insert(r.get("item_id"), r.get("cnt"));
-                    }
-
-                    // Existence-only check: NEVER select `vault.secrets.data` or key names.
-                    let secret_ids: Vec<Uuid> = sqlx::query_scalar(
-                        "SELECT item_id
-                         FROM vault.secrets
-                         WHERE item_id = ANY($1::uuid[])",
-                    )
-                    .bind(&ids)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let secret_set: HashSet<Uuid> = secret_ids.into_iter().collect();
-
+                    let counts = load_items_vault_counts(tx, &ids).await?;
                     for item in &mut items {
-                        item.file_count = file_counts.get(&item.id).copied().unwrap_or(0);
-                        item.has_secret = secret_set.contains(&item.id);
+                        item.file_count = counts.file_counts.get(&item.id).copied().unwrap_or(0);
+                        item.has_secret = counts.secret_ids.contains(&item.id);
                     }
                 }
 
                 let has_more =
                     has_more && params.offset.saturating_add(params.limit) <= MAX_ITEMS_OFFSET;
-                let next_offset = if has_more {
-                    Some(params.offset.saturating_add(params.limit))
-                } else {
-                    None
-                };
+                let next_offset = has_more.then(|| params.offset.saturating_add(params.limit));
 
                 Ok(ContentItemsResponse {
                     mode,
@@ -1860,12 +1545,9 @@ pub(crate) async fn get_api_content_items(
                 })
             })
         })
-        .await;
+        .await?;
 
-    match res {
-        Ok(resp) => api_json(StatusCode::OK, &resp),
-        Err(err) => app_error_response(err),
-    }
+    Ok(api_json(StatusCode::OK, &resp))
 }
 
 // ============================================================================
@@ -1877,227 +1559,56 @@ pub(crate) async fn get_api_content_item(
     Path(raw_id): Path<String>,
     query: Result<Query<ItemDetailQuery>, QueryRejection>,
     headers: HeaderMap,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    let Ok(item_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid item ID.");
-    };
-    let Ok(Query(query)) = query else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid query parameters.");
-    };
-    let params = match parse_detail_params(&query) {
-        Ok(p) => p,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-    };
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let query = parse_query(query)?;
+    let params = parse_detail_params(&query).map_err(bad_request)?;
 
-    let tx_ctx = TxContext::read_only(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        state.pools.default_statement_timeout_ms(),
-    );
-
-    let raw_res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                let row = sqlx::query(
-                    "SELECT
-                       id, space, title,
-                       substring(body FROM ($2::integer + 1) FOR $3::integer) AS body,
-                       char_length(body)::integer AS body_total_chars,
-                       tags, external_key, starts_on, ends_on,
-                       CASE WHEN ends_on IS NOT NULL
-                         THEN FLOOR(EXTRACT(EPOCH FROM (ends_on - now())) / 86400)::integer
-                         ELSE NULL
-                       END AS days_left,
-                       version, created_at, updated_at, archived_at,
-                       context.my_item_access(id) AS my_access,
-                       pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS can_access_vault
-                     FROM context.items
-                     WHERE id = $1::uuid
-                       AND ($4::boolean OR archived_at IS NULL)",
-                )
-                .bind(item_id)
-                .bind(params.body_offset)
-                .bind(params.max_body_chars)
-                .bind(params.include_archived)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let Some(row) = row else {
-                    return Ok(None);
-                };
-
-                let can_access_vault: bool = row.get("can_access_vault");
-                let (can_select_secrets, can_write_secrets, secret_version, has_secret, files) =
-                    if can_access_vault {
-                        // Safe to check table privileges only AFTER confirming vault schema USAGE.
-                        let sec_priv = sqlx::query(
-                            "SELECT
-                               pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT') AS can_select_secrets,
-                               (
-                                 pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT')
-                                 AND pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'INSERT')
-                                 AND pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'UPDATE')
-                               ) AS can_write_secrets",
-                        )
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                        let can_select_sec: bool = sec_priv.get("can_select_secrets");
-                        let can_write_sec: bool = sec_priv.get("can_write_secrets");
-
-                        // Metadata-only check: NEVER select `vault.secrets.data` or key names.
-                        let sec_ver: Option<i32> = if can_select_sec {
-                            sqlx::query_scalar(
-                                "SELECT version FROM vault.secrets WHERE item_id = $1::uuid",
-                            )
-                            .bind(item_id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?
-                        } else {
-                            None
-                        };
-
-                        let file_rows = sqlx::query(
-                            "SELECT id, filename, description, mime_type, external_uri,
-                                    has_data, size_bytes, created_at
-                             FROM vault.active_files
-                             WHERE item_id = $1::uuid
-                             ORDER BY created_at ASC, id ASC
-                             LIMIT $2",
-                        )
-                        .bind(item_id)
-                        .bind(MAX_DETAIL_FILES)
-                        .fetch_all(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .into_iter()
-                        .map(|r| RawFileRow {
-                            id: r.get("id"),
-                            filename: r.get("filename"),
-                            description: r.get("description"),
-                            mime_type: r.get("mime_type"),
-                            external_uri: r.get("external_uri"),
-                            has_data: r.get("has_data"),
-                            size_bytes: r.get("size_bytes"),
-                            created_at: r.get("created_at"),
-                        })
-                        .collect();
-
-                        (
-                            can_select_sec,
-                            can_write_sec,
-                            sec_ver,
-                            sec_ver.is_some(),
-                            file_rows,
-                        )
-                    } else {
-                        (false, false, None, false, Vec::new())
-                    };
-
-                let members: Vec<ItemMemberAccess> = sqlx::query(
-                    "SELECT u.username AS member, im.role, im.from_version
-                     FROM context.item_members im
-                     JOIN context.user_directory u ON u.id = im.user_id
-                     WHERE im.item_id = $1::uuid
-                     ORDER BY
-                       CASE im.role WHEN 'owner' THEN 1 WHEN 'write' THEN 2 ELSE 3 END,
-                       u.username ASC",
-                )
-                .bind(item_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .into_iter()
-                .map(|r| ItemMemberAccess {
-                    member: r.get("member"),
-                    role: r.get("role"),
-                    from_version: r.get("from_version"),
-                })
-                .collect();
-
-                let circles: Vec<ItemCircleAccess> = sqlx::query(
-                    "SELECT circle, access, from_version
-                     FROM context.item_circles
-                     WHERE item_id = $1::uuid
-                     ORDER BY circle ASC",
-                )
-                .bind(item_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .into_iter()
-                .map(|r| ItemCircleAccess {
-                    circle: r.get("circle"),
-                    access: r.get("access"),
-                    from_version: r.get("from_version"),
-                })
-                .collect();
-
-                Ok(Some(RawItemDetail {
-                    id: row.get("id"),
-                    space: row.get("space"),
-                    title: row.get("title"),
-                    body: row.get("body"),
-                    body_total_chars: row.get("body_total_chars"),
-                    tags: row.get("tags"),
-                    external_key: row.get("external_key"),
-                    starts_on: row.get("starts_on"),
-                    ends_on: row.get("ends_on"),
-                    days_left: row.get("days_left"),
-                    version: row.get("version"),
-                    created_at: row.get("created_at"),
-                    updated_at: row.get("updated_at"),
-                    archived_at: row.get("archived_at"),
-                    has_secret,
-                    secret_version,
-                    can_access_vault,
-                    can_select_secrets,
-                    can_write_secrets,
-                    my_access: row.get("my_access"),
-                    members,
-                    circles,
-                    files,
-                }))
-            })
-        })
-        .await;
-
-    let raw = match raw_res {
-        Ok(Some(item)) => item,
+    let tx_ctx = ui_ro_tx(&state, session.user_id);
+    let raw = match items_domain::get_item_detail(
+        &state.pools,
+        &tx_ctx,
+        GetItemParams {
+            lookup: ItemLookup::ById {
+                id: item_id,
+                include_archived: params.include_archived,
+            },
+            body_offset: params.body_offset,
+            max_body_chars: params.max_body_chars,
+            requested_version: None,
+            member_order: MemberOrder::RoleThenUsername,
+            include_links: false,
+            links_limit: 0,
+            files_newest_first: false,
+            files_limit: MAX_DETAIL_FILES,
+            include_secret_privileges: true,
+        },
+    )
+    .await
+    {
+        Ok(item) => item,
         // Uniform 404 across nonexistent IDs, archived rows, and other users' private spaces.
-        Ok(None) | Err(AppError::Tool { .. }) => {
-            return api_error(StatusCode::NOT_FOUND, "Item not found.");
+        Err(AppError::Tool { .. }) => {
+            return Err(ApiErr::from(api_error(
+                StatusCode::NOT_FOUND,
+                "Item not found.",
+            )));
         }
-        Err(err) => return app_error_response(err),
+        Err(err) => return Err(ApiErr::from(err)),
     };
 
     // Resolve `blob:sha256/*` sizes via BlobStore::stat outside the DB transaction.
     let mut files = Vec::with_capacity(raw.files.len());
     for f in raw.files {
-        let (downloadable, blob_sha256, public_uri) =
+        let (downloadable, _, public_uri) =
             classify_file_for_ui(f.has_data, f.external_uri.as_deref());
-        let size_bytes = if let Some(sz) = f.size_bytes
-            && sz >= 0
-        {
-            Some(sz as u64)
-        } else if let Some(sha256_hex) = blob_sha256 {
-            state
-                .blobs
-                .stat(sha256_hex)
-                .await
-                .ok()
-                .flatten()
-                .map(|m| m.size_bytes)
-        } else {
-            None
-        };
-
+        let size_bytes = resolve_file_size(
+            state.blobs.as_ref(),
+            f.size_bytes,
+            f.external_uri.as_deref(),
+        )
+        .await;
         let preview_kind = classify_preview_kind(downloadable, &f.mime_type);
         files.push(ContentFileView {
             id: f.id,
@@ -2115,45 +1626,47 @@ pub(crate) async fn get_api_content_item(
     let returned_chars = raw.body.chars().count();
     let (body_total_chars, body_offset, body_truncated, next_body_offset) =
         compute_body_pagination(params.body_offset, raw.body_total_chars, returned_chars);
+    let has_secret = raw.has_secret.unwrap_or(false);
     let (can_reveal_secret, can_manage_secret) = compute_secret_capabilities(
         state.config.server.allow_secrets,
         raw.can_access_vault,
-        raw.can_select_secrets,
-        raw.can_write_secrets,
-        raw.has_secret,
-        raw.my_access,
+        raw.secret_privileges.can_select_secrets,
+        raw.secret_privileges.can_write_secrets,
+        has_secret,
+        raw.my_access_level,
         raw.archived_at.is_some(),
     );
 
-    let detail = ContentItemDetailResponse {
-        id: raw.id,
-        space: raw.space,
-        title: raw.title,
-        body: raw.body,
-        body_total_chars,
-        body_offset,
-        body_truncated,
-        next_body_offset,
-        tags: raw.tags,
-        external_key: raw.external_key,
-        starts_on: format_opt_ts(raw.starts_on),
-        ends_on: format_opt_ts(raw.ends_on),
-        days_left: raw.days_left,
-        version: raw.version,
-        created_at: format_ts(raw.created_at),
-        updated_at: format_ts(raw.updated_at),
-        archived_at: format_opt_ts(raw.archived_at),
-        has_secret: raw.has_secret,
-        secret_version: raw.secret_version,
-        can_reveal_secret,
-        can_manage_secret,
-        my_access: access_level_str(raw.my_access),
-        members: raw.members,
-        circles: raw.circles,
-        files,
-    };
-
-    api_json(StatusCode::OK, &detail)
+    Ok(api_json(
+        StatusCode::OK,
+        &ContentItemDetailResponse {
+            id: raw.id,
+            space: raw.space,
+            title: raw.title,
+            body: raw.body,
+            body_total_chars,
+            body_offset,
+            body_truncated,
+            next_body_offset,
+            tags: raw.tags,
+            external_key: raw.external_key,
+            starts_on: format_opt_ts(raw.starts_on),
+            ends_on: format_opt_ts(raw.ends_on),
+            days_left: raw.days_left,
+            version: raw.version,
+            created_at: format_ts(raw.created_at),
+            updated_at: format_ts(raw.updated_at),
+            archived_at: format_opt_ts(raw.archived_at),
+            has_secret,
+            secret_version: raw.secret_version,
+            can_reveal_secret,
+            can_manage_secret,
+            my_access: access_level_str(raw.my_access_level),
+            members: map_item_members(raw.members),
+            circles: map_item_circles(raw.circles),
+            files,
+        },
+    ))
 }
 
 // ============================================================================
@@ -2165,69 +1678,32 @@ pub(crate) async fn get_api_content_file(
     Path(raw_id): Path<String>,
     query: Result<Query<FileDownloadQuery>, QueryRejection>,
     headers: HeaderMap,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    let Ok(file_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid file ID.");
-    };
-    let Ok(Query(query)) = query else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid query parameters.");
-    };
-    let inline_requested = match parse_opt_bool(query.inline.as_deref(), "inline") {
-        Ok(v) => v,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-    };
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let file_id = parse_file_id(&raw_id)?;
+    let query = parse_query(query)?;
+    let inline_requested =
+        parse_opt_bool(query.inline.as_deref(), "inline").map_err(bad_request)?;
 
-    let tx_ctx = TxContext::read_only(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        state.pools.default_statement_timeout_ms(),
-    );
+    let tx_ctx = ui_ro_tx(&state, session.user_id);
 
     let meta_res = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                let can_access_vault: bool = sqlx::query_scalar(
-                    "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                if !can_access_vault {
-                    return Ok(None);
-                }
-
-                let row = sqlx::query(
-                    "SELECT filename, mime_type, external_uri, has_data
-                     FROM vault.active_files
-                     WHERE id = $1::uuid",
-                )
-                .bind(file_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                Ok(row.map(|r| DownloadFileMeta {
-                    filename: r.get("filename"),
-                    mime_type: r.get("mime_type"),
-                    external_uri: r.get("external_uri"),
-                    has_data: r.get("has_data"),
-                }))
-            })
+            Box::pin(async move { load_active_file_meta(tx, file_id, None).await })
         })
         .await;
 
     let file_meta = match meta_res {
-        Ok(Some(m)) => m,
+        Ok(Some(m)) => m.raw,
         // Uniform 404 across nonexistent files, non-vault roles, and other users' spaces.
         Ok(None) | Err(AppError::Tool { .. }) => {
-            return api_error(StatusCode::NOT_FOUND, "File not found.");
+            return Err(ApiErr::from(api_error(
+                StatusCode::NOT_FOUND,
+                "File not found.",
+            )));
         }
-        Err(err) => return app_error_response(err),
+        Err(err) => return Err(ApiErr::from(err)),
     };
 
     // Path 1: Server-owned content-addressed blob_dir (`blob:sha256/<64-hex>`)
@@ -2235,13 +1711,17 @@ pub(crate) async fn get_api_content_file(
         && let Some(sha256_hex) = parse_blob_sha256_uri(uri)
     {
         let Ok(permit) = state.transfer_semaphore.clone().acquire_owned().await else {
-            return api_error(StatusCode::SERVICE_UNAVAILABLE, "Server shutting down.");
+            return Err(ApiErr::from(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Server shutting down.",
+            )));
         };
 
-        let blob_meta = match state.blobs.stat(sha256_hex).await {
-            Ok(Some(m)) => m,
-            Ok(None) => return api_error(StatusCode::NOT_FOUND, "File not found."),
-            Err(err) => return app_error_response(err),
+        let Some(blob_meta) = state.blobs.stat(sha256_hex).await? else {
+            return Err(ApiErr::from(api_error(
+                StatusCode::NOT_FOUND,
+                "File not found.",
+            )));
         };
         let total_size = blob_meta.size_bytes;
 
@@ -2250,16 +1730,15 @@ pub(crate) async fn get_api_content_file(
             if total_size == 0 {
                 Some(Vec::new())
             } else {
-                match state.blobs.open_range(sha256_hex, 0, Some(15)).await {
-                    Ok(head_stream) => {
-                        let mut buf = Vec::with_capacity(16);
-                        match head_stream.reader.take(16).read_to_end(&mut buf).await {
-                            Ok(_) => Some(buf),
-                            Err(err) => return app_error_response(AppError::Io(err)),
-                        }
-                    }
-                    Err(err) => return app_error_response(err),
-                }
+                let head_stream = state.blobs.open_range(sha256_hex, 0, Some(15)).await?;
+                let mut buf = Vec::with_capacity(16);
+                head_stream
+                    .reader
+                    .take(16)
+                    .read_to_end(&mut buf)
+                    .await
+                    .map_err(AppError::Io)?;
+                Some(buf)
             }
         } else {
             None
@@ -2294,21 +1773,17 @@ pub(crate) async fn get_api_content_file(
                 );
                 resp.headers_mut()
                     .insert(HEADER_CORP, HeaderValue::from_static("same-origin"));
-                return resp;
+                return Ok(resp);
             }
             ParsedRange::Satisfiable {
                 start,
                 end_inclusive,
             } => {
                 let content_len = end_inclusive - start + 1;
-                let stream = match state
+                let stream = state
                     .blobs
                     .open_range(sha256_hex, start, Some(end_inclusive))
-                    .await
-                {
-                    Ok(s) => s,
-                    Err(err) => return app_error_response(err),
-                };
+                    .await?;
                 let body_stream = PermitStream {
                     inner: ReaderStream::with_capacity(stream.reader, DOWNLOAD_CHUNK_BYTES),
                     _permit: permit,
@@ -2338,13 +1813,10 @@ pub(crate) async fn get_api_content_file(
                     status = 206,
                     "served content preview file range"
                 );
-                return resp;
+                return Ok(resp);
             }
             ParsedRange::None => {
-                let stream = match state.blobs.open_range(sha256_hex, 0, None).await {
-                    Ok(s) => s,
-                    Err(err) => return app_error_response(err),
-                };
+                let stream = state.blobs.open_range(sha256_hex, 0, None).await?;
                 let body_stream = PermitStream {
                     inner: ReaderStream::with_capacity(stream.reader, DOWNLOAD_CHUNK_BYTES),
                     _permit: permit,
@@ -2368,7 +1840,7 @@ pub(crate) async fn get_api_content_file(
                     status = 200,
                     "served content preview file"
                 );
-                return resp;
+                return Ok(resp);
             }
         }
     }
@@ -2376,7 +1848,10 @@ pub(crate) async fn get_api_content_file(
     // Path 2: Legacy inline `vault.files.data` (BYTEA <= 25 MiB) via dedicated `file` pool.
     if file_meta.has_data {
         let Ok(permit) = state.transfer_semaphore.clone().acquire_owned().await else {
-            return api_error(StatusCode::SERVICE_UNAVAILABLE, "Server shutting down.");
+            return Err(ApiErr::from(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Server shutting down.",
+            )));
         };
 
         let file_tx_ctx = TxContext::read_only(
@@ -2388,7 +1863,7 @@ pub(crate) async fn get_api_content_file(
             .pools
             .with_file_user_tx(&file_tx_ctx, move |tx| {
                 Box::pin(async move {
-                    let data: Option<Vec<u8>> = sqlx::query_scalar(
+                    sqlx::query_scalar::<_, Vec<u8>>(
                         "SELECT data
                          FROM vault.files
                          WHERE id = $1::uuid AND archived_at IS NULL AND data IS NOT NULL",
@@ -2396,8 +1871,7 @@ pub(crate) async fn get_api_content_file(
                     .bind(file_id)
                     .fetch_optional(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
-                    Ok(data)
+                    .map_err(AppError::from_sqlx)
                 })
             })
             .await;
@@ -2407,9 +1881,12 @@ pub(crate) async fn get_api_content_file(
         let data = match bytes_res {
             Ok(Some(b)) => b,
             Ok(None) | Err(AppError::Tool { .. }) => {
-                return api_error(StatusCode::NOT_FOUND, "File not found.");
+                return Err(ApiErr::from(api_error(
+                    StatusCode::NOT_FOUND,
+                    "File not found.",
+                )));
             }
-            Err(err) => return app_error_response(err),
+            Err(err) => return Err(ApiErr::from(err)),
         };
         let head = &data[..data.len().min(16)];
         let (disposition, effective_mime) =
@@ -2434,11 +1911,14 @@ pub(crate) async fn get_api_content_file(
             status = 200,
             "served content preview legacy inline file"
         );
-        return resp;
+        return Ok(resp);
     }
 
     // Path 3: External non-blob references (`paperless:*`, `immich:*`) are metadata-only.
-    api_error(StatusCode::NOT_FOUND, "File not found.")
+    Err(ApiErr::from(api_error(
+        StatusCode::NOT_FOUND,
+        "File not found.",
+    )))
 }
 
 // ============================================================================
@@ -2449,61 +1929,27 @@ pub(crate) async fn get_api_content_file_text(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    let Ok(file_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid file ID.");
-    };
-
-    let tx_ctx = TxContext::read_only(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        state.pools.default_statement_timeout_ms(),
-    );
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let file_id = parse_file_id(&raw_id)?;
+    let tx_ctx = ui_ro_tx(&state, session.user_id);
 
     let meta_res = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                let can_access_vault: bool = sqlx::query_scalar(
-                    "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                if !can_access_vault {
-                    return Ok(None);
-                }
-
-                let row = sqlx::query(
-                    "SELECT filename, mime_type, external_uri, has_data
-                     FROM vault.active_files
-                     WHERE id = $1::uuid",
-                )
-                .bind(file_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                Ok(row.map(|r| DownloadFileMeta {
-                    filename: r.get("filename"),
-                    mime_type: r.get("mime_type"),
-                    external_uri: r.get("external_uri"),
-                    has_data: r.get("has_data"),
-                }))
-            })
+            Box::pin(async move { load_active_file_meta(tx, file_id, None).await })
         })
         .await;
 
     let file_meta = match meta_res {
-        Ok(Some(m)) => m,
+        Ok(Some(m)) => m.raw,
         Ok(None) | Err(AppError::Tool { .. }) => {
-            return api_error(StatusCode::NOT_FOUND, "File not found.");
+            return Err(ApiErr::from(api_error(
+                StatusCode::NOT_FOUND,
+                "File not found.",
+            )));
         }
-        Err(err) => return app_error_response(err),
+        Err(err) => return Err(ApiErr::from(err)),
     };
 
     let blob_sha = file_meta
@@ -2511,46 +1957,47 @@ pub(crate) async fn get_api_content_file_text(
         .as_deref()
         .and_then(parse_blob_sha256_uri);
     if blob_sha.is_none() && !file_meta.has_data {
-        return api_error(StatusCode::NOT_FOUND, "File not found.");
+        return Err(ApiErr::from(api_error(
+            StatusCode::NOT_FOUND,
+            "File not found.",
+        )));
     }
-
     if !is_text_preview_allowed(&file_meta.mime_type) {
-        return api_error(
+        return Err(ApiErr::from(api_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "Text preview is not supported for this file type.",
-        );
+        )));
     }
 
     let Ok(permit) = state.transfer_semaphore.clone().acquire_owned().await else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "Server shutting down.");
+        return Err(ApiErr::from(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server shutting down.",
+        )));
     };
 
     let (raw_bytes, total_bytes) = if let Some(sha256_hex) = blob_sha {
-        let blob_meta = match state.blobs.stat(sha256_hex).await {
-            Ok(Some(m)) => m,
-            Ok(None) => return api_error(StatusCode::NOT_FOUND, "File not found."),
-            Err(err) => return app_error_response(err),
+        let Some(blob_meta) = state.blobs.stat(sha256_hex).await? else {
+            return Err(ApiErr::from(api_error(
+                StatusCode::NOT_FOUND,
+                "File not found.",
+            )));
         };
         let total = blob_meta.size_bytes;
         if total == 0 {
             (Vec::new(), 0)
         } else {
             let cap_end = (MAX_TEXT_PREVIEW_BYTES as u64) - 1;
-            let stream = match state.blobs.open_range(sha256_hex, 0, Some(cap_end)).await {
-                Ok(s) => s,
-                Err(err) => return app_error_response(err),
-            };
+            let stream = state.blobs.open_range(sha256_hex, 0, Some(cap_end)).await?;
             let mut buf = Vec::with_capacity(
                 usize::try_from(total.min(MAX_TEXT_PREVIEW_BYTES as u64)).unwrap_or(0),
             );
-            if let Err(err) = stream
+            stream
                 .reader
                 .take(MAX_TEXT_PREVIEW_BYTES as u64)
                 .read_to_end(&mut buf)
                 .await
-            {
-                return app_error_response(AppError::Io(err));
-            }
+                .map_err(AppError::Io)?;
             (buf, total)
         }
     } else {
@@ -2586,25 +2033,28 @@ pub(crate) async fn get_api_content_file_text(
         match chunk_res {
             Ok(Some(pair)) => pair,
             Ok(None) | Err(AppError::Tool { .. }) => {
-                return api_error(StatusCode::NOT_FOUND, "File not found.");
+                return Err(ApiErr::from(api_error(
+                    StatusCode::NOT_FOUND,
+                    "File not found.",
+                )));
             }
-            Err(err) => return app_error_response(err),
+            Err(err) => return Err(ApiErr::from(err)),
         }
     };
 
     drop(permit);
 
     if raw_bytes.contains(&0) {
-        return api_error(
+        return Err(ApiErr::from(api_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "Binary file cannot be previewed as text.",
-        );
+        )));
     }
 
     let truncated = total_bytes > (raw_bytes.len() as u64);
     let text = String::from_utf8_lossy(&raw_bytes).into_owned();
 
-    api_json(
+    Ok(api_json(
         StatusCode::OK,
         &ContentFileTextResponse {
             id: file_id,
@@ -2614,7 +2064,7 @@ pub(crate) async fn get_api_content_file_text(
             truncated,
             total_bytes,
         },
-    )
+    ))
 }
 
 // ============================================================================
@@ -2625,19 +2075,10 @@ pub(crate) async fn get_api_content_item_versions(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    let Ok(item_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid item ID.");
-    };
-
-    let tx_ctx = TxContext::read_only(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        state.pools.default_statement_timeout_ms(),
-    );
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let tx_ctx = ui_ro_tx(&state, session.user_id);
 
     let res = state
         .pools
@@ -2717,11 +2158,12 @@ pub(crate) async fn get_api_content_item_versions(
         .await;
 
     match res {
-        Ok(Some(payload)) => api_json(StatusCode::OK, &payload),
-        Ok(None) | Err(AppError::Tool { .. }) => {
-            api_error(StatusCode::NOT_FOUND, "Item not found.")
-        }
-        Err(err) => app_error_response(err),
+        Ok(Some(payload)) => Ok(api_json(StatusCode::OK, &payload)),
+        Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
+            StatusCode::NOT_FOUND,
+            "Item not found.",
+        ))),
+        Err(err) => Err(ApiErr::from(err)),
     }
 }
 
@@ -2734,32 +2176,17 @@ pub(crate) async fn get_api_content_item_version(
     Path((raw_id, raw_version)): Path<(String, String)>,
     query: Result<Query<VersionDetailQuery>, QueryRejection>,
     headers: HeaderMap,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    let Ok(item_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid item ID.");
-    };
-    let Ok(version) = raw_version.parse::<i32>() else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid version number.");
-    };
-    if version < 1 {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid version number.");
-    }
-    let Ok(Query(query)) = query else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid query parameters.");
-    };
-    let params = match parse_version_detail_params(&query) {
-        Ok(p) => p,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-    };
-
-    let tx_ctx = TxContext::read_only(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        state.pools.default_statement_timeout_ms(),
-    );
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let version = raw_version
+        .parse::<i32>()
+        .ok()
+        .filter(|&v| v >= 1)
+        .ok_or_else(|| bad_request("Invalid version number."))?;
+    let query = parse_query(query)?;
+    let params = parse_version_detail_params(&query).map_err(bad_request)?;
+    let tx_ctx = ui_ro_tx(&state, session.user_id);
 
     let res = state
         .pools
@@ -2777,77 +2204,58 @@ pub(crate) async fn get_api_content_item_version(
                 }
 
                 // Strictly omit `changed_from` (`old_data`); rely on RLS + `from_version` redaction.
-                let row = sqlx::query(
-                    "SELECT
-                       version,
-                       changed_at,
-                       changed_by,
-                       actor_app,
-                       change_reason,
-                       changed_fields,
-                       COALESCE(space, '') AS space,
-                       COALESCE(title, '') AS title,
-                       substring(COALESCE(body, '') FROM ($3::integer + 1) FOR $4::integer) AS body,
-                       char_length(COALESCE(body, ''))::integer AS body_total_chars,
-                       COALESCE(tags, '{}'::text[]) AS tags,
-                       starts_on,
-                       ends_on,
-                       archived_at
-                     FROM context.item_versions
-                     WHERE item_id = $1::uuid
-                       AND version = $2::integer
-                     ORDER BY changed_at DESC
-                     LIMIT 1",
+                let Some(ver) = load_item_version_detail(
+                    tx,
+                    item_id,
+                    version,
+                    params.body_offset,
+                    params.max_body_chars,
                 )
-                .bind(item_id)
-                .bind(version)
-                .bind(params.body_offset)
-                .bind(params.max_body_chars)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let Some(row) = row else {
+                .await?
+                else {
                     return Ok(None);
                 };
 
-                let body: String = row.get("body");
-                let body_total_raw: i32 = row.get("body_total_chars");
-                let returned_chars = body.chars().count();
+                let returned_chars = ver.body.chars().count();
                 let (body_total_chars, body_offset, body_truncated, next_body_offset) =
-                    compute_body_pagination(params.body_offset, body_total_raw, returned_chars);
+                    compute_body_pagination(
+                        params.body_offset,
+                        ver.body_total_chars,
+                        returned_chars,
+                    );
 
                 Ok(Some(ContentVersionDetailResponse {
                     item_id,
-                    version: row.get("version"),
-                    changed_at: format_ts(row.get("changed_at")),
-                    changed_by: row.get("changed_by"),
-                    actor_app: row.get("actor_app"),
-                    change_reason: row.get("change_reason"),
-                    changed_fields: row.get("changed_fields"),
-                    space: row.get("space"),
-                    title: row.get("title"),
-                    body,
+                    version: ver.version,
+                    changed_at: format_ts(ver.changed_at),
+                    changed_by: ver.changed_by,
+                    actor_app: ver.actor_app,
+                    change_reason: ver.change_reason,
+                    changed_fields: ver.changed_fields,
+                    space: ver.space,
+                    title: ver.title,
+                    body: ver.body,
                     body_total_chars,
                     body_offset,
                     body_truncated,
                     next_body_offset,
-                    tags: row.get("tags"),
-                    starts_on: format_opt_ts(row.get("starts_on")),
-                    ends_on: format_opt_ts(row.get("ends_on")),
-                    archived_at: format_opt_ts(row.get("archived_at")),
+                    tags: ver.tags,
+                    starts_on: format_opt_ts(ver.starts_on),
+                    ends_on: format_opt_ts(ver.ends_on),
+                    archived_at: format_opt_ts(ver.archived_at),
                 }))
             })
         })
         .await;
 
     match res {
-        Ok(Some(payload)) => api_json(StatusCode::OK, &payload),
+        Ok(Some(payload)) => Ok(api_json(StatusCode::OK, &payload)),
         // Uniform 404 whether the item is forbidden, version doesn't exist, or is hidden by from_version.
-        Ok(None) | Err(AppError::Tool { .. }) => {
-            api_error(StatusCode::NOT_FOUND, "Version not found.")
-        }
-        Err(err) => app_error_response(err),
+        Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
+            StatusCode::NOT_FOUND,
+            "Version not found.",
+        ))),
+        Err(err) => Err(ApiErr::from(err)),
     }
 }
 
@@ -2859,19 +2267,10 @@ pub(crate) async fn get_api_content_item_relations(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    let Ok(item_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid item ID.");
-    };
-
-    let tx_ctx = TxContext::read_only(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        state.pools.default_statement_timeout_ms(),
-    );
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let tx_ctx = ui_ro_tx(&state, session.user_id);
 
     let res = state
         .pools
@@ -2896,102 +2295,35 @@ pub(crate) async fn get_api_content_item_relations(
                 let target_tags: Vec<String> = target.get("tags");
                 let target_external_key: Option<String> = target.get("external_key");
 
-                // Strictly omit `from_secret_version` from ACL queries.
-                let member_rows = sqlx::query(
-                    "SELECT u.username AS member, im.role, im.from_version
-                     FROM context.item_members im
-                     JOIN context.user_directory u ON u.id = im.user_id
-                     WHERE im.item_id = $1::uuid
-                     ORDER BY im.role, u.username",
-                )
-                .bind(item_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
+                let (member_rows, circle_rows) =
+                    load_item_acl_rows(tx, item_id, MemberOrder::RoleAlphaThenUsername).await?;
+                let members = map_item_members(member_rows);
+                let circles = map_item_circles(circle_rows);
 
-                let members: Vec<ItemMemberAccess> = member_rows
-                    .into_iter()
-                    .map(|r| ItemMemberAccess {
-                        member: r.get("member"),
-                        role: r.get("role"),
-                        from_version: r.get("from_version"),
-                    })
-                    .collect();
-
-                // Do NOT inner-join `context.circles` so linked circles the viewer isn't a member of remain visible.
-                let circle_rows = sqlx::query(
-                    "SELECT circle, access, from_version
-                     FROM context.item_circles
-                     WHERE item_id = $1::uuid
-                     ORDER BY circle",
-                )
-                .bind(item_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let circles: Vec<ItemCircleAccess> = circle_rows
-                    .into_iter()
-                    .map(|r| ItemCircleAccess {
-                        circle: r.get("circle"),
-                        access: r.get("access"),
-                        from_version: r.get("from_version"),
-                    })
-                    .collect();
-
-                // Explicit typed directional links (`context.item_links` two-sided RLS hides links
-                // automatically whenever the caller cannot read the other endpoint).
-                let outgoing_link_rows = sqlx::query(
-                    "SELECT l.relation, l.note, l.created_by, l.created_at,
-                            i.id, i.space, i.title, i.external_key, i.version, i.updated_at, i.archived_at
-                     FROM context.item_links l
-                     JOIN context.items i ON i.id = l.to_id
-                     WHERE l.from_id = $1::uuid
-                     ORDER BY l.relation ASC, l.created_at DESC, i.id ASC
-                     LIMIT $2",
-                )
-                .bind(item_id)
-                .bind(MAX_ITEM_LINKS_PER_DIR)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let incoming_link_rows = sqlx::query(
-                    "SELECT l.relation, l.note, l.created_by, l.created_at,
-                            i.id, i.space, i.title, i.external_key, i.version, i.updated_at, i.archived_at
-                     FROM context.item_links l
-                     JOIN context.items i ON i.id = l.from_id
-                     WHERE l.to_id = $1::uuid
-                     ORDER BY l.relation ASC, l.created_at DESC, i.id ASC
-                     LIMIT $2",
-                )
-                .bind(item_id)
-                .bind(MAX_ITEM_LINKS_PER_DIR)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
+                // Explicit typed directional links (`context.item_links` two-sided RLS).
+                let (outgoing_links, incoming_links) =
+                    load_item_links_by_dir(tx, item_id, true, MAX_ITEM_LINKS_PER_DIR).await?;
                 let mut links: Vec<ContentItemLinkView> =
-                    Vec::with_capacity(outgoing_link_rows.len() + incoming_link_rows.len());
+                    Vec::with_capacity(outgoing_links.len() + incoming_links.len());
                 for (direction, rows) in [
-                    ("outgoing", outgoing_link_rows),
-                    ("incoming", incoming_link_rows),
+                    ("outgoing", outgoing_links),
+                    ("incoming", incoming_links),
                 ] {
-                    for r in rows {
+                    for l in rows {
                         links.push(ContentItemLinkView {
                             direction,
-                            relation: r.get("relation"),
-                            note: r.get("note"),
-                            created_by: r.get("created_by"),
-                            created_at: format_ts(r.get("created_at")),
+                            relation: l.relation,
+                            note: l.note,
+                            created_by: l.created_by,
+                            created_at: format_ts(l.created_at),
                             item: ContentItemLinkTarget {
-                                id: r.get("id"),
-                                space: r.get("space"),
-                                title: r.get("title"),
-                                external_key: r.get("external_key"),
-                                version: r.get("version"),
-                                updated_at: format_ts(r.get("updated_at")),
-                                archived_at: format_opt_ts(r.get("archived_at")),
+                                id: l.item_id,
+                                space: l.space,
+                                title: l.title,
+                                external_key: l.external_key,
+                                version: l.version,
+                                updated_at: format_ts(l.updated_at),
+                                archived_at: format_opt_ts(l.archived_at),
                             },
                         });
                     }
@@ -3000,6 +2332,39 @@ pub(crate) async fn get_api_content_item_relations(
                 let mut seen: HashSet<Uuid> = HashSet::new();
                 seen.insert(item_id);
                 let mut related: Vec<RelatedItemView> = Vec::with_capacity(MAX_RELATED_ITEMS);
+
+                let push_related = |rows: Vec<sqlx::postgres::PgRow>,
+                                    related: &mut Vec<RelatedItemView>,
+                                    seen: &mut HashSet<Uuid>,
+                                    relation_kind: &'static str,
+                                    direction: Option<&'static str>,
+                                    has_shared_tags: bool| {
+                    for r in rows {
+                        let id: Uuid = r.get("id");
+                        if related.len() >= MAX_RELATED_ITEMS {
+                            break;
+                        }
+                        if seen.insert(id) {
+                            related.push(RelatedItemView {
+                                id,
+                                space: r.get("space"),
+                                title: r.get("title"),
+                                tags: r.get("tags"),
+                                external_key: r.get("external_key"),
+                                version: r.get("version"),
+                                updated_at: format_ts(r.get("updated_at")),
+                                archived_at: format_opt_ts(r.get("archived_at")),
+                                relation_kind,
+                                direction,
+                                shared_tags: if has_shared_tags {
+                                    r.get("shared_tags")
+                                } else {
+                                    Vec::new()
+                                },
+                            });
+                        }
+                    }
+                };
 
                 // Priority 1: Predecessor / replacement siblings sharing `external_key` (active + archived).
                 if let Some(ref ext_key) = target_external_key
@@ -3019,28 +2384,7 @@ pub(crate) async fn get_api_content_item_relations(
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
-
-                    for r in pred_rows {
-                        let id: Uuid = r.get("id");
-                        if related.len() >= MAX_RELATED_ITEMS {
-                            break;
-                        }
-                        if seen.insert(id) {
-                            related.push(RelatedItemView {
-                                id,
-                                space: r.get("space"),
-                                title: r.get("title"),
-                                tags: r.get("tags"),
-                                external_key: r.get("external_key"),
-                                version: r.get("version"),
-                                updated_at: format_ts(r.get("updated_at")),
-                                archived_at: format_opt_ts(r.get("archived_at")),
-                                relation_kind: "predecessor",
-                                direction: None,
-                                shared_tags: Vec::new(),
-                            });
-                        }
-                    }
+                    push_related(pred_rows, &mut related, &mut seen, "predecessor", None, false);
                 }
 
                 // Priority 2a: Outgoing UUID references extracted from target body (PK lookup).
@@ -3062,28 +2406,14 @@ pub(crate) async fn get_api_content_item_relations(
                         .fetch_all(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
-
-                        for r in out_rows {
-                            let id: Uuid = r.get("id");
-                            if related.len() >= MAX_RELATED_ITEMS {
-                                break;
-                            }
-                            if seen.insert(id) {
-                                related.push(RelatedItemView {
-                                    id,
-                                    space: r.get("space"),
-                                    title: r.get("title"),
-                                    tags: r.get("tags"),
-                                    external_key: r.get("external_key"),
-                                    version: r.get("version"),
-                                    updated_at: format_ts(r.get("updated_at")),
-                                    archived_at: format_opt_ts(r.get("archived_at")),
-                                    relation_kind: "reference",
-                                    direction: Some("outgoing"),
-                                    shared_tags: Vec::new(),
-                                });
-                            }
-                        }
+                        push_related(
+                            out_rows,
+                            &mut related,
+                            &mut seen,
+                            "reference",
+                            Some("outgoing"),
+                            false,
+                        );
                     }
                 }
 
@@ -3105,28 +2435,14 @@ pub(crate) async fn get_api_content_item_relations(
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
-
-                    for r in in_rows {
-                        let id: Uuid = r.get("id");
-                        if related.len() >= MAX_RELATED_ITEMS {
-                            break;
-                        }
-                        if seen.insert(id) {
-                            related.push(RelatedItemView {
-                                id,
-                                space: r.get("space"),
-                                title: r.get("title"),
-                                tags: r.get("tags"),
-                                external_key: r.get("external_key"),
-                                version: r.get("version"),
-                                updated_at: format_ts(r.get("updated_at")),
-                                archived_at: format_opt_ts(r.get("archived_at")),
-                                relation_kind: "reference",
-                                direction: Some("incoming"),
-                                shared_tags: Vec::new(),
-                            });
-                        }
-                    }
+                    push_related(
+                        in_rows,
+                        &mut related,
+                        &mut seen,
+                        "reference",
+                        Some("incoming"),
+                        false,
+                    );
                 }
 
                 // Priority 3: Shared meaningful tags (excluding generic `"email"`).
@@ -3163,28 +2479,7 @@ pub(crate) async fn get_api_content_item_relations(
                         .fetch_all(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
-
-                        for r in tag_rows {
-                            let id: Uuid = r.get("id");
-                            if related.len() >= MAX_RELATED_ITEMS {
-                                break;
-                            }
-                            if seen.insert(id) {
-                                related.push(RelatedItemView {
-                                    id,
-                                    space: r.get("space"),
-                                    title: r.get("title"),
-                                    tags: r.get("tags"),
-                                    external_key: r.get("external_key"),
-                                    version: r.get("version"),
-                                    updated_at: format_ts(r.get("updated_at")),
-                                    archived_at: format_opt_ts(r.get("archived_at")),
-                                    relation_kind: "shared_tags",
-                                    direction: None,
-                                    shared_tags: r.get("shared_tags"),
-                                });
-                            }
-                        }
+                        push_related(tag_rows, &mut related, &mut seen, "shared_tags", None, true);
                     }
                 }
 
@@ -3199,11 +2494,12 @@ pub(crate) async fn get_api_content_item_relations(
         .await;
 
     match res {
-        Ok(Some(payload)) => api_json(StatusCode::OK, &payload),
-        Ok(None) | Err(AppError::Tool { .. }) => {
-            api_error(StatusCode::NOT_FOUND, "Item not found.")
-        }
-        Err(err) => app_error_response(err),
+        Ok(Some(payload)) => Ok(api_json(StatusCode::OK, &payload)),
+        Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
+            StatusCode::NOT_FOUND,
+            "Item not found.",
+        ))),
+        Err(err) => Err(ApiErr::from(err)),
     }
 }
 
@@ -3212,14 +2508,6 @@ pub(crate) async fn get_api_content_item_relations(
 // 9. POST /api/content/items/{id}/restore
 // 10. POST /api/content/items/bulk-archive
 // ============================================================================
-
-fn access_level_str(level: i16) -> &'static str {
-    match level {
-        3 => "owner",
-        2 => "write",
-        _ => "read",
-    }
-}
 
 fn validate_mutation_reason(raw: Option<&str>, default: &'static str) -> Result<String, String> {
     AuditReason::parse_or_default(raw, default)
@@ -3251,123 +2539,8 @@ pub(crate) async fn post_api_content_item_archive(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<ContentItemMutationRequest>, JsonRejection>,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    let Ok(item_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid item ID.");
-    };
-    let Json(req) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-    if req.expected_version < 1 {
-        return api_error(StatusCode::BAD_REQUEST, "expected_version must be >= 1.");
-    }
-    let reason = match validate_mutation_reason(req.reason.as_deref(), "Archived from web console")
-    {
-        Ok(r) => r,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-    };
-
-    let tx_ctx = TxContext::read_write(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        Some(reason),
-        state.pools.default_statement_timeout_ms(),
-    );
-    let expected_version = req.expected_version;
-
-    let res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                // Plain SELECT (no FOR UPDATE) so PostgreSQL evaluates only SELECT RLS and
-                // read-only members (`my_access = 1`) reach the explicit 403 Forbidden check
-                // instead of being filtered out to 404 by UPDATE RLS.
-                let row = sqlx::query(
-                    "SELECT id, version, archived_at, context.my_item_access(id) AS my_access
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let Some(row) = row else {
-                    return Err(AppError::NotFound("Item not found.".to_string()));
-                };
-
-                let version: i32 = row.get("version");
-                let archived_at: Option<DateTime<Utc>> = row.get("archived_at");
-                let my_access: i16 = row.get("my_access");
-
-                if my_access < 3 {
-                    return Err(AppError::Forbidden(
-                        "Only an owner can archive this item.".to_string(),
-                    ));
-                }
-
-                // Idempotent when already archived (even if caller had an older version).
-                if archived_at.is_some() {
-                    return Ok(ContentItemMutationResponse {
-                        id: item_id,
-                        version,
-                        archived_at: format_opt_ts(archived_at),
-                        changed: false,
-                    });
-                }
-
-                if version != expected_version {
-                    return Err(AppError::Conflict(format!(
-                        "Version conflict: item is at version {version}, expected {expected_version}. Reload and try again."
-                    )));
-                }
-
-                let updated = sqlx::query(
-                    "UPDATE context.items
-                     SET archived_at = now()
-                     WHERE id = $1::uuid
-                       AND version = $2
-                       AND archived_at IS NULL
-                     RETURNING id, version, archived_at",
-                )
-                .bind(item_id)
-                .bind(expected_version)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let Some(updated) = updated else {
-                    return Err(AppError::Conflict(
-                        "Item was concurrently modified. Reload and try again.".to_string(),
-                    ));
-                };
-
-                Ok(ContentItemMutationResponse {
-                    id: updated.get("id"),
-                    version: updated.get("version"),
-                    archived_at: format_opt_ts(updated.get("archived_at")),
-                    changed: true,
-                })
-            })
-        })
-        .await;
-
-    match res {
-        Ok(resp) => api_json(StatusCode::OK, &resp),
-        Err(err) => app_error_response(err),
-    }
+) -> ApiResult {
+    mutate_item_archive_state(state, raw_id, headers, payload, true).await
 }
 
 pub(crate) async fn post_api_content_item_restore(
@@ -3375,247 +2548,73 @@ pub(crate) async fn post_api_content_item_restore(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<ContentItemMutationRequest>, JsonRejection>,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    let Ok(item_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid item ID.");
-    };
-    let Json(req) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
+) -> ApiResult {
+    mutate_item_archive_state(state, raw_id, headers, payload, false).await
+}
+
+async fn mutate_item_archive_state(
+    state: Arc<SourcesState>,
+    raw_id: String,
+    headers: HeaderMap,
+    payload: Result<Json<ContentItemMutationRequest>, JsonRejection>,
+    archive: bool,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let req = parse_json(payload)?;
     if req.expected_version < 1 {
-        return api_error(StatusCode::BAD_REQUEST, "expected_version must be >= 1.");
+        return Err(bad_request("expected_version must be >= 1."));
     }
-    let reason = match validate_mutation_reason(req.reason.as_deref(), "Restored from web console")
-    {
-        Ok(r) => r,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
+    let default_reason = if archive {
+        "Archived from web console"
+    } else {
+        "Restored from web console"
     };
+    let reason =
+        validate_mutation_reason(req.reason.as_deref(), default_reason).map_err(bad_request)?;
+    let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
 
-    let tx_ctx = TxContext::read_write(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        Some(reason),
-        state.pools.default_statement_timeout_ms(),
-    );
-    let expected_version = req.expected_version;
-
-    let res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                // Plain SELECT (no FOR UPDATE) so PostgreSQL evaluates only SELECT RLS and
-                // read-only members (`my_access = 1`) reach the explicit 403 Forbidden check
-                // instead of being filtered out to 404 by UPDATE RLS.
-                let row = sqlx::query(
-                    "SELECT id, version, archived_at, context.my_item_access(id) AS my_access
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let Some(row) = row else {
-                    return Err(AppError::NotFound("Item not found.".to_string()));
-                };
-
-                let version: i32 = row.get("version");
-                let archived_at: Option<DateTime<Utc>> = row.get("archived_at");
-                let my_access: i16 = row.get("my_access");
-
-                if my_access < 3 {
-                    return Err(AppError::Forbidden(
-                        "Only an owner can restore this item.".to_string(),
-                    ));
-                }
-
-                // Idempotent when already active.
-                if archived_at.is_none() {
-                    return Ok(ContentItemMutationResponse {
-                        id: item_id,
-                        version,
-                        archived_at: None,
-                        changed: false,
-                    });
-                }
-
-                if version != expected_version {
-                    return Err(AppError::Conflict(format!(
-                        "Version conflict: item is at version {version}, expected {expected_version}. Reload and try again."
-                    )));
-                }
-
-                let updated = sqlx::query(
-                    "UPDATE context.items
-                     SET archived_at = NULL
-                     WHERE id = $1::uuid
-                       AND version = $2
-                       AND archived_at IS NOT NULL
-                     RETURNING id, version, archived_at",
-                )
-                .bind(item_id)
-                .bind(expected_version)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(|e| {
-                    if let sqlx::Error::Database(ref db_err) = e
-                        && db_err.code().as_deref() == Some("23505")
-                    {
-                        return AppError::Conflict(
-                            "Cannot restore: another active item in this space already uses the same external_key."
-                                .to_string(),
-                        );
-                    }
-                    AppError::from_sqlx(e)
-                })?;
-
-                let Some(updated) = updated else {
-                    return Err(AppError::Conflict(
-                        "Item was concurrently modified. Reload and try again.".to_string(),
-                    ));
-                };
-
-                Ok(ContentItemMutationResponse {
-                    id: updated.get("id"),
-                    version: updated.get("version"),
-                    archived_at: format_opt_ts(updated.get("archived_at")),
-                    changed: true,
-                })
-            })
-        })
-        .await;
-
-    match res {
-        Ok(resp) => api_json(StatusCode::OK, &resp),
-        Err(err) => app_error_response(err),
-    }
+    let res = items_domain::set_item_archived(
+        &state.pools,
+        &tx_ctx,
+        item_id,
+        req.expected_version,
+        archive,
+    )
+    .await
+    .map_err(|e| e.into_app_error("Reload and try again."))?;
+    Ok(api_json(
+        StatusCode::OK,
+        &ContentItemMutationResponse {
+            id: res.id,
+            version: res.version,
+            archived_at: format_opt_ts(res.archived_at),
+            changed: res.changed,
+        },
+    ))
 }
 
 pub(crate) async fn post_api_content_bulk_archive(
     State(state): State<Arc<SourcesState>>,
     headers: HeaderMap,
     payload: Result<Json<ContentBulkArchiveRequest>, JsonRejection>,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    let Json(req) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-    let dedup_ids = match validate_bulk_archive_ids(&req.ids) {
-        Ok(ids) => ids,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-    };
-    let reason =
-        match validate_mutation_reason(req.reason.as_deref(), "Bulk archived from web console") {
-            Ok(r) => r,
-            Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-        };
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let req = parse_json(payload)?;
+    let dedup_ids = validate_bulk_archive_ids(&req.ids).map_err(bad_request)?;
+    let reason = validate_mutation_reason(req.reason.as_deref(), "Bulk archived from web console")
+        .map_err(bad_request)?;
+    let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
 
-    let tx_ctx = TxContext::read_write(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        Some(reason),
-        state.pools.default_statement_timeout_ms(),
-    );
-
-    let res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                // Lock ONLY caller-owned rows in deterministic `id ASC` order (prevents deadlocks
-                // and avoids leaking existence of non-visible or non-owned items).
-                let owned_rows = sqlx::query(
-                    "SELECT id, archived_at
-                     FROM context.items
-                     WHERE id = ANY($1::uuid[])
-                       AND context.my_item_access(id) = 3
-                     ORDER BY id ASC
-                     FOR UPDATE",
-                )
-                .bind(&dedup_ids)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let mut to_archive: Vec<Uuid> = Vec::with_capacity(owned_rows.len());
-                let mut already_archived_set: HashSet<Uuid> = HashSet::new();
-                for row in owned_rows {
-                    let id: Uuid = row.get("id");
-                    let archived_at: Option<DateTime<Utc>> = row.get("archived_at");
-                    if archived_at.is_some() {
-                        already_archived_set.insert(id);
-                    } else {
-                        to_archive.push(id);
-                    }
-                }
-
-                let archived_set: HashSet<Uuid> = if !to_archive.is_empty() {
-                    sqlx::query_scalar::<_, Uuid>(
-                        "UPDATE context.items
-                         SET archived_at = now()
-                         WHERE id = ANY($1::uuid[])
-                           AND archived_at IS NULL
-                         RETURNING id",
-                    )
-                    .bind(&to_archive)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                    .into_iter()
-                    .collect()
-                } else {
-                    HashSet::new()
-                };
-
-                let mut archived_ids = Vec::with_capacity(archived_set.len());
-                let mut already_archived_ids = Vec::with_capacity(already_archived_set.len());
-                let mut skipped_ids = Vec::new();
-                for id in dedup_ids {
-                    if archived_set.contains(&id) {
-                        archived_ids.push(id);
-                    } else if already_archived_set.contains(&id) {
-                        already_archived_ids.push(id);
-                    } else {
-                        skipped_ids.push(id);
-                    }
-                }
-
-                Ok(ContentBulkArchiveResponse {
-                    archived_ids,
-                    already_archived_ids,
-                    skipped_ids,
-                })
-            })
-        })
-        .await;
-
-    match res {
-        Ok(resp) => api_json(StatusCode::OK, &resp),
-        Err(err) => app_error_response(err),
-    }
+    let res = items_domain::bulk_archive_items(&state.pools, &tx_ctx, dedup_ids, false).await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &ContentBulkArchiveResponse {
+            archived_ids: res.archived_ids,
+            already_archived_ids: res.already_archived_ids,
+            skipped_ids: res.skipped_ids,
+        },
+    ))
 }
 
 // ============================================================================
@@ -3643,162 +2642,31 @@ pub(crate) async fn post_api_content_item_secret_reveal(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    if !state.config.server.allow_secrets {
-        return api_error_with_code(
-            StatusCode::FORBIDDEN,
-            "secrets_disabled",
-            "Vault secret reveal is disabled on this server.",
-        );
-    }
-    let Ok(item_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid item ID.");
-    };
-    let (requested_version, reason) = match parse_secret_reveal_body(&body) {
-        Ok(parsed) => parsed,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-    };
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    require_secrets_enabled(&state, "Vault secret reveal is disabled on this server.")?;
+    let item_id = parse_item_id(&raw_id)?;
+    let (requested_version, reason) = parse_secret_reveal_body(&body).map_err(bad_request)?;
+    let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
 
-    let tx_ctx = TxContext::read_write(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        Some(reason),
-        state.pools.default_statement_timeout_ms(),
-    );
-
-    let res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                // Q1: Check schema USAGE first (never call has_table_privilege before USAGE!).
-                let has_vault_usage: bool = sqlx::query_scalar(
-                    "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                if !has_vault_usage {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account does not have vault access.",
-                    ));
-                }
-
-                // Q2: Verify SELECT privilege on vault.secrets (and vault.secret_versions if needed).
-                let priv_row = sqlx::query(
-                    "SELECT
-                       pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT') AS can_select_secrets,
-                       pg_catalog.has_table_privilege(current_user, 'vault.secret_versions', 'SELECT') AS can_select_versions",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                let can_select_secrets: bool = priv_row.get("can_select_secrets");
-                let can_select_versions: bool = priv_row.get("can_select_versions");
-                if !can_select_secrets || (requested_version.is_some() && !can_select_versions) {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account lacks vault secret read privilege.",
-                    ));
-                }
-
-                // Q3: Fetch current secret joined to context.items (enforces item & vault RLS).
-                let current_row = sqlx::query(
-                    "SELECT i.id, i.space, s.version, s.data, s.updated_by, s.updated_at
-                     FROM context.items i
-                     JOIN vault.secrets s ON s.item_id = i.id
-                     WHERE i.id = $1::uuid",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| {
-                    AppError::tool(McpErrorCode::NotFound, "Secret not found for this item.")
-                })?;
-
-                let latest_version: i32 = current_row.get("version");
-
-                let revealed = if let Some(req_ver) = requested_version {
-                    let ver_row = sqlx::query(
-                        "SELECT version, space, data, changed_by, changed_at
-                         FROM vault.secret_versions
-                         WHERE item_id = $1::uuid AND version = $2::integer",
-                    )
-                    .bind(item_id)
-                    .bind(req_ver)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                    .ok_or_else(|| {
-                        AppError::tool(
-                            McpErrorCode::NotFound,
-                            "Requested secret version not found.",
-                        )
-                    })?;
-
-                    SecretRevealResponse {
-                        item_id,
-                        space: ver_row.get("space"),
-                        version: ver_row.get("version"),
-                        latest_version,
-                        is_historical: true,
-                        updated_by: ver_row.get("changed_by"),
-                        updated_at: format_ts(ver_row.get("changed_at")),
-                        data: ver_row.get("data"),
-                    }
-                } else {
-                    SecretRevealResponse {
-                        item_id,
-                        space: current_row.get("space"),
-                        version: latest_version,
-                        latest_version,
-                        is_historical: false,
-                        updated_by: current_row.get("updated_by"),
-                        updated_at: format_ts(current_row.get("updated_at")),
-                        data: current_row.get("data"),
-                    }
-                };
-
-                // Q4: Fail-closed atomic read audit inside the exact same transaction (key names ONLY!).
-                let mut audit_keys: Vec<String> = revealed
-                    .data
-                    .as_object()
-                    .map(|m| m.keys().cloned().collect())
-                    .unwrap_or_default();
-                audit_keys.sort();
-
-                sqlx::query(
-                    "SELECT vault.log_secret_read($1::uuid, $2::int4, $3::text, $4::text[])",
-                )
-                .bind(revealed.item_id)
-                .bind(revealed.version)
-                .bind(&revealed.space)
-                .bind(&audit_keys)
-                .execute(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                Ok(revealed)
-            })
-        })
-        .await;
-
-    match res {
-        Ok(secret_resp) => {
-            let mut resp = api_json(StatusCode::OK, &secret_resp);
-            resp.headers_mut()
-                .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-            resp
-        }
-        Err(err) => app_error_response(err),
-    }
+    let revealed = secrets_domain::reveal_secret(
+        &state.pools,
+        &tx_ctx,
+        SecretLookup::ById(item_id),
+        requested_version,
+        false,
+    )
+    .await?;
+    Ok(no_cache_json(&SecretRevealResponse {
+        item_id: revealed.item_id,
+        space: revealed.space,
+        version: revealed.version,
+        latest_version: revealed.latest_version,
+        is_historical: revealed.is_historical,
+        updated_by: revealed.updated_by,
+        updated_at: format_ts(revealed.updated_at),
+        data: revealed.data,
+    }))
 }
 
 // ============================================================================
@@ -3900,124 +2768,32 @@ pub(crate) async fn get_api_content_item_secret_versions(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if !state.config.server.allow_secrets {
-        return api_error_with_code(
-            StatusCode::FORBIDDEN,
-            "secrets_disabled",
-            "Vault secrets are disabled on this server.",
-        );
-    }
-    let Ok(item_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid item ID.");
-    };
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    require_secrets_enabled(&state, "Vault secrets are disabled on this server.")?;
+    let item_id = parse_item_id(&raw_id)?;
+    let tx_ctx = ui_ro_tx(&state, session.user_id);
 
-    let tx_ctx = TxContext::read_only(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        state.pools.default_statement_timeout_ms(),
-    );
-
-    let res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                // Q1: Check schema USAGE first (never call has_table_privilege before USAGE!).
-                let has_vault_usage: bool = sqlx::query_scalar(
-                    "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                if !has_vault_usage {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account does not have vault access.",
-                    ));
-                }
-
-                // Q2: Verify SELECT privilege on vault.secret_versions and vault.secrets.
-                let priv_row = sqlx::query(
-                    "SELECT
-                       pg_catalog.has_table_privilege(current_user, 'vault.secret_versions', 'SELECT') AS can_select_versions,
-                       pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT') AS can_select_secrets",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                let can_select_versions: bool = priv_row.get("can_select_versions");
-                let can_select_secrets: bool = priv_row.get("can_select_secrets");
-                if !can_select_versions || !can_select_secrets {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account lacks vault secret read privilege.",
-                    ));
-                }
-
-                // Q3: Verify item visibility in context.items (uniform 404 if hidden/nonexistent).
-                let exists: Option<i32> =
-                    sqlx::query_scalar("SELECT 1 FROM context.items WHERE id = $1::uuid")
-                        .bind(item_id)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                if exists.is_none() {
-                    return Err(AppError::tool(McpErrorCode::NotFound, "Item not found."));
-                }
-
-                // Q4: Current secret version metadata ONLY (NEVER select `data`!).
-                let latest_version: Option<i32> = sqlx::query_scalar(
-                    "SELECT version FROM vault.secrets WHERE item_id = $1::uuid",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                // Q5: Metadata-only version history (NEVER select `data` or `changed_fields`!).
-                let rows = sqlx::query(
-                    "SELECT version, changed_by, changed_at
-                     FROM vault.secret_versions
-                     WHERE item_id = $1::uuid
-                     ORDER BY version DESC
-                     LIMIT $2",
-                )
-                .bind(item_id)
-                .bind(MAX_SECRET_VERSIONS_LIST_LIMIT)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let versions = rows
-                    .into_iter()
-                    .map(|r| SecretVersionSummary {
-                        version: r.get("version"),
-                        changed_by: r.get("changed_by"),
-                        changed_at: format_ts(r.get("changed_at")),
-                    })
-                    .collect();
-
-                Ok(SecretVersionsResponse {
-                    item_id,
-                    latest_version,
-                    versions,
-                })
+    let list = secrets_domain::list_secret_versions(
+        &state.pools,
+        &tx_ctx,
+        item_id,
+        MAX_SECRET_VERSIONS_LIST_LIMIT,
+    )
+    .await?;
+    Ok(no_cache_json(&SecretVersionsResponse {
+        item_id: list.item_id,
+        latest_version: list.latest_version,
+        versions: list
+            .versions
+            .into_iter()
+            .map(|v| SecretVersionSummary {
+                version: v.version,
+                changed_by: v.changed_by,
+                changed_at: format_ts(v.changed_at),
             })
-        })
-        .await;
-
-    match res {
-        Ok(payload) => {
-            let mut resp = api_json(StatusCode::OK, &payload);
-            resp.headers_mut()
-                .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-            resp
-        }
-        Err(err) => app_error_response(err),
-    }
+            .collect(),
+    }))
 }
 
 pub(crate) async fn put_api_content_item_secret(
@@ -4025,216 +2801,32 @@ pub(crate) async fn put_api_content_item_secret(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<PutSecretRequest>, JsonRejection>,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    if !state.config.server.allow_secrets {
-        return api_error_with_code(
-            StatusCode::FORBIDDEN,
-            "secrets_disabled",
-            "Vault secrets are disabled on this server.",
-        );
-    }
-    let Ok(item_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid item ID.");
-    };
-    let Json(req) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-    let (secret_value, expected_version, reason) = match validate_put_secret_payload(&req) {
-        Ok(validated) => validated,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-    };
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    require_secrets_enabled(&state, "Vault secrets are disabled on this server.")?;
+    let item_id = parse_item_id(&raw_id)?;
+    let req = parse_json(payload)?;
+    let (secret_value, expected_version, reason) =
+        validate_put_secret_payload(&req).map_err(bad_request)?;
+    let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
 
-    let tx_ctx = TxContext::read_write(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        Some(reason),
-        state.pools.default_statement_timeout_ms(),
-    );
-
-    let res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                // Q1: Check schema USAGE first (never call has_table_privilege before USAGE!).
-                let has_vault_usage: bool = sqlx::query_scalar(
-                    "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                if !has_vault_usage {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account does not have vault access.",
-                    ));
-                }
-
-                // Q2: Verify SELECT + INSERT + UPDATE privileges on vault.secrets.
-                let priv_row = sqlx::query(
-                    "SELECT
-                       pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT') AS can_select,
-                       pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'INSERT') AS can_insert,
-                       pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'UPDATE') AS can_update",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                let can_select: bool = priv_row.get("can_select");
-                let can_insert: bool = priv_row.get("can_insert");
-                let can_update: bool = priv_row.get("can_update");
-                if !can_select || !can_insert || !can_update {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Your account lacks required `vault.secrets` write privileges.",
-                    ));
-                }
-
-                // Q3a: Plain SELECT first so read-only members receive 403 instead of 404 from FOR SHARE RLS.
-                let item_row = sqlx::query(
-                    "SELECT
-                       archived_at IS NOT NULL AS is_archived,
-                       context.my_item_access(id) AS my_access
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
-
-                let my_access: i16 = item_row.get("my_access");
-                if my_access < 2 {
-                    return Err(AppError::tool(
-                        McpErrorCode::WriteAccessDenied,
-                        "You only have read access to this item and cannot modify its vault secret.",
-                    ));
-                }
-                let is_archived: bool = item_row.get("is_archived");
-                if is_archived {
-                    return Err(AppError::tool(
-                        McpErrorCode::ItemArchived,
-                        "Cannot modify secrets on an archived item.",
-                    ));
-                }
-
-                // Q3b: Lock parent item FOR SHARE against concurrent archive or space move.
-                let locked_active: Option<bool> = sqlx::query_scalar(
-                    "SELECT archived_at IS NULL
-                     FROM context.items
-                     WHERE id = $1::uuid
-                     FOR SHARE",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                match locked_active {
-                    Some(true) => {}
-                    Some(false) => {
-                        return Err(AppError::tool(
-                            McpErrorCode::ItemArchived,
-                            "Cannot modify secrets on an archived item.",
-                        ));
-                    }
-                    None => {
-                        return Err(AppError::tool(
-                            McpErrorCode::WriteAccessDenied,
-                            "Write access to this item is no longer available.",
-                        ));
-                    }
-                }
-
-                // Q4: Lock existing secret row (if any) and enforce optional optimistic lock.
-                let existing_version: Option<i32> = sqlx::query_scalar(
-                    "SELECT version
-                     FROM vault.secrets
-                     WHERE item_id = $1::uuid
-                     FOR UPDATE",
-                )
-                .bind(item_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let current_version = existing_version.unwrap_or(0);
-                if let Some(exp) = expected_version
-                    && current_version != exp
-                {
-                    return Err(AppError::tool(
-                        McpErrorCode::VersionConflict,
-                        "Secret was modified concurrently; refresh and try again.",
-                    ));
-                }
-
-                // Q5: Upsert vault.secrets; return metadata ONLY (NEVER return `data`!).
-                let saved = if expected_version == Some(0) {
-                    sqlx::query(
-                        "INSERT INTO vault.secrets (item_id, data)
-                         VALUES ($1::uuid, $2::jsonb)
-                         RETURNING version, updated_by, updated_at",
-                    )
-                    .bind(item_id)
-                    .bind(secret_value)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(|e| {
-                        if let sqlx::Error::Database(ref db_err) = e
-                            && db_err.code().as_deref() == Some("23505")
-                        {
-                            return AppError::tool(
-                                McpErrorCode::VersionConflict,
-                                "Secret was modified concurrently; refresh and try again.",
-                            );
-                        }
-                        AppError::from_sqlx(e)
-                    })?
-                } else {
-                    sqlx::query(
-                        "INSERT INTO vault.secrets (item_id, data)
-                         VALUES ($1::uuid, $2::jsonb)
-                         ON CONFLICT (item_id) DO UPDATE
-                           SET data = EXCLUDED.data
-                         RETURNING version, updated_by, updated_at",
-                    )
-                    .bind(item_id)
-                    .bind(secret_value)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                };
-
-                Ok(PutSecretResponse {
-                    item_id,
-                    version: saved.get("version"),
-                    updated_by: saved.get("updated_by"),
-                    updated_at: format_ts(saved.get("updated_at")),
-                })
-            })
-        })
-        .await;
-
-    match res {
-        Ok(resp_body) => {
-            let mut resp = api_json(StatusCode::OK, &resp_body);
-            resp.headers_mut()
-                .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-            resp
-        }
-        Err(err) => app_error_response(err),
-    }
+    let saved = secrets_domain::upsert_secret(
+        &state.pools,
+        &tx_ctx,
+        UpsertSecretParams {
+            item_id,
+            secret_value,
+            merge: false,
+            expected_version,
+        },
+    )
+    .await?;
+    Ok(no_cache_json(&PutSecretResponse {
+        item_id: saved.item_id,
+        version: saved.version,
+        updated_by: saved.updated_by,
+        updated_at: format_ts(saved.updated_at),
+    }))
 }
 
 // ============================================================================
@@ -4342,149 +2934,34 @@ pub(crate) async fn post_api_content_item_link(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<CreateItemLinkRequest>, JsonRejection>,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    let Ok(from_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid item ID.");
-    };
-    let Json(req) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-    let validated = match validate_create_item_link(from_id, &req) {
-        Ok(v) => v,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-    };
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let from_id = parse_item_id(&raw_id)?;
+    let req = parse_json(payload)?;
+    let validated = validate_create_item_link(from_id, &req).map_err(bad_request)?;
+    let tx_ctx = ui_rw_tx(&state, session.user_id, validated.reason);
 
-    let tx_ctx = TxContext::read_write(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        Some(validated.reason),
-        state.pools.default_statement_timeout_ms(),
-    );
-    let from_id = validated.from_id;
-    let to_id = validated.to_id;
-    let relation = validated.relation;
-    let note = validated.note;
-
-    let res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                // Plain SELECT first so read-only members receive 403 instead of 404 from FOR SHARE RLS.
-                let from_row = sqlx::query(
-                    "SELECT
-                       archived_at IS NOT NULL AS is_archived,
-                       context.my_item_access(id) AS my_access
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(from_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
-
-                let my_access: i16 = from_row.get("my_access");
-                if my_access < 2 {
-                    return Err(AppError::tool(
-                        McpErrorCode::WriteAccessDenied,
-                        "You need write or owner access on this item to add links.",
-                    ));
-                }
-                let is_archived: bool = from_row.get("is_archived");
-                if is_archived {
-                    return Err(AppError::tool(
-                        McpErrorCode::ItemArchived,
-                        "Cannot add links on an archived item.",
-                    ));
-                }
-
-                // Lock source item FOR SHARE against concurrent archive or write-access revocation.
-                let locked_active: Option<bool> = sqlx::query_scalar(
-                    "SELECT archived_at IS NULL
-                     FROM context.items
-                     WHERE id = $1::uuid
-                     FOR SHARE",
-                )
-                .bind(from_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                match locked_active {
-                    Some(true) => {}
-                    Some(false) => {
-                        return Err(AppError::tool(
-                            McpErrorCode::ItemArchived,
-                            "Cannot add links on an archived item.",
-                        ));
-                    }
-                    None => {
-                        return Err(AppError::tool(
-                            McpErrorCode::WriteAccessDenied,
-                            "Write access to this item is no longer available.",
-                        ));
-                    }
-                }
-
-                // Verify target item exists and is readable (active or archived; plain SELECT so read-only targets succeed).
-                let to_exists: Option<i32> = sqlx::query_scalar(
-                    "SELECT 1
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(to_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                if to_exists.is_none() {
-                    return Err(AppError::tool(
-                        McpErrorCode::NotFound,
-                        "Target item not found.",
-                    ));
-                }
-
-                let row = sqlx::query(
-                    "INSERT INTO context.item_links (from_id, to_id, relation, note)
-                     VALUES ($1::uuid, $2::uuid, $3, $4)
-                     ON CONFLICT (from_id, to_id, relation) DO UPDATE
-                       SET note = EXCLUDED.note
-                     RETURNING from_id, to_id, relation, note, created_by, created_at",
-                )
-                .bind(from_id)
-                .bind(to_id)
-                .bind(&relation)
-                .bind(&note)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                Ok(ContentItemLinkMutationResponse {
-                    from_id: row.get("from_id"),
-                    to_id: row.get("to_id"),
-                    relation: row.get("relation"),
-                    note: row.get("note"),
-                    created_by: row.get("created_by"),
-                    created_at: format_ts(row.get("created_at")),
-                })
-            })
-        })
-        .await;
-
-    match res {
-        Ok(resp) => api_json(StatusCode::OK, &resp),
-        Err(err) => app_error_response(err),
-    }
+    let saved = items_domain::upsert_item_link(
+        &state.pools,
+        &tx_ctx,
+        validated.from_id,
+        validated.to_id,
+        validated.relation,
+        validated.note,
+        true,
+    )
+    .await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &ContentItemLinkMutationResponse {
+            from_id: saved.from_id,
+            to_id: saved.to_id,
+            relation: saved.relation,
+            note: saved.note,
+            created_by: saved.created_by,
+            created_at: format_ts(saved.created_at),
+        },
+    ))
 }
 
 pub(crate) async fn delete_api_content_item_link(
@@ -4492,112 +2969,27 @@ pub(crate) async fn delete_api_content_item_link(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<DeleteItemLinkRequest>, JsonRejection>,
-) -> Response {
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    let Ok(item_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid item ID.");
-    };
-    let Json(req) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-    let validated = match validate_delete_item_link(item_id, &req) {
-        Ok(v) => v,
-        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
-    };
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let req = parse_json(payload)?;
+    let validated = validate_delete_item_link(item_id, &req).map_err(bad_request)?;
+    let tx_ctx = ui_rw_tx(&state, session.user_id, validated.reason);
 
-    let tx_ctx = TxContext::read_write(
-        session.user_id,
-        AUDIT_ACTOR_UI.to_string(),
-        Some(validated.reason),
-        state.pools.default_statement_timeout_ms(),
-    );
-    let from_id = validated.from_id;
-    let to_id = validated.to_id;
-    let direction = validated.direction;
-    let relation = validated.relation;
-
-    let res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                // For incoming direction, ensure the path item (`to_id`) is visible before checking `from_id`.
-                if direction == ItemLinkDirection::Incoming {
-                    let path_item_exists: Option<i32> = sqlx::query_scalar(
-                        "SELECT 1
-                         FROM context.items
-                         WHERE id = $1::uuid",
-                    )
-                    .bind(to_id)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                    if path_item_exists.is_none() {
-                        return Err(AppError::tool(McpErrorCode::NotFound, "Item not found."));
-                    }
-                }
-
-                // Plain SELECT so read-only members receive 403 instead of 404.
-                let from_access: Option<i16> = sqlx::query_scalar(
-                    "SELECT context.my_item_access(id)
-                     FROM context.items
-                     WHERE id = $1::uuid",
-                )
-                .bind(from_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                match from_access {
-                    None => {
-                        return Err(AppError::tool(McpErrorCode::NotFound, "Item not found."));
-                    }
-                    Some(acc) if acc < 2 => {
-                        return Err(AppError::tool(
-                            McpErrorCode::WriteAccessDenied,
-                            "You need write or owner access on the source item to remove this link.",
-                        ));
-                    }
-                    Some(_) => {}
-                }
-
-                let deleted: Option<Uuid> = sqlx::query_scalar(
-                    "DELETE FROM context.item_links
-                     WHERE from_id = $1::uuid
-                       AND to_id = $2::uuid
-                       AND relation = $3
-                     RETURNING from_id",
-                )
-                .bind(from_id)
-                .bind(to_id)
-                .bind(&relation)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                if deleted.is_none() {
-                    return Err(AppError::tool(McpErrorCode::NotFound, "Link not found."));
-                }
-
-                Ok(DeleteItemLinkResponse { deleted: true })
-            })
-        })
-        .await;
-
-    match res {
-        Ok(resp) => api_json(StatusCode::OK, &resp),
-        Err(err) => app_error_response(err),
-    }
+    items_domain::delete_item_link(
+        &state.pools,
+        &tx_ctx,
+        validated.from_id,
+        validated.to_id,
+        validated.relation,
+        validated.direction == ItemLinkDirection::Incoming,
+        false,
+    )
+    .await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &DeleteItemLinkResponse { deleted: true },
+    ))
 }
 
 // ============================================================================
