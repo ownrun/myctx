@@ -33,10 +33,11 @@ services:
       - internal
 
   lifecontext:
-    build:
-      context: ../../..
-      dockerfile: examples/integrations/docker/Dockerfile
-    image: lifecontext:latest
+    image: ghcr.io/ykhrustalev/lifecontext:latest
+    # Uncomment to build locally from source instead of pulling the multi-arch GHCR image:
+    # build:
+    #   context: ../../..
+    #   dockerfile: examples/integrations/docker/Dockerfile
     restart: unless-stopped
     depends_on:
       postgres:

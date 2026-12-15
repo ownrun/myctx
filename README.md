@@ -1,29 +1,49 @@
 # lifecontext
 
-Self-hosted personal and family records for humans and AI assistants.
+Self-hosted personal and family context server. Models and AI apps change; your context stays yours.
 
-Passports, visas, leases, tax returns, medical notes, and important emails usually end up scattered across cloud drives, inboxes, and PDFs. `lifecontext` keeps them in one PostgreSQL 18 database behind a single Rust server: a Web Console for people and a remote MCP server (`/mcp`) for AI clients.
+![lifecontext architecture](docs/assets/overview.svg)
 
-Ask your AI assistant when a passport expires or for a scan of the lease, and it queries `/mcp` under your OIDC identity. PostgreSQL Row-Level Security enforces what each person can see: private notes stay private, shared household circles (`family`, `home`) stay shared, and raw secrets (passport numbers, SSNs, PINs) live in a separate audited vault that is only read on explicit request.
+## The Idea
+
+Using AI for real life (passports, visas, leases, taxes, medical notes, important emails) runs into four problems:
+
+1. **Give the agent what it needs** - your real documents, scans, links, and triaged emails, without re-uploading PDFs into every chat.
+2. **Don't give the agent what it shouldn't have** - PostgreSQL Row-Level Security separates private notes from shared family circles (`family`, `home`), and keeps raw secrets (passport numbers, SSNs, PINs) locked in an audited vault out of plain chat memory.
+3. **Let agents write safely (everything is versioned)** - every document and secret revision is append-only versioned (`v1 -> v2 -> v3`) with optimistic locking, soft-archive only (no hard deletes), and full audit logs (including secret reads). An agent can never silently overwrite or destroy your records, and any past version can be restored.
+4. **Don't lock your life into one AI vendor** - point as many AI clients as you want at one self-hosted MCP URL (`https://ctx.example.com/mcp`). Switch apps or models anytime; your context stays in your own PostgreSQL database.
 
 ```text
-Web Console (/)  ---+
-AI clients (/mcp) --+--> lifecontext ---> PostgreSQL 18 (RLS, search, vault)
-                                      +-> local blob storage
+Claude / ChatGPT / Codex / Gemini / Grok / ... ---> https://ctx.example.com/mcp
+                                                               |
+Browser (Web Console) ----------------------------------> lifecontext
+                                                           |       |
+                                            PostgreSQL 18 <+       +-> local blob storage
+                                         (RLS, versions, vault)
 ```
 
-The stack stays small: one Rust binary, stock PostgreSQL 18 (built-in `pg_trgm`/`unaccent` search, no vector DB), standard OIDC login, optional IMAP and Paperless-ngx triage, and single-database backups.
+## Self-Hosting
 
-## Start
+Requires stock PostgreSQL 18 (no vector DB or third-party extensions) and any OIDC provider (Pocket ID, Rauthy, Authentik, Keycloak, Authelia, etc.).
 
-Requires PostgreSQL 18 and an OIDC provider (Pocket ID, Rauthy, Authentik, Keycloak, Authelia, etc.).
+- **Docker (`amd64` / `arm64`):** `ghcr.io/ykhrustalev/lifecontext:latest` via [examples/integrations/docker/docker-compose.yml](examples/integrations/docker/docker-compose.yml)
+- **Linux (`systemd`):** Download `lifecontext` (`x86_64` / `arm64`) from [Releases](https://github.com/ykhrustalev/lifecontext/releases) and follow [docs/setup.md](docs/setup.md)
 
-- **Docker:** [examples/integrations/docker/docker-compose.yml](examples/integrations/docker/docker-compose.yml)
-- **Linux (`systemd`):** Download `lifecontext` from [Releases](https://github.com/ykhrustalev/lifecontext/releases) and follow [docs/setup.md](docs/setup.md)
-- **Connect AI clients:** [docs/agent-setup.md](docs/agent-setup.md)
+## Connect Your AI Clients
+
+Every client connects to the same URL (`https://ctx.example.com/mcp`) via OAuth 2.1 + your OIDC login:
+
+- **Claude (iOS / Web):** Settings -> Connectors -> Add custom connector -> `https://ctx.example.com/mcp`
+- **Claude Code:** `claude mcp add --transport http lifecontext https://ctx.example.com/mcp`
+- **ChatGPT (OpenAI):** Settings -> Apps / Connectors -> Create custom MCP connector -> `https://ctx.example.com/mcp`
+- **Codex CLI:** `codex mcp add lifecontext --url https://ctx.example.com/mcp`
+- **Gemini / Antigravity / Grok / Cursor:** Add a remote MCP server pointing to `https://ctx.example.com/mcp`
+
+See [docs/agent-setup.md](docs/agent-setup.md) for connector naming, OAuth tips, and the installable [Agent Skill](skills/lifecontext/SKILL.md).
 
 ## Reference
 
+- [Setup & Operations](docs/setup.md) - install, OIDC, backups, upgrades
 - [Architecture](docs/architecture.md) - 4-role RLS security model, schemas, search, storage, and RFCs
 - [Examples & Integrations](examples/README.md) - config, Docker, systemd, Caddy, restic, Rauthy, Pocket ID
 

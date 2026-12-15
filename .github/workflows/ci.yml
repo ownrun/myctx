@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build_needed: ${{ steps.changes.outputs.build_needed }}
+      release_check_needed: ${{ steps.changes.outputs.release_check_needed }}
 
     steps:
       - name: Checkout
@@ -40,6 +41,7 @@ jobs:
           if [[ "$EVENT_NAME" == "schedule" ]]; then
             echo "Scheduled advisory audit: skipping heavy DB/build jobs."
             echo "build_needed=false" >> "$GITHUB_OUTPUT"
+            echo "release_check_needed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -50,29 +52,40 @@ jobs:
           else
             echo "Cannot determine diff base safely; running full build."
             echo "build_needed=true" >> "$GITHUB_OUTPUT"
+            echo "release_check_needed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if [[ -z "$FILES" ]]; then
             echo "Empty diff; running full build defensively."
             echo "build_needed=true" >> "$GITHUB_OUTPUT"
+            echo "release_check_needed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           BUILD_NEEDED=false
+          RELEASE_CHECK_NEEDED=false
           while IFS= read -r f; do
             [[ -z "$f" ]] && continue
             case "$f" in
-              *.md|LICENSE) ;;
+              *.md|*.svg|LICENSE) ;;
+              .github/workflows/ci.yml|.github/workflows/release.yml|.github/docker/*)
+                BUILD_NEEDED=true
+                RELEASE_CHECK_NEEDED=true
+                ;;
               *)
                 BUILD_NEEDED=true
-                break
                 ;;
             esac
           done <<< "$FILES"
 
+          if [[ "$EVENT_NAME" == "push" && "$BUILD_NEEDED" == "true" ]]; then
+            RELEASE_CHECK_NEEDED=true
+          fi
+
           echo "build_needed=${BUILD_NEEDED}" >> "$GITHUB_OUTPUT"
-          echo "build_needed=${BUILD_NEEDED}"
+          echo "release_check_needed=${RELEASE_CHECK_NEEDED}" >> "$GITHUB_OUTPUT"
+          echo "build_needed=${BUILD_NEEDED} release_check_needed=${RELEASE_CHECK_NEEDED}"
 
       - name: Setup Rust toolchain
         if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
@@ -640,11 +653,24 @@ jobs:
 
   release-binary:
     needs: [lint, sql-and-cli]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.lint.outputs.build_needed == 'true'
+    if: needs.lint.outputs.release_check_needed == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            asset: lifecontext-linux-x86_64
+            rust_target: x86_64-unknown-linux-gnu
+            zig_target: x86_64-unknown-linux-gnu.2.36
+          - arch: arm64
+            asset: lifecontext-linux-arm64
+            rust_target: aarch64-unknown-linux-gnu
+            zig_target: aarch64-unknown-linux-gnu.2.36
 
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_STRIP: symbols
       CARGO_TERM_COLOR: always
 
     steps:
@@ -658,6 +684,17 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
+          targets: ${{ matrix.rust_target }}
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          cache-key: ${{ matrix.arch }}
+
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-zigbuild@0.24.1
 
       - name: Cache Sources UI bundle
         id: ui-cache
@@ -684,20 +721,74 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-release
+          shared-key: ci-release-${{ matrix.arch }}
           cache-on-failure: true
 
-      - name: Build and strip release binary
+      - name: Build stripped release binary (${{ matrix.zig_target }})
         run: |
-          cargo build --release --locked -p lifecontext --bin lifecontext
+          set -euo pipefail
+          cargo zigbuild --release --locked -p lifecontext --bin lifecontext --target "${{ matrix.zig_target }}"
           mkdir -p dist
-          cp target/release/lifecontext dist/lifecontext-linux-x86_64
-          strip dist/lifecontext-linux-x86_64
-          (cd dist && sha256sum lifecontext-linux-x86_64 > SHA256SUMS)
+          cp "target/${{ matrix.rust_target }}/release/lifecontext" "dist/${{ matrix.asset }}"
+          chmod 0755 "dist/${{ matrix.asset }}"
+          file "dist/${{ matrix.asset }}"
+          (cd dist && sha256sum "${{ matrix.asset }}" > "SHA256SUMS.${{ matrix.arch }}")
 
       - name: Upload release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lifecontext-linux-x86_64
+          name: lifecontext-linux-${{ matrix.arch }}
           path: dist/*
           retention-days: 30
+
+  release-docker-smoke:
+    needs: [lint, release-binary]
+    if: needs.lint.outputs.release_check_needed == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download amd64 binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lifecontext-linux-amd64
+          path: dist/amd64
+
+      - name: Download arm64 binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lifecontext-linux-arm64
+          path: dist/arm64
+
+      - name: Stage and verify binaries
+        run: |
+          set -euo pipefail
+          mv dist/amd64/lifecontext-linux-x86_64 dist/amd64/lifecontext
+          mv dist/arm64/lifecontext-linux-arm64 dist/arm64/lifecontext
+          chmod 0755 dist/amd64/lifecontext dist/arm64/lifecontext
+          file dist/amd64/lifecontext | grep -q "x86-64"
+          file dist/arm64/lifecontext | grep -q "ARM aarch64"
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Smoke-test distroless multi-arch packaging (amd64 load + arm64 build)
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --platform linux/amd64 \
+            --file .github/docker/Dockerfile.release \
+            --load \
+            -t lifecontext:ci-smoke \
+            .
+          docker run --rm lifecontext:ci-smoke --help >/dev/null
+          docker run --rm lifecontext:ci-smoke roles-sql | grep -q "lifecontext_mcp"
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --file .github/docker/Dockerfile.release \
+            .

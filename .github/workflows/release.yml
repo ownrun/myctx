@@ -23,23 +23,20 @@ on:
         type: boolean
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  release-linux-x86_64:
+  resolve-tag:
     runs-on: ubuntu-latest
-
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_TERM_COLOR: always
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Resolve release tag
         id: version
@@ -74,10 +71,49 @@ jobs:
           echo "Resolved release tag: $TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+  build-binaries:
+    needs: [resolve-tag]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            asset: lifecontext-linux-x86_64
+            rust_target: x86_64-unknown-linux-gnu
+            zig_target: x86_64-unknown-linux-gnu.2.36
+          - arch: arm64
+            asset: lifecontext-linux-arm64
+            rust_target: aarch64-unknown-linux-gnu
+            zig_target: aarch64-unknown-linux-gnu.2.36
+
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
+          targets: ${{ matrix.rust_target }}
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          cache-key: ${{ matrix.arch }}
+
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-zigbuild@0.24.1
 
       - name: Cache Sources UI bundle
         id: ui-cache
@@ -104,27 +140,65 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-release
+          shared-key: ci-release-${{ matrix.arch }}
           cache-on-failure: true
 
-      - name: Build and strip release binary (x86_64-unknown-linux-gnu)
+      - name: Build stripped release binary (${{ matrix.zig_target }})
         run: |
           set -euo pipefail
-          cargo build --release --locked -p lifecontext --bin lifecontext
+          cargo zigbuild --release --locked -p lifecontext --bin lifecontext --target "${{ matrix.zig_target }}"
           mkdir -p dist
-          cp target/release/lifecontext dist/lifecontext-linux-x86_64
-          strip dist/lifecontext-linux-x86_64
-          (cd dist && sha256sum lifecontext-linux-x86_64 > SHA256SUMS)
+          cp "target/${{ matrix.rust_target }}/release/lifecontext" "dist/${{ matrix.asset }}"
+          chmod 0755 "dist/${{ matrix.asset }}"
+          file "dist/${{ matrix.asset }}"
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.arch }}
+          path: dist/${{ matrix.asset }}
+          retention-days: 1
+
+  publish-release:
+    needs: [resolve-tag, build-binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download x86_64 binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-amd64
+          path: dist
+
+      - name: Download arm64 binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-arm64
+          path: dist
+
+      - name: Generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          chmod 0755 dist/lifecontext-linux-x86_64 dist/lifecontext-linux-arm64
+          (cd dist && sha256sum lifecontext-linux-x86_64 lifecontext-linux-arm64 > SHA256SUMS)
+          cat dist/SHA256SUMS
 
       - name: Attest release binary provenance
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/lifecontext-linux-x86_64
+          subject-path: |
+            dist/lifecontext-linux-x86_64
+            dist/lifecontext-linux-arm64
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_DRAFT: ${{ inputs.draft }}
         run: |
@@ -133,7 +207,9 @@ jobs:
           ARGS=(
             "$TAG"
             dist/lifecontext-linux-x86_64
+            dist/lifecontext-linux-arm64
             dist/SHA256SUMS
+            --repo "$GITHUB_REPOSITORY"
             --target "$GITHUB_SHA"
             --title "$TAG"
             --generate-notes
@@ -159,3 +235,102 @@ jobs:
             cat dist/SHA256SUMS
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-docker:
+    needs: [resolve-tag, build-binaries, publish-release]
+    if: ${{ inputs.draft != true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download x86_64 binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-amd64
+          path: dist/amd64
+
+      - name: Download arm64 binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-arm64
+          path: dist/arm64
+
+      - name: Stage binaries for Docker COPY
+        run: |
+          set -euo pipefail
+          mv dist/amd64/lifecontext-linux-x86_64 dist/amd64/lifecontext
+          mv dist/arm64/lifecontext-linux-arm64 dist/arm64/lifecontext
+          chmod 0755 dist/amd64/lifecontext dist/arm64/lifecontext
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Smoke-test distroless amd64 image
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --platform linux/amd64 \
+            --file .github/docker/Dockerfile.release \
+            --load \
+            -t lifecontext:smoke \
+            .
+          docker run --rm lifecontext:smoke --help >/dev/null
+          docker run --rm lifecontext:smoke roles-sql | grep -q "lifecontext_mcp"
+
+      - name: Resolve GHCR tags
+        id: docker-meta
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${TAG}"
+            if [[ "${INPUT_PRERELEASE:-false}" != "true" ]]; then
+              echo "${IMAGE}:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch image (linux/amd64, linux/arm64)
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: .github/docker/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.docker-meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.resolve-tag.outputs.tag }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Attest container image provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.docker-meta.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

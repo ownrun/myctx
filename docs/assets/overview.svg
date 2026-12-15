@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 430" width="1040" height="430" role="img" aria-label="lifecontext architecture: N AI clients and Web Console connect to one self-hosted lifecontext server backed by PostgreSQL 18 RLS, versioned history, audited vault, and local blob storage">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="55%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#0b1322"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="50%" cy="46%" r="38%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="centerCard" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#14233c"/>
+      <stop offset="100%" stop-color="#0f1b2e"/>
+    </linearGradient>
+    <linearGradient id="pgCard" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#10252b"/>
+      <stop offset="100%" stop-color="#0c1c22"/>
+    </linearGradient>
+    <linearGradient id="blobCard" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e1b33"/>
+      <stop offset="100%" stop-color="#151326"/>
+    </linearGradient>
+    <marker id="arrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#a78bfa"/>
+    </marker>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" stroke-width="0.6" stroke-opacity="0.45"/>
+    </pattern>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="1" y="1" width="1038" height="428" rx="16" fill="url(#bg)" stroke="#243247" stroke-width="1.5"/>
+  <rect x="2" y="2" width="1036" height="426" rx="15" fill="url(#grid)"/>
+  <rect x="2" y="2" width="1036" height="426" rx="15" fill="url(#glowCyan)"/>
+
+  <!-- Header -->
+  <text x="36" y="42" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" letter-spacing="0.2">lifecontext</text>
+  <text x="148" y="42" fill="#94a3b8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="13">One self-hosted door for N AI clients. Models change; your context stays yours.</text>
+
+  <!-- Column labels -->
+  <text x="36" y="76" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="1.2">CLIENTS</text>
+  <text x="378" y="76" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="1.2">SELF-HOSTED SERVER</text>
+  <text x="734" y="76" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="1.2">PRIVATE STORAGE</text>
+
+  <!-- Left Column: AI Clients + Browser -->
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
+    <!-- Claude -->
+    <rect x="36" y="92" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
+    <circle cx="56" cy="116" r="5" fill="#38bdf8"/>
+    <text x="72" y="113" fill="#f1f5f9" font-size="13.5" font-weight="600">Claude</text>
+    <text x="72" y="130" fill="#94a3b8" font-size="11">iOS, Web, Claude Code</text>
+
+    <!-- ChatGPT / Codex -->
+    <rect x="36" y="152" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
+    <circle cx="56" cy="176" r="5" fill="#38bdf8"/>
+    <text x="72" y="173" fill="#f1f5f9" font-size="13.5" font-weight="600">ChatGPT &amp; Codex</text>
+    <text x="72" y="190" fill="#94a3b8" font-size="11">OpenAI Web &amp; CLI</text>
+
+    <!-- Gemini / Antigravity -->
+    <rect x="36" y="212" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
+    <circle cx="56" cy="236" r="5" fill="#38bdf8"/>
+    <text x="72" y="233" fill="#f1f5f9" font-size="13.5" font-weight="600">Gemini &amp; Antigravity</text>
+    <text x="72" y="250" fill="#94a3b8" font-size="11">Web, IDE &amp; CLI agents</text>
+
+    <!-- Grok / Cursor -->
+    <rect x="36" y="272" width="222" height="48" rx="10" fill="#111a2c" stroke="#293b57" stroke-width="1.2"/>
+    <circle cx="56" cy="296" r="5" fill="#38bdf8"/>
+    <text x="72" y="293" fill="#f1f5f9" font-size="13.5" font-weight="600">Grok, Cursor &amp; more</text>
+    <text x="72" y="310" fill="#94a3b8" font-size="11">Any remote MCP client</text>
+
+    <!-- Browser Web Console -->
+    <rect x="36" y="344" width="222" height="52" rx="10" fill="#112028" stroke="#26505e" stroke-width="1.2"/>
+    <circle cx="56" cy="370" r="5" fill="#34d399"/>
+    <text x="72" y="366" fill="#f1f5f9" font-size="13.5" font-weight="600">Web Console</text>
+    <text x="72" y="383" fill="#94a3b8" font-size="11">Read, edit, circles, invites, feed</text>
+  </g>
+
+  <!-- Converging Paths: AI Clients -> /mcp -->
+  <g fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-opacity="0.82">
+    <path d="M 258 116 C 316 116, 314 190, 372 190" marker-end="url(#arrCyan)"/>
+    <path d="M 258 176 C 312 176, 318 196, 372 196" marker-end="url(#arrCyan)"/>
+    <path d="M 258 236 C 312 236, 318 202, 372 202" marker-end="url(#arrCyan)"/>
+    <path d="M 258 296 C 316 296, 314 208, 372 208" marker-end="url(#arrCyan)"/>
+  </g>
+
+  <!-- Browser -> Web Console / -->
+  <path d="M 258 370 C 318 370, 322 332, 372 332" fill="none" stroke="#34d399" stroke-width="1.8" stroke-opacity="0.88" marker-end="url(#arrEmerald)"/>
+
+  <!-- Center Column: lifecontext server -->
+  <rect x="378" y="92" width="286" height="304" rx="14" fill="url(#centerCard)" stroke="#38bdf8" stroke-opacity="0.65" stroke-width="1.6"/>
+
+  <!-- Endpoint pill -->
+  <rect x="396" y="112" width="250" height="34" rx="8" fill="#091322" stroke="#38bdf8" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="521" y="133" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="600">https://ctx.example.com/mcp</text>
+
+  <!-- Server Title -->
+  <text x="398" y="176" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="700">lifecontext</text>
+  <text x="398" y="195" fill="#94a3b8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Single Rust binary (x86_64 &amp; arm64)</text>
+
+  <!-- Feature Pills inside server -->
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
+    <rect x="396" y="212" width="250" height="36" rx="8" fill="#0d182b" stroke="#253856" stroke-width="1"/>
+    <text x="410" y="228" fill="#e2e8f0" font-size="12" font-weight="600">OAuth 2.1 + Standard OIDC</text>
+    <text x="410" y="242" fill="#94a3b8" font-size="10.5">Pocket ID, Rauthy, Authentik, Keycloak</text>
+
+    <rect x="396" y="256" width="250" height="36" rx="8" fill="#0d182b" stroke="#253856" stroke-width="1"/>
+    <text x="410" y="272" fill="#e2e8f0" font-size="12" font-weight="600">Versioned &amp; Non-Destructive</text>
+    <text x="410" y="286" fill="#94a3b8" font-size="10.5">v1 -&gt; v2 -&gt; v3 history, soft-archive only</text>
+
+    <rect x="396" y="300" width="250" height="36" rx="8" fill="#0d182b" stroke="#253856" stroke-width="1"/>
+    <text x="410" y="316" fill="#e2e8f0" font-size="12" font-weight="600">Selective Triage Feed</text>
+    <text x="410" y="330" fill="#94a3b8" font-size="10.5">IMAP email threads &amp; Paperless-ngx</text>
+
+    <rect x="396" y="344" width="250" height="36" rx="8" fill="#0d182b" stroke="#253856" stroke-width="1"/>
+    <text x="410" y="360" fill="#e2e8f0" font-size="12" font-weight="600">17-Tool MCP + File Gateway</text>
+    <text x="410" y="374" fill="#94a3b8" font-size="10.5">Short-lived /f/ and /u/ capability URLs</text>
+  </g>
+
+  <!-- Paths: Server -> PostgreSQL 18 & Local Blobs -->
+  <path d="M 664 194 C 696 194, 698 194, 728 194" fill="none" stroke="#34d399" stroke-width="2" marker-end="url(#arrEmerald)"/>
+  <path d="M 664 344 C 696 344, 698 344, 728 344" fill="none" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrViolet)"/>
+
+  <!-- Right Column: PostgreSQL 18 -->
+  <rect x="734" y="92" width="270" height="196" rx="14" fill="url(#pgCard)" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="754" y="122" fill="#ecfdf5" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">PostgreSQL 18</text>
+  <text x="754" y="140" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">stock pg_trgm + unaccent</text>
+
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#cbd5e1">
+    <rect x="754" y="156" width="8" height="8" rx="2" fill="#34d399"/>
+    <text x="770" y="164">Row-Level Security (4 static roles)</text>
+
+    <rect x="754" y="180" width="8" height="8" rx="2" fill="#34d399"/>
+    <text x="770" y="188">Private spaces &amp; shared circles</text>
+
+    <rect x="754" y="204" width="8" height="8" rx="2" fill="#fbbf24"/>
+    <text x="770" y="212">Isolated audited secret vault</text>
+
+    <rect x="754" y="228" width="8" height="8" rx="2" fill="#38bdf8"/>
+    <text x="770" y="236">Append-only doc &amp; secret history</text>
+
+    <rect x="754" y="252" width="8" height="8" rx="2" fill="#38bdf8"/>
+    <text x="770" y="260">Full-text + typo search (no vector DB)</text>
+  </g>
+
+  <!-- Right Column: Local Blob Storage -->
+  <rect x="734" y="302" width="270" height="94" rx="14" fill="url(#blobCard)" stroke="#a78bfa" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="754" y="330" fill="#f5f3ff" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700">Local Blob Storage</text>
+  <text x="754" y="350" fill="#c4b5fd" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">blob:sha256/&lt;hash&gt;</text>
+  <text x="754" y="372" fill="#cbd5e1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12">PDF scans, images &amp; attachments</text>
+</svg>
