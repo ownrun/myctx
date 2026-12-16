@@ -1,19 +1,26 @@
 # Try lifecontext locally
 
-From the repository root, run this with Docker Compose.
+[Start the local demo](../../README.md#run-the-demo). If you already have a checkout, run just the Compose command from its root. The first run downloads images and builds the app. Later starts reuse the build cache.
 
-```sh
-docker compose -f examples/demo/compose.yaml up --build --wait
-```
+**Use fictional data only.** Anyone who can reach this demo can choose any sample account. Stopping the database erases the records.
 
-Open [http://127.0.0.1:8091](http://127.0.0.1:8091), click **Sign in with Demo** and choose a name. The first run downloads images and builds the app. Later starts reuse the build cache.
+## Try a shared PDF
 
-After opening a document, use the **Document actions and views** menu to find **History**, **Access** or **Links**.
+1. As **Dad**, search for `insurance` and open **Home insurance**. The note gives the renewal date.
+2. Open **Document actions and views > Attached files**. Preview [home-policy.pdf](home-policy.pdf) or choose **Download**. Check the date against the note.
+3. Open the [demo](http://127.0.0.1:8091) in a private window as **Lee**. Search for `insurance`. Lee is outside the household and cannot see the record or download the PDF.
 
-| Start with | Compare in a private window |
-| --- | --- |
-| **Mom** can see the kitchen filter note and the October 1 insurance renewal. | **Dad** sees only the shared policy. |
-| **Lee** can open **EXP-42 > History** to see why the old importer needs `id`. | **Harvey** can also open **Links** to see the private customer email. |
+Try searching for `1042` as Dad. It appears only inside the PDF, so the record search misses it. Include the details you want to find in the title or note.
+
+## Move one document from a drive
+
+On a [persistent installation](../../docs/setup.md), download a copy from your drive or export a cloud document as a PDF. Create a private record and use **Document actions and views > Attach file**. Check **Access** before sharing. Follow the [household example](../../docs/architecture.md#household-records-and-direct-shares) for joint ownership and renewals.
+
+Verify the download from a recipient's account and check that an unrelated account cannot open it. Keep the source copy until you have tested a [backup and restore](../../docs/operations.md#back-up-the-instance). Record history tracks edits to the note. Keep any file versions you need separately.
+
+## Trace a project decision
+
+As **Lee**, open **EXP-42** and choose **History** in **Document actions and views**. Find the reason the old importer needs `id`. Check **Links**, then compare with **Harvey** in a private window. Only Harvey can see the linked customer email.
 
 ## Try a multilingual search
 
@@ -27,7 +34,7 @@ As Mom, open **Kitchen filter test > Access**. Under **People with access**, cho
 docker compose -f examples/demo/compose.yaml down
 ```
 
-**Use fictional data only.** Anyone who can reach this demo can choose any sample account. The [stack](compose.yaml) binds the app and the local Dex sign-in page to `127.0.0.1` on ports 8091 and 5556. PostgreSQL runs inside Compose. Stopping the database erases the records. Run the first command again for a fresh copy.
+The [stack](compose.yaml) binds the app and local sign-in page to loopback. Run the Compose start command again for a fresh copy.
 
 For persistent data and your own identity provider, follow the [installation guide](../../docs/setup.md). To try the kitchen filter lookup with two assistants, use the [MCP walkthrough](../../docs/agent-setup.md#4-try-it-in-two-chats) on that installation.
 

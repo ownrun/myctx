@@ -2,7 +2,7 @@
 
 Start with the [installation guide](../docs/setup.md). Use the files from the same revision as your binary or container image. Replace `ctx.example.com` consistently in the server configuration, proxy, and identity provider.
 
-[Try the local demo](demo/README.md) with Docker Compose, or run just the database examples in a terminal. Both include a [multilingual search](demo/README.md#try-a-multilingual-search).
+[Try the local demo](demo/README.md) with Docker Compose, or run just the database examples in a terminal. Both check [access to a shared PDF](demo/README.md#try-a-shared-pdf) and [multilingual search](demo/README.md#try-a-multilingual-search).
 
 ## Choose a deployment
 

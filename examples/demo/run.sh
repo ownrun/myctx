@@ -46,4 +46,4 @@ demo_sql -q -c 'CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent; ALTER DATAB
 for migration in migrations/*.up.sql; do
   PGOPTIONS='-c client_min_messages=warning' demo_sql -q -1 -U context -f "$migration"
 done
-demo_sql -f examples/demo/records.sql
+(cd examples/demo && demo_sql -f records.sql)

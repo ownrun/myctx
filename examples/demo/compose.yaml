@@ -11,6 +11,7 @@ services:
     volumes:
       - ./init.sh:/docker-entrypoint-initdb.d/demo.sh:ro
       - ./stories.sql:/demo/stories.sql:ro
+      - ./home-policy.pdf:/demo/home-policy.pdf:ro
       - ./seed.sql:/demo/seed.sql:ro
       - ../../crates/lifecontext/sql/roles.sql:/demo/roles.sql:ro
       - ../../migrations:/demo/migrations:ro

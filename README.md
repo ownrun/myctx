@@ -1,16 +1,26 @@
 # lifecontext
 
-![Every Monday Professor Fortran switches AI assistants. GPT, Claude, Gemini and Grok orbit a smiling folder stuffed with receipts and drafts named FINAL and FINAL_final. DeepSeek and Kimi watch from the corner.](docs/assets/models.svg)
+Keep documents and the notes that explain them on your own server. Search and share them from a browser or connect an AI assistant through [MCP](docs/agent-setup.md).
 
-Store and share notes and documents on your own server. Search them in the web console or from an AI assistant via MCP.
+## Can it replace a cloud drive?
+
+For a shared archive of policies, receipts or project documents, lifecontext can replace the part of Google Drive, Microsoft OneDrive, Dropbox or Box you use to file, find and share copies. Each file belongs to a record. Give it a searchable note, share it with a person or a group, and link it to the document it replaces.
+
+Keep your drive for desktop folder sync, mounted drives or live Office editing. There is no automatic migration of folders, permissions, shared links or file versions. [Try one document first](examples/demo/README.md#try-a-shared-pdf).
+
+## Run the demo
+
+With Git and Docker Compose installed, run the following commands. Use fictional data only. Anyone who can reach the demo can sign in as any sample user.
 
 ```sh
+git clone https://github.com/ykhrustalev/lifecontext.git
+cd lifecontext
 docker compose -f examples/demo/compose.yaml up --build --wait
 ```
 
-Open the [local demo](http://127.0.0.1:8091), click **Sign in with Demo** and choose a fictional account. [Try multilingual search and sharing](examples/demo/README.md#try-a-multilingual-search) or [reset the demo](examples/demo/README.md#stop-and-reset).
+Open the [local demo](http://127.0.0.1:8091), click **Sign in with Demo** and choose **Dad**. [Open the shared policy](examples/demo/README.md#try-a-shared-pdf), [try multilingual search](examples/demo/README.md#try-a-multilingual-search) or [reset the demo](examples/demo/README.md#stop-and-reset).
 
-[Install](docs/setup.md) | [Connect an AI assistant](docs/agent-setup.md) | [Try it in two chats](docs/agent-setup.md#4-try-it-in-two-chats)
+[Install](docs/setup.md) | [Connect an AI assistant](docs/agent-setup.md)
 
 ## Family
 
@@ -18,7 +28,7 @@ Open the [local demo](http://127.0.0.1:8091), click **Sign in with Demo** and ch
 
 ![Mom and Dad co-own the insurance. The children share individual lists and an essay. The grandparents can read the pickup plan. Locks mark private notes.](docs/assets/family.svg)
 
-Yes. They co-own the policy in their [Household circle](docs/architecture.md#household-records-and-direct-shares) and both have [vault access](docs/architecture.md#vault-access-and-attachments). Mom keeps her Social Security number on a separate, private record.
+Yes. They co-own the policy in their [Household circle](docs/architecture.md#household-records-and-direct-shares) and both have [vault access](docs/architecture.md#vault-access-and-attachments). In the demo, Mom's kitchen filter note stays private until she shares it.
 
 ## Colleagues
 
@@ -27,6 +37,12 @@ Yes. They co-own the policy in their [Household circle](docs/architecture.md#hou
 ![Harvey proposes renaming a column. Gilbert flags a dependency. They keep both columns until EXP-57 ships. Only Harvey sees the linked customer email.](docs/assets/project.svg)
 
 An older importer still needs `id`. Each edit adds a version to [EXP-42's history](docs/architecture.md#search-and-version-history), so the team can trace the decision. Only Harvey can see the [linked customer email](docs/architecture.md#project-records-and-ticket-links).
+
+## Switch assistants
+
+![Every Monday Professor Fortran switches AI assistants. GPT, Claude, Gemini and Grok orbit a smiling folder stuffed with receipts and drafts named FINAL and FINAL_final. DeepSeek and Kimi watch from the corner.](docs/assets/models.svg)
+
+[Save a note in one chat and retrieve it in another](docs/agent-setup.md#4-try-it-in-two-chats).
 
 ## Documentation
 

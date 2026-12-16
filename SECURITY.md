@@ -2,7 +2,7 @@
 
 ## Report a vulnerability privately
 
-Contact the maintainer through the private channel you used to arrange repository access. If GitHub offers **Report a vulnerability** on the [Security tab](https://github.com/ykhrustalev/lifecontext/security), you can submit a private report there. Keep details out of issues, pull requests, and shared CI logs.
+Use [GitHub private reporting](https://github.com/ykhrustalev/lifecontext/security/advisories/new). If the form is unavailable, contact the maintainer privately or open an issue asking only for a private contact method. Keep details out of issues, pull requests, and shared CI logs.
 
 A useful report answers four questions.
 

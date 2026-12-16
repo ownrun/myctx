@@ -1,3 +1,7 @@
+-- Both runners start psql in the directory containing the sample policy.
+\set policy_pdf `base64 < home-policy.pdf`
+SELECT set_config('demo.policy_pdf', :'policy_pdf', true) IS NOT NULL AS loaded \gset
+
 INSERT INTO context.users (username, display_name, enabled) VALUES
   ('demo_mom', 'Mom', true),
   ('demo_dad', 'Dad', true),
@@ -14,6 +18,7 @@ DECLARE
   lee uuid := context.resolve_user_id('demo_lee');
   filter_note uuid;
   policy uuid;
+  policy_file uuid;
   ticket uuid;
   email uuid;
   answer text;
@@ -41,15 +46,29 @@ BEGIN
   INSERT INTO context.circle_members (circle, user_id, role)
   VALUES ('demo_home', dad, 'owner');
   INSERT INTO context.items (space, title, body)
-  VALUES ('demo_home', 'Home insurance', 'Renewal is October 1.')
+  VALUES ('demo_home', 'Home insurance', 'Example Mutual. Renewal is October 1.')
   RETURNING id INTO policy;
 
+  SET LOCAL ROLE lifecontext_vault;
+  INSERT INTO vault.files (item_id, filename, mime_type, data)
+  VALUES (policy, 'home-policy.pdf', 'application/pdf', decode(current_setting('demo.policy_pdf'), 'base64'))
+  RETURNING id INTO policy_file;
+
+  PERFORM set_config('lifecontext.user_id', dad::text, true);
+  IF NOT EXISTS (SELECT FROM vault.files WHERE id = policy_file AND substring(data FOR 5) = convert_to('%PDF-', 'UTF8')) THEN
+    RAISE EXCEPTION 'Dad cannot read the policy PDF';
+  END IF;
+  PERFORM set_config('lifecontext.user_id', lee::text, true);
+  IF EXISTS (SELECT FROM vault.files WHERE id = policy_file) THEN
+    RAISE EXCEPTION 'Lee can read the household PDF';
+  END IF;
+  SET LOCAL ROLE lifecontext_user;
   PERFORM set_config('lifecontext.user_id', dad::text, true);
   SELECT body INTO STRICT answer FROM context.items WHERE id = policy;
   IF EXISTS (SELECT FROM context.items WHERE id = filter_note) THEN
     RAISE EXCEPTION 'Dad can see the private filter note';
   END IF;
-  RAISE NOTICE '2. Dad sees Home insurance -> % No private filter note.', answer;
+  RAISE NOTICE '2. Dad can read the PDF. Lee cannot. Home insurance -> % No private filter note.', answer;
 
   -- 3. A new reader can trace the decision without seeing the customer email.
   PERFORM set_config('lifecontext.user_id', harvey::text, true);
