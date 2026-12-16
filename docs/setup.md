@@ -1,6 +1,8 @@
 # Install lifecontext
 
-For one Linux server, use **Docker Compose** for lifecontext and PostgreSQL, and **Caddy** on the host for HTTPS. You'll need a domain and an existing OpenID Connect (OIDC) provider. Just exploring? [Run the local demo](../examples/demo/README.md) with sample accounts and a built-in local sign-in page.
+[Component map](README.md) | [Deployment examples](../examples/README.md#choose-a-deployment) | [Operations](operations.md)
+
+For one Linux server, use **Docker Compose** for lifecontext and PostgreSQL, and **Caddy** on the host for HTTPS. You'll need a domain and an existing OpenID Connect (OIDC) provider. For a basic install, follow [host preparation](#prepare-the-host-and-dns) and [sign-in configuration](#register-the-oidc-client), choose [Compose](#docker-compose) or [systemd](#linux-with-systemd), then go straight to [HTTPS](#enable-https) and [first sign-in](#first-sign-in).
 
 <!-- contents -->
 | Contents | Jump to |

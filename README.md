@@ -4,7 +4,7 @@
 
 lifecontext is a self-hosted **MCP server**. Your AI agents save notes, organize files and find answers to everyday questions. Use the web console to check sources, review changes and control access.
 
-[Connect an agent](docs/agent-setup.md) | [Install](docs/setup.md) | [Read-only preview](examples/demo/README.md#read-only-preview)
+[Connect an agent](docs/agent-setup.md) | [Install](docs/setup.md) | [Component map](docs/README.md) | [User guide](docs/using.md)
 
 <!-- contents -->
 **Contents** &nbsp; [1. Try it in two chats](#1-try-it-in-two-chats) | [2. Run the demo](#2-run-the-demo) | [3. Everyday uses](#3-everyday-uses)
@@ -18,7 +18,7 @@ lifecontext is a self-hosted **MCP server**. Your AI agents save notes, organize
 
 ## 1. Try it in two chats
 
-Use the same lifecontext account in both chats.
+Use the same lifecontext account in both chats. No server yet? [Try the local MCP sandbox](examples/integrations/rauthy-external-as/README.md) with a local client.
 
 **Agent A** turns a message into a searchable note.
 
@@ -45,7 +45,7 @@ Try the same lookup in Chinese using the alias for "filter cartridge".
 
 ## 2. Run the demo
 
-Try the web console with Docker Compose. No AI account required. **Use fictional data only.** Anyone can choose any demo account.
+Try the web console with Docker Compose. The demo enables semantic search with a local model. No AI account required. **Use fictional data only.** Anyone can choose any demo account.
 
 ```sh
 git clone https://github.com/ykhrustalev/lifecontext.git
@@ -59,14 +59,14 @@ Open the [local demo](http://127.0.0.1:8091), click **Continue to Dex (demo)** a
 
 ## 3. Everyday uses
 
-**Invoices.** [Import a PDF from email](docs/operations.md#enable-imap-or-paperless-ngx). With [local OCR](docs/operations.md#index-pdf-text-and-scans) enabled, [ask your agent](docs/agent-setup.md#work-with-an-attachment) to find the invoice number and cite the page.
+**Invoices.** [Import a PDF from email](docs/using.md#import). With [local OCR](docs/operations.md#index-pdf-text-and-scans) enabled, [ask your agent](docs/agent-setup.md#work-with-an-attachment) to find the invoice number and cite the page.
 
 <details>
 <summary><strong>Family</strong> &middot; Can grandparents see the pickup plan without seeing our insurance policy?</summary>
 
 ![Both parents own the policy. Grandparents can read the pickup plan. Each child chooses which notes to share.](docs/assets/family.svg)
 
-Yes. [Share just the pickup plan](docs/architecture.md#household-records-and-direct-shares).
+Yes. [Share just the pickup plan](docs/using.md#household-records-and-direct-shares).
 
 </details>
 
@@ -75,8 +75,8 @@ Yes. [Share just the pickup plan](docs/architecture.md#household-records-and-dir
 
 ![A ticket's history explains why the old ID column survived a rename. Only Harvey sees the linked email.](docs/assets/project.svg)
 
-An older importer still needs `id`. [Read the decision history](examples/demo/README.md#trace-a-project-decision) without seeing the private customer email.
+An older importer still needs `id`. [Share the decision](docs/using.md#links) without exposing the private customer email.
 
 </details>
 
-[Moving from a cloud drive?](examples/demo/README.md#move-one-document-from-a-drive) | [Documentation](docs/README.md) | [Architecture](docs/architecture.md) | [Examples](examples/README.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Apache 2.0](LICENSE)
+[Moving from a cloud drive?](docs/using.md#move-one-document-from-a-drive) | [Architecture](docs/architecture.md) | [Examples](examples/README.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Apache 2.0](LICENSE)

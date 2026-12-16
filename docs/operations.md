@@ -1,5 +1,7 @@
 # Operating lifecontext
 
+[Component map](README.md) | [Installation](setup.md) | [User guide](using.md)
+
 Use this guide after [first sign-in](setup.md#first-sign-in). Keep the release version, configuration, and backup location together in your deployment notes.
 
 <!-- contents -->
@@ -82,7 +84,7 @@ A browser session, a provider grant and an issued access token have separate lif
 
 Set `enabled = true` under `[sources]`. Provide a random 32-byte key encoded as 64 hex characters or base64 through `LIFECONTEXT_SOURCES_KEY_FILE`. The file must be readable by the service with mode `0600` or stricter. Back up the key separately before adding accounts.
 
-Restart the service and run `doctor`. Each user can add their own account under **Settings > Connectors**. Start with manual sync and review the feed before enabling automatic imports.
+Restart the service and run `doctor`. Ask a user to [connect an account and verify an import](using.md#import) before enabling automatic imports.
 
 <a name="search-and-indexing"></a>
 
@@ -102,7 +104,7 @@ Check character handling separately from stemming. Run `SELECT context.search_no
 
 ### 2.2 Add multilingual search terms
 
-When an agent writes a note, it can add search terms in languages requested by the user or inferred from the note and conversation. The terms must come from facts in the note. Try [saving an English note with a Chinese search term](../README.md#try-it-in-two-chats).
+Agents can [add aliases when saving a note](using.md#find-a-source). The terms must come from facts in the note.
 
 The database owner configures stemming and dictionaries independently. PostgreSQL indexes normalized alias words through its unstemmed `simple` configuration, even when the language has no configured stemmer. Changing the server settings rebuilds the index and preserves the supplied aliases.
 

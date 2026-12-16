@@ -1,5 +1,7 @@
 # How lifecontext handles a record
 
+[Component map](README.md) | [User guide](using.md)
+
 One Rust process serves the [web console](../crates/lifecontext-console/), the [MCP endpoint](../crates/lifecontext-mcp/), and the [file gateway](../crates/lifecontext-files/). PostgreSQL 18 holds the records and permissions. The server stores uploaded files on local disk (plaintext or optional application-encrypted) or in optional encrypted S3 object storage.
 
 <!-- contents -->
@@ -10,8 +12,6 @@ One Rust process serves the [web console](../crates/lifecontext-console/), the [
 | [3. Search and version history](#3-search-and-version-history) | [3.1 Semantic search](#31-semantic-search) &middot; [3.2 Version history](#32-version-history) |
 | [4. Where data lives](#4-where-data-lives) | [4.1 Blob encryption](#41-blob-encryption) |
 <!-- /contents -->
-
-![Clients reach one lifecontext server backed by PostgreSQL 18 and local file storage.](assets/overview.svg)
 
 <a name="from-sign-in-to-a-database-transaction"></a>
 
@@ -42,7 +42,7 @@ The [scope types](../crates/lifecontext-types/src/validated/auth.rs) define vali
 
 ## 2. How access works
 
-Start with the record. In the web console, open **Access** and check **Space**, **People with access**, and **Shared circles**. Together they explain where the record lives, who can use it, and how they got access.
+For console instructions, see [share one document](using.md#share). The rules below explain how PostgreSQL combines grants.
 
 <a name="spaces-and-circles"></a>
 
@@ -56,15 +56,7 @@ Creating a record in a circle automatically shares it with that circle for writi
 
 ### 2.2 Household records and direct shares
 
-[See which documents each family member can open](assets/family.svg).
-
-1. In **Settings > Circles**, one parent creates the Household circle. Make both parents circle owners and enable **Joint ownership** before adding the home insurance record.
-2. Create a record in Household for each policy term. Put the effective dates and insurer in the note so they are searchable. Attach the policy PDF. Check **People with access** for both owners. Both also need [vault access](#vault-access-and-attachments) to open the PDF.
-3. When the policy renews, open the new record and choose **Links > Link document**. Select **supersedes** and choose the old policy. A correction to a date is an edit to one record. A replacement policy is a different document with its own dates, permissions, and history.
-4. James keeps his trip checklist in his personal space. Under **Access > People with access**, he adds each parent directly with write access. Alan does the same for his robot parts list. Audre gives both parents read access to her essay draft. All three children keep ownership. To check the boundary, search from a parent's account. James's checklist should appear, but his private Roman Empire notes should stay hidden.
-5. The parents create a pickup plan in Household. From that record's **Access** panel, they give Grandma and Grandpa direct read access. Check that both names appear on the pickup plan and neither appears on the insurance record. The grandparents can see future edits to the plan without joining Household.
-
-For James, the way he shares the checklist determines who can grant access to someone else.
+The [household example](using.md#household-records-and-direct-shares) uses direct grants to limit access to one document. In the same family, James wants both parents to edit a personal checklist. The choice of grant determines who can share it further.
 
 ```mermaid
 flowchart TB
@@ -81,26 +73,7 @@ The circle path assumes James has permission to write in Household. He doesn't n
 
 ### 2.3 Project records and ticket links
 
-[Follow the decision to keep both CSV columns](assets/project.svg).
-
-Harvey creates a Billing circle and gives Gilbert write access. He creates the CSV export project and the EXP-42 and EXP-57 ticket notes in that circle. Each ticket note includes the tracker URL and enough context to understand the decision later. From each ticket, he opens **Links > Link document**, chooses **part of**, and selects the CSV export project.
-
-With [IMAP enabled](operations.md#enable-imap-or-paperless-ngx), Harvey wants to keep the customer email private. Starting an import from the ticket can preselect Billing as the destination. Instead, he opens the feed, selects his **personal space** before importing, and verifies **Access** on the saved email. From the email, he chooses **Links > Link document > evidence for** and selects EXP-42.
-
-The same project now looks different to each colleague.
-
-```mermaid
-flowchart TB
-    subgraph author["Harvey owns the email"]
-        A["Customer email"] -->|evidence_for| B["EXP-42"]
-        B -->|part_of| C["CSV export"]
-        D["EXP-57"] -->|part_of| C
-    end
-    subgraph team["Gilbert belongs to Billing"]
-        E["EXP-42"] -->|part_of| F["CSV export"]
-        G["EXP-57"] -->|part_of| F
-    end
-```
+In the [project example](using.md#links), Harvey and Gilbert can both read the ticket. Only Harvey can read the linked email.
 
 A link grants no access. You need read access to both records to see the link and its note. Editing or removing the link requires write access to the source and read access to the target. Direction matters. Someone who can edit EXP-42 and only read the project can link the ticket to the project, but cannot create the reverse link.
 

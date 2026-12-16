@@ -1,66 +1,107 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="320" viewBox="0 0 1080 320" role="img" aria-labelledby="title desc">
-  <title id="title">One household archive, two ways in</title>
-  <desc id="desc">AI clients use MCP and browsers use the web console. The lifecontext server stores records and versions in PostgreSQL 18 and uploaded files on local disk.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="534" viewBox="0 0 1120 534" role="img" aria-labelledby="title desc">
+  <title id="title">How lifecontext fits together</title>
+  <desc id="desc">AI agents use MCP. People use the web console. Both use one server and sign in through an identity provider. PostgreSQL enforces record access and handles search. Files live on disk or in encrypted S3. Optional services import documents, extract PDF text or encode notes and queries for semantic search.</desc>
   <defs>
     <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">
       <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#193563" stroke-width="1.5"/>
     </pattern>
+    <style>
+      text { font: 20px Arial, Helvetica, sans-serif; fill: #193563 }
+      .label { font-size: 17px; font-weight: bold; letter-spacing: 2px }
+      .title { font-size: 25px; font-weight: bold }
+      .box { stroke: #193563; stroke-width: 2.5; fill: #fffdf6 }
+      .line { stroke: #193563; stroke-width: 3; fill: none; stroke-linejoin: round; stroke-linecap: round }
+    </style>
   </defs>
-  <rect width="1080" height="320" fill="#faf6eb"/>
-  <g fill="none" stroke="#193563" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
-    <!-- Routes -->
-    <path d="M264 92H302Q327 92 327 117V203Q327 228 302 228H264M327 160H460
-             M628 160H746M791 92H771Q746 92 746 117V203Q746 228 771 228H791"/>
-    <g fill="#ff693e">
-      <circle cx="327" cy="160" r="7"/>
-      <circle cx="746" cy="160" r="7"/>
-    </g>
-
-    <!-- Terminal and web console -->
-    <rect x="39" y="66" width="68" height="52" rx="6" fill="#193563"/>
-    <path d="M53 81L65 92 53 103M75 103H91" stroke="#faf6eb" stroke-width="4"/>
-    <rect x="39" y="201" width="68" height="54" rx="5" fill="#fffdf6"/>
-    <path fill="#a6c6fa" d="M39 215H107V206Q107 201 102 201H44Q39 201 39 206Z"/>
-    <path d="M48 208H49M56 208H57M59 215V255M71 229H94M71 239H87"/>
-
-    <!-- File jacket, envelope and document -->
-    <path fill="url(#hatch)" stroke="none" d="M407 233L677 216 709 258H445Z"/>
-    <path fill="#2555ac" d="M422 235L395 88Q394 80 402 80H471L488 96H631Q641 96 639 106L624 235Z"/>
-    <g transform="rotate(-13 475 128)">
-      <rect x="426" y="65" width="136" height="104" rx="4" fill="#a6c6fa"/>
-      <path d="M426 68L493 126 562 68M426 166L477 113"/>
-    </g>
-    <g transform="rotate(8 578 115)">
-      <path fill="#fffdf6" d="M501 37H616L646 67V189H501Z"/>
-      <path fill="#a6c6fa" d="M616 37V67H646Z"/>
-      <path d="M521 58H571M521 69H556M589 97H625M589 109H625M589 121H613"/>
-      <path fill="#ffb451" d="M525 104V132H572V104L549 84Z"/>
-      <path fill="#fffdf6" d="M543 132V115H554V132Z"/>
-      <path d="M518 109L549 83 579 109" stroke-width="5"/>
-    </g>
-    <path fill="#193563" d="M422 239L402 154H683L659 239Z"/>
-    <path fill="#ff693e" d="M417 234L398 155Q396 146 406 146H668Q678 146 675 156L653 234Z"/>
-    <rect x="449" y="169" width="176" height="43" rx="3" fill="#fffdf6"/>
-
-    <!-- Database and disk -->
-    <path fill="#a6c6fa" d="M788 68V115A30 10 0 0 0 848 115V68Z"/>
-    <ellipse fill="#fffdf6" cx="818" cy="68" rx="30" ry="10"/>
-    <path d="M788 83A30 10 0 0 0 848 83M788 99A30 10 0 0 0 848 99"/>
-    <path fill="#fffdf6" d="M785 234L795 204H841L851 234V251H785Z"/>
-    <path fill="#a6c6fa" d="M785 234H851V251H785Z"/>
-    <path d="M795 242H815M840 242H841M804 215H831M802 222H833"/>
+  <rect width="1120" height="534" rx="18" fill="#faf6eb"/>
+  <g text-anchor="middle">
+    <text class="label" x="164" y="37">WHAT YOU USE</text>
+    <text class="label" x="730" y="37">SERVER AND SERVICES</text>
   </g>
-  <g font-family="Arial, Helvetica, sans-serif" font-weight="bold" font-size="24" fill="#193563">
-    <text x="130" y="88">AI clients</text>
-    <text x="130" y="224">Browser</text>
-    <text x="870" y="88">PostgreSQL 18</text>
-    <text x="870" y="224">Local disk</text>
-    <text x="537" y="200" text-anchor="middle" font-size="28">lifecontext</text>
-    <g font-weight="normal" font-size="20">
-      <text x="130" y="115">MCP</text>
-      <text x="130" y="251">Web console</text>
-      <text x="870" y="115">Record history</text>
-      <text x="870" y="251">Uploaded files</text>
+  <path d="M338 23V344" stroke="#9faec5" stroke-width="2" stroke-dasharray="5 7"/>
+  <g class="box">
+    <rect x="20" y="60" width="288" height="124" rx="15"/>
+    <rect x="20" y="218" width="288" height="124" rx="15"/>
+    <rect x="368" y="60" width="376" height="78" rx="15" style="fill:#e1ecff"/>
+    <rect x="368" y="166" width="376" height="176" rx="15" style="fill:#ffedc8"/>
+    <rect x="804" y="60" width="296" height="124" rx="15"/>
+    <rect x="804" y="218" width="296" height="124" rx="15"/>
+  </g>
+  <g class="line">
+    <path d="M308 122H338V211H368 M308 280H368 M556 138V166 M744 211H774V122H804 M744 280H804"/>
+    <g fill="#ff693e">
+      <circle cx="338" cy="211" r="6"/>
+      <circle cx="338" cy="280" r="6"/>
+      <circle cx="774" cy="211" r="6"/>
+      <circle cx="774" cy="280" r="6"/>
     </g>
+    <g transform="translate(15 24) scale(.79)">
+      <rect x="39" y="66" width="68" height="52" rx="6" fill="#193563"/>
+      <path d="M53 81L65 92 53 103M75 103H91" stroke="#faf6eb" stroke-width="4"/>
+    </g>
+    <g transform="translate(15 74) scale(.79)">
+      <rect x="39" y="201" width="68" height="54" rx="5" fill="#fffdf6"/>
+      <path fill="#a6c6fa" d="M39 215H107V206Q107 201 102 201H44Q39 201 39 206Z"/>
+      <path d="M48 208H49M56 208H57M59 215V255M71 229H94M71 239H87"/>
+    </g>
+    <g transform="translate(278 35) scale(.69)">
+      <path fill="#a6c6fa" d="M788 68V115A30 10 0 0 0 848 115V68Z"/>
+      <ellipse fill="#fffdf6" cx="818" cy="68" rx="30" ry="10"/>
+      <path d="M788 83A30 10 0 0 0 848 83M788 99A30 10 0 0 0 848 99"/>
+    </g>
+    <g transform="translate(276 96) scale(.69)">
+      <path fill="#fffdf6" d="M785 234L795 204H841L851 234V251H785Z"/>
+      <path fill="#a6c6fa" d="M785 234H851V251H785Z"/>
+      <path d="M795 242H815M840 242H841M804 215H831M802 222H833"/>
+    </g>
+    <g transform="translate(249 173) scale(.36)" stroke-width="6">
+      <path fill="url(#hatch)" stroke="none" d="M407 233L677 216 709 258H445Z"/>
+      <path fill="#2555ac" d="M422 235L395 88Q394 80 402 80H471L488 96H631Q641 96 639 106L624 235Z"/>
+      <g transform="rotate(-13 475 128)">
+        <rect x="426" y="65" width="136" height="104" rx="4" fill="#a6c6fa"/>
+        <path d="M426 68L493 126 562 68M426 166L477 113"/>
+      </g>
+      <g transform="rotate(8 578 115)">
+        <path fill="#fffdf6" d="M501 37H616L646 67V189H501Z"/>
+        <path fill="#a6c6fa" d="M616 37V67H646Z"/>
+        <path d="M521 58H571M521 69H556M589 97H625M589 109H625M589 121H613"/>
+        <path fill="#ffb451" d="M525 104V132H572V104L549 84Z"/>
+        <path fill="#fffdf6" d="M543 132V115H554V132Z"/>
+        <path d="M518 109L549 83 579 109" stroke-width="5"/>
+      </g>
+      <path fill="#193563" d="M422 239L402 154H683L659 239Z"/>
+      <path fill="#ff693e" d="M417 234L398 155Q396 146 406 146H668Q678 146 675 156L653 234Z"/>
+      <rect x="449" y="169" width="176" height="43" rx="3" fill="#fffdf6"/>
+    </g>
+  </g>
+  <text class="title" x="116" y="107">AI agents</text>
+  <text x="116" y="134">via MCP</text>
+  <text x="44" y="164">Save notes, ask questions</text>
+  <text class="title" x="116" y="265">Browser</text>
+  <text x="116" y="292">Web console</text>
+  <text x="44" y="322">Check sources and access</text>
+  <text class="title" x="895" y="107">PostgreSQL</text>
+  <text x="895" y="134">Notes and history</text>
+  <text x="825" y="164">Search and permissions</text>
+  <text class="title" x="895" y="265">File storage</text>
+  <text x="895" y="292">Local disk</text>
+  <text x="825" y="322">or optional encrypted S3</text>
+  <g text-anchor="middle">
+    <text class="title" x="556" y="94">Identity provider</text>
+    <text x="556" y="120">Sign-in for both clients</text>
+    <text class="title" x="614" y="219">lifecontext</text>
+    <text x="614" y="249">One server</text>
+    <text x="556" y="294">MCP and web console</text>
+    <text x="556" y="322">File uploads and downloads</text>
+    <path class="line" stroke-dasharray="6 7" d="M556 342V375"/>
+    <rect class="box" x="20" y="375" width="1080" height="139" rx="15" stroke-dasharray="7 6" style="fill:#e3f2ec"/>
+    <text class="label" x="556" y="407">OPTIONAL SERVICES</text>
+    <path stroke="#9abbba" stroke-width="2" d="M378 426V495M740 426V495"/>
+    <text class="title" x="200" y="452">Connectors</text>
+    <text x="200" y="485">Import mail and documents</text>
+    <text class="title" x="559" y="452">PDF text and OCR</text>
+    <text x="559" y="485">Search inside scans</text>
+    <text class="title" x="920" y="452">Embedding model</text>
+    <text x="920" y="485">Find notes by meaning</text>
   </g>
 </svg>

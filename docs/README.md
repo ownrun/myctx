@@ -1,41 +1,46 @@
-# Using lifecontext
+# How lifecontext fits together
 
-[Connect an agent](agent-setup.md) and [try two chats](../README.md#try-it-in-two-chats) if you already have a server.
+Ask an AI agent to save or find a document over MCP. Open the same document in the web console to check the source, see what changed and decide who can read it.
 
 <!-- contents -->
-**Contents** &nbsp; [1. Try it first](#1-try-it-first) | [2. Use your own data](#2-use-your-own-data) | [3. Run a server](#3-run-a-server) | [4. Develop and evaluate](#4-develop-and-evaluate)
+**Contents** &nbsp; [1. Use lifecontext](#1-use-lifecontext) | [2. Run a server](#2-run-a-server) | [3. Understand the internals](#3-understand-the-internals)
 <!-- /contents -->
 
+![Agents and browsers sign in through an identity provider and use one lifecontext server. PostgreSQL handles permissions and search. Files live on disk or in encrypted S3. Imports, PDF text extraction and embeddings are optional.](assets/overview.svg)
+
+<a name="using-lifecontext"></a>
 <a name="try-it-first"></a>
-
-## 1. Try it first
-
-| I want to... | Start here |
-| --- | --- |
-| Run an agent against a local test server | [Rauthy sandbox](../examples/integrations/rauthy-external-as/README.md) |
-| Search sample records in a browser | [Start the local demo](../README.md#run-the-demo), then [try a paraphrase](../examples/demo/README.md#try-semantic-search) |
-| See how sharing changes results without installing anything | [Read-only preview](../examples/demo/README.md#read-only-preview) |
-
+<a name="1-try-it-first"></a>
 <a name="use-your-own-data"></a>
+<a name="2-use-your-own-data"></a>
 
-## 2. Use your own data
+## 1. Use lifecontext
 
-[Install a server](setup.md) or sign in to one you already use. Before connecting an assistant, review [what it can read](agent-setup.md#client-permissions).
+**Have a server address?** [Connect an agent](agent-setup.md), then [save a note in one chat and find it in another](../README.md#try-it-in-two-chats). You can also sign in to that address in a browser.
 
-- [Move a document from a cloud drive](../examples/demo/README.md#move-one-document-from-a-drive) or [import email and scans](operations.md#enable-imap-or-paperless-ngx).
-- [Share one family document](architecture.md#household-records-and-direct-shares), [link project decisions](architecture.md#project-records-and-ticket-links) or [check what a new reader can see](architecture.md#what-new-members-can-see).
-- [Find a file from chat](agent-setup.md#work-with-an-attachment) or [search an English note in another language](../examples/demo/README.md#try-a-multilingual-search).
+**Just exploring?** [Choose a demo](../examples/README.md#choose-a-local-experiment) with fictional data.
+
+The [user guide](using.md) walks through [finding a source](using.md#find-a-source), [working with files](using.md#files), [sharing a document](using.md#share) and [linking related documents](using.md#links).
 
 <a name="run-a-server"></a>
+<a name="3-run-a-server"></a>
 
-## 3. Run a server
+## 2. Run a server
 
-Use the [deployment examples](../examples/README.md) with the [installation guide](setup.md). Decide on [embeddings](setup.md#embeddings-and-semantic-search) and [S3 storage](setup.md#encrypted-s3-storage) before startup. After first sign-in, [check the service](operations.md#check-the-service) and [test your backups](operations.md#back-up-the-instance).
+Start with [installation](setup.md). Connect an [identity provider](setup.md#register-the-oidc-client) for sign-in. The base installation uses PostgreSQL for notes, permissions and keyword search, and local disk for files.
 
-[Operations](operations.md) covers accounts, search, storage, recovery and upgrades. [Architecture](architecture.md) explains how requests, permissions and data flow through the server.
+| Optional feature | What to connect |
+| --- | --- |
+| Import messages and scans | [IMAP or Paperless-ngx](operations.md#enable-imap-or-paperless-ngx) |
+| Search inside PDFs | [Local text extraction and OCR](operations.md#index-pdf-text-and-scans) |
+| Find notes by meaning | [Embedding model and pgvector](setup.md#embeddings-and-semantic-search) |
+| Store files in a bucket | [Encrypted S3 storage](setup.md#encrypted-s3-storage) |
+
+After [first sign-in](setup.md#first-sign-in), [check the service](operations.md#check-the-service) and [test your backups](operations.md#back-up-the-instance). Use [operations](operations.md) for ongoing administration.
 
 <a name="develop-and-evaluate"></a>
+<a name="4-develop-and-evaluate"></a>
 
-## 4. Develop and evaluate
+## 3. Understand the internals
 
-[Contributing](../CONTRIBUTING.md) | [Design decisions](decisions/) | [Search measurements](research/search-quality.md) | [Report a vulnerability](../SECURITY.md)
+[Architecture](architecture.md) | [Design decisions](decisions/) | [Search measurements](research/search-quality.md) | [Contributing](../CONTRIBUTING.md) | [Report a vulnerability](../SECURITY.md)

@@ -1,5 +1,7 @@
 # Try lifecontext locally
 
+[Component map](../../docs/README.md) | [User guide](../../docs/using.md)
+
 To try an AI agent, use the [local MCP sandbox](../integrations/rauthy-external-as/README.md) or [connect to your own server](../../docs/agent-setup.md). The browser demo below runs with sample identities and a local search model.
 
 <!-- contents -->
@@ -107,8 +109,4 @@ With Nix, run `nix-shell -p postgresql_18 --run "bash examples/demo/run.sh"` ins
 
 ## 4. Move one document from a drive
 
-You can use lifecontext in place of Google Drive, Microsoft OneDrive, Dropbox or Box to store, search and share documents. Keep your drive for desktop sync, mounted folders or live editing. Folders, permissions, shared links and file versions do not migrate automatically.
-
-On a [persistent installation](../../docs/setup.md), download a copy from your drive or export a cloud document as a PDF. Follow the [private upload steps](#upload-and-retrieve-a-file) on that installation. Choose a filename suitable for a document title. Check **Access** before sharing. Follow the [household example](../../docs/architecture.md#household-records-and-direct-shares) for joint ownership and renewals.
-
-Verify the download from a recipient's account and check that an unrelated account cannot open it. Keep the source copy until you have tested a [backup and restore](../../docs/operations.md#back-up-the-instance). Record history tracks edits to the note. Keep any file versions you need separately.
+Use your own server for real files. Follow [Bring a document from a cloud drive](../../docs/using.md#move-one-document-from-a-drive) to copy, verify and share a file.

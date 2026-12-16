@@ -1,6 +1,8 @@
 # Connect an AI assistant to lifecontext
 
-You'll need a [running server](setup.md) and a client that supports remote MCP and OAuth. The client uses [your account's permissions](#client-permissions).
+[Component map](README.md) | [User guide](using.md)
+
+Ask the person who runs lifecontext for the server address. Choose a client that supports remote MCP and OAuth. If you don't have a server, [try the local MCP sandbox](../examples/integrations/rauthy-external-as/README.md) or [install your own](setup.md).
 
 <!-- contents -->
 **Contents**
@@ -21,7 +23,7 @@ You'll need a [running server](setup.md) and a client that supports remote MCP a
 
 ## 1. Find your server URL
 
-Sign in to the [web console](setup.md#first-sign-in). Add `/mcp` to the site's base address.
+Sign in to the web console with your browser. If you received an invitation link, open it first. Add `/mcp` to the site's base address.
 
 | For | Example URL |
 | --- | --- |
@@ -85,7 +87,7 @@ The username and circles should match the web console. If the account is wrong, 
 
 Follow the [two-chat example](../README.md#try-it-in-two-chats). The first client needs `context:read` and `context:write`. For a second assistant, repeat steps 2 and 3 with the same account. Reading the note only requires `context:read`.
 
-Check the saved note in the web console and verify that the second assistant searched lifecontext and cited it. Archive the test note when done. See [how aliases are saved](operations.md#add-multilingual-search-terms) and [when queries leave the server](operations.md#optional-semantic-search).
+[Check the source and its history in the web console](using.md#find-a-source). Archive the test note when done.
 
 <a name="work-with-an-attachment"></a>
 
@@ -103,6 +105,8 @@ For a copy, ask the assistant for a download link. To add a file, ask for an upl
 
 ## 6. Client permissions
 
+Your agent can only act within the permissions you grant it at sign-in. A client needs `context:read` to search notes and `context:write` to save them. File access uses separate vault permissions. Review [when search text goes to an embedding provider](operations.md#optional-semantic-search).
+
 PostgreSQL enforces both [record permissions](architecture.md#how-access-works) and [OAuth scopes](architecture.md#oauth-scopes). Filtering a search by circle only narrows that search.
 
 Review the permissions a client requests. A client with `vault:read` can send retrieved files and permitted [vault values](architecture.md#vault-access-and-attachments) to its model provider.
@@ -114,7 +118,7 @@ Review the permissions a client requests. A client with `vault:read` can send re
 | Problem | What to check |
 | --- | --- |
 | Server unreachable | Verify the hostname and `/mcp` path. Ask the operator to [check server health](operations.md#check-the-service). |
-| Callback rejected | Compare the registered callback URL with the [OIDC configuration](setup.md#register-the-oidc-client). |
+| Callback rejected | Send the error to your operator so they can [check the registered callback](setup.md#register-the-oidc-client). |
 | Account missing | Open your invitation link to finish signing in. Ask an administrator for a new link if it expired. |
 
 <a name="disconnect-a-client"></a>

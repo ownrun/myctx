@@ -1,5 +1,7 @@
 # Examples
 
+[Component map](../docs/README.md) | [User guide](../docs/using.md)
+
 <!-- contents -->
 **Contents** &nbsp; [1. Choose a local experiment](#1-choose-a-local-experiment) | [2. Choose a deployment](#2-choose-a-deployment) | [3. Connect the surrounding services](#3-connect-the-surrounding-services)
 <!-- /contents -->
@@ -12,6 +14,7 @@ Use fictional data. Keep these services on loopback.
 
 | Goal | Run | What to check |
 | --- | --- | --- |
+| Explore without a server | [Read-only preview](demo/README.md#read-only-preview) | Switch readers to see what sharing changes |
 | Try the web console | [Docker Compose demo](../README.md#run-the-demo) | [Search by meaning](demo/README.md#try-semantic-search), [open a PDF](demo/README.md#try-a-shared-pdf) and switch accounts |
 | Connect a local MCP client | [Rauthy sandbox](integrations/rauthy-external-as/README.md) | Sign in through OAuth and [use the same note in two chats](../README.md#try-it-in-two-chats) |
 | Test permissions with PostgreSQL alone | [Terminal demo](demo/README.md#database-only) | Read the results of the [SQL stories](demo/stories.sql) before rollback |
