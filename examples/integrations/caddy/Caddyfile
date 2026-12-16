@@ -15,9 +15,14 @@ ctx.example.com {
 		respond 404
 	}
 
-	handle /u/* {
+	# Allow the configured file size plus multipart framing on upload routes.
+	@uploads {
+		method POST PUT
+		path_regexp upload ^/(u/.+|api/content/(files|items/[^/]+/files(/multipart/[^/]+/parts/[0-9]+)?))$
+	}
+	handle @uploads {
 		request_body {
-			max_size 96MB
+			max_size 96MiB
 		}
 		reverse_proxy http://127.0.0.1:8090
 	}

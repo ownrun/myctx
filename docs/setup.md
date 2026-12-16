@@ -165,6 +165,8 @@ sudo systemctl reload caddy
 
 Caddy forwards the whole site to `127.0.0.1:8090`, including the console, OAuth callbacks, file transfers and `/mcp`. Keep invitation links, file links and callback parameters out of access logs.
 
+When upgrading an existing proxy, compare its upload routes with the [Caddy template](../examples/integrations/caddy/Caddyfile). A previously generated site file stays unchanged. If an upload returns HTTP 413, check the proxy limit for that route and the server file limit. Allow room for multipart framing at the proxy.
+
 | Check | Expected | If it fails |
 | --- | --- | --- |
 | On the host, `curl -fsS http://127.0.0.1:8090/readyz` | HTTP 200 | Check the app logs, database and writable state directory. |
