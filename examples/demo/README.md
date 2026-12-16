@@ -4,6 +4,14 @@
 
 **Use fictional data only.** Anyone who can reach this demo can choose any sample account. Stopping the database erases the records.
 
+## Read-only preview
+
+Open the [hosted preview](https://ykhrustalev.github.io/lifecontext/) when GitHub Pages is enabled, or download `lifecontext-demo.html` from a [release](https://github.com/ykhrustalev/lifecontext/releases) that includes it. Open the HTML file in your browser. No server, account or installation is needed.
+
+Try **One new reader**. Switch from Mom to Dad and then to Dad after sharing. Each view comes from a [query run under that account](preview/snapshot.sql) in a disposable database. Everyone who downloads the page has all of these fictional snapshots. Changing the view or filtering the sample records runs entirely in the browser.
+
+To rebuild it from a checkout with Docker and Python 3, run `bash examples/demo/preview/render.sh > demo.html` from the repository root. The [Pages workflow](../../.github/workflows/demo.yml) publishes just that static page from a public repository. Never publish the writable Compose demo.
+
 ## Try a shared PDF
 
 1. As **Dad**, open **Files** in the sidebar. Choose **PDFs** and search for `policy`. Preview [home-policy.pdf](home-policy.pdf) or choose **Download**. The file list searches filenames, descriptions and document titles.

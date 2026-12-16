@@ -56,7 +56,21 @@ docker compose config -q
 
 [prepare.py](../examples/integrations/docker/prepare.py) writes `config.toml`, a Caddy site, a private `.env` and separate connection files under `secrets/`. It refuses to overwrite existing files. Keep these files together. The template uses `registration = "group"`. Check the configured group claim, allowed group, provider label and requested scopes against your issuer before signing in. The [database initializer](../examples/integrations/docker/init-db.sh) sets passwords only on the first start of an empty database.
 
-The [stack](../examples/integrations/docker/docker-compose.yml) defaults to the latest release. To pin it, set `LIFECONTEXT_IMAGE=ghcr.io/ykhrustalev/lifecontext:<release-tag>` in `.env` using your checkout's release tag. If the image is unavailable, build from the checkout instead.
+The [stack](../examples/integrations/docker/docker-compose.yml) defaults to the latest release. To pin it, set `LIFECONTEXT_IMAGE=ghcr.io/ykhrustalev/lifecontext:<release-tag>` in `.env` using your checkout's release tag. Public GHCR images support anonymous pulls. If the registry is unavailable, use the matching [release](https://github.com/ykhrustalev/lifecontext/releases) archive or build locally.
+
+For an archive, choose `amd64` or `arm64` to match the Linux host. From `examples/integrations/docker` in a tagged checkout, run the following commands with curl, Docker and GitHub CLI. Keep only one `LIFECONTEXT_IMAGE` setting in `.env`.
+
+```sh
+tag=$(git describe --tags --exact-match)
+arch=amd64
+archive="lifecontext-image-linux-$arch.tar.gz"
+curl -fLO "https://github.com/ykhrustalev/lifecontext/releases/download/$tag/$archive" &&
+  gh attestation verify "$archive" --repo ykhrustalev/lifecontext &&
+  docker load --input "$archive" &&
+  echo "LIFECONTEXT_IMAGE=lifecontext:$tag" >> .env
+```
+
+Downloading a public archive and loading it locally need no registry account. The separate [provenance check](../SECURITY.md#verify-a-linux-binary) may require GitHub CLI authentication.
 
 ```sh
 # Optional local build, from examples/integrations/docker

@@ -118,6 +118,14 @@ jobs:
       attestations: write
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       - name: Download x86_64 binary
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -130,20 +138,30 @@ jobs:
           name: binary-arm64
           path: dist
 
-      - name: Generate SHA256SUMS
+      - name: Package downloadable images and read-only demo
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
         run: |
           set -euo pipefail
-          chmod 0755 dist/lifecontext-linux-x86_64 dist/lifecontext-linux-arm64
-          (cd dist && sha256sum lifecontext-linux-x86_64 lifecontext-linux-arm64 > SHA256SUMS)
+          mkdir -p dist/amd64 dist/arm64
+          cp dist/lifecontext-linux-x86_64 dist/amd64/lifecontext
+          cp dist/lifecontext-linux-arm64 dist/arm64/lifecontext
+          chmod 0755 dist/lifecontext-linux-* dist/*/lifecontext
+          bash .github/docker/package.sh "$TAG"
+          bash examples/demo/preview/render.sh > dist/lifecontext-demo.html
+          (cd dist && sha256sum lifecontext-linux-* lifecontext-image-*.tar.gz lifecontext-demo.html > SHA256SUMS)
           cat dist/SHA256SUMS
 
-      - name: Attest release binary provenance
+      - name: Attest release asset provenance
         if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/lifecontext-linux-x86_64
             dist/lifecontext-linux-arm64
+            dist/lifecontext-image-linux-amd64.tar.gz
+            dist/lifecontext-image-linux-arm64.tar.gz
+            dist/lifecontext-demo.html
 
       - name: Publish GitHub Release
         env:
@@ -158,6 +176,9 @@ jobs:
             "$TAG"
             dist/lifecontext-linux-x86_64
             dist/lifecontext-linux-arm64
+            dist/lifecontext-image-linux-amd64.tar.gz
+            dist/lifecontext-image-linux-arm64.tar.gz
+            dist/lifecontext-demo.html
             dist/SHA256SUMS
             --repo "$GITHUB_REPOSITORY"
             --target "$GITHUB_SHA"
@@ -284,3 +305,16 @@ jobs:
           subject-name: ${{ steps.docker-meta.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+      - name: Check anonymous access to the published tag
+        if: ${{ !github.event.repository.private }}
+        env:
+          IMAGE: ${{ steps.docker-meta.outputs.image }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          anonymous="$(mktemp -d)"
+          if ! docker --config "$anonymous" pull --platform linux/amd64 "$IMAGE:$TAG"; then
+            echo "::error::Anonymous pull failed. Check container package visibility. Image archives are on the release."
+            exit 1
+          fi

@@ -505,21 +505,13 @@ jobs:
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Smoke-test distroless multi-arch packaging (amd64 load + arm64 build)
+      - name: Export and smoke-test the container downloads
         run: |
-          set -euo pipefail
-          docker buildx build \
-            --platform linux/amd64 \
-            --file .github/docker/Dockerfile.release \
-            --load \
-            -t lifecontext:ci-smoke \
-            .
-          docker run --rm lifecontext:ci-smoke --help >/dev/null
-          docker run --rm lifecontext:ci-smoke roles-sql | grep -q "lifecontext_mcp"
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --file .github/docker/Dockerfile.release \
-            .
+          bash .github/docker/package.sh ci-smoke
+          docker buildx build --platform linux/amd64,linux/arm64 --file .github/docker/Dockerfile.release .
+
+      - name: Verify the standalone public demo
+        run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/demo.html"
 
   ci:
     needs: [lint, ui, sql-and-cli, release-binary, release-docker-smoke]

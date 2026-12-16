@@ -2,6 +2,8 @@
 
 Keep documents and the notes that explain them on your own server. Share a record with your family or team. Pick up where you left off in another [AI assistant](docs/agent-setup.md) using the same account and record permissions.
 
+[Explore the read-only demo](examples/demo/README.md#read-only-preview) | [Run it locally](#run-the-demo) | [Install](docs/setup.md)
+
 ## Can it replace a cloud drive?
 
 For a shared archive of policies, receipts or project documents, lifecontext can replace the part of Google Drive, Microsoft OneDrive, Dropbox or Box you use to file, find and share copies. Each file belongs to a record. Give it a searchable note, share it with a person or a group, and link it to the document it replaces.
@@ -19,8 +21,6 @@ docker compose -f examples/demo/compose.yaml up --build --wait
 ```
 
 Open the [local demo](http://127.0.0.1:8091), click **Sign in with Demo** and choose **Dad**. [Find the shared policy](examples/demo/README.md#try-a-shared-pdf), [upload a file](examples/demo/README.md#upload-and-retrieve-a-file), [try multilingual search](examples/demo/README.md#try-a-multilingual-search) or [reset the demo](examples/demo/README.md#stop-and-reset).
-
-[Install](docs/setup.md) | [Connect an AI assistant](docs/agent-setup.md)
 
 ## Family
 

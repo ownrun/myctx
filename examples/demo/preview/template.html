@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src blob:; object-src blob:; form-action 'none'; base-uri 'none'; connect-src 'none'">
+<title>lifecontext | Try the shared archive</title>
+<style>
+*{box-sizing:border-box}
+:root{font:16px system-ui,sans-serif;color:#173733;background:#f6f6ef;--green:#006c5d;--line:#d7ded8;--muted:#506861}
+body{margin:0}main,header,footer{width:min(1080px,92%);margin:auto}
+header,footer,.bar,.tabs,.people,.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header,footer,.bar{justify-content:space-between}
+header{padding:25px 0;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;font-size:22px;font-weight:720;letter-spacing:-1px}
+small,.eyebrow,footer{font-size:13px;color:var(--muted)}
+.eyebrow{font-weight:680;text-transform:uppercase;letter-spacing:1.3px}
+h1{font:normal clamp(34px,5vw,60px)/1.06 Georgia,serif;letter-spacing:-1.7px;margin:40px 0 14px}
+p{line-height:1.55;margin:8px 0 18px;color:var(--muted)}
+a{color:var(--green);text-underline-offset:3px}
+button,input,.file{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;background:white;padding:10px 15px}
+button,.file{font-size:14px;font-weight:600;cursor:pointer}
+button:hover,.file:hover{border-color:var(--green)}
+button[aria-pressed=true],.file{background:var(--green);color:white;border-color:var(--green)}
+:focus-visible{outline:3px solid #cb7413;outline-offset:2px}
+.tabs{margin:25px 0 18px}.tabs button{padding:13px 18px}
+.layout{display:grid;grid-template-columns:minmax(285px,36%) 1fr;min-height:410px;border:1px solid var(--line);border-radius:18px;background:white;box-shadow:0 12px 40px #00372e09;overflow:hidden}
+aside{background:#f0f4ef;padding:25px;border-right:1px solid var(--line)}
+.people{gap:7px;margin:12px 0 18px}
+.people button{padding:8px 11px}
+input{width:100%;font-size:15px;padding:12px}
+ul{list-style:none;padding:0;margin:14px 0}
+li button{width:100%;text-align:left;margin-top:6px;padding:14px;font-size:15px}
+li button[aria-pressed=true]{background:#d8ede4;color:#064f43;border-color:#8abfaf}
+li span{display:block;font-weight:400;font-size:13px;margin-top:5px}
+article{min-width:0;padding:clamp(22px,4vw,44px)}
+h2{font:normal clamp(28px,4vw,40px) Georgia,serif;margin:18px 0 8px;letter-spacing:-.6px}
+h3{font-size:16px;margin:25px 0 10px}
+ol{padding-left:22px;line-height:1.8}
+.actions{border-top:1px solid var(--line);padding-top:19px;margin:25px 0 12px}
+.file{text-decoration:none}
+.hint{background:#fff6dc;border-left:3px solid #ce9230;padding:13px 17px;font-size:14px;margin:25px 0 0;color:#5d461b}
+iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:9px}
+footer{padding:22px 0 35px;line-height:1.6}
+@media(max-width:720px){.layout{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid var(--line);padding:18px}.tabs{gap:6px}.tabs button{flex:1;padding:10px 5px}h1{margin-top:26px}.people{margin-bottom:12px}ul{margin:6px 0}li button{padding:10px}}
+</style>
+</head>
+<body>
+<header><div class="brand"><svg width="34" height="30" viewBox="0 0 34 30" aria-hidden="true"><path fill="#ffbc56" d="M1 6Q1 2 5 2H14L18 6H29Q33 6 33 10V25H1Z"/><rect x="1" y="10" width="32" height="18" rx="4" fill="#007362"/><path d="M11 18Q17 25 23 18" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round"/></svg> lifecontext</div><small>Read-only demo &middot; Fictional data</small></header>
+<main>
+<h1>Who can see what?</h1>
+<p>Switch accounts to explore a household archive and a project decision. Nothing you do here changes a record.</p>
+<div class="tabs" id="stories" role="group" aria-label="Choose a story"></div>
+<div class="layout">
+<aside>
+<div class="eyebrow">Viewing as</div>
+<div class="people" id="people" role="group" aria-label="Viewpoint"></div>
+<input type="search" aria-label="Filter sample records" placeholder="Find a note or file" id="filter">
+<ul id="items"></ul>
+<small id="count" role="status"></small>
+</aside>
+<article id="detail" aria-live="polite"></article>
+</div>
+</main>
+<footer><span>Snapshots from the local PostgreSQL demo. Filters run in this browser.</span><a href="https://github.com/ykhrustalev/lifecontext#run-the-demo" rel="noreferrer">Run the full demo</a></footer>
+<script>
+const data = __SNAPSHOTS__;
+const pdf = URL.createObjectURL(new Blob([Uint8Array.from(atob('__SAMPLE_PDF__'), c => c.charCodeAt(0))], {type:'application/pdf'}));
+const stories = [
+  {name:'Shared policy', people:['Dad','Mom','Lee'], q:'insurance', hint:'Try Lee. He can read the project decision but has no access to this household policy.'},
+  {name:'One new reader', people:['Mom','Dad','Dad after sharing'], q:'фильтр', hint:'The Russian word for filter is a search alias. Compare Dad before and after Mom shares this one record.'},
+  {name:'Project history', people:['Lee','Harvey'], q:'EXP-42', hint:'Compare the evidence links. Both colleagues can read the decision. Only Harvey can open the customer email.'}
+];
+const get = id => document.getElementById(id);
+function add(parent,tag,text,cls) {
+  const node=document.createElement(tag);
+  node.textContent=text;
+  if(cls) node.className=cls;
+  parent.append(node);
+  return node;
+}
+function button(parent,label,active,fn) {
+  const node=add(parent,'button',label);
+  if(active!==null) node.setAttribute('aria-pressed',String(active));
+  node.onclick=fn;
+  return node;
+}
+let story, account, selected;
+function choose(next) {
+  story=next;
+  get('filter').value=story.q;
+  for(const b of get('stories').children) b.setAttribute('aria-pressed',String(b.textContent===story.name));
+  get('people').replaceChildren();
+  for(const person of story.people) button(get('people'),person,false,()=>show(person));
+  show(story.people[0]);
+}
+function show(person) {
+  account=person;
+  selected=null;
+  for(const b of get('people').children) b.setAttribute('aria-pressed',String(b.textContent===person));
+  render();
+}
+function render() {
+  const q=get('filter').value.trim().toLowerCase();
+  const rows=data[account].filter(d=>[d.title,d.body,...d.aliases,...d.files].some(v=>v.toLowerCase().includes(q)));
+  if(!rows.includes(selected)) selected=rows[0];
+  const list=get('items'), detail=get('detail');
+  list.replaceChildren();
+  detail.replaceChildren();
+  get('count').textContent=rows.length+' of '+data[account].length+' visible records';
+  for(const row of rows){
+    const b=button(add(list,'li',''),row.title,row===selected,()=>{selected=row;render();});
+    add(b,'span',row.space);
+  }
+  if(!selected){
+    add(detail,'div',account,'eyebrow');
+    add(detail,'h2','No matching records');
+    add(detail,'p','This search has no results for the selected account.');
+    button(detail,'Show all visible records',null,()=>{get('filter').value='';render();});
+  } else {
+    const d=selected;
+    add(detail,'div',d.space,'eyebrow');
+    add(detail,'h2',d.title);
+    add(detail,'p',d.body);
+    if(d.aliases.length) add(detail,'p','Search alias: '+d.aliases.join(', '));
+    if(d.history.length>1){
+      add(detail,'h3','Revision history');
+      const history=add(detail,'ol','');
+      for(const version of d.history) add(history,'li',version);
+      add(detail,'h3','Linked evidence');
+      if(!d.evidence.length) add(detail,'p','No links visible to this account.');
+      for(const title of d.evidence) button(detail,title,null,()=>{get('filter').value=title;render();});
+    }
+    for(const file of d.files) {
+      const actions=add(detail,'div','','actions');
+      const open=button(actions,'Preview PDF',null,()=>{
+        const frame=add(detail,'iframe','');
+        frame.src=pdf; frame.title=file; open.disabled=true;
+      });
+      const link=add(actions,'a','Download '+file,'file');
+      link.download=file;
+      link.href=pdf;
+    }
+  }
+  add(detail,'p',story.hint,'hint');
+}
+get('filter').oninput=render;
+for(const s of stories) button(get('stories'),s.name,false,()=>choose(s));
+choose(stories[0]);
+</script>
+</body>
+</html>

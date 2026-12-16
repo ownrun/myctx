@@ -38,6 +38,9 @@ demo_sql() {
   "$bin/psql" -X -v ON_ERROR_STOP=1 "$@"
 }
 
+if [[ ${1:-} == --snapshot ]]; then
+  exec 3>&1 1>&2
+fi
 echo 'Preparing a temporary lifecontext database...'
 demo_sql -q -c 'CREATE DATABASE context'
 export PGDATABASE=context
@@ -46,4 +49,9 @@ demo_sql -q -c 'CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent; ALTER DATAB
 for migration in migrations/*.up.sql; do
   PGOPTIONS='-c client_min_messages=warning' demo_sql -q -1 -U context -f "$migration"
 done
-(cd examples/demo && demo_sql -f records.sql)
+cd examples/demo
+if [[ ${1:-} == --snapshot ]]; then
+  demo_sql -qAt -f preview/snapshot.sql >&3
+else
+  demo_sql -f records.sql
+fi
