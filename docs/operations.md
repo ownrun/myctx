@@ -52,7 +52,7 @@ On a new article or a title or body edit, the agent can pass a `search_aliases` 
 
 The list replaces previous terms. Send `[]` to clear it. Omitting the list preserves existing terms on metadata edits and drops them when the title or body changes. A refresh with just the item ID, expected version, reason and new terms updates search without advancing the article version or timestamp. Concurrent alias refreshes for the same version replace one another. Rolling back this feature discards the derived terms.
 
-Imported and older articles remain searchable by their existing text. An assistant can add aliases later. Alias generation is independent of optional embeddings. See [RFC 0009](rfc/0009-search-quality.md) for the experiment and its limits.
+Imported and older articles remain searchable by their existing text. An assistant can add aliases later. Alias generation is independent of optional embeddings. See the [search experiment](research/search-quality.md) for measurements and limitations.
 
 ### Optional semantic search
 
@@ -121,7 +121,7 @@ To test fallback, save a fictional note with an enrolled account. Wait for index
 
 ## Manage people and sessions
 
-There is no runtime admin role inside `lifecontext`: every user on `/mcp` and the Web Console is an isolated flat peer. Manage group membership and login credentials in your external identity provider (e.g. Rauthy Admin UI on a private Tailscale listener), and run offline account/ownership commands (`users`, `ownership`) as the `context` DB owner.
+Manage login credentials and group membership at your identity provider. Use the [database owner](#run-administration-commands) for local account and ownership changes. See [why administration is separate](decisions/0002-external-authorization.md).
 
 For `registration = "invite_only"` providers, create accounts and single-use invitations via the CLI:
 
@@ -131,6 +131,8 @@ lifecontext users invite bob --public-base-url https://ctx.example.com
 ```
 
 See `lifecontext users --help` and `lifecontext ownership --help` for identity linking, account merging (`users merge`), and orphan/ownership transfer commands. For provider-level JIT provisioning, review `registration`, `groups_claim`, and `allowed_groups` in the [configuration](../examples/config/config.toml).
+
+A browser session, a provider grant and an issued access token have separate lifetimes. Revoking the grant stops refresh. An issued token can remain usable until expiry. For immediate suspension, disable the local account too.
 
 | Situation | Action |
 | --- | --- |
@@ -147,96 +149,53 @@ Restart the service and run `doctor`. Each user can add their own account under 
 
 ## Back up the instance
 
-Back up [database and file data](architecture.md#where-data-lives) together. Keep encoder tokens in a separate secret store. Coordinate mutual exclusion (via a shared `flock` file or non-overlapping schedules) so `gc-blobs`, `keys` maintenance, and `config.toml` edits never overlap with the backup window from before `pg_dump` (`T0`) through completion of the file snapshot (`T1 >= T0`).
+Keep garbage collection, key maintenance, migrations between stores and configuration edits outside the entire backup window. The [publication order](architecture.md#where-data-lives) allows ordinary uploads to continue.
 
-1. Run `pg_dump -Fc` on the `context` database with access to all schemas (`T0`). Wait for it to finish.
-2. Run `lifecontext backup-manifest` (optionally `--config /path/to/config.toml`, `--null`, or `--restic-excludes-null` for scripting; honors `LIFECONTEXT_CONFIG` by default) to derive and validate the non-symlink `config.toml`, every configured local store root, `.lifecontext-store` `store_id`, `sha256/` (for plaintext stores) or `keys/` and `blobs/` plus every pinned `keys/gen-<N>.age` envelope (non-empty and within the maximum envelope size; identity-free structural checks do not test decryption, which `lifecontext doctor` verifies), and reject any `LIFECONTEXT_*_IDENTITIES_FILE` path that resolves inside a backup path. The server publishes each immutable blob before committing its database reference, so capturing these validated paths at `T1 >= T0` includes every local file referenced by the dump. Exclude `.tmp/`, `.maintenance.lock`, and private `age` identities.
-3. Back up the exact staged dump file (`context.dump`), every path returned by `backup-manifest`, and `config.toml`. Keep private `age` identities, `sources_key`, and provider credentials in a separate secret store or offline recovery location, never inside the same backup snapshot as encrypted blobs.
+1. Take a complete `pg_dump -Fc` of the `context` database. Wait for it to finish before snapshotting files.
+2. Run `lifecontext backup-manifest` to validate and locate the configuration and local stores. Include the staged dump, matching configuration, store markers, key envelopes and immutable payloads. Exclude temporary files, maintenance locks and private identities. See `lifecontext backup-manifest --help` for machine-readable paths and exclusions.
+3. For S3, keep an append-only offsite copy of the blobs and a dated snapshot of the keys for each backup. Alternatively, stage the prefix into a separate local directory for inclusion in a versioned backup. Never mirror deletions into the only recovery copy.
+4. Keep private identities, source keys and provider credentials in a separate recovery location. Record the highest generation ID ever issued for each store independently of the backup so an older restore cannot reuse a retired ID.
 
-Review the [restic script](../examples/integrations/restic/backup.sh) before scheduling it. It holds a shared coordination `flock` from before `pg_dump` through `restic backup`, invokes `lifecontext backup-manifest --null` and `--restic-excludes-null` fail-closed, backs up only the exact `context.dump` file plus validated store paths and `config.toml`, excludes `.tmp/`, `.maintenance.lock`, and private identities, and then prunes old snapshots. Set `RESTIC_REPOSITORY` and `RESTIC_PASSWORD_FILE` and verify the backup process can read every configured local store. With Compose, local files live in the container volumes. Check the snapshot contents before relying on it.
+The [restic example](../examples/integrations/restic/backup.sh) coordinates maintenance with an exclusive lock. Use the same lock for other maintenance jobs. Review its exclusions, S3 staging and retention settings. For Compose, ensure the backup process can read the mounted volumes. Test a [restore](#restore-a-backup) before relying on the snapshot.
 
-Run `lifecontext gc-blobs` separately with the owner database connection and filesystem access to the configured local stores, serialized with the same backup coordination lock. On a peer-authenticated host the database owner's OS account may lack blob-directory permissions; use a maintenance process with both permissions.
+## Protect store credentials
+
+For both local and S3 storage, review the [blob encryption boundary](architecture.md#blob-encryption) before enabling an encrypted store. Deliver private `age` identities in an owner-only file outside the store and backup paths. Use the [configuration template](../examples/config/config.toml) for the environment variable names and store definitions. Prefer a read-only credential mount or systemd credential. Keep the configuration read-only for the service.
+
+For new uploads, select an encrypted default store and leave `files.inline_threshold_bytes` unset or set it to zero. A positive threshold allows small uploads to bypass store encryption. Check `doctor` for warnings. [Migrate existing blobs](#migrate-verify-and-collect-blobs) separately.
 
 ## Operate encrypted local blob stores
 
-For optional application-layer encryption on local disk without S3, see [RFC 0008](rfc/0008-local-encrypted-blob-store.md) for the full design and run `lifecontext --help` (and `<subcommand> --help`) for exact flags and defaults. Encrypted local stores reuse the same hybrid post-quantum `age` key envelopes, `LCB2` ciphertext format, SHA-256 commitments in `config.toml`, and key lifecycle CLI as [encrypted S3 stores](#operate-encrypted-s3-blob-stores).
+Use a dedicated absolute directory for every store. Plaintext and encrypted stores cannot share a root. The [container image](../examples/integrations/docker/Dockerfile) prepares a plaintext directory, so choose a separate volume or directory for encrypted data.
 
-Plaintext (`LocalCas`) and encrypted (`LocalEncrypted`) stores use distinct on-disk layouts and cannot share a directory. Keep any legacy plaintext `[files.stores.local]` separate from a new encrypted store such as `[files.stores.local_enc]` (see [configuration](../examples/config/config.toml)). See [RFC 0008 Section 2.2](rfc/0008-local-encrypted-blob-store.md#22-supported-filesystems) for the supported filesystem matrix and qualify every target mount with `lifecontext local-qualify --store <name>` before storing production data.
-
-### Threat model and credential separation
-
-Encryption terminates in `lifecontext serve` (see [RFC 0008 Section 2](rfc/0008-local-encrypted-blob-store.md#2-threat-model--supported-filesystems)):
-
-- **Protected:** Stolen or exposed blob volumes, disks, and backups (`blobs/`, `keys/`, and `config.toml`) when private `age` identities are stored separately. Offline tampering with `blobs/` or `keys/` is detected by AEAD tags and `config.toml` SHA-256 commitments. A leaked PostgreSQL dump alone does not expose encrypted blobs (database metadata and any inline `BYTEA` rows remain readable in the dump).
-- **Not protected:** A compromised live host or root RCE, a full host disk image containing plaintext identities alongside blobs, or a TLS-terminating edge proxy observing HTTP plaintext in transit.
-
-Follow these deployment hardening rules:
-
-- Deliver private `age` identities separately from `blob_dir` with `0400` or `0600` permissions via `LIFECONTEXT_STORE_<UPPER_NAME>_IDENTITIES_FILE` or `LIFECONTEXT_BLOBS_IDENTITIES_FILE` (for example, systemd `LoadCredential=` in [lifecontext.service](../examples/integrations/systemd/lifecontext.service) or a separate Docker secret / read-only mount). Prefer `*_FILE` delivery over inline environment variables, and mount `config.toml` (and optionally `<blob_dir>/keys/` for `serve`, writable only for maintenance CLI runs) read-only.
-- **Docker directory note:** [examples/integrations/docker/Dockerfile](../examples/integrations/docker/Dockerfile) pre-creates `/var/lib/lifecontext/blobs/sha256`. Encrypted local stores fail closed if `sha256` exists, so always point `[files.stores.<name>].blob_dir` at a distinct absolute directory such as `/var/lib/lifecontext/blobs-encrypted` backed by a native Docker volume or qualified bind mount.
-- Keep `files.inline_threshold_bytes` unset/zero when encrypting attachments. `lifecontext doctor` is strictly read-only and emits a prominent warning if `default_store` is encrypted while `files.inline_threshold_bytes > 0` (which allows small non-Console uploads to be stored inline in PostgreSQL `BYTEA`, bypassing blob encryption).
+Use a persistent local filesystem such as ext4, XFS or APFS. Qualify the actual mount, including any container volume. Avoid writable container layers. Network shares and FUSE mounts lack verified locking and durability guarantees here.
 
 ### Qualify, initialize, and recover interrupted setup
 
-Set `[files].default_store = "local_enc"` (keeping any existing `[files.stores.local]` entry separate while transitioning from legacy `blob_dir`) and add a bootstrap `[files.stores.local_enc]` section with an explicit absolute `blob_dir` to `config.toml`:
+Use the `local_enc` example in the [template](../examples/config/config.toml). Set the destination directory and public recipients, including a recovery recipient. [Protect the private identities](#protect-store-credentials). Keep any previous store configured while its blobs are still referenced.
 
-```toml
-[files]
-default_store = "local_enc"
-
-[files.stores.local_enc]
-type = "local"
-blob_dir = "/var/lib/lifecontext/blobs-encrypted"
-
-[files.stores.local_enc.encryption]
-mode = "encrypted"
-recipient_policy = "pq-required"
-recipients = ["age1pq1..."]
-```
-
-Then qualify the filesystem and initialize generation 1:
+Qualify the filesystem and initialize the store.
 
 ```sh
 lifecontext local-qualify --store local_enc
 lifecontext keys --store local_enc init
 ```
 
-`local-qualify` works both before and after initialization without database, OAuth, or `age` identities. `keys init` creates the store layout (see [RFC 0008 Section 5.2](rfc/0008-local-encrypted-blob-store.md#52-on-disk-layout--permissions)), publishes `keys/gen-1.age`, and commits `.lifecontext-store` last. Replace the bootstrap `[files.stores.local_enc.encryption]` block in `config.toml` with the printed snippet, run `lifecontext doctor`, and start `serve`.
+`local-qualify` works both before and after initialization without database, OAuth, or `age` identities. `keys init` creates the store layout, publishes `keys/gen-1.age`, and commits `.lifecontext-store` last. Replace the bootstrap `[files.stores.local_enc.encryption]` block in `config.toml` with the printed snippet, run `lifecontext doctor`, and start `serve`.
 
-If initialization is interrupted or terminal output is lost, `keys init` never overwrites an existing envelope or marker. Recover according to the directory state:
+If setup stops or the output is lost, check the directory before retrying. Initialization preserves existing envelopes and markers.
 
 - **Empty interrupted root** (neither `keys/gen-1.age` nor `.lifecontext-store` exists): re-run `lifecontext keys --store local_enc init`.
 - **Envelope-only root** (`keys/gen-1.age` exists, `.lifecontext-store` missing): run `lifecontext keys --store local_enc init --recover-existing --identity /path/to/identity.key` to validate `gen-1.age`, write the missing `.lifecontext-store`, and print the TOML snippet.
 - **Completed-but-unconfigured root** (both `keys/gen-1.age` and `.lifecontext-store` exist): run `lifecontext keys --store local_enc inspect --gen 1 --identity /path/to/identity.key` (or `init --recover-existing --identity ...`) to verify `marker.store_id == envelope.store_id` and print the TOML snippet. Never replace already-trusted commitments in `config.toml` silently.
 
-### Staged multi-generation key rewrap and rotation
-
-Encrypted local stores share the standard blob and key maintenance CLI surface (see `lifecontext --help` and `lifecontext keys --help` for exact subcommands and S3-only exceptions). Local maintenance commands coordinate online with `serve` through `<blob_dir>/.maintenance.lock`, and each generation commits atomically. Retrying `keys rewrap --all` after an interruption requires a decryption identity covering any remaining un-rewrapped generations, which the staged overlapping-recipient procedure below guarantees.
-
-Use `--identity <path>` strictly to override the decryption identity, and use `--verify-identity <path>` (conflicts with `--skip-roundtrip-check`) to prove each re-encrypted envelope decrypts using ONLY the new server identity before writing it:
-
-1. **Stage 1 (add new recipient):** Add the new recipient alongside the old one in `recipients` in `config.toml`. Run:
-   ```sh
-   lifecontext keys --store local_enc rewrap --all --verify-identity /path/to/new-server.key
-   ```
-   Switch the service credential to ONLY the new identity, run `lifecontext doctor`, and verify `serve` starts and reads existing blobs cleanly.
-2. **Stage 2 (retire old recipient):** Remove the old recipient from `recipients` in `config.toml`, re-run `lifecontext keys --store local_enc rewrap --all --verify-identity /path/to/new-server.key`, verify with `lifecontext doctor`, and restart.
-
-For compromised-key generation rotation (`keys rotate-gen --init-only` and `keys rotate-gen --from <X> --to <Y>`), follow Playbook B below (skipping S3-only `drain-uploads` for local stores).
-
-### Migrate, verify, and garbage-collect local encrypted stores
-
-- **Migration and rollback caveat:** `lifecontext migrate-blobs` moves blobs across any pair of configured stores (plaintext local, encrypted local, and encrypted S3; see `lifecontext migrate-blobs --help`). Full destination readback verification (`--verify`, checking decryption and/or SHA-256 digest) is enabled by default for both plaintext-to-encrypted migrations and migrations to a `LocalCas` destination (disable only explicitly with `--no-verify`), and empty `vault.files.checksum` columns on migrated legacy `blob:sha256/*` rows are backfilled with the verified digest. Migration never deletes source objects, so existing source data remains intact until a later `gc-blobs` run. **Rollback caveat:** changing `files.default_store` back to the old store only redirects *future* uploads; it does **not** reverse rows already updated by `migrate-blobs`. To roll back migrated rows, keep both stores configured before running `gc-blobs` and run `lifecontext migrate-blobs` in the reverse direction (verification is also enabled by default when rolling back to a `LocalCas` destination; pass `--verify` explicitly for encrypted-to-encrypted rollbacks).
-- **Verification and offline recovery:** Run `lifecontext verify-blobs --all-stores` as DB owner `context` to verify encrypted footers and payloads against `vault.files`. For single-blob recovery without PostgreSQL, use `lifecontext recover-blob --store <name> --blob-id <uuid> --output <path>` (or offline `--key-file` + `--input`).
-- **Identity-free GC:** `lifecontext gc-blobs` requires no private `age` identities for encrypted local or S3 stores, acquires `.maintenance.lock` on targeted encrypted local stores to sweep unreferenced blobs and expired `.tmp/*.part` orphans safely, and fails closed if a local encrypted store's `.lifecontext-store` `initial_store_name` does not match the configured store name. Never run `gc-blobs` concurrently with backups, `migrate-blobs`, or `keys` maintenance.
-
 ## Operate encrypted S3 blob stores
 
-For encrypted remote object stores, see [RFC 0006](rfc/0006-s3-blob-store.md) for the full design and run `lifecontext --help` (and `<subcommand> --help`) for exact flags and defaults. Configure each store under `[files.stores.<name>]` in `config.toml` and supply credentials and owner-only (`0600` or `0400`) hybrid post-quantum `age` identities through environment variables or `*_FILE` paths.
+Use the `myb2` example in the [template](../examples/config/config.toml). Set the bucket, endpoint, prefix and public recipients, including a recovery recipient. Supply the object store credentials separately and [protect the private identities](#protect-store-credentials).
 
 ### Qualify a bucket and initialize keys
 
-Before writing production data to a new bucket, qualify the backend and initialize generation 1:
+Qualify the backend and initialize it before writing production data.
 
 ```sh
 lifecontext s3-qualify --store myb2
@@ -245,27 +204,47 @@ lifecontext keys --store myb2 init
 
 Add the printed `[files.stores.myb2.encryption]` block to `config.toml`, then run `lifecontext doctor` before starting the service. On versioned S3 backends that return `501 NotImplemented` for conditional `PutObject` headers (such as Backblaze B2), `s3-qualify` and `keys` commands automatically fall back to `HeadObject` pre-checks with no extra configuration. Apply a matching bucket lifecycle policy from [lifecycle-versioned.json](../examples/integrations/s3/lifecycle-versioned.json) (versioned buckets) or [lifecycle-r2.json](../examples/integrations/s3/lifecycle-r2.json) (unversioned buckets), adjusting `Prefix` to match your store and ensuring `DaysAfterInitiation` is strictly longer than `files.multipart_session_ttl_secs` so live resumable uploads are never aborted mid-session.
 
-### Key lifecycle playbooks
+## Maintain encrypted stores
 
-Follow the step-by-step controlled-restart procedures in [RFC 0006 Section 7.2](rfc/0006-s3-blob-store.md#72-three-key-lifecycle-playbooks-explicit-controlled-restart-steps):
+These procedures apply to encrypted local and S3 stores. Use the configured store name in place of `STORE`. Keep maintenance jobs separate from [backups](#back-up-the-instance). Local stores coordinate access through `.maintenance.lock`. Make sure the maintenance process has the required filesystem permissions as well as database access.
 
-- **Playbook A (routine key rotation):** Follow the [staged 2-step `keys rewrap --verify-identity` procedure](#staged-multi-generation-key-rewrap-and-rotation) above (add new recipient, `rewrap --all --verify-identity <new>`, verify startup with the new identity alone, then remove the old recipient and re-run `rewrap --all --verify-identity <new>`).
-- **Playbook B (confirmed key leak):** Update `recipients` if needed, mint the next generation (`lifecontext keys --store <name> rotate-gen --init-only`), add the new generation while switching `active_gen` and advancing `min_next_gen`, verify with `doctor`, and restart to fence new writes. Then, as DB owner `context`, drain in-flight uploads (`lifecontext keys --store <name> drain-uploads --gen <X>`, S3 stores only), re-encrypt active and soft-archived blobs onto `active_gen` (`lifecontext keys --store <name> rotate-gen --from <X> --to <Y>`), and verify zero blobs remain on generation `X` (`lifecontext verify-blobs --store <name> --headers-only --forbid-gen <X>`) before removing generation `X` and purging old key/object versions.
-- **Playbook C (lost server key):** Generate a fresh server keypair, update `recipients`, temporarily mount the offline recovery identity, run `lifecontext keys --store <name> rewrap --all --identity /path/to/recovery.key --verify-identity /path/to/new-server.key`, unmount the recovery key, verify with `doctor`, and start the service. For individual object recovery without PostgreSQL, use `lifecontext recover-blob`.
+### Change recipients
 
-### Migrate, verify, and garbage-collect blobs
+Use this procedure for routine key changes (Playbook A). For a suspected leak, [rotate the affected generations](#respond-to-a-key-compromise).
 
-- **Optional migration:** Plaintext local, encrypted local, and encrypted S3 stores coexist permanently. See [Migrate, verify, and garbage-collect local encrypted stores](#migrate-verify-and-garbage-collect-local-encrypted-stores) and `lifecontext migrate-blobs --help` for default `--verify` behavior, checksum backfill, and the rollback caveat.
-- **Verification:** Run `lifecontext verify-blobs` (`--store <name>` or `--all-stores`) as DB owner `context` to verify encrypted footers and payloads against `vault.files`.
-- **Orphan garbage collection & mutual exclusion:** Run `lifecontext gc-blobs` as DB owner `context` (S3 and encrypted local sweeps require no `age` private identities). Never run `gc-blobs` concurrently with `migrate-blobs`, `keys rotate-gen`, or a backup window. Keep the default safe grace floor unless live uploads and maintenance jobs are fully quiesced (see `lifecontext gc-blobs --help`).
+1. Add the new recipient alongside the existing recipients. Keep the old decryption identity available until every generation has been rewrapped. Run `lifecontext keys --store STORE rewrap --all --verify-identity /path/to/new-server.key`. The verification file should contain only the new server identity. An interrupted run can be retried with the original identity.
+2. Switch the service to the new private identity alone. Run `lifecontext doctor`, restart and check an existing attachment.
+3. Remove the retired public recipient. Repeat the rewrap with the same verification file. Run `doctor` again and restart. Retain separate recovery access for older backups.
 
-### Back up and restore with S3 stores (`T1 >= T`)
+### Respond to a key compromise
 
-Keep `gc-blobs`, `keys rewrap`, `keys rotate-gen`, and key configuration edits outside the backup window (see [RFC 0006 Section 7.5](rfc/0006-s3-blob-store.md#75-backup-consistency-append-only-mirroring--restore-runbook)):
+Playbook B covers a leaked generation key or private identity. Rewrapping alone cannot revoke access to a copied key.
 
-1. **Snapshot `T`:** Run `pg_dump -Fc` on `context` and wait for completion, then archive the matching non-secret `config.toml` store and commitment metadata.
-2. **Capture S3 ciphertext at `T1 >= T`:** Either mirror `<prefix>/blobs/` append-only (never destructive sync) into a versioned offsite bucket alongside dated `<prefix>/keys/` snapshots, or incrementally stage `<prefix>/` into `restic` (see [backup.sh](../examples/integrations/restic/backup.sh)) so blob retention matches your PostgreSQL snapshots and can be copied offsite with `restic copy`.
-3. **Restore:** Restore the PostgreSQL dump, matching `config.toml`, S3 buckets/keys, and `age` identities, run `lifecontext keys --store <name> drain-uploads --all-gens` as DB owner `context`, then run `lifecontext doctor` and `lifecontext verify-blobs --all-stores` before starting traffic.
+1. Identify every affected generation in every affected store. For a leaked identity, include all generations it could decrypt. On a trusted host, replace the compromised public recipient with a fresh one. Retain access to old keys for migration and keep a working recovery recipient.
+2. Run `lifecontext keys --store STORE rotate-gen --init-only`. Add the new generation and commitment to the trusted configuration. Make it active, advance `min_next_gen` past it and record the new high-water mark. Keep previous generations available for reads. Run `doctor` and restart every writer before continuing.
+3. For each affected generation `OLD`, run the following as the [database owner](#run-administration-commands). Replace `NEW` with the active generation. Skip both drain commands for local stores. Stop on any failure.
+
+   ```sh
+   lifecontext keys --store STORE drain-uploads --gen OLD
+   lifecontext keys --store STORE rotate-gen --from OLD --to NEW
+   lifecontext verify-blobs --store STORE --headers-only --forbid-gen OLD
+   lifecontext keys --store STORE drain-uploads --gen OLD
+   ```
+
+4. Resume interrupted rotations before proceeding. Confirm that no live or archived file references an affected generation and no unfinished uploads remain for it. Only then remove the affected generation entries. Leave unrelated generations intact. Remove the compromised identity after completing all affected stores. Run `doctor`, restart and test reads.
+5. Review old envelopes, orphaned blobs, backups and noncurrent object versions under your retention policy. A delete marker can leave earlier versions recoverable. Rotation cannot protect copies already obtained by someone else.
+
+### Recover a lost server identity
+
+If a key was lost without evidence of disclosure (Playbook C), configure a fresh recipient and temporarily mount the offline recovery identity. Run `lifecontext keys --store STORE rewrap --all --identity /path/to/recovery.key --verify-identity /path/to/new-server.key`. Unmount the recovery key, configure the new identity, run `doctor` and start the service.
+
+### Migrate, verify and collect blobs
+
+Use the database owner for these commands. Do not overlap garbage collection with migration, key maintenance or backups.
+
+- `lifecontext migrate-blobs` changes references and leaves the original objects until collection. Keep both stores configured. Use `--verify` to read back the destination, including for encrypted-to-encrypted moves. Verified migrations can backfill missing legacy checksums. To roll back, migrate in reverse before collection. Changing `default_store` only redirects future writes.
+- `lifecontext verify-blobs --all-stores` checks stored files against database references. For a single blob without PostgreSQL, see `lifecontext recover-blob --help`.
+- `lifecontext gc-blobs` removes eligible unreferenced objects without private identities. Keep the grace period while uploads are possible. For encrypted local stores, check the name against the store marker if collection fails.
 
 ## Restore a backup
 
@@ -287,8 +266,9 @@ Test full recovery periodically on an isolated host with the same release (inclu
    ```
 
 3. Restore every backed-up local store (`<blob_dir>/sha256` for plaintext `LocalCas` stores; `<blob_dir>/.lifecontext-store`, `<blob_dir>/keys/`, and `<blob_dir>/blobs/` for encrypted `LocalEncrypted` stores), `config.toml`, and separate secret files (`sources_key` and private `age` identities with mode `0400` or `0600`). Verify the service account owns its writable blob directories (with `0700` permissions on each `<blob_dir>`).
-4. While the service is stopped, manually recreate empty `0700` `<blob_dir>/.tmp` owned by the service account for every restored local store (`LocalCas` and `LocalEncrypted`), and recreate empty `0600` `<blob_dir>/.maintenance.lock` owned by the service account for each restored encrypted local store (`local-qualify` removes its temporary probe artifacts and `doctor` is strictly read-only, so neither recreates these required runtime files).
-5. Review restored [enrollments](#manage-enrollment) and the provider destination before restarting. Keep embeddings off during a recovery drill. Run `lifecontext check` (and `lifecontext verify-blobs --all-stores` when encrypted stores are configured) as the database owner, then run `lifecontext doctor` before starting the service. Start the service, sign in, open a known attachment, and verify the expected sharing permissions before switching traffic.
+4. While the service is stopped, recreate empty `0700` `<blob_dir>/.tmp` owned by the service account for every restored local store (`LocalCas` and `LocalEncrypted`), and recreate empty `0600` `<blob_dir>/.maintenance.lock` owned by the service account for each restored encrypted local store (`local-qualify` removes its temporary probe artifacts and `doctor` is strictly read-only, so neither recreates these required runtime files).
+5. For S3, restore the matching blobs and dated key snapshot. For each encrypted store, verify the restored key envelopes against the matching configuration. Ensure `min_next_gen` exceeds every generation ever issued, including IDs retired since the snapshot. Check the independent record and surviving envelopes. Never lower the restored value. For S3, reconcile unfinished sessions with `lifecontext keys --store STORE drain-uploads --all-gens` as the database owner.
+6. Review restored [enrollments](#manage-enrollment) and the provider destination before restarting. Keep embeddings off during a recovery drill. Run `lifecontext check` (and `lifecontext verify-blobs --all-stores` when encrypted stores are configured) as the database owner, then run `lifecontext doctor` before starting the service. Start the service, sign in, open a known attachment, and verify the expected sharing permissions before switching traffic.
 
 ## Upgrade
 

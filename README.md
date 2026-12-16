@@ -32,4 +32,4 @@ An older importer still needs `id`. Each edit adds a version to [EXP-42's histor
 
 [Architecture](docs/architecture.md) | [Client permissions](docs/agent-setup.md#client-permissions) | [Operations](docs/operations.md) | [Examples](examples/README.md)
 
-[Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Apache 2.0](LICENSE)
+[Decisions](docs/decisions/) | [Research](docs/research/) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Apache 2.0](LICENSE)

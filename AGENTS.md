@@ -9,11 +9,11 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `crates/lifecontext-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers (also tested with `--no-default-features`).
 - `crates/lifecontext-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
 - `crates/lifecontext-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
-- `crates/lifecontext-mcp/` - Streamable HTTP `/mcp` protocol and MCP tool handlers (library-only; see [RFC 0004](docs/rfc/0004-mcp-tool-surface.md)).
+- `crates/lifecontext-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `crates/lifecontext-{oauth,blobs,files,sources,store,console}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and embedded Svelte Web Console (`crates/lifecontext-console/ui/`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
 - `tests/` - transactional SQL RLS/smoke suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
-- `docs/` - pure Markdown guides and design RFCs (`docs/rfc/`).
+- `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
 - `examples/` - CI-validated `config/config.toml` and integration templates.
 
 ## Hard Rules
@@ -24,9 +24,16 @@ Repo conventions and verification gates for contributors and coding agents worki
 - **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates or npm packages.
 - **SQL & RLS invariants:** All `migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass CI `up -> down -> up` (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `lifecontext_user` / `lifecontext_vault` via `with_user_tx` (never app-only checks, never grant `lifecontext_mcp` `USAGE` on `context` or `vault`).
 - **Standalone blob engine:** Keep `lifecontext-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`crates/lifecontext-blobs/src/lib.rs`](crates/lifecontext-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
-- **MCP tools:** Follow [RFC 0004](docs/rfc/0004-mcp-tool-surface.md) (enforced by schema and instruction budget tests in `crates/lifecontext-mcp/src/lib.rs`).
 - **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the owning file or `--help` instead.
 - **Web Console UI:** Whenever editing `crates/lifecontext-console/ui/src/`, run `npm run check && npm run build` and commit the updated `crates/lifecontext-console/ui/dist/`.
+
+## MCP tools
+
+- Keep session summaries in `orient`. Use lowercase `verb_noun` names for other tools. Use `search` for collections, `get` for individual reads, `save` or `set` for writes, and `upload` or `import` for ingestion. Group related lifecycle operations under `manage` with an action enum. Use `create_*_link` for out-of-band actions.
+- Keep schemas flat with primitive fields and inline enums. Describe outcomes and safe defaults. Gate optional tools on configuration. Check the [router and budget tests](crates/lifecontext-mcp/src/lib.rs) for the tool surface, annotations and size limits.
+- Use the [scope checks](crates/lifecontext-mcp/src/tools/) and the database rules above. Report missing grantable scopes with `INSUFFICIENT_SCOPE` and `required_scopes`. Support vault-only tokens through the restricted parent metadata lookup.
+- Never accept connector credentials in tool arguments. Use a single-use console setup link. Reveal vault values only through an explicit audited secret read. Require `confirm_share_secret` before sharing or moving a record with a secret.
+- Keep optimistic locking on record updates by ID and single-record lifecycle actions. Reject `expected_version` for bulk or file operations. Cover changes in the [schema tests](crates/lifecontext-mcp/src/schema/tests.rs).
 
 ## Verification Commands
 

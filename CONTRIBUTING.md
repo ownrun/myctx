@@ -1,8 +1,16 @@
 # Contributing to lifecontext
 
-For a small fix, open a focused pull request against `main`. For a change to the database schema, sign-in flow, or MCP tools, start with an issue or a short [RFC](docs/rfc/) so reviewers can discuss compatibility before you implement it. Report suspected vulnerabilities [privately](SECURITY.md).
+Open a focused pull request against `main`. Report suspected vulnerabilities [privately](SECURITY.md).
 
-See the [workspace manifest](Cargo.toml) for crate boundaries and [AGENTS.md](AGENTS.md) for repository conventions. Document why a rule exists and link to the code, migrations, CLI help, or example that defines it. Keep changing defaults and inventories in one place.
+See the [workspace manifest](Cargo.toml) for crate boundaries and [AGENTS.md](AGENTS.md) for repository conventions. Document why a rule exists and link to the code, migrations, CLI help, or example that defines it.
+
+## Propose a design
+
+Discuss schema, sign-in and MCP compatibility in an issue or draft pull request before implementation. For a substantial proposal, use a request for comments (RFC) there. Explain the problem, alternatives, trade-offs and open questions. Routine fixes need no design document.
+
+When a choice has lasting architectural consequences, add a short [architecture decision record](docs/decisions/) in the implementing pull request. Use the next unused number and a descriptive filename. Record the context, decision and consequences. Mark it accepted at merge. If a later choice reverses it, link the old and new decisions and mark the earlier one superseded.
+
+Document each fact once. Current behavior belongs in [architecture](docs/architecture.md), procedures in the relevant guide and runnable configurations in [examples](examples/). Keep measurements and limitations in [research](docs/research/). Link to the source for exact contracts and defaults. Keep historical references to numbered RFCs readable through the [archive map](docs/decisions/README.md#earlier-rfcs).
 
 ## Build and test
 

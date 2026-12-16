@@ -1015,8 +1015,8 @@ impl DbPools {
         Ok(res.rows_affected())
     }
 
-    /// Mandatory O(1) fail-closed startup self-check (RFC 0005). Exits non-zero if any
-    /// privilege, empty-GUC, or scope-isolation RLS invariant is violated. Returns enabled users.
+    /// Check runtime privileges, empty identity settings and scope isolation before
+    /// returning enabled users. Fail startup if any check fails.
     pub async fn boot_self_check(&self) -> Result<Vec<DbUser>> {
         // Stage 1: Verify runtime proxy role (`lifecontext_mcp`) firewall & mcp.* grants.
         let row = sqlx::query(

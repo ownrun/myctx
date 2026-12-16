@@ -6,9 +6,9 @@ One Rust process serves the [web console](../crates/lifecontext-console/), the [
 
 ## From sign-in to a database transaction
 
-`lifecontext` acts as a pure **RFC 9728 OAuth 2.1 Protected Resource Server** on `/mcp` and a thin **OIDC Relying Party** for the Web Console ([`lifecontext-oauth`](../crates/lifecontext-oauth/)). The external Authorization Server / IdP authenticates the person and issues scoped Bearer JWTs; a linked `(issuer, subject)` identity maps that person to a flat peer account in `context.users` (with optional group-gated JIT provisioning and zero runtime admin roles).
+The [external authorization server](decisions/0002-external-authorization.md) authenticates the person. The console signs in through OpenID Connect. For MCP, the [OAuth layer](../crates/lifecontext-oauth/) checks the bearer token, including its issuer and intended audience. The issuer and subject identify a linked local account. Registration policy determines whether the first sign-in can create one.
 
-The server checks out a connection as `lifecontext_mcp`. For each user request, `with_user_tx` verifies that the account is enabled, sets `lifecontext.user_id` and `lifecontext.scopes`, and selects `lifecontext_vault` or `lifecontext_user` strictly from the caller's validated token scopes (`console:full` in the Web Console, or explicit `vault:read`/`vault:write` on `/mcp`). PostgreSQL row-level security (RLS) combines record/circle `PERMISSIVE` policies with scope-enforcing `AS RESTRICTIVE` policies on every table. A missing identity or empty scopes grant no record access.
+For each request, [`with_user_tx`](../crates/lifecontext-core/src/db.rs) checks the account, binds the user ID and scopes to the transaction and selects the database role. PostgreSQL row-level security enforces both [record permissions](#how-access-works) and the client's scopes. A missing identity or empty scopes grant no record access.
 
 | PostgreSQL role | Responsibility |
 | --- | --- |
@@ -18,6 +18,12 @@ The server checks out a connection as `lifecontext_mcp`. For each user request, 
 | `lifecontext_vault` | Inherits ordinary user privileges and adds access to vault tables under their own policies. |
 
 The [role definitions](../crates/lifecontext/sql/roles.sql) set the allowed role transitions. The [connection pool](../crates/lifecontext-core/src/) resets role and session settings when connections change hands.
+
+### OAuth scopes
+
+The console uses an internal session scope. MCP clients can check `effective_scopes` in `orient`. A client needs read permission in a domain before it can request write access there. Sharing requires context read access. Context and vault permissions are independent. For example, a client can be allowed to find a note without being allowed to download its attachments.
+
+The [scope types](../crates/lifecontext-types/src/validated/auth.rs) define valid combinations. The [authorization configuration](../crates/lifecontext-config/src/auth.rs) determines what the provider advertises and what the server requests on the first challenge.
 
 ## How access works
 
@@ -71,7 +77,9 @@ flowchart TB
     end
 ```
 
-A record link describes a relationship. It grants no access. Readers see the link and its note only when they can read both records. Sharing the project alone with a new colleague would show them the project without either ticket. [RFC 0005](rfc/0005-record-links.md) explains how direction affects edits and audit history.
+A link grants no access. You need read access to both records to see the link and its note. Editing or removing the link requires write access to the source and read access to the target. Direction matters. Someone who can edit EXP-42 and only read the project can link the ticket to the project, but cannot create the reverse link.
+
+Link changes have their own audit events and leave both record versions unchanged. An event must fall within [both records' visible histories](#what-new-members-can-see). Someone who gains access later may see the link without seeing the event that created it. Archiving a record preserves its links.
 
 ### Record roles and circle roles
 
@@ -112,7 +120,7 @@ To remove someone's access, check direct roles and every linked circle. Removing
 
 ### Vault access and attachments
 
-Vault access is controlled by **OAuth token scopes** enforced inside PostgreSQL RLS (`vault:read` and `vault:write`), not a per-user admin flag. Web Console sessions hold `console:full`; MCP clients receive only the scopes granted by your external Authorization Server, while record and circle permissions still apply on every request. The table assumes `server.allow_secrets = true`; leaving `server.allow_secrets = false` (the default) blocks secret reads and writes in both the console and MCP while file attachments remain governed by `vault:read` / `vault:write`.
+This table assumes the client can read or edit ordinary notes as indicated, and that the server allows secrets. Setting `server.allow_secrets = false` blocks secret reads and writes in the console and MCP. File access still follows the vault permissions.
 
 | Record permission | Without `vault:*` scopes | With `vault:read` / `vault:write` (or Web Console) |
 | --- | --- | --- |
@@ -120,7 +128,7 @@ Vault access is controlled by **OAuth token scopes** enforced inside PostgreSQL 
 | Read | Read the note | Also read current secrets and open attached files (`vault:read`) |
 | Write or owner | Edit the note | Also update secrets and manage files (`vault:write`) |
 
-Any reader with `vault:read` can open attached files (and read current secrets when `server.allow_secrets = true`) as soon as they have read access to its record. Check who can read the record before attaching a scan or adding a sensitive value. If the audience should be smaller, put the sensitive material on a separate record with narrower sharing. Plain text in the title or body is visible to anyone who can read the note.
+Check who can read the record before attaching a scan or adding a sensitive value. If the audience should be smaller, put the sensitive material on a separate record with narrower sharing. Plain text in the title or body is visible to anyone who can read the note.
 
 ### What new members can see
 
@@ -132,7 +140,7 @@ The [circle and ownership tests](../tests/05_circles_and_item_acl.sql) exercise 
 
 ## Search and version history
 
-`context.search()` ranks the title, tags, [agent-supplied aliases](operations.md#add-multilingual-search-terms), and body text with PostgreSQL full-text search. It normalizes accents with `unaccent`, splits URLs, email addresses, and identifiers into words, and stems with each configured search language. A search language is a PostgreSQL text search configuration, so stop words, stemming, and synonyms are chosen per deployment and no language is built in. Each query word counts by how rare it is, and a record that matches more of the query ranks higher. A word that no readable record contains is expanded through `pg_trgm` similarity. Quoted phrases must match exactly and `-word` excludes. [RFC 0009](rfc/0009-search-quality.md) records the design and the measurements behind it.
+`context.search()` ranks the title, tags, [agent-supplied aliases](operations.md#add-multilingual-search-terms), and body text with PostgreSQL full-text search. It normalizes accents with `unaccent`, splits URLs, email addresses, and identifiers into words, and stems with each configured search language. A search language is a PostgreSQL text search configuration, so stop words, stemming, and synonyms are chosen per deployment and no language is built in. Each query word counts by how rare it is, and a record that matches more of the query ranks higher. A word that no readable record contains is expanded through `pg_trgm` similarity. Quoted phrases must match exactly and `-word` excludes. See the [search decision](decisions/0004-search-architecture.md) for the alternatives we evaluated.
 
 ### Semantic search
 
@@ -175,24 +183,17 @@ The [migrations](../migrations/) define the tables, policies, and storage limits
 | `vault` | Sensitive fields, secret revisions, and file entries |
 | `mcp` | Linked identities, invites, durable Web Console sessions, OIDC auth transactions, back-channel logout JTI replay defense, upload sessions, and always-on auth audit log |
 | `ingest` | Source configuration, encrypted connector credentials, sync positions, and email triage |
-| `<blob_dir>` | Local blob store root: plaintext content-addressed files (`blob:sha256/*`) or an optional encrypted local store (`store:<name>/v1/*`; see [RFC 0008 Section 5.2](rfc/0008-local-encrypted-blob-store.md#52-on-disk-layout--permissions) for the on-disk layout); remote encrypted S3 stores follow [RFC 0006](rfc/0006-s3-blob-store.md) |
+| Local disk | Plaintext content-addressed files or [encrypted local storage](operations.md#operate-encrypted-local-blob-stores) |
+| Object storage | [Encrypted S3 storage](operations.md#operate-encrypted-s3-blob-stores) |
 
 A normal record read can indicate that a secret exists. Reading its value requires a separate authorized request. The audit entry records the key name without the value. An authorized client receives the value and may retain it.
 
 Uploads stream into a temporary file (or S3 staging for encrypted S3 stores). The server puts the completed immutable blob in place before committing its database reference, holding a shared `.maintenance.lock` across publication and commit on encrypted local stores so online garbage collection and key maintenance serialize safely. This ordering lets operators [back up the database first and files second](operations.md#back-up-the-instance). Short-lived download and upload URLs grant access to their holders, so keep them out of logs.
 
-For optional [encrypted local](operations.md#operate-encrypted-local-blob-stores) and [encrypted S3](operations.md#operate-encrypted-s3-blob-stores) stores, encryption terminates inside `lifecontext serve`. Both backends share the same authenticated `LCB2` ciphertext format, hybrid post-quantum `age` key envelopes, and SHA-256 commitments pinned in `config.toml`. Separating private `age` identities from `blob_dir` and backups protects confidentiality and integrity against stolen disks, volumes, or snapshots, and detects offline tampering; it does not protect against a compromised live host or root access (see [RFC 0008 Section 2](rfc/0008-local-encrypted-blob-store.md#2-threat-model--supported-filesystems)).
+### Blob encryption
 
-## Design history
+The [blob engine](../crates/lifecontext-blobs/src/) encrypts local and S3 payloads inside the server using the same authenticated `LCB2` format. Hybrid post-quantum `age` envelopes hold generation keys. Commitments in trusted configuration let the server detect a substituted envelope.
 
-RFCs preserve earlier designs and source paths. Use the [workspace guide](../AGENTS.md#layout) for current code locations and [operations](operations.md) for deployment procedures.
+This protects a stolen volume or snapshot when [private identities are kept separate](operations.md#protect-store-credentials). A running server can decrypt data. A compromised host or a proxy that terminates TLS can therefore expose plaintext. Inline database attachments bypass blob encryption.
 
-- [RFC 0001](rfc/0001-remote-mcp-server.md) describes the remote server, OAuth broker, and file gateway.
-- [RFC 0002](rfc/0002-circles-and-item-ownership.md) defines circle permissions, joint ownership, and history cutoffs.
-- [RFC 0003](rfc/0003-sql-users-oidc-and-admin.md) updates the identity model and database roles used in the earlier designs.
-- [RFC 0004](rfc/0004-mcp-tool-surface.md) covers how clients discover and use tools.
-- [RFC 0005](rfc/0005-record-links.md) explains why linking records never extends access.
-- [RFC 0006](rfc/0006-s3-blob-store.md) specifies optional post-quantum encrypted S3 blob storage, `LCB2` streaming encryption, and key lifecycle operations.
-- [RFC 0007](rfc/0007-external-as-and-scoped-auth.md) specifies external OAuth 2.1 AS verification, scope-gated PostgreSQL RLS, zero runtime admin, and durable Web Console sessions.
-- [RFC 0008](rfc/0008-local-encrypted-blob-store.md) extends the `LCB2` encrypted blob format and key lifecycle to optional application-encrypted local disk stores.
-- [RFC 0009](rfc/0009-search-quality.md) records how search ranking was measured and reworked.
+See [architecture decisions](decisions/) for the reasoning behind these choices.

@@ -72,9 +72,9 @@ Check that the assistant searched lifecontext and cited the right note. Try the 
 
 ## Client permissions
 
-PostgreSQL enforces both [record permissions](architecture.md#how-access-works) and [OAuth scopes](rfc/0007-external-as-and-scoped-auth.md#41-canonical-scope-lattice). Filtering a search by circle only narrows that search.
+PostgreSQL enforces both [record permissions](architecture.md#how-access-works) and [OAuth scopes](architecture.md#oauth-scopes). Filtering a search by circle only narrows that search.
 
-Initial `401` challenges keep `vault:*` and `sharing:write` opt-in. A client granted `vault:read` can send retrieved files and (when `server.allow_secrets = true`) [vault values](architecture.md#vault-access-and-attachments) to its model provider. The server logs every secret read without logging the value.
+Review the permissions a client requests. A client with `vault:read` can send retrieved files and permitted [vault values](architecture.md#vault-access-and-attachments) to its model provider.
 
 ## If sign-in fails
 

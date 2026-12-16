@@ -2,17 +2,7 @@
 # Fail-closed nightly backup for lifecontext (PostgreSQL 18 + all configured local blob stores
 # and optional encrypted S3 store staging).
 #
-# Consistency invariant (RFC 0001 Sec 3.3 / RFC 0003 Sec 5.5 / RFC 0006 / RFC 0008 Sec 6.5):
-#   - All user accounts (`context.users`), OIDC identities (`mcp.user_identities`), invites,
-#     circles, items, secrets, files, and audit logs live inside one database (`context`).
-#     For recovery follow docs/operations.md#restore-a-backup.
-#   - Immutable blobs are fsynced and published into their configured store (`sha256/`
-#     for plaintext LocalCas, `blobs/` for LocalEncrypted, or S3) BEFORE PostgreSQL commits.
-#     Capturing `pg_dump -Fc` at T0 and snapshotting validated local store paths (and optional
-#     S3 staging) at T1 >= T0 guarantees every database row in the dump exists in the blob snapshot.
-#   - Local store discovery, identity containment validation (`LIFECONTEXT_*_IDENTITIES_FILE`
-#     symlink / physical resolution), and restic glob-escaped excludes are enforced fail-closed in
-#     Rust via `lifecontext backup-manifest --null` and `--restic-excludes-null`.
+# See docs/operations.md#back-up-the-instance for ordering and recovery.
 #
 # IMPORTANT:
 #   - NEVER run this script concurrently with `lifecontext gc-blobs`, `lifecontext keys ...`
