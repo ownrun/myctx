@@ -1,28 +1,29 @@
 //! Optional hosted encoding with local retrieval. No HTTP inside PostgreSQL transactions.
 mod index;
 mod provider;
+mod vector;
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use lifecontext_core::config::{EmbeddingMode, EmbeddingsConfig};
+use lifecontext_core::config::{Config, EmbeddingMode};
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::AppError;
 use sqlx::{Acquire, Postgres, Transaction};
 use tokio::sync::Semaphore;
 
 pub use self::index::run_indexer;
-use self::provider::encode;
+use self::provider::EmbeddingProvider;
+use self::vector::Embedding;
 use crate::items::{ItemListRow, SearchItemsQuery, map_item_list_row};
 
-// Change this key when the encoder or chunking scheme changes.
-const INDEX_KEY: &str = "cloudflare/bge-m3/v1";
 const QUERY_TIMEOUT: Duration = Duration::from_millis(900);
 static QUERY_SLOTS: Semaphore = Semaphore::const_new(4);
 
 pub struct QueryVector {
+    model_key: String,
     mode: EmbeddingMode,
-    values: Vec<f32>,
+    embedding: Embedding,
 }
 
 fn plain_text(query: &str) -> bool {
@@ -36,21 +37,25 @@ fn plain_text(query: &str) -> bool {
 /// The preflight ends before sending anything. In fallback mode even a partial
 /// lexical hit keeps the entire query local.
 pub async fn prepare_query(
-    cfg: &EmbeddingsConfig,
+    cfg: &Config,
     pools: &DbPools,
     ctx: &TxContext,
     query: Option<&str>,
     space: Option<&str>,
     tags: Option<&[String]>,
+    include_archived: bool,
 ) -> Option<QueryVector> {
     let query = query?;
-    if !cfg.enabled_for(ctx.user_id) || !plain_text(query) {
+    if cfg.embeddings.mode == EmbeddingMode::Off || !plain_text(query) {
         return None;
     }
+    let provider = cfg.secrets.embedding_backend.as_ref()?;
+    let model_key = provider.model_key();
+    let search_key = model_key.clone();
     let text = query.to_owned();
     let space = space.map(str::to_owned);
     let tags = tags.filter(|ts| !ts.is_empty()).map(<[String]>::to_vec);
-    let hybrid = cfg.mode == EmbeddingMode::Hybrid;
+    let hybrid = cfg.embeddings.mode == EmbeddingMode::Hybrid;
     let ready = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -59,14 +64,16 @@ pub async fn prepare_query(
                     AND EXISTS (SELECT FROM context.item_embeddings e
                                 JOIN context.items i ON i.id = e.item_id
                                 WHERE e.model = $1 AND ($2::text IS NULL OR i.space = $2)
-                                  AND ($3::text[] IS NULL OR i.tags @> $3))
-                    AND ($4 OR NOT EXISTS (SELECT FROM context.search($5, $2, $3, false, 1)))",
+                                  AND ($3::text[] IS NULL OR i.tags @> $3)
+                                  AND ($6 OR i.archived_at IS NULL))
+                    AND ($4 OR NOT EXISTS (SELECT FROM context.search($5, $2, $3, $6, 1)))",
                 )
-                .bind(INDEX_KEY)
+                .bind(search_key)
                 .bind(space)
                 .bind(tags)
                 .bind(hybrid)
                 .bind(text)
+                .bind(include_archived)
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)
@@ -78,13 +85,14 @@ pub async fn prepare_query(
         return None;
     }
     let _permit = QUERY_SLOTS.try_acquire().ok()?;
-    let mut vectors = tokio::time::timeout(QUERY_TIMEOUT, encode(cfg, &[query], QUERY_TIMEOUT))
+    let mut vectors = tokio::time::timeout(QUERY_TIMEOUT, provider.encode(&[query], QUERY_TIMEOUT))
         .await
         .ok()?
         .ok()?;
     Some(QueryVector {
-        mode: cfg.mode,
-        values: vectors.pop()?,
+        model_key,
+        mode: cfg.embeddings.mode,
+        embedding: vectors.pop()?,
     })
 }
 
@@ -107,7 +115,7 @@ pub(crate) async fn rank(
            SELECT DISTINCT ON (e.item_id) e.item_id, e.start_char, e.end_char,
              (e.embedding::public.vector OPERATOR(public.<=>) $1::real[]::public.vector) AS distance
            FROM context.item_embeddings e JOIN context.items i ON e.item_id=i.id
-           WHERE e.model=$2 AND i.archived_at IS NULL
+           WHERE e.model=$2 AND ($6 OR i.archived_at IS NULL)
              AND ($3::text IS NULL OR i.space=$3) AND ($4::text[] IS NULL OR i.tags @> $4)
            ORDER BY e.item_id, distance, e.chunk_no
          )
@@ -119,11 +127,12 @@ pub(crate) async fn rank(
          WHERE b.distance <= 0.5
          ORDER BY b.distance, i.id LIMIT $5",
     )
-    .bind(&vector.values)
-    .bind(INDEX_KEY)
+    .bind(vector.embedding.as_slice())
+    .bind(&vector.model_key)
     .bind(q.space)
     .bind(q.tags)
     .bind(q.sql_limit)
+    .bind(q.include_archived)
     .fetch_all(&mut *nested)
     .await;
     let Ok(rows) = rows else {

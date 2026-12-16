@@ -322,14 +322,15 @@ pub async fn search_items(
 
     let ctx = ro_ctx(deps, auth);
 
-    let embedding = if expiring_within_days.is_none() && !include_archived {
+    let embedding = if expiring_within_days.is_none() {
         lifecontext_store::embeddings::prepare_query(
-            &deps.config.embeddings,
+            &deps.config,
             &deps.pools,
             &ctx,
             query.as_deref(),
             space.as_deref(),
             tags.as_deref(),
+            include_archived,
         )
         .await
     } else {

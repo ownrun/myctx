@@ -70,3 +70,10 @@ BEGIN
     GRANT SELECT, INSERT ON context.item_embeddings TO lifecontext_user;
   END IF;
 END $$;
+
+DO $$
+BEGIN
+  IF to_regprocedure('context.embedding_access(text)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION context.embedding_access(TEXT) TO lifecontext_user;
+  END IF;
+END $$;

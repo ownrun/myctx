@@ -1,5 +1,6 @@
 mod auth;
 mod bootstrap;
+mod embeddings;
 mod users;
 
 #[cfg(test)]
@@ -15,6 +16,7 @@ pub use bootstrap::{
     cmd_check, cmd_migrate, cmd_revert, cmd_search_languages, cmd_status, connect,
     normalize_database_url, plan_revert, resolve_owner_database_url, up_migrations,
 };
+pub use embeddings::{EmbeddingsArgs, cmd_embeddings};
 pub use users::{
     InspectItemSummary, MergePersonalItemsPolicy, MergeReport, OrphanCircleEntry, OrphanItemEntry,
     OrphansReport, OwnershipArgs, OwnershipCommand, OwnershipInspectArgs, OwnershipInspectReport,

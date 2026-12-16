@@ -32,7 +32,7 @@ pub use auth::{
     AuthConfig, ClientAuthMethod, DEFAULT_OIDC_PROVIDER_ID, ExternalAsConfig, OidcProviderConfig,
     ProviderRegistrationMode, SessionsConfig,
 };
-pub use embeddings::{EmbeddingMode, EmbeddingsConfig};
+pub use embeddings::{EmbeddingBackend, EmbeddingMode, EmbeddingsConfig};
 pub use files::{
     DEFAULT_LOCAL_STORE_NAME, DEFAULT_MAX_OPEN_UPLOADS_PER_USER,
     DEFAULT_MAX_PROXIED_CHUNKS_PER_PART, DEFAULT_MULTIPART_CHUNKS_PER_PART,
@@ -236,7 +236,6 @@ impl Config {
         require_identities: bool,
         target_store: Option<&StoreName>,
     ) -> Result<()> {
-        self.embeddings.validate()?;
         if self.server.db_max_connections == 0 || self.server.db_file_pool_connections == 0 {
             bail!("database pool sizes must be >= 1");
         }

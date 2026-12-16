@@ -72,6 +72,8 @@ enum Command {
     Check(DatabaseUrlArg),
     /// Show or set the search languages (must run as DB owner `context`; `--set` reindexes every item)
     SearchLanguages(SearchLanguagesArgs),
+    /// Show or change user and circle enrollment for hosted embeddings (database owner only)
+    Embeddings(lifecontext::EmbeddingsArgs),
     /// Manage SQL user accounts, identities, invites, merges, and session revocations (must run as `context`)
     Users(UsersArgs),
     /// Inspect and transfer circle/item ownership and locate orphaned resources (must run as `context`)
@@ -465,6 +467,14 @@ async fn main() -> Result<()> {
             pool.close().await;
             res
         }
+        Command::Embeddings(args) => {
+            let url =
+                lifecontext::resolve_owner_database_url(args.database.database_url.as_deref())?;
+            let pool = lifecontext::connect(&url).await?;
+            let res = lifecontext::cmd_embeddings(&pool, &args).await;
+            pool.close().await;
+            res
+        }
         Command::SearchLanguages(args) => {
             let url = lifecontext::resolve_owner_database_url(args.database_url.as_deref())?;
             let pool = lifecontext::connect(&url).await?;
@@ -557,7 +567,11 @@ async fn cmd_serve() -> Result<()> {
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let embeddings_handle = tokio::spawn(lifecontext_store::embeddings::run_indexer(
-        config.embeddings.clone(),
+        config
+            .secrets
+            .embedding_backend
+            .clone()
+            .filter(|_| config.embeddings.mode != lifecontext::config::EmbeddingMode::Off),
         pools.clone(),
         shutdown_rx.clone(),
     ));
@@ -1578,6 +1592,7 @@ fn load_bind_addr_from_config() -> Option<SocketAddr> {
         introspection_client_secret_path: None,
         sources_key: None,
         sources_key_path: None,
+        embedding_backend: None,
         store_secrets: Default::default(),
     };
     Config::from_toml_and_secrets(&toml_str, secrets)

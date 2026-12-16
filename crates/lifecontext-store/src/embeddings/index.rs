@@ -1,15 +1,16 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
-use lifecontext_core::config::{EmbeddingMode, EmbeddingsConfig};
+use lifecontext_core::config::EmbeddingBackend;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::AppError;
 use lifecontext_core::validated::{AuthScope, EffectiveScopes, UserId};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use super::INDEX_KEY;
-use super::provider::{BATCH_SIZE, encode};
+use super::provider::{BATCH_SIZE, EmbeddingProvider};
+use super::vector::Embedding;
 
 const WINDOW: usize = 1600;
 const OVERLAP: usize = 160;
@@ -48,13 +49,14 @@ async fn next_item(
     pools: &DbPools,
     ctx: &TxContext,
     after: Option<Uuid>,
+    model_key: String,
 ) -> Result<Option<Candidate>, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 sqlx::query_as::<_, Candidate>(
                     "SELECT i.id, i.version, i.title, i.body FROM context.items i
-                     WHERE i.space = context.acting_user() AND i.archived_at IS NULL
+                     WHERE context.embedding_access(i.space) >= 2
                        AND context.my_item_access(i.id) >= 2
                        AND NOT ('no-embed' = ANY(i.tags))
                        AND to_regtype('public.vector') IS NOT NULL
@@ -62,7 +64,7 @@ async fn next_item(
                                        WHERE e.item_id = i.id AND e.model = $1)
                      ORDER BY (i.id > $2::uuid) DESC, i.id LIMIT 1",
                 )
-                .bind(INDEX_KEY)
+                .bind(&model_key)
                 .bind(after)
                 .fetch_optional(&mut **tx)
                 .await
@@ -78,7 +80,8 @@ async fn publish(
     id: Uuid,
     version: i32,
     parts: Vec<Chunk>,
-    vectors: Vec<Vec<f32>>,
+    vectors: Vec<Embedding>,
+    model_key: String,
 ) -> Result<(), AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
@@ -87,7 +90,7 @@ async fn publish(
                 // while HTTP is in flight. Never attach work to a new version.
                 let current = sqlx::query_scalar::<_, Uuid>(
                     "SELECT id FROM context.items WHERE id = $1 AND version = $2
-                 AND space = context.acting_user() AND archived_at IS NULL
+                 AND context.embedding_access(space) >= 2
                  AND NOT ('no-embed' = ANY(tags)) FOR UPDATE",
                 )
                 .bind(id)
@@ -103,7 +106,7 @@ async fn publish(
                                 WHERE item_id = $1 AND model = $2)",
                 )
                 .bind(id)
-                .bind(INDEX_KEY)
+                .bind(&model_key)
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -117,11 +120,11 @@ async fn publish(
                      VALUES ($1, $2, $3, $4, $5, $6)",
                     )
                     .bind(id)
-                    .bind(INDEX_KEY)
+                    .bind(&model_key)
                     .bind(n as i32)
                     .bind(part.start)
                     .bind(part.end)
-                    .bind(vector)
+                    .bind(vector.as_slice())
                     .execute(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -133,7 +136,7 @@ async fn publish(
 }
 
 async fn index_one(
-    cfg: &EmbeddingsConfig,
+    provider: &impl EmbeddingProvider,
     pools: &DbPools,
     user: UserId,
     cursor: &mut Option<Uuid>,
@@ -146,7 +149,10 @@ async fn index_one(
         None,
         pools.default_statement_timeout_ms(),
     );
-    let Some((id, version, title, body)) = next_item(pools, &ctx, *cursor).await? else {
+    let model_key = provider.model_key();
+    let Some((id, version, title, body)) =
+        next_item(pools, &ctx, *cursor, model_key.clone()).await?
+    else {
         return Ok(false);
     };
     *cursor = Some(id);
@@ -154,38 +160,54 @@ async fn index_one(
     let mut vectors = Vec::with_capacity(parts.len());
     for batch in parts.chunks(BATCH_SIZE) {
         let texts: Vec<_> = batch.iter().map(|p| p.input.as_str()).collect();
-        vectors.extend(encode(cfg, &texts, Duration::from_secs(15)).await?);
+        vectors.extend(provider.encode(&texts, Duration::from_secs(15)).await?);
     }
     ensure!(parts.len() == vectors.len(), "incomplete passage set");
-    publish(pools, &ctx, id, version, parts, vectors).await?;
+    publish(pools, &ctx, id, version, parts, vectors, model_key).await?;
     Ok(true)
 }
 
 /// One article at a time per enrolled user. No HTTP while a transaction is open.
 pub async fn run_indexer(
-    cfg: EmbeddingsConfig,
+    credentials: Option<EmbeddingBackend>,
     pools: DbPools,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    if cfg.mode == EmbeddingMode::Off {
+    let Some(provider) = credentials else {
         return;
-    }
-    let mut cursors = vec![None; cfg.user_ids.len()];
+    };
+    let mut cursors = HashMap::new();
     loop {
         let mut busy = false;
         let mut failed = false;
-        for (&user, cursor) in cfg.user_ids.iter().zip(&mut cursors) {
+        // Refresh users on each pass. The worker reads articles only through
+        // with_user_tx, where enrollment and item permissions are checked live.
+        let users = match pools.list_enabled_users().await {
+            Ok(users) => users,
+            Err(_) => {
+                failed = true;
+                tracing::warn!("embedding worker could not list users");
+                Vec::new()
+            }
+        };
+        let mut current = HashMap::with_capacity(users.len());
+        for entry in users {
+            let user = entry.user_id;
+            let cursor = current
+                .entry(user)
+                .or_insert_with(|| cursors.remove(&user).flatten());
             tokio::select! {
                 _ = shutdown.changed() => return,
-                result = index_one(&cfg, &pools, user, cursor) => match result {
+                result = index_one(&provider, &pools, user, cursor) => match result {
                     Ok(did_work) => busy |= did_work,
                     Err(_) => {
                         failed = true;
-                        tracing::warn!("embedding indexer could not process a personal space, retrying later");
+                        tracing::warn!("embedding indexer could not process an article, retrying later");
                     }
                 }
             }
         }
+        cursors = current;
         let wait = if failed {
             60
         } else if busy {

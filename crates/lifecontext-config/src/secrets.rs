@@ -11,6 +11,7 @@ use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthConfig, ClientAuthMethod};
+use crate::embeddings::EmbeddingBackend;
 use crate::files::MAX_IDENTITIES_BYTES;
 
 /// S3 credentials loaded strictly from environment variables or `*_FILE` paths for a single store.
@@ -64,6 +65,7 @@ impl fmt::Debug for StoreSecrets {
 /// Runtime secrets loaded strictly from environment variables or `*_FILE` paths (never in TOML).
 #[derive(Clone)]
 pub struct RuntimeSecrets {
+    pub embedding_backend: Option<EmbeddingBackend>,
     pub db_url: SecretString,
     /// Per-provider confidential OIDC client secrets keyed by `OidcProviderId` string.
     pub oidc_client_secrets: HashMap<String, SecretString>,
@@ -133,6 +135,7 @@ impl RuntimeSecrets {
             introspection_client_secret_path: None,
             sources_key: None,
             sources_key_path: None,
+            embedding_backend: None,
             store_secrets: HashMap::new(),
         }
     }
@@ -283,6 +286,7 @@ where
         resolve_all_store_secrets(s3_stores, encrypted_stores, &lookup_var, &read_file)?;
 
     Ok(RuntimeSecrets {
+        embedding_backend: EmbeddingBackend::load(&lookup_var)?,
         db_url: SecretString::from(normalized_db_url),
         oidc_client_secrets,
         oidc_client_secret_paths,

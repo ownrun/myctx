@@ -54,25 +54,57 @@ Imported and older articles remain searchable by their existing text. An assista
 
 ### Optional semantic search
 
-Leave `[embeddings]` out to keep searches local. The migration works on stock PostgreSQL. Enabling this feature sends personal article titles and body passages to [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/bge-m3/) for encoding, including **existing articles and imports**. Only enroll consenting users. The server reads neither vault secrets nor attachments for this job. A secret typed into an article or query is ordinary text and would be sent. See [how Cloudflare handles inference data](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
+Omit `[embeddings]` to keep search local. The migration works on stock PostgreSQL and enrolls nobody. When enabled, the configured encoder receives article titles and passages, including **existing articles, imports and archived items** in enrolled spaces. Eligible query text goes to the same encoder. Only enroll consenting users and approved circles. The worker never reads vault secrets or attachments. Secrets typed into articles or queries are ordinary text.
 
-1. Before enabling, tag excluded personal articles `no-embed`. This excludes those articles from indexing, but cannot protect search text. The only way to keep all queries local is to leave the user unenrolled.
-2. Install pgvector on the PostgreSQL host. As a database administrator in the target database, run `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;`. The migrations store derived vectors as arrays so backups and ordinary keyword searches remain usable without the extension.
-3. Supply an account-scoped Workers AI token in a service-readable file with owner-only permissions. Replace the example values below with the actual account ID, token path and immutable user IDs. Restart the service.
+Before enrollment, tag excluded articles `no-embed`. The tag does not protect query text. Leave a user unenrolled to keep all of their queries local. Install pgvector on the database host and run `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;` in the target database as an administrator.
+
+Set the search strategy in config.toml.
 
 ```toml
 [embeddings]
 mode = "fallback"
-account_id = "0123456789abcdef0123456789abcdef"
-token_file = "/run/secrets/lifecontext-workers-ai"
-user_ids = ["01900000-0000-7000-8000-000000000001"]
 ```
 
-In `fallback` mode an eligible plain text query goes to the encoder only when lexical search has no results. In `hybrid` mode both searches run and the server combines the rankings. Both modes require an eligible indexed item. Searches across all spaces can send the query, but only the enrolled user's personal space contributes semantic matches. Explicit searches of other spaces, quotes, exclusions, OR queries, archive or expiration searches, source filters and non-relevance sorts stay lexical. MCP and Console apply the same rules. Timeouts and provider errors leave keyword search available.
+In `fallback` mode only queries with zero lexical results go to the encoder. In `hybrid` mode the server combines both rankings. Both require at least one eligible indexed passage within the search filters. Quotes, exclusions, OR queries, expiration searches, source filters and non-relevance sorts stay lexical. MCP and Console include archived results only on explicit request. Timeouts and provider errors leave keyword search available.
 
-The [background worker](../crates/lifecontext-store/src/embeddings/index.rs) indexes missing articles in overlapping passages, repeating the title for context. PostgreSQL holds each vector under the item ID, model key and passage number. [Ranking](../crates/lifecontext-store/src/embeddings/mod.rs) uses the best passage per item and exact cosine distance under row security. Edits to the title or body, moves, archiving and opt-out invalidate cached vectors. An in-flight request cannot be recalled. New passages become searchable after the full article finishes indexing.
+#### Choose one provider
 
-Set `mode = "off"` or remove a user ID and restart to stop processing. Existing vectors remain in the database and backups. To purge one user's cache, stop processing for that user first. Run the following as the database owner with the psql variable `space` set to their current personal space.
+Set one group of environment variables for the service and its doctor command. Token files must be readable by the service account with owner-only permissions.
+
+For [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/bge-m3/), use an account-scoped Workers AI token. Review [Cloudflare inference data handling](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
+
+```sh
+LIFECONTEXT_CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef
+LIFECONTEXT_WORKERS_AI_TOKEN_FILE=/run/secrets/lifecontext-workers-ai
+```
+
+For a self-hosted OpenAI-compatible endpoint, supply the full inference URL, the model served there and its output width. The token file is optional. Use HTTPS except on loopback. The endpoint must accept a batch of input strings and return indexed float vectors. The dimensions setting validates the response.
+
+```sh
+LIFECONTEXT_EMBEDDING_URL=http://127.0.0.1:8080/v1/embeddings
+LIFECONTEXT_EMBEDDING_MODEL=local-multilingual-v1
+LIFECONTEXT_EMBEDDING_DIMENSIONS=384
+# LIFECONTEXT_EMBEDDING_TOKEN_FILE=/run/secrets/local-encoder
+```
+
+Restart after changing the mode or provider. Switching providers sends enrolled content to the new destination for reindexing. Confirm approval first. The endpoint, model name and dimensions identify a compatible model's cache. Change the model name when replacing its weights or preprocessing. Old vectors remain stored separately.
+
+#### Manage enrollment
+
+On upgrade from the personal-only version, move the account and token path to the environment, remove `user_ids`, `account_id` and `token_file` from TOML, then re-enroll authorized spaces as the database owner. Existing Cloudflare vectors are reused. Review archive coverage before enabling.
+
+```sh
+lifecontext embeddings
+lifecontext embeddings enable --user alice
+lifecontext embeddings enable --circle family
+lifecontext embeddings disable --user alice
+```
+
+Where everyone has authorized processing, `lifecontext embeddings enable --all` enrolls current enabled users and active circles in one transaction. New accounts and circles require enrollment. Changes apply without a restart. Use `lifecontext embeddings disable --all` to withdraw all enrollments.
+
+An enrolled writer must have write access to both a circle and its article to populate the shared cache. Enrolled readers need live access to both to retrieve it. Direct grants on personal articles do not expose another user's vectors. Removing one user leaves shared processing available through other enrolled writers.
+
+The [worker](../crates/lifecontext-store/src/embeddings/index.rs) encodes overlapping passages and repeats the title for context. [Ranking](../crates/lifecontext-store/src/embeddings/mod.rs) uses the best passage per article and exact cosine distance under row security. Title and body edits, moves, archive changes and opt-out invalidate cached vectors. An in-flight request cannot be recalled. Disabling processing leaves existing vectors in the database and backups. To purge a space, disable enrollment first and run the following as the database owner with the psql variable `space` set to its personal space or circle name.
 
 ```sql
 DELETE FROM context.item_embeddings e USING context.items i

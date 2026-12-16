@@ -370,18 +370,18 @@ pub async fn get_api_content_items(
     let tx_ctx = ui_ro_tx(&state, session.user_id);
 
     let embedding = if params.expiring_days.is_none()
-        && !params.include_archived
         && params.origin.is_none()
         && params.source_prefix.is_none()
         && params.sort.unwrap_or(SortOrder::Relevance) == SortOrder::Relevance
     {
         lifecontext_store::embeddings::prepare_query(
-            &state.config.embeddings,
+            &state.config,
             &state.pools,
             &tx_ctx,
             params.query.as_deref(),
             params.space.as_deref(),
             Some(&params.tags),
+            params.include_archived,
         )
         .await
     } else {
