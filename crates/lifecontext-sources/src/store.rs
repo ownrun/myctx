@@ -770,16 +770,6 @@ pub async fn list_all_enabled_sources(
     Ok(collect_valid_source_rows(rows))
 }
 
-pub async fn count_user_sources(pool: &PgPool, owner_user_id: UserId) -> Result<i64, AppError> {
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM ingest.sources WHERE owner_user_id = $1")
-            .bind(owner_user_id.as_uuid())
-            .fetch_one(pool)
-            .await
-            .map_err(AppError::from_sqlx)?;
-    Ok(count)
-}
-
 macro_rules! source_returning_cols {
     () => {
         "id, owner_user_id, aad_owner, name, kind, config, \
@@ -1538,18 +1528,6 @@ const DISMISS_TRIAGE_SQL: &str =
 const UNDISMISS_TRIAGE_SQL: &str = "DELETE FROM ingest.email_triage
          WHERE owner_user_id = $1 AND source_id = $2 AND external_key = $3";
 
-/// Idempotently mark an email as `dismissed` in `ingest.email_triage` (`ON CONFLICT DO NOTHING`,
-/// requiring only `INSERT` privilege - zero `UPDATE`).
-pub async fn dismiss_email(
-    pool: &PgPool,
-    owner_user_id: UserId,
-    source_id: Uuid,
-    external_key: &str,
-) -> Result<(), AppError> {
-    validate_email_external_key(source_id, external_key)?;
-    dismiss_triage_key(pool, owner_user_id, source_id, external_key).await
-}
-
 /// Idempotently mark any supported feed item (`email:` or `paperless:`) as `dismissed` in `ingest.email_triage`.
 pub async fn dismiss_triage_key(
     pool: &PgPool,
@@ -1624,17 +1602,6 @@ pub async fn dismiss_triage_key_with_audit(
 
     tx.commit().await.map_err(AppError::from_sqlx)?;
     Ok(())
-}
-
-/// Remove a dismissed email triage entry from `ingest.email_triage` (idempotent; returns whether a row was deleted).
-pub async fn undismiss_email(
-    pool: &PgPool,
-    owner_user_id: UserId,
-    source_id: Uuid,
-    external_key: &str,
-) -> Result<bool, AppError> {
-    validate_email_external_key(source_id, external_key)?;
-    undismiss_triage_key(pool, owner_user_id, source_id, external_key).await
 }
 
 /// Remove any supported dismissed triage entry (`email:` or `paperless:`) from `ingest.email_triage`.

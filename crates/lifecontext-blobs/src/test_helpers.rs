@@ -3,8 +3,6 @@ use std::path::{Path, PathBuf};
 
 use age::secrecy::ExposeSecret as _;
 use anyhow::Result;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use lifecontext_config::{
     DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
@@ -76,20 +74,6 @@ impl Drop for TestTempDir {
             let _ = std::fs::remove_dir_all(&self.path);
         }
     }
-}
-
-/// Deterministic PKCS#8 v1 Ed25519 private key PEM for unit and integration tests.
-pub fn test_ed25519_pem() -> String {
-    let mut der = [0u8; 48];
-    der[..16].copy_from_slice(&[
-        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
-        0x20,
-    ]);
-    der[16..].copy_from_slice(&[7u8; 32]);
-    format!(
-        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-        BASE64_STANDARD.encode(der)
-    )
 }
 
 /// Construct inline test [`S3Credentials`].

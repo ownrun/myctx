@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
 use lifecontext_core::config::parse_32_byte_key;
-use lifecontext_core::{
+use lifecontext_core::validated::{
     CircleName, DisplayName, InviteTtlHours, OidcIssuer, OidcSubject, UserId, Username,
 };
 use lifecontext_sources::{
@@ -529,95 +529,42 @@ fn load_optional_sources_cipher_from_env() -> Result<Option<SourceCipher>> {
     Ok(None)
 }
 
-async fn resolve_user_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+/// Resolve a `<uuid|username>` CLI argument to a `context.users` row (optionally `FOR UPDATE`).
+async fn resolve_user<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     raw: &str,
     for_update: bool,
 ) -> Result<ResolvedUser> {
     let trimmed = raw.trim();
+    macro_rules! select_user {
+        ($filter:literal) => {
+            concat!(
+                "SELECT id, username, display_name, enabled, merged_into_user_id
+                 FROM context.users
+                 WHERE ",
+                $filter
+            )
+        };
+    }
+    let (by_id_sql, by_username_sql) = if for_update {
+        (
+            select_user!("id = $1 FOR UPDATE"),
+            select_user!("username = $1 FOR UPDATE"),
+        )
+    } else {
+        (select_user!("id = $1"), select_user!("username = $1"))
+    };
     let row = if let Ok(uid) = UserId::parse(trimmed) {
-        if for_update {
-            sqlx::query(
-                "SELECT id, username, display_name, enabled, merged_into_user_id
-                 FROM context.users
-                 WHERE id = $1
-                 FOR UPDATE",
-            )
+        sqlx::query(by_id_sql)
             .bind(uid.as_uuid())
-            .fetch_optional(&mut **tx)
+            .fetch_optional(executor)
             .await?
-        } else {
-            sqlx::query(
-                "SELECT id, username, display_name, enabled, merged_into_user_id
-                 FROM context.users
-                 WHERE id = $1",
-            )
-            .bind(uid.as_uuid())
-            .fetch_optional(&mut **tx)
-            .await?
-        }
     } else {
         let uname = validate_username(trimmed)?;
-        if for_update {
-            sqlx::query(
-                "SELECT id, username, display_name, enabled, merged_into_user_id
-                 FROM context.users
-                 WHERE username = $1
-                 FOR UPDATE",
-            )
+        sqlx::query(by_username_sql)
             .bind(&uname)
-            .fetch_optional(&mut **tx)
+            .fetch_optional(executor)
             .await?
-        } else {
-            sqlx::query(
-                "SELECT id, username, display_name, enabled, merged_into_user_id
-                 FROM context.users
-                 WHERE username = $1",
-            )
-            .bind(&uname)
-            .fetch_optional(&mut **tx)
-            .await?
-        }
-    };
-
-    let Some(row) = row else {
-        bail!("user {trimmed:?} not found");
-    };
-    let id = UserId::from_non_nil(row.get::<Uuid, _>("id"))?;
-    let merged_into_user_id = row
-        .get::<Option<Uuid>, _>("merged_into_user_id")
-        .map(UserId::from_non_nil)
-        .transpose()?;
-    Ok(ResolvedUser {
-        id,
-        username: row.get("username"),
-        display_name: row.get("display_name"),
-        enabled: row.get("enabled"),
-        merged_into_user_id,
-    })
-}
-
-async fn resolve_user_pool(pool: &PgPool, raw: &str) -> Result<ResolvedUser> {
-    let trimmed = raw.trim();
-    let row = if let Ok(uid) = UserId::parse(trimmed) {
-        sqlx::query(
-            "SELECT id, username, display_name, enabled, merged_into_user_id
-             FROM context.users
-             WHERE id = $1",
-        )
-        .bind(uid.as_uuid())
-        .fetch_optional(pool)
-        .await?
-    } else {
-        let uname = validate_username(trimmed)?;
-        sqlx::query(
-            "SELECT id, username, display_name, enabled, merged_into_user_id
-             FROM context.users
-             WHERE username = $1",
-        )
-        .bind(&uname)
-        .fetch_optional(pool)
-        .await?
     };
 
     let Some(row) = row else {
@@ -1223,7 +1170,7 @@ pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
         .execute(&mut *tx)
         .await?;
 
-    let target = resolve_user_in_tx(&mut tx, &args.user, true).await?;
+    let target = resolve_user(&mut *tx, &args.user, true).await?;
     if let Some(merged_into) = target.merged_into_user_id {
         bail!(
             "cannot update retired user {:?} (merged into {merged_into})",
@@ -1265,7 +1212,7 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
         .execute(&mut *tx)
         .await?;
 
-    let target = resolve_user_in_tx(&mut tx, raw_user, true).await?;
+    let target = resolve_user(&mut *tx, raw_user, true).await?;
 
     sqlx::query(
         "UPDATE context.users
@@ -1359,7 +1306,7 @@ pub async fn enable_user(pool: &PgPool, raw_user: &str) -> Result<()> {
         .execute(&mut *tx)
         .await?;
 
-    let target = resolve_user_in_tx(&mut tx, raw_user, true).await?;
+    let target = resolve_user(&mut *tx, raw_user, true).await?;
     if let Some(merged_into) = target.merged_into_user_id {
         bail!(
             "cannot re-enable retired user {:?}: account was merged into {merged_into}",
@@ -1392,7 +1339,7 @@ pub async fn revoke_user_sessions(
         .await?;
 
     let outcome = if let Some(raw) = target_user {
-        let user = resolve_user_in_tx(&mut tx, raw, true).await?;
+        let user = resolve_user(&mut *tx, raw, true).await?;
         sqlx::query(
             "UPDATE context.users
              SET tokens_valid_after = GREATEST(
@@ -1500,7 +1447,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
         .execute(&mut *tx)
         .await?;
 
-    let target = resolve_user_in_tx(&mut tx, &args.user, false).await?;
+    let target = resolve_user(&mut *tx, &args.user, false).await?;
     if !target.enabled {
         bail!(
             "cannot create invite for disabled user {:?}",
@@ -1618,7 +1565,7 @@ pub async fn list_user_identities(
     raw_user: &str,
 ) -> Result<(UserId, String, Vec<UserIdentityListItem>)> {
     let _ = assert_owner_role(pool).await?;
-    let target = resolve_user_pool(pool, raw_user).await?;
+    let target = resolve_user(pool, raw_user, false).await?;
     let rows = sqlx::query(
         "SELECT issuer, subject, email, email_verified, tokens_valid_after, created_at, last_login_at
          FROM mcp.user_identities
@@ -1665,7 +1612,7 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
         .execute(&mut *tx)
         .await?;
 
-    let target = resolve_user_in_tx(&mut tx, &args.user, true).await?;
+    let target = resolve_user(&mut *tx, &args.user, true).await?;
     if !target.enabled {
         bail!(
             "cannot link identity to disabled user {:?}",
@@ -1758,7 +1705,7 @@ pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Resu
         .execute(&mut *tx)
         .await?;
 
-    let target = resolve_user_in_tx(&mut tx, &args.user, true).await?;
+    let target = resolve_user(&mut *tx, &args.user, true).await?;
 
     let deleted = sqlx::query(
         "DELETE FROM mcp.user_identities
@@ -1880,8 +1827,8 @@ pub async fn merge_users(
         .execute(&mut *tx)
         .await?;
 
-    let src_pre = resolve_user_in_tx(&mut tx, &args.from, false).await?;
-    let dst_pre = resolve_user_in_tx(&mut tx, &args.into, false).await?;
+    let src_pre = resolve_user(&mut *tx, &args.from, false).await?;
+    let dst_pre = resolve_user(&mut *tx, &args.into, false).await?;
     if src_pre.id == dst_pre.id {
         bail!(
             "--from and --into refer to the same user ({})",
@@ -2584,7 +2531,7 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
 
 pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<OwnershipInspectReport> {
     let _ = assert_owner_role(pool).await?;
-    let user = resolve_user_pool(pool, raw_user).await?;
+    let user = resolve_user(pool, raw_user, false).await?;
     let (_, _, identities) = list_user_identities(pool, &user.id.to_string()).await?;
 
     let personal_items = sqlx::query(
@@ -2677,7 +2624,7 @@ pub async fn ownership_transfer_circle(
         Some(true) => {}
     }
 
-    let target = resolve_user_in_tx(&mut tx, &args.to, true).await?;
+    let target = resolve_user(&mut *tx, &args.to, true).await?;
     if !target.enabled {
         bail!(
             "cannot transfer ownership to disabled user {:?}",
@@ -2771,7 +2718,7 @@ pub async fn ownership_transfer_item(
         bail!("item {} is archived", args.item_id);
     }
 
-    let target = resolve_user_in_tx(&mut tx, &args.to, true).await?;
+    let target = resolve_user(&mut *tx, &args.to, true).await?;
     if !target.enabled {
         bail!(
             "cannot transfer ownership to disabled user {:?}",

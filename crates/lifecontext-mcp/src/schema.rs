@@ -8,7 +8,6 @@ pub use lifecontext_core::types::MAX_QUERY_CHARS;
 use lifecontext_core::validated::{
     ExternalKey, ImapFolder, LinkRelation, MAX_EXTERNAL_KEY_CHARS as CORE_MAX_EXTERNAL_KEY_CHARS,
     MAX_LINK_RELATION_CHARS as CORE_MAX_LINK_RELATION_CHARS,
-    MAX_MCP_AUDIT_REASON_CHARS as CORE_MAX_MCP_AUDIT_REASON_CHARS,
     MAX_SHORT_DESCRIPTION_CHARS as CORE_MAX_SHORT_DESCRIPTION_CHARS,
     MAX_TAG_CHARS as CORE_MAX_TAG_CHARS,
     MAX_UPLOAD_FILENAME_CHARS as CORE_MAX_UPLOAD_FILENAME_CHARS, McpAuditReason, SpaceName, Tag,
@@ -20,7 +19,6 @@ use uuid::Uuid;
 
 pub const MAX_TITLE_CHARS: usize = 300;
 pub const MAX_BODY_CHARS: usize = 250_000;
-pub const MAX_REASON_CHARS: usize = CORE_MAX_MCP_AUDIT_REASON_CHARS;
 pub const MAX_DESCRIPTION_CHARS: usize = CORE_MAX_SHORT_DESCRIPTION_CHARS;
 pub const MAX_EXTERNAL_KEY_CHARS: usize = CORE_MAX_EXTERNAL_KEY_CHARS;
 pub const MAX_TAGS_COUNT: usize = 50;
@@ -1668,7 +1666,12 @@ mod tests {
     fn reason_and_external_key_validation() -> anyhow::Result<()> {
         assert_eq!(validate_reason("  updated hotel  ")?, "updated hotel");
         assert!(validate_reason("   ").is_err());
-        assert!(validate_reason(&"x".repeat(MAX_REASON_CHARS + 1)).is_err());
+        assert!(
+            validate_reason(
+                &"x".repeat(lifecontext_core::validated::MAX_MCP_AUDIT_REASON_CHARS + 1)
+            )
+            .is_err()
+        );
 
         assert_eq!(validate_external_key(" google_doc:123 ")?, "google_doc:123");
         assert!(validate_external_key(" ").is_err());

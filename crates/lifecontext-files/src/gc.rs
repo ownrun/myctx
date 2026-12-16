@@ -3,6 +3,10 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
+use lifecontext_blobs::blob_store::{BlobStoreAdmin, LocalFsBlobStore};
+use lifecontext_blobs::local_encrypted_store::{LocalEncryptedAdminStore, TmpSweepStats};
+use lifecontext_blobs::s3_store::S3AdminStore;
+use lifecontext_blobs::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
 use lifecontext_core::config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use lifecontext_core::types::BlobRef;
 use lifecontext_core::validated::{BlobId, StoreId, StoreName};
@@ -10,11 +14,6 @@ use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Postgres, Row as _, Transaction};
 use uuid::Uuid;
-
-use crate::blob_store::{BlobStoreAdmin, LocalFsBlobStore};
-use crate::local_encrypted_store::{LocalEncryptedAdminStore, TmpSweepStats};
-use crate::s3_store::S3AdminStore;
-use crate::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
 
 /// Minimum age before an unreferenced orphan blob is eligible for deletion (RFC 0001 Sec 3.2, RFC 0006 Sec 7.4).
 pub const GC_GRACE_PERIOD: Duration = Duration::from_secs(24 * 3600);
@@ -774,6 +773,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use age::secrecy::ExposeSecret as _;
+    use lifecontext_blobs::BlobStore;
+    use lifecontext_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
+    use lifecontext_blobs::mock_s3::MockS3Server;
+    use lifecontext_blobs::s3_store::S3BlobStore;
     use lifecontext_core::config::{
         DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
@@ -790,10 +793,6 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::BlobStore;
-    use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
-    use crate::mock_s3::MockS3Server;
-    use crate::s3_store::S3BlobStore;
 
     fn test_s3_store_cfg(
         endpoint: String,
@@ -1498,7 +1497,7 @@ required_scopes = ["context:read"]
                     blob_ref: invalid_ref.clone(),
                     key: "00/00/invalid".to_string(),
                     size_bytes: 200,
-                    modified_at: crate::safe_fs::invalid_timestamp_sentinel(),
+                    modified_at: lifecontext_blobs::safe_fs::invalid_timestamp_sentinel(),
                 },
                 BlobListEntry {
                     blob_ref: past_ref.clone(),
@@ -1535,7 +1534,7 @@ required_scopes = ["context:read"]
 
     #[tokio::test]
     async fn local_encrypted_admin_gc_sweep_and_lock_serialization() -> Result<()> {
-        let fx = crate::test_helpers::TestLocalEncFixture::open_new(
+        let fx = lifecontext_blobs::test_helpers::TestLocalEncFixture::open_new(
             "gc-lenc",
             "local_enc",
             RecipientPolicy::PqRequired,
@@ -1636,7 +1635,7 @@ required_scopes = ["context:read"]
         {
             use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
-            let fx = crate::test_helpers::TestLocalEncFixture::open_new(
+            let fx = lifecontext_blobs::test_helpers::TestLocalEncFixture::open_new(
                 "gc-tmp-fail",
                 "local_enc",
                 RecipientPolicy::PqRequired,

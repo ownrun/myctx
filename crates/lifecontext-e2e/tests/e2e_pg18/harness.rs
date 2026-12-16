@@ -11,15 +11,15 @@ use http::{StatusCode, header};
 use lifecontext::config::{
     Config, RuntimeSecrets, S3Credentials, StoreSecrets, normalize_database_url,
 };
+use lifecontext::console::SourcesState;
 use lifecontext::db::{DbPools, NewWebSession};
-use lifecontext::files::{
-    BlobStore, FilesState, InMemoryCapabilityStore, LocalFsBlobStore, encode_hex_lower,
-};
+use lifecontext::files::{FilesState, InMemoryCapabilityStore};
 use lifecontext::oauth::{OAuthState, generate_random_token, hash_token};
 use lifecontext::server::{ServerComponents, build_app};
-use lifecontext::sources::{SourceCipher, SourceDraftStore, SourceSyncEngine, SourcesState};
+use lifecontext::sources::{SourceCipher, SourceDraftStore, SourceSyncEngine};
 use lifecontext::types::CapabilityStore;
 use lifecontext::validated::{StoreId, StoreName, UserId};
+use lifecontext_blobs::{BlobStore, LocalFsBlobStore, encode_hex_lower};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
 use secrecy::SecretString;
@@ -34,18 +34,18 @@ use uuid::Uuid;
 
 use super::mocks::{MockImapTransport, MockPaperlessTransport, MockRauthy};
 
-pub(crate) const FULL_MCP_SCOPES: &str =
+pub const FULL_MCP_SCOPES: &str =
     "context:read context:write sharing:write vault:read vault:write sources:read sources:write";
-pub(crate) const NO_VAULT_MCP_SCOPES: &str =
+pub const NO_VAULT_MCP_SCOPES: &str =
     "context:read context:write sharing:write sources:read sources:write";
 
-pub(crate) const ROLES_SQL: &str = lifecontext::ROLES_SQL;
-pub(crate) const TEST_OIDC_ISSUER: &str = "https://id.ts.example.com/auth/v1";
-pub(crate) const TEST_PROXY_PW: &str = "lifecontext_mcp_e2e_pw";
+pub const ROLES_SQL: &str = lifecontext::ROLES_SQL;
+pub const TEST_OIDC_ISSUER: &str = "https://id.ts.example.com/auth/v1";
+pub const TEST_PROXY_PW: &str = "lifecontext_mcp_e2e_pw";
 
-pub(crate) static ROLE_BOOTSTRAP_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+pub static ROLE_BOOTSTRAP_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
-pub(crate) fn test_admin_url(test_name: &str) -> Option<String> {
+pub fn test_admin_url(test_name: &str) -> Option<String> {
     let Ok(admin_url) = std::env::var("LIFECONTEXT_TEST_ADMIN_URL") else {
         eprintln!(
             "SKIPPED {test_name}: set LIFECONTEXT_TEST_ADMIN_URL to run live PostgreSQL 18 tests."
@@ -59,7 +59,7 @@ pub(crate) fn test_admin_url(test_name: &str) -> Option<String> {
     Some(admin_url)
 }
 
-pub(crate) async fn run_e2e_test<F>(test_name: &str, run: F) -> Result<()>
+pub async fn run_e2e_test<F>(test_name: &str, run: F) -> Result<()>
 where
     F: AsyncFnOnce(&E2eEnv) -> Result<()>,
 {
@@ -75,7 +75,7 @@ where
     }
 }
 
-pub(crate) fn replace_db_and_creds(
+pub fn replace_db_and_creds(
     base_url: &str,
     user: Option<&str>,
     password: Option<&str>,
@@ -95,7 +95,7 @@ pub(crate) fn replace_db_and_creds(
     Ok(url.to_string())
 }
 
-pub(crate) async fn ensure_context_role(admin_pool: &PgPool) -> Result<()> {
+pub async fn ensure_context_role(admin_pool: &PgPool) -> Result<()> {
     let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
     let context_exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'context')")
@@ -109,7 +109,7 @@ pub(crate) async fn ensure_context_role(admin_pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn drop_ephemeral_db(admin_pool: &PgPool, db_name: &str) {
+pub async fn drop_ephemeral_db(admin_pool: &PgPool, db_name: &str) {
     let _ = sqlx::query(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
     )
@@ -124,7 +124,7 @@ pub(crate) async fn drop_ephemeral_db(admin_pool: &PgPool, db_name: &str) {
         .await;
 }
 
-pub(crate) fn build_multipart_body(
+pub fn build_multipart_body(
     boundary: &str,
     fields: &[(&str, &str)],
     file_part: Option<(&str, &str, &str, &[u8])>,
@@ -154,7 +154,7 @@ pub(crate) fn build_multipart_body(
     body
 }
 
-pub(crate) fn header_str<'a>(resp: &'a Response, name: &header::HeaderName) -> Result<&'a str> {
+pub fn header_str<'a>(resp: &'a Response, name: &header::HeaderName) -> Result<&'a str> {
     resp.headers()
         .get(name)
         .with_context(|| format!("missing {name} header"))?
@@ -162,7 +162,7 @@ pub(crate) fn header_str<'a>(resp: &'a Response, name: &header::HeaderName) -> R
         .with_context(|| format!("non-ASCII {name} header"))
 }
 
-pub(crate) fn assert_no_store_headers(resp: &Response) -> Result<()> {
+pub fn assert_no_store_headers(resp: &Response) -> Result<()> {
     assert_eq!(header_str(resp, &header::CACHE_CONTROL)?, "no-store");
     assert_eq!(
         header_str(resp, &header::X_CONTENT_TYPE_OPTIONS)?,
@@ -172,7 +172,7 @@ pub(crate) fn assert_no_store_headers(resp: &Response) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn extract_set_cookie_pair(resp: &Response, cookie_name: &str) -> Result<String> {
+pub fn extract_set_cookie_pair(resp: &Response, cookie_name: &str) -> Result<String> {
     let prefix = format!("{cookie_name}=");
     let raw = resp
         .headers()
@@ -188,15 +188,15 @@ pub(crate) fn extract_set_cookie_pair(resp: &Response, cookie_name: &str) -> Res
         .to_string())
 }
 
-pub(crate) fn extract_location_url(resp: &Response) -> Result<Url> {
+pub fn extract_location_url(resp: &Response) -> Result<Url> {
     Ok(Url::parse(header_str(resp, &header::LOCATION)?)?)
 }
 
-pub(crate) fn extract_query_params(url: &Url) -> HashMap<String, String> {
+pub fn extract_query_params(url: &Url) -> HashMap<String, String> {
     url.query_pairs().into_owned().collect()
 }
 
-pub(crate) fn extract_html_input_value(html: &str, field_name: &str) -> Result<String> {
+pub fn extract_html_input_value(html: &str, field_name: &str) -> Result<String> {
     let marker = format!(r#"name="{field_name}" value=""#);
     let start = html
         .find(&marker)
@@ -209,23 +209,23 @@ pub(crate) fn extract_html_input_value(html: &str, field_name: &str) -> Result<S
     Ok(html[start..end].to_string())
 }
 
-pub(crate) fn json_str<'a>(val: &'a Value, field: &str) -> Result<&'a str> {
+pub fn json_str<'a>(val: &'a Value, field: &str) -> Result<&'a str> {
     val[field]
         .as_str()
         .with_context(|| format!("missing string field `{field}` in {val}"))
 }
 
-pub(crate) fn json_uuid(val: &Value, field: &str) -> Result<Uuid> {
+pub fn json_uuid(val: &Value, field: &str) -> Result<Uuid> {
     Ok(Uuid::parse_str(json_str(val, field)?)?)
 }
 
-pub(crate) fn json_arr<'a>(val: &'a Value, field: &str) -> Result<&'a Vec<Value>> {
+pub fn json_arr<'a>(val: &'a Value, field: &str) -> Result<&'a Vec<Value>> {
     val[field]
         .as_array()
         .with_context(|| format!("missing array field `{field}` in {val}"))
 }
 
-pub(crate) fn count_disk_blobs(blob_dir: &Path) -> usize {
+pub fn count_disk_blobs(blob_dir: &Path) -> usize {
     fn walk(dir: &Path) -> usize {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return 0;
@@ -244,7 +244,7 @@ pub(crate) fn count_disk_blobs(blob_dir: &Path) -> usize {
     walk(&blob_dir.join("sha256"))
 }
 
-pub(crate) async fn begin_role_tx<'a>(
+pub async fn begin_role_tx<'a>(
     pool: &'a PgPool,
     role: &str,
     user_id: UserId,
@@ -265,7 +265,7 @@ pub(crate) async fn begin_role_tx<'a>(
 }
 
 /// Insert a real DB-backed Console web session in `mcp.web_sessions` and return `"lc_session=<raw>"`.
-pub(crate) async fn mint_web_cookie(
+pub async fn mint_web_cookie(
     pools: &DbPools,
     user_id: UserId,
     issuer: &str,
@@ -295,31 +295,31 @@ pub(crate) async fn mint_web_cookie(
     Ok(format!("lc_session={raw_tok}"))
 }
 
-pub(crate) struct E2eEnv {
-    pub(crate) admin_pool: PgPool,
-    pub(crate) ephemeral_admin_pool: PgPool,
-    pub(crate) db_name: String,
-    pub(crate) alice_id: UserId,
-    pub(crate) bob_id: UserId,
-    pub(crate) kid_id: UserId,
-    pub(crate) alice_role: String,
-    pub(crate) bob_role: String,
-    pub(crate) kid_role: String,
-    pub(crate) alice_space: String,
-    pub(crate) proxy_url: String,
-    pub(crate) context_url: String,
-    pub(crate) blob_dir: PathBuf,
-    pub(crate) base_url: String,
-    pub(crate) config: Arc<Config>,
-    pub(crate) pools: DbPools,
-    pub(crate) oauth: Arc<OAuthState>,
-    pub(crate) rauthy: MockRauthy,
-    pub(crate) server_task: tokio::task::JoinHandle<()>,
-    pub(crate) http: Client,
+pub struct E2eEnv {
+    pub admin_pool: PgPool,
+    pub ephemeral_admin_pool: PgPool,
+    pub db_name: String,
+    pub alice_id: UserId,
+    pub bob_id: UserId,
+    pub kid_id: UserId,
+    pub alice_role: String,
+    pub bob_role: String,
+    pub kid_role: String,
+    pub alice_space: String,
+    pub proxy_url: String,
+    pub context_url: String,
+    pub blob_dir: PathBuf,
+    pub base_url: String,
+    pub config: Arc<Config>,
+    pub pools: DbPools,
+    pub oauth: Arc<OAuthState>,
+    pub rauthy: MockRauthy,
+    pub server_task: tokio::task::JoinHandle<()>,
+    pub http: Client,
 }
 
 impl E2eEnv {
-    pub(crate) async fn setup(admin_url: &str) -> Result<Self> {
+    pub async fn setup(admin_url: &str) -> Result<Self> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -572,36 +572,32 @@ max_initial_messages = 25
         })
     }
 
-    pub(crate) fn url(&self, path: &str) -> String {
+    pub fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base_url)
     }
 
-    pub(crate) fn mint_jwt_with_scopes(&self, sub: &str, scope: &str) -> Result<String> {
+    pub fn mint_jwt_with_scopes(&self, sub: &str, scope: &str) -> Result<String> {
         let aud = format!("{}/mcp", self.base_url);
         self.rauthy.sign_access_token(&aud, sub, scope)
     }
 
-    pub(crate) fn alice_jwt(&self) -> Result<String> {
+    pub fn alice_jwt(&self) -> Result<String> {
         self.mint_jwt_with_scopes("rauthy-sub-alice", FULL_MCP_SCOPES)
     }
 
-    pub(crate) fn bob_jwt(&self) -> Result<String> {
+    pub fn bob_jwt(&self) -> Result<String> {
         self.mint_jwt_with_scopes("rauthy-sub-bob", FULL_MCP_SCOPES)
     }
 
-    pub(crate) fn kid_jwt(&self) -> Result<String> {
+    pub fn kid_jwt(&self) -> Result<String> {
         self.mint_jwt_with_scopes("rauthy-sub-kid", NO_VAULT_MCP_SCOPES)
     }
 
-    pub(crate) async fn web_cookie(&self, user_id: UserId, sub: &str) -> Result<String> {
+    pub async fn web_cookie(&self, user_id: UserId, sub: &str) -> Result<String> {
         mint_web_cookie(&self.pools, user_id, TEST_OIDC_ISSUER, sub).await
     }
 
-    pub(crate) fn web_client(
-        &self,
-        cookie: impl Into<String>,
-        csrf: impl Into<String>,
-    ) -> WebClient<'_> {
+    pub fn web_client(&self, cookie: impl Into<String>, csrf: impl Into<String>) -> WebClient<'_> {
         WebClient {
             env: self,
             cookie: cookie.into(),
@@ -609,11 +605,7 @@ max_initial_messages = 25
         }
     }
 
-    pub(crate) async fn web_session(
-        &self,
-        user_id: UserId,
-        sub: &str,
-    ) -> Result<(WebClient<'_>, Value)> {
+    pub async fn web_session(&self, user_id: UserId, sub: &str) -> Result<(WebClient<'_>, Value)> {
         let cookie = self.web_cookie(user_id, sub).await?;
         let resp = self
             .http
@@ -628,36 +620,33 @@ max_initial_messages = 25
         Ok((self.web_client(cookie, csrf), me))
     }
 
-    pub(crate) async fn alice_web(&self) -> Result<WebClient<'_>> {
+    pub async fn alice_web(&self) -> Result<WebClient<'_>> {
         Ok(self.web_session(self.alice_id, "rauthy-sub-alice").await?.0)
     }
 
-    pub(crate) async fn bob_web(&self) -> Result<WebClient<'_>> {
+    pub async fn bob_web(&self) -> Result<WebClient<'_>> {
         Ok(self.web_session(self.bob_id, "rauthy-sub-bob").await?.0)
     }
 
-    pub(crate) async fn kid_web(&self) -> Result<WebClient<'_>> {
+    pub async fn kid_web(&self) -> Result<WebClient<'_>> {
         Ok(self.web_session(self.kid_id, "rauthy-sub-kid").await?.0)
     }
 
-    pub(crate) async fn begin_vault_tx(
-        &self,
-        user_id: UserId,
-    ) -> Result<Transaction<'_, Postgres>> {
+    pub async fn begin_vault_tx(&self, user_id: UserId) -> Result<Transaction<'_, Postgres>> {
         begin_role_tx(&self.ephemeral_admin_pool, "lifecontext_vault", user_id).await
     }
 
-    pub(crate) async fn get(&self, path: &str) -> Result<Response> {
+    pub async fn get(&self, path: &str) -> Result<Response> {
         Ok(self.http.get(self.url(path)).send().await?)
     }
 
-    pub(crate) async fn get_json(&self, path: &str) -> Result<Value> {
+    pub async fn get_json(&self, path: &str) -> Result<Value> {
         let resp = self.get(path).await?;
         assert_eq!(resp.status(), StatusCode::OK, "GET {path} failed");
         Ok(resp.json().await?)
     }
 
-    pub(crate) async fn post_multipart(
+    pub async fn post_multipart(
         &self,
         url: &str,
         boundary: &str,
@@ -676,7 +665,7 @@ max_initial_messages = 25
             .await?)
     }
 
-    pub(crate) async fn sources_api(
+    pub async fn sources_api(
         &self,
         method: Method,
         path: &str,
@@ -702,7 +691,7 @@ max_initial_messages = 25
         Ok(req.send().await?)
     }
 
-    pub(crate) async fn mcp_raw(&self, jwt: &str, method: &str, params: Value) -> Result<Response> {
+    pub async fn mcp_raw(&self, jwt: &str, method: &str, params: Value) -> Result<Response> {
         Ok(self
             .http
             .post(self.url("/mcp"))
@@ -719,7 +708,7 @@ max_initial_messages = 25
             .await?)
     }
 
-    pub(crate) async fn mcp_call(&self, jwt: &str, method: &str, params: Value) -> Result<Value> {
+    pub async fn mcp_call(&self, jwt: &str, method: &str, params: Value) -> Result<Value> {
         let resp = self.mcp_raw(jwt, method, params).await?;
         let status = resp.status();
         let body = resp.text().await?;
@@ -732,7 +721,7 @@ max_initial_messages = 25
         Ok(parsed)
     }
 
-    pub(crate) async fn call_tool(
+    pub async fn call_tool(
         &self,
         jwt: &str,
         name: &str,
@@ -762,13 +751,13 @@ max_initial_messages = 25
         Ok((is_error, payload, result))
     }
 
-    pub(crate) async fn tool_ok(&self, jwt: &str, name: &str, arguments: Value) -> Result<Value> {
+    pub async fn tool_ok(&self, jwt: &str, name: &str, arguments: Value) -> Result<Value> {
         let (is_err, payload, _) = self.call_tool(jwt, name, arguments).await?;
         assert!(!is_err, "tool {name} failed unexpectedly: {payload}");
         Ok(payload)
     }
 
-    pub(crate) async fn tool_err(
+    pub async fn tool_err(
         &self,
         jwt: &str,
         name: &str,
@@ -787,7 +776,7 @@ max_initial_messages = 25
         Ok(payload)
     }
 
-    pub(crate) async fn download_raw(&self, jwt: &str, file_id: Uuid) -> Result<Response> {
+    pub async fn download_raw(&self, jwt: &str, file_id: Uuid) -> Result<Response> {
         let gf = self
             .tool_ok(jwt, "get_file", json!({ "file_id": file_id.to_string() }))
             .await?;
@@ -809,7 +798,7 @@ max_initial_messages = 25
             .await?)
     }
 
-    pub(crate) async fn teardown(self) {
+    pub async fn teardown(self) {
         self.server_task.abort();
         self.rauthy.task.abort();
         self.pools.close().await;
@@ -821,14 +810,14 @@ max_initial_messages = 25
 }
 
 #[derive(Clone)]
-pub(crate) struct WebClient<'a> {
-    pub(crate) env: &'a E2eEnv,
-    pub(crate) cookie: String,
-    pub(crate) csrf: String,
+pub struct WebClient<'a> {
+    pub env: &'a E2eEnv,
+    pub cookie: String,
+    pub csrf: String,
 }
 
 impl<'a> WebClient<'a> {
-    pub(crate) async fn get(&self, path: &str) -> Result<Response> {
+    pub async fn get(&self, path: &str) -> Result<Response> {
         Ok(self
             .env
             .http
@@ -838,29 +827,24 @@ impl<'a> WebClient<'a> {
             .await?)
     }
 
-    pub(crate) async fn get_status(&self, path: &str, expected: StatusCode) -> Result<Response> {
+    pub async fn get_status(&self, path: &str, expected: StatusCode) -> Result<Response> {
         let resp = self.get(path).await?;
         assert_eq!(resp.status(), expected, "unexpected status for GET {path}");
         Ok(resp)
     }
 
-    pub(crate) async fn get_json(&self, path: &str) -> Result<Value> {
+    pub async fn get_json(&self, path: &str) -> Result<Value> {
         let resp = self.get_status(path, StatusCode::OK).await?;
         Ok(resp.json().await?)
     }
 
-    pub(crate) async fn api(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> Result<Response> {
+    pub async fn api(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
         self.env
             .sources_api(method, path, Some(&self.cookie), Some(&self.csrf), body)
             .await
     }
 
-    pub(crate) async fn req_status(
+    pub async fn req_status(
         &self,
         method: Method,
         path: &str,
@@ -876,7 +860,7 @@ impl<'a> WebClient<'a> {
         Ok(resp)
     }
 
-    pub(crate) async fn req_json(
+    pub async fn req_json(
         &self,
         method: Method,
         path: &str,
@@ -887,26 +871,16 @@ impl<'a> WebClient<'a> {
         Ok(resp.json().await?)
     }
 
-    pub(crate) async fn post_json(
-        &self,
-        path: &str,
-        body: Value,
-        expected: StatusCode,
-    ) -> Result<Value> {
+    pub async fn post_json(&self, path: &str, body: Value, expected: StatusCode) -> Result<Value> {
         self.req_json(Method::POST, path, Some(body), expected)
             .await
     }
 
-    pub(crate) async fn put_json(
-        &self,
-        path: &str,
-        body: Value,
-        expected: StatusCode,
-    ) -> Result<Value> {
+    pub async fn put_json(&self, path: &str, body: Value, expected: StatusCode) -> Result<Value> {
         self.req_json(Method::PUT, path, Some(body), expected).await
     }
 
-    pub(crate) async fn delete_json(
+    pub async fn delete_json(
         &self,
         path: &str,
         body: Option<Value>,
@@ -915,7 +889,7 @@ impl<'a> WebClient<'a> {
         self.req_json(Method::DELETE, path, body, expected).await
     }
 
-    pub(crate) async fn post_status(
+    pub async fn post_status(
         &self,
         path: &str,
         body: Value,
@@ -925,7 +899,7 @@ impl<'a> WebClient<'a> {
             .await
     }
 
-    pub(crate) async fn put_status(
+    pub async fn put_status(
         &self,
         path: &str,
         body: Value,
@@ -935,7 +909,7 @@ impl<'a> WebClient<'a> {
             .await
     }
 
-    pub(crate) async fn expect_err(
+    pub async fn expect_err(
         &self,
         method: Method,
         path: &str,
@@ -953,7 +927,7 @@ impl<'a> WebClient<'a> {
         Ok(json)
     }
 
-    pub(crate) async fn post_bad_origin(&self, path: &str, body: Value) -> Result<Response> {
+    pub async fn post_bad_origin(&self, path: &str, body: Value) -> Result<Response> {
         Ok(self
             .env
             .http
@@ -968,11 +942,11 @@ impl<'a> WebClient<'a> {
     }
 }
 
-pub(crate) fn sha256_hex(data: &[u8]) -> String {
+pub fn sha256_hex(data: &[u8]) -> String {
     encode_hex_lower(&Sha256::digest(data))
 }
 
-pub(crate) fn test_s3_creds(access: &str, secret: &str) -> S3Credentials {
+pub fn test_s3_creds(access: &str, secret: &str) -> S3Credentials {
     S3Credentials {
         access_key_id: SecretString::from(access.to_string()),
         access_key_id_path: None,
@@ -983,7 +957,7 @@ pub(crate) fn test_s3_creds(access: &str, secret: &str) -> S3Credentials {
     }
 }
 
-pub(crate) fn default_test_runtime_secrets(
+pub fn default_test_runtime_secrets(
     db_url: String,
     store_secrets: HashMap<StoreName, StoreSecrets>,
 ) -> RuntimeSecrets {
@@ -992,7 +966,7 @@ pub(crate) fn default_test_runtime_secrets(
     secrets
 }
 
-pub(crate) fn encryption_toml_block(
+pub fn encryption_toml_block(
     store_name: &str,
     store_id: StoreId,
     active_gen: u32,
@@ -1024,7 +998,7 @@ pub(crate) fn encryption_toml_block(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn insert_vault_file_owner(
+pub async fn insert_vault_file_owner(
     pool: &PgPool,
     file_id: Uuid,
     item_id: Uuid,

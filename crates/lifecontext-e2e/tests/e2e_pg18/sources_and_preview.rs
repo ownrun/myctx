@@ -4,9 +4,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
-use lifecontext::files::{BlobStore, FilesState, InMemoryCapabilityStore, LocalFsBlobStore};
+use lifecontext::files::{FilesState, InMemoryCapabilityStore};
 use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::types::CapabilityStore;
+use lifecontext_blobs::{BlobStore, LocalFsBlobStore};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -39,7 +40,7 @@ fn imap_source_payload(name: &str, host: &str, password: &str) -> Value {
 
 /// Flow 9: Per-User Self-Service IMAP Email Sources (Embedded Svelte UI + JSON API + Sync)
 /// plus the DB Content Preview API suite. Returns a freshly minted Alice JWT after `revoke-all`.
-pub(crate) async fn run_flow_9_sources_ui_and_sync(
+pub async fn run_flow_9_sources_ui_and_sync(
     env: &E2eEnv,
     mut alice_jwt: String,
     bob_jwt: &str,

@@ -16,7 +16,7 @@ futures-util = { workspace = true }
 http = { workspace = true }
 jsonwebtoken = { workspace = true }
 lifecontext = { path = "../lifecontext" }
-lifecontext-files = { workspace = true, features = ["test-util"] }
+lifecontext-blobs = { workspace = true, features = ["test-util"] }
 reqwest = { workspace = true }
 rustls = { workspace = true }
 secrecy = { workspace = true }

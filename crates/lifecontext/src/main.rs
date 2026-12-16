@@ -17,13 +17,13 @@ use lifecontext::blobs_cli::{
     run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
 use lifecontext::config::{Config, DbRole, RuntimeSecrets, resolve_config_path};
+use lifecontext::console::SourcesState;
 use lifecontext::db::DbPools;
 use lifecontext::doctor::{format_zero_users_hint, run_doctor};
 use lifecontext::files::{
-    BlobStore, DEFAULT_MIGRATE_CONCURRENCY, FilesState, GcBlobsOptions, GcBlobsReport,
-    InMemoryCapabilityStore, MigrateBlobsOptions, MultipartUploadService, ParsedIdentities,
-    S3Client, StoreRegistry, open_registry_for_migrate_blobs, run_gc_blobs_with_options,
-    run_local_filesystem_qualification, run_migrate_blobs, run_s3_provider_qualification,
+    DEFAULT_MIGRATE_CONCURRENCY, FilesState, GcBlobsOptions, GcBlobsReport,
+    InMemoryCapabilityStore, MigrateBlobsOptions, MultipartUploadService,
+    open_registry_for_migrate_blobs, run_gc_blobs_with_options, run_migrate_blobs,
 };
 use lifecontext::oauth::OAuthState;
 use lifecontext::server::{ServerComponents, build_app};
@@ -33,11 +33,15 @@ use lifecontext::sources::store::{
 use lifecontext::sources::{
     CredentialUpdate, EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode,
     ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
-    SourceConfig, SourceDraftStore, SourceSyncEngine, SourcesState, SyncMode,
+    SourceConfig, SourceDraftStore, SourceSyncEngine, SyncMode,
 };
 use lifecontext::types::CapabilityStore;
 use lifecontext::validated::{BlobId, S3Prefix, StoreId, StoreName, UserId};
 use lifecontext::{DatabaseUrlArg, OwnershipArgs, RevertArgs, SearchLanguagesArgs, UsersArgs};
+use lifecontext_blobs::{
+    BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
+    run_s3_provider_qualification,
+};
 use secrecy::SecretString;
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
@@ -2498,7 +2502,8 @@ mod tests {
 
     #[test]
     fn gc_blobs_report_has_failures_detects_tmp_orphan_failures() -> anyhow::Result<()> {
-        use lifecontext::files::{GcStats, StoreGcReport, TmpSweepStats};
+        use lifecontext::files::{GcStats, StoreGcReport};
+        use lifecontext_blobs::TmpSweepStats;
 
         let clean = GcBlobsReport {
             dry_run: false,

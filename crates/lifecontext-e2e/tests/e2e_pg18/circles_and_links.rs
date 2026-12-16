@@ -14,7 +14,7 @@ use super::harness::{
 use super::mocks::TINY_PNG;
 
 /// Flow 10: SQL-Managed Circles, Joint Ownership & Fine-Grained Item ACLs
-pub(crate) async fn run_flow_10_circles_and_acls(
+pub async fn run_flow_10_circles_and_acls(
     env: &E2eEnv,
     alice_jwt: &str,
     bob_jwt: &str,
@@ -967,7 +967,7 @@ pub(crate) async fn run_flow_10_circles_and_acls(
 }
 
 /// Flow 11: 2-Tier MCP File Uploads (`upload_file` + `PUT /u/{tok}/raw`)
-pub(crate) async fn run_flow_11_mcp_uploads(
+pub async fn run_flow_11_mcp_uploads(
     env: &E2eEnv,
     alice_jwt: &str,
     bob_jwt: &str,
@@ -1340,7 +1340,7 @@ pub(crate) async fn run_flow_11_mcp_uploads(
 }
 
 /// Flow 12: Native Typed Item Links (`context.item_links` + `manage_item_links`)
-pub(crate) async fn run_flow_12_item_links(
+pub async fn run_flow_12_item_links(
     env: &E2eEnv,
     alice_jwt: &str,
     bob_jwt: &str,

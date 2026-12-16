@@ -12,15 +12,13 @@ use lifecontext::blobs_cli::{
 };
 use lifecontext::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
 use lifecontext::doctor::check_blob_stores;
-use lifecontext::files::{
-    BlobStore, EncryptedStore, FilesState, InMemoryCapabilityStore, ParsedIdentities, S3BlobStore,
-    StoreRegistry,
-};
+use lifecontext::files::{FilesState, InMemoryCapabilityStore};
 use lifecontext::oauth::OAuthState;
 use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::types::{BlobRef, CapabilityStore};
 use lifecontext::validated::StoreName;
-use lifecontext_files::MockS3Server;
+use lifecontext_blobs::MockS3Server;
+use lifecontext_blobs::{BlobStore, EncryptedStore, ParsedIdentities, S3BlobStore, StoreRegistry};
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use sqlx::Row as _;
@@ -47,7 +45,7 @@ use super::harness::{
 /// - `verify-blobs` passes intact, fails on 1-byte tamper, and streaming full `GET` aborts short of `Content-Length`
 /// - Standalone offline `recover-blob` decrypts raw S3 ciphertext + `gen-1.age` + offline recovery key with zero DB/S3
 /// - `doctor` check `[3]` passes on valid store and warns on unlisted `gen-99.age`
-pub(crate) async fn run_s3_blob_store_phase1_e2e(env: &E2eEnv) -> Result<()> {
+pub async fn run_s3_blob_store_phase1_e2e(env: &E2eEnv) -> Result<()> {
     let mock_s3 = MockS3Server::start("lifecontext-e2e-blobs").await?;
     let store_name = StoreName::parse_strict("myb2")?;
 

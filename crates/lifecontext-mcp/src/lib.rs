@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use http::request::Parts;
+use lifecontext_blobs::{BlobStore, StoreRegistry};
 use lifecontext_core::config::Config;
 use lifecontext_core::db::DbPools;
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::{AuthUser, CapabilityStore};
-use lifecontext_files::{BlobStore, StoreRegistry};
 use lifecontext_sources::SourcesHandle;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
@@ -110,11 +110,22 @@ impl LifecontextMcpServer {
         })
     }
 
-    fn map_result(res: Result<CallToolResult, AppError>) -> Result<CallToolResult, McpError> {
-        match res {
-            Ok(ok) => Ok(ok),
-            Err(err) => Ok(err.to_mcp_call_result()),
-        }
+    /// Resolve the authenticated caller and run one tool, mapping [`AppError`] into an MCP
+    /// tool-level error result (never a protocol error).
+    async fn dispatch<'a, Fut>(
+        parts: &'a Parts,
+        call: impl FnOnce(&'a AuthUser) -> Fut,
+    ) -> Result<CallToolResult, McpError>
+    where
+        Fut: Future<Output = Result<CallToolResult, AppError>>,
+    {
+        let auth = match Self::extract_auth(parts) {
+            Ok(auth) => auth,
+            Err(err) => return Ok(err.to_mcp_call_result()),
+        };
+        Ok(call(auth)
+            .await
+            .unwrap_or_else(|err| err.to_mcp_call_result()))
     }
 }
 
@@ -136,11 +147,7 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<OrientInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::orient(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| tools::orient(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -159,11 +166,7 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<SearchItemsInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::search_items(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| tools::search_items(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -182,11 +185,7 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<GetItemInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::get_item(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| tools::get_item(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -205,11 +204,7 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<SaveItemInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::save_item(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| tools::save_item(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -228,11 +223,7 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageItemInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::manage_item(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| tools::manage_item(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -251,11 +242,7 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<GetFileInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::get_file(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| tools::get_file(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -274,11 +261,10 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<CreateUploadLinkInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::create_upload_link(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| {
+            tools::create_upload_link(&self.deps, auth, input)
+        })
+        .await
     }
 
     #[tool(
@@ -297,11 +283,7 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<UploadFileInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::upload_file(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| tools::upload_file(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -320,11 +302,7 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<GetSecretInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::get_secret(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| tools::get_secret(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -343,11 +321,7 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<SetSecretInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::set_secret(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| tools::set_secret(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -366,11 +340,10 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<SearchSourcesInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::search_sources(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| {
+            tools::search_sources(&self.deps, auth, input)
+        })
+        .await
     }
 
     #[tool(
@@ -389,11 +362,10 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<GetSourceItemInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::get_source_item(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| {
+            tools::get_source_item(&self.deps, auth, input)
+        })
+        .await
     }
 
     #[tool(
@@ -412,11 +384,10 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ImportSourceItemInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::import_source_item(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| {
+            tools::import_source_item(&self.deps, auth, input)
+        })
+        .await
     }
 
     #[tool(
@@ -435,11 +406,7 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageSourceInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::manage_source(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| tools::manage_source(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -458,11 +425,7 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageCircleInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::manage_circle(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| tools::manage_circle(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -481,11 +444,10 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageItemAccessInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::manage_item_access(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| {
+            tools::manage_item_access(&self.deps, auth, input)
+        })
+        .await
     }
 
     #[tool(
@@ -504,11 +466,10 @@ impl LifecontextMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageItemLinksInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = match Self::extract_auth(&parts) {
-            Ok(a) => a,
-            Err(e) => return Ok(e.to_mcp_call_result()),
-        };
-        Self::map_result(tools::manage_item_links(&self.deps, auth, input).await)
+        Self::dispatch(&parts, |auth| {
+            tools::manage_item_links(&self.deps, auth, input)
+        })
+        .await
     }
 }
 
@@ -867,7 +828,7 @@ required_scopes = ["context:read"]
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
         let blob_dir = std::env::temp_dir().join(format!("lc-mcp-info-{}", uuid::Uuid::now_v7()));
         let blobs: Arc<dyn BlobStore> =
-            Arc::new(lifecontext_files::LocalFsBlobStore::open(blob_dir.clone())?);
+            Arc::new(lifecontext_blobs::LocalFsBlobStore::open(blob_dir.clone())?);
         let caps: Arc<dyn CapabilityStore> = Arc::new(
             lifecontext_files::InMemoryCapabilityStore::from_config(&config.files),
         );

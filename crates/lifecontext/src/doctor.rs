@@ -4,6 +4,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use lifecontext_blobs::{
+    KeyEnvelopeBackend, LocalKeyEnvelopeBackend, MAINTENANCE_LOCK_FILE, ParsedIdentities, S3Client,
+    S3KeyEnvelopeBackend, SafeDir, check_local_cas_no_encrypted_artifacts,
+    check_local_encrypted_no_cas_artifacts, decrypt_gen_kek_envelope, read_and_validate_marker,
+    validate_local_store_dirfd_overlaps,
+};
 use secrecy::ExposeSecret as _;
 
 use crate::config::{
@@ -12,12 +18,6 @@ use crate::config::{
     verify_s3_credentials_file_modes,
 };
 use crate::db::DbPools;
-use crate::files::{
-    KeyEnvelopeBackend, LocalKeyEnvelopeBackend, MAINTENANCE_LOCK_FILE, ParsedIdentities, S3Client,
-    S3KeyEnvelopeBackend, SafeDir, check_local_cas_no_encrypted_artifacts,
-    check_local_encrypted_no_cas_artifacts, decrypt_gen_kek_envelope, read_and_validate_marker,
-    validate_local_store_dirfd_overlaps,
-};
 use crate::oauth::probe_oidc_provider_discovery_and_jwks;
 use crate::validated::StoreName;
 
@@ -1105,9 +1105,11 @@ enabled = {enabled}
         use std::os::unix::fs::PermissionsExt as _;
 
         use age::secrecy::ExposeSecret as _;
+        use lifecontext_blobs::{
+            GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store,
+        };
 
         use crate::config::{LOCAL_STORE_MARKER_FILE, StoreSecrets};
-        use crate::files::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
         use crate::validated::{AgeRecipient, StoreId};
 
         let base = std::env::temp_dir().join(format!("lc-doc-ro-{}", Uuid::now_v7()));

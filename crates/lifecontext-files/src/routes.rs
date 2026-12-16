@@ -13,6 +13,8 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt};
+use lifecontext_blobs::BlobStore;
+use lifecontext_blobs::registry::StoreRegistry;
 use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::AppError;
@@ -25,23 +27,21 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::io::{ReaderStream, StreamReader};
 use uuid::Uuid;
 
-use crate::BlobStore;
 use crate::capability::generate_nonce_128;
 use crate::multipart::{
     MultipartCaller, MultipartInitInput, MultipartUploadService, hash_capability_token,
     multipart_error_response,
 };
-use crate::registry::StoreRegistry;
 use crate::security::{
     ParsedRange, build_content_disposition, decode_header_filename, enforce_mime_extension,
     escape_html, extract_and_validate_filename, extract_cookie, format_bytes,
     is_inline_preview_allowed, normalize_and_validate_mime_type, parse_byte_range,
-    resolve_upload_mime, sanitize_filename, sniff_mime, verify_same_origin,
+    resolve_upload_mime, verify_same_origin,
 };
 use crate::upload::{
     CommitUploadParams, MAX_DESCRIPTION_BYTES, MAX_DESCRIPTION_CHARS, MAX_INLINE_BYTEA_BYTES,
-    ReplaceMissingBehavior, StagedUpload, commit_staged_upload, map_multipart_error,
-    read_bounded_multipart_text_field, read_multipart_file_prefix, stage_multipart_file_field,
+    MultipartUploadOpts, ParsedMultipartUpload, ReplaceMissingBehavior, StagedUpload,
+    UploadMimePolicy, commit_staged_upload, parse_and_stage_multipart_upload,
     verify_upload_preflight,
 };
 
@@ -1472,119 +1472,26 @@ code{{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}}
     resp
 }
 
-struct ParsedGatewayMultipartUpload {
-    filename: String,
-    sniffed: crate::security::SniffedMime,
-    staged: StagedUpload,
-    description_override: Option<String>,
-    _write_lock: Option<crate::safe_fs::StoreLockGuard>,
-}
-
 async fn parse_and_stage_gateway_multipart(
     blobs: &Arc<dyn BlobStore>,
     registry: Option<&Arc<StoreRegistry>>,
-    mut multipart: Multipart,
+    multipart: Multipart,
     max_bytes: u64,
     inline_threshold: u64,
-) -> Result<ParsedGatewayMultipartUpload, AppError> {
-    let mut description_override: Option<String> = None;
-    let mut uploaded: Option<(
-        String,
-        crate::security::SniffedMime,
-        StagedUpload,
-        Option<crate::safe_fs::StoreLockGuard>,
-    )> = None;
-
-    loop {
-        let next_field = match multipart.next_field().await {
-            Ok(Some(f)) => f,
-            Ok(None) => break,
-            Err(err) => return Err(map_multipart_error(err, max_bytes)),
-        };
-
-        let field_name = next_field.name().unwrap_or("").to_string();
-        if field_name == "description" {
-            if description_override.is_some() {
-                return Err(AppError::BadRequest(
-                    "Duplicate description field in upload.".to_string(),
-                ));
-            }
-            let text = read_bounded_multipart_text_field(
-                next_field,
-                "description",
-                MAX_DESCRIPTION_BYTES,
-                max_bytes,
-            )
-            .await?;
-            let trimmed: String = text.trim().chars().take(MAX_DESCRIPTION_CHARS).collect();
-            description_override = Some(trimmed);
-            continue;
-        }
-
-        if field_name != "file" {
-            return Err(AppError::BadRequest(
-                "Unexpected form field in upload.".to_string(),
-            ));
-        }
-
-        if uploaded.is_some() {
-            return Err(AppError::BadRequest(
-                "Only one file may be uploaded per link.".to_string(),
-            ));
-        }
-
-        let raw_filename = next_field.file_name().unwrap_or("").to_string();
-        let mut field = next_field;
-
-        // Read >= 12 bytes to sniff magic bytes before buffering/writing
-        let (prefix, hit_eof) = read_multipart_file_prefix(&mut field, 12, max_bytes).await?;
-
-        if prefix.is_empty() {
-            return Err(AppError::BadRequest("Uploaded file is empty.".to_string()));
-        }
-
-        let Some(sniffed) = sniff_mime(&prefix) else {
-            return Err(AppError::UnsupportedMediaType(
-                "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
-                    .to_string(),
-            ));
-        };
-        let filename = enforce_mime_extension(
-            &sanitize_filename(&raw_filename, sniffed.mime),
-            sniffed.mime,
-        );
-
-        let write_lock = match registry {
-            Some(reg) => reg.acquire_default_write_lock().await?,
-            None => None,
-        };
-
-        let staged = stage_multipart_file_field(
-            blobs,
-            prefix,
-            hit_eof,
-            field,
-            (inline_threshold > 0).then_some(inline_threshold),
-            max_bytes,
-        )
-        .await?;
-
-        uploaded = Some((filename, sniffed, staged, write_lock));
-    }
-
-    let Some((filename, sniffed, staged, write_lock)) = uploaded else {
-        return Err(AppError::BadRequest(
-            "No file was included in the upload.".to_string(),
-        ));
+) -> Result<ParsedMultipartUpload, AppError> {
+    let opts = MultipartUploadOpts {
+        blobs,
+        registry,
+        max_bytes,
+        inline_threshold: (inline_threshold > 0).then_some(inline_threshold),
+        mime_policy: UploadMimePolicy::SniffedAllowlist,
+        max_fields: None,
+        reject_unnamed_fields: false,
+        allow_reason: false,
+        duplicate_file_message: "Only one file may be uploaded per link.",
+        delete_staged_blob_on_error: false,
     };
-
-    Ok(ParsedGatewayMultipartUpload {
-        filename,
-        sniffed,
-        staged,
-        description_override,
-        _write_lock: write_lock,
-    })
+    parse_and_stage_multipart_upload(opts, multipart).await
 }
 
 /// `POST /u/{tok}`: 2-phase locked streaming multipart upload (1 file max, O(1) RAM for `blob_dir`).
@@ -1686,12 +1593,14 @@ async fn post_upload_file(
         .min(MAX_INLINE_BYTEA_BYTES)
         .min(max_bytes);
 
-    let ParsedGatewayMultipartUpload {
+    let ParsedMultipartUpload {
         filename,
-        sniffed,
+        mime_type,
+        allow_db_mime_autodetect,
+        description: description_override,
+        reason: _,
         staged,
-        description_override,
-        _write_lock,
+        write_lock: _write_lock,
     } = match parse_and_stage_gateway_multipart(
         &state.blobs,
         state.registry.as_ref(),
@@ -1727,8 +1636,8 @@ async fn post_upload_file(
             item_id,
             filename: filename.clone(),
             description: final_description,
-            mime_type: sniffed.mime.to_string(),
-            allow_db_mime_autodetect: sniffed.db_auto_detectable,
+            mime_type,
+            allow_db_mime_autodetect,
             replace_file_id,
         },
         staged,
@@ -2555,6 +2464,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::upload::read_bounded_multipart_text_field;
 
     async fn extract_first_field_text(
         body_value: &str,
@@ -2615,15 +2525,16 @@ mod tests {
     type TestFilesRouter = (
         Router,
         Arc<dyn CapabilityStore>,
-        Arc<crate::LocalFsBlobStore>,
+        Arc<lifecontext_blobs::LocalFsBlobStore>,
         std::path::PathBuf,
     );
 
     fn test_files_router() -> anyhow::Result<TestFilesRouter> {
+        use lifecontext_blobs::LocalFsBlobStore;
         use lifecontext_core::config::{Config, RuntimeSecrets};
         use sqlx::postgres::PgPoolOptions;
 
-        use crate::{InMemoryCapabilityStore, LocalFsBlobStore};
+        use crate::InMemoryCapabilityStore;
 
         let root = std::env::temp_dir().join(format!("lifecontext-routes-test-{}", Uuid::now_v7()));
         let toml = format!(
@@ -2789,7 +2700,7 @@ max_blob_bytes = 1048576
     #[tokio::test]
     async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob()
     -> anyhow::Result<()> {
-        use crate::LocalFsBlobStore;
+        use lifecontext_blobs::LocalFsBlobStore;
 
         let root =
             std::env::temp_dir().join(format!("lifecontext-rawstream-test-{}", Uuid::now_v7()));
@@ -2859,9 +2770,8 @@ max_blob_bytes = 1048576
     async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blobs()
     -> anyhow::Result<()> {
         use axum::http::Method;
+        use lifecontext_blobs::LocalFsBlobStore;
         use tower::ServiceExt as _;
-
-        use crate::LocalFsBlobStore;
 
         let root =
             std::env::temp_dir().join(format!("lifecontext-rawlimit-test-{}", Uuid::now_v7()));
@@ -2947,6 +2857,9 @@ max_blob_bytes = 1048576
     async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byte_suffix()
     -> anyhow::Result<()> {
         use age::secrecy::ExposeSecret as _;
+        use lifecontext_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
+        use lifecontext_blobs::mock_s3::MockS3Server;
+        use lifecontext_blobs::s3_store::S3BlobStore;
         use lifecontext_core::config::{
             DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
             DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
@@ -2957,10 +2870,6 @@ max_blob_bytes = 1048576
             AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
         };
         use secrecy::SecretString;
-
-        use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
-        use crate::mock_s3::MockS3Server;
-        use crate::s3_store::S3BlobStore;
 
         let mock = MockS3Server::start("head-test").await?;
         let pq_id = age::pq::Identity::generate();

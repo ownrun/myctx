@@ -21,7 +21,7 @@ use super::harness::{
 use super::mocks::TINY_PNG;
 use super::sources_and_preview::run_flow_9_sources_ui_and_sync;
 
-pub(crate) async fn run_all_flows(env: &E2eEnv) -> Result<()> {
+pub async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     run_flow_1_health_and_readyz(env).await?;
     let (mut alice_jwt, bob_jwt, kid_jwt) = run_flow_2_external_as_prm(env).await?;
     let item_id = run_flow_3_mcp_tools_and_rls(env, &alice_jwt, &bob_jwt, &kid_jwt).await?;

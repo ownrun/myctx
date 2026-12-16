@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, bail};
 use futures_util::stream::{self, StreamExt as _};
+use lifecontext_blobs::blob_store::{BlobStore as _, encode_hex_lower};
+use lifecontext_blobs::registry::StoreRegistry;
 use lifecontext_core::config::{Config, StoreConfig};
 use lifecontext_core::types::{BlobPutResult, BlobRef, is_valid_sha256_hex};
 use lifecontext_core::validated::StoreName;
@@ -12,9 +14,7 @@ use subtle::ConstantTimeEq as _;
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
-use crate::blob_store::{BlobStore as _, encode_hex_lower};
 use crate::gc::assert_db_owner_context;
-use crate::registry::StoreRegistry;
 
 /// Default bounded row concurrency for `migrate-blobs`.
 pub const DEFAULT_MIGRATE_CONCURRENCY: usize = 4;
@@ -62,7 +62,7 @@ impl MigrateBlobsOptions {
 }
 
 /// Open a [`StoreRegistry`] configured for [`run_migrate_blobs`], opening plaintext `LocalCas`
-/// stores read-only via [`crate::LocalFsBlobStore::open_readonly`] during `--dry-run` or when
+/// stores read-only via [`lifecontext_blobs::LocalFsBlobStore::open_readonly`] during `--dry-run` or when
 /// `LocalCas` is only read (source or unrelated store).
 pub async fn open_registry_for_migrate_blobs(
     config: &Config,
@@ -831,15 +831,15 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
+    use lifecontext_blobs::blob_store::{BlobStore, LocalFsBlobStore};
+    use lifecontext_blobs::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
+    use lifecontext_blobs::s3_store::S3BlobStore;
+    use lifecontext_blobs::test_helpers::TestS3Fixture;
     use lifecontext_core::config::RecipientPolicy;
     use lifecontext_core::types::BlobError;
     use lifecontext_core::validated::StoreName;
 
     use super::*;
-    use crate::blob_store::{BlobStore, LocalFsBlobStore};
-    use crate::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
-    use crate::s3_store::S3BlobStore;
-    use crate::test_helpers::TestS3Fixture;
 
     async fn make_s3_store(
         store_name: &str,
@@ -1166,18 +1166,18 @@ mod tests {
     #[tokio::test]
     async fn copy_and_verify_supports_all_local_encrypted_combinations_and_default_verify()
     -> Result<()> {
-        let local_root = crate::test_helpers::TestTempDir::uncreated("mig-all-cas");
+        let local_root = lifecontext_blobs::test_helpers::TestTempDir::uncreated("mig-all-cas");
         let local = Arc::new(LocalFsBlobStore::open(local_root.path().to_path_buf())?);
         let (_mock_s3, s3_store) =
             make_s3_store("my_s3", "mig-all-s3", "prod", RecipientPolicy::PqRequired).await?;
 
-        let enc_a_fx = crate::test_helpers::TestLocalEncFixture::open_new(
+        let enc_a_fx = lifecontext_blobs::test_helpers::TestLocalEncFixture::open_new(
             "mig-all-enca",
             "local_enc_a",
             RecipientPolicy::PqRequired,
         )
         .await?;
-        let enc_b_fx = crate::test_helpers::TestLocalEncFixture::open_new(
+        let enc_b_fx = lifecontext_blobs::test_helpers::TestLocalEncFixture::open_new(
             "mig-all-encb",
             "local_enc_b",
             RecipientPolicy::PqRequired,
@@ -1350,7 +1350,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         use std::time::{Duration, SystemTime};
 
-        let local_root = crate::test_helpers::TestTempDir::uncreated("mig-ro-cas");
+        let local_root = lifecontext_blobs::test_helpers::TestTempDir::uncreated("mig-ro-cas");
         let _local_writable = LocalFsBlobStore::open(local_root.path().to_path_buf())?;
         let stale_part = local_root.join(".tmp/stale-mig.part");
         fs::write(&stale_part, b"do-not-sweep-on-dry-run")?;
@@ -1366,7 +1366,7 @@ mod tests {
         fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o500))?;
         fs::set_permissions(local_root.path(), fs::Permissions::from_mode(0o500))?;
 
-        let enc_fx = crate::test_helpers::TestLocalEncFixture::open_new(
+        let enc_fx = lifecontext_blobs::test_helpers::TestLocalEncFixture::open_new(
             "mig-ro-enc",
             "local_enc",
             RecipientPolicy::PqRequired,
@@ -1375,7 +1375,7 @@ mod tests {
         let local_name = StoreName::try_new("local")?;
         let enc_name = enc_fx.store_name.clone();
 
-        let toml = crate::test_helpers::test_config_toml(&format!(
+        let toml = lifecontext_blobs::test_helpers::test_config_toml(&format!(
             "[files]\ndefault_store = \"local_enc\"\n\n\
              [files.stores.local]\ntype = \"local\"\nblob_dir = {:?}\n\n{}",
             local_root.path().display().to_string(),
@@ -1385,7 +1385,7 @@ mod tests {
         store_secrets.insert(enc_name.clone(), enc_fx.store_secrets());
         let cfg = Config::from_toml_and_secrets(
             &toml,
-            crate::test_helpers::test_runtime_secrets(store_secrets),
+            lifecontext_blobs::test_helpers::test_runtime_secrets(store_secrets),
         )?;
 
         // Dry-run reverse migration targeting `local` CAS MUST open it read-only without mutating.

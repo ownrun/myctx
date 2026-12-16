@@ -16,13 +16,15 @@ use lifecontext::blobs_cli::{
 };
 use lifecontext::config::{Config, RuntimeSecrets, StoreSecrets};
 use lifecontext::files::{
-    BlobStore as _, EncryptedStore, GcBlobsOptions, MigrateBlobsOptions, ParsedIdentities,
-    S3BlobStore, S3Client, StoreRegistry, compute_gen_kek_commitment, run_gc_blobs_with_options,
-    run_migrate_blobs, run_s3_provider_qualification, wrap_session_dek,
+    GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs_with_options, run_migrate_blobs,
 };
 use lifecontext::types::BlobRef;
 use lifecontext::validated::{BlobId, StoreId, StoreName};
-use lifecontext_files::MockS3Server;
+use lifecontext_blobs::MockS3Server;
+use lifecontext_blobs::{
+    BlobStore as _, EncryptedStore, ParsedIdentities, S3BlobStore, S3Client, StoreRegistry,
+    compute_gen_kek_commitment, run_s3_provider_qualification, wrap_session_dek,
+};
 use secrecy::SecretString;
 use serde_json::json;
 use sqlx::Row as _;
@@ -222,7 +224,7 @@ max_proxied_chunks_per_part = 16
 ///    fail-closed guard).
 /// 4. `s3-qualify`, `verify-blobs --all-stores`, and `recover-blob --store` (zero Postgres, `0600`
 ///    atomic write, no-clobber, override `--identity`).
-pub(crate) async fn run_s3_ops_phase3_e2e(env: &E2eEnv) -> Result<()> {
+pub async fn run_s3_ops_phase3_e2e(env: &E2eEnv) -> Result<()> {
     let context_pool = PgPoolOptions::new()
         .max_connections(4)
         .connect(&env.context_url)
@@ -539,7 +541,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                     "prod/keys/gen-3.age",
                     axum::body::Bytes::from_static(b"clobber"),
                     None,
-                    lifecontext::files::PutCondition::IfNoneMatchStar,
+                    lifecontext_blobs::PutCondition::IfNoneMatchStar,
                 )
                 .await
                 .is_err()

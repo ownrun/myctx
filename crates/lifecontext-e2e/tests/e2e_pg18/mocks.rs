@@ -22,7 +22,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
 // Minimal valid 1x1 PNG bytes for `get_file(inline_image = true)` verification.
-pub(crate) const TINY_PNG: &[u8] = &[
+pub const TINY_PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
     0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
@@ -31,7 +31,7 @@ pub(crate) const TINY_PNG: &[u8] = &[
 ];
 
 // Ephemeral test-only P-256 (ES256) private key for E2E multi-algorithm OIDC tests.
-pub(crate) const TEST_E2E_ES256_PEM: &str = "\
+pub const TEST_E2E_ES256_PEM: &str = "\
 -----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgfPYM2W8hk5hhj8TU
 YPjEvkW6eqPqNhPvdiHcVjOO4SKhRANCAAQ0CjVFKtx7h30TK9M+mzzDBkYYP5wE
@@ -43,7 +43,7 @@ const ED25519_PKCS8_PREFIX: [u8; 16] = [
 ];
 
 /// Generate an ephemeral Ed25519 `(EncodingKey, Jwk)` pair using `jsonwebtoken` (no `ed25519-dalek` dep).
-pub(crate) fn ed25519_test_key(seed: [u8; 32], kid: &str) -> Result<(EncodingKey, Jwk)> {
+pub fn ed25519_test_key(seed: [u8; 32], kid: &str) -> Result<(EncodingKey, Jwk)> {
     let mut der = [0u8; 48];
     der[..16].copy_from_slice(&ED25519_PKCS8_PREFIX);
     der[16..].copy_from_slice(&seed);
@@ -54,7 +54,7 @@ pub(crate) fn ed25519_test_key(seed: [u8; 32], kid: &str) -> Result<(EncodingKey
     Ok((enc, jwk))
 }
 
-pub(crate) struct MockImapTransport;
+pub struct MockImapTransport;
 
 fn check_mock_imap_creds(creds: &ImapCredentials) -> bool {
     creds.username == "alice@gmail.com" && creds.password == "super-secret-app-pw"
@@ -273,7 +273,7 @@ impl ImapTransport for MockImapTransport {
     }
 }
 
-pub(crate) struct MockPaperlessTransport;
+pub struct MockPaperlessTransport;
 
 fn check_paperless_token(creds: &PaperlessCredentials) -> Result<(), AppError> {
     if creds.api_token != "pl-test-token-secret" {
@@ -395,17 +395,17 @@ impl PaperlessTransport for MockPaperlessTransport {
     }
 }
 
-pub(crate) struct MockRauthyIdentity {
-    pub(crate) sub: String,
-    pub(crate) email: String,
-    pub(crate) use_es256: bool,
+pub struct MockRauthyIdentity {
+    pub sub: String,
+    pub email: String,
+    pub use_es256: bool,
 }
 
-pub(crate) struct MockRauthy {
-    pub(crate) addr: SocketAddr,
-    pub(crate) ed_enc: EncodingKey,
-    pub(crate) captured_nonce: Arc<Mutex<String>>,
-    pub(crate) task: tokio::task::JoinHandle<()>,
+pub struct MockRauthy {
+    pub addr: SocketAddr,
+    pub ed_enc: EncodingKey,
+    pub captured_nonce: Arc<Mutex<String>>,
+    pub task: tokio::task::JoinHandle<()>,
 }
 
 fn assert_rauthy_forwarded_headers(headers: &HeaderMap, endpoint: &str) {
@@ -424,11 +424,11 @@ fn assert_rauthy_forwarded_headers(headers: &HeaderMap, endpoint: &str) {
 }
 
 impl MockRauthy {
-    pub(crate) fn issuer_url(&self) -> String {
+    pub fn issuer_url(&self) -> String {
         super::harness::TEST_OIDC_ISSUER.to_string()
     }
 
-    pub(crate) async fn start() -> Result<Self> {
+    pub async fn start() -> Result<Self> {
         let (ed_enc, ed_jwk) = ed25519_test_key([42u8; 32], "rauthy-e2e-kid")?;
         let ed_jwk_json = serde_json::to_value(&ed_jwk)?;
         let es_enc = EncodingKey::from_ec_pem(TEST_E2E_ES256_PEM.as_bytes())?;
@@ -552,12 +552,7 @@ impl MockRauthy {
     }
 
     /// Sign an external-AS OAuth 2.1 access token (EdDSA) targeting `resource_aud` (`<base_url>/mcp`).
-    pub(crate) fn sign_access_token(
-        &self,
-        resource_aud: &str,
-        sub: &str,
-        scope: &str,
-    ) -> Result<String> {
+    pub fn sign_access_token(&self, resource_aud: &str, sub: &str, scope: &str) -> Result<String> {
         let now = chrono::Utc::now().timestamp();
         let mut hdr = Header::new(Algorithm::EdDSA);
         hdr.kid = Some("rauthy-e2e-kid".to_string());

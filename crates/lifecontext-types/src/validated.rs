@@ -16,13 +16,10 @@ pub const MAX_EMAIL_DOMAIN_CHARS: usize = 253;
 pub const MAX_ALLOWED_EMAIL_CHARS: usize = 320;
 pub const MIN_INVITE_TTL_HOURS: u32 = 1;
 pub const MAX_INVITE_TTL_HOURS: u32 = 168;
-pub const DEFAULT_INVITE_TTL_HOURS: u32 = 24;
 pub const MIN_INVITE_TTL_SECS: i32 = 60;
 pub const MAX_INVITE_TTL_SECS: i32 = 604_800;
-pub const DEFAULT_INVITE_TTL_SECS: i32 = 86_400;
 pub const MIN_BOOTSTRAP_TTL_MINUTES: u32 = 1;
 pub const MAX_BOOTSTRAP_TTL_MINUTES: u32 = 1440;
-pub const DEFAULT_BOOTSTRAP_TTL_MINUTES: u32 = 15;
 pub const MAX_CIRCLE_NAME_LEN: usize = 63;
 pub const MAX_SPACE_NAME_LEN: usize = 63;
 pub const MAX_TAG_CHARS: usize = 64;
@@ -43,10 +40,6 @@ pub const MAX_S3_REGION_LEN: usize = 64;
 
 /// Reserved store names forbidden in `[files.stores.<name>]` and `store:<name>/v1/<uuidv7>`.
 pub const RESERVED_STORE_NAMES: &[&str] = &["sha256", "inline"];
-
-/// Legacy issuer sentinel persisted in `mcp.user_identities` during schema upgrades before
-/// OIDC Discovery binds the canonical issuer URL.
-pub const LEGACY_OIDC_ISSUER: &str = "__legacy__";
 
 /// Reserved PostgreSQL and lifecontext static/system role names forbidden as usernames.
 pub const FORBIDDEN_USERNAMES: &[&str] = &[
@@ -3378,7 +3371,7 @@ mod tests {
         // trailing slashes, and legacy non-loopback http:// issuers) for unlinking.
         assert_eq!(
             StoredOidcIssuer::try_new("  __legacy__  ")?.as_str(),
-            LEGACY_OIDC_ISSUER
+            "__legacy__"
         );
         assert_eq!(
             StoredOidcIssuer::try_new(" https://id.example.com/ ")?.as_str(),

@@ -16,12 +16,12 @@ use lifecontext::blobs_cli::{
 };
 use lifecontext::config::{Config, StoreSecrets};
 use lifecontext::files::{
-    BlobStore as _, EncryptedStore, GcBlobsOptions, MigrateBlobsOptions, ParsedIdentities,
-    StoreRegistry, run_gc_blobs_with_options, run_migrate_blobs,
+    GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs_with_options, run_migrate_blobs,
 };
 use lifecontext::types::BlobRef;
 use lifecontext::validated::{StoreId, StoreName};
-use lifecontext_files::MockS3Server;
+use lifecontext_blobs::MockS3Server;
+use lifecontext_blobs::{BlobStore as _, EncryptedStore, ParsedIdentities, StoreRegistry};
 use secrecy::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -801,7 +801,7 @@ async fn phase_gc_marker_name_mismatch_guard(
 /// 4. `recover-blob --store local_enc` (zero PG)
 /// 5. Identity-free `gc-blobs` on `local_enc` sweeping unreferenced blobs & `.tmp/*.part` orphans,
 ///    plus fail-closed guard when `.lifecontext-store` `initial_store_name` differs.
-pub(crate) async fn run_local_encrypted_ops_e2e(env: &E2eEnv) -> Result<()> {
+pub async fn run_local_encrypted_ops_e2e(env: &E2eEnv) -> Result<()> {
     let ctx = Box::pin(setup_local_encrypted_e2e(env)).await?;
     Box::pin(phase_seed_rotate_and_verify_gen2(&ctx)).await?;
     let (f_cas, pt_cas) = Box::pin(phase_migrate_local_to_enc_and_recover(&ctx)).await?;

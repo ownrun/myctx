@@ -10,14 +10,13 @@ use http::{StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, JwkSet, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use lifecontext::config::{Config, RuntimeSecrets};
-use lifecontext::files::{
-    BlobStore, FilesState, InMemoryCapabilityStore, LocalFsBlobStore, run_gc_blobs,
-};
+use lifecontext::files::{FilesState, InMemoryCapabilityStore, run_gc_blobs};
 use lifecontext::oauth::{OAuthState, encode_identity_id, hash_token};
 use lifecontext::revoke_user_sessions;
 use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::types::CapabilityStore;
 use lifecontext::validated::UserId;
+use lifecontext_blobs::{BlobStore, LocalFsBlobStore};
 use reqwest::Client;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
@@ -430,7 +429,7 @@ impl Drop for MultiIdpServer {
     }
 }
 
-pub(crate) async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()> {
+pub async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()> {
     let srv = MultiIdpServer::start(env, true).await?;
 
     // 1. PRM advertises external AS and removed broker/admin routes return 404.
@@ -669,7 +668,7 @@ pub(crate) async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Re
     Ok(())
 }
 
-pub(crate) async fn run_console_bff_multi_provider_bcl_and_prune_e2e(env: &E2eEnv) -> Result<()> {
+pub async fn run_console_bff_multi_provider_bcl_and_prune_e2e(env: &E2eEnv) -> Result<()> {
     let srv = MultiIdpServer::start(env, false).await?;
 
     // 1. Browser OIDC login under group gate creates durable `mcp.web_sessions` row.

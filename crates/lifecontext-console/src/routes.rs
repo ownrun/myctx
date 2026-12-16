@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use chrono::{NaiveDate, SecondsFormat};
+use lifecontext_blobs::BlobStore;
 use lifecontext_core::audit::list_user_auth_audit_log;
 use lifecontext_core::config::{Config, ProviderRegistrationMode};
 use lifecontext_core::db::DbPools;
@@ -19,7 +20,6 @@ use lifecontext_core::validated::{
     EffectiveScopes, ImapFolder, LinkRelation, McpAuditReason, ShortDescription, SpaceName, Tag,
     UserId,
 };
-use lifecontext_files::BlobStore;
 use lifecontext_files::multipart::MultipartUploadService;
 use lifecontext_files::security::{extract_cookie, verify_same_origin};
 use lifecontext_oauth::{ConsoleSessionError, OAuthState, WebSessionUser, encode_identity_id};
@@ -49,14 +49,16 @@ use tower_http::timeout::TimeoutLayer;
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::circles;
+use crate::circles::{
+    self, ApiErr, ApiResult, bad_request, parse_json, require_session, require_write_session,
+};
 use crate::content;
 
 const UI_INDEX_HTML: &str = include_str!("../ui/dist/index.html");
 const UI_APP_JS: &str = include_str!("../ui/dist/assets/app.js");
 const UI_APP_CSS: &str = include_str!("../ui/dist/assets/app.css");
 
-pub(crate) const UI_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+const UI_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 const HEADER_CSRF_TOKEN: &str = "x-csrf-token";
 
 /// Shared state for the root web Console (`/`), content preview, auth, and optional IMAP sources.
@@ -1236,6 +1238,48 @@ fn sources_disabled_response() -> Response {
     )
 }
 
+fn require_sync(state: &SourcesState) -> Result<&Arc<SourceSyncEngine>, ApiErr> {
+    state
+        .sync
+        .as_ref()
+        .ok_or_else(|| sources_disabled_response().into())
+}
+
+/// Parses a path UUID, rejecting malformed input with `400 Invalid <label> ID.`.
+fn parse_uuid(raw: &str, label: &str) -> Result<Uuid, ApiErr> {
+    Uuid::parse_str(raw).map_err(|_| bad_request(format!("Invalid {label} ID.")))
+}
+
+fn source_not_found() -> ApiErr {
+    api_error(StatusCode::NOT_FOUND, "Source not found.").into()
+}
+
+fn credential_decryption_failed() -> Response {
+    api_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Credential decryption failed.",
+    )
+}
+
+fn invalidate_feed_cache(state: &SourcesState, user_id: UserId) {
+    if let Some(sync) = state.sync.as_ref() {
+        sync.invalidate_feed_cache(user_id);
+    }
+}
+
+/// Appends the clear-session `Set-Cookie` and `Clear-Site-Data: "cache"` to a sign-out response.
+fn attach_session_clear_headers(state: &SourcesState, mut resp: Response) -> Response {
+    let clear_cookie = state.oauth.build_clear_web_session_cookie();
+    if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("clear-site-data"),
+        HeaderValue::from_static("\"cache\""),
+    );
+    resp
+}
+
 // ============================================================================
 // Embedded Svelte UI & static asset routes
 // ============================================================================
@@ -1386,63 +1430,59 @@ async fn get_api_draft(
     State(state): State<Arc<SourcesState>>,
     Path(tok): Path<String>,
     headers: HeaderMap,
-) -> Response {
-    let Some(drafts) = state.drafts.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
+) -> ApiResult {
+    let drafts = state
+        .drafts
+        .as_ref()
+        .ok_or_else(sources_disabled_response)?;
+    let session = require_session(&state, &headers).await?;
 
     match drafts.consume(session.user_id, &tok) {
-        Some(draft) => api_json(StatusCode::OK, &DraftEnvelope { draft }),
-        None => api_error(
+        Some(draft) => Ok(api_json(StatusCode::OK, &DraftEnvelope { draft })),
+        None => Err(api_error(
             StatusCode::NOT_FOUND,
             "Setup link expired, already used, or belongs to a different account.",
-        ),
+        )
+        .into()),
     }
 }
 
-async fn get_api_auth(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> Response {
-    let session = match verify_console_session(&state, &headers).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
+async fn get_api_auth(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> ApiResult {
+    let session = verify_console_session(&state, &headers).await?;
 
-    let raw_sessions = match state.pools.list_user_web_sessions(session.user_id).await {
-        Ok(list) => list,
-        Err(err) => {
+    let raw_sessions = state
+        .pools
+        .list_user_web_sessions(session.user_id)
+        .await
+        .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user web sessions");
-            return api_error(
+            api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed loading active browser sessions.",
-            );
-        }
-    };
+            )
+        })?;
 
-    let raw_identities = match state.pools.list_user_identities(session.user_id).await {
-        Ok(list) => list,
-        Err(err) => {
+    let raw_identities = state
+        .pools
+        .list_user_identities(session.user_id)
+        .await
+        .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user OIDC identities");
-            return api_error(
+            api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed loading linked sign-in identities.",
-            );
-        }
-    };
+            )
+        })?;
 
-    let audit_rows = match list_user_auth_audit_log(state.pools.main_pool(), session.user_id, 50)
+    let audit_rows = list_user_auth_audit_log(state.pools.main_pool(), session.user_id, 50)
         .await
-    {
-        Ok(list) => list,
-        Err(err) => {
+        .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user auth audit log");
-            return api_error(
+            api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed loading recent security activity.",
-            );
-        }
-    };
+            )
+        })?;
 
     let sessions: Vec<WebSessionView> = raw_sessions
         .into_iter()
@@ -1457,7 +1497,7 @@ async fn get_api_auth(State(state): State<Arc<SourcesState>>, headers: HeaderMap
         .fresh_auth_until(state.config.auth.sessions.fresh_auth_ttl_secs)
         .to_rfc3339_opts(SecondsFormat::Secs, true);
 
-    api_json(
+    Ok(api_json(
         StatusCode::OK,
         &AuthInfoResponse {
             user: session.db_role.as_str().to_string(),
@@ -1474,247 +1514,179 @@ async fn get_api_auth(State(state): State<Arc<SourcesState>>, headers: HeaderMap
             identities,
             audit_log,
         },
-    )
+    ))
 }
 
 async fn get_api_auth_sessions(
     State(state): State<Arc<SourcesState>>,
     headers: HeaderMap,
-) -> Response {
-    let session = match verify_console_session(&state, &headers).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
+) -> ApiResult {
+    let session = verify_console_session(&state, &headers).await?;
 
-    match state.pools.list_user_web_sessions(session.user_id).await {
-        Ok(raw_sessions) => {
-            let sessions = raw_sessions
-                .into_iter()
-                .map(|rec| WebSessionView::from_record(rec, session.session_id, &state.config))
-                .collect();
-            api_json(
-                StatusCode::OK,
-                &AuthSessionsResponse {
-                    current_session_id: session.session_id,
-                    sessions,
-                },
-            )
-        }
-        Err(err) => {
+    let raw_sessions = state
+        .pools
+        .list_user_web_sessions(session.user_id)
+        .await
+        .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user web sessions");
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed loading active browser sessions.",
             )
-        }
-    }
+        })?;
+    let sessions = raw_sessions
+        .into_iter()
+        .map(|rec| WebSessionView::from_record(rec, session.session_id, &state.config))
+        .collect();
+    Ok(api_json(
+        StatusCode::OK,
+        &AuthSessionsResponse {
+            current_session_id: session.session_id,
+            sessions,
+        },
+    ))
 }
 
 async fn delete_api_auth_session(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-) -> Response {
-    let session = match verify_console_session(&state, &headers).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let session = verify_console_session(&state, &headers).await?;
+    check_api_guards(&state, &headers, &session)?;
+    let target_id = parse_uuid(&raw_id, "session")?;
 
-    let Ok(target_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid session ID.");
-    };
-
-    match state.oauth.revoke_single_session(&session, target_id).await {
-        Ok(false) => api_error(StatusCode::NOT_FOUND, "Session not found."),
-        Ok(true) => {
-            let mut resp = api_json(StatusCode::OK, &serde_json::json!({ "ok": true }));
-            if target_id == session.session_id {
-                if let Some(sync) = state.sync.as_ref() {
-                    sync.invalidate_feed_cache(session.user_id);
-                }
-                let clear_cookie = state.oauth.build_clear_web_session_cookie();
-                if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
-                    resp.headers_mut().append(header::SET_COOKIE, val);
-                }
-                resp.headers_mut().insert(
-                    header::HeaderName::from_static("clear-site-data"),
-                    HeaderValue::from_static("\"cache\""),
-                );
-            }
-            resp
-        }
-        Err(err) => app_error_response(AppError::Internal(err)),
+    let revoked = state
+        .oauth
+        .revoke_single_session(&session, target_id)
+        .await
+        .map_err(AppError::Internal)?;
+    if !revoked {
+        return Err(api_error(StatusCode::NOT_FOUND, "Session not found.").into());
     }
+    let resp = api_json(StatusCode::OK, &serde_json::json!({ "ok": true }));
+    if target_id != session.session_id {
+        return Ok(resp);
+    }
+    invalidate_feed_cache(&state, session.user_id);
+    Ok(attach_session_clear_headers(&state, resp))
 }
 
 async fn post_api_auth_logout_all(
     State(state): State<Arc<SourcesState>>,
     headers: HeaderMap,
-) -> Response {
-    let session = match verify_console_session(&state, &headers).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    if let Err(resp) = require_fresh_auth(&state, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let session = verify_console_session(&state, &headers).await?;
+    check_api_guards(&state, &headers, &session)?;
+    require_fresh_auth(&state, &session)?;
 
-    let revoked_count = match state.oauth.logout_all_sessions(&session).await {
-        Ok(n) => n,
-        Err(err) => return app_error_response(AppError::Internal(err)),
-    };
+    let revoked_count = state
+        .oauth
+        .logout_all_sessions(&session)
+        .await
+        .map_err(AppError::Internal)?;
+    invalidate_feed_cache(&state, session.user_id);
 
-    if let Some(sync) = state.sync.as_ref() {
-        sync.invalidate_feed_cache(session.user_id);
-    }
-
-    let mut resp = api_json(
+    let resp = api_json(
         StatusCode::OK,
         &serde_json::json!({ "ok": true, "revoked_count": revoked_count }),
     );
-    let clear_cookie = state.oauth.build_clear_web_session_cookie();
-    if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
-        resp.headers_mut().append(header::SET_COOKIE, val);
-    }
-    resp.headers_mut().insert(
-        header::HeaderName::from_static("clear-site-data"),
-        HeaderValue::from_static("\"cache\""),
-    );
-    resp
+    Ok(attach_session_clear_headers(&state, resp))
 }
 
 async fn get_api_auth_identities(
     State(state): State<Arc<SourcesState>>,
     headers: HeaderMap,
-) -> Response {
-    let session = match verify_console_session(&state, &headers).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
+) -> ApiResult {
+    let session = verify_console_session(&state, &headers).await?;
 
-    match state.pools.list_user_identities(session.user_id).await {
-        Ok(raw_identities) => {
-            let identities = raw_identities
-                .into_iter()
-                .map(|rec| UserIdentityView::from_record(rec, &state.config))
-                .collect();
-            api_json(StatusCode::OK, &AuthIdentitiesResponse { identities })
-        }
-        Err(err) => {
+    let raw_identities = state
+        .pools
+        .list_user_identities(session.user_id)
+        .await
+        .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user OIDC identities");
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed loading linked sign-in identities.",
             )
-        }
-    }
+        })?;
+    let identities = raw_identities
+        .into_iter()
+        .map(|rec| UserIdentityView::from_record(rec, &state.config))
+        .collect();
+    Ok(api_json(
+        StatusCode::OK,
+        &AuthIdentitiesResponse { identities },
+    ))
 }
 
 async fn post_api_auth_link_identity(
     State(state): State<Arc<SourcesState>>,
     headers: HeaderMap,
     payload: Result<Json<LinkIdentityPayload>, JsonRejection>,
-) -> Response {
-    let session = match verify_console_session(&state, &headers).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    if let Err(resp) = require_fresh_auth(&state, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let session = verify_console_session(&state, &headers).await?;
+    check_api_guards(&state, &headers, &session)?;
+    require_fresh_auth(&state, &session)?;
+    let payload = parse_json(payload)?;
 
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
     let provider_id = payload.provider_id.trim();
     if provider_id.is_empty() || !state.oauth.has_provider(provider_id) {
-        return api_error(StatusCode::BAD_REQUEST, "Unknown identity provider.");
+        return Err(bad_request("Unknown identity provider."));
     }
 
-    match state
+    let (authorize_url, set_tx_cookie) = state
         .oauth
         .begin_identity_link(session.user_id, provider_id, "/?tab=auth")
         .await
-    {
-        Ok((authorize_url, set_tx_cookie)) => {
-            let mut resp = api_json(
-                StatusCode::OK,
-                &serde_json::json!({ "authorize_url": authorize_url }),
-            );
-            if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
-                resp.headers_mut().append(header::SET_COOKIE, val);
-            }
-            resp
-        }
-        Err(err) => {
+        .map_err(|err| {
             tracing::error!(error = %err, provider_id, "failed starting OIDC identity link flow");
             api_error(
                 StatusCode::BAD_GATEWAY,
                 "Unable to start provider link flow. Please retry.",
             )
-        }
+        })?;
+    let mut resp = api_json(
+        StatusCode::OK,
+        &serde_json::json!({ "authorize_url": authorize_url }),
+    );
+    if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
     }
+    Ok(resp)
 }
 
 async fn delete_api_auth_identity(
     State(state): State<Arc<SourcesState>>,
     Path(identity_id): Path<String>,
     headers: HeaderMap,
-) -> Response {
-    let session = match verify_console_session(&state, &headers).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    if let Err(resp) = require_fresh_auth(&state, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let session = verify_console_session(&state, &headers).await?;
+    check_api_guards(&state, &headers, &session)?;
+    require_fresh_auth(&state, &session)?;
 
-    match state.oauth.unlink_identity(&session, &identity_id).await {
-        Ok(()) => api_json(StatusCode::OK, &serde_json::json!({ "ok": true })),
-        Err(err) => app_error_response(err),
-    }
+    state.oauth.unlink_identity(&session, &identity_id).await?;
+    Ok(api_json(StatusCode::OK, &serde_json::json!({ "ok": true })))
 }
 
 async fn get_api_auth_activity(
     State(state): State<Arc<SourcesState>>,
     headers: HeaderMap,
-) -> Response {
-    let session = match verify_console_session(&state, &headers).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
+) -> ApiResult {
+    let session = verify_console_session(&state, &headers).await?;
 
-    match list_user_auth_audit_log(state.pools.main_pool(), session.user_id, 50).await {
-        Ok(rows) => {
-            let entries = rows.into_iter().map(Into::into).collect();
-            api_json(StatusCode::OK, &AuthActivityResponse { entries })
-        }
-        Err(err) => {
+    let rows = list_user_auth_audit_log(state.pools.main_pool(), session.user_id, 50)
+        .await
+        .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user auth activity");
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed loading recent security activity.",
             )
-        }
-    }
+        })?;
+    let entries = rows.into_iter().map(Into::into).collect();
+    Ok(api_json(StatusCode::OK, &AuthActivityResponse { entries }))
 }
 
 async fn get_api_me(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> Response {
@@ -1851,44 +1823,29 @@ async fn post_api_logout(State(state): State<Arc<SourcesState>>, headers: Header
                 tracing::warn!(error = %err, session_id = %session.session_id, "error revoking web session on logout");
             }
         }
-        if let Some(sync) = state.sync.as_ref() {
-            sync.invalidate_feed_cache(session.user_id);
-        }
+        invalidate_feed_cache(&state, session.user_id);
     }
 
-    let mut resp = api_json(
+    let resp = api_json(
         StatusCode::OK,
         &serde_json::json!({ "ok": true, "logout_url": logout_url }),
     );
-    let clear_cookie = state.oauth.build_clear_web_session_cookie();
-    if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
-        resp.headers_mut().append(header::SET_COOKIE, val);
-    }
-    resp.headers_mut().insert(
-        header::HeaderName::from_static("clear-site-data"),
-        HeaderValue::from_static("\"cache\""),
-    );
-    resp
+    attach_session_clear_headers(&state, resp)
 }
 
-async fn get_api_sources(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
+async fn get_api_sources(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_session(&state, &headers).await?;
 
-    let records = match list_user_sources(state.pools.main_pool(), session.user_id).await {
-        Ok(list) => list,
-        Err(err) => {
+    let records = list_user_sources(state.pools.main_pool(), session.user_id)
+        .await
+        .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user sources");
-            return api_error(
+            api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed loading your sources from the database.",
-            );
-        }
-    };
+            )
+        })?;
 
     let sources: Vec<SourceView> = records
         .iter()
@@ -1898,37 +1855,19 @@ async fn get_api_sources(State(state): State<Arc<SourcesState>>, headers: Header
         })
         .collect();
 
-    api_json(StatusCode::OK, &SourcesListEnvelope { sources })
+    Ok(api_json(StatusCode::OK, &SourcesListEnvelope { sources }))
 }
 
 async fn post_api_create_source(
     State(state): State<Arc<SourcesState>>,
     headers: HeaderMap,
     payload: Result<Json<SourcePayload>, JsonRejection>,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let payload = parse_json(payload)?;
 
-    let parsed = match parse_source_payload(&payload, &state.config, true, SyncMode::Manual) {
-        Ok(parsed) => parsed,
-        Err(err) => return app_error_response(err),
-    };
+    let parsed = parse_source_payload(&payload, &state.config, true, SyncMode::Manual)?;
 
     let source_id = Uuid::now_v7();
     let aad_owner = session.user_id.to_string();
@@ -1945,10 +1884,11 @@ async fn post_api_create_source(
                 Ok(e) => (e, creds.username.clone()),
                 Err(err) => {
                     tracing::error!(error = %err, "failed encrypting new source credentials");
-                    return api_error(
+                    return Err(api_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "Failed encrypting source credentials.",
-                    );
+                    )
+                    .into());
                 }
             }
         }
@@ -1965,31 +1905,25 @@ async fn post_api_create_source(
                 Ok(e) => (e, String::new()),
                 Err(err) => {
                     tracing::error!(error = %err, "failed encrypting new Paperless credentials");
-                    return api_error(
+                    return Err(api_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "Failed encrypting source credentials.",
-                    );
+                    )
+                    .into());
                 }
             }
         }
         (SourceConfig::Imap(_), None) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "Password is required when creating a new source.",
-            );
+            ));
         }
         (SourceConfig::Paperless(_), None) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "API token is required when creating a new Paperless-ngx connector.",
-            );
+            ));
         }
-        _ => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                "Credentials do not match connector kind.",
-            );
-        }
+        _ => return Err(bad_request("Credentials do not match connector kind.")),
     };
 
     let session_id_str = session.session_id.to_string();
@@ -2000,7 +1934,7 @@ async fn post_api_create_source(
         enc_key_id: Some(sync.cipher().key_id()),
     };
 
-    match create_source_with_limit(
+    let created = create_source_with_limit(
         state.pools.main_pool(),
         source_id,
         session.user_id,
@@ -2012,18 +1946,16 @@ async fn post_api_create_source(
         parsed.enabled,
         audit_meta,
     )
-    .await
-    {
-        Ok(created) => {
-            sync.invalidate_feed_cache(session.user_id);
-            if created.kind == SourceKind::Imap && created.config.sync_mode() == SyncMode::Auto {
-                sync.wake_scheduler();
-            }
-            let view = SourceView::from_record(&created, username_for_view);
-            api_json(StatusCode::CREATED, &SourceEnvelope { source: view })
-        }
-        Err(err) => app_error_response(err),
+    .await?;
+    sync.invalidate_feed_cache(session.user_id);
+    if created.kind == SourceKind::Imap && created.config.sync_mode() == SyncMode::Auto {
+        sync.wake_scheduler();
     }
+    let view = SourceView::from_record(&created, username_for_view);
+    Ok(api_json(
+        StatusCode::CREATED,
+        &SourceEnvelope { source: view },
+    ))
 }
 
 async fn put_api_update_source(
@@ -2031,35 +1963,14 @@ async fn put_api_update_source(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<SourcePayload>, JsonRejection>,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let payload = parse_json(payload)?;
+    let source_id = parse_uuid(&raw_id, "source")?;
 
     let preserve_existing_sync_mode = payload.sync_mode.is_none();
-    let parsed = match parse_source_payload(&payload, &state.config, false, SyncMode::Manual) {
-        Ok(parsed) => parsed,
-        Err(err) => return app_error_response(err),
-    };
+    let parsed = parse_source_payload(&payload, &state.config, false, SyncMode::Manual)?;
 
     let cred_update = match (&parsed.config, parsed.credentials) {
         (SourceConfig::Imap(_), Some(ParsedSourceCredentials::Imap(creds))) => {
@@ -2072,12 +1983,7 @@ async fn put_api_update_source(
             CredentialUpdate::ReplacePaperless(creds)
         }
         (SourceConfig::Paperless(_), None) => CredentialUpdate::KeepExistingPaperless,
-        _ => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                "Credentials do not match connector kind.",
-            );
-        }
+        _ => return Err(bad_request("Credentials do not match connector kind.")),
     };
 
     let session_id_str = session.session_id.to_string();
@@ -2088,7 +1994,7 @@ async fn put_api_update_source(
         enc_key_id: Some(sync.cipher().key_id()),
     };
 
-    match update_source_tx_with_options(
+    let Some((updated, final_username)) = update_source_tx_with_options(
         state.pools.main_pool(),
         sync.cipher(),
         session.user_id,
@@ -2101,39 +2007,26 @@ async fn put_api_update_source(
         audit_meta,
         preserve_existing_sync_mode,
     )
-    .await
-    {
-        Ok(Some((updated, final_username))) => {
-            sync.invalidate_feed_cache(session.user_id);
-            if updated.kind == SourceKind::Imap && updated.config.sync_mode() == SyncMode::Auto {
-                sync.wake_scheduler();
-            }
-            let view = SourceView::from_record(&updated, final_username);
-            api_json(StatusCode::OK, &SourceEnvelope { source: view })
-        }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "Source not found."),
-        Err(err) => app_error_response(err),
+    .await?
+    else {
+        return Err(source_not_found());
+    };
+    sync.invalidate_feed_cache(session.user_id);
+    if updated.kind == SourceKind::Imap && updated.config.sync_mode() == SyncMode::Auto {
+        sync.wake_scheduler();
     }
+    let view = SourceView::from_record(&updated, final_username);
+    Ok(api_json(StatusCode::OK, &SourceEnvelope { source: view }))
 }
 
 async fn post_api_toggle_source(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
 
     let session_id_str = session.session_id.to_string();
     let audit_meta = SourceAuditMeta {
@@ -2143,75 +2036,57 @@ async fn post_api_toggle_source(
         enc_key_id: None,
     };
 
-    match toggle_source_enabled_with_audit(
+    let Some(enabled) = toggle_source_enabled_with_audit(
         state.pools.main_pool(),
         session.user_id,
         session.db_role.as_str(),
         source_id,
         audit_meta,
     )
-    .await
-    {
-        Ok(Some(enabled)) => {
-            sync.invalidate_feed_cache(session.user_id);
-            if enabled {
-                sync.wake_scheduler();
-            }
-            api_json(StatusCode::OK, &serde_json::json!({ "enabled": enabled }))
-        }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "Source not found."),
-        Err(err) => app_error_response(err),
+    .await?
+    else {
+        return Err(source_not_found());
+    };
+    sync.invalidate_feed_cache(session.user_id);
+    if enabled {
+        sync.wake_scheduler();
     }
+    Ok(api_json(
+        StatusCode::OK,
+        &serde_json::json!({ "enabled": enabled }),
+    ))
 }
 
 async fn post_api_test_source(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
 
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
-
-    let src = match get_user_source(state.pools.main_pool(), session.user_id, source_id).await {
-        Ok(Some(s)) => s,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "Source not found."),
-        Err(err) => return app_error_response(err),
-    };
+    let src = get_user_source(state.pools.main_pool(), session.user_id, source_id)
+        .await?
+        .ok_or_else(source_not_found)?;
 
     match &src.config {
         SourceConfig::Imap(imap_cfg) => {
-            let Some(binding) = src.endpoint_binding() else {
-                return api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Credential decryption failed.",
-                );
-            };
-            let creds = match sync.cipher().decrypt_for_endpoint(
-                &binding,
-                src.key_version,
-                &src.credentials_enc,
-                &src.credentials_nonce,
-            ) {
-                Ok(c) => c,
-                Err(err) => {
+            let binding = src
+                .endpoint_binding()
+                .ok_or_else(credential_decryption_failed)?;
+            let creds = sync
+                .cipher()
+                .decrypt_for_endpoint(
+                    &binding,
+                    src.key_version,
+                    &src.credentials_enc,
+                    &src.credentials_nonce,
+                )
+                .map_err(|err| {
                     tracing::error!(error = %err, source_id = %src.id, "failed decrypting source credentials for test");
-                    return api_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Credential decryption failed.",
-                    );
-                }
-            };
+                    credential_decryption_failed()
+                })?;
 
             let session_id_str = session.session_id.to_string();
             match sync.test_connection(imap_cfg, &creds).await {
@@ -2235,7 +2110,10 @@ async fn post_api_test_source(
                         },
                     )
                     .await;
-                    api_json(StatusCode::OK, &serde_json::json!({ "folders": folders }))
+                    Ok(api_json(
+                        StatusCode::OK,
+                        &serde_json::json!({ "folders": folders }),
+                    ))
                 }
                 Err(err) => {
                     insert_audit_event(
@@ -2253,35 +2131,30 @@ async fn post_api_test_source(
                         },
                     )
                     .await;
-                    api_error(
+                    Err(api_error(
                         StatusCode::BAD_GATEWAY,
                         format!("IMAP test failed for {:?}: {err}", src.name),
                     )
+                    .into())
                 }
             }
         }
         SourceConfig::Paperless(pl_cfg) => {
-            let Some(binding) = src.paperless_endpoint_binding() else {
-                return api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Credential decryption failed.",
-                );
-            };
-            let creds = match sync.cipher().decrypt_paperless_for_endpoint(
-                &binding,
-                src.key_version,
-                &src.credentials_enc,
-                &src.credentials_nonce,
-            ) {
-                Ok(c) => c,
-                Err(err) => {
+            let binding = src
+                .paperless_endpoint_binding()
+                .ok_or_else(credential_decryption_failed)?;
+            let creds = sync
+                .cipher()
+                .decrypt_paperless_for_endpoint(
+                    &binding,
+                    src.key_version,
+                    &src.credentials_enc,
+                    &src.credentials_nonce,
+                )
+                .map_err(|err| {
                     tracing::error!(error = %err, source_id = %src.id, "failed decrypting Paperless credentials for test");
-                    return api_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Credential decryption failed.",
-                    );
-                }
-            };
+                    credential_decryption_failed()
+                })?;
 
             let session_id_str = session.session_id.to_string();
             match sync.test_paperless_connection(pl_cfg, &creds).await {
@@ -2306,14 +2179,14 @@ async fn post_api_test_source(
                         },
                     )
                     .await;
-                    api_json(
+                    Ok(api_json(
                         StatusCode::OK,
                         &serde_json::json!({
                             "ok": true,
                             "document_count": res.document_count,
                             "tags": res.tags,
                         }),
-                    )
+                    ))
                 }
                 Err(err) => {
                     insert_audit_event(
@@ -2331,7 +2204,7 @@ async fn post_api_test_source(
                         },
                     )
                     .await;
-                    email_api_error_response(err)
+                    Err(email_api_error_response(err).into())
                 }
             }
         }
@@ -2342,29 +2215,17 @@ async fn post_api_sync_source(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
 
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
-
-    let src = match get_user_source(state.pools.main_pool(), session.user_id, source_id).await {
-        Ok(Some(s)) => s,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "Source not found."),
-        Err(err) => return app_error_response(err),
-    };
+    let src = get_user_source(state.pools.main_pool(), session.user_id, source_id)
+        .await?
+        .ok_or_else(source_not_found)?;
 
     let session_id_str = session.session_id.to_string();
-    match sync
+    let outcome = sync
         .sync_source_record_with_audit(
             &src,
             SyncAuditContext {
@@ -2374,29 +2235,27 @@ async fn post_api_sync_source(
             },
         )
         .await
-    {
-        Ok(outcome) => {
-            sync.invalidate_feed_cache(session.user_id);
-            let refreshed = get_user_source(state.pools.main_pool(), session.user_id, source_id)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(src);
-            let username = decrypt_source_username(sync, &refreshed);
-            let view = SourceView::from_record(&refreshed, username);
-            api_json(
-                StatusCode::OK,
-                &SyncResponse {
-                    outcome: SyncOutcomeView::from(&outcome),
-                    source: view,
-                },
+        .map_err(|err| {
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                format!("Sync failed for {:?}: {err}", src.name),
             )
-        }
-        Err(err) => api_error(
-            StatusCode::BAD_GATEWAY,
-            format!("Sync failed for {:?}: {err}", src.name),
-        ),
-    }
+        })?;
+    sync.invalidate_feed_cache(session.user_id);
+    let refreshed = get_user_source(state.pools.main_pool(), session.user_id, source_id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(src);
+    let username = decrypt_source_username(sync, &refreshed);
+    let view = SourceView::from_record(&refreshed, username);
+    Ok(api_json(
+        StatusCode::OK,
+        &SyncResponse {
+            outcome: SyncOutcomeView::from(&outcome),
+            source: view,
+        },
+    ))
 }
 
 async fn post_api_search_source_emails(
@@ -2404,40 +2263,20 @@ async fn post_api_search_source_emails(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<EmailSearchPayload>, JsonRejection>,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
+    let payload = parse_json(payload)?;
 
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-
-    let criteria = match parse_email_search_payload(&payload) {
-        Ok(req) => req,
-        Err(err) => return app_error_response(err),
-    };
+    let criteria = parse_email_search_payload(&payload)?;
 
     let auth = web_session_auth_user(&session);
-    match sync.search_source_emails(&auth, source_id, &criteria).await {
-        Ok(outcome) => api_json(StatusCode::OK, &outcome),
-        Err(err) => email_api_error_response(err),
-    }
+    let outcome = sync
+        .search_source_emails(&auth, source_id, &criteria)
+        .await
+        .map_err(email_api_error_response)?;
+    Ok(api_json(StatusCode::OK, &outcome))
 }
 
 async fn post_api_preview_source_email(
@@ -2445,43 +2284,20 @@ async fn post_api_preview_source_email(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<EmailPreviewPayload>, JsonRejection>,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
+    let payload = parse_json(payload)?;
 
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-
-    let (folder, uid, uidvalidity, max_body_chars) = match parse_email_preview_payload(&payload) {
-        Ok(parsed) => parsed,
-        Err(err) => return app_error_response(err),
-    };
+    let (folder, uid, uidvalidity, max_body_chars) = parse_email_preview_payload(&payload)?;
 
     let auth = web_session_auth_user(&session);
-    match sync
+    let outcome = sync
         .get_source_email(&auth, source_id, &folder, uid, uidvalidity, max_body_chars)
         .await
-    {
-        Ok(outcome) => api_json(StatusCode::OK, &outcome),
-        Err(err) => email_api_error_response(err),
-    }
+        .map_err(email_api_error_response)?;
+    Ok(api_json(StatusCode::OK, &outcome))
 }
 
 async fn post_api_import_source_email(
@@ -2489,34 +2305,13 @@ async fn post_api_import_source_email(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<EmailImportPayload>, JsonRejection>,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
+    let payload = parse_json(payload)?;
 
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-
-    let req = match parse_email_import_payload(source_id, &payload) {
-        Ok(req) => req,
-        Err(err) => return app_error_response(err),
-    };
+    let req = parse_email_import_payload(source_id, &payload)?;
 
     let auth = web_session_auth_user(&session);
     let session_id_str = session.session_id.to_string();
@@ -2526,13 +2321,11 @@ async fn post_api_import_source_email(
         session_jti: Some(session_id_str.as_str()),
     };
 
-    match sync
+    let outcome = sync
         .import_source_email_with_audit(&auth, req, audit_ctx)
         .await
-    {
-        Ok(outcome) => api_json(StatusCode::OK, &outcome),
-        Err(err) => email_api_error_response(err),
-    }
+        .map_err(email_api_error_response)?;
+    Ok(api_json(StatusCode::OK, &outcome))
 }
 
 async fn post_api_import_source_email_thread(
@@ -2540,34 +2333,13 @@ async fn post_api_import_source_email_thread(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<EmailThreadImportPayload>, JsonRejection>,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
+    let payload = parse_json(payload)?;
 
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-
-    let req = match parse_email_thread_import_payload(source_id, &payload) {
-        Ok(req) => req,
-        Err(err) => return app_error_response(err),
-    };
+    let req = parse_email_thread_import_payload(source_id, &payload)?;
 
     let auth = web_session_auth_user(&session);
     let session_id_str = session.session_id.to_string();
@@ -2577,50 +2349,30 @@ async fn post_api_import_source_email_thread(
         session_jti: Some(session_id_str.as_str()),
     };
 
-    match sync
+    let outcome = sync
         .import_source_email_thread_with_audit(&auth, req, audit_ctx)
         .await
-    {
-        Ok(outcome) => api_json(StatusCode::OK, &outcome),
-        Err(err) => email_api_error_response(err),
-    }
+        .map_err(email_api_error_response)?;
+    Ok(api_json(StatusCode::OK, &outcome))
 }
 
 async fn post_api_sources_feed(
     State(state): State<Arc<SourcesState>>,
     headers: HeaderMap,
     payload: Result<Json<EmailFeedPayload>, JsonRejection>,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let payload = parse_json(payload)?;
 
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-
-    let req = match parse_email_feed_payload(&payload) {
-        Ok(req) => req,
-        Err(err) => return app_error_response(err),
-    };
+    let req = parse_email_feed_payload(&payload)?;
 
     let auth = web_session_auth_user(&session);
-    match sync.fetch_sources_feed(&auth, &req).await {
-        Ok(outcome) => api_json(StatusCode::OK, &outcome),
-        Err(err) => email_api_error_response(err),
-    }
+    let outcome = sync
+        .fetch_sources_feed(&auth, &req)
+        .await
+        .map_err(email_api_error_response)?;
+    Ok(api_json(StatusCode::OK, &outcome))
 }
 
 async fn post_api_preview_paperless(
@@ -2628,46 +2380,24 @@ async fn post_api_preview_paperless(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<PaperlessPreviewPayload>, JsonRejection>,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
+    let payload = parse_json(payload)?;
 
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-
-    if let Err(err) = validate_paperless_doc_id(payload.doc_id) {
-        return app_error_response(err);
-    }
+    validate_paperless_doc_id(payload.doc_id)?;
     let max_body_chars = payload
         .max_body_chars
         .unwrap_or(DEFAULT_EMAIL_PREVIEW_BODY_CHARS)
         .clamp(MIN_EMAIL_PREVIEW_BODY_CHARS, MAX_EMAIL_PREVIEW_BODY_CHARS);
 
     let auth = web_session_auth_user(&session);
-    match sync
+    let outcome = sync
         .preview_paperless_document(&auth, source_id, payload.doc_id, max_body_chars)
         .await
-    {
-        Ok(outcome) => api_json(StatusCode::OK, &outcome),
-        Err(err) => email_api_error_response(err),
-    }
+        .map_err(email_api_error_response)?;
+    Ok(api_json(StatusCode::OK, &outcome))
 }
 
 async fn post_api_import_paperless(
@@ -2675,34 +2405,13 @@ async fn post_api_import_paperless(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<PaperlessImportPayload>, JsonRejection>,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
+    let payload = parse_json(payload)?;
 
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
-
-    let req = match parse_paperless_import_payload(source_id, &payload) {
-        Ok(req) => req,
-        Err(err) => return app_error_response(err),
-    };
+    let req = parse_paperless_import_payload(source_id, &payload)?;
 
     let auth = web_session_auth_user(&session);
     let session_id_str = session.session_id.to_string();
@@ -2712,10 +2421,11 @@ async fn post_api_import_paperless(
         session_jti: Some(session_id_str.as_str()),
     };
 
-    match sync.import_paperless_document(&auth, req, audit_ctx).await {
-        Ok(outcome) => api_json(StatusCode::OK, &outcome),
-        Err(err) => email_api_error_response(err),
-    }
+    let outcome = sync
+        .import_paperless_document(&auth, req, audit_ctx)
+        .await
+        .map_err(email_api_error_response)?;
+    Ok(api_json(StatusCode::OK, &outcome))
 }
 
 async fn post_api_dismiss_paperless(
@@ -2723,7 +2433,7 @@ async fn post_api_dismiss_paperless(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
-) -> Response {
+) -> ApiResult {
     handle_paperless_triage_mutation(state, raw_id, headers, payload, true).await
 }
 
@@ -2732,7 +2442,7 @@ async fn post_api_undismiss_paperless(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
-) -> Response {
+) -> ApiResult {
     handle_paperless_triage_mutation(state, raw_id, headers, payload, false).await
 }
 
@@ -2742,29 +2452,11 @@ async fn handle_paperless_triage_mutation(
     headers: HeaderMap,
     payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
     dismiss: bool,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
+    let payload = parse_json(payload)?;
 
     let auth = web_session_auth_user(&session);
     let session_id_str = session.session_id.to_string();
@@ -2775,18 +2467,14 @@ async fn handle_paperless_triage_mutation(
         enc_key_id: None,
     };
 
-    let res = if dismiss {
+    let outcome = if dismiss {
         sync.dismiss_paperless_document(&auth, source_id, payload.doc_id, audit_meta)
-            .await
+            .await?
     } else {
         sync.undismiss_paperless_document(&auth, source_id, payload.doc_id, audit_meta)
-            .await
+            .await?
     };
-
-    match res {
-        Ok(outcome) => api_json(StatusCode::OK, &outcome),
-        Err(err) => app_error_response(err),
-    }
+    Ok(api_json(StatusCode::OK, &outcome))
 }
 
 async fn post_api_dismiss_source_email(
@@ -2794,7 +2482,7 @@ async fn post_api_dismiss_source_email(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<EmailTriagePayload>, JsonRejection>,
-) -> Response {
+) -> ApiResult {
     handle_email_triage_mutation(state, raw_id, headers, payload, true).await
 }
 
@@ -2803,7 +2491,7 @@ async fn post_api_undismiss_source_email(
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<EmailTriagePayload>, JsonRejection>,
-) -> Response {
+) -> ApiResult {
     handle_email_triage_mutation(state, raw_id, headers, payload, false).await
 }
 
@@ -2813,40 +2501,21 @@ async fn handle_email_triage_mutation(
     headers: HeaderMap,
     payload: Result<Json<EmailTriagePayload>, JsonRejection>,
     dismiss: bool,
-) -> Response {
-    let Some(sync) = state.sync.as_ref() else {
-        return sources_disabled_response();
-    };
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
-    let Json(payload) = match payload {
-        Ok(p) => p,
-        Err(err) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            );
-        }
-    };
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
+    let payload = parse_json(payload)?;
 
     // Verify source ownership BEFORE key validation so cross-user probes always return uniform 404.
-    match get_user_source(state.pools.main_pool(), session.user_id, source_id).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "Email source not found."),
-        Err(err) => return app_error_response(err),
+    if get_user_source(state.pools.main_pool(), session.user_id, source_id)
+        .await?
+        .is_none()
+    {
+        return Err(api_error(StatusCode::NOT_FOUND, "Email source not found.").into());
     }
 
-    if let Err(err) = validate_email_external_key(source_id, &payload.external_key) {
-        return app_error_response(err);
-    }
+    validate_email_external_key(source_id, &payload.external_key)?;
 
     let session_id_str = session.session_id.to_string();
     let audit_meta = SourceAuditMeta {
@@ -2856,7 +2525,7 @@ async fn handle_email_triage_mutation(
         enc_key_id: None,
     };
 
-    let mutation_res = if dismiss {
+    if dismiss {
         dismiss_email_with_audit(
             state.pools.main_pool(),
             session.user_id,
@@ -2865,7 +2534,7 @@ async fn handle_email_triage_mutation(
             &payload.external_key,
             audit_meta,
         )
-        .await
+        .await?;
     } else {
         undismiss_email_with_audit(
             state.pools.main_pool(),
@@ -2875,50 +2544,34 @@ async fn handle_email_triage_mutation(
             &payload.external_key,
             audit_meta,
         )
-        .await
-        .map(|_| ())
-    };
-    if let Err(err) = mutation_res {
-        return app_error_response(err);
+        .await?;
     }
 
     let auth = web_session_auth_user(&session);
-    let import_status = match sync
+    let import_status = sync
         .resolve_single_email_status(&auth, &payload.external_key)
-        .await
-    {
-        Ok(status) => status,
-        Err(err) => return app_error_response(err),
-    };
+        .await?;
 
-    api_json(
+    Ok(api_json(
         StatusCode::OK,
         &EmailTriageResponse {
             source_id,
             external_key: payload.external_key,
             import_status,
         },
-    )
+    ))
 }
 
 async fn delete_api_source(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-) -> Response {
+) -> ApiResult {
     if !state.sources_enabled() {
-        return sources_disabled_response();
+        return Err(sources_disabled_response().into());
     }
-    let Some(session) = current_session(&state, &headers).await else {
-        return api_error(StatusCode::UNAUTHORIZED, "Please sign in first.");
-    };
-    if let Err(resp) = check_api_guards(&state, &headers, &session) {
-        return resp;
-    }
-
-    let Ok(source_id) = Uuid::parse_str(&raw_id) else {
-        return api_error(StatusCode::BAD_REQUEST, "Invalid source ID.");
-    };
+    let session = require_write_session(&state, &headers).await?;
+    let source_id = parse_uuid(&raw_id, "source")?;
 
     let session_id_str = session.session_id.to_string();
     let audit_meta = SourceAuditMeta {
@@ -2928,24 +2581,22 @@ async fn delete_api_source(
         enc_key_id: None,
     };
 
-    match delete_source_with_audit(
+    let deleted = delete_source_with_audit(
         state.pools.main_pool(),
         session.user_id,
         session.db_role.as_str(),
         source_id,
         audit_meta,
     )
-    .await
-    {
-        Ok(true) => {
-            if let Some(sync) = state.sync.as_ref() {
-                sync.invalidate_feed_cache(session.user_id);
-            }
-            api_json(StatusCode::OK, &serde_json::json!({ "deleted": true }))
-        }
-        Ok(false) => api_error(StatusCode::NOT_FOUND, "Source not found."),
-        Err(err) => app_error_response(err),
+    .await?;
+    if !deleted {
+        return Err(source_not_found());
     }
+    invalidate_feed_cache(&state, session.user_id);
+    Ok(api_json(
+        StatusCode::OK,
+        &serde_json::json!({ "deleted": true }),
+    ))
 }
 
 fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
@@ -4696,7 +4347,7 @@ enabled = true
             _expected_sha256: Option<&str>,
         ) -> lifecontext_core::types::BoxFuture<
             '_,
-            Result<lifecontext_files::BlobRangeStream, lifecontext_core::types::BlobError>,
+            Result<lifecontext_blobs::BlobRangeStream, lifecontext_core::types::BlobError>,
         > {
             Box::pin(async {
                 Err(lifecontext_core::types::BlobError::Io(

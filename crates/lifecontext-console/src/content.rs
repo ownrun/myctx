@@ -12,24 +12,22 @@ use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use lifecontext_blobs::BlobStore;
+use lifecontext_blobs::registry::StoreRegistry;
+use lifecontext_blobs::safe_fs::StoreLockGuard;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::{BlobRef, MAX_QUERY_CHARS, is_valid_sha256_hex};
 use lifecontext_core::validated::{AuditReason, EffectiveScopes, LinkRelation, ShortDescription};
-use lifecontext_files::BlobStore;
 use lifecontext_files::multipart::{MultipartCaller, MultipartInitInput, multipart_error_response};
-use lifecontext_files::registry::StoreRegistry;
 use lifecontext_files::routes::{DOWNLOAD_CHUNK_BYTES, PermitStream};
-use lifecontext_files::safe_fs::StoreLockGuard;
 use lifecontext_files::security::{
-    ParsedRange, build_content_disposition, extract_and_validate_filename,
-    is_inline_preview_allowed, parse_byte_range, resolve_and_enforce_upload_policy, sniff_mime,
+    ParsedRange, build_content_disposition, is_inline_preview_allowed, parse_byte_range, sniff_mime,
 };
 use lifecontext_files::upload::{
-    CommitUploadParams, MAX_DESCRIPTION_BYTES, MAX_DESCRIPTION_CHARS, ReplaceMissingBehavior,
-    StagedUpload, UploadedFileResult, commit_staged_upload, map_multipart_error,
-    map_multipart_rejection, read_bounded_multipart_text_field, read_multipart_file_prefix,
-    resolve_file_size, stage_multipart_file_field, verify_upload_preflight,
+    CommitUploadParams, MultipartUploadOpts, ReplaceMissingBehavior, StagedUpload,
+    UploadMimePolicy, UploadedFileResult, commit_staged_upload, map_multipart_rejection,
+    parse_and_stage_multipart_upload, resolve_file_size, verify_upload_preflight,
 };
 use lifecontext_oauth::WebSessionUser;
 use lifecontext_sources::store::AUDIT_ACTOR_UI;
@@ -3458,8 +3456,6 @@ pub(crate) async fn delete_api_content_item_file_multipart_abort(
 const TRANSFER_SEMAPHORE_WAIT: Duration = Duration::from_secs(5);
 const SINGLE_SHOT_MULTIPART_OVERHEAD_BYTES: u64 = 256 * 1024;
 const MAX_SINGLE_SHOT_FIELDS: usize = 4;
-const MAX_SINGLE_SHOT_TEXT_FIELD_BYTES: usize = MAX_DESCRIPTION_BYTES;
-const MAX_SINGLE_SHOT_REASON_CHARS: usize = 500;
 const DEFAULT_SINGLE_SHOT_UPLOAD_REASON: &str = "File upload via web console";
 
 /// Bounded route-scoped body limit (`max_blob_bytes + 256 KiB` framing headroom) for
@@ -3495,13 +3491,6 @@ fn parse_single_shot_replace_file_id(
         .map_err(|_| AppError::BadRequest("Invalid `replace_file_id` query parameter.".to_string()))
 }
 
-struct StagedSingleShotFile {
-    filename: String,
-    mime_type: String,
-    staged: StagedUpload,
-    _write_lock: Option<StoreLockGuard>,
-}
-
 struct ParsedSingleShotUpload {
     filename: String,
     mime_type: String,
@@ -3511,172 +3500,41 @@ struct ParsedSingleShotUpload {
     _write_lock: Option<StoreLockGuard>,
 }
 
-async fn cleanup_uncommitted_encrypted_blob(blobs: &Arc<dyn BlobStore>, staged: &StagedUpload) {
-    if let StagedUpload::Blob {
-        blob_ref: blob_ref @ BlobRef::StoreV1 { .. },
-        ..
-    } = staged
-    {
-        let _ = blobs.delete(blob_ref).await;
-    }
-}
-
 async fn parse_and_stage_single_shot_multipart(
     blobs: &Arc<dyn BlobStore>,
     registry: Option<&Arc<StoreRegistry>>,
     strict_mime_allowlist: bool,
-    mut multipart: Multipart,
+    multipart: Multipart,
     max_bytes: u64,
 ) -> Result<ParsedSingleShotUpload, AppError> {
-    let mut field_count: usize = 0;
-    let mut description_opt: Option<String> = None;
-    let mut reason_opt: Option<String> = None;
-    let mut staged_file: Option<StagedSingleShotFile> = None;
-
-    let loop_res: Result<(), AppError> = async {
-        loop {
-            let next_field = match multipart.next_field().await {
-                Ok(Some(f)) => f,
-                Ok(None) => break,
-                Err(err) => return Err(map_multipart_error(err, max_bytes)),
-            };
-
-            field_count += 1;
-            if field_count > MAX_SINGLE_SHOT_FIELDS {
-                return Err(AppError::BadRequest(format!(
-                    "Too many multipart fields in upload (maximum {MAX_SINGLE_SHOT_FIELDS})."
-                )));
-            }
-
-            let Some(field_name) = next_field
-                .name()
-                .filter(|n| !n.is_empty())
-                .map(str::to_string)
-            else {
-                return Err(AppError::BadRequest(
-                    "Malformed multipart field: missing field name.".to_string(),
-                ));
-            };
-
-            match field_name.as_str() {
-                "description" => {
-                    if description_opt.is_some() {
-                        return Err(AppError::BadRequest(
-                            "Duplicate description field in upload.".to_string(),
-                        ));
-                    }
-                    let text = read_bounded_multipart_text_field(
-                        next_field,
-                        "description",
-                        MAX_SINGLE_SHOT_TEXT_FIELD_BYTES,
-                        max_bytes,
-                    )
-                    .await?;
-                    let trimmed: String = text.trim().chars().take(MAX_DESCRIPTION_CHARS).collect();
-                    description_opt = Some(trimmed);
-                }
-                "reason" => {
-                    if reason_opt.is_some() {
-                        return Err(AppError::BadRequest(
-                            "Duplicate reason field in upload.".to_string(),
-                        ));
-                    }
-                    let text = read_bounded_multipart_text_field(
-                        next_field,
-                        "reason",
-                        MAX_SINGLE_SHOT_TEXT_FIELD_BYTES,
-                        max_bytes,
-                    )
-                    .await?;
-                    let trimmed: String = text
-                        .trim()
-                        .chars()
-                        .take(MAX_SINGLE_SHOT_REASON_CHARS)
-                        .collect();
-                    reason_opt = Some(trimmed);
-                }
-                "file" => {
-                    if staged_file.is_some() {
-                        return Err(AppError::BadRequest(
-                            "Only one file may be uploaded per request.".to_string(),
-                        ));
-                    }
-
-                    let raw_filename = next_field.file_name().unwrap_or("").to_string();
-                    let _ = extract_and_validate_filename(&raw_filename)?;
-                    let declared_mime = next_field.content_type().map(str::to_string);
-                    let mut field = next_field;
-
-                    // Accumulate >= 12 bytes across fragmented chunks to sniff magic bytes
-                    // and enforce the exact `max_bytes` cap before staging.
-                    let (prefix, hit_eof) =
-                        read_multipart_file_prefix(&mut field, 12, max_bytes).await?;
-
-                    if prefix.is_empty() {
-                        return Err(AppError::BadRequest("Uploaded file is empty.".to_string()));
-                    }
-
-                    let (filename, mime_type) = resolve_and_enforce_upload_policy(
-                        &raw_filename,
-                        declared_mime.as_deref(),
-                        &prefix,
-                        strict_mime_allowlist,
-                    )?;
-
-                    let write_lock = match registry {
-                        Some(reg) => reg.acquire_default_write_lock().await?,
-                        None => None,
-                    };
-
-                    // Always pass `inline_threshold = None` so Console single-shot uploads
-                    // bypass `inline_threshold_bytes` (RFC 0008 Section 6.4).
-                    let staged =
-                        stage_multipart_file_field(blobs, prefix, hit_eof, field, None, max_bytes)
-                            .await?;
-
-                    staged_file = Some(StagedSingleShotFile {
-                        filename,
-                        mime_type,
-                        staged,
-                        _write_lock: write_lock,
-                    });
-                }
-                _ => {
-                    return Err(AppError::BadRequest(
-                        "Unexpected form field in upload.".to_string(),
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-    .await;
-
-    if let Err(err) = loop_res {
-        if let Some(ref staged) = staged_file {
-            cleanup_uncommitted_encrypted_blob(blobs, &staged.staged).await;
-        }
-        return Err(err);
-    }
-
-    let Some(file) = staged_file else {
-        return Err(AppError::BadRequest(
-            "No file was included in the upload.".to_string(),
-        ));
+    let opts = MultipartUploadOpts {
+        blobs,
+        registry,
+        max_bytes,
+        // Always pass `inline_threshold = None` so Console single-shot uploads
+        // bypass `inline_threshold_bytes` (RFC 0008 Section 6.4).
+        inline_threshold: None,
+        mime_policy: UploadMimePolicy::Declared {
+            strict_allowlist: strict_mime_allowlist,
+        },
+        max_fields: Some(MAX_SINGLE_SHOT_FIELDS),
+        reject_unnamed_fields: true,
+        allow_reason: true,
+        duplicate_file_message: "Only one file may be uploaded per request.",
+        delete_staged_blob_on_error: true,
     };
-
-    let description = description_opt.unwrap_or_default();
-    let reason = reason_opt
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_SINGLE_SHOT_UPLOAD_REASON.to_string());
+    let parsed = parse_and_stage_multipart_upload(opts, multipart).await?;
 
     Ok(ParsedSingleShotUpload {
-        filename: file.filename,
-        mime_type: file.mime_type,
-        description,
-        reason,
-        staged: file.staged,
-        _write_lock: file._write_lock,
+        filename: parsed.filename,
+        mime_type: parsed.mime_type,
+        description: parsed.description.unwrap_or_default(),
+        reason: parsed
+            .reason
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_SINGLE_SHOT_UPLOAD_REASON.to_string()),
+        staged: parsed.staged,
+        _write_lock: parsed.write_lock,
     })
 }
 
@@ -3878,6 +3736,8 @@ pub(crate) async fn post_api_content_item_file_upload(
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
+    use lifecontext_files::security::resolve_and_enforce_upload_policy;
+    use lifecontext_files::upload::MAX_DESCRIPTION_BYTES;
     use rstest::rstest;
 
     use super::*;
@@ -5277,8 +5137,8 @@ mod tests {
     async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay()
     -> anyhow::Result<()> {
         use axum::body::to_bytes;
-        use lifecontext_files::LocalFsBlobStore;
-        use lifecontext_files::test_helpers::TestTempDir;
+        use lifecontext_blobs::LocalFsBlobStore;
+        use lifecontext_blobs::test_helpers::TestTempDir;
         use tokio::io::AsyncWriteExt as _;
 
         let tmp_dir = TestTempDir::new("console-ss")?;
@@ -5380,7 +5240,7 @@ mod tests {
         assert!(over_limit_json["error"]["code"].as_str().is_some());
 
         // 5. Strict field hygiene rejections (400 Bad Request, or 413 for oversized text fields).
-        let oversize_text = vec![b'x'; MAX_SINGLE_SHOT_TEXT_FIELD_BYTES + 1];
+        let oversize_text = vec![b'x'; MAX_DESCRIPTION_BYTES + 1];
         let bad_cases: Vec<(&str, StatusCode, Vec<u8>)> = vec![
             (
                 "0-byte file",
@@ -5538,9 +5398,9 @@ mod tests {
     {
         use std::collections::BTreeMap;
 
+        use lifecontext_blobs::test_helpers::TestLocalEncFixture;
+        use lifecontext_blobs::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
         use lifecontext_core::config::{Config, RecipientPolicy};
-        use lifecontext_files::test_helpers::TestLocalEncFixture;
-        use lifecontext_files::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
 
         let fix =
             TestLocalEncFixture::open_new("console-enc", "local_enc", RecipientPolicy::PqRequired)
@@ -5795,8 +5655,8 @@ mod tests {
         use std::pin::Pin;
 
         use axum::body::to_bytes;
+        use lifecontext_blobs::BlobRangeStream;
         use lifecontext_core::types::{BlobError, BlobMeta, BlobPutResult};
-        use lifecontext_files::BlobRangeStream;
         use tokio::io::{AsyncRead, AsyncWriteExt as _};
 
         struct FailAfterPrefixBlobStore {
@@ -5969,9 +5829,9 @@ mod tests {
         use axum::Router;
         use axum::middleware;
         use axum::routing::post;
+        use lifecontext_blobs::test_helpers::TestLocalEncFixture;
+        use lifecontext_blobs::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
         use lifecontext_core::config::{Config, RecipientPolicy};
-        use lifecontext_files::test_helpers::TestLocalEncFixture;
-        use lifecontext_files::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
         use tower::ServiceExt as _;
 
         let fix = TestLocalEncFixture::open_new(

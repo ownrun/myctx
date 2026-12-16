@@ -28,7 +28,7 @@ use super::harness::{
     test_admin_url,
 };
 
-pub(crate) async fn run_migrator_and_revert_e2e() -> Result<()> {
+pub async fn run_migrator_and_revert_e2e() -> Result<()> {
     let Some(admin_url) = test_admin_url("e2e_migrator_and_revert") else {
         return Ok(());
     };
@@ -173,7 +173,7 @@ pub(crate) async fn run_migrator_and_revert_e2e() -> Result<()> {
     res
 }
 
-pub(crate) async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result<()> {
+pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result<()> {
     let ctx_pool = lifecontext::connect(&env.context_url).await?;
     let iss1 = env.rauthy.issuer_url();
     let iss2 = "https://second-idp.example.test";
@@ -664,7 +664,7 @@ pub(crate) async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) ->
     Ok(())
 }
 
-pub(crate) async fn run_user_rename_e2e(env: &E2eEnv) -> Result<()> {
+pub async fn run_user_rename_e2e(env: &E2eEnv) -> Result<()> {
     let ctx_pool = lifecontext::connect(&env.context_url).await?;
     let alice = env.alice_web().await?;
     let alice_jwt = env.alice_jwt()?;

@@ -3,10 +3,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 
+use axum::extract::Multipart;
 use axum::extract::multipart::{Field, MultipartError, MultipartRejection};
 use axum::http::StatusCode;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
+use lifecontext_blobs::BlobStore;
+use lifecontext_blobs::registry::StoreRegistry;
+use lifecontext_blobs::safe_fs::StoreLockGuard;
 use lifecontext_core::config::FilesConfig;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::{AppError, McpErrorCode};
@@ -16,10 +20,9 @@ use sqlx::Row;
 use tokio::io::{AsyncRead, ReadBuf};
 use uuid::Uuid;
 
-use crate::BlobStore;
-use crate::registry::StoreRegistry;
 use crate::security::{
-    enforce_mime_extension, extract_and_validate_filename, format_bytes, resolve_upload_mime,
+    enforce_mime_extension, extract_and_validate_filename, format_bytes,
+    resolve_and_enforce_upload_policy, resolve_upload_mime, sanitize_filename, sniff_mime,
 };
 
 /// Max PostgreSQL inline `BYTEA` size enforced by `vault.files` schema (`25 MiB`).
@@ -30,6 +33,9 @@ pub const MAX_DESCRIPTION_CHARS: usize = 500;
 
 /// Hard byte cap when reading the `description` form field or `X-Description` header (`4 KiB`).
 pub const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
+
+/// Maximum length for an optional multipart `reason` form field (in Unicode scalar values).
+const MAX_UPLOAD_REASON_CHARS: usize = 500;
 
 /// Verified active target item metadata returned by `verify_upload_preflight`.
 #[derive(Debug, Clone)]
@@ -1002,6 +1008,258 @@ async fn spill_multipart_file_to_blob_store(
     })
 }
 
+/// Filename and MIME resolution policy applied to the multipart `file` field.
+#[derive(Debug, Clone, Copy)]
+pub enum UploadMimePolicy {
+    /// Magic-byte sniff against the safe allowlist only (`415` otherwise); the client filename is
+    /// sanitized and its extension forced to match the sniffed type (share-link `/u/{tok}`).
+    SniffedAllowlist,
+    /// Require a valid client filename, then resolve the MIME type from the declared part
+    /// `Content-Type`, extension, and magic bytes via [`resolve_and_enforce_upload_policy`].
+    Declared { strict_allowlist: bool },
+}
+
+/// Caller policy for [`parse_and_stage_multipart_upload`].
+pub struct MultipartUploadOpts<'a> {
+    pub blobs: &'a Arc<dyn BlobStore>,
+    pub registry: Option<&'a Arc<StoreRegistry>>,
+    pub max_bytes: u64,
+    /// `Some(t)` stages files of at most `t` bytes inline (see [`stage_multipart_file_field`]).
+    pub inline_threshold: Option<u64>,
+    pub mime_policy: UploadMimePolicy,
+    /// Maximum number of form parts accepted before rejecting the request.
+    pub max_fields: Option<usize>,
+    /// Reject parts without a field name as malformed instead of as unexpected fields.
+    pub reject_unnamed_fields: bool,
+    /// Accept an optional `reason` text field.
+    pub allow_reason: bool,
+    /// `400` body returned when a second `file` part arrives.
+    pub duplicate_file_message: &'static str,
+    /// Delete an already staged `StoreV1` blob when a later part fails before any commit.
+    pub delete_staged_blob_on_error: bool,
+}
+
+/// Parsed and staged multipart upload, ready for [`commit_staged_upload`].
+pub struct ParsedMultipartUpload {
+    pub filename: String,
+    pub mime_type: String,
+    pub allow_db_mime_autodetect: bool,
+    pub description: Option<String>,
+    pub reason: Option<String>,
+    pub staged: StagedUpload,
+    /// Shared store write lock that must stay held until the staged upload is committed.
+    pub write_lock: Option<StoreLockGuard>,
+}
+
+async fn read_unique_text_field(
+    slot: &mut Option<String>,
+    field: Field<'_>,
+    field_name: &str,
+    max_chars: usize,
+    max_body_bytes: u64,
+) -> Result<(), AppError> {
+    if slot.is_some() {
+        return Err(AppError::BadRequest(format!(
+            "Duplicate {field_name} field in upload."
+        )));
+    }
+    let text =
+        read_bounded_multipart_text_field(field, field_name, MAX_DESCRIPTION_BYTES, max_body_bytes)
+            .await?;
+    *slot = Some(text.trim().chars().take(max_chars).collect());
+    Ok(())
+}
+
+fn resolve_multipart_file_type(
+    policy: UploadMimePolicy,
+    raw_filename: &str,
+    declared_mime: Option<&str>,
+    prefix: &[u8],
+) -> Result<(String, String, bool), AppError> {
+    match policy {
+        UploadMimePolicy::SniffedAllowlist => {
+            let Some(sniffed) = sniff_mime(prefix) else {
+                return Err(AppError::UnsupportedMediaType(
+                    "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
+                        .to_string(),
+                ));
+            };
+            let filename = enforce_mime_extension(
+                &sanitize_filename(raw_filename, sniffed.mime),
+                sniffed.mime,
+            );
+            Ok((
+                filename,
+                sniffed.mime.to_string(),
+                sniffed.db_auto_detectable,
+            ))
+        }
+        UploadMimePolicy::Declared { strict_allowlist } => {
+            let (filename, mime_type) = resolve_and_enforce_upload_policy(
+                raw_filename,
+                declared_mime,
+                prefix,
+                strict_allowlist,
+            )?;
+            Ok((filename, mime_type, false))
+        }
+    }
+}
+
+/// Parse a `multipart/form-data` upload with exactly 1 `file` part plus optional `description`
+/// (and, when allowed, `reason`) text parts: sniff the file prefix, enforce the MIME policy,
+/// acquire the shared store write lock, and stage the bytes without committing them.
+pub async fn parse_and_stage_multipart_upload(
+    opts: MultipartUploadOpts<'_>,
+    mut multipart: Multipart,
+) -> Result<ParsedMultipartUpload, AppError> {
+    let max_bytes = opts.max_bytes;
+    let mut field_count: usize = 0;
+    let mut description: Option<String> = None;
+    let mut reason: Option<String> = None;
+    let mut file: Option<ParsedMultipartUpload> = None;
+
+    let loop_res: Result<(), AppError> = async {
+        loop {
+            let next_field = match multipart.next_field().await {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(err) => return Err(map_multipart_error(err, max_bytes)),
+            };
+
+            field_count += 1;
+            if let Some(max_fields) = opts.max_fields
+                && field_count > max_fields
+            {
+                return Err(AppError::BadRequest(format!(
+                    "Too many multipart fields in upload (maximum {max_fields})."
+                )));
+            }
+
+            let field_name = next_field.name().unwrap_or("").to_string();
+            if field_name.is_empty() && opts.reject_unnamed_fields {
+                return Err(AppError::BadRequest(
+                    "Malformed multipart field: missing field name.".to_string(),
+                ));
+            }
+
+            match field_name.as_str() {
+                "description" => {
+                    read_unique_text_field(
+                        &mut description,
+                        next_field,
+                        "description",
+                        MAX_DESCRIPTION_CHARS,
+                        max_bytes,
+                    )
+                    .await?;
+                }
+                "reason" if opts.allow_reason => {
+                    read_unique_text_field(
+                        &mut reason,
+                        next_field,
+                        "reason",
+                        MAX_UPLOAD_REASON_CHARS,
+                        max_bytes,
+                    )
+                    .await?;
+                }
+                "file" => {
+                    if file.is_some() {
+                        return Err(AppError::BadRequest(
+                            opts.duplicate_file_message.to_string(),
+                        ));
+                    }
+
+                    let raw_filename = next_field.file_name().unwrap_or("").to_string();
+                    if let UploadMimePolicy::Declared { .. } = opts.mime_policy {
+                        let _ = extract_and_validate_filename(&raw_filename)?;
+                    }
+                    let declared_mime = next_field.content_type().map(str::to_string);
+                    let mut field = next_field;
+
+                    // Accumulate >= 12 bytes across fragmented chunks to sniff magic bytes
+                    // and enforce the exact `max_bytes` cap before staging.
+                    let (prefix, hit_eof) =
+                        read_multipart_file_prefix(&mut field, 12, max_bytes).await?;
+
+                    if prefix.is_empty() {
+                        return Err(AppError::BadRequest("Uploaded file is empty.".to_string()));
+                    }
+
+                    let (filename, mime_type, allow_db_mime_autodetect) =
+                        resolve_multipart_file_type(
+                            opts.mime_policy,
+                            &raw_filename,
+                            declared_mime.as_deref(),
+                            &prefix,
+                        )?;
+
+                    let write_lock = match opts.registry {
+                        Some(reg) => reg.acquire_default_write_lock().await?,
+                        None => None,
+                    };
+
+                    let staged = stage_multipart_file_field(
+                        opts.blobs,
+                        prefix,
+                        hit_eof,
+                        field,
+                        opts.inline_threshold,
+                        max_bytes,
+                    )
+                    .await?;
+
+                    file = Some(ParsedMultipartUpload {
+                        filename,
+                        mime_type,
+                        allow_db_mime_autodetect,
+                        description: None,
+                        reason: None,
+                        staged,
+                        write_lock,
+                    });
+                }
+                _ => {
+                    return Err(AppError::BadRequest(
+                        "Unexpected form field in upload.".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = loop_res {
+        if opts.delete_staged_blob_on_error
+            && let Some(ParsedMultipartUpload {
+                staged:
+                    StagedUpload::Blob {
+                        blob_ref: blob_ref @ BlobRef::StoreV1 { .. },
+                        ..
+                    },
+                ..
+            }) = &file
+        {
+            let _ = opts.blobs.delete(blob_ref).await;
+        }
+        return Err(err);
+    }
+
+    let Some(file) = file else {
+        return Err(AppError::BadRequest(
+            "No file was included in the upload.".to_string(),
+        ));
+    };
+
+    Ok(ParsedMultipartUpload {
+        description,
+        reason,
+        ..file
+    })
+}
+
 /// Resolve an attached file's byte length from SQL metadata or, as a fallback for managed blobs,
 /// via [`BlobStore::stat`].
 pub async fn resolve_file_size(
@@ -1028,13 +1286,13 @@ mod tests {
     use std::collections::HashMap;
 
     use anyhow::Context as _;
+    use lifecontext_blobs::LocalFsBlobStore;
+    use lifecontext_blobs::test_helpers::test_runtime_secrets;
     use lifecontext_core::config::{Config, DbRole};
     use lifecontext_core::validated::{AuthScope, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
-    use crate::LocalFsBlobStore;
-    use crate::test_helpers::test_runtime_secrets;
 
     type DummyUploadEnv = (
         DbPools,

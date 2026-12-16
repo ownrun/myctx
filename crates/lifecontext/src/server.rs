@@ -14,6 +14,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use lifecontext_blobs::{BlobStore, StoreRegistry};
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::request_id::{
@@ -25,12 +26,12 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 use crate::config::{Config, LOCAL_STORE_MARKER_FILE};
+use crate::console::{self, SourcesState};
 use crate::db::DbPools;
 use crate::files::routes::{self as file_routes, FilesState};
-use crate::files::{BlobStore, StoreRegistry};
 use crate::mcp;
 use crate::oauth::{self, OAuthState};
-use crate::sources::{self, SourcesHandle, SourcesState};
+use crate::sources::SourcesHandle;
 use crate::types::CapabilityStore;
 
 const HEADER_REQUEST_ID: &str = "x-request-id";
@@ -208,7 +209,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
             multipart,
         })
     });
-    let console_routes = sources::router(console_state);
+    let console_routes = console::router(console_state);
 
     let req_id_header = HeaderName::from_static(HEADER_REQUEST_ID);
 
@@ -469,13 +470,14 @@ mod tests {
 
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode, header};
+    use lifecontext_blobs::LocalFsBlobStore;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 
     use super::*;
     use crate::config::{Config, RuntimeSecrets};
     use crate::db::DbPools;
-    use crate::files::{InMemoryCapabilityStore, LocalFsBlobStore};
+    use crate::files::InMemoryCapabilityStore;
     use crate::oauth::{OAuthState, www_authenticate_header};
 
     fn test_app() -> anyhow::Result<(Router, Arc<Config>)> {
@@ -1038,9 +1040,11 @@ blob_dir = "{}"
         use std::os::unix::fs::PermissionsExt as _;
 
         use age::secrecy::ExposeSecret as _;
+        use lifecontext_blobs::{
+            GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store,
+        };
 
         use crate::config::{RecipientPolicy, StoreSecrets};
-        use crate::files::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
         use crate::validated::{AgeRecipient, StoreId, StoreName};
 
         #[allow(deprecated)]

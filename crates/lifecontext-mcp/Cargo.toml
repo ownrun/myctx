@@ -10,6 +10,7 @@ anyhow = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
 http = { workspace = true }
+lifecontext-blobs = { workspace = true }
 lifecontext-core = { workspace = true, features = ["schemars"] }
 lifecontext-files = { workspace = true }
 lifecontext-sources = { workspace = true }

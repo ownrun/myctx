@@ -29,7 +29,7 @@ fn manual_imap_payload(name: &str, default_tags: &[&str]) -> Value {
 }
 
 /// Flow 13: On-Demand Email MCP, Paperless-ngx MCP, and Console HTTP Selective Email & Feed API
-pub(crate) async fn run_flow_13_on_demand_email(
+pub async fn run_flow_13_on_demand_email(
     env: &E2eEnv,
     alice_jwt: &str,
     bob_jwt: &str,
@@ -1061,7 +1061,7 @@ pub(crate) async fn run_flow_13_on_demand_email(
 }
 
 /// Flow 14: Web Content Archive/Restore/Bulk-Archive + MCP Bulk Archive & Restore
-pub(crate) async fn run_flow_14_archive_restore(
+pub async fn run_flow_14_archive_restore(
     env: &E2eEnv,
     alice_jwt: &str,
     bob_jwt: &str,

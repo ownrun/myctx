@@ -4,6 +4,7 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::{DateTime, SecondsFormat, Utc};
+use lifecontext_blobs::{BlobStore, StoreRegistry};
 use lifecontext_core::config::Config;
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::{AppError, McpErrorCode};
@@ -13,8 +14,7 @@ use lifecontext_core::types::{
 };
 use lifecontext_core::validated::{AuthScope, EffectiveScopes};
 use lifecontext_files::{
-    BlobStore, DirectUploadRequest, StoreRegistry, resolve_file_size, store_direct_upload,
-    store_direct_upload_with_registry,
+    DirectUploadRequest, resolve_file_size, store_direct_upload, store_direct_upload_with_registry,
 };
 use lifecontext_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
@@ -4224,7 +4224,7 @@ blob_dir = "{}"
             .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
         let blobs: Arc<dyn BlobStore> =
-            Arc::new(lifecontext_files::LocalFsBlobStore::open(blob_dir.clone())?);
+            Arc::new(lifecontext_blobs::LocalFsBlobStore::open(blob_dir.clone())?);
         let caps: Arc<dyn CapabilityStore> = Arc::new(
             lifecontext_files::InMemoryCapabilityStore::from_config(&config.files),
         );

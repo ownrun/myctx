@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::harness::{E2eEnv, WebClient, json_arr, json_str};
 
 /// Flow 15: Circles & Document Access Web Console API + Secrets + Item Links API
-pub(crate) async fn run_flow_15_circles_and_access_ui(
+pub async fn run_flow_15_circles_and_access_ui(
     env: &E2eEnv,
     alice_jwt: &str,
     bob_jwt: &str,

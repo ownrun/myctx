@@ -1,3 +1,20 @@
+//! Standalone-oriented encrypted blob storage engine.
+//!
+//! `lifecontext-blobs` stores opaque blobs on a hardened POSIX local disk (content-addressed or
+//! PQ-`age` + `LCB2` streaming-encrypted) or in S3-compatible object storage via a lightweight
+//! SigV4 client.
+//!
+//! Design boundary (keep it so the crate can later be extracted and published as an independent
+//! open-source crate):
+//! - Zero `unsafe` code.
+//! - Zero `axum`/`sqlx`/database coupling and no HTTP server framework in normal builds; CI enforces
+//!   this with a `cargo tree` forbidden-dependency check (`axum` is allowed only behind the
+//!   `test-util` feature for the mock S3 server).
+//! - Depends only on the leaf `lifecontext-types` and `lifecontext-config` crates; never on
+//!   `lifecontext-core` or any app/HTTP crate.
+//! - Public types and errors stay app-agnostic: no RLS, user, session, or MCP concepts, and no
+//!   app-specific error mapping (callers map errors at their own boundary).
+
 pub mod blob_store;
 pub mod crypto;
 pub mod encrypted_store;
@@ -65,8 +82,8 @@ pub use s3::{
 pub use s3_store::{S3AdminStore, S3BlobStore};
 pub use safe_fs::{
     DEFAULT_LOCK_TIMEOUT, DirIdentity, MAINTENANCE_LOCK_FILE, OpenedOrCreatedRootDir,
-    PublishMethod, SafeDir, SafeEntryGuard, SafeTempFileGuard, StoreLockGuard, StoreLockHandle,
-    StoreLockMode, WeakStoreLock, acquire_store_lock, check_local_cas_no_encrypted_artifacts,
+    PublishMethod, SafeDir, SafeEntryGuard, StoreLockGuard, StoreLockHandle, StoreLockMode,
+    WeakStoreLock, acquire_store_lock, check_local_cas_no_encrypted_artifacts,
     check_local_encrypted_no_cas_artifacts, checked_metadata_effective_timestamp,
     checked_stat_effective_timestamp, create_root_dir_0700_and_sync_parent,
     invalid_timestamp_sentinel, open_or_create_root_dir_and_sync_parent, sync_fd,

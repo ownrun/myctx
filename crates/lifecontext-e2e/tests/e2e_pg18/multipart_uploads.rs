@@ -9,19 +9,19 @@ use lifecontext::blobs_cli::{
     VerifyBlobsOptions, run_keys_init_encrypted, run_verify_blobs_encrypted,
 };
 use lifecontext::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
+use lifecontext::console::SourcesState;
 use lifecontext::db::TxContext;
 use lifecontext::error::AppError;
 use lifecontext::files::{
-    BlobStore, CommitUploadParams, FilesState, InMemoryCapabilityStore, MultipartCaller,
-    MultipartUploadService, ParsedIdentities, StagedUpload, StoreRegistry,
-    commit_staged_upload_with_file_id, hash_capability_token,
+    CommitUploadParams, FilesState, InMemoryCapabilityStore, MultipartCaller,
+    MultipartUploadService, StagedUpload, commit_staged_upload_with_file_id, hash_capability_token,
 };
 use lifecontext::oauth::OAuthState;
 use lifecontext::server::{ServerComponents, build_app};
-use lifecontext::sources::SourcesState;
 use lifecontext::types::{BlobRef, CapabilityStore, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
 use lifecontext::validated::{EffectiveScopes, StoreName};
-use lifecontext_files::MockS3Server;
+use lifecontext_blobs::MockS3Server;
+use lifecontext_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -329,7 +329,7 @@ async fn wait_for_in_flight_part(
 /// 7. Transient S3 `503` during `completing` + `NoSuchUpload` authenticated 160B EOF footer reconciliation.
 /// 8. Capability token CSRF (`Origin` rejection vs CLI missing `Origin`), expired `expires_at` (`410`),
 ///    and failed `CreateMultipartUpload` during `init` releasing `UploadCap` for clean retry.
-pub(crate) async fn run_multipart_uploads_phase2_e2e(env: &E2eEnv) -> Result<()> {
+pub async fn run_multipart_uploads_phase2_e2e(env: &E2eEnv) -> Result<()> {
     let mock_s3 = MockS3Server::start("lifecontext-e2e-mp").await?;
     let store_name = StoreName::parse_strict("myb2")?;
 

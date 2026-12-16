@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -9,6 +8,15 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt as _};
+use lifecontext_blobs::blob_store::encode_hex_lower;
+use lifecontext_blobs::crypto::{
+    build_record_aad, compute_gen_kek_commitment, derive_lcb2_stream_key,
+    deserialize_sha256_checkpoint, encrypt_lcb2_record, open_lcb2_footer, seal_lcb2_footer,
+    serialize_sha256_checkpoint, unwrap_session_dek, verify_gen_kek_commitment, wrap_session_dek,
+};
+use lifecontext_blobs::registry::StoreRegistry;
+use lifecontext_blobs::s3::{CompletedPart, S3Error};
+use lifecontext_blobs::s3_store::S3BlobStore;
 use lifecontext_core::config::{Config, FilesConfig, RecipientPolicy, S3StoreConfig};
 use lifecontext_core::db::{DbPools, TxContext};
 use lifecontext_core::error::{AppError, McpErrorCode};
@@ -28,15 +36,6 @@ use tokio::sync::{OwnedMutexGuard, Semaphore};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::blob_store::encode_hex_lower;
-use crate::crypto::{
-    build_record_aad, compute_gen_kek_commitment, derive_lcb2_stream_key,
-    deserialize_sha256_checkpoint, encrypt_lcb2_record, open_lcb2_footer, seal_lcb2_footer,
-    serialize_sha256_checkpoint, unwrap_session_dek, verify_gen_kek_commitment, wrap_session_dek,
-};
-use crate::registry::StoreRegistry;
-use crate::s3::{CompletedPart, S3Error};
-use crate::s3_store::S3BlobStore;
 use crate::security::{
     enforce_upload_mime_policy, extract_and_validate_filename, format_bytes,
     normalize_and_validate_mime_type,
@@ -554,7 +553,7 @@ impl UploadSessionRow {
 }
 
 enum PartHashOutcome {
-    Checkpoint([u8; crate::crypto::SHA256_CHECKPOINT_BYTES]),
+    Checkpoint([u8; lifecontext_blobs::crypto::SHA256_CHECKPOINT_BYTES]),
     Final(String),
 }
 
@@ -2285,7 +2284,7 @@ impl MultipartUploadService {
                         .execute(&mut *tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
-                    let parts = load_completed_parts_tx(&mut tx, upload_id).await?;
+                    let parts = load_completed_parts(&mut *tx, upload_id).await?;
                     tx.commit().await.map_err(AppError::from_sqlx)?;
                     CompletePhaseAction::RunS3Complete {
                         session: Box::new(session),
@@ -2357,7 +2356,7 @@ impl MultipartUploadService {
                         ));
                     }
 
-                    let parts = load_completed_parts_tx(&mut tx, upload_id).await?;
+                    let parts = load_completed_parts(&mut *tx, upload_id).await?;
                     if parts.len() != total_parts as usize {
                         return Err(AppError::Internal(anyhow::anyhow!(
                             "part table count {} does not match total_parts {total_parts}",
@@ -3205,7 +3204,7 @@ impl MultipartUploadService {
                 );
                 continue;
             };
-            let parts = match load_completed_parts_pool(self.pools.main_pool(), session.id).await {
+            let parts = match load_completed_parts(self.pools.main_pool(), session.id).await {
                 Ok(p) => p,
                 Err(err) => {
                     tracing::warn!(upload_id = %session.id, error = %err, "sweeper failed loading parts");
@@ -3648,8 +3647,8 @@ async fn acquire_upload_advisory_lock(
     Ok(())
 }
 
-async fn load_completed_parts_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+async fn load_completed_parts<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     upload_id: Uuid,
 ) -> Result<Vec<CompletedPart>, AppError> {
     let rows = sqlx::query(
@@ -3659,24 +3658,7 @@ async fn load_completed_parts_tx(
          ORDER BY part_number ASC",
     )
     .bind(upload_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    parse_completed_parts(&rows)
-}
-
-async fn load_completed_parts_pool(
-    pool: &sqlx::PgPool,
-    upload_id: Uuid,
-) -> Result<Vec<CompletedPart>, AppError> {
-    let rows = sqlx::query(
-        "SELECT part_number, etag
-         FROM mcp.blob_upload_parts
-         WHERE upload_id = $1
-         ORDER BY part_number ASC",
-    )
-    .bind(upload_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .map_err(AppError::from_sqlx)?;
     parse_completed_parts(&rows)
@@ -3758,9 +3740,6 @@ fn is_definite_business_rejection(err: &AppError) -> bool {
     }
 }
 
-/// Convenience helper for boxed byte streams in callers that erase concrete stream types.
-pub type BoxedPartStream = Pin<Box<dyn Stream<Item = Result<Bytes, AppError>> + Send>>;
-
 #[cfg(test)]
 mod tests {
     use anyhow::{Context as _, Result};
@@ -3782,7 +3761,7 @@ mod tests {
         let pq_id = age::pq::Identity::generate();
         let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
         let store_id = StoreId::now_v7();
-        let (_, _, commitment) = crate::crypto::GenKekEnvelope::generate(store_id, 1)?;
+        let (_, _, commitment) = lifecontext_blobs::crypto::GenKekEnvelope::generate(store_id, 1)?;
         Ok(S3StoreConfig {
             endpoint: "https://s3.example.test".to_string(),
             region: S3Region::try_new("auto")?,

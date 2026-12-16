@@ -929,10 +929,6 @@ impl Drop for SafeEntryGuard {
     }
 }
 
-/// Backwards-compatible alias for [`SafeEntryGuard`].
-#[cfg(unix)]
-pub type SafeTempFileGuard = SafeEntryGuard;
-
 /// Outcome of [`open_or_create_root_dir_and_sync_parent`] prior to post-open validation and
 /// `0700` permission enforcement.
 #[cfg(unix)]

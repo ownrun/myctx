@@ -7,6 +7,18 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use futures_util::stream::{self, StreamExt as _};
+use lifecontext_blobs::{
+    BlobStore as _, EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend, LocalEncryptedBlobStore,
+    MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, RecoveredBlobInfo, S3BlobStore, S3Client,
+    S3KeyEnvelopeBackend, SafeDir, StoreLockGuard, check_local_cas_no_encrypted_artifacts,
+    check_local_encrypted_no_cas_artifacts, decrypt_gen_kek_envelope,
+    decrypt_gen_kek_envelope_bootstrap, decrypt_gen_kek_envelope_unpinned,
+    decrypt_lcb2_reader_to_writer, encode_hex_lower, encrypt_gen_kek_envelope,
+    init_local_encrypted_store, inspect_local_encrypted_store,
+    open_local_key_envelope_backend_for_maintenance, read_and_validate_marker,
+    recover_existing_local_encrypted_store, validate_local_store_dirfd_overlaps,
+    validate_pre_create_local_store_dirfd_overlaps,
+};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -19,18 +31,7 @@ use crate::config::{
     Config, EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget,
     FilesConfig, LOCAL_STORE_MARKER_FILE, RecipientPolicy, S3StoreCliConfig, StoreConfig,
 };
-use crate::files::{
-    BlobStore as _, EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend, LocalEncryptedBlobStore,
-    MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, RecoveredBlobInfo, S3BlobStore, S3Client,
-    S3KeyEnvelopeBackend, SafeDir, StoreLockGuard, assert_db_owner_context,
-    check_local_cas_no_encrypted_artifacts, check_local_encrypted_no_cas_artifacts,
-    decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap,
-    decrypt_gen_kek_envelope_unpinned, decrypt_lcb2_reader_to_writer, encode_hex_lower,
-    encrypt_gen_kek_envelope, init_local_encrypted_store, inspect_local_encrypted_store,
-    open_local_key_envelope_backend_for_maintenance, read_and_validate_marker,
-    recover_existing_local_encrypted_store, validate_local_store_dirfd_overlaps,
-    validate_pre_create_local_store_dirfd_overlaps,
-};
+use crate::files::assert_db_owner_context;
 use crate::types::{BlobRef, is_valid_sha256_hex};
 use crate::validated::{AgeRecipient, BlobId, GenerationCommitment, StoreId, StoreName};
 
@@ -2674,13 +2675,13 @@ pub fn build_backup_manifest_with_env(
 
 #[cfg(test)]
 mod tests {
-    use lifecontext_core::config::Config;
-    use lifecontext_core::validated::{AgeRecipient, StoreId, StoreName};
-    use lifecontext_files::test_helpers::TestTempDir;
-    use lifecontext_files::{
+    use lifecontext_blobs::test_helpers::TestTempDir;
+    use lifecontext_blobs::{
         GenKekEnvelope, MockS3Server, ParsedIdentities, encrypt_gen_kek_envelope,
         encrypt_lcb2_bytes,
     };
+    use lifecontext_core::config::Config;
+    use lifecontext_core::validated::{AgeRecipient, StoreId, StoreName};
 
     use super::*;
 
@@ -3413,7 +3414,7 @@ mod tests {
     async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
 
-        use lifecontext_files::run_local_filesystem_qualification;
+        use lifecontext_blobs::run_local_filesystem_qualification;
 
         let base = TestTempDir::new("lc-local-rec-qual")?;
         let enc_dir = base.join("enc");
@@ -4271,7 +4272,7 @@ mod tests {
 
     #[tokio::test]
     async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result<()> {
-        let mock = crate::files::mock_s3::MockS3Server::start("b2-cli-test").await?;
+        let mock = lifecontext_blobs::mock_s3::MockS3Server::start("b2-cli-test").await?;
         mock.set_reject_conditional_put(true);
         let store_name = StoreName::try_new("myb2")?;
 
@@ -4395,7 +4396,7 @@ recipients = ["{pub2}"]
             backend
                 .replace_envelope_cas(
                     1,
-                    &crate::files::EnvelopeVersion::S3Etag(Some(
+                    &lifecontext_blobs::EnvelopeVersion::S3Etag(Some(
                         "\"stale-etag-mismatch\"".to_string()
                     )),
                     b"stale",
