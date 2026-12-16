@@ -267,8 +267,8 @@
   });
 
   const signInButtonLabel = $derived.by(() => {
-    const label = oidcDisplayName.trim();
-    return label ? `Sign in with ${label}` : 'Sign in';
+    const label = authProviders[0]?.display_name.trim() || oidcDisplayName.trim();
+    return label ? `Continue to ${label}` : 'Continue';
   });
 
   const mobileConnectorsSubtitle = $derived.by(() => {
@@ -2522,11 +2522,8 @@
           <span class="brand-name">lifecontext</span>
         </div>
         <section class="auth-card">
-          <h1>Sign in to lifecontext</h1>
-          <p>
-            Browse saved notes and documents, manage connected sources,
-            and review your account security in your private console.
-          </p>
+          <h1>Sign in</h1>
+          <p>You'll be redirected to your identity provider.</p>
 
           {#if flash}
             {@render renderFlashBanner()}
@@ -2539,28 +2536,18 @@
                   class="btn {idx === 0 ? 'btn-primary' : ''} btn-block"
                   href={loginHrefForProvider(provider.id)}
                 >
-                  <Icon name="key" size="sm" />
-                  <span>Sign in with {provider.display_name.trim() || provider.id}</span>
+                  <Icon name="external" size="sm" />
+                  <span>Continue to {provider.display_name.trim() || provider.id}</span>
                 </a>
               {/each}
             </div>
-          {:else if authProviders.length === 1}
-            <a class="btn btn-primary btn-block" href={loginHref}>
-              <Icon name="key" size="sm" />
-              <span>
-                Sign in with {authProviders[0]?.display_name.trim() || oidcDisplayName.trim() || 'SSO'}
-              </span>
-            </a>
           {:else}
             <a class="btn btn-primary btn-block" href={loginHref}>
-              <Icon name="key" size="sm" />
+              <Icon name="external" size="sm" />
               <span>{signInButtonLabel}</span>
             </a>
           {/if}
         </section>
-        <p class="auth-footer">
-          Row-level security &middot; Encrypted credentials &middot; Private vault
-        </p>
       </div>
     </div>
   {:else}

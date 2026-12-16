@@ -14,6 +14,6 @@ cd lifecontext
 docker compose -f examples/demo/compose.yaml up --build --wait
 ```
 
-Open the [local demo](http://127.0.0.1:8091), sign in and choose **Dad**. [Find the shared PDF](examples/demo/README.md#try-a-shared-pdf), then try the same search as **Lee**, who has no access to the policy. [Stop and reset](examples/demo/README.md#stop-and-reset).
+Open the [local demo](http://127.0.0.1:8091), click **Continue to Dex (demo)** and choose **Dad**. [Search by meaning](examples/demo/README.md#try-semantic-search) for `when does our coverage expire` and [open the PDF](examples/demo/README.md#try-a-shared-pdf). Try the same search as **Lee**. [Stop and reset](examples/demo/README.md#stop-and-reset).
 
 [Architecture](docs/architecture.md) | [Operations](docs/operations.md) | [Examples](examples/README.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Apache 2.0](LICENSE)

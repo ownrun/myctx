@@ -3,51 +3,88 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Choose a demo account | lifecontext</title>
-  <link rel="icon" href="/static/folder.svg">
+  <title>Demo sign-in helper | Dex</title>
+  <link rel="icon" href="/theme/favicon.png">
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; background: #f4f4f1; color: #141413; font: 15px/1.45 system-ui, sans-serif; }
-    main { width: min(540px, 92%); margin: clamp(24px, 9vh, 84px) auto; }
-    header { display: flex; gap: 10px; align-items: center; font-weight: 650; }
-    h1 { font-size: 26px; letter-spacing: -.04em; margin-bottom: 4px; }
-    p { margin: 0; color: #5c5b57; }
-    fieldset { padding: 0; border: 0; margin: 24px 0; }
-    legend { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-    button { background: white; color: inherit; font: inherit; border: 1px solid #dddeda;
-      border-radius: 10px; width: 100%; margin: 4px 0; cursor: pointer; text-align: left;
-      display: grid; grid-template-columns: 66px 1fr auto; align-items: center; gap: 10px; padding: 16px; }
-    button:hover, button:focus-visible { border-color: #196852; background: #fffdf3; }
-    button::after { content: "\2192"; font-size: 20px; }
-    span, footer { font-size: 14px; color: #5c5b57; }
-    @media (max-width: 430px) {
-      button { grid-template-columns: 1fr auto; gap: 2px; padding: 12px; }
-      span { grid-column: 1; }
-      button::after { grid-area: 1 / 2 / 3; }
+    body { margin: 0; background: #f1f5fa; color: #172839; font: 15px/1.45 system-ui, sans-serif; }
+    main { width: min(580px, 92%); margin: clamp(20px, 6vh, 72px) auto; }
+    header, h2, button { display: flex; align-items: center; gap: 10px; }
+    header { background: white; border-bottom: 1px solid #ccd8e3; padding: 16px 4%; }
+    header, h2 { color: #284864; }
+    header span { border-left: 1px solid #ccd8e3; padding-left: 14px; font-size: 14px; font-weight: 600; }
+    h1 { font-size: 26px; letter-spacing: -.035em; margin: 20px 0 4px; }
+    p, small, footer { color: #45596e; }
+    p, h2 { margin: 0; }
+    small, footer { font-size: 13px; font-weight: 450; }
+    section { margin: 20px 0; border: 1px solid #c9d8e6; border-radius: 6px; overflow: hidden; }
+    h2 { font-size: 15px; padding: 12px 16px; background: #e1ecf6; }
+    h2 span { margin-left: auto; font-size: 13px; font-weight: 500; }
+    svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7;
+      stroke-linecap: round; stroke-linejoin: round; }
+    button { width: 100%; padding: 13px 16px; border: 0; border-top: 1px solid #dae3ec;
+      background: white; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+    button:hover, button:focus-visible { background: #f4faff; color: #075788; }
+    button:focus-visible { outline: 2px solid #1472a6; outline-offset: -3px; }
+    button::after { content: "\2192"; margin-left: auto; color: #1472a6; font-size: 19px; }
+    strong { min-width: 94px; font-weight: 650; }
+    small { display: block; }
+    button span { font-size: 14px; }
+    footer p + p { margin-top: 4px; }
+    [role="alert"] { color: #9c2a18; margin-top: 12px; }
+    @media (max-width: 480px) {
+      h2, button { padding: 12px; gap: 7px; }
+      h2 { flex-wrap: wrap; }
+      h2 span { width: 100%; padding-left: 25px; }
+      strong { min-width: 76px; }
     }
   </style>
 </head>
 <body>
+  <header>
+    <img src="/theme/logo.png" width="88" height="32" alt="Dex">
+    <span>Demo identity provider</span>
+  </header>
   <main>
-    <header><img src="/static/folder.svg" width="38" height="38" alt=""> lifecontext</header>
     <h1>Choose a demo account</h1>
-    <p>Open a second account in a private window to compare what each person sees.</p>
+    <p>lifecontext redirected you to Dex to sign in. Pick an account to return to lifecontext.</p>
     {{ if .Invalid }}<p role="alert">Sign-in failed. Check the local demo configuration.</p>{{ end }}
     <form method="post" action="{{ .PostURL }}">
-      <!-- Public sample data only. Dex handles the normal sign-in flow. -->
+      <!-- Only this Dex helper is demo-specific. The console uses its normal sign-in flow. -->
       <input type="hidden" name="password" value="demo">
-      <fieldset>
-        <legend>Family</legend>
-        <button name="login" value="mom@example.test"><strong>Mom</strong><span>Shared insurance and a private kitchen note</span></button>
-        <button name="login" value="dad@example.test"><strong>Dad</strong><span>Only the shared insurance</span></button>
-      </fieldset>
-      <fieldset>
-        <legend>Billing team</legend>
-        <button name="login" value="lee@example.test"><strong>Lee</strong><span>Read the three revisions of EXP-42</span></button>
-        <button name="login" value="harvey@example.test"><strong>Harvey</strong><span>See the customer email behind the ticket</span></button>
-      </fieldset>
+      <section aria-labelledby="family">
+        <h2 id="family">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 11 12 3l10 8m-17-2v12h5v-7h4v7h5V9"/></svg>
+          Family <span>Shared PDF &middot; Home insurance</span>
+        </h2>
+        <button name="login" value="dad@example.test">
+          <strong>Dad<small>Co-owner</small></strong>
+          <span>Try searching for <em>when does our coverage expire</em></span>
+        </button>
+        <button name="login" value="mom@example.test">
+          <strong>Mom<small>Co-owner</small></strong>
+          <span>Share the private kitchen filter note with Dad.</span>
+        </button>
+      </section>
+      <section aria-labelledby="billing">
+        <h2 id="billing">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="14" rx="2"/><path d="M8 7V4h8v3M3 12h18m-10 0v2h2v-2"/></svg>
+          Billing team <span>Shared ticket &middot; EXP-42</span>
+        </h2>
+        <button name="login" value="lee@example.test">
+          <strong>Lee<small>Reader</small></strong>
+          <span>Check the ticket history to see why we kept <code>id</code>.</span>
+        </button>
+        <button name="login" value="harvey@example.test">
+          <strong>Harvey<small>Owner</small></strong>
+          <span>Open the private email linked to the ticket.</span>
+        </button>
+      </section>
     </form>
-    <footer>Local demo. Use fictional data only. Stopping the database clears your changes.</footer>
+    <footer>
+      <p>This sign-in helper is for the local demo. Anyone can use these accounts.</p>
+      <p>Use fictional data only. Stopping the database clears all changes.</p>
+    </footer>
   </main>
 </body>
 </html>

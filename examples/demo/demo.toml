@@ -8,7 +8,7 @@ id = "demo"
 issuer = "http://127.0.0.1:5556"
 internal_url = "http://login:5556"
 client_id = "lifecontext-demo"
-display_name = "Demo"
+display_name = "Dex (demo)"
 registration = "invite_only"
 
 [auth.external_as]
@@ -16,3 +16,6 @@ provider = "demo"
 
 [files]
 blob_dir = "/tmp/lifecontext/blobs"
+
+[embeddings]
+mode = "fallback"

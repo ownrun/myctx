@@ -2,7 +2,9 @@
 
 [Start the local demo](../../README.md#run-the-demo). If you already have a checkout, run just the Compose command from its root. The first run downloads images and builds the app. Later starts reuse the build cache.
 
-**Use fictional data only.** Anyone who can reach this demo can choose any sample account. Stopping the database erases the records.
+Choose **Continue to Dex (demo)**. Lifecontext redirects you to Dex, the local identity provider. Its [demo sign-in helper](accounts.html) replaces the password form with four sample accounts. Choose one and Dex sends you back to lifecontext.
+
+**Use fictional data only.** Anyone who can reach this demo can use any account. Stopping the database erases the records.
 
 ## Read-only preview
 
@@ -11,6 +13,14 @@ Open the [hosted preview](https://ykhrustalev.github.io/lifecontext/) when GitHu
 Try **One new reader**. Switch from Mom to Dad and then to Dad after sharing. Each view comes from a [query run under that account](preview/snapshot.sql) in a disposable database. Everyone who downloads the page has all of these fictional snapshots. Changing the view or filtering the sample records runs entirely in the browser.
 
 To rebuild it from a checkout with Docker and Python 3, run `bash examples/demo/preview/render.sh > demo.html` from the repository root. The [Pages workflow](../../.github/workflows/demo.yml) publishes just that static page from a public repository. Never publish the writable Compose demo.
+
+## Try semantic search
+
+1. As **Dad**, search for `when does our coverage expire`. Open **Home insurance** to see the October 1 renewal date. None of the search words appear in the title or note.
+2. Try `"when does our coverage expire"` with the quotes. This asks for the exact phrase, so the result disappears.
+3. As **Lee** in a private window, repeat the first search. Lee is outside the household and cannot find the policy.
+
+The first build downloads [all-MiniLM-L6-v2](https://huggingface.co/second-state/All-MiniLM-L6-v2-Embedding-GGUF) (25 MB). At startup, lifecontext indexes private and shared notes for the demo accounts. If a keyword search finds nothing, [pgvector ranks similar notes](../../docs/architecture.md#semantic-search). The model runs locally and never reads attachments.
 
 ## Try a shared PDF
 
@@ -42,7 +52,7 @@ As **Lee**, open **EXP-42** and choose **History** in **Document actions and vie
 
 ## Try a multilingual search
 
-Search for `фильтр` (Russian for filter) as Mom. Open **Kitchen filter test** to see the English text. Try the same search as Dad before sharing. The [seed data](stories.sql) supplies the translation as a search alias. No encoder or external API is involved.
+Search for `фильтр` (Russian for filter) as Mom. Open **Kitchen filter test** to see the English text. Try the same search as Dad before sharing. The [seed data](stories.sql) supplies the translation as a search alias. The alias matches before the model is needed.
 
 As Mom, open **Kitchen filter test > Access**. Under **People with access**, choose `demo_dad`, keep `read` and click **Add**. Repeat the search as Dad. He can now find the note through the same alias.
 
@@ -54,11 +64,11 @@ docker compose -f examples/demo/compose.yaml down
 
 The [stack](compose.yaml) binds the app and local sign-in page to loopback. Run the Compose start command again for a fresh copy.
 
-For persistent data and your own identity provider, follow the [installation guide](../../docs/setup.md). To try the kitchen filter lookup with two assistants, use the [MCP walkthrough](../../docs/agent-setup.md#4-try-it-in-two-chats) on that installation.
+For persistent data, follow the [installation guide](../../docs/setup.md). For Pi, use the [Rauthy example](../integrations/rauthy-external-as/README.md#2-connect-a-client). The browser demo uses Dex, which cannot register Pi automatically.
 
 ## Database only
 
-To run the same [stories](stories.sql) in a terminal without the console, use the PostgreSQL 18 server tools with `pg_trgm` and `unaccent`. Run as a regular user on Linux or macOS.
+To run the [keyword and sharing examples](stories.sql) without the console or vector search, use the PostgreSQL 18 server tools with `pg_trgm` and `unaccent`. Run as a regular user on Linux or macOS.
 
 ```sh
 bash examples/demo/run.sh

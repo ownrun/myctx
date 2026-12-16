@@ -12,3 +12,9 @@ FROM (VALUES
   ('lee',    'CgNsZWUSBWxvY2Fs'),
   ('harvey', 'CgZoYXJ2ZXkSBWxvY2Fs')
 ) AS demo(account, subject);
+
+-- Enroll only the fictional accounts and circles in this disposable database.
+INSERT INTO context.embedding_users (user_id)
+SELECT id FROM context.users WHERE username IN
+  ('demo_mom', 'demo_dad', 'demo_harvey', 'demo_gilbert', 'demo_lee');
+INSERT INTO context.embedding_circles (circle) VALUES ('demo_home'), ('demo_billing');

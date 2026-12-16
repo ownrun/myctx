@@ -2,7 +2,7 @@
 name: lifecontext-demo
 services:
   postgres:
-    image: postgres:18
+    image: pgvector/pgvector:pg18
     environment:
       POSTGRES_DB: context
       POSTGRES_PASSWORD: demo-only
@@ -27,30 +27,51 @@ services:
     volumes:
       - ./dex.yaml:/etc/dex/demo.yaml:ro
       - ./accounts.html:/srv/dex/web/templates/password.html:ro
-      - ../../crates/lifecontext/assets/icon.svg:/srv/dex/web/static/folder.svg:ro
     ports:
       - "127.0.0.1:5556:5556"
 
+  encoder:
+    build:
+      context: .
+      dockerfile: encoder.Dockerfile
+    environment:
+      LLAMA_ARG_HOST: 127.0.0.1
+    command: >-
+      --model /model.gguf --alias all-MiniLM-L6-v2
+      --embedding --pooling mean --batch-size 512
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    # The app shares this network namespace. Only its web port is published.
+    ports:
+      - "127.0.0.1:8091:8090"
+
   app:
+    network_mode: service:encoder
     image: lifecontext-demo:local
     pull_policy: never
     build:
       context: ../..
       dockerfile: examples/demo/Dockerfile
     depends_on:
+      encoder:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       login:
         condition: service_started
     environment:
+      LIFECONTEXT_EMBEDDING_URL: http://127.0.0.1:8080/v1/embeddings
+      LIFECONTEXT_EMBEDDING_MODEL: all-MiniLM-L6-v2
+      LIFECONTEXT_EMBEDDING_DIMENSIONS: "384"
       LIFECONTEXT_CONFIG: /etc/lifecontext/demo.toml
       LIFECONTEXT_DB_URL: postgresql://lifecontext_mcp:demo-runtime@postgres/context
     volumes:
       - ./demo.toml:/etc/lifecontext/demo.toml:ro
     tmpfs:
       - /tmp
-    ports:
-      - "127.0.0.1:8091:8090"
     healthcheck:
       test: ["CMD", "/usr/local/bin/lifecontext", "healthcheck", "--addr", "127.0.0.1:8090"]
       interval: 2s
