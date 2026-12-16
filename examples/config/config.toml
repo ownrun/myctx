@@ -110,3 +110,7 @@ fresh_auth_ttl_secs = 600            # 10m fresh-auth window for sensitive Accou
 # [sources]
 # enabled = true                     # per-user IMAP & Paperless-ngx (requires LIFECONTEXT_SOURCES_KEY_FILE)
 # default_poll_interval_secs = 300
+
+# Optional semantic search. See docs/operations.md#optional-semantic-search.
+# [embeddings]
+# mode = "fallback"

@@ -8,7 +8,7 @@ Store and share notes and documents on your own server. Search them in the web c
 docker compose -f examples/demo/compose.yaml up --build --wait
 ```
 
-Open the [local demo](http://127.0.0.1:8091), click **Sign in with Demo** and choose a fictional account. [Stop or reset](examples/demo/README.md#stop-and-reset).
+Open the [local demo](http://127.0.0.1:8091), click **Sign in with Demo** and choose a fictional account. [Try multilingual search and sharing](examples/demo/README.md#try-a-multilingual-search) or [reset the demo](examples/demo/README.md#stop-and-reset).
 
 [Install](docs/setup.md) | [Connect an AI assistant](docs/agent-setup.md) | [Try it in two chats](docs/agent-setup.md#4-try-it-in-two-chats)
 

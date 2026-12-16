@@ -132,7 +132,17 @@ The [circle and ownership tests](../tests/05_circles_and_item_acl.sql) exercise 
 
 ## Search and version history
 
-`context.search()` ranks title, tags, and body text with PostgreSQL full-text search. It normalizes accents with `unaccent`, splits URLs, email addresses, and identifiers into words, and stems with each configured search language. A search language is a PostgreSQL text search configuration, so stop words, stemming, and synonyms are chosen per deployment and no language is built in. Each query word counts by how rare it is, and a record that matches more of the query ranks higher. A word that no readable record contains is expanded through `pg_trgm` similarity. Quoted phrases must match exactly and `-word` excludes. [RFC 0009](rfc/0009-search-quality.md) records the design and the measurements behind it.
+`context.search()` ranks the title, tags, [agent-supplied aliases](operations.md#add-multilingual-search-terms), and body text with PostgreSQL full-text search. It normalizes accents with `unaccent`, splits URLs, email addresses, and identifiers into words, and stems with each configured search language. A search language is a PostgreSQL text search configuration, so stop words, stemming, and synonyms are chosen per deployment and no language is built in. Each query word counts by how rare it is, and a record that matches more of the query ranks higher. A word that no readable record contains is expanded through `pg_trgm` similarity. Quoted phrases must match exactly and `-word` excludes. [RFC 0009](rfc/0009-search-quality.md) records the design and the measurements behind it.
+
+### Semantic search
+
+The console and MCP can add [semantic search](operations.md#optional-semantic-search) to PostgreSQL keyword results.
+
+1. **Indexing.** After commit, the [worker](../crates/lifecontext-store/src/embeddings/index.rs) reads eligible articles under an enrolled user's permissions. It encodes overlapping passages with the title, then rechecks access and version before saving vectors keyed by article, model and passage. Editing the title or body, moving the article, changing its archive status or opting out invalidates the cache.
+2. **Query selection.** The server checks for readable vectors matching the model and filters. Only plain relevance queries qualify. Quotes, exclusions, OR queries, expiration searches, source filters and non-relevance sorts stay lexical. Archived articles require an explicit request. In `fallback` mode even a partial keyword hit skips the encoder. In `hybrid` mode every qualifying query goes to the encoder.
+3. **Ranking.** The [server](../crates/lifecontext-store/src/embeddings/mod.rs) encodes the query once outside the database transaction. PostgreSQL computes exact cosine distance under row security and keeps the closest passage per article. Hybrid mode combines the lists using reciprocal rank fusion. Provider errors leave keyword results available. Calling `context.search()` directly always runs the keyword path.
+
+### Version history
 
 A client reads the record's version and supplies it as `expected_version` when editing by ID. In this example, both colleagues start with the same ticket note.
 
@@ -161,7 +171,7 @@ The [migrations](../migrations/) define the tables, policies, and storage limits
 
 | Location | Contents |
 | --- | --- |
-| `context` | Users, records, circles, grants, links, and audit events |
+| `context` | Users, records, circles, grants, links, audit events, embedding enrollments and cached vectors |
 | `vault` | Sensitive fields, secret revisions, and file entries |
 | `mcp` | Linked identities, invites, durable Web Console sessions, OIDC auth transactions, back-channel logout JTI replay defense, upload sessions, and always-on auth audit log |
 | `ingest` | Source configuration, encrypted connector credentials, sync positions, and email triage |
@@ -174,6 +184,8 @@ Uploads stream into a temporary file (or S3 staging for encrypted S3 stores). Th
 For optional [encrypted local](operations.md#operate-encrypted-local-blob-stores) and [encrypted S3](operations.md#operate-encrypted-s3-blob-stores) stores, encryption terminates inside `lifecontext serve`. Both backends share the same authenticated `LCB2` ciphertext format, hybrid post-quantum `age` key envelopes, and SHA-256 commitments pinned in `config.toml`. Separating private `age` identities from `blob_dir` and backups protects confidentiality and integrity against stolen disks, volumes, or snapshots, and detects offline tampering; it does not protect against a compromised live host or root access (see [RFC 0008 Section 2](rfc/0008-local-encrypted-blob-store.md#2-threat-model--supported-filesystems)).
 
 ## Design history
+
+RFCs preserve earlier designs and source paths. Use the [workspace guide](../AGENTS.md#layout) for current code locations and [operations](operations.md) for deployment procedures.
 
 - [RFC 0001](rfc/0001-remote-mcp-server.md) describes the remote server, OAuth broker, and file gateway.
 - [RFC 0002](rfc/0002-circles-and-item-ownership.md) defines circle permissions, joint ownership, and history cutoffs.

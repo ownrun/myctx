@@ -88,5 +88,18 @@ BEGIN
     RAISE EXCEPTION 'Lee can see private evidence';
   END IF;
   RAISE NOTICE '3. Lee sees EXP-42 -> % No customer email or link.', array_to_string(revisions, ' -> ');
+
+  -- 4. A translated alias works without a provider and follows record access.
+  PERFORM set_config('lifecontext.user_id', mom::text, true);
+  IF EXISTS (SELECT FROM context.search('фильтр') WHERE id = filter_note) THEN
+    RAISE EXCEPTION 'Unexpected match before adding the alias';
+  END IF;
+  UPDATE context.items SET search_aliases = ARRAY['фильтр'] WHERE id = filter_note;
+  SELECT title INTO STRICT answer FROM context.search('фильтр') WHERE id = filter_note;
+  PERFORM set_config('lifecontext.user_id', dad::text, true);
+  IF EXISTS (SELECT FROM context.search('фильтр') WHERE id = filter_note) THEN
+    RAISE EXCEPTION 'Dad found a private record through its alias';
+  END IF;
+  RAISE NOTICE '4. Mom finds % by its Russian alias. Dad gets no match.', answer;
 END
 $demo$;

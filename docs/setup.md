@@ -50,11 +50,11 @@ Run from the repository root. Substitute the hostname, issuer and public client 
 ```sh
 cd examples/integrations/docker
 docker compose version
-python3 prepare.py ctx.example.com https://id.example.com lifecontext-mcp
+python3 prepare.py ctx.example.com https://id.example.com lifecontext-console
 docker compose config -q
 ```
 
-[prepare.py](../examples/integrations/docker/prepare.py) writes `config.toml`, a Caddy site, a private `.env` and separate connection files under `secrets/`. It refuses to overwrite existing files. Keep these files together. The [database initializer](../examples/integrations/docker/init-db.sh) sets passwords only on the first start of an empty database.
+[prepare.py](../examples/integrations/docker/prepare.py) writes `config.toml`, a Caddy site, a private `.env` and separate connection files under `secrets/`. It refuses to overwrite existing files. Keep these files together. The template uses `registration = "group"`. Check the configured group claim, allowed group, provider label and requested scopes against your issuer before signing in. The [database initializer](../examples/integrations/docker/init-db.sh) sets passwords only on the first start of an empty database.
 
 The [stack](../examples/integrations/docker/docker-compose.yml) defaults to the latest release. To pin it, set `LIFECONTEXT_IMAGE=ghcr.io/ykhrustalev/lifecontext:<release-tag>` in `.env` using your checkout's release tag. If the image is unavailable, build from the checkout instead.
 
@@ -63,6 +63,8 @@ The [stack](../examples/integrations/docker/docker-compose.yml) defaults to the 
 docker build -f Dockerfile -t lifecontext:local ../../..
 echo 'LIFECONTEXT_IMAGE=lifecontext:local' >> .env
 ```
+
+The default stack supports [multilingual keyword search](operations.md#choose-search-languages) without an encoder. For a new installation with a self-hosted encoder, follow [Compose with semantic search](#compose-with-semantic-search) before starting PostgreSQL.
 
 ### Start PostgreSQL and lifecontext
 
@@ -77,6 +79,16 @@ curl -fsS http://127.0.0.1:8090/readyz
 ```
 
 Only the one-off `admin` container mounts the database owner connection. The running app uses `lifecontext_mcp`. PostgreSQL data lives in the `pgdata` volume and local uploaded files live in `lifecontext_state`. Continue to [HTTPS](#enable-https).
+
+### Compose with semantic search
+
+For a **new database only**, the [optional overlay](../examples/integrations/docker/compose.embeddings.yaml) selects a PostgreSQL image with pgvector and passes the encoder settings to the app. For an existing database, [back up first](operations.md#back-up-the-instance) and install pgvector for your current PostgreSQL build. Keep your existing volume and image configuration until you have tested the upgrade on a restore.
+
+After running `prepare.py`, uncomment the `[embeddings]` section and its mode in the generated `config.toml`. On Linux, append `COMPOSE_FILE=docker-compose.yml:compose.embeddings.yaml` and the [self-hosted provider settings](operations.md#choose-one-provider) to the generated `.env`. Keep `COMPOSE_FILE` set for later commands.
+
+Loopback points to the app container itself. Use an HTTPS endpoint reachable from that container. For bearer authentication, uncomment the token path and both secret sections in the overlay. Check file ownership and permissions inside the container. For Cloudflare, replace the self-hosted variables in the overlay with the settings from the same provider guide and mount its token the same way.
+
+Run `docker compose config -q`, then follow [normal startup](#start-postgresql-and-lifecontext). The overlay [enables pgvector](../examples/integrations/docker/enable-vector.sql) during database initialization. After first sign-in, use the [Compose admin container](operations.md#run-administration-commands) to [manage enrollment](operations.md#manage-enrollment).
 
 ## Linux with systemd
 

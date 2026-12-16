@@ -58,9 +58,9 @@ The username and circles should match the web console. If the account is wrong, 
 
 ## 4. Try it in two chats
 
-**Chat 1.** Save a fictional note.
+**Chat 1.** Check that the client has `context:write` as well as `context:read`. Save a fictional note.
 
-> Save a private note in my personal space in lifecontext. Title it "Kitchen filter test". The kitchen sink uses a Blue Creek BC-42 cartridge.
+> Save a private note in my personal space in lifecontext. Title it "Kitchen filter test". The kitchen sink uses a Blue Creek BC-42 cartridge. Include the Russian word фильтр as a search alias and keep the title and body in English.
 
 Check that the note appears in your personal space in the web console.
 
@@ -68,11 +68,11 @@ Check that the note appears in your personal space in the web console.
 
 > Search lifecontext for my kitchen filter. Which cartridge do I need? Name the source note.
 
-You should get **Blue Creek BC-42** from **Kitchen filter test**. Check that the assistant searched lifecontext, then archive the test note in the console.
+Check that the assistant searched lifecontext and cited the right note. Try the Russian alias in the console, then archive the test note. See [how aliases are saved](operations.md#add-multilingual-search-terms) and [when queries leave the server](operations.md#optional-semantic-search).
 
 ## Client permissions
 
-Your assistant can read and edit only what both **your record/circle permissions** AND **the token's OAuth scopes** (`context:read`, `context:write`, `sharing:write`, `vault:read`, `vault:write`, `sources:read`, `sources:write`) allow, enforced inside PostgreSQL RLS. Filtering a search by circle only narrows that search.
+PostgreSQL enforces both [record permissions](architecture.md#how-access-works) and [OAuth scopes](rfc/0007-external-as-and-scoped-auth.md#41-canonical-scope-lattice). Filtering a search by circle only narrows that search.
 
 Initial `401` challenges keep `vault:*` and `sharing:write` opt-in. A client granted `vault:read` can send retrieved files and (when `server.allow_secrets = true`) [vault values](architecture.md#vault-access-and-attachments) to its model provider. The server logs every secret read without logging the value.
 

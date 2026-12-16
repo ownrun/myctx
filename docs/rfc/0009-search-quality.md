@@ -10,7 +10,7 @@
 
 ## 1. Summary
 
-A lab experiment on a copy of a real deployment's text measured the current `context.search` and nine alternatives on 1,329 labelled queries. On the 554 held-out queries the current engine puts the right item in the top 10 for 72% of queries and first for 45%.
+A lab experiment on a copy of a real deployment's text measured the pre-rework `context.search` and nine alternatives on 1,329 labelled queries. On the 554 held-out queries the pre-rework engine puts the right item in the top 10 for 72% of queries and first for 45%.
 
 - A rework that uses only what the project already depends on (built-in full-text search, `pg_trgm`, `unaccent`) reaches 90% / 79% as a lab prototype.
 - Adding an assistant-written alias line per item reaches 96% / 88%.
@@ -157,7 +157,7 @@ Document text was embedded in overlapping chunks, with one chunk per attached-fi
 
 Timings were taken on Apple Silicon cores; a small VPS will be slower. On top of the built-in rework with aliases, the small model finds 3 more of the 554 held-out queries and ranks 11 more first; the large model finds 8 more and ranks 21 more first. Almost all of the gain is on `paraphrase`.
 
-A production version needs pgvector, a chunk-vector table with row-level security mirroring items, an asynchronous embedding worker (SQL cannot run the model, so the trigger can only mark an item stale), and a query vector passed in by the application.
+These latency and quality measurements cover only the lab models. See [semantic search](../architecture.md#semantic-search) for the production design.
 
 ### 4.5 BM25 and rum
 
@@ -225,7 +225,7 @@ A separate adversarial review of the migration itself found the following; each 
 
 The [alias migration](../../migrations/20261215000005_item_search_aliases.up.sql) stores search terms on the item under its existing row policies. Both writes and language reindexing pass the phrases through the same unstemmed, tag-weighted vector input. They can produce a `title+fts` hit without appearing in the catalog, tag filters or body. Search terms are derived metadata, excluded from article timestamps, versions and audit snapshots.
 
-The MCP instructions ask the writing agent to generate aliases in the requested languages or infer languages from the article and conversation. PostgreSQL configuration names stay server-side. [Operational guidance](../operations.md#add-multilingual-search-terms) covers language choice, edit behavior and manual backfill. The field is optional for older clients and source imports. The lab rows with aliases used a different ranking prototype and full coverage. They do not measure this follow-up.
+See [alias handling](../operations.md#add-multilingual-search-terms) for language choice, edits and backfill. The lab rows with aliases used a different ranking prototype and full coverage. They do not measure this follow-up.
 
 ## 6. Proposed next steps
 
@@ -237,13 +237,12 @@ The MCP instructions ask the writing agent to generate aliases in the requested 
 6. **Cross-script matching as a plugin.** A text search configuration whose dictionary transliterates one script into another could be listed like any language and would restore matching across scripts with no change here. Not built or measured.
 7. **Vocabulary by space.** Key the vocabulary by space or circle so candidates are filtered before any item is touched; that removes the timing channel and bounds the flooding cost.
 8. **Audit `SECURITY DEFINER` search paths.** Earlier definer functions do not list `pg_temp`; check each for unqualified type or relation names.
-9. **Embeddings.** Revisit only if telemetry or user reports show paraphrase misses persisting after aliases.
+9. **Semantic evaluation.** Measure paraphrase recall, latency and encoder calls in fallback and hybrid modes against the same alias coverage.
 
 ## 7. Open decisions
 
 - **Attached-file metadata.** File names and descriptions live in `vault.files`, which `lifecontext_user` cannot read. Options: search them only for vault-capable callers from a vault-side table (no new exposure, no benefit for other users); or fold them into the item vector (best scores and half the latency, but lets non-vault users detect file metadata through search hits). In the lab, with aliases present, the file arm took `file` queries from 87% to 100% in the top 10, which is 0.4 points overall and 2 points at rank 1, and cost about 35 ms per search under row-level security as prototyped.
 - **Unattended enrichment.** Decide whether to run a worker for imports, and whether to support persistent personal or circle language preferences alongside automatic language selection.
-- **Third-party extensions.** Embeddings would be the first non-built-in dependency for every self-hoster. If adopted they should be optional, with search degrading to the lexical engine when absent.
 
 ## 8. Limits of the evidence
 

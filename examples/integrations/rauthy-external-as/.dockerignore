@@ -1,5 +1,3 @@
-# Exclude local build artifacts and VCS state when building from repo root.
-target
+# This build context contains the local Rauthy stack only.
+.env
 .git
-crates/lifecontext-console/ui/node_modules
-crates/lifecontext-console/ui/dist

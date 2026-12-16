@@ -1,0 +1,19 @@
+# Optional overlay for a fresh install. See docs/setup.md#compose-with-semantic-search.
+# Set the three variables in .env. Use an HTTPS endpoint reachable from the app.
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    volumes:
+      - ./enable-vector.sql:/docker-entrypoint-initdb.d/03-enable-vector.sql:ro
+  lifecontext:
+    environment:
+      LIFECONTEXT_EMBEDDING_URL: ${LIFECONTEXT_EMBEDDING_URL:?set the full HTTPS inference URL}
+      LIFECONTEXT_EMBEDDING_MODEL: ${LIFECONTEXT_EMBEDDING_MODEL:?set the served model name}
+      LIFECONTEXT_EMBEDDING_DIMENSIONS: ${LIFECONTEXT_EMBEDDING_DIMENSIONS:?set the vector width}
+      # LIFECONTEXT_EMBEDDING_TOKEN_FILE: /etc/lifecontext/encoder_token
+    # secrets:
+    #   - source: encoder_token
+    #     target: /etc/lifecontext/encoder_token
+# secrets:
+#   encoder_token:
+#     file: ./secrets/encoder_token

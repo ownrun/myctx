@@ -1,9 +1,9 @@
 # RFC 0003: SQL-Managed Users, Generic OIDC Discovery, Passwordless Deploy, and Self-Service Admin UI
 
 - **RFC:** 0003
-- **Status:** Implemented
+- **Status:** Implemented (see [RFC 0007](0007-external-as-and-scoped-auth.md))
 - **Date:** 2026-12-14
-- **Applies to:** `lifecontext` (PostgreSQL 18 migration `20261214000003_sql_users_and_admin.sql`, `docs/roles.sql`, all 7 workspace crates under `crates/`, Svelte Console UI, `deploy/`, CI, and user-facing docs)
+- **Applies to:** `lifecontext` (PostgreSQL 18 migration `20261214000003_sql_users_and_admin.sql`, [roles.sql](../../crates/lifecontext/sql/roles.sql), the workspace crates, Svelte Console UI, `deploy/`, CI, and user-facing docs)
 - **Supersedes:** Per-user PostgreSQL login roles, `mcp.users`, hardcoded Rauthy OIDC endpoints, and direct per-user `psql` access from RFC 0001 and `migrations/20261213000003_mcp_users.sql` (while preserving 100% of RFC 0002 circles/item ACLs, `context.items.space`, `context.whoami()`, `context.item_links`, tamper-proof audit logs, and existing live data)
 - **Implementation Note:** The shipped Migration 12 (`20261214000003_sql_users_and_admin.sql`) uses immutable `user_id` (`UUIDv7`) primary/foreign keys and the `lifecontext.user_id` GUC with renameable usernames and zero-reencryption `ingest.sources.aad_owner`; see **Section 10** for the final contract where earlier draft prose references `lifecontext.user`.
 

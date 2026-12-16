@@ -27,8 +27,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
+# The plain C locale strips Cyrillic during search normalization.
 export PGHOST="$scratch" PGPORT=5432 PGUSER=postgres PGDATABASE=postgres
-"$bin/initdb" -D "$scratch/db" -U postgres --encoding=UTF8 --locale=C \
+"$bin/initdb" -D "$scratch/db" -U postgres --encoding=UTF8 --locale=C --locale-provider=builtin --builtin-locale=C.UTF-8 \
   --auth-local=trust --auth-host=reject >/dev/null
 "$bin/pg_ctl" -D "$scratch/db" -l "$scratch/server.log" -w \
   -o "-k $scratch -p $PGPORT -c listen_addresses=''" start >/dev/null

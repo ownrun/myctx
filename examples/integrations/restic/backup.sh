@@ -5,9 +5,7 @@
 # Consistency invariant (RFC 0001 Sec 3.3 / RFC 0003 Sec 5.5 / RFC 0006 / RFC 0008 Sec 6.5):
 #   - All user accounts (`context.users`), OIDC identities (`mcp.user_identities`), invites,
 #     circles, items, secrets, files, and audit logs live inside one database (`context`).
-#     No `pg_dumpall --roles-only` is needed: on a fresh host restore, run
-#     `lifecontext roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1`
-#     once to create the static cluster roles before running `pg_restore`.
+#     For recovery follow docs/operations.md#restore-a-backup.
 #   - Immutable blobs are fsynced and published into their configured store (`sha256/`
 #     for plaintext LocalCas, `blobs/` for LocalEncrypted, or S3) BEFORE PostgreSQL commits.
 #     Capturing `pg_dump -Fc` at T0 and snapshotting validated local store paths (and optional

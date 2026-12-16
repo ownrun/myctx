@@ -89,7 +89,7 @@ Optional capabilities: OIDC Back-Channel Logout 1.0 (`/oauth/backchannel-logout/
 
 ### 4.1 Canonical Scope Lattice
 
-`lifecontext` enforces a strict, fail-closed canonical scope model (defined in `crates/lifecontext-core/src/types.rs` and `crates/lifecontext-core/src/config.rs`):
+`lifecontext` enforces a strict, fail-closed canonical scope model (defined in [scope types](../../crates/lifecontext-types/src/validated/auth.rs) and [auth configuration](../../crates/lifecontext-config/src/auth.rs)):
 
 - `context:read` -- Read items, circles, item links, and peer directory.
 - `context:write` -- Create/update/archive items, circles, and item links. **Requires `context:read`.**
@@ -113,7 +113,7 @@ Tool-to-scope mappings follow [RFC 0004](0004-mcp-tool-surface.md) without expan
 
 ## 5. Registration Policy, Continuing Eligibility & Revocation
 
-Every configured OIDC provider explicitly declares `registration` (owning schema and defaults live in `crates/lifecontext-core/src/config.rs`):
+Every configured OIDC provider explicitly declares `registration` (owning schema and defaults live in [auth configuration](../../crates/lifecontext-config/src/auth.rs)):
 
 - **`invite_only` (default):** Unknown `(iss, sub)` identities must redeem a single-use offline CLI invite at `/invite/{token}` (GET renders confirmation without consuming; CSRF-protected POST consumes atomically). Unredeemed `/mcp` requests fail closed with `403 access_denied`.
 - **`group`:** Requires non-empty `allowed_groups`. Both initial JIT provisioning and **continuing access** on `/mcp` and Web Console require the token's `groups_claim` array to intersect `allowed_groups` (any-of, exact case-sensitive match; missing/malformed claim fails closed).

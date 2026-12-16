@@ -40,6 +40,8 @@ Search stems words with the languages configured for the instance. Each language
 
 A configuration you create yourself, for example with a synonym dictionary, can be listed the same way.
 
+Check character handling separately from stemming. Run `SELECT context.search_norm('фильтр');` as the owner. An empty result means the database locale discarded the letters. A plain `C` locale can do this even with UTF-8 encoding. Test a restore into a Unicode-aware database before changing an existing installation. The [terminal demo](../examples/demo/run.sh) uses PostgreSQL's built-in UTF-8 locale.
+
 ### Add multilingual search terms
 
 The writing agent uses the languages requested by the user. Otherwise it infers them from the article and the current conversation. Only the article supplies facts. For example, a Russian conversation about an English article can prompt aliases in both languages without any user setup.
@@ -56,16 +58,9 @@ Imported and older articles remain searchable by their existing text. An assista
 
 Omit `[embeddings]` to keep search local. The migration works on stock PostgreSQL and enrolls nobody. When enabled, the configured encoder receives article titles and passages, including **existing articles, imports and archived items** in enrolled spaces. Eligible query text goes to the same encoder. Only enroll consenting users and approved circles. The worker never reads vault secrets or attachments. Secrets typed into articles or queries are ordinary text.
 
-Before enrollment, tag excluded articles `no-embed`. The tag does not protect query text. Leave a user unenrolled to keep all of their queries local. Install pgvector on the database host and run `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;` in the target database as an administrator.
+Before enrollment, tag excluded articles `no-embed`. The tag does not protect query text. Leave a user unenrolled to keep all of their queries local. Review [query eligibility and mode selection](architecture.md#semantic-search).
 
-Set the search strategy in config.toml.
-
-```toml
-[embeddings]
-mode = "fallback"
-```
-
-In `fallback` mode only queries with zero lexical results go to the encoder. In `hybrid` mode the server combines both rankings. Both require at least one eligible indexed passage within the search filters. Quotes, exclusions, OR queries, expiration searches, source filters and non-relevance sorts stay lexical. MCP and Console include archived results only on explicit request. Timeouts and provider errors leave keyword search available.
+For a fresh container installation, follow [Compose with semantic search](setup.md#compose-with-semantic-search). On a host, install pgvector and run [enable-vector.sql](../examples/integrations/docker/enable-vector.sql) as an administrator in the target database. Uncomment the search mode in the [configuration template](../examples/config/config.toml).
 
 #### Choose one provider
 
@@ -81,7 +76,7 @@ LIFECONTEXT_WORKERS_AI_TOKEN_FILE=/run/secrets/lifecontext-workers-ai
 For a self-hosted OpenAI-compatible endpoint, supply the full inference URL, the model served there and its output width. The token file is optional. Use HTTPS except on loopback. The endpoint must accept a batch of input strings and return indexed float vectors. The dimensions setting validates the response.
 
 ```sh
-LIFECONTEXT_EMBEDDING_URL=http://127.0.0.1:8080/v1/embeddings
+LIFECONTEXT_EMBEDDING_URL=https://encoder.example.com/v1/embeddings
 LIFECONTEXT_EMBEDDING_MODEL=local-multilingual-v1
 LIFECONTEXT_EMBEDDING_DIMENSIONS=384
 # LIFECONTEXT_EMBEDDING_TOKEN_FILE=/run/secrets/local-encoder
@@ -91,25 +86,38 @@ Restart after changing the mode or provider. Switching providers sends enrolled 
 
 #### Manage enrollment
 
-On upgrade from the personal-only version, move the account and token path to the environment, remove `user_ids`, `account_id` and `token_file` from TOML, then re-enroll authorized spaces as the database owner. Existing Cloudflare vectors are reused. Review archive coverage before enabling.
+Use the [database owner connection](#run-administration-commands). On upgrade from the personal-only version, move the account and token path to the environment, remove `user_ids`, `account_id` and `token_file` from TOML, then re-enroll authorized spaces as the database owner. The old fields are rejected at startup. Existing Cloudflare vectors are reused. Review archive coverage before enabling.
 
 ```sh
 lifecontext embeddings
 lifecontext embeddings enable --user alice
 lifecontext embeddings enable --circle family
-lifecontext embeddings disable --user alice
+# To withdraw later, run lifecontext embeddings disable --user alice
 ```
 
 Where everyone has authorized processing, `lifecontext embeddings enable --all` enrolls current enabled users and active circles in one transaction. New accounts and circles require enrollment. Changes apply without a restart. Use `lifecontext embeddings disable --all` to withdraw all enrollments.
 
 An enrolled writer must have write access to both a circle and its article to populate the shared cache. Enrolled readers need live access to both to retrieve it. Direct grants on personal articles do not expose another user's vectors. Removing one user leaves shared processing available through other enrolled writers.
 
-The [worker](../crates/lifecontext-store/src/embeddings/index.rs) encodes overlapping passages and repeats the title for context. [Ranking](../crates/lifecontext-store/src/embeddings/mod.rs) uses the best passage per article and exact cosine distance under row security. Title and body edits, moves, archive changes and opt-out invalidate cached vectors. An in-flight request cannot be recalled. Disabling processing leaves existing vectors in the database and backups. To purge a space, disable enrollment first and run the following as the database owner with the psql variable `space` set to its personal space or circle name.
+Disabling processing leaves existing vectors in the database and backups. An in-flight request cannot be recalled. To purge a space, disable enrollment first and run the following as the database owner with the psql variable `space` set to its personal space or circle name.
 
 ```sql
 DELETE FROM context.item_embeddings e USING context.items i
 WHERE e.item_id = i.id AND i.space = :'space';
 ```
+
+#### Check indexing
+
+`lifecontext embeddings` lists enrollment. To check progress without printing article text or vectors, run this as the database owner after the worker starts.
+
+```sql
+SELECT model, count(DISTINCT item_id) AS articles, count(*) AS passages
+FROM context.item_embeddings GROUP BY model ORDER BY model;
+```
+
+Each row describes stored data for one model, including retained vectors for disabled spaces. Do not add the article counts across models. If the expected model is missing, check `SELECT to_regtype('public.vector');` for a non-null result, the service environment, enrollment, writer access and worker warnings. `doctor` does not send a test request to the encoder.
+
+To test fallback, save a fictional note with an enrolled account. Wait for indexing, then use the console or MCP to try a paraphrase with no matching keywords or aliases. A query with no sufficiently close passage can return no matches.
 
 ## Manage people and sessions
 
@@ -139,7 +147,7 @@ Restart the service and run `doctor`. Each user can add their own account under 
 
 ## Back up the instance
 
-The database contains records, access rules, identities, vault data, and file references. Referenced local uploads live on disk under each configured local store root. Coordinate mutual exclusion (via a shared `flock` file or non-overlapping schedules) so `gc-blobs`, `keys` maintenance, and `config.toml` edits never overlap with the backup window from before `pg_dump` (`T0`) through completion of the file snapshot (`T1 >= T0`).
+Back up [database and file data](architecture.md#where-data-lives) together. Keep encoder tokens in a separate secret store. Coordinate mutual exclusion (via a shared `flock` file or non-overlapping schedules) so `gc-blobs`, `keys` maintenance, and `config.toml` edits never overlap with the backup window from before `pg_dump` (`T0`) through completion of the file snapshot (`T1 >= T0`).
 
 1. Run `pg_dump -Fc` on the `context` database with access to all schemas (`T0`). Wait for it to finish.
 2. Run `lifecontext backup-manifest` (optionally `--config /path/to/config.toml`, `--null`, or `--restic-excludes-null` for scripting; honors `LIFECONTEXT_CONFIG` by default) to derive and validate the non-symlink `config.toml`, every configured local store root, `.lifecontext-store` `store_id`, `sha256/` (for plaintext stores) or `keys/` and `blobs/` plus every pinned `keys/gen-<N>.age` envelope (non-empty and within the maximum envelope size; identity-free structural checks do not test decryption, which `lifecontext doctor` verifies), and reject any `LIFECONTEXT_*_IDENTITIES_FILE` path that resolves inside a backup path. The server publishes each immutable blob before committing its database reference, so capturing these validated paths at `T1 >= T0` includes every local file referenced by the dump. Exclude `.tmp/`, `.maintenance.lock`, and private `age` identities.
@@ -263,23 +271,32 @@ Keep `gc-blobs`, `keys rewrap`, `keys rotate-gen`, and key configuration edits o
 
 Test full recovery periodically on an isolated host with the same release (including recovery using the offline recovery identity when encrypted stores are enabled). Keep the application stopped until the database and files are in place.
 
-1. [Prepare PostgreSQL](setup.md#prepare-postgresql) through database ownership only. Skip migrations. The dump includes the migration history and user accounts.
-2. Restore the archive into the empty database. For local peer authentication, run the following from the directory holding the dump.
+1. [Prepare PostgreSQL](setup.md#prepare-postgresql) through database ownership only. Skip migrations. The dump includes the migration history and user accounts. If the original database had pgvector, install it and create the [vector extension](#optional-semantic-search) as the administrator before restoring.
+2. Restore the archive into the empty database. Keep the administrator's extension comments and preload `pg_trgm` so the owner can restore functions that set its similarity threshold. Run this Bash block from the dump directory with local peer authentication.
 
-   ```sh
-   sudo -u postgres pg_restore --exit-on-error --no-owner --role=context -d context < context.dump
+   ```bash
+   (
+     set -euo pipefail
+     toc=$(sudo -u postgres mktemp)
+     trap 'sudo -u postgres rm -f -- "$toc"' EXIT
+     pg_restore --list context.dump | sed '/ COMMENT - EXTENSION /d' | sudo -u postgres tee "$toc" >/dev/null
+     sudo -u postgres env PGOPTIONS='-c session_preload_libraries=pg_trgm' \
+       pg_restore --exit-on-error --single-transaction --no-owner --role=context \
+       --use-list="$toc" -d context < context.dump
+   )
    ```
 
 3. Restore every backed-up local store (`<blob_dir>/sha256` for plaintext `LocalCas` stores; `<blob_dir>/.lifecontext-store`, `<blob_dir>/keys/`, and `<blob_dir>/blobs/` for encrypted `LocalEncrypted` stores), `config.toml`, and separate secret files (`sources_key` and private `age` identities with mode `0400` or `0600`). Verify the service account owns its writable blob directories (with `0700` permissions on each `<blob_dir>`).
 4. While the service is stopped, manually recreate empty `0700` `<blob_dir>/.tmp` owned by the service account for every restored local store (`LocalCas` and `LocalEncrypted`), and recreate empty `0600` `<blob_dir>/.maintenance.lock` owned by the service account for each restored encrypted local store (`local-qualify` removes its temporary probe artifacts and `doctor` is strictly read-only, so neither recreates these required runtime files).
-5. Run `lifecontext check` (and `lifecontext verify-blobs --all-stores` when encrypted stores are configured) as the database owner, then run `lifecontext doctor` before starting the service. Start the service, sign in, open a known attachment, and verify the expected sharing permissions before switching traffic.
+5. Review restored [enrollments](#manage-enrollment) and the provider destination before restarting. Keep embeddings off during a recovery drill. Run `lifecontext check` (and `lifecontext verify-blobs --all-stores` when encrypted stores are configured) as the database owner, then run `lifecontext doctor` before starting the service. Start the service, sign in, open a known attachment, and verify the expected sharing permissions before switching traffic.
 
 ## Upgrade
 
-1. Read the [release notes](https://github.com/ykhrustalev/lifecontext/releases) and take a fresh backup. Record the running binary version or image digest.
+1. Read the [release notes](https://github.com/ykhrustalev/lifecontext/releases) and take a fresh backup. Record the release tag and binary checksum or image digest.
 2. Stop the application and keep PostgreSQL running. Install the [verified binary](../SECURITY.md#verify-a-linux-binary) or select the new image.
 3. Apply the new binary's `roles-sql` output as a cluster administrator connected to `context`. With Compose, use `docker compose run --rm -T lifecontext roles-sql | docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1`.
-4. Run `lifecontext status`, `lifecontext migrate`, and `lifecontext check` as the database owner. Start the application and repeat the [service checks](#check-the-service).
+4. Run `lifecontext status`, `lifecontext migrate`, and `lifecontext check` as the database owner. If upgrading from personal-only embeddings, [migrate the configuration and review enrollment](#manage-enrollment) before restarting.
+5. Start the application and repeat the [service checks](#check-the-service).
 
 An upgrade that introduces configurable search languages starts with the database's default configuration only. If your items use other languages, set them with `lifecontext search-languages --set` after migrating.
 

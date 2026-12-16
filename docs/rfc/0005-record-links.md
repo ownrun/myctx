@@ -49,4 +49,4 @@ flowchart LR
 
 The [link migration](../../migrations/20261213000009_item_links.up.sql) defines the constraints and row policies. The [user identity migration](../../migrations/20261214000003_sql_users_and_admin.up.sql) carries both endpoint checks into audit visibility.
 
-Run the [SQL link suite](../../tests/06_item_links.sql) and the [PostgreSQL MCP tests](../../crates/lifecontext/tests/e2e_pg18.rs) using the [contributor guide](../../CONTRIBUTING.md#postgresql). Verify both directions of a private link, the audit events visible to each reader, and the difference between editing the source and editing the target.
+Run the [SQL link suite](../../tests/06_item_links.sql) and the [PostgreSQL MCP tests](../../crates/lifecontext-e2e/tests/e2e_pg18.rs) using the [contributor guide](../../CONTRIBUTING.md#postgresql). Verify both directions of a private link, the audit events visible to each reader, and the difference between editing the source and editing the target.

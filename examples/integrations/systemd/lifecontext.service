@@ -17,7 +17,8 @@ Environment="LIFECONTEXT_CONFIG=/etc/lifecontext/config.toml"
 Environment="LIFECONTEXT_DB_URL=postgresql:///context?host=/run/postgresql"
 Environment="RUST_LOG=info,lifecontext=info,sqlx=warn"
 # Optional: uncomment for confidential provider secrets (client_secret_env / introspection_client_secret_env),
-# LIFECONTEXT_SOURCES_KEY_FILE, or TCP DB URL:
+# LIFECONTEXT_SOURCES_KEY_FILE, TCP DB URL, or one embedding provider.
+# See docs/operations.md#choose-one-provider.
 # EnvironmentFile=-/etc/lifecontext/env
 ExecStart=/usr/local/bin/lifecontext serve
 Restart=on-failure

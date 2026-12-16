@@ -44,16 +44,19 @@ services:
       - "127.0.0.1:8090:8090"
     environment:
       LIFECONTEXT_CONFIG: /etc/lifecontext/config.toml
-      LIFECONTEXT_DB_URL_FILE: /run/secrets/db_url
+      LIFECONTEXT_DB_URL_FILE: /etc/lifecontext/db_url
       # Set provider client_secret_env / introspection_client_secret_env vars as needed.
-      # LIFECONTEXT_SOURCES_KEY_FILE: /run/secrets/sources_key
+      # LIFECONTEXT_SOURCES_KEY_FILE: /etc/lifecontext/sources_key
       RUST_LOG: info,lifecontext=info,sqlx=warn
     volumes:
       - ./config.toml:/etc/lifecontext/config.toml:ro
       - lifecontext_state:/var/lib/lifecontext
     secrets:
-      - db_url
-      # - sources_key
+      # Use an explicit target outside Podman's /run/secrets on a read-only root.
+      - source: db_url
+        target: /etc/lifecontext/db_url
+      # - source: sources_key
+      #   target: /etc/lifecontext/sources_key
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid
