@@ -22,7 +22,7 @@ The default demo searches metadata. To find `1042` inside the PDF on your own in
 
 ## Upload and retrieve a file
 
-Save a fictional sentence in a local file named `receipt.txt`. As **Dad**, open **Files > Upload file**. Under **New private document**, click **Choose file** and select the receipt. Check that Mom cannot find it.
+Save a fictional sentence in a local file named `receipt.txt`. As **Dad**, open **Files > Upload file**. Under **New private document**, click **Choose file** and select the receipt. Rename it to `shop-receipt.txt` and click **Save privately**. Find it in **Files**, download it and check that Mom cannot find it.
 
 Now upload a second copy. As Dad, choose **Files > Upload file**, select **Home insurance** under **Attach to an existing document**, then choose **Attach file**. This adds a file to the existing record. Everyone with access to its attachments can read the new file.
 

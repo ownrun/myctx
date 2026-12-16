@@ -20,21 +20,29 @@
   let query = $state('');
   let offset = $state(0);
   let picker = $state<HTMLInputElement>();
-  let personalUpload = $state(false);
+  let pending = $state<File | null>(null);
+  let filename = $state('');
+  const validName = $derived(Boolean(filename.trim().replace(/^[. ]+/, '')) && !/[\\/]/.test(filename));
   const abort = new AbortController();
   onDestroy(() => abort.abort());
 
-  async function savePrivate(file: File | undefined) {
+  function choosePrivate(file: File | undefined) {
     if (!file || busy) return;
     if (!file.size || file.size > uploads.max_blob_bytes) {
       onFlash('err', 'Choose a nonempty file within the upload limit.');
       return;
     }
-    busy = personalUpload = true;
+    pending = file;
+    filename = file.name;
+  }
+
+  async function savePrivate() {
+    if (!pending || !validName || busy) return;
+    busy = true;
     onBusyChange(true);
     try {
       const result = await uploadFileSingleShot({
-        itemId: null, file, filename: file.name, csrfToken, signal: abort.signal,
+        itemId: null, file: pending, filename: filename.trim(), csrfToken, signal: abort.signal,
       });
       if (abort.signal.aborted) return;
       onFlash('ok', `Saved ${result.filename} as a private document.`);
@@ -43,7 +51,7 @@
       if (!abort.signal.aborted) onFlash('err', errorMessage(err, 'Check Files before retrying this upload.'));
     } finally {
       if (!abort.signal.aborted) {
-        busy = personalUpload = false;
+        busy = false;
         onBusyChange(false);
       }
     }
@@ -54,6 +62,7 @@
   let error = $state('');
 
   $effect(() => {
+    if (pending || selected) return;
     const params = new URLSearchParams({ limit: '8', offset: String(offset), sort: 'updated' });
     if (query.trim()) params.set('q', query.trim());
     page = null;
@@ -82,19 +91,36 @@
       itemId={selected.id} {csrfToken} {uploads} {onFlash} {onUploaded}
       onBusyChange={(value) => { busy = value; onBusyChange(value); }}
     />
+  {:else if pending}
+    <form onsubmit={(event) => { event.preventDefault(); void savePrivate(); }}>
+      <div class="destination">
+        <strong>{pending.name}</strong>
+        <button type="button" class="btn btn-sm" disabled={busy} onclick={() => (pending = null)}>Change</button>
+      </div>
+      <label>Filename
+        <input type="text" bind:value={filename} required disabled={busy} aria-describedby="private-note" />
+      </label>
+      <p id="private-note">Only you have access. The filename becomes the document title.</p>
+      {#if !validName}
+        <p role="alert">Enter a filename without slashes.</p>
+      {/if}
+      <button class="btn btn-primary" type="submit" disabled={busy || !validName}>
+        {busy ? 'Uploading...' : 'Save privately'}
+      </button>
+    </form>
   {:else}
     {#if uploads.single_shot_enabled}
       <div class="new-private">
         <strong>New private document</strong>
-        <p>Only you have access. The filename becomes the document title.</p>
+        <p>Only you have access. You can rename the file before saving.</p>
         <input type="file" hidden bind:this={picker} aria-label="Choose a private file" disabled={busy}
           onchange={(event) => {
             const input = event.currentTarget;
-            void savePrivate(input.files?.[0]);
+            choosePrivate(input.files?.[0]);
             input.value = '';
           }} />
         <button class="btn btn-primary" type="button" disabled={busy} onclick={() => picker?.click()}>
-          {personalUpload ? 'Uploading...' : 'Choose file'}
+          Choose file
         </button>
       </div>
     {/if}
@@ -130,7 +156,8 @@
   section { margin: 16px 0; padding: 18px; background: var(--surface-elevated); border: 1px solid var(--border); border-radius: var(--radius); font-size: 14px; }
   .new-private { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
   .new-private p { margin: 6px 0 12px; }
-  input[type="search"] { display: block; margin: 12px 0; width: 100%; }
+  form label { display: block; margin-top: 12px; }
+  input[type="text"], input[type="search"] { display: block; margin: 12px 0; width: 100%; }
   .choice, .destination { display: flex; gap: 12px; justify-content: space-between; align-items: center; overflow-wrap: anywhere; }
   .choice { width: 100%; text-align: left; padding: 8px; color: var(--fg); background: none; border: 0; border-radius: var(--radius-sm); font: inherit; cursor: pointer; }
   .choice:hover:enabled { background: var(--hover-wash); }
