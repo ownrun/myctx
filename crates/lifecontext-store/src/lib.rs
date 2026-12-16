@@ -1,4 +1,5 @@
 pub mod circles;
+pub mod embeddings;
 pub mod items;
 pub mod secrets;
 

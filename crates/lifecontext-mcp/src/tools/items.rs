@@ -322,6 +322,20 @@ pub async fn search_items(
 
     let ctx = ro_ctx(deps, auth);
 
+    let embedding = if expiring_within_days.is_none() && !include_archived {
+        lifecontext_store::embeddings::prepare_query(
+            &deps.config.embeddings,
+            &deps.pools,
+            &ctx,
+            query.as_deref(),
+            space.as_deref(),
+            tags.as_deref(),
+        )
+        .await
+    } else {
+        None
+    };
+
     let output = deps
         .pools
         .with_user_tx(&ctx, move |tx| {
@@ -391,6 +405,7 @@ pub async fn search_items(
                 let rows = items_domain::query_search_items(
                     tx,
                     &SearchItemsQuery {
+                        embedding: embedding.as_ref(),
                         query: query.as_deref(),
                         space: space.as_deref(),
                         tags: tags.as_deref(),

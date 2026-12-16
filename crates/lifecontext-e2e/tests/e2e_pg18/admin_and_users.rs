@@ -130,13 +130,13 @@ pub async fn run_migrator_and_revert_e2e() -> Result<()> {
         )
         .await?;
 
-        // Revert the alias and ranking changes before testing the auth rewrite barrier.
+        // Revert to the auth rewrite barrier regardless of later reversible migrations.
         cmd_revert(
             &ctx_pool,
             &RevertArgs {
                 database_url: None,
-                steps: Some(2),
-                to: None,
+                steps: None,
+                to: Some(20261215000003),
                 dry_run: false,
                 yes: true,
             },

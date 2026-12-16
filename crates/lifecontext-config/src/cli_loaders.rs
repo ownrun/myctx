@@ -466,6 +466,7 @@ impl Config {
             auth,
             files,
             sources: raw.sources,
+            embeddings: raw.embeddings,
             secrets,
         };
         cfg.validate_and_normalize_with_store_policy(

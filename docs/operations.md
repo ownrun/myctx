@@ -50,7 +50,34 @@ On a new article or a title or body edit, the agent can pass a `search_aliases` 
 
 The list replaces previous terms. Send `[]` to clear it. Omitting the list preserves existing terms on metadata edits and drops them when the title or body changes. A refresh with just the item ID, expected version, reason and new terms updates search without advancing the article version or timestamp. Concurrent alias refreshes for the same version replace one another. Rolling back this feature discards the derived terms.
 
-Imported and older articles remain searchable by their existing text. An assistant can add aliases later. No background model runs on the server. See [RFC 0009](rfc/0009-search-quality.md) for the experiment and its limits.
+Imported and older articles remain searchable by their existing text. An assistant can add aliases later. Alias generation is independent of optional embeddings. See [RFC 0009](rfc/0009-search-quality.md) for the experiment and its limits.
+
+### Optional semantic search
+
+Leave `[embeddings]` out to keep searches local. The migration works on stock PostgreSQL. Enabling this feature sends personal article titles and body passages to [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/bge-m3/) for encoding, including **existing articles and imports**. Only enroll consenting users. The server reads neither vault secrets nor attachments for this job. A secret typed into an article or query is ordinary text and would be sent. See [how Cloudflare handles inference data](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
+
+1. Before enabling, tag excluded personal articles `no-embed`. This excludes those articles from indexing, but cannot protect search text. The only way to keep all queries local is to leave the user unenrolled.
+2. Install pgvector on the PostgreSQL host. As a database administrator in the target database, run `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;`. The migrations store derived vectors as arrays so backups and ordinary keyword searches remain usable without the extension.
+3. Supply an account-scoped Workers AI token in a service-readable file with owner-only permissions. Replace the example values below with the actual account ID, token path and immutable user IDs. Restart the service.
+
+```toml
+[embeddings]
+mode = "fallback"
+account_id = "0123456789abcdef0123456789abcdef"
+token_file = "/run/secrets/lifecontext-workers-ai"
+user_ids = ["01900000-0000-7000-8000-000000000001"]
+```
+
+In `fallback` mode an eligible plain text query goes to the encoder only when lexical search has no results. In `hybrid` mode both searches run and the server combines the rankings. Both modes require an eligible indexed item. Searches across all spaces can send the query, but only the enrolled user's personal space contributes semantic matches. Explicit searches of other spaces, quotes, exclusions, OR queries, archive or expiration searches, source filters and non-relevance sorts stay lexical. MCP and Console apply the same rules. Timeouts and provider errors leave keyword search available.
+
+The [background worker](../crates/lifecontext-store/src/embeddings/index.rs) indexes missing articles in overlapping passages, repeating the title for context. PostgreSQL holds each vector under the item ID, model key and passage number. [Ranking](../crates/lifecontext-store/src/embeddings/mod.rs) uses the best passage per item and exact cosine distance under row security. Edits to the title or body, moves, archiving and opt-out invalidate cached vectors. An in-flight request cannot be recalled. New passages become searchable after the full article finishes indexing.
+
+Set `mode = "off"` or remove a user ID and restart to stop processing. Existing vectors remain in the database and backups. To purge one user's cache, stop processing for that user first. Run the following as the database owner with the psql variable `space` set to their current personal space.
+
+```sql
+DELETE FROM context.item_embeddings e USING context.items i
+WHERE e.item_id = i.id AND i.space = :'space';
+```
 
 ## Manage people and sessions
 

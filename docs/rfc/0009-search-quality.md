@@ -1,7 +1,7 @@
 # RFC 0009: Search Quality: Measured Baseline, Lab Experiment & Ranking Rework
 
 - **RFC:** 0009
-- **Status:** Ranking rework implemented (migration `20261215000004_search_ranking_rework`); optional agent-supplied aliases added in a follow-up (Section 5.5). Attached-file search and embeddings remain proposals
+- **Status:** Ranking rework implemented (migration `20261215000004_search_ranking_rework`); optional agent-supplied aliases added in a follow-up (Section 5.5). [Optional semantic search](../operations.md#optional-semantic-search) implemented separately. Attached-file search remains a proposal
 - **Date:** 2026-12-15
 - **Applies to:** `context.search`, `context.trg_items_before_write`, `context.search_settings`, `context.search_vocab`, the `search-languages` CLI command, `tests/11_search_ranking.sql`, the Web Console related-items lookup; proposals touch the `search_items` / `save_item` MCP tools
 - **Builds on:** RFC 0001 (search function and triggers), RFC 0002 (row-level security on items), RFC 0004 (tool and instruction budgets), RFC 0007 (scope-gated row-level security)

@@ -62,3 +62,11 @@ BEGIN
     END IF;
   END IF;
 END $$;
+
+-- Also support role bootstrap after the embedding cache has been created.
+DO $$
+BEGIN
+  IF to_regclass('context.item_embeddings') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON context.item_embeddings TO lifecontext_user;
+  END IF;
+END $$;

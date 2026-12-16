@@ -9,9 +9,12 @@ description = "PostgreSQL RLS domain queries and mutations for items, circles, a
 anyhow = { workspace = true }
 chrono = { workspace = true }
 lifecontext-core = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }
+tokio = { workspace = true, features = ["time", "sync"] }
+tracing = { workspace = true }
 uuid = { workspace = true }
 
 [lints]

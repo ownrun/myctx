@@ -75,6 +75,7 @@ pub enum ExpiringSearchFilter {
 
 /// Parameters for `query_search_items` (`context.search(...)`).
 pub struct SearchItemsQuery<'a> {
+    pub embedding: Option<&'a crate::embeddings::QueryVector>,
     pub query: Option<&'a str>,
     pub space: Option<&'a str>,
     pub tags: Option<&'a [String]>,
@@ -259,7 +260,7 @@ pub struct ItemsVaultCounts {
 // Search, Expiring & Browse Queries
 // ============================================================================
 
-fn map_item_list_row(r: sqlx::postgres::PgRow, with_search_meta: bool) -> ItemListRow {
+pub(crate) fn map_item_list_row(r: sqlx::postgres::PgRow, with_search_meta: bool) -> ItemListRow {
     ItemListRow {
         id: r.get("id"),
         space: r.get("space"),
@@ -290,6 +291,14 @@ fn map_item_list_row(r: sqlx::postgres::PgRow, with_search_meta: bool) -> ItemLi
 
 /// Execute `context.search(...)` (joining `context.items` only when `archived_at` or Console filters/sorts require it).
 pub async fn query_search_items(
+    tx: &mut Transaction<'_, Postgres>,
+    q: &SearchItemsQuery<'_>,
+) -> Result<Vec<ItemListRow>, AppError> {
+    let lexical = query_lexical(tx, q).await?;
+    crate::embeddings::rank(tx, q, lexical).await
+}
+
+async fn query_lexical(
     tx: &mut Transaction<'_, Postgres>,
     q: &SearchItemsQuery<'_>,
 ) -> Result<Vec<ItemListRow>, AppError> {

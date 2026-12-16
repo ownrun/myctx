@@ -1,6 +1,7 @@
 mod auth;
 mod cli_loaders;
 mod defaults;
+mod embeddings;
 mod files;
 mod prereqs;
 mod secrets;
@@ -31,6 +32,7 @@ pub use auth::{
     AuthConfig, ClientAuthMethod, DEFAULT_OIDC_PROVIDER_ID, ExternalAsConfig, OidcProviderConfig,
     ProviderRegistrationMode, SessionsConfig,
 };
+pub use embeddings::{EmbeddingMode, EmbeddingsConfig};
 pub use files::{
     DEFAULT_LOCAL_STORE_NAME, DEFAULT_MAX_OPEN_UPLOADS_PER_USER,
     DEFAULT_MAX_PROXIED_CHUNKS_PER_PART, DEFAULT_MULTIPART_CHUNKS_PER_PART,
@@ -83,6 +85,7 @@ pub struct Config {
     pub auth: AuthConfig,
     pub files: FilesConfig,
     pub sources: SourcesConfig,
+    pub embeddings: EmbeddingsConfig,
     pub secrets: RuntimeSecrets,
 }
 
@@ -95,6 +98,8 @@ struct RawConfig {
     files: RawFilesConfig,
     #[serde(default)]
     sources: SourcesConfig,
+    #[serde(default)]
+    embeddings: EmbeddingsConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -157,6 +162,7 @@ impl Config {
             auth,
             files,
             raw.sources,
+            raw.embeddings,
             secrets,
             FilesValidationMode::Strict,
         )
@@ -184,7 +190,15 @@ impl Config {
         let server = resolve_raw_server(raw.server)?;
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, files_mode)?;
-        Self::from_parts(server, auth, files, raw.sources, secrets, files_mode)
+        Self::from_parts(
+            server,
+            auth,
+            files,
+            raw.sources,
+            raw.embeddings,
+            secrets,
+            files_mode,
+        )
     }
 
     fn from_parts(
@@ -192,6 +206,7 @@ impl Config {
         auth: AuthConfig,
         files: FilesConfig,
         sources: SourcesConfig,
+        embeddings: EmbeddingsConfig,
         secrets: RuntimeSecrets,
         files_mode: FilesValidationMode,
     ) -> Result<Self> {
@@ -200,6 +215,7 @@ impl Config {
             auth,
             files,
             sources,
+            embeddings,
             secrets,
         };
         cfg.validate_and_normalize(files_mode)?;
@@ -220,6 +236,7 @@ impl Config {
         require_identities: bool,
         target_store: Option<&StoreName>,
     ) -> Result<()> {
+        self.embeddings.validate()?;
         if self.server.db_max_connections == 0 || self.server.db_file_pool_connections == 0 {
             bail!("database pool sizes must be >= 1");
         }

@@ -556,6 +556,11 @@ async fn cmd_serve() -> Result<()> {
     ));
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let embeddings_handle = tokio::spawn(lifecontext_store::embeddings::run_indexer(
+        config.embeddings.clone(),
+        pools.clone(),
+        shutdown_rx.clone(),
+    ));
     let auth_prune_handle = tokio::spawn(run_auth_prune_loop(
         oauth.clone(),
         Duration::from_secs(3600),
@@ -637,6 +642,7 @@ async fn cmd_serve() -> Result<()> {
         .context("HTTP server exited with error")?;
 
     let _ = shutdown_tx.send(true);
+    let _ = embeddings_handle.await;
     let _ = auth_prune_handle.await;
     let _ = sweeper_handle.await;
     if let Some(handle) = sync_handle {

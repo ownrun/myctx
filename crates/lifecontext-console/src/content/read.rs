@@ -369,6 +369,25 @@ pub async fn get_api_content_items(
     let params = parse_items_params(&query).map_err(bad_request)?;
     let tx_ctx = ui_ro_tx(&state, session.user_id);
 
+    let embedding = if params.expiring_days.is_none()
+        && !params.include_archived
+        && params.origin.is_none()
+        && params.source_prefix.is_none()
+        && params.sort.unwrap_or(SortOrder::Relevance) == SortOrder::Relevance
+    {
+        lifecontext_store::embeddings::prepare_query(
+            &state.config.embeddings,
+            &state.pools,
+            &tx_ctx,
+            params.query.as_deref(),
+            params.space.as_deref(),
+            Some(&params.tags),
+        )
+        .await
+    } else {
+        None
+    };
+
     let resp = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
@@ -385,6 +404,7 @@ pub async fn get_api_content_items(
                         let rows = items_domain::query_search_items(
                             tx,
                             &SearchItemsQuery {
+                                embedding: embedding.as_ref(),
                                 query: Some(q_text),
                                 space: params.space.as_deref(),
                                 tags: tags_arr.as_deref(),
