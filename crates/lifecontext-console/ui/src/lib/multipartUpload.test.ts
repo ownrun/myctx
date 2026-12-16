@@ -349,6 +349,13 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
     assert.equal(result.storage, 'blob');
     assert.equal(result.replaced_file_id, replaceId);
 
+    const personal = { itemId: null, file, filename: 'scan.pdf', csrfToken: 'csrf', fetchFn: okFetch };
+    const created = await uploadFileSingleShot(personal);
+    assert.equal(seenUrl, '/api/content/files');
+    assert.equal(created.item_id, itemId);
+    await assert.rejects(uploadFileSingleShot({ ...personal, replaceFileId: replaceId }), /cannot replace/);
+    assert.equal(calls, 2);
+
     // 2. Definite 413 Payload Too Large parses JSON error and marks ambiguous=false.
     let err413Calls = 0;
     const err413Fetch = (async () => {

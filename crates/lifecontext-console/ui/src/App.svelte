@@ -2139,6 +2139,10 @@
   async function handleFileUploaded(result: MultipartCompleteResponse) {
     const itemId = result.item_id;
     itemDetailCache.delete(itemId);
+    if (activeTab === 'files') {
+      contentLoaded = false;
+      void loadContentOverview('', []);
+    }
     if (activeItemId === itemId) {
       try {
         const detail = await request<ContentItemDetail>(

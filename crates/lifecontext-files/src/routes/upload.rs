@@ -187,7 +187,7 @@ pub async fn post_upload_file(
         &state.pools,
         &write_ctx,
         CommitUploadParams {
-            item_id,
+            destination: crate::upload::UploadDestination::Existing(item_id),
             filename: filename.clone(),
             description: final_description,
             mime_type,
@@ -454,7 +454,7 @@ pub async fn put_upload_raw(
         &state.pools,
         &write_ctx,
         CommitUploadParams {
-            item_id,
+            destination: crate::upload::UploadDestination::Existing(item_id),
             filename,
             description: final_description,
             mime_type: resolved_mime,

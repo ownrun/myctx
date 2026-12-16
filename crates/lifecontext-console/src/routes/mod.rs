@@ -233,6 +233,7 @@ pub fn router(state: Arc<SourcesState>) -> Router {
     // Bounded route-scoped body limit (`max_blob_bytes + 256 KiB` framing headroom) PLUS
     // exact `max_blob_bytes` file-byte enforcement inside the streaming multipart handler.
     let single_shot_upload_api = Router::new()
+        .route("/api/content/files", post(content::post_api_private_file))
         .route(
             "/api/content/items/{id}/files",
             post(content::post_api_content_item_file_upload),

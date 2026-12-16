@@ -229,8 +229,8 @@ async fn run_flow_3_mcp_tools_and_rls(
     let tools = json_arr(&list_rpc["result"], "tools")?;
     assert_eq!(
         tools.len(),
-        17,
-        "expected 17 unified MCP tools with allow_secrets and sources enabled"
+        18,
+        "expected all unified MCP tools with allow_secrets and sources enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
     assert!(
@@ -242,6 +242,7 @@ async fn run_flow_3_mcp_tools_and_rls(
         "get_secret",
         "set_secret",
         "upload_file",
+        "search_files",
         "manage_item",
         "manage_circle",
         "manage_item_access",

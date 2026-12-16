@@ -166,7 +166,7 @@
           {#if file.preview_kind === 'pdf'}
             <a
               class="btn btn-sm"
-              href="/api/content/files/{encodeURIComponent(file.id)}?inline=1"
+              href="/api/content/files/{encodeURIComponent(file.id)}?inline=1{file.page ? `#page=${file.page}` : ''}"
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -219,7 +219,7 @@
           <iframe
             class="file-preview-pdf"
             title={file.filename}
-            src="/api/content/files/{encodeURIComponent(file.id)}?inline=1"
+            src="/api/content/files/{encodeURIComponent(file.id)}?inline=1{file.page ? `#page=${file.page}` : ''}"
           ></iframe>
         {:else if file.preview_kind === 'text'}
           {#if textLoadingId === file.id}

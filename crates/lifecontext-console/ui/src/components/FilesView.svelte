@@ -122,7 +122,7 @@
         {onFlash} onUploaded={uploaded} onBusyChange={(value) => (uploading = value)} />
     {/if}
     <div class="filters">
-      <input type="search" aria-label="Search files" placeholder="Search filenames, descriptions or documents"
+      <input type="search" aria-label="Search files" placeholder="Search files, documents or indexed PDF text"
         maxlength="200" bind:this={searchInput} value={filters.q}
         oninput={(e) => onFilters({ ...filters, q: e.currentTarget.value })} />
       <select aria-label="File type" value={filters.kind} onchange={(e) => onFilters({ ...filters, kind: e.currentTarget.value })}>
@@ -149,6 +149,9 @@
               <button type="button" class="name" title="Preview" onclick={() => (preview = file)}>{file.filename}</button>
             {:else}
               <strong class="name">{file.filename}</strong>
+            {/if}
+            {#if file.page}
+              <span class="excerpt">Page {file.page} &middot; {file.excerpt}</span>
             {/if}
             <button type="button" class="parent" onclick={() => onOpenItem(file.item_id)}>{file.space} / {file.title}</button>
           </div>
@@ -207,6 +210,7 @@
   .meta { text-align: right; }
   .actions { justify-content: flex-end; gap: 4px; text-align: right; }
   .name, .parent { background: none; text-align: left; padding: 0; color: var(--fg); font: inherit; border: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  .excerpt { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
   .name { font-size: 15px; font-weight: 550; }
   .parent { color: var(--muted); font-size: 13px; }
   button.name, .parent { cursor: pointer; }

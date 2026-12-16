@@ -566,6 +566,9 @@ async fn cmd_serve() -> Result<()> {
     ));
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let pdf_handle = lifecontext::pdf::Extractor::configured()?.map(|extractor| {
+        tokio::spawn(extractor.run(pools.clone(), blobs.clone(), shutdown_rx.clone()))
+    });
     let embeddings_handle = tokio::spawn(lifecontext_store::embeddings::run_indexer(
         config
             .secrets
@@ -656,6 +659,9 @@ async fn cmd_serve() -> Result<()> {
         .context("HTTP server exited with error")?;
 
     let _ = shutdown_tx.send(true);
+    if let Some(handle) = pdf_handle {
+        let _ = handle.await;
+    }
     let _ = embeddings_handle.await;
     let _ = auth_prune_handle.await;
     let _ = sweeper_handle.await;

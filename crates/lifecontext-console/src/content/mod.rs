@@ -23,6 +23,6 @@ pub use self::read::{
 pub use self::upload::{
     delete_api_content_item_file_multipart_abort, get_api_content_item_file_multipart_status,
     post_api_content_item_file_multipart_complete, post_api_content_item_file_multipart_init,
-    post_api_content_item_file_upload, put_api_content_item_file_multipart_part,
-    single_shot_body_limit,
+    post_api_content_item_file_upload, post_api_private_file,
+    put_api_content_item_file_multipart_part, single_shot_body_limit,
 };

@@ -18,8 +18,9 @@ use uuid::Uuid;
 
 pub use self::files::{
     ACCEPTED_UPLOAD_MIME_TYPES, CreateUploadLinkInput, CreateUploadLinkOutput, GetFileInput,
-    GetFileOutput, INLINE_IMAGE_MIME_TYPES, MAX_FILENAME_CHARS, ReplacingFileInfo, UploadFileInput,
-    UploadFileOutput, decode_upload_content, validate_upload_filename,
+    GetFileOutput, INLINE_IMAGE_MIME_TYPES, MAX_FILENAME_CHARS, ReplacingFileInfo,
+    SearchFilesInput, UploadFileInput, UploadFileOutput, decode_upload_content,
+    validate_upload_filename,
 };
 pub use self::items::{
     ArchiveItemInput, ArchiveItemOutput, BulkArchiveOutput, CatalogEntry, ClearableField,

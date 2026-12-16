@@ -306,11 +306,13 @@ export interface ContentFile {
   external_uri: string | null;
   size_bytes: number | null;
   downloadable: boolean;
+  page?: number | null;
   preview_kind?: AttachmentPreviewKind;
   created_at: string;
 }
 
 export interface FileListEntry extends ContentFile {
+  excerpt?: string | null;
   item_id: string;
   title: string;
   space: string;

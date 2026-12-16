@@ -1,0 +1,24 @@
+# Opt in to local PDF text extraction and OCR. See docs/operations.md.
+services:
+  lifecontext:
+    environment:
+      LIFECONTEXT_PDF_EXTRACTOR_URL: http://pdf:8092/extract
+    networks:
+      - internal
+      - pdf
+  pdf:
+    build: ../pdf
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid
+    mem_limit: 768m
+    cpus: 1.0
+    pids_limit: 32
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [pdf]
+networks:
+  pdf:
+    internal: true

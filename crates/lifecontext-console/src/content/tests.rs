@@ -1889,7 +1889,7 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
     let commit_err = commit_single_shot_upload(
         failing_pools,
         write_ctx,
-        Uuid::now_v7(),
+        lifecontext_files::UploadDestination::Existing(Uuid::now_v7()),
         None,
         parsed_for_commit_err,
     )

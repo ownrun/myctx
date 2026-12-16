@@ -303,9 +303,36 @@ pub async fn lock_active_writable_item(
     Ok(locked_row.get("space"))
 }
 
+/// A new personal document and its first attachment must commit together.
+#[derive(Clone, Copy)]
+pub enum UploadDestination {
+    Existing(Uuid),
+    NewPrivate,
+}
+
+impl UploadDestination {
+    async fn resolve(
+        self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        filename: &str,
+    ) -> Result<(Uuid, String), AppError> {
+        match self {
+            Self::Existing(id) => Ok((id, lock_active_writable_item(tx, id).await?)),
+            Self::NewPrivate => sqlx::query_as(
+                "INSERT INTO context.items (space, title, body)
+                 VALUES (context.acting_user(), $1, '') RETURNING id, space",
+            )
+            .bind(filename)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx),
+        }
+    }
+}
+
 /// Parameters for committing a staged upload into `vault.files`.
 pub struct CommitUploadParams {
-    pub item_id: Uuid,
+    pub destination: UploadDestination,
     pub filename: String,
     pub description: String,
     pub mime_type: String,
@@ -342,13 +369,21 @@ pub async fn commit_staged_upload_with_file_id(
     preallocated_file_id: Option<Uuid>,
 ) -> Result<UploadedFileResult, AppError> {
     let CommitUploadParams {
-        item_id,
+        destination,
         filename,
         description,
         mime_type,
         allow_db_mime_autodetect,
         replace_file_id,
     } = params;
+
+    if matches!(destination, UploadDestination::NewPrivate)
+        && (replace_file_id.is_some() || preallocated_file_id.is_some())
+    {
+        return Err(AppError::Conflict(
+            "New documents cannot replace a file or resume an upload.".into(),
+        ));
+    }
 
     match staged {
         StagedUpload::Blob {
@@ -390,7 +425,7 @@ pub async fn commit_staged_upload_with_file_id(
                             }
                         }
 
-                        let space = lock_active_writable_item(tx, item_id).await?;
+                        let (item_id, space) = destination.resolve(tx, &filename).await?;
 
                         if let Some(old_id) = replace_file_id {
                             let archived = sqlx::query(
@@ -481,7 +516,7 @@ pub async fn commit_staged_upload_with_file_id(
             pools
                 .with_file_user_tx(write_ctx, move |tx| {
                     Box::pin(async move {
-                        let space = lock_active_writable_item(tx, item_id).await?;
+                        let (item_id, space) = destination.resolve(tx, &filename).await?;
 
                         if let Some(old_id) = replace_file_id {
                             let archived = sqlx::query(
@@ -680,7 +715,7 @@ async fn store_direct_upload_inner(
         pools,
         &write_ctx,
         CommitUploadParams {
-            item_id,
+            destination: crate::upload::UploadDestination::Existing(item_id),
             filename,
             description,
             mime_type,

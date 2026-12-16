@@ -466,51 +466,138 @@ fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> RawFileRow {
     }
 }
 
-/// Browse visible attachments without loading file bytes or contacting blob stores.
-/// The parent join also requires context read access. Both sides run under RLS.
-pub async fn browse_files(
-    tx: &mut Transaction<'_, Postgres>,
-    query: Option<&str>,
-    kind: Option<&str>,
-    space: Option<&str>,
+pub const PDF_EXTRACTOR_VERSION: i32 = 1;
+
+pub struct FileMatch {
+    pub file: RawFileRow,
+    pub title: Option<String>,
+    pub space: String,
+    pub page: Option<i32>,
+    pub excerpt: Option<String>,
+}
+
+pub struct FilePage {
+    pub files: Vec<FileMatch>,
+    pub next_cursor: Option<String>,
+}
+
+pub struct FileSearch {
+    query: Option<String>,
+    kind: Option<String>,
+    space: Option<String>,
     before: Option<(DateTime<Utc>, Uuid)>,
     limit: i64,
-) -> Result<Vec<(RawFileRow, String, String)>, AppError> {
-    if !can_read_vault(tx).await? {
-        return Ok(Vec::new());
+}
+
+impl FileSearch {
+    pub fn new(
+        query: Option<String>,
+        kind: Option<String>,
+        space: Option<String>,
+        cursor: Option<String>,
+        limit: i64,
+    ) -> Result<Self, &'static str> {
+        if !(1..=50).contains(&limit) {
+            return Err("Invalid file page size.");
+        }
+        if !matches!(
+            kind.as_deref(),
+            None | Some("pdf" | "image" | "text" | "other")
+        ) {
+            return Err("Invalid file type filter.");
+        }
+        if query
+            .as_ref()
+            .is_some_and(|q| q.chars().count() > lifecontext_core::types::MAX_QUERY_CHARS)
+        {
+            return Err("File search is too long.");
+        }
+        let before = cursor
+            .map(|s| {
+                s.split_once(',')
+                    .and_then(|(ts, id)| {
+                        Some((ts.parse::<DateTime<Utc>>().ok()?, id.parse::<Uuid>().ok()?))
+                    })
+                    .ok_or("Invalid file cursor.")
+            })
+            .transpose()?;
+        Ok(Self {
+            query,
+            kind,
+            space,
+            before,
+            limit,
+        })
     }
-    let (created_at, id) = before.unzip();
-    let rows = sqlx::query(
+}
+
+/// Query only metadata and the first matching page. A vault-only client can see
+/// the restricted parent metadata but cannot search or retrieve document titles.
+pub async fn browse_files(
+    tx: &mut Transaction<'_, Postgres>,
+    search: FileSearch,
+) -> Result<FilePage, AppError> {
+    if !can_read_vault(tx).await? {
+        return Err(AppError::tool(
+            McpErrorCode::VaultAccessDenied,
+            "Vault access required.",
+        ));
+    }
+    let (created_at, id) = search.before.unzip();
+    let mut rows = sqlx::query(
         "SELECT f.id, f.item_id, f.filename, f.description, f.mime_type, f.external_uri,
                 f.has_data, f.size_bytes::bigint AS size_bytes, f.external_size_bytes,
-                f.checksum, f.created_by, f.created_at, i.title, i.space
-         FROM vault.active_files f JOIN context.items i ON i.id = f.item_id
-         WHERE i.archived_at IS NULL
+                f.checksum, f.created_by, f.created_at, i.title, m.space, hit.page_no, hit.excerpt
+         FROM vault.active_files f
+         CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, false) m
+         LEFT JOIN context.items i ON i.id = f.item_id AND context.has_scope('context:read')
+         LEFT JOIN LATERAL (
+             SELECT p.page_no, substr(p.body, greatest(1, strpos(lower(p.body), lower($1)) - 60), 200) AS excerpt
+             FROM vault.file_pages p
+             WHERE $1::text IS NOT NULL AND p.file_id = f.id AND p.checksum = f.checksum
+               AND p.extractor = $7 AND strpos(lower(p.body), lower($1)) > 0
+             ORDER BY p.page_no LIMIT 1
+         ) hit ON true
+         WHERE m.archived_at IS NULL
            AND ($1::text IS NULL OR strpos(lower(f.filename), lower($1)) > 0
                 OR strpos(lower(f.description), lower($1)) > 0
-                OR strpos(lower(i.title), lower($1)) > 0)
+                OR strpos(lower(i.title), lower($1)) > 0 OR hit.page_no IS NOT NULL)
            AND ($2::text IS NULL OR $2 = CASE
                 WHEN lower(f.mime_type) = 'application/pdf' THEN 'pdf'
                 WHEN lower(f.mime_type) LIKE 'image/%' THEN 'image'
                 WHEN lower(f.mime_type) LIKE 'text/%' THEN 'text'
                 ELSE 'other' END)
-           AND ($3::text IS NULL OR i.space = $3)
+           AND ($3::text IS NULL OR m.space = $3)
            AND ($4::timestamptz IS NULL OR (f.created_at, f.id) < ($4, $5::uuid))
          ORDER BY f.created_at DESC, f.id DESC LIMIT $6",
     )
-    .bind(query)
-    .bind(kind)
-    .bind(space)
+    .bind(search.query.as_deref().map(str::trim).filter(|q| !q.is_empty()))
+    .bind(search.kind)
+    .bind(search.space)
     .bind(created_at)
     .bind(id)
-    .bind(limit)
+    .bind(search.limit + 1)
+    .bind(PDF_EXTRACTOR_VERSION)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
-    Ok(rows
+    let more = rows.len() > search.limit as usize;
+    rows.truncate(search.limit as usize);
+    let files: Vec<_> = rows
         .iter()
-        .map(|r| (map_raw_file_row(r), r.get("title"), r.get("space")))
-        .collect())
+        .map(|r| FileMatch {
+            file: map_raw_file_row(r),
+            title: r.get("title"),
+            space: r.get("space"),
+            page: r.get("page_no"),
+            excerpt: r.get("excerpt"),
+        })
+        .collect();
+    let next_cursor = files
+        .last()
+        .filter(|_| more)
+        .map(|r| format!("{},{}", r.file.created_at.to_rfc3339(), r.file.id));
+    Ok(FilePage { files, next_cursor })
 }
 
 /// Load active file attachments for an item. Callers MUST confirm `can_access_vault` first.

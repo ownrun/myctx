@@ -1624,7 +1624,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &env.pools,
         &write_ctx,
         CommitUploadParams {
-            item_id: bob_item,
+            destination: lifecontext::files::UploadDestination::Existing(bob_item),
             filename: "bob-sweeper-first.pdf".to_string(),
             description: String::new(),
             mime_type: "application/pdf".to_string(),

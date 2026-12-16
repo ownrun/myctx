@@ -15,8 +15,8 @@ use url::Url;
 use uuid::Uuid;
 
 use super::harness::{
-    E2eEnv, WebClient, assert_no_store_headers, extract_location_url, extract_query_params,
-    extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
+    E2eEnv, WebClient, assert_no_store_headers, build_multipart_body, extract_location_url,
+    extract_query_params, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
 
 fn imap_source_payload(name: &str, host: &str, password: &str) -> Value {
@@ -871,6 +871,22 @@ async fn verify_content_preview_api(
     let fx = seed_preview_fixtures(env, alice_jwt).await?;
     let kid = env.web_client(env.web_cookie(env.kid_id, "rauthy-sub-kid").await?, "");
 
+    // A vault-only grant can discover the file but not the title, even as a search oracle.
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query("SELECT set_config('lifecontext.scopes','vault:read',true)")
+        .execute(&mut *tx)
+        .await?;
+    let filter = |q: &str| {
+        lifecontext::store::FileSearch::new(Some(q.into()), None, None, None, 10)
+            .map_err(anyhow::Error::msg)
+    };
+    let visible = lifecontext::store::browse_files(&mut tx, filter("family-dossier.pdf")?).await?;
+    assert_eq!(visible.files.len(), 1);
+    assert!(visible.files[0].title.is_none());
+    let hidden = lifecontext::store::browse_files(&mut tx, filter("Expiring Dossier")?).await?;
+    assert!(hidden.files.is_empty());
+    tx.rollback().await?;
+
     // 2. Overview + 3. Items browse/search/expiring/pagination + 4. Item detail
     let (alice_blob_file_id, blob_size) = verify_preview_overview_items_and_detail(
         env,
@@ -902,6 +918,68 @@ async fn verify_content_preview_api(
     // 6. Verify root Console `/` + `/api/content/*` + `/api/auth` work when `[sources] enabled = false`
     verify_preview_disabled_sources_and_triage_check(env, &alice.cookie).await?;
 
+    let upload = |data: &[u8]| {
+        env.http
+            .post(env.url("/api/content/files"))
+            .header(header::COOKIE, &alice.cookie)
+            .header(header::ORIGIN, &env.base_url)
+            .header("x-csrf-token", &alice.csrf)
+            .header(
+                header::CONTENT_TYPE,
+                "multipart/form-data; boundary=testUpload",
+            )
+            .body(build_multipart_body(
+                "testUpload",
+                &[],
+                Some(("file", "solo-proof.pdf", "application/pdf", data)),
+            ))
+    };
+    assert!(upload(b"").send().await?.status().is_client_error());
+    let missing = alice.get_json("/api/content/items?q=solo-proof").await?;
+    assert!(json_arr(&missing, "items")?.is_empty());
+    let res = upload(fx.inline_pdf_bytes).send().await?;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let uploaded: Value = res.json().await?;
+    let file_id = json_uuid(&uploaded, "file_id")?;
+    let doc = alice
+        .get_json(&format!(
+            "/api/content/items/{}",
+            json_uuid(&uploaded, "item_id")?
+        ))
+        .await?;
+    assert_eq!(doc["title"], "solo-proof.pdf");
+    assert_eq!(doc["space"], env.alice_space);
+    assert_eq!(doc["my_access"], "owner");
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
+                 SELECT id, checksum, $2, 2, 'A rare verificationphrase here' FROM vault.active_files WHERE id = $1")
+        .bind(file_id).bind(lifecontext::store::PDF_EXTRACTOR_VERSION).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let url = "/api/content/files?q=verificationphrase";
+    let hits = alice.get_json(url).await?;
+    assert_eq!(hits["files"][0]["page"], 2);
+    assert_eq!(hits["files"][0]["id"], file_id.to_string());
+    for viewer in [bob, &kid] {
+        assert!(json_arr(&viewer.get_json(url).await?, "files")?.is_empty());
+    }
+    let mcp = env
+        .tool_ok(
+            alice_jwt,
+            "search_files",
+            json!({"query":"verificationphrase", "kind":"pdf"}),
+        )
+        .await?;
+    assert_eq!(mcp["files"][0]["page"], 2);
+    assert_eq!(mcp["files"][0]["file_id"], file_id.to_string());
+    assert!(mcp["files"][0].get("external_uri").is_none());
+    assert!(mcp["files"][0].get("download_url").is_none());
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query("UPDATE vault.files SET archived_at = now() WHERE id = $1")
+        .bind(file_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    assert!(json_arr(&alice.get_json(url).await?, "files")?.is_empty());
     Ok(())
 }
 

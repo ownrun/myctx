@@ -6,7 +6,6 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use lifecontext_core::error::AppError;
-use lifecontext_core::types::MAX_QUERY_CHARS;
 use lifecontext_files::upload::resolve_file_size;
 use lifecontext_store::items::{
     self as items_domain, BrowseItemsQuery, ExpiringItemsQuery, ExpiringSearchFilter,
@@ -14,7 +13,7 @@ use lifecontext_store::items::{
     load_item_links_by_dir, load_item_version_detail, load_items_vault_counts,
 };
 use lifecontext_store::{
-    MemberOrder, RawFileRow, access_level_str, browse_files, can_read_vault,
+    FileSearch, MemberOrder, RawFileRow, access_level_str, browse_files, can_read_vault,
     compute_body_pagination, format_opt_ts, format_ts, load_item_acl_rows, load_my_circles,
     load_whoami,
 };
@@ -27,11 +26,10 @@ use super::dto::{
     ContentItemVersionsResponse, ContentItemsResponse, ContentOverviewResponse,
     ContentVersionDetailResponse, ContentVersionSummary, DEFAULT_ITEMS_LIMIT, FileListEntry,
     FilesQuery, FilesResponse, ItemAccessSummary, ItemDetailQuery, ItemsQuery, MAX_DETAIL_FILES,
-    MAX_ITEM_LINKS_PER_DIR, MAX_ITEMS_LIMIT, MAX_ITEMS_OFFSET, MAX_PREDECESSOR_LIMIT,
-    MAX_REFERENCE_LIMIT, MAX_RELATED_ITEMS, MAX_SEARCH_SQL_LIMIT, MAX_SHARED_TAGS_CANDIDATES,
-    MAX_VERSIONS_LIST_LIMIT, OVERVIEW_EXPIRING_DAYS, OVERVIEW_TAGS_LIMIT, OriginFilter,
-    OverviewQuery, RELATED_TAGS_LIMIT, RELATED_TAGS_SLICE_LIMIT, RelatedItemView, SpaceSummary,
-    TagSummary, VersionDetailQuery,
+    MAX_ITEM_LINKS_PER_DIR, MAX_ITEMS_OFFSET, MAX_PREDECESSOR_LIMIT, MAX_REFERENCE_LIMIT,
+    MAX_RELATED_ITEMS, MAX_SEARCH_SQL_LIMIT, MAX_SHARED_TAGS_CANDIDATES, MAX_VERSIONS_LIST_LIMIT,
+    OVERVIEW_EXPIRING_DAYS, OVERVIEW_TAGS_LIMIT, OriginFilter, OverviewQuery, RELATED_TAGS_LIMIT,
+    RELATED_TAGS_SLICE_LIMIT, RelatedItemView, SpaceSummary, TagSummary, VersionDetailQuery,
 };
 use super::mutations::compute_secret_capabilities;
 use super::parsing::{
@@ -592,69 +590,29 @@ pub async fn get_api_content_files(
     let session = require_session(&state, &headers).await?;
     let query = parse_query(query)?;
     let limit = query.limit.unwrap_or(DEFAULT_ITEMS_LIMIT);
-    if !(1..=MAX_ITEMS_LIMIT).contains(&limit) {
-        return Err(bad_request("Invalid file page size."));
-    }
-    if !matches!(
-        query.kind.as_deref(),
-        None | Some("pdf" | "image" | "text" | "other")
-    ) {
-        return Err(bad_request("Invalid file type filter."));
-    }
-    if query
-        .q
-        .as_ref()
-        .is_some_and(|q| q.chars().count() > MAX_QUERY_CHARS)
-    {
-        return Err(bad_request("File search is too long."));
-    }
-    let before = match query.before {
-        None => None,
-        Some(cursor) => Some(
-            cursor
-                .split_once(',')
-                .and_then(|(ts, id)| {
-                    Some((ts.parse::<DateTime<Utc>>().ok()?, id.parse::<Uuid>().ok()?))
-                })
-                .ok_or_else(|| bad_request("Invalid file cursor."))?,
-        ),
-    };
+    let search = FileSearch::new(query.q, query.kind, query.space, query.before, limit)
+        .map_err(bad_request)?;
     let tx_ctx = ui_ro_tx(&state, session.user_id);
-    let mut rows = state
+    let page = state
         .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                let q = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                browse_files(
-                    tx,
-                    q,
-                    query.kind.as_deref(),
-                    query.space.as_deref(),
-                    before,
-                    limit + 1,
-                )
-                .await
-            })
-        })
+        .with_user_tx(&tx_ctx, move |tx| Box::pin(browse_files(tx, search)))
         .await?;
-    let has_more = rows.len() > limit as usize;
-    rows.truncate(limit as usize);
-    // Keep subsecond precision even though the display timestamp is rounded.
-    let next_cursor = rows
-        .last()
-        .filter(|_| has_more)
-        .map(|(f, _, _)| format!("{},{}", f.created_at.to_rfc3339(), f.id));
-    let files = rows
+    let next_cursor = page.next_cursor;
+    let files = page
+        .files
         .into_iter()
-        .map(|(f, title, space)| {
+        .map(|hit| {
+            let f = hit.file;
             let size = f
                 .size_bytes
                 .or(f.external_size_bytes)
                 .and_then(|s| u64::try_from(s).ok());
             FileListEntry {
                 item_id: f.item_id,
-                title,
-                space,
+                title: hit.title.unwrap_or_default(),
+                space: hit.space,
+                page: hit.page,
+                excerpt: hit.excerpt,
                 file: file_view(f, size),
             }
         })

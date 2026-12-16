@@ -77,3 +77,10 @@ BEGIN
     GRANT EXECUTE ON FUNCTION context.embedding_access(TEXT) TO lifecontext_user;
   END IF;
 END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('vault.file_pages') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON vault.file_pages TO lifecontext_vault;
+  END IF;
+END $$;

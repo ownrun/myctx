@@ -27,6 +27,16 @@ pub const INLINE_IMAGE_MIME_TYPES: &[&str] =
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct SearchFilesInput {
+    pub query: Option<String>,
+    pub kind: Option<String>,
+    pub space: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GetFileInput {
     pub file_id: String,
     /// Return MCP image block for small raster images.

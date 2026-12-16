@@ -24,8 +24,8 @@ use rmcp::{ErrorData as McpError, ServerHandler, tool, tool_handler, tool_router
 use crate::schema::{
     CreateUploadLinkInput, GetFileInput, GetItemInput, GetSecretInput, GetSourceItemInput,
     ImportSourceItemInput, ManageCircleInput, ManageItemAccessInput, ManageItemInput,
-    ManageItemLinksInput, ManageSourceInput, OrientInput, SaveItemInput, SearchItemsInput,
-    SearchSourcesInput, SetSecretInput, UploadFileInput,
+    ManageItemLinksInput, ManageSourceInput, OrientInput, SaveItemInput, SearchFilesInput,
+    SearchItemsInput, SearchSourcesInput, SetSecretInput, UploadFileInput,
 };
 use crate::tools::ToolDeps;
 
@@ -55,7 +55,7 @@ Writing & Lifecycle:
 
 Access, Files & Sources:
 - Only call `manage_circle`/`manage_item_access` when asked; confirm before adding an `owner`, `move_space`, or sharing `has_secret: true`.
-- Files: `get_file`, `upload_file` (<= 1 MiB), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`).
+- Files: `search_files`, `get_file`, `upload_file` (<= 1 MiB), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`).
 - Sources (IMAP + Paperless): `search_sources`, `get_source_item`, `import_source_item`, `manage_source` (never ask for passwords/tokens in chat).";
 
 /// Stateless `rmcp 3.13` server handler exposing the typed lifecontext tools.
@@ -224,6 +224,24 @@ impl LifecontextMcpServer {
         Parameters(input): Parameters<ManageItemInput>,
     ) -> Result<CallToolResult, McpError> {
         Self::dispatch(&parts, |auth| tools::manage_item(&self.deps, auth, input)).await
+    }
+
+    #[tool(
+        name = "search_files",
+        description = "Browse attachments or find names, descriptions, titles and indexed PDF text. kind: pdf/image/text/other. Use next_cursor to page.",
+        annotations(
+            idempotent_hint = true,
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn search_files(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<SearchFilesInput>,
+    ) -> Result<CallToolResult, McpError> {
+        Self::dispatch(&parts, |auth| tools::search_files(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -581,16 +599,17 @@ mod tests {
     }
 
     #[test]
-    fn tool_router_registers_all_seventeen_tools_with_expected_annotations_and_budget()
-    -> anyhow::Result<()> {
+    fn tool_router_registers_all_tools_with_expected_annotations_and_budget() -> anyhow::Result<()>
+    {
         let router = LifecontextMcpServer::tool_router();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 18);
 
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         names.sort_unstable();
         let mut expected = vec![
             "create_upload_link",
+            "search_files",
             "get_file",
             "get_item",
             "get_secret",
@@ -638,6 +657,7 @@ mod tests {
             "orient",
             "search_items",
             "get_item",
+            "search_files",
             "get_file",
             "get_secret",
         ] {
@@ -840,10 +860,8 @@ required_scopes = ["context:read"]
             blobs.clone(),
             None,
         );
-        // With allow_secrets = true and sources disabled -> 13 tools.
-        assert_eq!(server.tool_router.list_all().len(), 13);
+        assert_eq!(server.tool_router.list_all().len(), 14);
 
-        // With allow_secrets = false (default) and sources enabled -> 15 tools; with both enabled -> 17 tools.
         let toml_no_secrets = format!(
             r#"
 [server]
@@ -901,7 +919,7 @@ enabled = true
             blobs.clone(),
             Some(sources_handle.clone()),
         );
-        assert_eq!(server_no_secrets.tool_router.list_all().len(), 15);
+        assert_eq!(server_no_secrets.tool_router.list_all().len(), 16);
         assert!(
             !server_no_secrets
                 .tool_router
@@ -912,7 +930,7 @@ enabled = true
 
         let server_all =
             LifecontextMcpServer::new(config, pools, caps, blobs, Some(sources_handle));
-        assert_eq!(server_all.tool_router.list_all().len(), 17);
+        assert_eq!(server_all.tool_router.list_all().len(), 18);
 
         let info = server.get_info();
         assert_eq!(info.server_info.name, "lifecontext-mcp");

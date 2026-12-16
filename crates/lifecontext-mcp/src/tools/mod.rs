@@ -18,7 +18,7 @@ use lifecontext_sources::SourcesHandle;
 use lifecontext_store::{ItemCircleRow, ItemMemberRow};
 use rmcp::model::{CallToolResult, ContentBlock};
 
-pub use self::files::{create_upload_link, get_file, upload_file};
+pub use self::files::{create_upload_link, get_file, search_files, upload_file};
 pub use self::items::{get_item, manage_item, orient, save_item, search_items};
 pub use self::secrets::{get_secret, set_secret};
 pub use self::sharing::{manage_circle, manage_item_access, manage_item_links};

@@ -72,9 +72,11 @@ Check that the assistant searched lifecontext and cited the right note. Try the 
 
 ## Work with an attachment
 
-If you know the filename, [browse Files in the console](../examples/demo/README.md#try-a-shared-pdf). An MCP client starts from the parent record. Try this with a fictional attachment you saved on your own installation.
+With `vault:read`, ask the assistant to use `search_files` even if you only know the filename. Try this with a [fictional attachment](../examples/demo/README.md#try-a-shared-pdf) saved on your own installation.
 
-> Find my Home insurance record in lifecontext. List its attachments without opening them. Tell me the filename and size of the policy PDF.
+> Find home-policy.pdf in lifecontext. Tell me its size and the parent document if available. Do not generate a download link.
+
+With [PDF indexing](operations.md#index-pdf-text-and-scans) enabled, try searching for a phrase inside the PDF and ask for the page number. Verify excerpts against the original before relying on OCR.
 
 For a copy, ask the assistant for a download link. To add a file, ask for an upload link for that same record. Check the destination and its **Access** panel before uploading. Treat the link as private. See [how file links work](architecture.md#vault-access-and-attachments).
 

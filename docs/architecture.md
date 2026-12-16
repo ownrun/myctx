@@ -130,6 +130,10 @@ This table assumes the client can read or edit ordinary notes as indicated, and 
 
 Check who can read the record before attaching a scan or adding a sensitive value. If the audience should be smaller, put the sensitive material on a separate record with narrower sharing. Plain text in the title or body is visible to anyone who can read the note.
 
+A new private upload creates the personal record and attachment in one transaction. The filename becomes the title, so choose one suitable for anyone who might later read the note. For existing records the upload inherits the record's audience.
+
+The console and MCP use the [same file query](../crates/lifecontext-store/src/lib.rs). The query reads active attachments and the first matching [indexed PDF page](operations.md#index-pdf-text-and-scans). Page text is keyed by file, checksum, extractor version and page number. Its [row policies](../migrations/20261216000005_file_pages.up.sql) check the current attachment and parent access. A vault-only token cannot search parent titles. Listing files does not mint a download link.
+
 ### What new members can see
 
 Sharing gives access to the current record. Earlier private drafts and old vault values can remain hidden. For example, if Audre shares her essay with her parents after several private edits, they can read the current essay without seeing her earlier drafts.

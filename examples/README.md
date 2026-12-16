@@ -15,7 +15,7 @@ Start with the [installation guide](../docs/setup.md). Use the files from the sa
 
 Use the [configuration template](config/config.toml) for host and Compose deployments. The Rauthy sandbox has its [own configuration](integrations/rauthy-external-as/lifecontext.toml).
 
-For optional semantic search, see [Compose setup](../docs/setup.md#compose-with-semantic-search) or [host setup](../docs/operations.md#optional-semantic-search).
+For optional PDF text and OCR, follow the [local extractor setup](../docs/operations.md#index-pdf-text-and-scans). For optional semantic search, see [Compose setup](../docs/setup.md#compose-with-semantic-search) or [host setup](../docs/operations.md#optional-semantic-search).
 
 ## Connect the surrounding services
 

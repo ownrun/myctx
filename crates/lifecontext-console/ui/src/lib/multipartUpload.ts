@@ -271,7 +271,8 @@ export class SingleShotUploadError extends Error {
 }
 
 export interface SingleShotUploadOptions {
-  itemId: string;
+  /** null explicitly creates a personal document with this attachment. */
+  itemId: string | null;
   file: Blob;
   filename: string;
   csrfToken: string;
@@ -283,7 +284,7 @@ export interface SingleShotUploadOptions {
 }
 
 /**
- * Perform a single non-idempotent `POST /api/content/items/{id}/files` upload.
+ * Perform a single non-idempotent upload.
  * Never auto-retries on network/5xx/timeout errors so ambiguous completions cannot
  * duplicate an already-committed server write.
  */
@@ -291,7 +292,12 @@ export async function uploadFileSingleShot(
   opts: SingleShotUploadOptions,
 ): Promise<MultipartCompleteResponse> {
   const fetchImpl = opts.fetchFn ?? fetch;
-  const url = buildSingleShotUploadUrl(opts.itemId, opts.replaceFileId);
+  if (opts.itemId === null && opts.replaceFileId) {
+    throw new Error('A new document cannot replace an attachment.');
+  }
+  const url = opts.itemId === null
+    ? '/api/content/files'
+    : buildSingleShotUploadUrl(opts.itemId, opts.replaceFileId);
   const body = buildSingleShotFormData(opts.file, opts.filename, {
     description: opts.description,
     reason: opts.reason,
@@ -334,7 +340,7 @@ export async function uploadFileSingleShot(
       ambiguous: res.status === 408 || res.status >= 500,
     });
   }
-  if (res.status !== 201 || !isValidUploadedFileResult(res.data, opts.itemId)) {
+  if (res.status !== 201 || !isValidUploadedFileResult(res.data, opts.itemId ?? undefined)) {
     throw new SingleShotUploadError(
       'Unexpected malformed response from upload endpoint.',
       {

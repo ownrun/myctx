@@ -9,6 +9,7 @@ pub use lifecontext_store as store;
 pub mod admin_cli;
 pub mod blobs_cli;
 pub mod doctor;
+pub mod pdf;
 pub mod server;
 
 pub use admin_cli::*;

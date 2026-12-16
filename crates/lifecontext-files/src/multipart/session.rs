@@ -1227,7 +1227,7 @@ impl MultipartUploadService {
             &self.pools,
             &write_ctx,
             CommitUploadParams {
-                item_id: session.item_id,
+                destination: crate::upload::UploadDestination::Existing(session.item_id),
                 filename: session.filename.clone(),
                 description: session.description.clone(),
                 mime_type: resolved_mime.clone(),

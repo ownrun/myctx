@@ -9,7 +9,7 @@ use lifecontext_core::validated::{AuthScope, EffectiveScopes};
 use lifecontext_files::{
     DirectUploadRequest, resolve_file_size, store_direct_upload, store_direct_upload_with_registry,
 };
-use lifecontext_store::{classify_file_storage, load_active_file_meta};
+use lifecontext_store::{FileSearch, browse_files, classify_file_storage, load_active_file_meta};
 use rmcp::model::{CallToolResult, ContentBlock};
 use sqlx::Row;
 use tokio::io::AsyncReadExt;
@@ -18,8 +18,8 @@ use super::{ToolDeps, json_success, require_scopes, ro_ctx};
 use crate::schema::{
     ACCEPTED_UPLOAD_MIME_TYPES, CreateUploadLinkInput, CreateUploadLinkOutput, GetFileInput,
     GetFileOutput, INLINE_IMAGE_MIME_TYPES, MAX_DESCRIPTION_CHARS, ReplacingFileInfo,
-    UploadFileInput, UploadFileOutput, decode_upload_content, parse_opt_uuid, parse_uuid,
-    validate_opt_reason, validate_reason, validate_upload_filename,
+    SearchFilesInput, UploadFileInput, UploadFileOutput, decode_upload_content, parse_opt_uuid,
+    parse_uuid, validate_opt_reason, validate_reason, validate_upload_filename,
 };
 
 pub fn download_cap_scopes(auth: &AuthUser) -> EffectiveScopes {
@@ -37,6 +37,43 @@ pub fn upload_cap_scopes(auth: &AuthUser) -> EffectiveScopes {
         EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])
             .unwrap_or_else(|_| auth.scopes.clone())
     }
+}
+
+pub async fn search_files(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    input: SearchFilesInput,
+) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::VaultRead])?;
+    let search = FileSearch::new(
+        input.query,
+        input.kind,
+        input.space,
+        input.cursor,
+        input.limit.unwrap_or(10),
+    )
+    .map_err(|msg| AppError::tool(McpErrorCode::InvalidInput, msg))?;
+    let page = deps
+        .pools
+        .with_user_tx(&ro_ctx(deps, auth), move |tx| {
+            Box::pin(browse_files(tx, search))
+        })
+        .await?;
+    let files: Vec<_> = page
+        .files
+        .into_iter()
+        .map(|hit| {
+            let f = hit.file;
+            serde_json::json!({
+                "file_id": f.id, "item_id": f.item_id, "space": hit.space, "title": hit.title,
+                "filename": f.filename, "mime_type": f.mime_type, "description": f.description,
+                "size_bytes": f.size_bytes.or(f.external_size_bytes), "created_at": f.created_at,
+                "storage": classify_file_storage(f.has_data, f.external_uri.as_deref()),
+                "page": hit.page, "excerpt": hit.excerpt,
+            })
+        })
+        .collect();
+    json_success(&serde_json::json!({"files": files, "next_cursor": page.next_cursor}))
 }
 
 pub async fn get_file(

@@ -606,6 +606,17 @@ pub async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()
     let uploaded: Value = put_resp.json().await?;
     let file_id = uploaded["file_id"].as_str().context("file_id")?.to_string();
 
+    let denied = srv.call_tool(&jit_read, "search_files", json!({})).await?;
+    assert_eq!(denied["is_error"], true);
+    let visible = srv
+        .call_tool(
+            &jit_vault,
+            "search_files",
+            json!({"query":"Passport Record"}),
+        )
+        .await?;
+    assert_eq!(visible["payload"]["files"][0]["file_id"], file_id);
+
     let dl_link = srv
         .call_tool(&jit_vault, "get_file", json!({ "file_id": file_id }))
         .await?;

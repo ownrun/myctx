@@ -18,8 +18,8 @@ use lifecontext_files::multipart::{MultipartCaller, MultipartInitInput, multipar
 use lifecontext_files::routes::{TRANSFER_SEMAPHORE_WAIT, acquire_transfer_permit};
 use lifecontext_files::upload::{
     CommitUploadParams, MultipartUploadOpts, ReplaceMissingBehavior, StagedUpload,
-    UploadMimePolicy, UploadedFileResult, commit_staged_upload, map_multipart_rejection,
-    parse_and_stage_multipart_upload, verify_upload_preflight,
+    UploadDestination, UploadMimePolicy, UploadedFileResult, commit_staged_upload,
+    map_multipart_rejection, parse_and_stage_multipart_upload, verify_upload_preflight,
 };
 use lifecontext_oauth::WebSessionUser;
 use lifecontext_sources::store::AUDIT_ACTOR_UI;
@@ -351,7 +351,7 @@ where
 pub async fn commit_single_shot_upload(
     pools: DbPools,
     write_ctx: TxContext,
-    item_id: Uuid,
+    destination: UploadDestination,
     replace_file_id: Option<Uuid>,
     parsed: ParsedSingleShotUpload,
 ) -> Result<UploadedFileResult, AppError> {
@@ -374,7 +374,7 @@ pub async fn commit_single_shot_upload(
             &pools,
             &write_ctx,
             CommitUploadParams {
-                item_id,
+                destination,
                 filename,
                 description,
                 mime_type,
@@ -405,6 +405,40 @@ pub async fn post_api_content_item_file_upload(
         Err(err) => return Ok(console_multipart_err(err)),
     };
 
+    upload_to(
+        state,
+        session,
+        UploadDestination::Existing(item_id),
+        replace_file_id,
+        multipart,
+    )
+    .await
+}
+
+/// A personal upload has no caller-supplied space, document ID or replacement.
+pub async fn post_api_private_file(
+    State(state): State<Arc<SourcesState>>,
+    headers: HeaderMap,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    upload_to(
+        state,
+        session,
+        UploadDestination::NewPrivate,
+        None,
+        multipart,
+    )
+    .await
+}
+
+async fn upload_to(
+    state: Arc<SourcesState>,
+    session: WebSessionUser,
+    destination: UploadDestination,
+    replace_file_id: Option<Uuid>,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> ApiResult {
     if !state
         .config
         .files
@@ -419,26 +453,27 @@ pub async fn post_api_content_item_file_upload(
 
     // Run item write authorization (`my_item_access >= 2`, vault privilege, not archived)
     // AND replacement preflight (`ReplaceMissingBehavior::Conflict`) BEFORE reading any body bytes.
-    let preflight_ctx = ui_ro_tx(&state, session.user_id);
-    if let Err(err) = state
-        .pools
-        .with_user_tx(&preflight_ctx, move |tx| {
-            Box::pin(async move {
-                let _ = verify_upload_preflight(
-                    tx,
-                    item_id,
-                    replace_file_id,
-                    ReplaceMissingBehavior::Conflict,
-                )
-                .await?;
-                Ok(())
+    if let UploadDestination::Existing(item_id) = destination {
+        let preflight_ctx = ui_ro_tx(&state, session.user_id);
+        if let Err(err) = state
+            .pools
+            .with_user_tx(&preflight_ctx, move |tx| {
+                Box::pin(async move {
+                    let _ = verify_upload_preflight(
+                        tx,
+                        item_id,
+                        replace_file_id,
+                        ReplaceMissingBehavior::Conflict,
+                    )
+                    .await?;
+                    Ok(())
+                })
             })
-        })
-        .await
-    {
-        return Ok(console_multipart_err(err));
+            .await
+        {
+            return Ok(console_multipart_err(err));
+        }
     }
-
     let max_bytes = state.config.files.max_blob_bytes;
     let multipart = match multipart {
         Ok(mp) => mp,
@@ -479,7 +514,7 @@ pub async fn post_api_content_item_file_upload(
     let result = match commit_single_shot_upload(
         state.pools.clone(),
         write_ctx,
-        item_id,
+        destination,
         replace_file_id,
         parsed,
     )

@@ -54,6 +54,25 @@ The list replaces previous terms. Send `[]` to clear it. Omitting the list prese
 
 Imported and older articles remain searchable by their existing text. An assistant can add aliases later. Alias generation is independent of optional embeddings. See the [search experiment](research/search-quality.md) for measurements and limitations.
 
+### Index PDF text and scans
+
+PDF indexing is off by default. Enabling it processes existing and new stored PDFs across the installation. The [worker](../crates/lifecontext/src/pdf.rs) sends document bytes to a local [extractor](../examples/integrations/pdf/extract.py) on an isolated network. It reads embedded text and uses Tesseract OCR on pages without text. It skips external links. The extractor has no published port, database credentials or access to the blob directory.
+
+**Privacy and storage.** Extracted text lives in PostgreSQL in plaintext, including text from encrypted blobs. Protect the database and its backups accordingly. File search can return excerpts to authorized clients. Nothing is sent to an embedding provider by this feature. Keep it disabled if the database must not contain this text.
+
+After [Compose setup](setup.md), add `compose.pdf.yaml` to the Compose files in `.env`. For a standard installation set `COMPOSE_FILE=docker-compose.yml:compose.pdf.yaml`. Preserve any other overlays. From `examples/integrations/docker`, run the following commands.
+
+```sh
+docker compose build pdf
+docker compose up -d pdf lifecontext
+```
+
+For other OCR languages, set the `pdf` service's build argument `OCR_PACKAGES` to the required Debian language packages and its environment variable `OCR_LANGUAGES` to the matching Tesseract codes, then rebuild. For example, use `tesseract-ocr-eng tesseract-ocr-deu` and `eng+deu`. A host installation can run the same extractor bound to loopback and set `LIFECONTEXT_PDF_EXTRACTOR_URL=http://127.0.0.1:8092/extract` on the server.
+
+Upload the [sample PDF](../examples/demo/home-policy.pdf) privately. Once indexing finishes, search **Files** for `DEMO-1042`. Check the page number and excerpt against the original. File search uses a case-insensitive substring. Ordinary record search still uses note text and metadata. Large, encrypted, damaged or slow documents may have no text results. Check the worker logs and the extractor's input, page and time limits.
+
+To stop processing, remove the overlay, recreate lifecontext without the extractor URL and stop the extractor. Existing results remain searchable. To discard the derived text after stopping the worker, run `TRUNCATE vault.file_pages` as the database owner. Re-enabling indexing rebuilds it from the originals.
+
 ### Optional semantic search
 
 Omit `[embeddings]` to keep search local. The migration works on stock PostgreSQL and enrolls nobody. When enabled, the configured encoder receives article titles and passages, including **existing articles, imports and archived items** in enrolled spaces. Eligible query text goes to the same encoder. Only enroll consenting users and approved circles. The worker never reads vault secrets or attachments. Secrets typed into articles or queries are ordinary text.

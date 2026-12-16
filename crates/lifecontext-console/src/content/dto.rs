@@ -397,6 +397,8 @@ pub struct FilesQuery {
 
 #[derive(Debug, Serialize)]
 pub struct FileListEntry {
+    pub page: Option<i32>,
+    pub excerpt: Option<String>,
     #[serde(flatten)]
     pub file: ContentFileView,
     pub item_id: Uuid,
