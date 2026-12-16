@@ -1,22 +1,21 @@
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{MetadataExt as _, symlink};
-use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
 use lifecontext_types::validated::StoreName;
 use rustix::io::Errno;
-use uuid::Uuid;
 
 use super::dir::{
     checked_unix_timestamp, create_exclusive_file_0600_with_for_test,
     open_or_create_root_dir_and_sync_parent_with, should_fallback_fullfsync_to_fsync,
 };
 use super::*;
+use crate::test_helpers::TestTempDir;
 
-fn temp_dir(label: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("lifecontext-safefs-{label}-{}", Uuid::now_v7()))
+fn temp_dir(label: &str) -> TestTempDir {
+    TestTempDir::uncreated(&format!("safefs-{label}"))
 }
 
 #[test]
@@ -33,17 +32,18 @@ fn single_component_validation_rejects_traversal_and_separators() {
 
 #[test]
 fn safe_dir_rejects_symlinks_and_enforces_no_replace() -> Result<()> {
-    let root = temp_dir("symlinks");
+    let base = TestTempDir::new("safefs-symlinks")?;
+    let root = base.join("root");
     let safe = create_root_dir_0700_and_sync_parent(&root)?;
 
     // Symlink as child file rejected on read
-    let outside = temp_dir("outside-target");
+    let outside = base.join("outside-target");
     fs::write(&outside, b"secret")?;
     symlink(&outside, root.join("link.bin"))?;
     assert!(safe.open_regular_file_readonly("link.bin").is_err());
 
     // Symlink as root rejected
-    let root_link = temp_dir("root-link");
+    let root_link = base.join("root-link");
     symlink(&root, &root_link)?;
     assert!(SafeDir::open_root(&root_link, false).is_err());
 
@@ -73,9 +73,6 @@ fn safe_dir_rejects_symlinks_and_enforces_no_replace() -> Result<()> {
     assert_eq!(err.kind(), ErrorKind::AlreadyExists);
     assert_eq!(fs::read(root.join("blobs/obj1"))?, b"first");
 
-    let _ = fs::remove_file(&root_link);
-    let _ = fs::remove_file(&outside);
-    let _ = fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -137,7 +134,6 @@ fn stage2_overlap_detects_identical_nested_and_symlink_aliases() -> Result<()> {
         .is_err()
     );
 
-    let _ = fs::remove_dir_all(&base);
     Ok(())
 }
 
@@ -232,14 +228,13 @@ fn stage2_post_open_overlap_validates_target_and_siblings() -> Result<()> {
         .is_err()
     );
 
-    let _ = fs::remove_dir_all(&base);
     Ok(())
 }
 
 #[tokio::test]
 async fn maintenance_lock_shared_allows_concurrency_and_blocks_exclusive() -> Result<()> {
     let root = temp_dir("locks");
-    let safe = create_root_dir_0700_and_sync_parent(&root)?;
+    let safe = create_root_dir_0700_and_sync_parent(root.path())?;
     let _ = safe.open_or_create_lock_file_0600(MAINTENANCE_LOCK_FILE)?;
     let store_name = StoreName::try_new("local_enc")?;
 
@@ -295,7 +290,6 @@ async fn maintenance_lock_shared_allows_concurrency_and_blocks_exclusive() -> Re
 
     drop(ex);
 
-    let _ = fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -324,7 +318,7 @@ fn fullfsync_fallback_matches_notsup_and_opnotsupp_only() {
 #[test]
 fn create_exclusive_file_0600_unlinks_entry_if_post_create_fails() -> Result<()> {
     let root = temp_dir("create-cleanup");
-    let safe = create_root_dir_0700_and_sync_parent(&root)?;
+    let safe = create_root_dir_0700_and_sync_parent(root.path())?;
 
     let err = create_exclusive_file_0600_with_for_test(&safe, "aborted.part", |_| {
         Err(io::Error::other("injected post-create fchmod failure"))
@@ -337,14 +331,13 @@ fn create_exclusive_file_0600_unlinks_entry_if_post_create_fails() -> Result<()>
         "aborted exclusive create must unlink newly created file"
     );
 
-    let _ = fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[tokio::test]
 async fn create_exclusive_temp_file_0600_cleans_up_when_spawn_blocking_cancelled() -> Result<()> {
     let root = temp_dir("create-cancel");
-    let safe = create_root_dir_0700_and_sync_parent(&root)?;
+    let safe = create_root_dir_0700_and_sync_parent(root.path())?;
     let tmp = safe.ensure_child_dir_0700(".tmp")?;
 
     let (created_tx, created_rx) = tokio::sync::oneshot::channel::<()>();
@@ -392,7 +385,6 @@ async fn create_exclusive_temp_file_0600_cleans_up_when_spawn_blocking_cancelled
         "dropping JoinHandle must unlink cancelled staging file via SafeTempFileGuard"
     );
 
-    let _ = fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -412,7 +404,7 @@ fn create_root_dir_creates_multi_level_ancestors_and_propagates_parent_open_erro
 
     // Non-root: unreadable parent directory (0300 allows mkdir, blocks openat(O_RDONLY))
     // MUST propagate the parent open error instead of silently skipping sync_fd!
-    if fs::metadata(&base)?.uid() != 0 {
+    if fs::metadata(base.path())?.uid() != 0 {
         let unreadable_parent = base.join("unreadable-parent");
         fs::create_dir_all(&unreadable_parent)?;
         fs::set_permissions(&unreadable_parent, fs::Permissions::from_mode(0o300))?;
@@ -424,7 +416,6 @@ fn create_root_dir_creates_multi_level_ancestors_and_propagates_parent_open_erro
         );
     }
 
-    let _ = fs::remove_dir_all(&base);
     Ok(())
 }
 
@@ -432,8 +423,7 @@ fn create_root_dir_creates_multi_level_ancestors_and_propagates_parent_open_erro
 fn open_or_create_root_dir_tracks_eexist_without_chmod_or_removal() -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let base = temp_dir("eexist-race");
-    fs::create_dir_all(&base)?;
+    let base = TestTempDir::new("safefs-eexist-race")?;
 
     // 1. Pre-existing 0755 directory: leaf_created == false, mode preserved, no removal.
     let existing = base.join("existing");
@@ -490,14 +480,13 @@ fn open_or_create_root_dir_tracks_eexist_without_chmod_or_removal() -> Result<()
     assert!(opened_fresh.remove_created_leaf()?);
     assert!(!fresh.exists());
 
-    let _ = fs::remove_dir_all(&base);
     Ok(())
 }
 
 #[tokio::test]
 async fn lock_handle_retains_exclusive_flock_across_outer_guard_drop() -> Result<()> {
     let root = temp_dir("lock-handle");
-    let safe = create_root_dir_0700_and_sync_parent(&root)?;
+    let safe = create_root_dir_0700_and_sync_parent(root.path())?;
     let _ = safe.open_or_create_lock_file_0600(MAINTENANCE_LOCK_FILE)?;
     let store_name = StoreName::try_new("local_enc")?;
 
@@ -556,7 +545,6 @@ async fn lock_handle_retains_exclusive_flock_across_outer_guard_drop() -> Result
     .await?;
     drop(reacquired);
 
-    let _ = fs::remove_dir_all(&root);
     Ok(())
 }
 

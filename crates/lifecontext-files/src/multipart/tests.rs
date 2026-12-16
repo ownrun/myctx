@@ -144,7 +144,7 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
 
 #[tokio::test]
 async fn in_process_lock_prevents_concurrent_same_upload_and_releases_cleanly() -> Result<()> {
-    let root = std::env::temp_dir().join(format!("lifecontext-mp-lock-{}", Uuid::now_v7()));
+    let root = lifecontext_blobs::test_helpers::TestTempDir::uncreated("mp-lock");
     let toml = format!(
         r#"
 [server]
@@ -165,7 +165,7 @@ required_scopes = ["context:read"]
 [files]
 blob_dir = "{}"
 "#,
-        root.display()
+        root.path().display()
     );
     let secrets =
         RuntimeSecrets::empty_for_db_url("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context");
@@ -195,13 +195,12 @@ blob_dir = "{}"
         "lock must be re-acquirable after drop"
     );
     drop(g_other);
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[tokio::test]
 async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Result<()> {
-    let root = std::env::temp_dir().join(format!("lifecontext-mp-local-{}", Uuid::now_v7()));
+    let root = lifecontext_blobs::test_helpers::TestTempDir::uncreated("mp-local");
     let toml = format!(
         r#"
 [server]
@@ -222,7 +221,7 @@ required_scopes = ["context:read"]
 [files]
 blob_dir = "{}"
 "#,
-        root.display()
+        root.path().display()
     );
     let secrets =
         RuntimeSecrets::empty_for_db_url("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context");
@@ -278,7 +277,6 @@ blob_dir = "{}"
         Some("5")
     );
 
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

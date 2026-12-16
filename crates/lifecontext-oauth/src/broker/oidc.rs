@@ -1,10 +1,11 @@
-use std::fmt::Write as _;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration as StdDuration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use axum::http::header;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use ipnet::{Ipv4Net, Ipv6Net};
 use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
@@ -954,12 +955,7 @@ pub fn derive_jit_username_and_display(
         hasher.update([0x1f]);
         hasher.update(sub.as_bytes());
         let digest = hasher.finalize();
-        let mut out = String::with_capacity(14);
-        out.push_str("u_");
-        for byte in &digest[..6] {
-            let _ = write!(&mut out, "{byte:02x}");
-        }
-        out
+        format!("u_{}", hex::encode(&digest[..6]))
     };
     let has_hint = [preferred_username, email, name]
         .into_iter()
@@ -1077,15 +1073,85 @@ fn jwk_supported_signature_alg(jwk: &Jwk) -> Option<Algorithm> {
     Some(candidate)
 }
 
+const IPV4_LINK_LOCAL: Ipv4Net = Ipv4Net::new_assert(Ipv4Addr::new(169, 254, 0, 0), 16);
+const IPV6_LINK_LOCAL: Ipv6Net =
+    Ipv6Net::new_assert(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10);
+
+const NON_PUBLIC_IPV4_NETS: &[Ipv4Net] = &[
+    // 0.0.0.0/8 ("this network", includes unspecified 0.0.0.0)
+    Ipv4Net::new_assert(Ipv4Addr::new(0, 0, 0, 0), 8),
+    // 10.0.0.0/8 (RFC 1918 private)
+    Ipv4Net::new_assert(Ipv4Addr::new(10, 0, 0, 0), 8),
+    // 100.64.0.0/10 (Carrier-Grade NAT & Tailscale, RFC 6598)
+    Ipv4Net::new_assert(Ipv4Addr::new(100, 64, 0, 0), 10),
+    // 127.0.0.0/8 (loopback)
+    Ipv4Net::new_assert(Ipv4Addr::new(127, 0, 0, 0), 8),
+    // 169.254.0.0/16 (link-local)
+    IPV4_LINK_LOCAL,
+    // 172.16.0.0/12 (RFC 1918 private)
+    Ipv4Net::new_assert(Ipv4Addr::new(172, 16, 0, 0), 12),
+    // 192.0.0.0/24 (IETF protocol assignments, RFC 6890)
+    Ipv4Net::new_assert(Ipv4Addr::new(192, 0, 0, 0), 24),
+    // 192.0.2.0/24 (TEST-NET-1 documentation, RFC 5737)
+    Ipv4Net::new_assert(Ipv4Addr::new(192, 0, 2, 0), 24),
+    // 192.88.99.0/24 (6to4 relay anycast, RFC 6890)
+    Ipv4Net::new_assert(Ipv4Addr::new(192, 88, 99, 0), 24),
+    // 192.168.0.0/16 (RFC 1918 private)
+    Ipv4Net::new_assert(Ipv4Addr::new(192, 168, 0, 0), 16),
+    // 198.18.0.0/15 (benchmarking, RFC 2544)
+    Ipv4Net::new_assert(Ipv4Addr::new(198, 18, 0, 0), 15),
+    // 198.51.100.0/24 (TEST-NET-2 documentation, RFC 5737)
+    Ipv4Net::new_assert(Ipv4Addr::new(198, 51, 100, 0), 24),
+    // 203.0.113.0/24 (TEST-NET-3 documentation, RFC 5737)
+    Ipv4Net::new_assert(Ipv4Addr::new(203, 0, 113, 0), 24),
+    // 224.0.0.0/4 (multicast)
+    Ipv4Net::new_assert(Ipv4Addr::new(224, 0, 0, 0), 4),
+    // 240.0.0.0/4 (reserved + limited broadcast 255.255.255.255)
+    Ipv4Net::new_assert(Ipv4Addr::new(240, 0, 0, 0), 4),
+];
+
+const NON_PUBLIC_IPV6_NETS: &[Ipv6Net] = &[
+    // ::/96 (deprecated IPv4-compatible, includes unspecified :: and loopback ::1)
+    Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0), 96),
+    // ::ffff:0:0:0/96 (IPv4-translated, RFC 2765)
+    Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96),
+    // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x0064, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
+    // 64:ff9b:1::/48 (NAT64 local-use prefix, RFC 8215)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x0064, 0xff9b, 0x0001, 0, 0, 0, 0, 0), 48),
+    // 100::/64 (discard-only prefix, RFC 6666)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x0100, 0, 0, 0, 0, 0, 0, 0), 64),
+    // 2001::/32 (Teredo tunneling, RFC 4380)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
+    // 2001:2::/48 (benchmarking, RFC 5180)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0x0002, 0, 0, 0, 0, 0, 0), 48),
+    // 2001:db8::/32 (documentation, RFC 3849)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0), 32),
+    // 2002::/16 (6to4 tunneling, RFC 3056)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),
+    // fc00::/7 (Unique Local)
+    Ipv6Net::new_assert(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
+    // fe80::/10 (Link-Local)
+    IPV6_LINK_LOCAL,
+    // fec0::/10 (Deprecated Site-Local)
+    Ipv6Net::new_assert(Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),
+    // ff00::/8 (Multicast)
+    Ipv6Net::new_assert(Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
+];
+
+fn is_non_public_ipv4(ip: Ipv4Addr) -> bool {
+    NON_PUBLIC_IPV4_NETS.iter().any(|net| net.contains(&ip))
+}
+
 fn is_link_local_or_unspecified_ip(url: &Url) -> bool {
     match url.host() {
-        Some(Host::Ipv4(ip)) => ip.is_link_local() || ip.is_unspecified(),
+        Some(Host::Ipv4(ip)) => IPV4_LINK_LOCAL.contains(&ip) || ip.is_unspecified(),
         Some(Host::Ipv6(ip)) => {
-            (ip.segments()[0] & 0xffc0) == 0xfe80
+            IPV6_LINK_LOCAL.contains(&ip)
                 || ip.is_unspecified()
                 || ip
                     .to_ipv4_mapped()
-                    .is_some_and(|v4| v4.is_link_local() || v4.is_unspecified())
+                    .is_some_and(|v4| IPV4_LINK_LOCAL.contains(&v4) || v4.is_unspecified())
         }
         _ => false,
     }
@@ -1094,30 +1160,11 @@ fn is_link_local_or_unspecified_ip(url: &Url) -> bool {
 fn is_non_public_ip_or_localhost(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(ip)) => {
-            ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_broadcast()
-                || ip.is_documentation()
-                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)
-        }
-        Some(Host::Ipv6(ip)) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || (ip.segments()[0] & 0xffc0) == 0xfe80
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || ip.to_ipv4_mapped().is_some_and(|v4| {
-                    v4.is_loopback()
-                        || v4.is_private()
-                        || v4.is_link_local()
-                        || v4.is_unspecified()
-                        || v4.is_broadcast()
-                        || v4.is_documentation()
-                        || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
-                })
-        }
+        Some(Host::Ipv4(ip)) => is_non_public_ipv4(ip),
+        Some(Host::Ipv6(ip)) => ip.to_ipv4_mapped().map_or_else(
+            || NON_PUBLIC_IPV6_NETS.iter().any(|net| net.contains(&ip)),
+            is_non_public_ipv4,
+        ),
         None => true,
     }
 }

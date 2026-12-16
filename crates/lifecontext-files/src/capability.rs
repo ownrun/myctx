@@ -28,12 +28,7 @@ fn is_valid_cap_token(token: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-/// Generate a 256-bit CSPRNG opaque token encoded as 43-character base64url (no padding).
-pub fn generate_token_256() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
-}
+pub use lifecontext_core::types::generate_random_token as generate_token_256;
 
 /// Generate a 128-bit CSPRNG nonce encoded as 22-character base64url (no padding).
 pub fn generate_nonce_128() -> String {

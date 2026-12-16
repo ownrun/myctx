@@ -1299,7 +1299,7 @@ mod tests {
         Arc<LocalFsBlobStore>,
         FilesConfig,
         AuthUser,
-        std::path::PathBuf,
+        lifecontext_blobs::test_helpers::TestTempDir,
     );
 
     fn dummy_env() -> anyhow::Result<DummyUploadEnv> {
@@ -1308,8 +1308,8 @@ mod tests {
         let file_pool = PgPoolOptions::new()
             .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
-        let root = std::env::temp_dir().join(format!("lifecontext-upload-test-{}", Uuid::now_v7()));
-        let blobs = Arc::new(LocalFsBlobStore::open(root.clone())?);
+        let root = lifecontext_blobs::test_helpers::TestTempDir::uncreated("upload-test");
+        let blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
         let toml = format!(
             r#"
 [server]
@@ -1332,7 +1332,7 @@ blob_dir = "{}"
 max_blob_bytes = 1048576
 max_direct_upload_bytes = 1024
 "#,
-            root.display()
+            root.path().display()
         );
         let secrets = test_runtime_secrets(HashMap::new());
         let files_config = Config::from_toml_and_secrets(&toml, secrets)?.files;
@@ -1352,7 +1352,7 @@ max_direct_upload_bytes = 1024
     #[tokio::test]
     async fn store_direct_upload_validates_inputs_before_touching_db_or_blobs() -> anyhow::Result<()>
     {
-        let (pools, local_blobs, cfg, auth, root) = dummy_env()?;
+        let (pools, local_blobs, cfg, auth, _root) = dummy_env()?;
         let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
         // 1. Empty bytes -> 400 BadRequest
@@ -1445,7 +1445,6 @@ max_direct_upload_bytes = 1024
 
         // Confirm zero blobs were written to disk
         assert!(local_blobs.list_all_local().await?.is_empty());
-        let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
 }

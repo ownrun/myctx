@@ -705,7 +705,6 @@ mod tests {
     use jsonwebtoken::{Algorithm, EncodingKey};
     use secrecy::SecretString;
     use tokio::net::TcpListener;
-    use uuid::Uuid;
 
     use super::*;
     use crate::config::RuntimeSecrets;
@@ -836,11 +835,11 @@ blob_dir = "{}"
         let addr = listener.local_addr()?;
         let task = tokio::spawn(async move { axum::serve(listener, app).await });
 
-        let blob_dir = std::env::temp_dir().join(format!("lc-doc-jwks-{}", Uuid::now_v7()));
+        let blob_dir = lifecontext_blobs::test_helpers::TestTempDir::uncreated("doc-jwks");
         let cfg = build_test_config(
             "https://ctx.example.com",
             &format!("http://{addr}"),
-            &blob_dir,
+            blob_dir.path(),
             "",
         )?;
         let summary = probe_oidc_discovery_and_jwks(&cfg).await?;
@@ -892,11 +891,11 @@ blob_dir = "{}"
         let addr = listener.local_addr()?;
         let task = tokio::spawn(async move { axum::serve(listener, app).await });
 
-        let blob_dir = std::env::temp_dir().join(format!("lc-doc-empty-{}", Uuid::now_v7()));
+        let blob_dir = lifecontext_blobs::test_helpers::TestTempDir::uncreated("doc-empty");
         let cfg = build_test_config(
             "https://ctx.example.com",
             &format!("http://{addr}"),
-            &blob_dir,
+            blob_dir.path(),
             "",
         )?;
         assert!(probe_oidc_discovery_and_jwks(&cfg).await.is_err());
@@ -909,12 +908,12 @@ blob_dir = "{}"
 
     #[test]
     fn zero_users_hint_is_registration_aware_and_never_mentions_bootstrap() -> anyhow::Result<()> {
-        let dir = std::env::temp_dir().join(format!("lc-doc-reg-{}", Uuid::now_v7()));
+        let dir = lifecontext_blobs::test_helpers::TestTempDir::uncreated("doc-reg");
 
         let group_cfg = build_test_config(
             "https://ctx.example.com",
             "http://127.0.0.1:8085",
-            &dir,
+            dir.path(),
             "registration = \"group\"\nallowed_groups = [\"lifecontext\"]",
         )?;
         let group_hint = format_zero_users_hint(&group_cfg);
@@ -924,7 +923,7 @@ blob_dir = "{}"
         let invite_cfg = build_test_config(
             "https://ctx.example.com",
             "http://127.0.0.1:8085",
-            &dir,
+            dir.path(),
             "registration = \"invite_only\"",
         )?;
         let invite_hint = format_zero_users_hint(&invite_cfg);
@@ -935,11 +934,11 @@ blob_dir = "{}"
 
     #[test]
     fn external_as_sanity_and_report_formatting_never_leak_secrets() -> anyhow::Result<()> {
-        let dir = std::env::temp_dir().join(format!("lc-doc-sanity-{}", Uuid::now_v7()));
+        let dir = lifecontext_blobs::test_helpers::TestTempDir::uncreated("doc-sanity");
         let https_cfg = build_test_config(
             "https://ctx.example.com",
             "http://127.0.0.1:8085",
-            &dir,
+            dir.path(),
             "registration = \"group\"\nallowed_groups = [\"lifecontext\"]",
         )?;
         let c_https = check_external_as_sanity(&https_cfg);
@@ -980,8 +979,12 @@ default_scopes = ["context:read", "context:write"]
                 .contains("default_scopes=[context:read, context:write]")
         );
 
-        let http_cfg =
-            build_test_config("http://127.0.0.1:8090", "http://127.0.0.1:8085", &dir, "")?;
+        let http_cfg = build_test_config(
+            "http://127.0.0.1:8090",
+            "http://127.0.0.1:8085",
+            dir.path(),
+            "",
+        )?;
         let c_http = check_external_as_sanity(&http_cfg);
         assert!(c_http.passed);
         assert!(c_http.detail.contains("WARNING: non-HTTPS"));
@@ -1001,8 +1004,7 @@ default_scopes = ["context:read", "context:write"]
     fn check_1_validates_sources_key_and_secret_file_permissions() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("lc-doc-sources-{}", Uuid::now_v7()));
-        fs::create_dir_all(&dir)?;
+        let dir = lifecontext_blobs::test_helpers::TestTempDir::new("doc-sources")?;
         let src_key_file = dir.join("sources_key");
         let valid_hex = "0123456789abcdef".repeat(4);
         fs::write(&src_key_file, &valid_hex)?;
@@ -1032,7 +1034,7 @@ blob_dir = "{}"
 [sources]
 enabled = {enabled}
 "#,
-                dir.display()
+                dir.path().display()
             );
             let secrets = RuntimeSecrets {
                 db_url: SecretString::from(
@@ -1093,7 +1095,6 @@ enabled = {enabled}
                 .contains("sources encryption key file")
         );
 
-        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 
@@ -1112,7 +1113,7 @@ enabled = {enabled}
         use crate::config::{LOCAL_STORE_MARKER_FILE, StoreSecrets};
         use crate::validated::{AgeRecipient, StoreId};
 
-        let base = std::env::temp_dir().join(format!("lc-doc-ro-{}", Uuid::now_v7()));
+        let base = lifecontext_blobs::test_helpers::TestTempDir::new("doc-ro")?;
         let cas_dir = base.join("cas");
         let enc_dir = base.join("enc");
         fs::create_dir_all(cas_dir.join("sha256"))?;
@@ -1282,7 +1283,6 @@ recipients = ["{pub_rec}"]
         let c_id_perm = check_blob_stores(&cfg_clean).await;
         assert!(!c_id_perm.passed, "0644 identity file must fail doctor");
 
-        let _ = fs::remove_dir_all(&base);
         Ok(())
     }
 }

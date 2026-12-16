@@ -76,17 +76,18 @@ type TestFilesRouter = (
     Router,
     Arc<dyn CapabilityStore>,
     Arc<lifecontext_blobs::LocalFsBlobStore>,
-    std::path::PathBuf,
+    lifecontext_blobs::test_helpers::TestTempDir,
 );
 
 fn test_files_router() -> anyhow::Result<TestFilesRouter> {
     use lifecontext_blobs::LocalFsBlobStore;
+    use lifecontext_blobs::test_helpers::TestTempDir;
     use lifecontext_core::config::{Config, RuntimeSecrets};
     use sqlx::postgres::PgPoolOptions;
 
     use crate::InMemoryCapabilityStore;
 
-    let root = std::env::temp_dir().join(format!("lifecontext-routes-test-{}", Uuid::now_v7()));
+    let root = TestTempDir::uncreated("routes-test");
     let toml = format!(
         r#"
 [server]
@@ -108,7 +109,7 @@ required_scopes = ["context:read"]
 blob_dir = "{}"
 max_blob_bytes = 1048576
 "#,
-        root.display()
+        root.path().display()
     );
     let secrets =
         RuntimeSecrets::empty_for_db_url("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context");
@@ -120,7 +121,7 @@ max_blob_bytes = 1048576
     let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
     let caps: Arc<dyn CapabilityStore> =
         Arc::new(InMemoryCapabilityStore::from_config(&config.files));
-    let local_blobs = Arc::new(LocalFsBlobStore::open(root.clone())?);
+    let local_blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
     let state = Arc::new(FilesState::new(config, pools, caps.clone(), blobs));
     Ok((router(state), caps, local_blobs, root))
@@ -133,7 +134,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks() -> anyhow::Re
     use lifecontext_core::types::MintUploadRequest;
     use tower::ServiceExt as _;
 
-    let (app, caps, blobs, root) = test_files_router()?;
+    let (app, caps, blobs, _root) = test_files_router()?;
     let (tok, _) = caps.mint_upload(MintUploadRequest {
         item_id: Uuid::now_v7(),
         item_title: "Passport".to_string(),
@@ -242,7 +243,6 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks() -> anyhow::Re
     assert_eq!(resp_unknown.status(), StatusCode::NOT_FOUND);
 
     assert!(blobs.list_all_local().await?.is_empty());
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -250,9 +250,10 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks() -> anyhow::Re
 async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() -> anyhow::Result<()>
 {
     use lifecontext_blobs::LocalFsBlobStore;
+    use lifecontext_blobs::test_helpers::TestTempDir;
 
-    let root = std::env::temp_dir().join(format!("lifecontext-rawstream-test-{}", Uuid::now_v7()));
-    let local_blobs = Arc::new(LocalFsBlobStore::open(root.clone())?);
+    let root = TestTempDir::uncreated("rawstream-test");
+    let local_blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
     // 1. 0-byte body -> 400 BadRequest
@@ -310,7 +311,6 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
         StagedUpload::Inline { size_bytes: 16, .. }
     ));
 
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -319,10 +319,11 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
 -> anyhow::Result<()> {
     use axum::http::Method;
     use lifecontext_blobs::LocalFsBlobStore;
+    use lifecontext_blobs::test_helpers::TestTempDir;
     use tower::ServiceExt as _;
 
-    let root = std::env::temp_dir().join(format!("lifecontext-rawlimit-test-{}", Uuid::now_v7()));
-    let local_blobs = Arc::new(LocalFsBlobStore::open(root.clone())?);
+    let root = TestTempDir::uncreated("rawlimit-test");
+    let local_blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
     let max_blob_bytes: u64 = 1024;
 
@@ -396,7 +397,6 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
     assert_eq!(resp_broken.status(), StatusCode::BAD_REQUEST);
     assert!(local_blobs.list_all_local().await?.is_empty());
 
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -638,7 +638,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     use lifecontext_core::types::MintUploadRequest;
     use tower::ServiceExt as _;
 
-    let (app, caps, _blobs, root) = test_files_router()?;
+    let (app, caps, _blobs, _root) = test_files_router()?;
     let (tok, _) = caps.mint_upload(MintUploadRequest {
         item_id: Uuid::now_v7(),
         item_title: "Video".to_string(),
@@ -733,7 +733,6 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
         .await?;
     assert_eq!(resp_unknown.status(), StatusCode::NOT_FOUND);
 
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -743,7 +742,7 @@ async fn gateway_multipart_next_field_preserves_413_on_framing_limit_and_400_on_
     use axum::http::Method;
     use tower::ServiceExt as _;
 
-    let (_unused_app, _caps, local_blobs, root) = test_files_router()?;
+    let (_unused_app, _caps, local_blobs, _root) = test_files_router()?;
     let blobs: Arc<dyn BlobStore> = local_blobs;
     let max_bytes: u64 = 128;
 
@@ -800,7 +799,6 @@ async fn gateway_multipart_next_field_preserves_413_on_framing_limit_and_400_on_
         .await?;
     assert_eq!(resp_400.status(), StatusCode::BAD_REQUEST);
 
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

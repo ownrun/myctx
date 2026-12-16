@@ -1025,9 +1025,8 @@ mod tests {
     #[tokio::test]
     async fn copy_and_verify_supports_local_to_s3_s3_to_s3_s3_to_local_with_zero_cross_user_dedup()
     -> Result<()> {
-        let local_root =
-            std::env::temp_dir().join(format!("lifecontext-migrate-local-{}", Uuid::now_v7()));
-        let local = Arc::new(LocalFsBlobStore::open(local_root.clone())?);
+        let local_root = lifecontext_blobs::test_helpers::TestTempDir::uncreated("migrate-local");
+        let local = Arc::new(LocalFsBlobStore::open(local_root.path().to_path_buf())?);
 
         let (mock_a, s3_a) =
             make_s3_store("s3_a", "mig-bucket-a", "a", RecipientPolicy::PqRequired).await?;
@@ -1159,7 +1158,6 @@ mod tests {
             .context("put_to_store on LegacyReadOnly must fail")?;
         assert!(matches!(ro_err, BlobError::Forbidden(_)));
 
-        let _ = fs::remove_dir_all(&local_root);
         Ok(())
     }
 

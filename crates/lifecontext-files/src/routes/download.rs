@@ -9,6 +9,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use bytes::Bytes;
 use chrono::Utc;
+use cookie::time::Duration as CookieDuration;
+use cookie::{Cookie, SameSite};
 use futures_util::Stream;
 use lifecontext_blobs::BlobStore;
 use lifecontext_core::db::{DbPools, TxContext};
@@ -288,19 +290,19 @@ pub async fn post_download_activate(
         format!("/f/{tok}/raw")
     };
 
-    let secure_attr = if state
+    let is_https = state
         .config
         .server
         .public_base_url_trimmed()
-        .starts_with("https://")
-    {
-        "; Secure"
-    } else {
-        ""
-    };
-    let cookie = format!(
-        "{DOWNLOAD_COOKIE_NAME}={nonce}; Path=/f/{tok}; HttpOnly{secure_attr}; SameSite=Strict; Max-Age=120"
-    );
+        .starts_with("https://");
+    let cookie = Cookie::build((DOWNLOAD_COOKIE_NAME, nonce))
+        .path(format!("/f/{tok}"))
+        .http_only(true)
+        .secure(is_https)
+        .same_site(SameSite::Strict)
+        .max_age(CookieDuration::seconds(120))
+        .build()
+        .to_string();
 
     let mut resp = StatusCode::SEE_OTHER.into_response();
     if let Ok(loc_val) = HeaderValue::from_str(&location) {

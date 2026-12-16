@@ -10,6 +10,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use futures_util::TryStreamExt;
+use ipnet::{Ipv4Net, Ipv6Net};
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::BoxFuture;
 use lifecontext_core::validated::ImapFolder;
@@ -1417,76 +1418,77 @@ pub fn is_disallowed_ip(ip: IpAddr) -> bool {
     }
 }
 
+const DISALLOWED_IPV4_NETS: &[Ipv4Net] = &[
+    // 0.0.0.0/8 ("this network", includes unspecified 0.0.0.0)
+    Ipv4Net::new_assert(Ipv4Addr::new(0, 0, 0, 0), 8),
+    // 10.0.0.0/8 (RFC 1918 private)
+    Ipv4Net::new_assert(Ipv4Addr::new(10, 0, 0, 0), 8),
+    // 100.64.0.0/10 (Carrier-Grade NAT & Tailscale, RFC 6598)
+    Ipv4Net::new_assert(Ipv4Addr::new(100, 64, 0, 0), 10),
+    // 127.0.0.0/8 (loopback)
+    Ipv4Net::new_assert(Ipv4Addr::new(127, 0, 0, 0), 8),
+    // 169.254.0.0/16 (link-local)
+    Ipv4Net::new_assert(Ipv4Addr::new(169, 254, 0, 0), 16),
+    // 172.16.0.0/12 (RFC 1918 private)
+    Ipv4Net::new_assert(Ipv4Addr::new(172, 16, 0, 0), 12),
+    // 192.0.0.0/24 (IETF protocol assignments, RFC 6890)
+    Ipv4Net::new_assert(Ipv4Addr::new(192, 0, 0, 0), 24),
+    // 192.0.2.0/24 (TEST-NET-1 documentation, RFC 5737)
+    Ipv4Net::new_assert(Ipv4Addr::new(192, 0, 2, 0), 24),
+    // 192.88.99.0/24 (6to4 relay anycast, RFC 6890)
+    Ipv4Net::new_assert(Ipv4Addr::new(192, 88, 99, 0), 24),
+    // 192.168.0.0/16 (RFC 1918 private)
+    Ipv4Net::new_assert(Ipv4Addr::new(192, 168, 0, 0), 16),
+    // 198.18.0.0/15 (benchmarking, RFC 2544)
+    Ipv4Net::new_assert(Ipv4Addr::new(198, 18, 0, 0), 15),
+    // 198.51.100.0/24 (TEST-NET-2 documentation, RFC 5737)
+    Ipv4Net::new_assert(Ipv4Addr::new(198, 51, 100, 0), 24),
+    // 203.0.113.0/24 (TEST-NET-3 documentation, RFC 5737)
+    Ipv4Net::new_assert(Ipv4Addr::new(203, 0, 113, 0), 24),
+    // 224.0.0.0/4 (multicast)
+    Ipv4Net::new_assert(Ipv4Addr::new(224, 0, 0, 0), 4),
+    // 240.0.0.0/4 (reserved + limited broadcast 255.255.255.255)
+    Ipv4Net::new_assert(Ipv4Addr::new(240, 0, 0, 0), 4),
+];
+
+const DISALLOWED_IPV6_NETS: &[Ipv6Net] = &[
+    // ::/96 (deprecated IPv4-compatible, includes unspecified :: and loopback ::1)
+    Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0), 96),
+    // ::ffff:0:0:0/96 (IPv4-translated addresses, RFC 2765)
+    Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96),
+    // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x0064, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
+    // 64:ff9b:1::/48 (NAT64 local-use prefix, RFC 8215)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x0064, 0xff9b, 0x0001, 0, 0, 0, 0, 0), 48),
+    // 100::/64 (discard-only prefix, RFC 6666)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x0100, 0, 0, 0, 0, 0, 0, 0), 64),
+    // 2001::/32 (Teredo tunneling, RFC 4380)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
+    // 2001:2::/48 (benchmarking, RFC 5180)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0x0002, 0, 0, 0, 0, 0, 0), 48),
+    // 2001:db8::/32 (documentation, RFC 3849)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0), 32),
+    // 2002::/16 (6to4 tunneling, RFC 3056)
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),
+    // fc00::/7 (Unique Local)
+    Ipv6Net::new_assert(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
+    // fe80::/10 (Link-Local)
+    Ipv6Net::new_assert(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
+    // fec0::/10 (Deprecated Site-Local)
+    Ipv6Net::new_assert(Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),
+    // ff00::/8 (Multicast)
+    Ipv6Net::new_assert(Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
+];
+
 fn is_disallowed_ipv4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_multicast()
-        || ip.is_unspecified()
-        // 0.0.0.0/8 ("this network")
-        || octets[0] == 0
-        // 100.64.0.0/10 (Carrier-Grade NAT & Tailscale)
-        || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
-        // 192.0.0.0/24 (IETF protocol assignments, RFC 6890)
-        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
-        // 192.88.99.0/24 (6to4 relay anycast, RFC 6890)
-        || (octets[0] == 192 && octets[1] == 88 && octets[2] == 99)
-        // 198.18.0.0/15 (benchmarking)
-        || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
-        // 240.0.0.0/4 (reserved)
-        || octets[0] >= 240
+    DISALLOWED_IPV4_NETS.iter().any(|net| net.contains(&ip))
 }
 
 fn is_disallowed_ipv6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_disallowed_ipv4(v4);
     }
-    let segs = ip.segments();
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        // ::/96 (deprecated IPv4-compatible IPv6 addresses)
-        || (segs[0] == 0
-            && segs[1] == 0
-            && segs[2] == 0
-            && segs[3] == 0
-            && segs[4] == 0
-            && segs[5] == 0)
-        // ::ffff:0:0:0/96 (IPv4-translated addresses, RFC 2765)
-        || (segs[0] == 0
-            && segs[1] == 0
-            && segs[2] == 0
-            && segs[3] == 0
-            && segs[4] == 0xffff
-            && segs[5] == 0)
-        // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
-        || (segs[0] == 0x0064
-            && segs[1] == 0xff9b
-            && segs[2] == 0
-            && segs[3] == 0
-            && segs[4] == 0
-            && segs[5] == 0)
-        // 64:ff9b:1::/48 (NAT64 local-use prefix, RFC 8215)
-        || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001)
-        // 100::/64 (discard-only prefix, RFC 6666)
-        || (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0)
-        // 2001::/32 (Teredo tunneling, RFC 4380)
-        || (segs[0] == 0x2001 && segs[1] == 0x0000)
-        // 2001:2::/48 (benchmarking, RFC 5180)
-        || (segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0)
-        // 2001:db8::/32 (documentation, RFC 3849)
-        || (segs[0] == 0x2001 && segs[1] == 0x0db8)
-        // 2002::/16 (6to4 tunneling, RFC 3056)
-        || segs[0] == 0x2002
-        // fc00::/7 Unique Local
-        || (segs[0] & 0xfe00) == 0xfc00
-        // fe80::/10 Link-Local
-        || (segs[0] & 0xffc0) == 0xfe80
-        // fec0::/10 Deprecated Site-Local
-        || (segs[0] & 0xffc0) == 0xfec0
+    DISALLOWED_IPV6_NETS.iter().any(|net| net.contains(&ip))
 }
 
 #[cfg(test)]

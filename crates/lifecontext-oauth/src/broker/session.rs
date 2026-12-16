@@ -4,6 +4,8 @@ use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
+use cookie::time::Duration as CookieDuration;
+use cookie::{Cookie, SameSite};
 use lifecontext_core::config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use lifecontext_core::error::AppError;
 use lifecontext_core::types::{AuthAuditAction, AuthTransactionPurpose, NewAuthTransaction};
@@ -51,9 +53,15 @@ impl AuthCookie {
     }
 
     pub fn build_set(self, is_https: bool, value: &str, max_age_secs: u64) -> String {
-        let name = self.name(is_https);
-        let secure = if is_https { "; Secure" } else { "" };
-        format!("{name}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age_secs}{secure}")
+        let max_age = i64::try_from(max_age_secs).unwrap_or(i64::MAX);
+        Cookie::build((self.name(is_https), value))
+            .http_only(true)
+            .same_site(SameSite::Lax)
+            .secure(is_https)
+            .path("/")
+            .max_age(CookieDuration::seconds(max_age))
+            .build()
+            .to_string()
     }
 
     pub fn build_clear(self, is_https: bool) -> String {
@@ -77,12 +85,7 @@ impl AuthPruneCounts {
     }
 }
 
-/// Generate a 256-bit OS CSPRNG opaque token encoded as 43-char URL-safe unpadded base64.
-pub fn generate_random_token() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
-}
+pub use lifecontext_core::types::generate_random_token;
 
 /// Generate 32 random bytes from OS CSPRNG.
 pub fn generate_random_bytes_32() -> [u8; 32] {

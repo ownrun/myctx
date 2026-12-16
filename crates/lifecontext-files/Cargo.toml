@@ -11,7 +11,9 @@ axum = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
+cookie = { workspace = true }
 futures-util = { workspace = true }
+http-range-header = { workspace = true }
 lifecontext-blobs = { workspace = true }
 lifecontext-core = { workspace = true }
 lifecontext-types = { workspace = true }

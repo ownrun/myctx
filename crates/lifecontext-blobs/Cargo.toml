@@ -6,7 +6,7 @@ license = { workspace = true }
 description = "Content-addressed local, PQ-encrypted local, and encrypted S3 blob storage engine and LCB2 codec for lifecontext"
 
 [features]
-test-util = ["dep:axum", "dep:tempfile", "tokio/net"]
+test-util = ["dep:axum", "dep:http-range-header", "dep:tempfile", "tokio/net"]
 
 [dependencies]
 age = { workspace = true }
@@ -22,6 +22,7 @@ futures-util = { workspace = true }
 hex = { workspace = true }
 hkdf = { workspace = true }
 http = { workspace = true }
+http-range-header = { workspace = true, optional = true }
 httpdate = { workspace = true }
 lifecontext-config = { workspace = true }
 lifecontext-types = { workspace = true }
@@ -50,6 +51,7 @@ rustix = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
+http-range-header = { workspace = true }
 rstest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["net"] }

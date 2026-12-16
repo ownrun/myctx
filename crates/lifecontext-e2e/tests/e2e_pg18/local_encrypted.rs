@@ -21,6 +21,7 @@ use lifecontext::files::{
 use lifecontext::types::BlobRef;
 use lifecontext::validated::{StoreId, StoreName};
 use lifecontext_blobs::MockS3Server;
+use lifecontext_blobs::test_helpers::TestTempDir;
 use lifecontext_blobs::{BlobStore as _, EncryptedStore, ParsedIdentities, StoreRegistry};
 use secrecy::SecretString;
 use sqlx::PgPool;
@@ -36,6 +37,7 @@ use super::harness::{
 struct LocalEncryptedE2eCtx {
     context_pool: PgPool,
     enc_root: PathBuf,
+    _enc_root_guard: TestTempDir,
     mock_s3: MockS3Server,
     pub1: String,
     id1_str: String,
@@ -262,7 +264,8 @@ async fn setup_local_encrypted_e2e(env: &E2eEnv) -> Result<Box<LocalEncryptedE2e
         .await
         .context("failed connecting as context owner")?;
 
-    let enc_root = std::env::temp_dir().join(format!("lc-e2e-local-enc-{}", Uuid::now_v7()));
+    let enc_root_guard = TestTempDir::uncreated("e2e-local-enc");
+    let enc_root = enc_root_guard.path().to_path_buf();
     let mock_s3 = MockS3Server::start("lc-e2e-local-enc-s3").await?;
 
     let (pub1, id1_str, id1_secret, parsed_id1) = generate_pq_test_identity()?;
@@ -354,6 +357,7 @@ async fn setup_local_encrypted_e2e(env: &E2eEnv) -> Result<Box<LocalEncryptedE2e
     Ok(Box::new(LocalEncryptedE2eCtx {
         context_pool,
         enc_root,
+        _enc_root_guard: enc_root_guard,
         mock_s3,
         pub1,
         id1_str,
@@ -810,7 +814,6 @@ pub async fn run_local_encrypted_ops_e2e(env: &E2eEnv) -> Result<()> {
     Box::pin(phase_gc_marker_name_mismatch_guard(env, &ctx)).await?;
 
     ctx.context_pool.close().await;
-    let _ = fs::remove_dir_all(&ctx.enc_root);
     Ok(())
 }
 
@@ -871,7 +874,8 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                 .build()?;
             rt.block_on(async {
                 let (pub1, id1_str, id1_secret, parsed_id1) = generate_pq_test_identity()?;
-                let root = std::env::temp_dir().join(format!("lc-stack-probe-{}", Uuid::now_v7()));
+                let root_dir = TestTempDir::uncreated("stack-probe");
+                let root = root_dir.path().to_path_buf();
                 let store_name = StoreName::parse_strict("local_enc")?;
                 let boot_toml = format!(
                     "[files]\ndefault_store = \"local_enc\"\n\n\
@@ -945,7 +949,6 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     .verify_blob(blob_id, Some(put.size_bytes), Some(&put.sha256_hex), false)
                     .await?;
                 assert!(ver.full_payload_verified);
-                let _ = fs::remove_dir_all(&root);
                 Ok(())
             })
         })

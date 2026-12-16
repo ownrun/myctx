@@ -825,16 +825,17 @@ pub fn encode_hex_lower(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_helpers::TestTempDir;
     use std::io::Cursor;
 
-    fn temp_root(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("lifecontext-blob-test-{label}-{}", Uuid::now_v7()))
+    fn temp_root(label: &str) -> TestTempDir {
+        TestTempDir::uncreated(&format!("blob-test-{label}"))
     }
 
     #[tokio::test]
     async fn put_dedup_stat_range_and_delete() -> anyhow::Result<()> {
         let root = temp_root("crud");
-        let store = LocalFsBlobStore::open(root.clone())?;
+        let store = LocalFsBlobStore::open(root.path().to_path_buf())?;
 
         let payload = b"%PDF-1.7 hello world content-addressed blob!";
         let res1 = store
@@ -882,14 +883,13 @@ mod tests {
         assert!(!store.delete(&res1.blob_ref).await?);
         assert!(store.stat(&res1.blob_ref).await?.is_none());
 
-        let _ = fs::remove_dir_all(&root);
         Ok(())
     }
 
     #[tokio::test]
     async fn put_enforces_max_bytes_and_cleans_part_file() -> anyhow::Result<()> {
         let root = temp_root("maxbytes");
-        let store = LocalFsBlobStore::open(root.clone())?;
+        let store = LocalFsBlobStore::open(root.path().to_path_buf())?;
 
         let big = vec![b'A'; 200];
         let err = store
@@ -903,14 +903,13 @@ mod tests {
         let leftover: Vec<_> = fs::read_dir(root.join(".tmp"))?.collect();
         assert!(leftover.is_empty());
 
-        let _ = fs::remove_dir_all(&root);
         Ok(())
     }
 
     #[tokio::test]
     async fn open_range_and_stat_reject_path_traversal_and_symlinks() -> anyhow::Result<()> {
         let root = temp_root("security");
-        let store = LocalFsBlobStore::open(root.clone())?;
+        let store = LocalFsBlobStore::open(root.path().to_path_buf())?;
 
         // Path traversal / invalid hex rejected at BlobRef parse & blob_path boundary
         assert!(BlobRef::parse("blob:sha256/../../etc/passwd").is_none());
@@ -943,7 +942,6 @@ mod tests {
             assert!(store.list_page(None, 100).await?.entries.is_empty());
         }
 
-        let _ = fs::remove_dir_all(&root);
         Ok(())
     }
 
@@ -956,14 +954,14 @@ mod tests {
         for artifact in [".lifecontext-store", "keys", "blobs"] {
             // Regular file/dir case
             let root = temp_root(&format!("downgrade-real-{artifact}"));
-            fs::create_dir_all(&root)?;
+            fs::create_dir_all(root.path())?;
             if artifact == ".lifecontext-store" {
                 fs::write(root.join(artifact), b"{}")?;
             } else {
                 fs::create_dir_all(root.join(artifact))?;
             }
             assert!(
-                LocalFsBlobStore::open(root.clone()).is_err(),
+                LocalFsBlobStore::open(root.path().to_path_buf()).is_err(),
                 "LocalFsBlobStore::open must fail closed when {artifact} exists"
             );
             assert!(
@@ -974,34 +972,30 @@ mod tests {
                 !root.join(".tmp").exists(),
                 "must NOT create .tmp/ before failing closed on {artifact}"
             );
-            let _ = fs::remove_dir_all(&root);
 
             // Dangling symlink case
             let sym_root = temp_root(&format!("downgrade-dangling-{artifact}"));
-            fs::create_dir_all(&sym_root)?;
+            fs::create_dir_all(sym_root.path())?;
             symlink("/nonexistent/dangling-target", sym_root.join(artifact))?;
             assert!(
-                LocalFsBlobStore::open(sym_root.clone()).is_err(),
+                LocalFsBlobStore::open(sym_root.path().to_path_buf()).is_err(),
                 "LocalFsBlobStore::open must fail closed on dangling symlink {artifact}"
             );
             assert!(!sym_root.join("sha256").exists());
             assert!(!sym_root.join(".tmp").exists());
-            let _ = fs::remove_dir_all(&sym_root);
         }
 
         // Mount/inode replacement detection via verify_health()
         let mount_root = temp_root("health-mount");
         let moved_root = temp_root("health-mount-moved");
-        let store = LocalFsBlobStore::open(mount_root.clone())?;
+        let store = LocalFsBlobStore::open(mount_root.path().to_path_buf())?;
         store.verify_health()?;
-        fs::rename(&mount_root, &moved_root)?;
-        fs::create_dir_all(&mount_root)?;
+        fs::rename(mount_root.path(), moved_root.path())?;
+        fs::create_dir_all(mount_root.path())?;
         assert!(
             store.verify_health().is_err(),
             "verify_health must detect replaced directory inode"
         );
-        let _ = fs::remove_dir_all(&mount_root);
-        let _ = fs::remove_dir_all(&moved_root);
         Ok(())
     }
 
@@ -1012,7 +1006,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let root = temp_root("readonly-0500");
-        let writable = LocalFsBlobStore::open(root.clone())?;
+        let writable = LocalFsBlobStore::open(root.path().to_path_buf())?;
         let payload = b"immutable plaintext cas blob for readonly check";
         let put = writable
             .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
@@ -1032,14 +1026,14 @@ mod tests {
         let sha_dir = root.join("sha256");
         fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o500))?;
         fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o500))?;
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o500))?;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o500))?;
 
-        let ro = LocalFsBlobStore::open_readonly(root.clone())?;
+        let ro = LocalFsBlobStore::open_readonly(root.path().to_path_buf())?;
         assert!(ro.is_read_only());
 
         // Permissions and stale .tmp file MUST remain completely untouched.
         assert_eq!(
-            fs::symlink_metadata(&root)?.permissions().mode() & 0o777,
+            fs::symlink_metadata(root.path())?.permissions().mode() & 0o777,
             0o500
         );
         assert_eq!(
@@ -1084,22 +1078,21 @@ mod tests {
         assert!(matches!(del_err, BlobError::Forbidden(_)));
 
         // Restore write permissions for cleanup.
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
         fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o700))?;
         fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o700))?;
 
         // Pre-mutation downgrade guard still rejects encrypted artifacts on open_readonly.
         fs::write(root.join(".lifecontext-store"), b"{}")?;
-        assert!(LocalFsBlobStore::open_readonly(root.clone()).is_err());
+        assert!(LocalFsBlobStore::open_readonly(root.path().to_path_buf()).is_err());
 
-        let _ = fs::remove_dir_all(&root);
         Ok(())
     }
 
     #[tokio::test]
     async fn put_dedup_fails_closed_when_existing_cas_file_is_damaged() -> anyhow::Result<()> {
         let root = temp_root("dedup-corrupt");
-        let store = LocalFsBlobStore::open(root.clone())?;
+        let store = LocalFsBlobStore::open(root.path().to_path_buf())?;
         let payload = b"original healthy cas blob content 0123456789";
         let put = store
             .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
@@ -1129,7 +1122,6 @@ mod tests {
         assert!(matches!(err_trunc, BlobError::Internal(_)));
         assert!(fs::read_dir(root.join(".tmp"))?.next().is_none());
 
-        let _ = fs::remove_dir_all(&root);
         Ok(())
     }
 }

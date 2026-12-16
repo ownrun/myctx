@@ -480,16 +480,25 @@ mod tests {
     use crate::files::InMemoryCapabilityStore;
     use crate::oauth::{OAuthState, www_authenticate_header};
 
-    fn test_app() -> anyhow::Result<(Router, Arc<Config>)> {
+    fn test_app() -> anyhow::Result<(
+        Router,
+        Arc<Config>,
+        lifecontext_blobs::test_helpers::TestTempDir,
+    )> {
         test_app_with_provider("127.0.0.1:8085")
     }
 
-    fn test_app_with_provider(addr: &str) -> anyhow::Result<(Router, Arc<Config>)> {
+    fn test_app_with_provider(
+        addr: &str,
+    ) -> anyhow::Result<(
+        Router,
+        Arc<Config>,
+        lifecontext_blobs::test_helpers::TestTempDir,
+    )> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let blob_dir =
-            std::env::temp_dir().join(format!("lifecontext-srv-test-{}", Uuid::now_v7()));
+        let blob_dir = lifecontext_blobs::test_helpers::TestTempDir::uncreated("srv-test");
         let toml = format!(
             r#"
 [server]
@@ -519,7 +528,7 @@ required_scopes = ["context:read"]
 [files]
 blob_dir = "{}"
 "#,
-            blob_dir.display()
+            blob_dir.path().display()
         );
 
         let secrets = RuntimeSecrets::empty_for_db_url(
@@ -531,7 +540,8 @@ blob_dir = "{}"
         let file_pool = PgPoolOptions::new()
             .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
-        let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(blob_dir)?);
+        let blobs: Arc<dyn BlobStore> =
+            Arc::new(LocalFsBlobStore::open(blob_dir.path().to_path_buf())?);
         let caps: Arc<dyn CapabilityStore> =
             Arc::new(InMemoryCapabilityStore::from_config(&config.files));
         let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
@@ -551,7 +561,7 @@ blob_dir = "{}"
             blobs,
             sources: None,
         })?;
-        Ok((app, config))
+        Ok((app, config, blob_dir))
     }
 
     #[rstest::rstest]
@@ -591,7 +601,7 @@ blob_dir = "{}"
 
     #[tokio::test]
     async fn raw_upload_route_rejects_origin_and_emits_no_cors_headers() -> anyhow::Result<()> {
-        let (app, _config) = test_app()?;
+        let (app, _config, _blob_dir) = test_app()?;
 
         // Cross-origin PUT /u/<tok>/raw -> 403 Forbidden with zero CORS headers
         let resp_put = app
@@ -634,7 +644,7 @@ blob_dir = "{}"
     #[tokio::test]
     async fn healthz_readyz_proxy_guard_and_mcp_401_work() -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let (app, config) = test_app_with_provider(&listener.local_addr()?.to_string())?;
+        let (app, config, _blob_dir) = test_app_with_provider(&listener.local_addr()?.to_string())?;
         let idp = Router::new().route(
             "/auth/v1/.well-known/openid-configuration",
             get(|| async {
@@ -766,7 +776,7 @@ blob_dir = "{}"
 
     #[tokio::test]
     async fn brand_icon_and_favicon_routes_serve_embedded_assets() -> anyhow::Result<()> {
-        let (app, _config) = test_app()?;
+        let (app, _config, _blob_dir) = test_app()?;
 
         for (path, expected_ct, expected_prefix) in [
             ("/icon.png", "image/png", b"\x89PNG\r\n\x1a\n".as_slice()),
@@ -824,7 +834,7 @@ blob_dir = "{}"
     #[tokio::test]
     async fn console_mounts_at_root_and_removed_broker_and_admin_routes_404() -> anyhow::Result<()>
     {
-        let (app, _config) = test_app()?;
+        let (app, _config, _blob_dir) = test_app()?;
 
         // 1. Root Console UI & assets are always mounted even when `[sources] enabled = false`.
         let root_resp = app
@@ -977,7 +987,7 @@ blob_dir = "{}"
     #[tokio::test]
     async fn mcp_cors_preflight_allows_streamable_http_methods_and_last_event_id()
     -> anyhow::Result<()> {
-        let (app, _config) = test_app()?;
+        let (app, _config, _blob_dir) = test_app()?;
 
         for requested_method in ["GET", "POST", "DELETE"] {
             let resp = app
@@ -1068,10 +1078,9 @@ blob_dir = "{}"
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let base = std::env::temp_dir().join(format!("lc-readyz-multi-{}", Uuid::now_v7()));
+        let base = lifecontext_blobs::test_helpers::TestTempDir::new("readyz-multi")?;
         let cas_dir = base.join("cas");
         let enc_dir = base.join("enc");
-        std::fs::create_dir_all(&base)?;
 
         // Pre-initialize local encrypted store.
         let id = age::pq::Identity::generate();
@@ -1226,7 +1235,6 @@ recipients = ["{pub_rec}"]
             "replaced local root inode must fail /readyz: {v4}"
         );
 
-        let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }
 }

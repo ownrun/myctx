@@ -826,9 +826,10 @@ required_scopes = ["context:read"]
         let file_pool =
             PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
-        let blob_dir = std::env::temp_dir().join(format!("lc-mcp-info-{}", uuid::Uuid::now_v7()));
-        let blobs: Arc<dyn BlobStore> =
-            Arc::new(lifecontext_blobs::LocalFsBlobStore::open(blob_dir.clone())?);
+        let blob_dir = tempfile::Builder::new().prefix("lc-mcp-info-").tempdir()?;
+        let blobs: Arc<dyn BlobStore> = Arc::new(lifecontext_blobs::LocalFsBlobStore::open(
+            blob_dir.path().to_path_buf(),
+        )?);
         let caps: Arc<dyn CapabilityStore> = Arc::new(
             lifecontext_files::InMemoryCapabilityStore::from_config(&config.files),
         );
@@ -865,7 +866,7 @@ blob_dir = "{blob_dir}"
 [sources]
 enabled = true
 "#,
-            blob_dir = blob_dir.display()
+            blob_dir = blob_dir.path().display()
         );
         let mut secrets_with_sources = lifecontext_core::config::RuntimeSecrets::empty_for_db_url(
             "postgres://lifecontext_mcp:pw@127.0.0.1/context",
@@ -927,7 +928,6 @@ enabled = true
         assert_eq!(icons[1].src, "https://ctx.example.com/icon.svg");
         assert_eq!(icons[1].mime_type.as_deref(), Some("image/svg+xml"));
 
-        let _ = std::fs::remove_dir_all(&blob_dir);
         Ok(())
     }
 }

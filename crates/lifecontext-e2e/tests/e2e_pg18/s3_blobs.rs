@@ -18,6 +18,7 @@ use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::types::{BlobRef, CapabilityStore};
 use lifecontext::validated::StoreName;
 use lifecontext_blobs::MockS3Server;
+use lifecontext_blobs::test_helpers::TestTempDir;
 use lifecontext_blobs::{BlobStore, EncryptedStore, ParsedIdentities, S3BlobStore, StoreRegistry};
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -1064,8 +1065,7 @@ recipients = [{recipients_toml}]
     // ------------------------------------------------------------------------
     // 10. Standalone offline `recover-blob` (zero PG, zero S3, zero mcp.toml)
     // ------------------------------------------------------------------------
-    let offline_dir = std::env::temp_dir().join(format!("lc-s3-recover-{}", Uuid::now_v7()));
-    std::fs::create_dir_all(&offline_dir)?;
+    let offline_dir = TestTempDir::new("s3-recover")?;
     let key_file = offline_dir.join("gen-1.age");
     let id_file = offline_dir.join("recovery.key");
     let raw_ct_file = offline_dir.join("blob.lcb2");
@@ -1101,7 +1101,7 @@ recipients = [{recipients_toml}]
     assert_eq!(recovered_info.plaintext_len, large_len as u64);
     assert_eq!(recovered_info.plaintext_sha256_hex, large_checksum);
     assert_eq!(std::fs::read(&recovered_file)?, large_pdf);
-    let _ = std::fs::remove_dir_all(&offline_dir);
+    drop(offline_dir);
 
     // ------------------------------------------------------------------------
     // 11. `doctor` Check [3]: passes on valid store & warns on unlisted `gen-99.age`

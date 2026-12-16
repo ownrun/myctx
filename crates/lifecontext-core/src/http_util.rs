@@ -1,20 +1,10 @@
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use cookie::Cookie;
 
 /// Strict HTML entity escaper for all DB-sourced and dynamic strings interpolated into HTML.
 pub fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#x27;"),
-            other => out.push(other),
-        }
-    }
-    out
+    html_escape::encode_quoted_attribute(input).into_owned()
 }
 
 /// Extract a named cookie value from the HTTP `Cookie` request header.
@@ -23,12 +13,11 @@ pub fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str>
         let Ok(s) = val.to_str() else {
             continue;
         };
-        for pair in s.split(';') {
-            let Some((k, v)) = pair.trim().split_once('=') else {
-                continue;
-            };
-            if k.trim() == name {
-                return Some(v.trim());
+        for parsed in Cookie::split_parse(s) {
+            if let Ok(cookie) = parsed
+                && cookie.name() == name
+            {
+                return cookie.value_raw();
             }
         }
     }

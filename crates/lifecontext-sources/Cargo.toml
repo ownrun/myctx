@@ -13,6 +13,7 @@ chrono = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 html-escape = { workspace = true }
+ipnet = { workspace = true }
 lifecontext-blobs = { workspace = true }
 lifecontext-core = { workspace = true }
 lifecontext-types = { workspace = true }

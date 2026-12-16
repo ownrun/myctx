@@ -24,7 +24,6 @@ use lifecontext_blobs::MockS3Server;
 use lifecontext_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
 use secrecy::SecretString;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
@@ -32,7 +31,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::harness::{E2eEnv, FULL_MCP_SCOPES, TEST_OIDC_ISSUER, mint_web_cookie};
+use super::harness::{E2eEnv, FULL_MCP_SCOPES, TEST_OIDC_ISSUER, mint_web_cookie, sha256_hex};
 
 const MIB: usize = 1024 * 1024;
 const PART_CHUNKS: u32 = 5;
@@ -53,16 +52,6 @@ fn make_pdf_payload(len: usize, seed: u8) -> Vec<u8> {
             .wrapping_add(((idx >> 16) & 0xFF) as u8);
     }
     out
-}
-
-fn sha256_hex(data: &[u8]) -> String {
-    let digest = Sha256::digest(data);
-    let mut s = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut s, "{b:02x}");
-    }
-    s
 }
 
 struct LiveS3Server {

@@ -1,4 +1,5 @@
 use axum::http::{HeaderMap, header};
+use http_range_header::{RangeInvalid, RangeRejected, RangeUnsatisfiableError};
 use lifecontext_core::error::AppError;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 
@@ -192,64 +193,29 @@ pub fn parse_byte_range(headers: &HeaderMap, total_size: u64) -> ParsedRange {
     let Ok(spec) = raw.to_str() else {
         return ParsedRange::Unsatisfiable;
     };
-    let Some(rest) = spec.trim().strip_prefix("bytes=") else {
-        return ParsedRange::None;
-    };
-    let rest = rest.trim();
-    if rest.contains(',') {
-        return ParsedRange::None;
-    }
-    let Some((start_s, end_s)) = rest.split_once('-') else {
-        return ParsedRange::Unsatisfiable;
-    };
-    let start_s = start_s.trim();
-    let end_s = end_s.trim();
-
-    if start_s.is_empty() {
-        // Suffix range: bytes=-N
-        let Ok(suffix) = end_s.parse::<u64>() else {
-            return ParsedRange::Unsatisfiable;
-        };
-        if suffix == 0 {
-            return ParsedRange::Unsatisfiable;
-        }
-        if total_size == 0 {
-            // Nonzero suffix range on 0-byte resource: ignore range and serve empty 200 OK.
+    let parsed = match http_range_header::parse_range_header(spec.trim()) {
+        Ok(parsed) => parsed,
+        Err(
+            RangeUnsatisfiableError::Invalid(RangeInvalid::DoesNotStartWithToken)
+            | RangeUnsatisfiableError::Rejected(RangeRejected::TooMany),
+        ) => {
             return ParsedRange::None;
         }
-        let start = total_size.saturating_sub(suffix);
-        return ParsedRange::Satisfiable {
-            start,
-            end_inclusive: total_size - 1,
-        };
-    }
-
-    if total_size == 0 {
-        return ParsedRange::Unsatisfiable;
-    }
-
-    let Ok(start) = start_s.parse::<u64>() else {
-        return ParsedRange::Unsatisfiable;
+        Err(_) => return ParsedRange::Unsatisfiable,
     };
-    if start >= total_size {
-        return ParsedRange::Unsatisfiable;
+    if parsed.len() != 1 {
+        return ParsedRange::None;
     }
-
-    let end_inclusive = if end_s.is_empty() {
-        total_size - 1
-    } else {
-        let Ok(end) = end_s.parse::<u64>() else {
-            return ParsedRange::Unsatisfiable;
-        };
-        if end < start {
-            return ParsedRange::Unsatisfiable;
-        }
-        end.min(total_size - 1)
-    };
-
-    ParsedRange::Satisfiable {
-        start,
-        end_inclusive,
+    match parsed.validate(total_size) {
+        Ok(valid) => match valid.as_slice() {
+            [range] => ParsedRange::Satisfiable {
+                start: *range.start(),
+                end_inclusive: *range.end(),
+            },
+            // Nonzero suffix range on a 0-byte resource returns an empty vec: serve empty 200 OK.
+            _ => ParsedRange::None,
+        },
+        Err(_) => ParsedRange::Unsatisfiable,
     }
 }
 

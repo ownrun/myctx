@@ -796,7 +796,6 @@ mod tests {
         AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
     };
     use secrecy::SecretString;
-    use uuid::Uuid;
 
     use super::*;
 
@@ -847,8 +846,8 @@ mod tests {
 
     #[tokio::test]
     async fn sweep_respects_references_and_grace_period() -> anyhow::Result<()> {
-        let root = std::env::temp_dir().join(format!("lifecontext-gc-test-{}", Uuid::now_v7()));
-        let store = LocalFsBlobStore::open(root.clone())?;
+        let root = lifecontext_blobs::test_helpers::TestTempDir::uncreated("gc-test");
+        let store = LocalFsBlobStore::open(root.path().to_path_buf())?;
 
         let kept = store
             .put(Box::pin(Cursor::new(b"referenced blob".to_vec())), 1024)
@@ -885,7 +884,6 @@ mod tests {
         assert!(store.stat(&kept.blob_ref).await?.is_some());
         assert!(store.stat(&orphan.blob_ref).await?.is_none());
 
-        let _ = fs::remove_dir_all(&root);
         Ok(())
     }
 

@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use lifecontext::config::{
@@ -19,6 +20,7 @@ use lifecontext::server::{ServerComponents, build_app};
 use lifecontext::sources::{SourceCipher, SourceDraftStore, SourceSyncEngine};
 use lifecontext::types::CapabilityStore;
 use lifecontext::validated::{StoreId, StoreName, UserId};
+use lifecontext_blobs::test_helpers::TestTempDir;
 use lifecontext_blobs::{BlobStore, LocalFsBlobStore, encode_hex_lower};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
@@ -173,19 +175,15 @@ pub fn assert_no_store_headers(resp: &Response) -> Result<()> {
 }
 
 pub fn extract_set_cookie_pair(resp: &Response, cookie_name: &str) -> Result<String> {
-    let prefix = format!("{cookie_name}=");
-    let raw = resp
+    let parsed = resp
         .headers()
         .get_all(header::SET_COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
-        .find(|c| c.starts_with(&prefix) && !c.contains("Max-Age=0"))
+        .filter_map(|raw| Cookie::parse(raw).ok())
+        .find(|c| c.name() == cookie_name && c.max_age() != Some(cookie::time::Duration::ZERO))
         .with_context(|| format!("missing active {cookie_name} Set-Cookie header"))?;
-    Ok(raw
-        .split(';')
-        .next()
-        .with_context(|| format!("empty {cookie_name} Set-Cookie header"))?
-        .to_string())
+    Ok(parsed.stripped().to_string())
 }
 
 pub fn extract_location_url(resp: &Response) -> Result<Url> {
@@ -309,6 +307,7 @@ pub struct E2eEnv {
     pub proxy_url: String,
     pub context_url: String,
     pub blob_dir: PathBuf,
+    _blob_dir_guard: TestTempDir,
     pub base_url: String,
     pub config: Arc<Config>,
     pub pools: DbPools,
@@ -440,7 +439,8 @@ impl E2eEnv {
         let bind_addr = listener.local_addr()?;
         let base_url = format!("http://{bind_addr}");
 
-        let blob_dir = std::env::temp_dir().join(format!("lifecontext-e2e-blobs-{full_uuid}"));
+        let blob_dir_guard = TestTempDir::uncreated("e2e-blobs");
+        let blob_dir = blob_dir_guard.path().to_path_buf();
 
         let toml = format!(
             r#"
@@ -562,6 +562,7 @@ max_initial_messages = 25
             proxy_url,
             context_url,
             blob_dir,
+            _blob_dir_guard: blob_dir_guard,
             base_url,
             config,
             pools,
@@ -805,7 +806,6 @@ max_initial_messages = 25
         self.ephemeral_admin_pool.close().await;
         drop_ephemeral_db(&self.admin_pool, &self.db_name).await;
         self.admin_pool.close().await;
-        let _ = std::fs::remove_dir_all(&self.blob_dir);
     }
 }
 

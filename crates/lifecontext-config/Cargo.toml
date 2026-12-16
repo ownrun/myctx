@@ -22,6 +22,7 @@ zeroize = { workspace = true }
 lifecontext-types = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

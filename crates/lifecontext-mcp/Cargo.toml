@@ -28,6 +28,7 @@ uuid = { workspace = true }
 rstest = { workspace = true }
 rustls = { workspace = true }
 secrecy = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

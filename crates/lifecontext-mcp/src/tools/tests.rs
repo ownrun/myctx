@@ -19,8 +19,10 @@ use crate::schema::{
     SearchItemsInput, SetSecretInput, UploadFileInput,
 };
 
-fn test_deps(allow_secrets: bool) -> anyhow::Result<(ToolDeps, std::path::PathBuf)> {
-    let blob_dir = std::env::temp_dir().join(format!("lc-mcp-tools-test-{}", Uuid::now_v7()));
+fn test_deps(allow_secrets: bool) -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
+    let blob_dir = tempfile::Builder::new()
+        .prefix("lc-mcp-tools-test-")
+        .tempdir()?;
     let toml = format!(
         r#"
 [server]
@@ -41,7 +43,7 @@ required_scopes = ["context:read"]
 [files]
 blob_dir = "{}"
 "#,
-        blob_dir.display()
+        blob_dir.path().display()
     );
     let secrets =
         RuntimeSecrets::empty_for_db_url("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context");
@@ -51,8 +53,9 @@ blob_dir = "{}"
     let file_pool = PgPoolOptions::new()
         .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
     let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
-    let blobs: Arc<dyn BlobStore> =
-        Arc::new(lifecontext_blobs::LocalFsBlobStore::open(blob_dir.clone())?);
+    let blobs: Arc<dyn BlobStore> = Arc::new(lifecontext_blobs::LocalFsBlobStore::open(
+        blob_dir.path().to_path_buf(),
+    )?);
     let caps: Arc<dyn CapabilityStore> = Arc::new(
         lifecontext_files::InMemoryCapabilityStore::from_config(&config.files),
     );
@@ -101,8 +104,8 @@ fn assert_insufficient_scope(err: AppError, expected: &[&str]) -> anyhow::Result
 
 #[tokio::test]
 async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::Result<()> {
-    let (deps_secrets, dir1) = test_deps(true)?;
-    let (deps_no_secrets, dir2) = test_deps(false)?;
+    let (deps_secrets, _dir1) = test_deps(true)?;
+    let (deps_no_secrets, _dir2) = test_deps(false)?;
 
     let ctx_read = auth_with_scopes(&[AuthScope::ContextRead])?;
     let ctx_rw = auth_with_scopes(&[AuthScope::ContextRead, AuthScope::ContextWrite])?;
@@ -482,7 +485,5 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert!(ul_scopes.has(AuthScope::VaultWrite));
     assert!(!ul_scopes.has(AuthScope::ContextRead));
 
-    let _ = std::fs::remove_dir_all(&dir1);
-    let _ = std::fs::remove_dir_all(&dir2);
     Ok(())
 }

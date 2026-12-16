@@ -21,6 +21,7 @@ use lifecontext::files::{
 use lifecontext::types::BlobRef;
 use lifecontext::validated::{BlobId, StoreId, StoreName};
 use lifecontext_blobs::MockS3Server;
+use lifecontext_blobs::test_helpers::TestTempDir;
 use lifecontext_blobs::{
     BlobStore as _, EncryptedStore, ParsedIdentities, S3BlobStore, S3Client, StoreRegistry,
     compute_gen_kek_commitment, run_s3_provider_qualification, wrap_session_dek,
@@ -1003,8 +1004,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         else {
             bail!("expected StoreV1");
         };
-        let rec_dir = std::env::temp_dir().join(format!("lc-p3-e2e-recover-{}", Uuid::now_v7()));
-        fs::create_dir_all(&rec_dir)?;
+        let rec_dir = TestTempDir::new("p3-e2e-recover")?;
         let rec_id_file = rec_dir.join("recovery.key");
         fs::write(&rec_id_file, &id_rec_str)?;
         #[cfg(unix)]
@@ -1045,7 +1045,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             .await
             .is_err()
         );
-        let _ = fs::remove_dir_all(&rec_dir);
+        drop(rec_dir);
         Ok::<_, anyhow::Error>((b2_gen3, s3_b2_g23))
     })
     .await?;

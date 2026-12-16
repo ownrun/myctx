@@ -1337,10 +1337,11 @@ fn remote_only_verify_runtime_prereqs_skips_local_blob_dir_and_checks_file_modes
 -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = std::env::temp_dir().join(format!("lc-cfg-s3prereq-{}", uuid::Uuid::now_v7()));
-    fs::create_dir_all(&dir)?;
-    let ak_file = dir.join("ak");
-    let id_file = dir.join("identities.key");
+    let dir = tempfile::Builder::new()
+        .prefix("lc-cfg-s3prereq-")
+        .tempdir()?;
+    let ak_file = dir.path().join("ak");
+    let id_file = dir.path().join("identities.key");
     fs::write(&ak_file, "AKIA-TEST")?;
     fs::write(&id_file, "AGE-SECRET-KEY-PQ-1TEST")?;
     fs::set_permissions(&ak_file, fs::Permissions::from_mode(0o600))?;
@@ -1377,7 +1378,7 @@ default_store = "myb2"
 
     let mut cfg = Config::from_toml_and_secrets(&toml, secrets)?;
     // Point unused legacy blob_dir at an impossible path to prove remote-only skips local dir creation
-    cfg.files.blob_dir = dir.join("never-created-local-blob-dir");
+    cfg.files.blob_dir = dir.path().join("never-created-local-blob-dir");
     assert!(cfg.files.legacy_cas_store().is_none());
     assert_eq!(cfg.files.local_stores().count(), 0);
 
@@ -1399,7 +1400,6 @@ default_store = "myb2"
         "remote-only S3 deployment must not create local blob_dir"
     );
 
-    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -1898,9 +1898,11 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
-        let base = std::env::temp_dir().join(format!("lc-stage1-sym-{}", uuid::Uuid::now_v7()));
-        let real_parent = base.join("real");
-        let link_parent = base.join("link");
+        let base = tempfile::Builder::new()
+            .prefix("lc-stage1-sym-")
+            .tempdir()?;
+        let real_parent = base.path().join("real");
+        let link_parent = base.path().join("link");
         fs::create_dir_all(&real_parent)?;
         symlink(&real_parent, &link_parent)?;
 
@@ -1913,7 +1915,6 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
             &id_b,
         );
         let res = Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"]));
-        let _ = fs::remove_dir_all(&base);
         assert!(
             res.err()
                 .is_some_and(|e| e.to_string().contains("equal or nested blob_dir")),
@@ -2146,8 +2147,10 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
 {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    let base = std::env::temp_dir().join(format!("lc-prereq-r007-{}", uuid::Uuid::now_v7()));
-    fs::create_dir_all(&base)?;
+    let base_dir = tempfile::Builder::new()
+        .prefix("lc-prereq-r007-")
+        .tempdir()?;
+    let base = base_dir.path();
 
     let pq = lifecontext_types::validated::test_pq_age_recipient(91);
     let sid = StoreId::now_v7().to_string();
@@ -2327,7 +2330,6 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
             .is_some_and(|e| e.to_string().contains("must not be a symlink"))
     );
 
-    let _ = fs::remove_dir_all(&base);
     Ok(())
 }
 

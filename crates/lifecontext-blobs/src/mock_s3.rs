@@ -1058,34 +1058,18 @@ fn xml_error_response(status: StatusCode, code: &str, message: &str) -> Response
 }
 
 fn parse_s3_range(raw: &str, total: u64) -> Option<(u64, u64)> {
-    let rest = raw.trim().strip_prefix("bytes=")?.trim();
-    if rest.contains(',') || total == 0 {
+    if total == 0 {
         return None;
     }
-    let (start_s, end_s) = rest.split_once('-')?;
-    let start_s = start_s.trim();
-    let end_s = end_s.trim();
-    if start_s.is_empty() {
-        let suffix = end_s.parse::<u64>().ok()?;
-        if suffix == 0 {
-            return None;
-        }
-        return Some((total.saturating_sub(suffix), total - 1));
-    }
-    let start = start_s.parse::<u64>().ok()?;
-    if start >= total {
+    let parsed = http_range_header::parse_range_header(raw.trim()).ok()?;
+    if parsed.len() != 1 {
         return None;
     }
-    let end = if end_s.is_empty() {
-        total - 1
-    } else {
-        let e = end_s.parse::<u64>().ok()?;
-        if e < start {
-            return None;
-        }
-        e.min(total - 1)
+    let valid = parsed.validate(total).ok()?;
+    let [range] = valid.as_slice() else {
+        return None;
     };
-    Some((start, end))
+    Some((*range.start(), *range.end()))
 }
 
 #[derive(Deserialize)]
