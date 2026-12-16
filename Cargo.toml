@@ -40,6 +40,7 @@ dotenvy = "0.15"
 futures-util = "0.3"
 hex = { version = "0.4", default-features = false, features = ["alloc"] }
 hkdf = "0.13"
+html-escape = "0.2"
 http = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 lifecontext-blobs = { path = "crates/lifecontext-blobs" }

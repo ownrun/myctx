@@ -154,13 +154,11 @@ impl SourceCipher {
         hasher.update(b"lifecontext:sources-key-id:v1:");
         hasher.update(key);
         let digest = hasher.finalize();
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut hex = String::with_capacity(16);
-        for b in &digest[..8] {
-            hex.push(HEX[(b >> 4) as usize] as char);
-            hex.push(HEX[(b & 0x0f) as usize] as char);
-        }
-        let key_id = format!("v{}:{hex}", CredentialKeyVersion::V1Legacy.as_i16());
+        let key_id = format!(
+            "v{}:{}",
+            CredentialKeyVersion::V1Legacy.as_i16(),
+            hex::encode(&digest[..8]),
+        );
         Ok(Self { cipher, key_id })
     }
 

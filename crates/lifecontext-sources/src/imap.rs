@@ -895,7 +895,7 @@ pub fn normalize_imap_folder(raw: &str) -> Result<String, AppError> {
 
 /// Verify that a mailbox's `UIDVALIDITY` matches the expected value from `search_emails`.
 /// Returns `AppError::BadRequest` if `expected == 0` and `AppError::Conflict` on mismatch.
-pub(crate) fn verify_uidvalidity(folder: &str, expected: u32, actual: u32) -> Result<(), AppError> {
+fn verify_uidvalidity(folder: &str, expected: u32, actual: u32) -> Result<(), AppError> {
     if expected == 0 {
         return Err(AppError::BadRequest(
             "IMAP uidvalidity must be >= 1 (pass the uidvalidity returned by search_emails)."
