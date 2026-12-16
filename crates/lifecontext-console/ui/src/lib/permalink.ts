@@ -20,6 +20,7 @@ export interface PermalinkState {
   space: string;
   tags: string[];
   q: string;
+  fileKind: string;
   origin: ContentOriginFilter;
   src: string;
   expiring: boolean;
@@ -86,6 +87,7 @@ export function defaultPermalinkState(): PermalinkState {
     space: '',
     tags: [],
     q: '',
+    fileKind: '',
     origin: ContentOriginFilter.All,
     src: '',
     expiring: false,
@@ -147,6 +149,11 @@ export function parsePermalink(search: string): PermalinkState {
   const rawQ = (params.get('q') ?? '').trim();
   if (rawQ) {
     state.q = rawQ.slice(0, MAX_QUERY_LEN);
+  }
+
+  const kind = params.get('kind');
+  if (state.tab === 'files' && kind && ['pdf', 'image', 'text', 'other'].includes(kind)) {
+    state.fileKind = kind;
   }
 
   const rawOrigin = (params.get('origin') ?? '').trim().toLowerCase();
@@ -234,6 +241,12 @@ export function buildPermalink(state: PermalinkState): string {
   }
 
   switch (state.tab) {
+    case ConsoleTab.Files:
+      params.set('tab', ConsoleTab.Files);
+      if (state.q.trim()) params.set('q', state.q.trim().slice(0, MAX_QUERY_LEN));
+      if (state.space) params.set('space', state.space);
+      if (state.fileKind) params.set('kind', state.fileKind);
+      return `/?${params.toString()}`;
     case ConsoleTab.Feed: {
       params.set('tab', ConsoleTab.Feed);
       if (state.source && state.source !== 'new') {

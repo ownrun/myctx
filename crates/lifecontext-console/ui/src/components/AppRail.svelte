@@ -26,6 +26,7 @@
     user: string;
     targetSpace: string;
     drawerMode: boolean;
+    onSelectFiles: () => void;
     onSelectAllItems: () => void;
     onSelectFeed: () => void;
     onSelectFeedSource: (sourceId: string) => void;
@@ -54,6 +55,7 @@
     user,
     targetSpace,
     drawerMode,
+    onSelectFiles,
     onSelectAllItems,
     onSelectFeed,
     onSelectFeedSource,
@@ -131,7 +133,17 @@
     </div>
   </div>
 
-  <nav class="rail-nav-scroll" aria-label="Spaces and connectors">
+  <nav class="rail-nav-scroll" aria-label="Library, spaces and connectors">
+    <div class="rail-group">
+      <button type="button" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'items' && !selectedSpace} onclick={onSelectAllItems}>
+        <span class="rail-nav-left"><Icon name="file-text" size="sm" /><span class="rail-nav-label">All documents</span></span>
+      </button>
+      {#if overview?.can_access_vault !== false}
+        <button type="button" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'files'} aria-current={activeTab === 'files' ? 'page' : undefined} onclick={onSelectFiles}>
+          <span class="rail-nav-left"><Icon name="paperclip" size="sm" /><span class="rail-nav-label">Files</span></span>
+        </button>
+      {/if}
+    </div>
     {#if overview && overview.spaces.length > 0}
       <div class="rail-group">
         <div class="rail-group-label">Spaces</div>

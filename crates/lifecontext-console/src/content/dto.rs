@@ -386,6 +386,30 @@ pub struct ContentFileView {
     pub created_at: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct FilesQuery {
+    pub q: Option<String>,
+    pub kind: Option<String>,
+    pub space: Option<String>,
+    pub before: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FileListEntry {
+    #[serde(flatten)]
+    pub file: ContentFileView,
+    pub item_id: Uuid,
+    pub title: String,
+    pub space: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FilesResponse {
+    pub files: Vec<FileListEntry>,
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ContentFileTextResponse {
     pub id: Uuid,

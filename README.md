@@ -1,6 +1,6 @@
 # lifecontext
 
-Keep documents and the notes that explain them on your own server. Search and share them from a browser or connect an AI assistant through [MCP](docs/agent-setup.md).
+Keep documents and the notes that explain them on your own server. Share a record with your family or team. Pick up where you left off in another [AI assistant](docs/agent-setup.md) using the same account and record permissions.
 
 ## Can it replace a cloud drive?
 
@@ -18,7 +18,7 @@ cd lifecontext
 docker compose -f examples/demo/compose.yaml up --build --wait
 ```
 
-Open the [local demo](http://127.0.0.1:8091), click **Sign in with Demo** and choose **Dad**. [Open the shared policy](examples/demo/README.md#try-a-shared-pdf), [try multilingual search](examples/demo/README.md#try-a-multilingual-search) or [reset the demo](examples/demo/README.md#stop-and-reset).
+Open the [local demo](http://127.0.0.1:8091), click **Sign in with Demo** and choose **Dad**. [Find the shared policy](examples/demo/README.md#try-a-shared-pdf), [upload a file](examples/demo/README.md#upload-and-retrieve-a-file), [try multilingual search](examples/demo/README.md#try-a-multilingual-search) or [reset the demo](examples/demo/README.md#stop-and-reset).
 
 [Install](docs/setup.md) | [Connect an AI assistant](docs/agent-setup.md)
 

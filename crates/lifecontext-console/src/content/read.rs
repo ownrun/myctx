@@ -6,6 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use lifecontext_core::error::AppError;
+use lifecontext_core::types::MAX_QUERY_CHARS;
 use lifecontext_files::upload::resolve_file_size;
 use lifecontext_store::items::{
     self as items_domain, BrowseItemsQuery, ExpiringItemsQuery, ExpiringSearchFilter,
@@ -13,8 +14,9 @@ use lifecontext_store::items::{
     load_item_links_by_dir, load_item_version_detail, load_items_vault_counts,
 };
 use lifecontext_store::{
-    MemberOrder, access_level_str, can_read_vault, compute_body_pagination, format_opt_ts,
-    format_ts, load_item_acl_rows, load_my_circles, load_whoami,
+    MemberOrder, RawFileRow, access_level_str, browse_files, can_read_vault,
+    compute_body_pagination, format_opt_ts, format_ts, load_item_acl_rows, load_my_circles,
+    load_whoami,
 };
 use sqlx::Row;
 use uuid::Uuid;
@@ -23,8 +25,9 @@ use super::dto::{
     CircleSummary, ContentFileView, ContentItemDetailResponse, ContentItemLinkTarget,
     ContentItemLinkView, ContentItemRelationsResponse, ContentItemSummary,
     ContentItemVersionsResponse, ContentItemsResponse, ContentOverviewResponse,
-    ContentVersionDetailResponse, ContentVersionSummary, ItemAccessSummary, ItemDetailQuery,
-    ItemsQuery, MAX_DETAIL_FILES, MAX_ITEM_LINKS_PER_DIR, MAX_ITEMS_OFFSET, MAX_PREDECESSOR_LIMIT,
+    ContentVersionDetailResponse, ContentVersionSummary, DEFAULT_ITEMS_LIMIT, FileListEntry,
+    FilesQuery, FilesResponse, ItemAccessSummary, ItemDetailQuery, ItemsQuery, MAX_DETAIL_FILES,
+    MAX_ITEM_LINKS_PER_DIR, MAX_ITEMS_LIMIT, MAX_ITEMS_OFFSET, MAX_PREDECESSOR_LIMIT,
     MAX_REFERENCE_LIMIT, MAX_RELATED_ITEMS, MAX_SEARCH_SQL_LIMIT, MAX_SHARED_TAGS_CANDIDATES,
     MAX_VERSIONS_LIST_LIMIT, OVERVIEW_EXPIRING_DAYS, OVERVIEW_TAGS_LIMIT, OriginFilter,
     OverviewQuery, RELATED_TAGS_LIMIT, RELATED_TAGS_SLICE_LIMIT, RelatedItemView, SpaceSummary,
@@ -565,6 +568,103 @@ pub async fn get_api_content_items(
     Ok(api_json(StatusCode::OK, &resp))
 }
 
+fn file_view(f: RawFileRow, size_bytes: Option<u64>) -> ContentFileView {
+    let (downloadable, _, public_uri) = classify_file_for_ui(f.has_data, f.external_uri.as_deref());
+    let preview_kind = classify_preview_kind(downloadable, &f.mime_type);
+    ContentFileView {
+        id: f.id,
+        filename: f.filename,
+        description: f.description,
+        mime_type: f.mime_type,
+        external_uri: public_uri,
+        size_bytes,
+        downloadable,
+        preview_kind,
+        created_at: format_ts(f.created_at),
+    }
+}
+
+pub async fn get_api_content_files(
+    State(state): State<Arc<SourcesState>>,
+    query: Result<Query<FilesQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let query = parse_query(query)?;
+    let limit = query.limit.unwrap_or(DEFAULT_ITEMS_LIMIT);
+    if !(1..=MAX_ITEMS_LIMIT).contains(&limit) {
+        return Err(bad_request("Invalid file page size."));
+    }
+    if !matches!(
+        query.kind.as_deref(),
+        None | Some("pdf" | "image" | "text" | "other")
+    ) {
+        return Err(bad_request("Invalid file type filter."));
+    }
+    if query
+        .q
+        .as_ref()
+        .is_some_and(|q| q.chars().count() > MAX_QUERY_CHARS)
+    {
+        return Err(bad_request("File search is too long."));
+    }
+    let before = match query.before {
+        None => None,
+        Some(cursor) => Some(
+            cursor
+                .split_once(',')
+                .and_then(|(ts, id)| {
+                    Some((ts.parse::<DateTime<Utc>>().ok()?, id.parse::<Uuid>().ok()?))
+                })
+                .ok_or_else(|| bad_request("Invalid file cursor."))?,
+        ),
+    };
+    let tx_ctx = ui_ro_tx(&state, session.user_id);
+    let mut rows = state
+        .pools
+        .with_user_tx(&tx_ctx, move |tx| {
+            Box::pin(async move {
+                let q = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                browse_files(
+                    tx,
+                    q,
+                    query.kind.as_deref(),
+                    query.space.as_deref(),
+                    before,
+                    limit + 1,
+                )
+                .await
+            })
+        })
+        .await?;
+    let has_more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    // Keep subsecond precision even though the display timestamp is rounded.
+    let next_cursor = rows
+        .last()
+        .filter(|_| has_more)
+        .map(|(f, _, _)| format!("{},{}", f.created_at.to_rfc3339(), f.id));
+    let files = rows
+        .into_iter()
+        .map(|(f, title, space)| {
+            let size = f
+                .size_bytes
+                .or(f.external_size_bytes)
+                .and_then(|s| u64::try_from(s).ok());
+            FileListEntry {
+                item_id: f.item_id,
+                title,
+                space,
+                file: file_view(f, size),
+            }
+        })
+        .collect();
+    Ok(api_json(
+        StatusCode::OK,
+        &FilesResponse { files, next_cursor },
+    ))
+}
+
 // ============================================================================
 // 3. GET /sources/api/content/items/{id}?body_offset=0&max_body_chars=50000
 // ============================================================================
@@ -616,8 +716,6 @@ pub async fn get_api_content_item(
     // Resolve persisted sizes first (zero S3 calls); fall back to BlobStore::stat only for legacy rows.
     let mut files = Vec::with_capacity(raw.files.len());
     for f in raw.files {
-        let (downloadable, _, public_uri) =
-            classify_file_for_ui(f.has_data, f.external_uri.as_deref());
         let size_bytes = resolve_file_size(
             state.blobs.as_ref(),
             f.size_bytes,
@@ -625,18 +723,7 @@ pub async fn get_api_content_item(
             f.external_uri.as_deref(),
         )
         .await;
-        let preview_kind = classify_preview_kind(downloadable, &f.mime_type);
-        files.push(ContentFileView {
-            id: f.id,
-            filename: f.filename,
-            description: f.description,
-            mime_type: f.mime_type,
-            external_uri: public_uri,
-            size_bytes,
-            downloadable,
-            preview_kind,
-            created_at: format_ts(f.created_at),
-        });
+        files.push(file_view(f, size_bytes));
     }
 
     let returned_chars = raw.body.chars().count();

@@ -850,6 +850,7 @@ async fn verify_content_preview_api(
     let random_file_id = Uuid::now_v7();
     for path in [
         "/api/content/overview",
+        "/api/content/files",
         "/api/content/items",
         &format!("/api/content/items/{alice_private_email_id}"),
         &format!("/api/content/items/{alice_private_email_id}/versions"),
@@ -1276,6 +1277,47 @@ async fn verify_preview_overview_items_and_detail(
         .await?;
     assert_eq!(kid_detail["has_secret"], true);
     assert_eq!(json_arr(&kid_detail, "files")?.len(), 2);
+
+    // List through the same RLS boundary as item detail. Both PDFs have the
+    // same created_at, so paginating by timestamp alone would skip a row.
+    let filter = "/api/content/files?space=family&kind=pdf&q=Expiring%20DOSSIER&limit=1";
+    let first = kid.get_json(filter).await?;
+    let cursor = json_str(&first, "next_cursor")?;
+    let encoded: String = url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect();
+    let second = kid.get_json(&format!("{filter}&before={encoded}")).await?;
+    assert!(second["next_cursor"].is_null());
+    let mut ids = Vec::new();
+    for page in [&first, &second] {
+        let entries = json_arr(page, "files")?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["item_id"], fx.fam_item_id.to_string());
+        ids.push(json_uuid(&entries[0], "id")?);
+    }
+    assert!(ids.contains(&fx.inline_file_id) && ids.contains(&fx.paperless_file_id));
+    let private = "/api/content/files?q=PERMISSION.pdf";
+    let visible = alice.get_json(private).await?;
+    let entry = json_arr(&visible, "files")?
+        .iter()
+        .find(|f| f["id"] == alice_blob_file_id)
+        .context("missing private attachment")?;
+    assert_eq!(entry["downloadable"], true);
+    assert!(entry["external_uri"].is_null());
+    for viewer in [kid, bob] {
+        let page = viewer.get_json(private).await?;
+        assert!(
+            json_arr(&page, "files")?
+                .iter()
+                .all(|f| f["id"] != alice_blob_file_id)
+        );
+    }
+    for invalid in ["before=bad", "kind=unknown", "limit=0"] {
+        alice
+            .get_status(
+                &format!("/api/content/files?{invalid}"),
+                StatusCode::BAD_REQUEST,
+            )
+            .await?;
+    }
 
     // Uniform 404 across nonexistent UUID, Bob reading Alice's private item, and archived item
     let nonexistent_body: Value = alice

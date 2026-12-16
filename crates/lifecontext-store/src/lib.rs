@@ -466,6 +466,53 @@ fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> RawFileRow {
     }
 }
 
+/// Browse visible attachments without loading file bytes or contacting blob stores.
+/// The parent join also requires context read access. Both sides run under RLS.
+pub async fn browse_files(
+    tx: &mut Transaction<'_, Postgres>,
+    query: Option<&str>,
+    kind: Option<&str>,
+    space: Option<&str>,
+    before: Option<(DateTime<Utc>, Uuid)>,
+    limit: i64,
+) -> Result<Vec<(RawFileRow, String, String)>, AppError> {
+    if !can_read_vault(tx).await? {
+        return Ok(Vec::new());
+    }
+    let (created_at, id) = before.unzip();
+    let rows = sqlx::query(
+        "SELECT f.id, f.item_id, f.filename, f.description, f.mime_type, f.external_uri,
+                f.has_data, f.size_bytes::bigint AS size_bytes, f.external_size_bytes,
+                f.checksum, f.created_by, f.created_at, i.title, i.space
+         FROM vault.active_files f JOIN context.items i ON i.id = f.item_id
+         WHERE i.archived_at IS NULL
+           AND ($1::text IS NULL OR strpos(lower(f.filename), lower($1)) > 0
+                OR strpos(lower(f.description), lower($1)) > 0
+                OR strpos(lower(i.title), lower($1)) > 0)
+           AND ($2::text IS NULL OR $2 = CASE
+                WHEN lower(f.mime_type) = 'application/pdf' THEN 'pdf'
+                WHEN lower(f.mime_type) LIKE 'image/%' THEN 'image'
+                WHEN lower(f.mime_type) LIKE 'text/%' THEN 'text'
+                ELSE 'other' END)
+           AND ($3::text IS NULL OR i.space = $3)
+           AND ($4::timestamptz IS NULL OR (f.created_at, f.id) < ($4, $5::uuid))
+         ORDER BY f.created_at DESC, f.id DESC LIMIT $6",
+    )
+    .bind(query)
+    .bind(kind)
+    .bind(space)
+    .bind(created_at)
+    .bind(id)
+    .bind(limit)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    Ok(rows
+        .iter()
+        .map(|r| (map_raw_file_row(r), r.get("title"), r.get("space")))
+        .collect())
+}
+
 /// Load active file attachments for an item. Callers MUST confirm `can_access_vault` first.
 pub async fn load_item_files(
     tx: &mut Transaction<'_, Postgres>,

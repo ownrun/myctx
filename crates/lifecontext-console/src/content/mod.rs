@@ -16,8 +16,9 @@ pub use self::mutations::{
     put_api_content_item_secret,
 };
 pub use self::read::{
-    get_api_content_item, get_api_content_item_relations, get_api_content_item_version,
-    get_api_content_item_versions, get_api_content_items, get_api_content_overview,
+    get_api_content_files, get_api_content_item, get_api_content_item_relations,
+    get_api_content_item_version, get_api_content_item_versions, get_api_content_items,
+    get_api_content_overview,
 };
 pub use self::upload::{
     delete_api_content_item_file_multipart_abort, get_api_content_item_file_multipart_status,

@@ -6,15 +6,21 @@
 
 ## Try a shared PDF
 
-1. As **Dad**, search for `insurance` and open **Home insurance**. The note gives the renewal date.
-2. Open **Document actions and views > Attached files**. Preview [home-policy.pdf](home-policy.pdf) or choose **Download**. Check the date against the note.
-3. Open the [demo](http://127.0.0.1:8091) in a private window as **Lee**. Search for `insurance`. Lee is outside the household and cannot see the record or download the PDF.
+1. As **Dad**, open **Files** in the sidebar. Choose **PDFs** and search for `policy`. Preview [home-policy.pdf](home-policy.pdf) or choose **Download**. The file list searches filenames, descriptions and document titles.
+2. Click **Home insurance** under the filename and compare the renewal date in the note with the PDF.
+3. Open the [demo](http://127.0.0.1:8091) in a private window as **Lee**. Lee is outside the household and cannot find the record or download the PDF.
 
 Try searching for `1042` as Dad. It appears only inside the PDF, so the record search misses it. Include the details you want to find in the title or note.
 
+## Upload and retrieve a file
+
+Save a fictional sentence in a local file named `receipt.txt`. As **Dad**, choose **Files > Upload file**, select **Home insurance**, then choose **Attach file**. This adds a file to the existing record. Everyone with access to its attachments can read the new file.
+
+Sign in as **Mom** in another window. In **Files**, filter by **Text** and search for `receipt`. Preview the sentence and download a copy. Open the parent document to check **Document actions and views > Access**. External references without a stored copy show **Reference only**.
+
 ## Move one document from a drive
 
-On a [persistent installation](../../docs/setup.md), download a copy from your drive or export a cloud document as a PDF. Create a private record and use **Document actions and views > Attach file**. Check **Access** before sharing. Follow the [household example](../../docs/architecture.md#household-records-and-direct-shares) for joint ownership and renewals.
+On a [persistent installation](../../docs/setup.md), download a copy from your drive or export a cloud document as a PDF. Ask a [connected assistant](../../docs/agent-setup.md#4-try-it-in-two-chats) to create a record in your personal space. Attach the copy to that record using the steps above. Check **Access** before sharing. Follow the [household example](../../docs/architecture.md#household-records-and-direct-shares) for joint ownership and renewals.
 
 Verify the download from a recipient's account and check that an unrelated account cannot open it. Keep the source copy until you have tested a [backup and restore](../../docs/operations.md#back-up-the-instance). Record history tracks edits to the note. Keep any file versions you need separately.
 

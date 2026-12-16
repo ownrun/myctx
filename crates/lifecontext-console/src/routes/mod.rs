@@ -294,6 +294,7 @@ pub fn router(state: Arc<SourcesState>) -> Router {
             "/api/content/overview",
             get(content::get_api_content_overview),
         )
+        .route("/api/content/files", get(content::get_api_content_files))
         .route("/api/content/items", get(content::get_api_content_items))
         .route(
             "/api/content/items/bulk-archive",

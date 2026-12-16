@@ -70,6 +70,14 @@ Check that the note appears in your personal space in the web console.
 
 Check that the assistant searched lifecontext and cited the right note. Try the Russian alias in the console, then archive the test note. See [how aliases are saved](operations.md#add-multilingual-search-terms) and [when queries leave the server](operations.md#optional-semantic-search).
 
+## Work with an attachment
+
+If you know the filename, [browse Files in the console](../examples/demo/README.md#try-a-shared-pdf). An MCP client starts from the parent record. Try this with a fictional attachment you saved on your own installation.
+
+> Find my Home insurance record in lifecontext. List its attachments without opening them. Tell me the filename and size of the policy PDF.
+
+For a copy, ask the assistant for a download link. To add a file, ask for an upload link for that same record. Check the destination and its **Access** panel before uploading. Treat the link as private. See [how file links work](architecture.md#vault-access-and-attachments).
+
 ## Client permissions
 
 PostgreSQL enforces both [record permissions](architecture.md#how-access-works) and [OAuth scopes](architecture.md#oauth-scopes). Filtering a search by circle only narrows that search.

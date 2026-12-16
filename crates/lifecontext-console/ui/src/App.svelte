@@ -6,6 +6,7 @@
   import CirclesView from './components/CirclesView.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import ContentReader from './components/ContentReader.svelte';
+  import FilesView from './components/FilesView.svelte';
   import ContentTable from './components/ContentTable.svelte';
   import EmailFeed from './components/EmailFeed.svelte';
   import PaperlessEditor from './components/PaperlessEditor.svelte';
@@ -123,6 +124,8 @@
       : defaultPermalinkState();
   let applyingPopstate = false;
 
+  let fileFilters = $state({ q: '', kind: '', space: '' });
+  let fileSearch = $state<HTMLInputElement>();
   let activeTab = $state<ConsoleTab>('items');
   let settingsReturnPermalink = $state<PermalinkState | null>(null);
   let mobileSettingsRoot = $state(false);
@@ -309,9 +312,10 @@
   function currentPermalinkState(): PermalinkState {
     return {
       tab: activeTab,
-      space: contentSpace,
+      space: activeTab === 'files' ? fileFilters.space : contentSpace,
+      fileKind: fileFilters.kind,
       tags: contentTags,
-      q: activeTab === 'feed' ? feedQuery : contentQuery,
+      q: activeTab === 'files' ? fileFilters.q : activeTab === 'feed' ? feedQuery : contentQuery,
       origin: contentOrigin,
       src: contentSourcePrefix,
       expiring: contentExpiring,
@@ -402,6 +406,16 @@
       ]);
 
       activeTab = targetTab;
+      if (targetTab === 'files') {
+        drawerMode = null;
+        drawerSourceId = null;
+        feedLinkTarget = null;
+        traversalStack = [];
+        clearActiveItemState();
+        fileFilters = { q: st.q, kind: st.fileKind, space: st.space };
+        if (!contentOverview) void loadContentOverview('', []);
+        return;
+      }
       if (targetTab !== 'feed') {
         contentQuery = st.q;
       }
@@ -614,6 +628,7 @@
   );
 
   const mobileBarTitle = $derived.by(() => {
+    if (activeTab === 'files') return 'Files';
     if (isSettingsTab) return 'Settings';
     if (contentSpace) return contentSpace;
     if (contentExpiring) return 'Expiring soon';
@@ -659,6 +674,7 @@
     selectedCircleSlug = null;
     displayName = '';
     uploadCapabilities = null;
+    fileFilters = { q: '', kind: '', space: '' };
     overviewFetchSeq++;
     urgentExpiringSeq++;
     expandedSpaces = new Set();
@@ -2409,6 +2425,10 @@
 
     if (event.key === '/') {
       event.preventDefault();
+      if (activeTab === 'files') {
+        fileSearch?.focus();
+        return;
+      }
       if (activeTab === 'items' && activeItemId === null) {
         tableFilterFocusNonce += 1;
         return;
@@ -2672,7 +2692,25 @@
           <div class="flash-inset">{@render renderFlashBanner()}</div>
         {/if}
 
-        {#if activeTab === 'feed'}
+        {#if activeTab === 'files'}
+          <main class="canvas-pane" aria-label="Files">
+            <FilesView
+              {request}
+              {csrfToken}
+              {uploadCapabilities}
+              overview={contentOverview}
+              filters={fileFilters}
+              bind:searchInput={fileSearch}
+              onFilters={(next) => { fileFilters = next; syncUrl('replace'); }}
+              onOpenItem={handleOpenDocument}
+              onFlash={showFlash}
+              onUploaded={handleFileUploaded}
+              onLightboxChange={(open) => (lightboxOpen = open)}
+              showRailExpand={isDesktopRail && railCollapsed}
+              onExpandRail={() => (railCollapsed = false)}
+            />
+          </main>
+        {:else if activeTab === 'feed'}
           <main class="canvas-pane feed-canvas-pane" aria-label="Live email feed">
             <EmailFeed
               {sources}
@@ -3443,6 +3481,11 @@
     {targetSpace}
     {drawerMode}
     onSelectAllItems={handleRailAllItems}
+    onSelectFiles={() => {
+      mobileDrawerOpen = false;
+      applyPermalinkState({ ...defaultPermalinkState(), tab: 'files' });
+      syncUrl('push');
+    }}
     onSelectFeed={() => openEmailFeed()}
     onSelectFeedSource={(sourceId) => openEmailFeed({ sourceId })}
     onToggleFeedExpand={() => (feedExpanded = !feedExpanded)}

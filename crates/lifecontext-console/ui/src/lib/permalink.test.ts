@@ -27,6 +27,13 @@ describe('parsePermalink and buildPermalink', () => {
     assert.equal(buildPermalink(state), '/');
   });
 
+  it('keeps file filters on back navigation without leaking document filters', () => {
+    const state = { ...defaultPermalinkState(), tab: ConsoleTab.Files, space: 'home', q: 'policy', fileKind: 'pdf' };
+    const url = buildPermalink({ ...state, tags: ['ignored'], item: SAMPLE_UUID });
+    assert.deepEqual(parsePermalink(url.slice(1)), state);
+    assert.equal(parsePermalink('?tab=files&kind=unknown').fileKind, '');
+  });
+
   it('roundtrips items filters, sorting, and document history comparison', () => {
     const url = buildPermalink({
       ...defaultPermalinkState(),

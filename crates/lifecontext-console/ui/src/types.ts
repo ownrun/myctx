@@ -48,6 +48,7 @@ export type SettingsTab = (typeof SettingsTab)[keyof typeof SettingsTab];
 export const ConsoleTab = {
   Items: 'items',
   Feed: 'feed',
+  Files: 'files',
   ...SettingsTab,
 } as const;
 export type ConsoleTab = (typeof ConsoleTab)[keyof typeof ConsoleTab];
@@ -307,6 +308,17 @@ export interface ContentFile {
   downloadable: boolean;
   preview_kind?: AttachmentPreviewKind;
   created_at: string;
+}
+
+export interface FileListEntry extends ContentFile {
+  item_id: string;
+  title: string;
+  space: string;
+}
+
+export interface FilesResponse {
+  files: FileListEntry[];
+  next_cursor: string | null;
 }
 
 export interface ContentFileTextResponse {
