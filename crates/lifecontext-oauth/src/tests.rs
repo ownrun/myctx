@@ -139,26 +139,56 @@ fn pkce_s256_and_identity_id_roundtrip() {
 
 #[tokio::test]
 async fn prm_advertises_external_as_and_removed_broker_routes_404() -> anyhow::Result<()> {
-    let toml = r#"
+    for (suffix, valid) in [("", true), ("/", true), ("/wrong", false), ("//", false)] {
+        check_protected_resource_metadata(suffix, valid).await?;
+    }
+    Ok(())
+}
+
+async fn check_protected_resource_metadata(suffix: &str, valid: bool) -> anyhow::Result<()> {
+    let base = "http://localhost:8085/auth/v1";
+    let issuer = format!("{base}{suffix}");
+    let discovery = serde_json::json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{base}/authorize"),
+        "token_endpoint": format!("{base}/token"),
+        "jwks_uri": format!("{base}/certs")
+    });
+    let idp = Router::new().route(
+        "/auth/v1/.well-known/openid-configuration",
+        get(move || async move { Json(discovery) }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move { axum::serve(listener, idp).await });
+    let toml = format!(
+        r#"
 [server]
 public_base_url = "http://localhost:8090"
 
 [auth.provider]
 id = "rauthy"
-issuer = "http://localhost:8085/auth/v1"
+issuer = "{base}"
+internal_url = "http://{addr}"
 client_id = "lifecontext-console"
 
 [auth.external_as]
 provider = "rauthy"
 scopes_supported = ["openid", "context:read", "context:write", "vault:read", "vault:write", "offline_access"]
 required_scopes = ["context:read", "context:write"]
-"#;
-    let cfg = Arc::new(Config::from_toml_and_secrets(toml, minimal_secrets())?);
+"#
+    );
+    let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
     let state = Arc::new(OAuthState::with_test_users(
         cfg.clone(),
         lazy_pools()?,
         Vec::new(),
     )?);
+    // Prime discovery as the server does at startup. Both metadata URLs must work
+    // from the same validated document even if the provider goes offline.
+    let discovered = state.discover_oidc().await;
+    server.abort();
+    assert_eq!(discovered.is_ok(), valid);
     let app = router(state);
 
     // Initial 401 WWW-Authenticate requests required_scopes (NOT vault:*!).
@@ -175,6 +205,14 @@ required_scopes = ["context:read", "context:write"]
             .clone()
             .oneshot(Request::builder().uri(path).body(Body::empty())?)
             .await?;
+        if !valid {
+            assert_eq!(
+                resp.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "path={path}"
+            );
+            continue;
+        }
         assert_eq!(resp.status(), StatusCode::OK, "path={path}");
         assert_eq!(
             resp.headers()
@@ -185,10 +223,7 @@ required_scopes = ["context:read", "context:write"]
         let v: serde_json::Value =
             serde_json::from_slice(&to_bytes(resp.into_body(), 16_384).await?)?;
         assert_eq!(v["resource"], "http://localhost:8090/mcp");
-        assert_eq!(
-            v["authorization_servers"],
-            serde_json::json!(["http://localhost:8085/auth/v1"])
-        );
+        assert_eq!(v["authorization_servers"], serde_json::json!([issuer]));
         assert_eq!(
             v["scopes_supported"],
             serde_json::json!([

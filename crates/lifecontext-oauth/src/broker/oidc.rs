@@ -629,9 +629,9 @@ pub async fn discover_oidc_provider(
     }
     if let Some(last_attempt) = cache.last_refresh_attempt
         && last_attempt.elapsed() < DISCOVERY_REFRESH_COOLDOWN
-        && let Some(doc) = &cache.doc
     {
-        return Ok(doc.clone());
+        // Bound retries from public metadata requests even on a cold cache.
+        return cache.doc.clone().context("OIDC discovery retry pending");
     }
     cache.last_refresh_attempt = Some(Instant::now());
     let fetched = fetch_oidc_discovery(&state.http_client, &provider.config).await?;
@@ -1266,7 +1266,7 @@ async fn fetch_oidc_discovery(
     let doc: OidcDiscoveryDoc = read_bounded_json(resp, "OIDC discovery document").await?;
 
     let expected_issuer = provider.issuer_trimmed();
-    let discovered_issuer = doc.issuer.trim_end_matches('/');
+    let discovered_issuer = doc.issuer.strip_suffix('/').unwrap_or(&doc.issuer);
     if discovered_issuer != expected_issuer {
         bail!(
             "OIDC discovery issuer mismatch: expected {expected_issuer:?}, got {discovered_issuer:?}"

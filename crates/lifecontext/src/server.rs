@@ -481,6 +481,10 @@ mod tests {
     use crate::oauth::{OAuthState, www_authenticate_header};
 
     fn test_app() -> anyhow::Result<(Router, Arc<Config>)> {
+        test_app_with_provider("127.0.0.1:8085")
+    }
+
+    fn test_app_with_provider(addr: &str) -> anyhow::Result<(Router, Arc<Config>)> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -500,7 +504,7 @@ base = "bundled"
 id = "rauthy"
 display_name = "Rauthy"
 issuer = "https://id.ts.example.com/auth/v1"
-internal_url = "http://127.0.0.1:8085"
+internal_url = "http://{addr}"
 forward_public_host = true
 client_id = "lifecontext-console"
 registration = "group"
@@ -629,7 +633,20 @@ blob_dir = "{}"
 
     #[tokio::test]
     async fn healthz_readyz_proxy_guard_and_mcp_401_work() -> anyhow::Result<()> {
-        let (app, config) = test_app()?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let (app, config) = test_app_with_provider(&listener.local_addr()?.to_string())?;
+        let idp = Router::new().route(
+            "/auth/v1/.well-known/openid-configuration",
+            get(|| async {
+                Json(serde_json::json!({
+                    "issuer": "https://id.ts.example.com/auth/v1/",
+                    "authorization_endpoint": "https://id.ts.example.com/auth/v1/authorize",
+                    "token_endpoint": "https://id.ts.example.com/auth/v1/token",
+                    "jwks_uri": "https://id.ts.example.com/auth/v1/certs"
+                }))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, idp).await });
 
         // 1. /healthz -> 200 OK + x-request-id
         let resp = app
@@ -713,7 +730,7 @@ blob_dir = "{}"
             assert_eq!(v["resource"], "https://ctx.example.com/mcp");
             assert_eq!(
                 v["authorization_servers"],
-                serde_json::json!(["https://id.ts.example.com/auth/v1"])
+                serde_json::json!(["https://id.ts.example.com/auth/v1/"])
             );
             assert_eq!(
                 v["scopes_supported"],
@@ -727,6 +744,7 @@ blob_dir = "{}"
             );
         }
 
+        server.abort();
         let resp_wk_opt = app
             .oneshot(
                 Request::builder()

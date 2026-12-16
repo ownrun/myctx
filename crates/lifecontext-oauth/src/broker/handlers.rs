@@ -196,9 +196,19 @@ struct ProtectedResourceMetadata {
 
 async fn protected_resource_metadata(State(state): State<Arc<OAuthState>>) -> Response {
     let ext = &state.config.auth.external_as;
+    // RFC 8414 section 3.3 requires the exact issuer from discovery. The
+    // slash-trimmed identifier used for account lookups is not a wire value.
+    let Some(provider) = state.resolve_provider(ext.provider_id.as_str()) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(doc) = discover_oidc_provider(&state, &provider).await else {
+        let mut resp = StatusCode::SERVICE_UNAVAILABLE.into_response();
+        add_no_store_headers(&mut resp);
+        return resp;
+    };
     let body = ProtectedResourceMetadata {
         resource: state.config.server.mcp_resource_uri(),
-        authorization_servers: vec![ext.issuer.clone()],
+        authorization_servers: vec![doc.issuer],
         scopes_supported: ext.scopes_supported.clone(),
         bearer_methods_supported: vec!["header"],
         resource_name: "lifecontext",
