@@ -1,13 +1,20 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
   import AttachmentUploader from './AttachmentUploader.svelte';
+  import {
+    classifyFileFilter,
+    computeFilesStats,
+    formatFileTypeLabel,
+    isPreviewableFile,
+    middleTruncateFilename,
+    type FileFilterKind,
+  } from '../lib/fileDisplay';
   import { canShowAttachmentUploader } from '../lib/multipartUpload';
   import {
-    errorMessage,
     copyValue,
     formatBytes,
+    formatRelativePast,
     type ContentFile,
-    type ContentFileTextResponse,
     type MultipartCompleteResponse,
     type UploadCapabilities,
   } from '../types';
@@ -15,194 +22,386 @@
   interface Props {
     itemId: string;
     files: ContentFile[];
-    request: <T>(path: string) => Promise<T>;
+    onPreviewFile: (file: ContentFile) => void;
     onCopyError: () => void;
-    onLightboxChange?: (open: boolean) => void;
     canUpload?: boolean;
     canAccessVault?: boolean;
     csrfToken?: string;
     uploadCapabilities?: UploadCapabilities | null;
     onFileUploaded?: (result: MultipartCompleteResponse) => Promise<void> | void;
     onFlash?: (kind: 'ok' | 'err', text: string) => void;
+    onUploadBusyChange?: (busy: boolean, label: string | null) => void;
+    triggerUploadNonce?: number;
   }
 
   let {
     itemId,
     files,
-    request,
+    onPreviewFile,
     onCopyError,
-    onLightboxChange,
     canUpload = false,
     canAccessVault = false,
     csrfToken = '',
     uploadCapabilities = null,
     onFileUploaded,
     onFlash,
+    onUploadBusyChange,
+    triggerUploadNonce = 0,
   }: Props = $props();
 
   let copiedId = $state<string | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
-  let openPreviewIds = $state<Set<string>>(new Set());
-  let textPreviews = $state<Record<string, ContentFileTextResponse>>({});
-  let textLoadingIds = $state<Set<string>>(new Set());
-  let textErrors = $state<Record<string, string>>({});
-  let lightboxFile = $state<ContentFile | null>(null);
+  let filterKind = $state<FileFilterKind>('all');
+  let searchQuery = $state('');
+  let dragDepth = $state(0);
+  let uploadBusy = $state(false);
+  let uploaderRef = $state<{
+    openPicker: () => void;
+    selectDroppedFile: (file: File | null) => void;
+  } | null>(null);
   let lastItemId = '';
-  let fetchGeneration = 0;
+  let lastUploadNonce = 0;
 
   $effect(() => {
     if (itemId !== lastItemId) {
       lastItemId = itemId;
-      fetchGeneration++;
-      openPreviewIds = new Set();
-      textPreviews = {};
-      textLoadingIds = new Set();
-      textErrors = {};
-      if (lightboxFile !== null) {
-        lightboxFile = null;
-        onLightboxChange?.(false);
-      }
+      filterKind = 'all';
+      searchQuery = '';
+      dragDepth = 0;
     }
+  });
+
+  $effect(() => {
+    if (triggerUploadNonce > 0 && triggerUploadNonce !== lastUploadNonce) {
+      lastUploadNonce = triggerUploadNonce;
+      uploaderRef?.openPicker();
+    }
+  });
+
+  $effect(() => {
+    return () => {
+      if (copyTimer !== null) clearTimeout(copyTimer);
+    };
   });
 
   const showUploader = $derived(
     canShowAttachmentUploader(canUpload, canAccessVault, uploadCapabilities),
   );
 
-  const imageFiles = $derived(
-    files.filter((f) => f.downloadable && f.preview_kind === 'image'),
+  const stats = $derived(computeFilesStats(files));
+  const showFilterBar = $derived(files.length >= 6);
+
+  const maxUploadLabel = $derived(
+    uploadCapabilities && uploadCapabilities.max_blob_bytes > 0
+      ? formatBytes(uploadCapabilities.max_blob_bytes)
+      : '',
   );
-  const nonImageFiles = $derived(
-    files.filter((f) => !(f.downloadable && f.preview_kind === 'image')),
-  );
 
-  function openLightbox(file: ContentFile) {
-    lightboxFile = file;
-    onLightboxChange?.(true);
-  }
+  const filteredFiles = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return files.filter((file) => {
+      if (filterKind !== 'all' && classifyFileFilter(file) !== filterKind) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        file.filename.toLowerCase().includes(q) ||
+        (file.description?.toLowerCase().includes(q) ?? false) ||
+        file.mime_type.toLowerCase().includes(q)
+      );
+    });
+  });
 
-  function closeLightbox() {
-    if (lightboxFile !== null) {
-      lightboxFile = null;
-      onLightboxChange?.(false);
-    }
-  }
-
-  function handleWindowKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape' && lightboxFile !== null) {
-      event.preventDefault();
-      event.stopPropagation();
-      closeLightbox();
-    }
-  }
-
-  async function handleCopy(key: string, value: string) {
-    const ok = await copyValue(value);
+  async function handleCopyExternal(file: ContentFile) {
+    if (!file.external_uri) return;
+    const ok = await copyValue(file.external_uri);
     if (!ok) {
       onCopyError();
       return;
     }
     if (copyTimer !== null) clearTimeout(copyTimer);
-    copiedId = key;
+    copiedId = file.id;
     copyTimer = setTimeout(() => {
       copiedId = null;
       copyTimer = null;
     }, 1500);
   }
 
-  async function togglePreview(file: ContentFile) {
-    const next = new Set(openPreviewIds);
-    if (next.has(file.id)) {
-      next.delete(file.id);
-      openPreviewIds = next;
+  function handleRowPrimaryAction(file: ContentFile) {
+    if (isPreviewableFile(file)) {
+      onPreviewFile(file);
       return;
     }
-    next.add(file.id);
-    openPreviewIds = next;
-
-    if (file.preview_kind === 'text' && !textPreviews[file.id] && !textLoadingIds.has(file.id)) {
-      const gen = fetchGeneration;
-      const loadingNext = new Set(textLoadingIds);
-      loadingNext.add(file.id);
-      textLoadingIds = loadingNext;
-
-      const errNext = { ...textErrors };
-      delete errNext[file.id];
-      textErrors = errNext;
-
-      try {
-        const res = await request<ContentFileTextResponse>(
-          `/api/content/files/${encodeURIComponent(file.id)}/text`,
-        );
-        if (gen !== fetchGeneration) return;
-        textPreviews = { ...textPreviews, [file.id]: res };
-      } catch (err) {
-        if (gen !== fetchGeneration) return;
-        textErrors = {
-          ...textErrors,
-          [file.id]:
-            errorMessage(err, 'Unable to load text preview.'),
-        };
-      } finally {
-        if (gen === fetchGeneration) {
-          const doneNext = new Set(textLoadingIds);
-          doneNext.delete(file.id);
-          textLoadingIds = doneNext;
-        }
-      }
+    if (file.downloadable) {
+      const a = document.createElement('a');
+      a.href = `/api/content/files/${encodeURIComponent(file.id)}`;
+      a.download = file.filename;
+      a.click();
+      return;
     }
+    if (file.external_uri) {
+      void handleCopyExternal(file);
+    }
+  }
+
+  function handleDragEnter(event: DragEvent) {
+    if (!showUploader) return;
+    if (event.dataTransfer?.types.includes('Files')) {
+      event.preventDefault();
+      dragDepth += 1;
+    }
+  }
+
+  function handleDragOver(event: DragEvent) {
+    if (!showUploader) return;
+    if (event.dataTransfer?.types.includes('Files')) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+    }
+  }
+
+  function handleDragLeave(event: DragEvent) {
+    if (!showUploader) return;
+    if (event.dataTransfer?.types.includes('Files')) {
+      event.preventDefault();
+      dragDepth = Math.max(0, dragDepth - 1);
+    }
+  }
+
+  function handleDrop(event: DragEvent) {
+    if (!showUploader) return;
+    event.preventDefault();
+    dragDepth = 0;
+    const dropped = event.dataTransfer?.files?.[0] ?? null;
+    if (dropped) {
+      uploaderRef?.selectDroppedFile(dropped);
+    }
+  }
+
+  function fileIconName(file: ContentFile): 'image' | 'file-text' | 'link' | 'file' {
+    const kind = classifyFileFilter(file);
+    if (kind === 'image') return 'image';
+    if (kind === 'pdf' || file.preview_kind === 'text') return 'file-text';
+    if (file.external_uri && !file.downloadable) return 'link';
+    return 'file';
   }
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
-
-{#if files.length > 0 || showUploader}
-  <section class="section-block attachments-section">
-    <div class="section-head">
-      <h2>Attachments</h2>
+<section
+  class="files-view {dragDepth > 0 ? 'files-view-dragging' : ''}"
+  aria-label="Attached files"
+  ondragenter={handleDragEnter}
+  ondragover={handleDragOver}
+  ondragleave={handleDragLeave}
+  ondrop={handleDrop}
+>
+  <div class="files-view-head">
+    <div class="files-view-title-group">
+      <h2>Attached files</h2>
+      {#if stats.total > 0}
+        <span class="files-view-count tabular">
+          {stats.total}{stats.totalSizeLabel ? ` \u00B7 ${stats.totalSizeLabel}` : ''}
+        </span>
+      {/if}
     </div>
 
     {#if showUploader && uploadCapabilities}
-      <AttachmentUploader
-        {itemId}
-        {csrfToken}
-        uploads={uploadCapabilities}
-        onUploaded={async (res) => {
-          if (onFileUploaded) await onFileUploaded(res);
-        }}
-        onFlash={(kind, text) => {
-          onFlash?.(kind, text);
-        }}
-      />
+      <button
+        type="button"
+        class="btn btn-primary btn-sm"
+        disabled={uploadBusy}
+        onclick={() => uploaderRef?.openPicker()}
+      >
+        <Icon name="upload" size="sm" />
+        <span>Upload file</span>
+      </button>
     {/if}
+  </div>
 
-    {#if imageFiles.length > 0}
-      <div class="image-gallery">
-        {#each imageFiles as file (file.id)}
-          {@const sizeLabel = formatBytes(file.size_bytes)}
-          <div class="image-thumb-card">
-            <button
-              type="button"
-              class="image-thumb-trigger"
-              onclick={() => openLightbox(file)}
-              aria-label="Preview {file.filename}"
+  {#if showUploader && uploadCapabilities}
+    <AttachmentUploader
+      bind:this={uploaderRef}
+      {itemId}
+      {csrfToken}
+      uploads={uploadCapabilities}
+      hideButton={true}
+      onUploaded={async (res) => {
+        if (onFileUploaded) await onFileUploaded(res);
+      }}
+      onFlash={(kind, text) => {
+        onFlash?.(kind, text);
+      }}
+      onBusyChange={(busy, label) => {
+        uploadBusy = busy;
+        onUploadBusyChange?.(busy, label);
+      }}
+    />
+  {/if}
+
+  {#if dragDepth > 0 && showUploader}
+    <div class="files-drop-overlay" aria-live="polite">
+      <Icon name="upload" size="md" />
+      <span>Drop file to encrypt and attach to this document</span>
+      {#if maxUploadLabel}
+        <span class="hint tabular">Up to {maxUploadLabel} per file</span>
+      {/if}
+    </div>
+  {/if}
+
+  {#if showFilterBar}
+    <div class="files-toolbar">
+      <div class="files-filter-pills" role="group" aria-label="Filter by file type">
+        <button
+          type="button"
+          class="files-fpill {filterKind === 'all' ? 'files-fpill-active' : ''}"
+          onclick={() => (filterKind = 'all')}
+        >
+          <span>All</span>
+          <span class="files-fpill-n tabular">{stats.total}</span>
+        </button>
+        {#if stats.pdf > 0}
+          <button
+            type="button"
+            class="files-fpill {filterKind === 'pdf' ? 'files-fpill-active' : ''}"
+            onclick={() => (filterKind = 'pdf')}
+          >
+            <span>PDFs</span>
+            <span class="files-fpill-n tabular">{stats.pdf}</span>
+          </button>
+        {/if}
+        {#if stats.image > 0}
+          <button
+            type="button"
+            class="files-fpill {filterKind === 'image' ? 'files-fpill-active' : ''}"
+            onclick={() => (filterKind = 'image')}
+          >
+            <span>Images</span>
+            <span class="files-fpill-n tabular">{stats.image}</span>
+          </button>
+        {/if}
+        {#if stats.other > 0}
+          <button
+            type="button"
+            class="files-fpill {filterKind === 'other' ? 'files-fpill-active' : ''}"
+            onclick={() => (filterKind = 'other')}
+          >
+            <span>Other</span>
+            <span class="files-fpill-n tabular">{stats.other}</span>
+          </button>
+        {/if}
+      </div>
+
+      <div class="files-search-wrap">
+        <span class="files-search-icon" aria-hidden="true">
+          <Icon name="search" size="sm" />
+        </span>
+        <input
+          type="search"
+          class="files-search-input"
+          data-inline-filter="true"
+          bind:value={searchQuery}
+          placeholder="Filter filenames..."
+          aria-label="Filter attached files by filename"
+        />
+      </div>
+    </div>
+  {/if}
+
+  {#if files.length === 0}
+    <div class="files-empty-drop">
+      <Icon name="paperclip" size="md" />
+      <p class="files-empty-title">No attached files yet</p>
+      {#if showUploader}
+        <p class="files-empty-sub">
+          Drop a file here or choose one to encrypt and attach{maxUploadLabel
+            ? ` (up to ${maxUploadLabel})`
+            : ''}.
+        </p>
+        <button
+          type="button"
+          class="btn btn-sm"
+          disabled={uploadBusy}
+          onclick={() => uploaderRef?.openPicker()}
+        >
+          <Icon name="upload" size="sm" />
+          <span>Choose file</span>
+        </button>
+      {:else}
+        <p class="files-empty-sub">This document has no attached files.</p>
+      {/if}
+    </div>
+  {:else if filteredFiles.length === 0}
+    <div class="flush-empty">
+      No files match the current filter.
+      <button
+        type="button"
+        class="inline-link"
+        onclick={() => {
+          filterKind = 'all';
+          searchQuery = '';
+        }}
+      >
+        Reset filter
+      </button>
+    </div>
+  {:else}
+    <div class="files-table">
+      <div class="files-thead" aria-hidden="true">
+        <span>Filename</span>
+        <span>Added</span>
+        <span class="files-col-right">Size</span>
+        <span class="files-col-right">Actions</span>
+      </div>
+
+      {#each filteredFiles as file (file.id)}
+        {@const previewable = isPreviewableFile(file)}
+        {@const sizeLabel = formatBytes(file.size_bytes)}
+        {@const typeLabel = formatFileTypeLabel(file)}
+        <div class="files-row">
+          <button
+            type="button"
+            class="files-row-trigger"
+            title={file.filename}
+            onclick={() => handleRowPrimaryAction(file)}
+          >
+            <span
+              class="files-row-icon {classifyFileFilter(file) === 'image'
+                ? 'files-row-icon-img'
+                : ''}"
+              aria-hidden="true"
             >
-              <img
-                class="image-thumb-img"
-                src="/api/content/files/{encodeURIComponent(file.id)}?inline=1"
-                alt={file.description || file.filename}
-                loading="lazy"
-              />
-            </button>
-            <div class="image-thumb-foot">
-              <div class="image-thumb-meta">
-                <span class="image-thumb-name mono-wrap" title={file.filename}>
-                  {file.filename}
-                </span>
-                {#if sizeLabel}
-                  <span class="image-thumb-size tabular">{sizeLabel}</span>
-                {/if}
-              </div>
+              <Icon name={fileIconName(file)} size="sm" />
+            </span>
+            <span class="files-row-copy">
+              <span class="files-row-name">{middleTruncateFilename(file.filename, 46)}</span>
+              {#if file.description}
+                <span class="files-row-desc">{file.description}</span>
+              {:else if file.external_uri && !file.downloadable}
+                <span class="files-row-desc mono-wrap">{file.external_uri}</span>
+              {/if}
+            </span>
+          </button>
+
+          <span class="files-row-added tabular" title={file.created_at}>
+            {formatRelativePast(file.created_at)}
+          </span>
+
+          <span class="files-row-size tabular">
+            {sizeLabel || typeLabel}
+          </span>
+
+          <div class="files-row-actions">
+            {#if previewable}
+              <button
+                type="button"
+                class="btn btn-sm files-action-btn"
+                onclick={() => onPreviewFile(file)}
+              >
+                Preview
+              </button>
+            {/if}
+
+            {#if file.downloadable}
               <a
                 class="icon-btn"
                 href="/api/content/files/{encodeURIComponent(file.id)}"
@@ -212,184 +411,19 @@
               >
                 <Icon name="download" size="sm" />
               </a>
-            </div>
-          </div>
-        {/each}
-      </div>
-    {/if}
-
-    {#if nonImageFiles.length > 0}
-      <div class="flush-list">
-        {#each nonImageFiles as file (file.id)}
-          {@const sizeLabel = formatBytes(file.size_bytes)}
-          {@const canInlinePreview =
-            file.downloadable &&
-            (file.preview_kind === 'pdf' || file.preview_kind === 'text')}
-          {@const isOpen = openPreviewIds.has(file.id)}
-          {@const textData = textPreviews[file.id] ?? null}
-          {@const textBusy = textLoadingIds.has(file.id)}
-          {@const textErr = textErrors[file.id] ?? null}
-          <div class="attachment-block flush-attachment-block">
-            <div class="flush-row attachment-row">
-              <div class="row-main">
-                <span class="row-title mono-wrap">{file.filename}</span>
-                <span class="row-sub tabular">
-                  {file.mime_type}{sizeLabel ? ` \u00B7 ${sizeLabel}` : ''}
-                  {#if file.description}
-                    &middot; {file.description}
-                  {/if}
-                </span>
-              </div>
-
-              <div class="attachment-end">
-                {#if canInlinePreview}
-                  <button
-                    type="button"
-                    class="btn attachment-download {isOpen ? 'btn-active-subtle' : ''}"
-                    aria-expanded={isOpen}
-                    onclick={() => togglePreview(file)}
-                  >
-                    <Icon name="file-text" size="sm" />
-                    <span>{isOpen ? 'Hide preview' : 'Preview'}</span>
-                  </button>
-                {/if}
-
-                {#if file.downloadable}
-                  <a
-                    class="btn attachment-download"
-                    href="/api/content/files/{encodeURIComponent(file.id)}"
-                    download={file.filename}
-                  >
-                    <Icon name="download" size="sm" />
-                    <span>Download</span>
-                  </a>
-                {:else if file.external_uri}
-                  <code class="key-chip" title={file.external_uri}>
-                    {file.external_uri}
-                  </code>
-                  <button
-                    type="button"
-                    class="btn btn-sm {copiedId === file.id ? 'btn-active-subtle' : ''}"
-                    onclick={() =>
-                      handleCopy(file.id, file.external_uri ?? '')}
-                  >
-                    <Icon
-                      name={copiedId === file.id ? 'check' : 'copy'}
-                      size="sm"
-                    />
-                    <span>{copiedId === file.id ? 'Copied' : 'Copy'}</span>
-                  </button>
-                {/if}
-              </div>
-            </div>
-
-            {#if isOpen && file.preview_kind === 'pdf'}
-              <div class="attachment-preview-panel">
-                <div class="attachment-preview-bar">
-                  <span class="micro-label">PDF Preview</span>
-                  <a
-                    class="inline-action-link"
-                    href="/api/content/files/{encodeURIComponent(file.id)}?inline=1"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <Icon name="external" size="sm" />
-                    <span>Open in new tab</span>
-                  </a>
-                </div>
-                <iframe
-                  class="pdf-preview-frame"
-                  title={file.filename}
-                  src="/api/content/files/{encodeURIComponent(file.id)}?inline=1"
-                ></iframe>
-              </div>
-            {:else if isOpen && file.preview_kind === 'text'}
-              <div class="attachment-preview-panel">
-                {#if textBusy}
-                  <div class="preview-status">Loading text preview...</div>
-                {:else if textErr}
-                  <div class="preview-status preview-status-err">{textErr}</div>
-                {:else if textData}
-                  <div class="attachment-preview-bar">
-                    <span class="micro-label tabular">
-                      {textData.mime_type} &middot; {formatBytes(textData.total_bytes)}
-                    </span>
-                    <button
-                      type="button"
-                      class="md-code-copy {copiedId === `txt:${file.id}` ? 'md-code-copy-done' : ''}"
-                      onclick={() => handleCopy(`txt:${file.id}`, textData.text)}
-                    >
-                      <Icon
-                        name={copiedId === `txt:${file.id}` ? 'check' : 'copy'}
-                        size="sm"
-                      />
-                      <span>{copiedId === `txt:${file.id}` ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  </div>
-                  <pre class="text-preview-pre"><code>{textData.text}</code></pre>
-                  {#if textData.truncated}
-                    <div class="preview-truncated-note tabular">
-                      Showing first 64 KB of {formatBytes(textData.total_bytes)}. Download the file for complete contents.
-                    </div>
-                  {/if}
-                {/if}
-              </div>
+            {:else if file.external_uri}
+              <button
+                type="button"
+                class="btn btn-sm {copiedId === file.id ? 'btn-active-subtle' : ''}"
+                onclick={() => void handleCopyExternal(file)}
+              >
+                <Icon name={copiedId === file.id ? 'check' : 'copy'} size="sm" />
+                <span>{copiedId === file.id ? 'Copied' : 'Copy'}</span>
+              </button>
             {/if}
           </div>
-        {/each}
-      </div>
-    {/if}
-  </section>
-{/if}
-
-{#if lightboxFile}
-  <div class="modal-layer lightbox-layer">
-    <button
-      type="button"
-      class="scrim"
-      tabindex="-1"
-      aria-label="Close image preview"
-      onclick={closeLightbox}
-    ></button>
-    <div
-      class="lightbox-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-label={lightboxFile.filename}
-    >
-      <div class="lightbox-head">
-        <div class="lightbox-title-group">
-          <span class="lightbox-title mono-wrap">{lightboxFile.filename}</span>
-          <span class="lightbox-sub tabular">
-            {lightboxFile.mime_type}{lightboxFile.size_bytes ? ` \u00B7 ${formatBytes(lightboxFile.size_bytes)}` : ''}
-          </span>
         </div>
-        <div class="lightbox-actions">
-          <a
-            class="btn attachment-download"
-            href="/api/content/files/{encodeURIComponent(lightboxFile.id)}"
-            download={lightboxFile.filename}
-          >
-            <Icon name="download" size="sm" />
-            <span>Download</span>
-          </a>
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label="Close preview"
-            onclick={closeLightbox}
-          >
-            <Icon name="close" size="sm" />
-          </button>
-        </div>
-      </div>
-      <div class="lightbox-body">
-        <img
-          class="lightbox-img"
-          src="/api/content/files/{encodeURIComponent(lightboxFile.id)}?inline=1"
-          alt={lightboxFile.description || lightboxFile.filename}
-        />
-      </div>
+      {/each}
     </div>
-  </div>
-{/if}
+  {/if}
+</section>

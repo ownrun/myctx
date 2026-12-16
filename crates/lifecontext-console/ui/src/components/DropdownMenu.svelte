@@ -10,6 +10,7 @@
     icon?: IconName;
     checked?: boolean;
     disabled?: boolean;
+    danger?: boolean;
   }
 
   interface Props {
@@ -18,6 +19,7 @@
     options: DropdownOption[];
     id?: string;
     icon?: IconName;
+    iconOnly?: boolean;
     align?: 'left' | 'right';
     variant?: 'ghost' | 'secondary' | 'select';
     size?: 'sm' | 'md';
@@ -38,6 +40,7 @@
     options,
     id,
     icon,
+    iconOnly = false,
     align = 'right',
     variant = 'ghost',
     size = 'sm',
@@ -197,7 +200,7 @@
       role={variant === 'select' ? 'option' : 'menuitem'}
       aria-selected={variant === 'select' ? Boolean(opt.checked) : undefined}
       disabled={opt.disabled}
-      class="menu-item {isSheet ? 'menu-sheet-item' : ''} {opt.checked ? 'menu-item-checked' : ''} {focusIdx === i ? 'menu-item-focused' : ''}"
+      class="menu-item {isSheet ? 'menu-sheet-item' : ''} {opt.checked ? 'menu-item-checked' : ''} {opt.danger ? 'menu-item-danger' : ''} {focusIdx === i ? 'menu-item-focused' : ''}"
       onclick={() => handleSelect(opt)}
       onmouseenter={isSheet ? undefined : () => (focusIdx = i)}
     >
@@ -239,7 +242,9 @@
       ? 'menu-trigger-full'
       : ''} {placeholder ? 'menu-trigger-placeholder' : ''} {compact
       ? 'menu-trigger-compact'
-      : ''} {open || active ? 'menu-trigger-open' : ''}"
+      : ''} {iconOnly ? 'menu-trigger-icon-only' : ''} {open || active
+      ? 'menu-trigger-open'
+      : ''}"
     aria-label={ariaLabel}
     aria-haspopup={variant === 'select' ? 'listbox' : 'menu'}
     aria-expanded={open}
@@ -252,9 +257,13 @@
       {#if icon}
         <Icon name={icon} size="sm" />
       {/if}
-      <span class="menu-trigger-label">{label}</span>
+      {#if !iconOnly}
+        <span class="menu-trigger-label">{label}</span>
+      {/if}
     </span>
-    <span class="menu-caret"><Icon name="chevron-down" size="sm" /></span>
+    {#if !iconOnly}
+      <span class="menu-caret"><Icon name="chevron-down" size="sm" /></span>
+    {/if}
   </button>
 
   {#if open}

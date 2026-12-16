@@ -158,6 +158,15 @@ describe('parsePermalink and buildPermalink', () => {
     assert.equal(legacyLinks.view, ReaderSubTab.Relations);
     assert.equal(legacyLinks.mode, 'focus');
 
+    const filesUrl = buildPermalink({
+      ...defaultPermalinkState(),
+      tab: ConsoleTab.Items,
+      item: SAMPLE_UUID,
+      view: ReaderSubTab.Files,
+    });
+    assert.equal(filesUrl, `/?item=${SAMPLE_UUID}&view=files`);
+    assert.equal(parsePermalink(filesUrl.slice(1)).view, ReaderSubTab.Files);
+
     const invalid = parsePermalink(
       '?tab=nonexistent&sort=bogus&origin=sms&status=deleted&view=admin&hmode=raw' +
         '&audit=unknown&item=not-a-uuid&v=0&cmp=999999&src=xyz&circle=BAD!' +

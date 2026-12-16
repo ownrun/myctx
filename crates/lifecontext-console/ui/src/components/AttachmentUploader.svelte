@@ -22,8 +22,10 @@
     csrfToken: string;
     uploads: UploadCapabilities;
     replaceFileId?: string | null;
+    hideButton?: boolean;
     onUploaded: (result: MultipartCompleteResponse) => Promise<void> | void;
     onFlash: (kind: 'ok' | 'err', text: string) => void;
+    onBusyChange?: (busy: boolean, label: string | null) => void;
   }
 
   let {
@@ -31,8 +33,10 @@
     csrfToken,
     uploads,
     replaceFileId = null,
+    hideButton = false,
     onUploaded,
     onFlash,
+    onBusyChange,
   }: Props = $props();
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
@@ -75,8 +79,25 @@
       upload.phase === 'completing',
   );
 
-  function openPicker() {
+  $effect(() => {
+    if (!onBusyChange) return;
+    if (!isBusy) {
+      onBusyChange(false, null);
+    } else if (progress) {
+      onBusyChange(true, `${progress.percent}%`);
+    } else {
+      onBusyChange(true, 'Uploading...');
+    }
+  });
+
+  export function openPicker() {
+    if (isBusy) return;
     fileInputEl?.click();
+  }
+
+  export function selectDroppedFile(file: File | null) {
+    if (isBusy || !file) return;
+    controller.selectFile(file);
   }
 
   function handleFileSelected(event: Event) {
@@ -87,7 +108,7 @@
   }
 </script>
 
-<div class="upload-toolbar">
+<div class="upload-toolbar {hideButton ? 'upload-toolbar-hidden' : ''}">
   <input
     bind:this={fileInputEl}
     class="sr-only"
@@ -96,15 +117,17 @@
     disabled={isBusy}
     aria-label="Choose file to attach"
   />
-  <button
-    type="button"
-    class="btn btn-sm"
-    disabled={isBusy}
-    onclick={openPicker}
-  >
-    <Icon name="paperclip" size="sm" />
-    <span>Attach file</span>
-  </button>
+  {#if !hideButton}
+    <button
+      type="button"
+      class="btn btn-sm"
+      disabled={isBusy}
+      onclick={openPicker}
+    >
+      <Icon name="paperclip" size="sm" />
+      <span>Attach file</span>
+    </button>
+  {/if}
 </div>
 
 {#if !isSingleShot && upload.phase === 'idle' && upload.savedSessions.length > 0}

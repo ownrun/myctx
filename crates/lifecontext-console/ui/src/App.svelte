@@ -158,6 +158,7 @@
   let relationsReloadNonce = $state(0);
   let tableFilterFocusNonce = $state(0);
   let feedFilterFocusNonce = $state(0);
+  let inspectorToggleNonce = $state(0);
 
   // Sidebar expandable Spaces tree state
   let expandedSpaces = $state<Set<string>>(new Set());
@@ -2429,6 +2430,11 @@
     }
 
     if (activeTab === 'items' && activeItemId !== null) {
+      if (event.key === ']') {
+        event.preventDefault();
+        inspectorToggleNonce += 1;
+        return;
+      }
       if (event.key === '1') {
         event.preventDefault();
         handleReaderSubTabChange('read');
@@ -2442,6 +2448,11 @@
       if (event.key === '3') {
         event.preventDefault();
         handleReaderSubTabChange('relations');
+        return;
+      }
+      if (event.key === '4') {
+        event.preventDefault();
+        handleReaderSubTabChange('files');
         return;
       }
     }
@@ -2707,6 +2718,8 @@
                 {isDesktopRail}
                 {showTocRailViewport}
                 showRailExpand={isDesktopRail && railCollapsed}
+                mobileNavOpen={mobileDrawerOpen}
+                {inspectorToggleNonce}
                 {traversalStack}
                 subTab={readerSubTab}
                 {historyMode}

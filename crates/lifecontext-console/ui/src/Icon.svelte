@@ -35,6 +35,12 @@
     | 'file-text'
     | 'image'
     | 'sidebar'
+    | 'sidebar-right'
+    | 'more'
+    | 'eye'
+    | 'eye-off'
+    | 'upload'
+    | 'file'
     | 'menu'
     | 'layers'
     | 'user'
@@ -68,6 +74,11 @@
     'file-text': 1.5,
     image: 1.5,
     sidebar: 1.5,
+    'sidebar-right': 1.5,
+    eye: 1.5,
+    'eye-off': 1.5,
+    upload: 1.5,
+    file: 1.5,
     layers: 1.5,
     user: 1.5,
     shield: 1.5,
@@ -183,6 +194,25 @@
   {:else if name === 'sidebar'}
     <rect x="2" y="2.75" width="12" height="10.5" rx="1.5"></rect>
     <path d="M5.75 2.75v10.5"></path>
+  {:else if name === 'sidebar-right'}
+    <rect x="2" y="2.75" width="12" height="10.5" rx="1.5"></rect>
+    <path d="M10.25 2.75v10.5"></path>
+  {:else if name === 'more'}
+    <circle cx="3.75" cy="8" r="1" fill="currentColor" stroke="none"></circle>
+    <circle cx="8" cy="8" r="1" fill="currentColor" stroke="none"></circle>
+    <circle cx="12.25" cy="8" r="1" fill="currentColor" stroke="none"></circle>
+  {:else if name === 'eye'}
+    <path d="M1.75 8s2.25-4 6.25-4 6.25 4 6.25 4-2.25 4-6.25 4-6.25-4-6.25-4z"></path>
+    <circle cx="8" cy="8" r="1.75"></circle>
+  {:else if name === 'eye-off'}
+    <path d="M2.25 2.25 13.75 13.75"></path>
+    <path d="M6.7 4.2A6.4 6.4 0 0 1 8 4c4 0 6.25 4 6.25 4a11.3 11.3 0 0 1-2.2 2.65"></path>
+    <path d="M9.75 11.75A6.5 6.5 0 0 1 8 12c-4 0-6.25-4-6.25-4a11.4 11.4 0 0 1 2.7-2.95"></path>
+  {:else if name === 'upload'}
+    <path d="M8 10.5V2.75M5 5.75 8 2.75l3 3M2.75 12.75h10.5"></path>
+  {:else if name === 'file'}
+    <path d="M4 2.25h5.25L12.75 5.75v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1z"></path>
+    <path d="M9 2.25v3.5h3.5"></path>
   {:else if name === 'menu'}
     <path d="M2.5 4.25h11M2.5 8h11M2.5 11.75h11"></path>
   {:else if name === 'layers'}

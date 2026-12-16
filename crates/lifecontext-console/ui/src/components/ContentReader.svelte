@@ -3,31 +3,40 @@
   import Icon from '../Icon.svelte';
   import AccessPanel from './AccessPanel.svelte';
   import AttachmentPreviews from './AttachmentPreviews.svelte';
-  import { canShowAttachmentUploader } from '../lib/multipartUpload';
   import ContentHistory from './ContentHistory.svelte';
   import ContentRelations from './ContentRelations.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
+  import FilePreviewModal from './FilePreviewModal.svelte';
   import MarkdownBody from './MarkdownBody.svelte';
   import SecretPanel from './SecretPanel.svelte';
   import { extractEmailEnvelope, formatEmailDate } from '../lib/email';
+  import {
+    classifyFileFilter,
+    isPreviewableFile,
+    middleTruncateFilename,
+  } from '../lib/fileDisplay';
   import {
     buildHeadingAncestors,
     collectCollapsibleSectionIds,
     groupBlocksIntoSections,
     parseMarkdown,
   } from '../lib/markdown';
+  import { canShowAttachmentUploader } from '../lib/multipartUpload';
   import {
     copyValue,
     errorMessage,
     extractSecretEntries,
     extractSourcePrefix,
+    formatBytes,
     formatExpirationCue,
+    formatRelationLabel,
     formatRelativePast,
     formatShortDate,
     isEmailItem,
     resolveItemSource,
     type CircleView,
     type ConfirmModalState,
+    type ContentFile,
     type ContentItemDetail,
     type ContentRelationsResponse,
     type HistoryViewMode,
@@ -42,6 +51,11 @@
     type UploadCapabilities,
   } from '../types';
 
+  const INSPECTOR_STORAGE_KEY = 'lc_reader_inspector_open';
+  const SECRET_VISIBLE_CAP = 6;
+  const INSPECTOR_FILES_CAP = 5;
+  const INSPECTOR_LINKS_CAP = 3;
+
   interface Props {
     item: ContentItemDetail | null;
     loading: boolean;
@@ -54,6 +68,8 @@
     isDesktopRail: boolean;
     showTocRailViewport: boolean;
     showRailExpand: boolean;
+    mobileNavOpen?: boolean;
+    inspectorToggleNonce?: number;
     traversalStack: TraversalCrumb[];
     subTab: ReaderSubTab;
     historyMode: HistoryViewMode;
@@ -121,6 +137,8 @@
     isDesktopRail,
     showTocRailViewport,
     showRailExpand,
+    mobileNavOpen = false,
+    inspectorToggleNonce = 0,
     traversalStack,
     subTab,
     historyMode,
@@ -166,6 +184,22 @@
     onFileUploaded,
   }: Props = $props();
 
+  function readStoredInspectorOpen(): boolean {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = window.localStorage.getItem(INSPECTOR_STORAGE_KEY);
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {
+      // Ignore storage access errors in restricted environments.
+    }
+    return true;
+  }
+
+  let desktopInspectorOpen = $state<boolean>(readStoredInspectorOpen());
+  let overlayInspectorOpen = $state(false);
+  let lastInspectorToggleNonce = 0;
+
   let relationsData = $state<ContentRelationsResponse | null>(null);
   let relationsLoading = $state(false);
   let relationsError = $state<string | null>(null);
@@ -180,17 +214,79 @@
   let lastItemArchivedState = '';
   let confirmAction = $state<'archive' | 'restore' | null>(null);
   let reasonInput = $state('');
+  let moreMenuOpen = $state(false);
+  let copyDropdownOpen = $state(false);
+
+  // Scrolled title tracking + Read scroll restoration
+  let titleEl = $state<HTMLHeadingElement | null>(null);
+  let titleScrolledOut = $state(false);
+  let savedReadScrollY = 0;
+  let prevSubTab: ReaderSubTab = 'read';
+
+  // Unified on-demand file preview overlay + upload trigger
+  let previewFile = $state<ContentFile | null>(null);
+  let lastFocusedBeforePreview: HTMLElement | null = null;
+  let triggerUploadNonce = $state(0);
+  let uploadBusyLabel = $state<string | null>(null);
 
   // Ephemeral in-memory vault secret state: NEVER persisted to cache, storage, or URL.
   let revealedSecret = $state<SecretRevealResponse | null>(null);
   let revealingSecret = $state(false);
   let revealSecretError = $state<string | null>(null);
   let copiedSecretKey = $state<string | null>(null);
+  let unmaskedSecretKeys = $state<Set<string>>(new Set());
+  let showAllSecretFields = $state(false);
   let secretSecondsLeft = $state(0);
   let secretHideTimer: ReturnType<typeof setTimeout> | null = null;
   let secretCountdownInterval: ReturnType<typeof setInterval> | null = null;
   let secretCopyTimer: ReturnType<typeof setTimeout> | null = null;
   let secretRevealSeq = 0;
+
+  const inspectorDocked = $derived(showTocRailViewport);
+  const inspectorOpen = $derived(
+    inspectorDocked ? desktopInspectorOpen : overlayInspectorOpen,
+  );
+
+  function setInspectorOpen(next: boolean) {
+    if (inspectorDocked) {
+      desktopInspectorOpen = next;
+      try {
+        window.localStorage.setItem(INSPECTOR_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage errors.
+      }
+    } else {
+      overlayInspectorOpen = next;
+    }
+  }
+
+  function toggleInspector() {
+    setInspectorOpen(!inspectorOpen);
+  }
+
+  $effect(() => {
+    if (inspectorToggleNonce > 0 && inspectorToggleNonce !== lastInspectorToggleNonce) {
+      lastInspectorToggleNonce = inspectorToggleNonce;
+      toggleInspector();
+    }
+  });
+
+  // Never show mobile navigation drawer and inspector overlay at the same time.
+  $effect(() => {
+    if (mobileNavOpen && overlayInspectorOpen) {
+      overlayInspectorOpen = false;
+    }
+  });
+
+  $effect(() => {
+    if (inspectorDocked && overlayInspectorOpen) {
+      overlayInspectorOpen = false;
+    }
+  });
+
+  $effect(() => {
+    onCopyMenuChange?.(copyDropdownOpen || moreMenuOpen);
+  });
 
   function clearRevealedSecret() {
     secretRevealSeq++;
@@ -210,13 +306,23 @@
     revealingSecret = false;
     revealSecretError = null;
     copiedSecretKey = null;
+    unmaskedSecretKeys = new Set();
+    showAllSecretFields = false;
     secretSecondsLeft = 0;
   }
 
   $effect(() => {
     return () => {
       clearRevealedSecret();
+      if (copyTimer !== null) clearTimeout(copyTimer);
     };
+  });
+
+  // Never allow a historical secret version revealed in SecretPanel to appear as current on Read.
+  $effect(() => {
+    if (subTab === 'read' && revealedSecret?.is_historical) {
+      clearRevealedSecret();
+    }
   });
 
   async function handleRevealSecret(version?: number): Promise<SecretRevealResponse | null> {
@@ -233,6 +339,8 @@
       );
       if (seq !== secretRevealSeq || item?.id !== targetId) return null;
       revealedSecret = res;
+      unmaskedSecretKeys = new Set();
+      showAllSecretFields = false;
       secretSecondsLeft = 60;
       if (secretHideTimer !== null) clearTimeout(secretHideTimer);
       if (secretCountdownInterval !== null) clearInterval(secretCountdownInterval);
@@ -256,6 +364,18 @@
   }
 
   const revealedSecretEntries = $derived(extractSecretEntries(revealedSecret));
+  const visibleSecretEntries = $derived(
+    showAllSecretFields
+      ? revealedSecretEntries
+      : revealedSecretEntries.slice(0, SECRET_VISIBLE_CAP),
+  );
+
+  function toggleSecretMask(key: string) {
+    const next = new Set(unmaskedSecretKeys);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    unmaskedSecretKeys = next;
+  }
 
   async function handleCopySecretValue(key: string, value: string) {
     const ok = await copyValue(value);
@@ -289,6 +409,23 @@
     }
   }
 
+  function openPreviewModal(file: ContentFile) {
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      lastFocusedBeforePreview = document.activeElement;
+    }
+    previewFile = file;
+    onLightboxChange?.(true);
+  }
+
+  function closePreviewModal() {
+    if (previewFile !== null) {
+      previewFile = null;
+      onLightboxChange?.(false);
+      lastFocusedBeforePreview?.focus();
+      lastFocusedBeforePreview = null;
+    }
+  }
+
   $effect(() => {
     const id = item?.id ?? '';
     const archKey = `${id}:${item?.archived_at ?? ''}`;
@@ -300,17 +437,41 @@
     if (id && id !== lastItemId) {
       lastItemId = id;
       clearRevealedSecret();
+      closePreviewModal();
+      overlayInspectorOpen = false;
       collapsedSections = new Set();
       activeHeadingId = null;
+      titleScrolledOut = false;
+      savedReadScrollY = 0;
       void loadRelations(id);
       window.scrollTo({ top: 0 });
     } else if (!id && lastItemId) {
       lastItemId = '';
       clearRevealedSecret();
+      closePreviewModal();
+      overlayInspectorOpen = false;
       relationsFetchSeq++;
       relationsData = null;
       relationsError = null;
       relationsLoading = false;
+    }
+  });
+
+  // Preserve reading scroll position when jumping into Files/History/Access/Links/Secret and returning.
+  $effect(() => {
+    if (subTab !== prevSubTab) {
+      if (prevSubTab === 'read' && typeof window !== 'undefined') {
+        savedReadScrollY = window.scrollY;
+      }
+      const returningToRead = subTab === 'read' && prevSubTab !== 'read';
+      prevSubTab = subTab;
+      if (returningToRead && typeof window !== 'undefined') {
+        void tick().then(() => {
+          window.scrollTo({ top: savedReadScrollY });
+        });
+      } else if (subTab !== 'read' && typeof window !== 'undefined') {
+        window.scrollTo({ top: 0 });
+      }
     }
   });
 
@@ -335,32 +496,81 @@
             (item.my_access === 'owner' || item.my_access === 'write')))
       : false,
   );
-  const showSecretTab = $derived(
+  const showSecretView = $derived(
     item ? item.has_secret || canManageSecret : false,
   );
 
   $effect(() => {
-    if (item && subTab === 'secret' && !showSecretTab) {
+    if (item && subTab === 'secret' && !showSecretView) {
       onSubTabChange('read');
     }
   });
+
+  const canUploadItem = $derived(
+    item
+      ? !item.archived_at &&
+          (item.my_access === 'owner' || item.my_access === 'write')
+      : false,
+  );
+  const showUploadAction = $derived(
+    canShowAttachmentUploader(canUploadItem, canAccessVault, uploadCapabilities),
+  );
 
   const currentRelations = $derived(
     relationsData && item && relationsData.item_id === item.id
       ? relationsData
       : null,
   );
-  const accessChipLabel = $derived.by(() => {
-    if (!item) return null;
+
+  const inspectorLinks = $derived.by(() => {
+    if (!currentRelations) return [];
+    const items: Array<{ id: string; title: string; subtitle: string }> = [];
+    const seen = new Set<string>();
+    for (const link of currentRelations.links ?? []) {
+      if (seen.has(link.item.id)) continue;
+      seen.add(link.item.id);
+      items.push({
+        id: link.item.id,
+        title: link.item.title,
+        subtitle: `${formatRelationLabel(link.relation)} \u00B7 ${link.item.space}`,
+      });
+    }
+    for (const rel of currentRelations.related ?? []) {
+      if (seen.has(rel.id)) continue;
+      seen.add(rel.id);
+      const kindLabel =
+        rel.relation_kind === 'predecessor'
+          ? 'predecessor'
+          : rel.relation_kind === 'reference'
+            ? rel.direction === 'incoming'
+              ? 'referenced by'
+              : 'references'
+            : 'shared tags';
+      items.push({
+        id: rel.id,
+        title: rel.title,
+        subtitle: `${kindLabel} \u00B7 ${rel.space}`,
+      });
+    }
+    return items;
+  });
+
+  const accessSummary = $derived.by(() => {
+    if (!item) return { label: 'Private', initials: [] as string[] };
     const ms = item.members ?? [];
     const cs = item.circles ?? [];
     const owners = ms.filter((m) => m.role === 'owner').length;
-    if (cs.length === 0 && ms.length <= 1) return 'Private';
+    const initials = ms
+      .slice(0, 4)
+      .map((m) => (m.member.trim().charAt(0) || '?').toUpperCase());
+    if (cs.length === 0 && ms.length <= 1) {
+      return { label: 'Private', initials };
+    }
     const parts: string[] = [];
     if (owners > 1) parts.push(`Joint (${owners} owners)`);
     else if (ms.length > 1) parts.push(`${ms.length} people`);
     if (cs.length > 0) parts.push(`${cs.length} ${cs.length === 1 ? 'circle' : 'circles'}`);
-    return parts.join(' \u00B7 ') || 'Shared';
+    return { label: parts.join(' \u00B7 ') || 'Shared', initials };
   });
 
   const emailParsed = $derived(
@@ -373,10 +583,12 @@
   const formattedEmailDate = $derived(
     emailEnvelope ? formatEmailDate(emailEnvelope.date) : null,
   );
-  const hasEmailDetails = $derived(
+  const hasSecondaryEmailHeaders = $derived(
     Boolean(
       emailEnvelope &&
-        (emailEnvelope.source ||
+        (emailEnvelope.to ||
+          emailEnvelope.cc ||
+          emailEnvelope.source ||
           emailEnvelope.folder ||
           emailEnvelope.account ||
           emailEnvelope.replyTo ||
@@ -396,18 +608,6 @@
       collapsibleIds.every((id) => collapsedSections.has(id)),
   );
 
-  const showTocRail = $derived(
-    subTab === 'read' &&
-      parsed.headings.length >= 2 &&
-      showTocRailViewport,
-  );
-
-  const showInlineToc = $derived(
-    !showTocRail &&
-      subTab === 'read' &&
-      parsed.headings.length >= 2,
-  );
-
   const prevCrumb = $derived(
     traversalStack.length > 0 ? traversalStack[traversalStack.length - 1] : null,
   );
@@ -419,14 +619,126 @@
   const fromEmail = $derived(item ? isEmailItem(item) : false);
   const sourcePrefix = $derived(item ? extractSourcePrefix(item.external_key) : null);
 
+  const subViewTitle = $derived.by(() => {
+    switch (subTab) {
+      case 'files':
+        return 'Files';
+      case 'secret':
+        return 'Vault secret';
+      case 'history':
+        return 'History';
+      case 'relations':
+        return 'Links';
+      case 'access':
+        return 'Access';
+      default:
+        return '';
+    }
+  });
+
   const copyOptions: DropdownOption[] = [
     { value: 'link', label: 'Copy link', icon: 'link' },
     { value: 'md', label: 'Copy Markdown link', icon: 'file-text' },
     { value: 'body', label: 'Copy body', icon: 'copy' },
   ];
 
+  const overflowOptions = $derived.by<DropdownOption[]>(() => {
+    if (!item) return [];
+    const opts: DropdownOption[] = [];
+    if (subTab !== 'read') {
+      opts.push({
+        value: 'view:read',
+        label: 'Document',
+        icon: 'file-text',
+        group: 'Views',
+      });
+    }
+    if (item.files.length > 0 || showUploadAction) {
+      opts.push({
+        value: item.files.length > 0 ? 'view:files' : 'action:upload',
+        label: item.files.length > 0 ? 'Attached files' : 'Attach file',
+        detail: item.files.length > 0 ? String(item.files.length) : undefined,
+        icon: item.files.length > 0 ? 'paperclip' : 'upload',
+        checked: subTab === 'files',
+        group: 'Views',
+      });
+    }
+    opts.push({
+      value: 'view:history',
+      label: 'History',
+      detail: `v${item.version}`,
+      icon: 'history',
+      checked: subTab === 'history',
+      group: 'Views',
+    });
+    opts.push({
+      value: 'view:access',
+      label: 'Access',
+      detail: accessSummary.label,
+      icon: 'users',
+      checked: subTab === 'access',
+      group: 'Views',
+    });
+    opts.push({
+      value: 'view:relations',
+      label: 'Links',
+      detail: inspectorLinks.length > 0 ? String(inspectorLinks.length) : undefined,
+      icon: 'link',
+      checked: subTab === 'relations',
+      group: 'Views',
+    });
+    if (showSecretView) {
+      opts.push({
+        value: 'view:secret',
+        label: item.has_secret ? 'Vault secret' : 'Add vault secret',
+        detail: item.has_secret && item.secret_version ? `v${item.secret_version}` : undefined,
+        icon: 'lock',
+        checked: subTab === 'secret',
+        group: 'Views',
+      });
+    }
+    if (item.my_access === 'owner') {
+      if (item.archived_at) {
+        opts.push({
+          value: 'action:restore',
+          label: 'Restore document',
+          icon: 'refresh',
+          group: 'Document',
+        });
+      } else {
+        opts.push({
+          value: 'action:archive',
+          label: 'Archive document',
+          icon: 'archive',
+          danger: true,
+          group: 'Document',
+        });
+      }
+    }
+    return opts;
+  });
+
+  // Track H1 visibility so the topbar breadcrumb avoids repeating the visible H1 title.
   $effect(() => {
-    if (!showTocRail || parsed.headings.length === 0) return;
+    const el = titleEl;
+    if (!el || subTab !== 'read' || typeof IntersectionObserver === 'undefined') {
+      titleScrolledOut = false;
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        titleScrolledOut = !entry.isIntersecting && entry.boundingClientRect.top < 56;
+      },
+      { rootMargin: '-48px 0px 0px 0px', threshold: 0 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    if (subTab !== 'read' || parsed.headings.length < 2) return;
     const ids = parsed.headings.map((h) => h.id);
     activeHeadingId = ids[0] ?? null;
 
@@ -450,6 +762,22 @@
 
     return () => observer.disconnect();
   });
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return;
+    if (previewFile !== null) return; // Handled by FilePreviewModal
+    if (overlayInspectorOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      overlayInspectorOpen = false;
+      return;
+    }
+    if (confirmAction !== null) {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelConfirmAction();
+    }
+  }
 
   function expandSections(ids: string[]) {
     if (ids.length === 0) return;
@@ -477,12 +805,59 @@
   }
 
   async function jumpToHeading(id: string) {
+    if (subTab !== 'read') {
+      onSubTabChange('read');
+      await tick();
+    }
     const ancestors = headingAncestors.get(id) ?? [];
     expandSections(ancestors);
     activeHeadingId = id;
+    if (!inspectorDocked) overlayInspectorOpen = false;
     await tick();
     const el = document.getElementById(id);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function navigateSubTab(tab: ReaderSubTab) {
+    if (!inspectorDocked) overlayInspectorOpen = false;
+    onSubTabChange(tab);
+  }
+
+  async function openFilesAndUpload() {
+    if (!inspectorDocked) overlayInspectorOpen = false;
+    if (subTab !== 'files') {
+      onSubTabChange('files');
+      await tick();
+    }
+    triggerUploadNonce += 1;
+  }
+
+  async function handleInspectorFileClick(file: ContentFile) {
+    if (isPreviewableFile(file)) {
+      if (!inspectorDocked) overlayInspectorOpen = false;
+      openPreviewModal(file);
+      return;
+    }
+    if (file.downloadable) {
+      const a = document.createElement('a');
+      a.href = `/api/content/files/${encodeURIComponent(file.id)}`;
+      a.download = file.filename;
+      a.click();
+      return;
+    }
+    if (file.external_uri) {
+      const ok = await copyValue(file.external_uri);
+      if (ok) onFlash('ok', `Copied external link for ${file.filename}.`);
+      else onCopyError();
+    }
+  }
+
+  function fileIconName(file: ContentFile): 'image' | 'file-text' | 'link' | 'file' {
+    const kind = classifyFileFilter(file);
+    if (kind === 'image') return 'image';
+    if (kind === 'pdf' || file.preview_kind === 'text') return 'file-text';
+    if (file.external_uri && !file.downloadable) return 'link';
+    return 'file';
   }
 
   function flashCopied() {
@@ -505,6 +880,18 @@
       if (!ok) onCopyError();
     }
     if (ok) flashCopied();
+  }
+
+  function handleOverflowAction(val: string) {
+    if (val === 'view:read') navigateSubTab('read');
+    else if (val === 'view:files') navigateSubTab('files');
+    else if (val === 'view:history') navigateSubTab('history');
+    else if (val === 'view:access') navigateSubTab('access');
+    else if (val === 'view:relations') navigateSubTab('relations');
+    else if (val === 'view:secret') navigateSubTab('secret');
+    else if (val === 'action:upload') void openFilesAndUpload();
+    else if (val === 'action:archive') toggleConfirmAction('archive');
+    else if (val === 'action:restore') toggleConfirmAction('restore');
   }
 
   function toggleConfirmAction(action: 'archive' | 'restore') {
@@ -539,16 +926,21 @@
   }
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <div class="reader-view">
   <div class="canvas-topbar reader-toolbar">
-    <div class="canvas-topbar-inner">
+    <div class="canvas-topbar-inner reader-topbar-inner">
       <div class="canvas-topbar-left">
         {#if !isDesktopRail}
           <button
             type="button"
             class="rail-icon-btn"
             aria-label="Open navigation menu"
-            onclick={onOpenMobileMenu}
+            onclick={() => {
+              overlayInspectorOpen = false;
+              onOpenMobileMenu();
+            }}
           >
             <Icon name="menu" size="sm" />
           </button>
@@ -584,8 +976,22 @@
             >
               {item.space}
             </button>
-            <span class="topbar-crumb-sep" aria-hidden="true">/</span>
-            <span class="topbar-crumb-title" title={item.title}>{item.title}</span>
+            {#if subTab !== 'read'}
+              <span class="topbar-crumb-sep" aria-hidden="true">/</span>
+              <button
+                type="button"
+                class="topbar-crumb-btn topbar-crumb-doc-btn"
+                onclick={() => navigateSubTab('read')}
+                title="Back to {item.title}"
+              >
+                {item.title}
+              </button>
+              <span class="topbar-crumb-sep" aria-hidden="true">/</span>
+              <span class="topbar-crumb-title">{subViewTitle}</span>
+            {:else if titleScrolledOut}
+              <span class="topbar-crumb-sep" aria-hidden="true">/</span>
+              <span class="topbar-crumb-title" title={item.title}>{item.title}</span>
+            {/if}
           </nav>
         {:else}
           <button type="button" class="toolbar-btn" onclick={onBack}>
@@ -601,6 +1007,19 @@
 
       <div class="canvas-topbar-right">
         {#if item}
+          {#if item.files.length > 0}
+            <button
+              type="button"
+              class="topbar-files-chip tabular {subTab === 'files' ? 'topbar-files-chip-active' : ''}"
+              aria-pressed={subTab === 'files'}
+              title={subTab === 'files' ? 'Back to document' : `View ${item.files.length} attached files`}
+              onclick={() => navigateSubTab(subTab === 'files' ? 'read' : 'files')}
+            >
+              <Icon name="paperclip" size="sm" />
+              <span>{item.files.length}</span>
+            </button>
+          {/if}
+
           <DropdownMenu
             label={copiedFeedback ? 'Copied' : 'Copy'}
             ariaLabel="Copy options"
@@ -610,37 +1029,36 @@
             align="right"
             active={copiedFeedback}
             onSelect={runCopyAction}
-            onOpenChange={onCopyMenuChange}
+            onOpenChange={(open) => (copyDropdownOpen = open)}
           />
 
-          {#if item.my_access === 'owner'}
-            {#if item.archived_at}
-              <button
-                type="button"
-                class="btn btn-sm {confirmAction === 'restore' ? 'btn-active-subtle' : ''}"
-                aria-expanded={confirmAction === 'restore'}
-                disabled={mutatingItem}
-                onclick={() => toggleConfirmAction('restore')}
-                title="Restore this archived document"
-              >
-                <Icon name="refresh" size="sm" />
-                <span>Restore</span>
-              </button>
-            {:else}
-              <button
-                type="button"
-                class="btn btn-sm btn-danger {confirmAction === 'archive' ? 'btn-active-subtle' : ''}"
-                aria-expanded={confirmAction === 'archive'}
-                disabled={mutatingItem}
-                onclick={() => toggleConfirmAction('archive')}
-                title="Archive this document"
-              >
-                <Icon name="archive" size="sm" />
-                <span>Archive</span>
-              </button>
-            {/if}
-          {/if}
+          <DropdownMenu
+            label="More"
+            ariaLabel="Document actions and views"
+            sheetTitle="Document actions"
+            icon="more"
+            iconOnly={true}
+            options={overflowOptions}
+            variant="ghost"
+            align="right"
+            title="Views & actions"
+            onSelect={handleOverflowAction}
+            onOpenChange={(open) => (moreMenuOpen = open)}
+          />
+
+          <button
+            type="button"
+            class="rail-icon-btn {inspectorOpen ? 'rail-icon-btn-active' : ''}"
+            aria-label={inspectorOpen ? 'Hide details inspector' : 'Show details inspector'}
+            aria-pressed={inspectorOpen}
+            title={inspectorOpen ? 'Hide details (])' : 'Show details (])'}
+            onclick={toggleInspector}
+          >
+            <Icon name="sidebar-right" size="sm" />
+          </button>
         {/if}
+
+        <span class="topbar-divider" aria-hidden="true"></span>
 
         <button
           type="button"
@@ -735,27 +1153,27 @@
     </div>
   {/if}
 
-  <div class="reader-paper {switching ? 'reader-paper-switching' : ''}">
-    {#if loading && !item}
-      <div class="loading-box" role="status">Loading item...</div>
-    {:else if error && !item}
-      <div class="reader-paper-single">
-        <div class="flash flash-err" role="alert">
-          <span class="flash-content">
-            <span class="flash-icon"><Icon name="alert" size="sm" /></span>
-            <span>{error}</span>
-          </span>
+  <div class="reader-split">
+    <div class="reader-canvas {switching ? 'reader-paper-switching' : ''}">
+      {#if loading && !item}
+        <div class="loading-box" role="status">Loading item...</div>
+      {:else if error && !item}
+        <div class="reader-measure">
+          <div class="flash flash-err" role="alert">
+            <span class="flash-content">
+              <span class="flash-icon"><Icon name="alert" size="sm" /></span>
+              <span>{error}</span>
+            </span>
+          </div>
+          <button type="button" class="btn btn-primary" onclick={onRetry}>
+            <Icon name="refresh" size="sm" />
+            <span>Retry</span>
+          </button>
         </div>
-        <button type="button" class="btn btn-primary" onclick={onRetry}>
-          <Icon name="refresh" size="sm" />
-          <span>Retry</span>
-        </button>
-      </div>
-    {:else if item}
-      <div class="{showTocRail ? 'reader-paper-grid' : 'reader-paper-single'}">
-        <div class="reader-doc-col">
+      {:else if item}
+        <div class="{subTab === 'read' ? 'reader-measure' : 'reader-subview-measure'}">
           {#if error}
-            <div class="flash flash-err" role="alert">
+            <div class="flash flash-err reader-inline-flash" role="alert">
               <span class="flash-content">
                 <span class="flash-icon"><Icon name="alert" size="sm" /></span>
                 <span>{error}</span>
@@ -763,173 +1181,58 @@
             </div>
           {/if}
 
-          <header class="reader-header">
-            <div class="reader-title-row">
-              <h1>{item.title}</h1>
-              {#if item.archived_at}
-                <span class="archived-badge">Archived</span>
-              {/if}
-            </div>
-
-            <div class="reader-meta tabular">
-              <button
-                type="button"
-                class="space-chip space-chip-btn"
-                onclick={() => onSelectSpace(item.space)}
-                title="Filter items to {item.space}"
-              >
-                <code>{item.space}</code>
-              </button>
-
-              {#if startLabel && endLabel}
-                <span class="meta-sep" aria-hidden="true">&middot;</span>
-                <span>{startLabel === endLabel ? startLabel : `${startLabel} - ${endLabel}`}</span>
-              {:else if endLabel}
-                <span class="meta-sep" aria-hidden="true">&middot;</span>
-                <span>Ends {endLabel}</span>
-              {:else if startLabel}
-                <span class="meta-sep" aria-hidden="true">&middot;</span>
-                <span>Starts {startLabel}</span>
-              {/if}
-
-              {#if exp}
-                <span class="meta-sep" aria-hidden="true">&middot;</span>
-                <span
-                  class="exp-cue {exp.tone === 'danger'
-                    ? 'exp-cue-danger'
-                    : exp.tone === 'warn'
-                      ? 'exp-cue-warn'
-                      : ''}"
-                >
-                  {exp.label}
-                </span>
-              {/if}
-
-              <span class="meta-sep" aria-hidden="true">&middot;</span>
-              <span title={item.updated_at}>
-                v{item.version} &middot; Updated {formatRelativePast(item.updated_at)}
+          {#if item.archived_at}
+            <div class="reader-archived-banner" role="status">
+              <span class="reader-archived-copy">
+                <Icon name="archive" size="sm" />
+                <span>This document is archived.</span>
               </span>
-
-              {#if matchedSource}
-                <span class="meta-sep" aria-hidden="true">&middot;</span>
-                {#if sourcePrefix}
-                  <button
-                    type="button"
-                    class="provenance-link"
-                    title="Filter emails synced from {matchedSource.name}"
-                    onclick={() => onFilterSourcePrefix(sourcePrefix, matchedSource.name)}
-                  >
-                    <Icon name="mail" size="sm" />
-                    <span>{matchedSource.name}</span>
-                  </button>
-                {:else}
-                  <span class="meta-inline">
-                    <Icon name="mail" size="sm" />
-                    <span>{matchedSource.name}</span>
-                  </span>
-                {/if}
-              {:else if sourcePrefix}
-                <span class="meta-sep" aria-hidden="true">&middot;</span>
+              {#if item.my_access === 'owner'}
                 <button
                   type="button"
-                  class="provenance-link"
-                  onclick={() => onFilterSourcePrefix(sourcePrefix, 'Email source')}
+                  class="btn btn-sm"
+                  disabled={mutatingItem}
+                  onclick={() => toggleConfirmAction('restore')}
                 >
-                  <Icon name="mail" size="sm" />
-                  <span>Synced email</span>
-                </button>
-              {:else if fromEmail}
-                <span class="meta-sep" aria-hidden="true">&middot;</span>
-                <span class="meta-inline">
-                  <Icon name="mail" size="sm" />
-                  <span>Synced email</span>
-                </span>
-              {:else if item.external_key}
-                <span class="meta-sep" aria-hidden="true">&middot;</span>
-                <code class="micro-mono">{item.external_key}</code>
-              {/if}
-
-              {#if accessChipLabel}
-                <span class="meta-sep" aria-hidden="true">&middot;</span>
-                <span class="meta-inline">
-                  <Icon name="users" size="sm" />
-                  <span>{accessChipLabel}</span>
-                </span>
-              {/if}
-            </div>
-
-            {#if item.tags.length > 0}
-              <div class="reader-tags">
-                {#each item.tags as tag (tag)}
-                  <button
-                    type="button"
-                    class="reader-tag-token"
-                    onclick={() => onSelectTag(tag)}
-                  >
-                    #{tag}
-                  </button>
-                {/each}
-              </div>
-            {/if}
-
-            <div class="reader-subtabs" role="tablist" aria-label="Document views">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'read'}
-                class="subtab-btn {subTab === 'read' ? 'subtab-btn-active' : ''}"
-                onclick={() => onSubTabChange('read')}
-              >
-                <span>Read</span>
-              </button>
-              {#if showSecretTab}
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={subTab === 'secret'}
-                  class="subtab-btn {subTab === 'secret' ? 'subtab-btn-active' : ''}"
-                  onclick={() => onSubTabChange('secret')}
-                >
-                  {#if item.has_secret}
-                    <span class="subtab-lock-icon" aria-hidden="true">
-                      <Icon name="lock" size="sm" />
-                    </span>
-                  {/if}
-                  <span>Secret</span>
+                  <Icon name="refresh" size="sm" />
+                  <span>Restore</span>
                 </button>
               {/if}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'history'}
-                class="subtab-btn {subTab === 'history' ? 'subtab-btn-active' : ''}"
-                onclick={() => onSubTabChange('history')}
-              >
-                <span>History</span>
-                <span class="subtab-badge tabular">v{item.version}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'relations'}
-                class="subtab-btn {subTab === 'relations' ? 'subtab-btn-active' : ''}"
-                onclick={() => onSubTabChange('relations')}
-              >
-                <span>Links</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'access'}
-                class="subtab-btn {subTab === 'access' ? 'subtab-btn-active' : ''}"
-                onclick={() => onSubTabChange('access')}
-              >
-                <span>Access</span>
-              </button>
             </div>
-          </header>
+          {/if}
 
           {#if subTab === 'read'}
+            <header class="reader-doc-header">
+              <div class="reader-title-row">
+                <h1 bind:this={titleEl}>{item.title}</h1>
+                {#if exp && (exp.tone === 'danger' || exp.tone === 'warn')}
+                  <span
+                    class="reader-status-pill tabular {exp.tone === 'danger'
+                      ? 'reader-status-pill-danger'
+                      : 'reader-status-pill-warn'}"
+                  >
+                    {exp.label}
+                  </span>
+                {/if}
+              </div>
+
+              {#if emailEnvelope && (emailEnvelope.from || formattedEmailDate)}
+                <div class="reader-email-byline">
+                  {#if emailEnvelope.from}
+                    <span class="reader-email-from">{emailEnvelope.from}</span>
+                  {/if}
+                  {#if emailEnvelope.from && formattedEmailDate}
+                    <span class="meta-sep" aria-hidden="true">&middot;</span>
+                  {/if}
+                  {#if formattedEmailDate}
+                    <span class="tabular" title={emailEnvelope.date ?? undefined}>
+                      {formattedEmailDate}
+                    </span>
+                  {/if}
+                </div>
+              {/if}
+            </header>
+
             {#if revealSecretError}
               <div class="flash flash-err secret-reveal-error" role="alert">
                 <span class="flash-content">
@@ -948,198 +1251,135 @@
             {/if}
 
             {#if item.has_secret}
-              {#if revealedSecret && revealedSecret.item_id === item.id}
-                <section class="flush-vault-section flush-vault-read" aria-label="Vault secret">
-                  <div class="vault-revealed-head">
-                    <div class="vault-head-row-primary">
-                      <span class="vault-title-cluster">
-                        <Icon name="lock" size="sm" />
-                        <span class="vault-bar-title">
-                          Vault secret
-                          <span class="micro-label tabular">v{revealedSecret.version}</span>
-                        </span>
-                      </span>
+              {#if revealedSecret && revealedSecret.item_id === item.id && !revealedSecret.is_historical}
+                <section class="vault-card-v2" aria-label="Vault secret">
+                  <div class="vault-card-v2-head">
+                    <span class="vault-v2-title">
+                      <Icon name="lock" size="sm" />
+                      <strong>Vault secret</strong>
+                      <span class="vault-v2-ver tabular">v{revealedSecret.version}</span>
+                    </span>
+                    <div class="vault-v2-actions">
+                      <span class="vault-v2-timer tabular">Hides in {secretSecondsLeft}s</span>
+                      {#if showSecretView}
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-sm"
+                          onclick={() => navigateSubTab('secret')}
+                        >
+                          {canManageSecret ? 'Manage' : 'Versions'}
+                        </button>
+                      {/if}
                       <button
                         type="button"
-                        class="btn btn-sm vault-hide-mobile"
+                        class="btn btn-sm"
                         onclick={clearRevealedSecret}
                       >
                         Hide
                       </button>
                     </div>
-
-                    <div class="vault-head-row-secondary">
-                      <span class="vault-countdown tabular">
-                        Auto-hides in {secretSecondsLeft}s
-                      </span>
-                      <div class="vault-bar-actions">
-                        {#if showSecretTab}
-                          <button
-                            type="button"
-                            class="btn btn-ghost btn-sm"
-                            onclick={() => onSubTabChange('secret')}
-                          >
-                            {canManageSecret ? 'Edit' : 'Versions'}
-                          </button>
-                        {/if}
-                        <button
-                          type="button"
-                          class="btn btn-sm vault-hide-desktop"
-                          onclick={clearRevealedSecret}
-                        >
-                          Hide
-                        </button>
-                      </div>
-                    </div>
                   </div>
 
                   {#if revealedSecretEntries.length === 0}
-                    <div class="flush-empty">Secret payload is empty.</div>
+                    <div class="vault-v2-empty">Secret payload is empty.</div>
                   {:else}
-                    <div class="vault-kv-list">
-                      {#each revealedSecretEntries as entry (entry.key)}
-                        <div class="vault-kv-row">
-                          <code class="vault-kv-key">{entry.key}</code>
-                          <code class="vault-kv-val">{entry.value}</code>
-                          <button
-                            type="button"
-                            class="btn btn-sm secret-copy-btn {copiedSecretKey === entry.key ? 'btn-active-subtle' : ''}"
-                            onclick={() => void handleCopySecretValue(entry.key, entry.value)}
-                          >
-                            <Icon
-                              name={copiedSecretKey === entry.key ? 'check' : 'copy'}
-                              size="sm"
-                            />
-                            <span>{copiedSecretKey === entry.key ? 'Copied' : 'Copy'}</span>
-                          </button>
+                    <div class="vault-v2-rows">
+                      {#each visibleSecretEntries as entry (entry.key)}
+                        {@const unmasked = unmaskedSecretKeys.has(entry.key)}
+                        {@const isMultiline = entry.value.includes('\n')}
+                        <div class="vault-v2-row">
+                          <code class="vault-v2-key" title={entry.key}>{entry.key}</code>
+                          <div class="vault-v2-val-cell">
+                            {#if unmasked}
+                              <code class="vault-v2-val {isMultiline ? 'vault-v2-val-multi' : ''}">
+                                {entry.value}
+                              </code>
+                            {:else}
+                              <span class="vault-v2-masked" aria-label="Hidden value">
+                                &bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;
+                              </span>
+                            {/if}
+                          </div>
+                          <div class="vault-v2-row-actions">
+                            <button
+                              type="button"
+                              class="icon-btn"
+                              aria-label={unmasked ? `Hide ${entry.key}` : `Show ${entry.key}`}
+                              title={unmasked ? 'Mask value' : 'Show value'}
+                              onclick={() => toggleSecretMask(entry.key)}
+                            >
+                              <Icon name={unmasked ? 'eye-off' : 'eye'} size="sm" />
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-sm secret-copy-btn {copiedSecretKey === entry.key ? 'btn-active-subtle' : ''}"
+                              onclick={() => void handleCopySecretValue(entry.key, entry.value)}
+                            >
+                              <Icon
+                                name={copiedSecretKey === entry.key ? 'check' : 'copy'}
+                                size="sm"
+                              />
+                              <span>{copiedSecretKey === entry.key ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
                         </div>
                       {/each}
                     </div>
+
+                    {#if revealedSecretEntries.length > SECRET_VISIBLE_CAP}
+                      <div class="vault-v2-foot">
+                        <button
+                          type="button"
+                          class="inline-link"
+                          onclick={() => (showAllSecretFields = !showAllSecretFields)}
+                        >
+                          {showAllSecretFields
+                            ? `Show fewer fields`
+                            : `Show all ${revealedSecretEntries.length} fields`}
+                        </button>
+                      </div>
+                    {/if}
                   {/if}
                 </section>
               {:else}
-                <section class="flush-vault-strip" aria-label="Vault secret">
-                  <div class="vault-bar vault-bar-compact">
-                    <div class="vault-bar-left">
-                      <span class="vault-icon-compact" aria-hidden="true">
-                        <Icon name="lock" size="sm" />
+                <section class="vault-bar-v2" aria-label="Vault secret">
+                  <div class="vault-bar-v2-left">
+                    <span class="vault-bar-v2-icon" aria-hidden="true">
+                      <Icon name="lock" size="sm" />
+                    </span>
+                    <span class="vault-bar-v2-text">
+                      <strong>Vault secret</strong>
+                      {#if item.secret_version}
+                        <span class="vault-v2-ver tabular">v{item.secret_version}</span>
+                      {/if}
+                      <span class="vault-bar-v2-sub">
+                        &middot; {canRevealSecret ? 'Read audited' : 'Reveal unavailable'}
                       </span>
-                      <span class="vault-inline-line">
-                        <strong>Vault secret</strong>
-                        <span class="vault-inline-sub">
-                          &middot; {canRevealSecret ? 'Read audited' : 'Reveal unavailable'}
-                        </span>
-                      </span>
-                    </div>
+                    </span>
+                  </div>
+                  <div class="vault-v2-actions">
+                    {#if showSecretView}
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-sm"
+                        onclick={() => navigateSubTab('secret')}
+                      >
+                        {canManageSecret ? 'Manage' : 'Versions'}
+                      </button>
+                    {/if}
                     {#if canRevealSecret}
-                      <div class="vault-bar-actions">
-                        <button
-                          type="button"
-                          class="btn btn-sm"
-                          disabled={revealingSecret}
-                          onclick={() => void handleRevealSecret()}
-                        >
-                          {revealingSecret ? 'Revealing...' : 'Reveal'}
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={revealingSecret}
+                        onclick={() => void handleRevealSecret()}
+                      >
+                        {revealingSecret ? 'Revealing...' : 'Reveal'}
+                      </button>
                     {/if}
                   </div>
                 </section>
               {/if}
-            {/if}
-
-            {#if emailEnvelope}
-              <section class="email-envelope" aria-label="Email headers">
-                {#if emailEnvelope.from}
-                  <div class="envelope-row">
-                    <span class="envelope-key">From</span>
-                    <span class="envelope-val envelope-from">{emailEnvelope.from}</span>
-                  </div>
-                {/if}
-                {#if emailEnvelope.to}
-                  <div class="envelope-row">
-                    <span class="envelope-key">To</span>
-                    <span class="envelope-val">{emailEnvelope.to}</span>
-                  </div>
-                {/if}
-                {#if emailEnvelope.cc}
-                  <div class="envelope-row">
-                    <span class="envelope-key">Cc</span>
-                    <span class="envelope-val">{emailEnvelope.cc}</span>
-                  </div>
-                {/if}
-                {#if formattedEmailDate}
-                  <div class="envelope-row">
-                    <span class="envelope-key">Date</span>
-                    <span class="envelope-val tabular" title={emailEnvelope.date ?? undefined}>
-                      {formattedEmailDate}
-                    </span>
-                  </div>
-                {/if}
-
-                {#if hasEmailDetails}
-                  <details class="envelope-details">
-                    <summary>Details</summary>
-                    <div class="envelope-details-grid">
-                      {#if emailEnvelope.source}
-                        <div class="envelope-row">
-                          <span class="envelope-key">Source</span>
-                          <span class="envelope-val">{emailEnvelope.source}</span>
-                        </div>
-                      {/if}
-                      {#if emailEnvelope.folder}
-                        <div class="envelope-row">
-                          <span class="envelope-key">Folder</span>
-                          <span class="envelope-val"><code>{emailEnvelope.folder}</code></span>
-                        </div>
-                      {/if}
-                      {#if emailEnvelope.account}
-                        <div class="envelope-row">
-                          <span class="envelope-key">Account</span>
-                          <span class="envelope-val"><code>{emailEnvelope.account}</code></span>
-                        </div>
-                      {/if}
-                      {#if emailEnvelope.replyTo}
-                        <div class="envelope-row">
-                          <span class="envelope-key">Reply-To</span>
-                          <span class="envelope-val">{emailEnvelope.replyTo}</span>
-                        </div>
-                      {/if}
-                      {#if emailEnvelope.messageId}
-                        <div class="envelope-row">
-                          <span class="envelope-key">Message-ID</span>
-                          <span class="envelope-val mono-wrap"><code>{emailEnvelope.messageId}</code></span>
-                        </div>
-                      {/if}
-                    </div>
-                  </details>
-                {/if}
-              </section>
-            {/if}
-
-            {#if showInlineToc}
-              <details class="disclosure toc-inline">
-                <summary class="toc-inline-summary">
-                  <span class="toc-inline-left">
-                    <span class="disclosure-chevron"><Icon name="chevron" size="sm" /></span>
-                    <span>On this page</span>
-                  </span>
-                </summary>
-                <div class="toc-inline-body">
-                  {#if collapsibleIds.length >= 3}
-                    <button
-                      type="button"
-                      class="inline-link toc-collapse-link"
-                      onclick={toggleCollapseAll}
-                    >
-                      {allCollapsed ? 'Expand all sections' : 'Collapse all sections'}
-                    </button>
-                  {/if}
-                  <nav class="toc-list toc-list-inline" aria-label="On this page">
-                    {@render tocHeadings()}
-                  </nav>
-                </div>
-              </details>
             {/if}
 
             <article class="reader-prose">
@@ -1173,125 +1413,471 @@
                 </div>
               {/if}
             </article>
-
-            {@const canUploadItem =
-              !item.archived_at &&
-              (item.my_access === 'owner' || item.my_access === 'write')}
-            {#if item.files.length > 0 || canShowAttachmentUploader(canUploadItem, canAccessVault, uploadCapabilities)}
-              <div class="paper-section-divider">
-                <AttachmentPreviews
-                  itemId={item.id}
-                  files={item.files}
-                  {request}
-                  {onCopyError}
-                  {onLightboxChange}
-                  canUpload={canUploadItem}
-                  {canAccessVault}
-                  {csrfToken}
-                  {uploadCapabilities}
-                  {onFileUploaded}
-                  {onFlash}
-                />
-              </div>
-            {/if}
-          {:else if subTab === 'secret' && showSecretTab}
-            <SecretPanel
-              {item}
-              {revealedSecret}
-              {revealingSecret}
-              {revealSecretError}
-              {secretSecondsLeft}
-              {copiedSecretKey}
-              {request}
-              onReveal={handleRevealSecret}
-              onHide={clearRevealedSecret}
-              onCopyField={handleCopySecretValue}
-              {onSecretSaved}
-              {onFlash}
-              {onRequestConfirm}
-            />
-          {:else if subTab === 'history'}
-            <ContentHistory
-              itemId={item.id}
-              currentVersion={item.version}
-              mode={historyMode}
-              selectedVersion={historyVersion}
-              compareFrom={historyCompareFrom}
-              {request}
-              onStateChange={onHistoryStateChange}
-              {onNavigatePermalink}
-              {onCopyError}
-            />
-          {:else if subTab === 'access'}
-            <AccessPanel
-              {item}
-              {currentUser}
-              {knownUsers}
-              {circles}
-              {request}
-              {onRequestConfirm}
-              {onFlash}
-              {onAclUpdated}
-              {onSpaceMoved}
-            />
           {:else}
-            <ContentRelations
-              itemId={item.id}
-              data={currentRelations}
-              loading={relationsLoading && !currentRelations}
-              error={relationsError}
-              {canImport}
-              canEditLinks={item.my_access !== 'read' && item.archived_at === null}
-              {request}
-              onRetry={() => {
-                if (item) void loadRelations(item.id);
-              }}
-              {onOpenRelated}
-              onImportAndLink={() =>
-                onImportAndLink({
-                  id: item.id,
-                  title: item.title,
-                  space: item.space,
-                })}
-              onLinksMutated={() => loadRelations(item.id)}
-              {onFlash}
-              {onRequestConfirm}
-            />
+            <div class="reader-subview-back">
+              <button
+                type="button"
+                class="reader-back-link"
+                onclick={() => navigateSubTab('read')}
+              >
+                <Icon name="arrow-left" size="sm" />
+                <span>Back to document</span>
+              </button>
+            </div>
+
+            {#if subTab === 'files'}
+              <AttachmentPreviews
+                itemId={item.id}
+                files={item.files}
+                onPreviewFile={openPreviewModal}
+                {onCopyError}
+                canUpload={canUploadItem}
+                {canAccessVault}
+                {csrfToken}
+                {uploadCapabilities}
+                {onFileUploaded}
+                {onFlash}
+                onUploadBusyChange={(busy, label) => {
+                  uploadBusyLabel = busy ? label : null;
+                }}
+                {triggerUploadNonce}
+              />
+            {:else if subTab === 'secret' && showSecretView}
+              <SecretPanel
+                {item}
+                {revealedSecret}
+                {revealingSecret}
+                {revealSecretError}
+                {secretSecondsLeft}
+                {copiedSecretKey}
+                {request}
+                onReveal={handleRevealSecret}
+                onHide={clearRevealedSecret}
+                onCopyField={handleCopySecretValue}
+                {onSecretSaved}
+                {onFlash}
+                {onRequestConfirm}
+              />
+            {:else if subTab === 'history'}
+              <ContentHistory
+                itemId={item.id}
+                currentVersion={item.version}
+                mode={historyMode}
+                selectedVersion={historyVersion}
+                compareFrom={historyCompareFrom}
+                {request}
+                onStateChange={onHistoryStateChange}
+                {onNavigatePermalink}
+                {onCopyError}
+              />
+            {:else if subTab === 'access'}
+              <AccessPanel
+                {item}
+                {currentUser}
+                {knownUsers}
+                {circles}
+                {request}
+                {onRequestConfirm}
+                {onFlash}
+                {onAclUpdated}
+                {onSpaceMoved}
+              />
+            {:else}
+              <ContentRelations
+                itemId={item.id}
+                data={currentRelations}
+                loading={relationsLoading && !currentRelations}
+                error={relationsError}
+                {canImport}
+                canEditLinks={item.my_access !== 'read' && item.archived_at === null}
+                {request}
+                onRetry={() => {
+                  if (item) void loadRelations(item.id);
+                }}
+                {onOpenRelated}
+                onImportAndLink={() =>
+                  onImportAndLink({
+                    id: item.id,
+                    title: item.title,
+                    space: item.space,
+                  })}
+                onLinksMutated={() => loadRelations(item.id)}
+                {onFlash}
+                {onRequestConfirm}
+              />
+            {/if}
           {/if}
         </div>
+      {/if}
+    </div>
 
-        {#if showTocRail}
-          <aside class="toc-rail" aria-label="On this page">
-            <div class="toc-rail-head">
-              <span class="toc-rail-title">On this page</span>
-              {#if collapsibleIds.length >= 3}
-                <button
-                  type="button"
-                  class="toc-collapse-btn"
-                  onclick={toggleCollapseAll}
-                >
-                  {allCollapsed ? 'Expand' : 'Collapse'}
-                </button>
-              {/if}
+    {#if item && inspectorOpen}
+      {#if inspectorDocked}
+        <aside class="reader-inspector" aria-label="Document details">
+          {@render inspectorBody(item)}
+        </aside>
+      {:else}
+        <div class="inspector-drawer-layer">
+          <button
+            type="button"
+            class="scrim"
+            tabindex="-1"
+            aria-label="Close details inspector"
+            onclick={() => (overlayInspectorOpen = false)}
+          ></button>
+          <aside class="reader-inspector reader-inspector-drawer" aria-label="Document details">
+            <div class="inspector-drawer-head">
+              <span class="inspector-drawer-title">Details</span>
+              <button
+                type="button"
+                class="icon-btn"
+                aria-label="Close details"
+                onclick={() => (overlayInspectorOpen = false)}
+              >
+                <Icon name="close" size="sm" />
+              </button>
             </div>
-            <nav class="toc-list">
-              {@render tocHeadings()}
-            </nav>
+            {@render inspectorBody(item)}
           </aside>
-        {/if}
-      </div>
+        </div>
+      {/if}
     {/if}
   </div>
 </div>
 
-{#snippet tocHeadings()}
-  {#each parsed.headings as h (h.id)}
-    <button
-      type="button"
-      class="toc-link toc-level-{h.level} {activeHeadingId === h.id ? 'toc-link-active' : ''}"
-      onclick={() => jumpToHeading(h.id)}
-    >
-      {h.text}
-    </button>
-  {/each}
+<FilePreviewModal
+  file={previewFile}
+  files={item?.files ?? []}
+  {request}
+  onSelectFile={(next) => (previewFile = next)}
+  onClose={closePreviewModal}
+  {onCopyError}
+/>
+
+{#snippet inspectorBody(doc: ContentItemDetail)}
+  <div class="inspector-scroll">
+    {#if parsed.headings.length >= 2}
+      <section class="insp-section" aria-label="On this page">
+        <div class="insp-head">
+          <span class="insp-label">On this page</span>
+          {#if collapsibleIds.length >= 3 && subTab === 'read'}
+            <button
+              type="button"
+              class="insp-action-btn"
+              onclick={toggleCollapseAll}
+            >
+              {allCollapsed ? 'Expand all' : 'Collapse all'}
+            </button>
+          {/if}
+        </div>
+        <nav class="insp-toc-list">
+          {#each parsed.headings as h (h.id)}
+            <button
+              type="button"
+              class="insp-toc-link toc-level-{h.level} {activeHeadingId === h.id && subTab === 'read' ? 'insp-toc-link-active' : ''}"
+              onclick={() => void jumpToHeading(h.id)}
+            >
+              {h.text}
+            </button>
+          {/each}
+        </nav>
+      </section>
+    {/if}
+
+    {#if doc.files.length > 0 || uploadBusyLabel}
+      <section class="insp-section" aria-label="Attached files">
+        <div class="insp-head">
+          <span class="insp-label tabular">
+            Files{doc.files.length > 0 ? ` \u00B7 ${doc.files.length}` : ''}
+          </span>
+          <div class="insp-head-actions">
+            {#if uploadBusyLabel}
+              <span class="insp-upload-cue tabular">{uploadBusyLabel}</span>
+            {:else if showUploadAction}
+              <button
+                type="button"
+                class="insp-action-btn"
+                onclick={() => void openFilesAndUpload()}
+              >
+                + Upload
+              </button>
+            {/if}
+          </div>
+        </div>
+
+        {#if doc.files.length > 0}
+          <div class="insp-file-list">
+            {#each doc.files.slice(0, INSPECTOR_FILES_CAP) as file (file.id)}
+              {@const sizeLabel = formatBytes(file.size_bytes)}
+              <button
+                type="button"
+                class="insp-file-row"
+                title={file.filename}
+                onclick={() => void handleInspectorFileClick(file)}
+              >
+                <span class="insp-file-left">
+                  <span class="insp-file-icon" aria-hidden="true">
+                    <Icon name={fileIconName(file)} size="sm" />
+                  </span>
+                  <span class="insp-file-name">
+                    {middleTruncateFilename(file.filename, 26)}
+                  </span>
+                </span>
+                {#if sizeLabel}
+                  <span class="insp-file-size tabular">{sizeLabel}</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+
+          {#if doc.files.length > INSPECTOR_FILES_CAP}
+            <button
+              type="button"
+              class="insp-more-btn"
+              onclick={() => navigateSubTab('files')}
+            >
+              View all {doc.files.length} files
+            </button>
+          {/if}
+        {/if}
+      </section>
+    {/if}
+
+    <section class="insp-section" aria-label="Document properties">
+      <div class="insp-head">
+        <span class="insp-label">Details</span>
+      </div>
+      <div class="insp-prop-list">
+        <div class="insp-prop-row">
+          <span class="insp-prop-key">Space</span>
+          <span class="insp-prop-val">
+            <button
+              type="button"
+              class="space-chip space-chip-btn"
+              onclick={() => onSelectSpace(doc.space)}
+              title="Filter items to {doc.space}"
+            >
+              <code>{doc.space}</code>
+            </button>
+          </span>
+        </div>
+
+        {#if startLabel || endLabel || exp}
+          <div class="insp-prop-row">
+            <span class="insp-prop-key">{exp ? 'Expires' : 'Dates'}</span>
+            <span class="insp-prop-val insp-prop-val-stack tabular">
+              {#if startLabel && endLabel}
+                <span>{startLabel === endLabel ? startLabel : `${startLabel} - ${endLabel}`}</span>
+              {:else if endLabel}
+                <span>{endLabel}</span>
+              {:else if startLabel}
+                <span>Starts {startLabel}</span>
+              {/if}
+              {#if exp}
+                <span
+                  class="exp-cue {exp.tone === 'danger'
+                    ? 'exp-cue-danger'
+                    : exp.tone === 'warn'
+                      ? 'exp-cue-warn'
+                      : ''}"
+                >
+                  {exp.label}
+                </span>
+              {/if}
+            </span>
+          </div>
+        {/if}
+
+        <div class="insp-prop-row">
+          <span class="insp-prop-key">Updated</span>
+          <span class="insp-prop-val insp-prop-muted tabular" title={doc.updated_at}>
+            {formatRelativePast(doc.updated_at)}
+          </span>
+        </div>
+
+        <div class="insp-prop-row">
+          <span class="insp-prop-key">Version</span>
+          <span class="insp-prop-val tabular">
+            <span class="insp-prop-muted">v{doc.version}</span>
+            <button
+              type="button"
+              class="insp-action-btn {subTab === 'history' ? 'insp-action-btn-active' : ''}"
+              onclick={() => navigateSubTab('history')}
+            >
+              History
+            </button>
+          </span>
+        </div>
+
+        {#if matchedSource}
+          <div class="insp-prop-row">
+            <span class="insp-prop-key">Source</span>
+            <span class="insp-prop-val">
+              {#if sourcePrefix}
+                <button
+                  type="button"
+                  class="provenance-link"
+                  title="Filter emails synced from {matchedSource.name}"
+                  onclick={() => onFilterSourcePrefix(sourcePrefix, matchedSource.name)}
+                >
+                  <Icon name="mail" size="sm" />
+                  <span>{matchedSource.name}</span>
+                </button>
+              {:else}
+                <span class="meta-inline">
+                  <Icon name="mail" size="sm" />
+                  <span>{matchedSource.name}</span>
+                </span>
+              {/if}
+            </span>
+          </div>
+        {:else if sourcePrefix}
+          <div class="insp-prop-row">
+            <span class="insp-prop-key">Source</span>
+            <span class="insp-prop-val">
+              <button
+                type="button"
+                class="provenance-link"
+                onclick={() => onFilterSourcePrefix(sourcePrefix, 'Email source')}
+              >
+                <Icon name="mail" size="sm" />
+                <span>Synced email</span>
+              </button>
+            </span>
+          </div>
+        {:else if fromEmail}
+          <div class="insp-prop-row">
+            <span class="insp-prop-key">Source</span>
+            <span class="insp-prop-val insp-prop-muted">Synced email</span>
+          </div>
+        {:else if doc.external_key}
+          <div class="insp-prop-row">
+            <span class="insp-prop-key">Item key</span>
+            <span class="insp-prop-val">
+              <code class="insp-mono-key" title={doc.external_key}>{doc.external_key}</code>
+            </span>
+          </div>
+        {/if}
+      </div>
+
+      {#if doc.tags.length > 0}
+        <div class="insp-tag-list">
+          {#each doc.tags as tag (tag)}
+            <button
+              type="button"
+              class="reader-tag-token"
+              onclick={() => onSelectTag(tag)}
+            >
+              #{tag}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </section>
+
+    <section class="insp-section" aria-label="Document access">
+      <div class="insp-head">
+        <span class="insp-label">Access</span>
+        <button
+          type="button"
+          class="insp-action-btn {subTab === 'access' ? 'insp-action-btn-active' : ''}"
+          onclick={() => navigateSubTab('access')}
+        >
+          {doc.my_access === 'owner' && !doc.archived_at ? 'Manage' : 'View'}
+        </button>
+      </div>
+      <div class="insp-access-row">
+        {#if accessSummary.initials.length > 0}
+          <span class="insp-avatar-stack" aria-hidden="true">
+            {#each accessSummary.initials as initial, idx (idx)}
+              <span class="insp-avatar-dot">{initial}</span>
+            {/each}
+          </span>
+        {/if}
+        <span class="insp-access-label">{accessSummary.label}</span>
+      </div>
+    </section>
+
+    {#if inspectorLinks.length > 0}
+      <section class="insp-section" aria-label="Linked documents">
+        <div class="insp-head">
+          <span class="insp-label tabular">Links &middot; {inspectorLinks.length}</span>
+          <button
+            type="button"
+            class="insp-action-btn {subTab === 'relations' ? 'insp-action-btn-active' : ''}"
+            onclick={() => navigateSubTab('relations')}
+          >
+            {doc.my_access !== 'read' && !doc.archived_at ? 'Manage' : 'View all'}
+          </button>
+        </div>
+        <div class="insp-link-list">
+          {#each inspectorLinks.slice(0, INSPECTOR_LINKS_CAP) as link (link.id)}
+            <button
+              type="button"
+              class="insp-link-row"
+              onclick={() => onOpenRelated(link.id)}
+            >
+              <span class="insp-link-title">{link.title}</span>
+              <span class="insp-link-sub">{link.subtitle}</span>
+            </button>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if emailEnvelope && hasSecondaryEmailHeaders}
+      <section class="insp-section" aria-label="Email headers">
+        <details class="insp-email-details">
+          <summary class="insp-email-summary">
+            <span class="insp-label">Email headers</span>
+            <span class="disclosure-chevron"><Icon name="chevron" size="sm" /></span>
+          </summary>
+          <div class="insp-email-grid">
+            {#if emailEnvelope.to}
+              <div class="insp-email-row">
+                <span class="insp-prop-key">To</span>
+                <span class="insp-prop-muted mono-wrap">{emailEnvelope.to}</span>
+              </div>
+            {/if}
+            {#if emailEnvelope.cc}
+              <div class="insp-email-row">
+                <span class="insp-prop-key">Cc</span>
+                <span class="insp-prop-muted mono-wrap">{emailEnvelope.cc}</span>
+              </div>
+            {/if}
+            {#if emailEnvelope.source}
+              <div class="insp-email-row">
+                <span class="insp-prop-key">Source</span>
+                <span class="insp-prop-muted">{emailEnvelope.source}</span>
+              </div>
+            {/if}
+            {#if emailEnvelope.folder}
+              <div class="insp-email-row">
+                <span class="insp-prop-key">Folder</span>
+                <code class="insp-mono-key">{emailEnvelope.folder}</code>
+              </div>
+            {/if}
+            {#if emailEnvelope.account}
+              <div class="insp-email-row">
+                <span class="insp-prop-key">Account</span>
+                <code class="insp-mono-key">{emailEnvelope.account}</code>
+              </div>
+            {/if}
+            {#if emailEnvelope.replyTo}
+              <div class="insp-email-row">
+                <span class="insp-prop-key">Reply-To</span>
+                <span class="insp-prop-muted mono-wrap">{emailEnvelope.replyTo}</span>
+              </div>
+            {/if}
+            {#if emailEnvelope.messageId}
+              <div class="insp-email-row">
+                <span class="insp-prop-key">Msg-ID</span>
+                <code class="insp-mono-key mono-wrap">{emailEnvelope.messageId}</code>
+              </div>
+            {/if}
+          </div>
+        </details>
+      </section>
+    {/if}
+  </div>
 {/snippet}

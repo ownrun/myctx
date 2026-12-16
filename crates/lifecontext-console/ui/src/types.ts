@@ -128,6 +128,7 @@ export type ContentMatchType = (typeof ContentMatchType)[keyof typeof ContentMat
 export const ReaderSubTab = {
   Read: 'read',
   Secret: 'secret',
+  Files: 'files',
   History: 'history',
   Relations: 'relations',
   Access: 'access',
