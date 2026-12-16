@@ -68,7 +68,7 @@ const data = __SNAPSHOTS__;
 const pdf = URL.createObjectURL(new Blob([Uint8Array.from(atob('__SAMPLE_PDF__'), c => c.charCodeAt(0))], {type:'application/pdf'}));
 const stories = [
   {name:'Shared policy', people:['Dad','Mom','Lee'], q:'insurance', hint:'Try Lee. He can read the project decision but has no access to this household policy.'},
-  {name:'One new reader', people:['Mom','Dad','Dad after sharing'], q:'фильтр', hint:'The Russian word for filter is a search alias. Compare Dad before and after Mom shares this one record.'},
+  {name:'One new reader', people:['Mom','Dad','Dad after sharing'], q:'滤芯', hint:'The Chinese term for filter cartridge is a search alias. Compare Dad before and after Mom shares this one record.'},
   {name:'Project history', people:['Lee','Harvey'], q:'EXP-42', hint:'Compare the evidence links. Both colleagues can read the decision. Only Harvey can open the customer email.'}
 ];
 const get = id => document.getElementById(id);

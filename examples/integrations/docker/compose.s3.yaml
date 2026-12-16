@@ -1,0 +1,23 @@
+# Optional encrypted "myb2" store in examples/config/config.toml.
+# See docs/setup.md#encrypted-s3-storage before starting the app.
+services:
+  lifecontext:
+    environment:
+      LIFECONTEXT_STORE_MYB2_ACCESS_KEY_ID_FILE: /etc/lifecontext/s3_access_key_id
+      LIFECONTEXT_STORE_MYB2_SECRET_ACCESS_KEY_FILE: /etc/lifecontext/s3_secret_access_key
+      LIFECONTEXT_STORE_MYB2_IDENTITIES_FILE: /etc/lifecontext/blobs-pq.key
+    secrets:
+      - source: s3_access_key_id
+        target: /etc/lifecontext/s3_access_key_id
+      - source: s3_secret_access_key
+        target: /etc/lifecontext/s3_secret_access_key
+      - source: s3_identity
+        target: /etc/lifecontext/blobs-pq.key
+
+secrets:
+  s3_access_key_id:
+    file: ./secrets/s3_access_key_id
+  s3_secret_access_key:
+    file: ./secrets/s3_secret_access_key
+  s3_identity:
+    file: ./secrets/blobs-pq.key

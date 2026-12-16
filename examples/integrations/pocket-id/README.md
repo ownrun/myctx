@@ -1,6 +1,16 @@
 # Pocket ID OIDC Provider
 
-Create a new OIDC client in Pocket ID for the Web Console:
+Use this example for browser sign-in. Check [MCP requirements](../../../docs/setup.md#register-the-oidc-client) separately before connecting an agent.
+
+<!-- contents -->
+**Contents** &nbsp; [1. Register the browser client](#1-register-the-browser-client) | [2. Configure lifecontext](#2-configure-lifecontext) | [3. Verify access](#3-verify-access)
+<!-- /contents -->
+
+<a name="register-the-browser-client"></a>
+
+## 1. Register the browser client
+
+In Pocket ID, create a client with these settings.
 
 - **Name:** `lifecontext`
 - **Callback URL:** `https://ctx.example.com/oauth/callback`
@@ -8,7 +18,11 @@ Create a new OIDC client in Pocket ID for the Web Console:
 - **Public Client:** enabled (no client secret needed)
 - **PKCE:** enabled (`S256`)
 
-Then configure `[auth.provider]` (or an entry under `[[auth.providers]]`) in `/etc/lifecontext/config.toml`:
+<a name="configure-lifecontext"></a>
+
+## 2. Configure lifecontext
+
+Edit the generated Compose `config.toml` or the host file at `/etc/lifecontext/config.toml`. Replace the example issuer, client ID and group. For multiple providers, use an entry under `[[auth.providers]]`.
 
 ```toml
 [auth.provider]
@@ -25,4 +39,8 @@ allowed_groups = ["lifecontext"]
 provider = "pocket-id"
 ```
 
-> **External MCP AS note:** Direct `/mcp` access requires the external Authorization Server to support RFC 8707 `resource` -> `aud` binding, MCP client registration (CIMD and/or RFC 7591 DCR), custom scopes (`context:read`, `context:write`, etc.), and access-token `groups` claims (when using `registration = "group"`). Verify these capabilities on your target Pocket ID release, or use [Rauthy](../rauthy-external-as/README.md) as the turnkey external AS.
+<a name="verify-access"></a>
+
+## 3. Verify access
+
+Check [first sign-in](../../../docs/setup.md#first-sign-in) with a member of the allowed group. If the provider supports your MCP client, [verify an agent connection](../../../docs/agent-setup.md#3-check-the-connection). To try agent access locally with a separate issuer, use the [Rauthy sandbox](../rauthy-external-as/README.md).

@@ -1,25 +1,42 @@
-# Deployment examples
+# Examples
 
-Start with the [installation guide](../docs/setup.md). Use the files from the same revision as your binary or container image. Replace `ctx.example.com` consistently in the server configuration, proxy, and identity provider.
+<!-- contents -->
+**Contents** &nbsp; [1. Choose a local experiment](#1-choose-a-local-experiment) | [2. Choose a deployment](#2-choose-a-deployment) | [3. Connect the surrounding services](#3-connect-the-surrounding-services)
+<!-- /contents -->
 
-[Try the local demo](demo/README.md) with Docker Compose, or run just the database examples in a terminal. Both check [access to a shared PDF](demo/README.md#try-a-shared-pdf) and [multilingual search](demo/README.md#try-a-multilingual-search).
+<a name="choose-a-local-experiment"></a>
 
-## Choose a deployment
+## 1. Choose a local experiment
 
-| Deployment | Files to use |
-| --- | --- |
-| Docker Compose | [Setup helper](integrations/docker/prepare.py), [Compose stack](integrations/docker/docker-compose.yml), [database initialization](integrations/docker/init-db.sh), and the [Dockerfile](integrations/docker/Dockerfile) for local builds |
-| Local Rauthy external AS | [Turnkey Rauthy stack](integrations/rauthy-external-as/README.md) |
-| NixOS | [Host module](integrations/nixos/host.nix) for Docker, Caddy and the [Compose setup](../docs/setup.md#nixos-host) |
-| Linux host | [systemd unit](integrations/systemd/lifecontext.service) for `/usr/local/bin/lifecontext` running as `lifecontext_mcp` |
+Use fictional data. Keep these services on loopback.
 
-Use the [configuration template](config/config.toml) for host and Compose deployments. The Rauthy sandbox has its [own configuration](integrations/rauthy-external-as/lifecontext.toml).
+| Goal | Run | What to check |
+| --- | --- | --- |
+| Try the web console | [Docker Compose demo](../README.md#run-the-demo) | [Search by meaning](demo/README.md#try-semantic-search), [open a PDF](demo/README.md#try-a-shared-pdf) and switch accounts |
+| Connect a local MCP client | [Rauthy sandbox](integrations/rauthy-external-as/README.md) | Sign in through OAuth and [use the same note in two chats](../README.md#try-it-in-two-chats) |
+| Test permissions with PostgreSQL alone | [Terminal demo](demo/README.md#database-only) | Read the results of the [SQL stories](demo/stories.sql) before rollback |
 
-For optional PDF text and OCR, follow the [local extractor setup](../docs/operations.md#index-pdf-text-and-scans). For optional semantic search, see [Compose setup](../docs/setup.md#compose-with-semantic-search) or [host setup](../docs/operations.md#optional-semantic-search).
+<a name="choose-a-deployment"></a>
 
-## Connect the surrounding services
+## 2. Choose a deployment
 
-- **HTTPS.** The [Caddyfile](integrations/caddy/Caddyfile) forwards the site to port 8090. Check the request size limits against your upload settings. For self-hosted Rauthy on a public edge, use the default-deny [Caddyfile.rauthy](integrations/caddy/Caddyfile.rauthy) allowlist.
-- **Sign-in & External AS.** Follow the [Rauthy external-AS stack](integrations/rauthy-external-as/README.md), adapt the [Rauthy Web Console client](integrations/rauthy/client.json), or review the [Pocket ID notes](integrations/pocket-id/README.md). Use the same callback URL on both sides.
-- **Backups.** Read the [backup procedure](../docs/operations.md#back-up-the-instance) before scheduling the [restic script](integrations/restic/backup.sh). Check the paths and retention policy for your deployment.
-- **Encrypted S3 stores.** Apply the matching bucket lifecycle rule from [lifecycle-versioned.json](integrations/s3/lifecycle-versioned.json) or [lifecycle-r2.json](integrations/s3/lifecycle-r2.json) alongside the [S3 operations guide](../docs/operations.md#operate-encrypted-s3-blob-stores).
+Start with the [installation guide](../docs/setup.md). Use templates from the same revision as your binary or image. Replace `ctx.example.com` consistently in the server configuration, proxy and identity provider.
+
+| Deployment | Files | Instructions |
+| --- | --- | --- |
+| Docker Compose | [Setup helper](integrations/docker/prepare.py), [stack](integrations/docker/docker-compose.yml), [database initialization](integrations/docker/init-db.sh), [local build](integrations/docker/Dockerfile) | [Generate local files](../docs/setup.md#generate-the-local-files) |
+| NixOS with Compose | [Host module](integrations/nixos/host.nix) | [Prepare NixOS](../docs/setup.md#nixos-host) |
+| Linux services | [Configuration](config/config.toml), [systemd unit](integrations/systemd/lifecontext.service) | [Install on the host](../docs/setup.md#linux-with-systemd) |
+
+<a name="connect-the-surrounding-services"></a>
+
+## 3. Connect the surrounding services
+
+| Task | Example files | Guide |
+| --- | --- | --- |
+| Sign in | [Rauthy client](integrations/rauthy/client.json), [Pocket ID](integrations/pocket-id/README.md) | [Register the client](../docs/setup.md#register-the-oidc-client) |
+| Serve HTTPS | [Caddy site](integrations/caddy/Caddyfile), [separate Rauthy site](integrations/caddy/Caddyfile.rauthy) | [Enable HTTPS](../docs/setup.md#enable-https) |
+| Search PDF pages | [Compose overlay](integrations/docker/compose.pdf.yaml), [local extractor](integrations/pdf/) | [Text and OCR](../docs/operations.md#index-pdf-text-and-scans) |
+| Search by meaning | [Compose overlay](integrations/docker/compose.embeddings.yaml), [pgvector initialization](integrations/docker/enable-vector.sql) | [Embeddings setup](../docs/setup.md#embeddings-and-semantic-search) |
+| Store files in S3 | [Compose overlay](integrations/docker/compose.s3.yaml), lifecycle rules for [versioned buckets](integrations/s3/lifecycle-versioned.json) or [R2](integrations/s3/lifecycle-r2.json) | [S3 setup](../docs/setup.md#encrypted-s3-storage) |
+| Back up data | [restic script](integrations/restic/backup.sh) | [Backup order and recovery](../docs/operations.md#back-up-the-instance) |

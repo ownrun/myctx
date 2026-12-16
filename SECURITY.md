@@ -1,6 +1,12 @@
 # Security policy
 
-## Report a vulnerability privately
+<!-- contents -->
+**Contents** &nbsp; [1. Report a vulnerability privately](#1-report-a-vulnerability-privately) | [2. Supported releases](#2-supported-releases) | [3. Verify a Linux binary](#3-verify-a-linux-binary) | [4. What the server protects](#4-what-the-server-protects)
+<!-- /contents -->
+
+<a name="report-a-vulnerability-privately"></a>
+
+## 1. Report a vulnerability privately
 
 Use [GitHub private reporting](https://github.com/ykhrustalev/lifecontext/security/advisories/new). If the form is unavailable, contact the maintainer privately or open an issue asking only for a private contact method. Keep details out of issues, pull requests, and shared CI logs.
 
@@ -15,11 +21,15 @@ Remove personal data, authorization headers, cookies, database URLs, invitation 
 
 We aim to acknowledge reports within a few days on a best-effort basis. There is no paid bug bounty.
 
-## Supported releases
+<a name="supported-releases"></a>
+
+## 2. Supported releases
 
 Fixes land on `main` and ship in the latest [release](https://github.com/ykhrustalev/lifecontext/releases/latest) (`vYYYY.MM.N`). Older versions do not receive backports. See [upgrade and recovery](docs/operations.md#upgrade) before changing versions.
 
-## Verify a Linux binary
+<a name="verify-a-linux-binary"></a>
+
+## 3. Verify a Linux binary
 
 The [release workflow](.github/workflows/release.yml) skips GitHub provenance attestations for private repositories. A matching checksum alone cannot authenticate a build. If no attestation is available, build from a reviewed checkout using the [contributor guide](CONTRIBUTING.md) or use a release with verifiable provenance.
 
@@ -33,7 +43,9 @@ gh attestation verify "$binary" --repo ykhrustalev/lifecontext
 
 Check that the named file reports `OK` and that GitHub verifies the build provenance for this repository. If either check fails, stop before installing the binary.
 
-## What the server protects
+<a name="what-the-server-protects"></a>
+
+## 4. What the server protects
 
 - PostgreSQL enforces record permissions for the signed-in user. The [architecture guide](docs/architecture.md) describes how circle membership, direct grants, and vault access interact.
 - A client can retain content it already received. [Revoking a session](docs/operations.md#manage-people-and-sessions) limits future access. If a credential was disclosed, replace it at the issuing service.

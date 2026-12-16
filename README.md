@@ -1,35 +1,49 @@
 # lifecontext
 
-**Switch AI assistants without starting over.**
+**Tell one agent. Ask another.**
 
-Keep notes and files on your own server. Search from your browser or through MCP. PostgreSQL enforces the same sharing rules for both.
+lifecontext is a self-hosted **MCP server**. Your AI agents save notes, organize files and find answers to everyday questions. Use the web console to check sources, review changes and control access.
 
-[Run the demo](#run-the-demo) | [Read-only preview](examples/demo/README.md#read-only-preview) | [Install](docs/setup.md) | [Moving from a cloud drive?](examples/demo/README.md#move-one-document-from-a-drive)
+[Connect an agent](docs/agent-setup.md) | [Install](docs/setup.md) | [Read-only preview](examples/demo/README.md#read-only-preview)
+
+<!-- contents -->
+**Contents** &nbsp; [1. Try it in two chats](#1-try-it-in-two-chats) | [2. Run the demo](#2-run-the-demo) | [3. Everyday uses](#3-everyday-uses)
+<!-- /contents -->
 
 ![Every Monday, a new favorite AI assistant. The same folder of receipts, notes and drafts stays in the middle.](docs/assets/models.svg)
 
-## Try it in two chats
+![An agent saves a note via MCP. A different agent turns a question into a search, reads the permitted note and cites it.](docs/assets/agent-flow.svg)
 
-[Connect one or two assistants](docs/agent-setup.md) to the same lifecontext account.
+<a name="try-it-in-two-chats"></a>
 
-**Chat 1.** Save a part number.
+## 1. Try it in two chats
 
-```text
-Save a private note in lifecontext called "Kitchen filter test".
-The kitchen sink uses a Blue Creek BC-42 cartridge.
-Add фильтр as a search alias.
-```
+Use the same lifecontext account in both chats.
 
-**Chat 2.** Open a fresh chat or switch assistants. Ask without copying the first conversation.
+**Agent A** turns a message into a searchable note.
 
 ```text
-Search lifecontext for my kitchen filter.
-Which cartridge should I order? Cite the source note.
+Our kitchen sink uses a Blue Creek BC-42 cartridge.
+Save this privately in lifecontext as "Kitchen filter test".
+Add 滤芯 (filter cartridge) as a Chinese search alias.
 ```
 
-Expect **Blue Creek BC-42** from **Kitchen filter test**. Searching for `фильтр` (Russian for "filter") finds it too.
+**Agent B** searches from a fresh chat, without seeing the first conversation.
 
-## Run the demo
+```text
+Which cartridge should I order for the kitchen sink?
+Search lifecontext and cite the source note.
+```
+
+You should get **Blue Creek BC-42** from **Kitchen filter test**.
+
+Try the same lookup in Chinese using the alias for "filter cartridge".
+
+> 在 lifecontext 中搜索 "滤芯"&#12290;我该买哪款滤芯&#65311;请注明来源&#12290;
+
+<a name="run-the-demo"></a>
+
+## 2. Run the demo
 
 Try the web console with Docker Compose. No AI account required. **Use fictional data only.** Anyone can choose any demo account.
 
@@ -41,9 +55,11 @@ docker compose -f examples/demo/compose.yaml up --build --wait
 
 Open the [local demo](http://127.0.0.1:8091), click **Continue to Dex (demo)** and choose **Dad**. [Search by meaning](examples/demo/README.md#try-semantic-search) for `when does our coverage expire`. Open **Home insurance** and [check the PDF](examples/demo/README.md#try-a-shared-pdf). Try the same search as **Lee**. The policy stays hidden. [Stop and reset](examples/demo/README.md#stop-and-reset).
 
-## Everyday uses
+<a name="everyday-uses"></a>
 
-**Invoices.** [Upload a scan](examples/demo/README.md#upload-and-retrieve-a-file) or [import a PDF from email](docs/operations.md#enable-imap-or-paperless-ngx). Enable [local OCR](docs/operations.md#index-pdf-text-and-scans) to find the page with an invoice number.
+## 3. Everyday uses
+
+**Invoices.** [Import a PDF from email](docs/operations.md#enable-imap-or-paperless-ngx). With [local OCR](docs/operations.md#index-pdf-text-and-scans) enabled, [ask your agent](docs/agent-setup.md#work-with-an-attachment) to find the invoice number and cite the page.
 
 <details>
 <summary><strong>Family</strong> &middot; Can grandparents see the pickup plan without seeing our insurance policy?</summary>
@@ -63,4 +79,4 @@ An older importer still needs `id`. [Read the decision history](examples/demo/RE
 
 </details>
 
-[Architecture](docs/architecture.md) | [Operations](docs/operations.md) | [Examples](examples/README.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Apache 2.0](LICENSE)
+[Moving from a cloud drive?](examples/demo/README.md#move-one-document-from-a-drive) | [Documentation](docs/README.md) | [Architecture](docs/architecture.md) | [Examples](examples/README.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Apache 2.0](LICENSE)

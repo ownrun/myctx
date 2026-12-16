@@ -3,12 +3,22 @@
 These records explain why we chose a design. For current behavior see
 [architecture](../architecture.md). For changes see [contributing](../../CONTRIBUTING.md#propose-a-design).
 
+<!-- contents -->
+**Contents** &nbsp; [1. Accepted decisions](#1-accepted-decisions) | [2. Earlier RFCs](#2-earlier-rfcs)
+<!-- /contents -->
+
+<a name="accepted-decisions"></a>
+
+## 1. Accepted decisions
+
 - [Enforce record access in PostgreSQL](0001-access-model.md)
 - [Delegate sign-in and token issuance](0002-external-authorization.md)
 - [Share application-level encryption across blob stores](0003-blob-encryption.md)
 - [Keep search and ranking in PostgreSQL](0004-search-architecture.md)
 
-## Earlier RFCs
+<a name="earlier-rfcs"></a>
+
+## 2. Earlier RFCs
 
 Older source comments and migrations cite RFC numbers. The links below open
 the original documents at the last revision before the move. Their commands

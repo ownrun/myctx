@@ -2,9 +2,20 @@
 
 One Rust process serves the [web console](../crates/lifecontext-console/), the [MCP endpoint](../crates/lifecontext-mcp/), and the [file gateway](../crates/lifecontext-files/). PostgreSQL 18 holds the records and permissions. The server stores uploaded files on local disk (plaintext or optional application-encrypted) or in optional encrypted S3 object storage.
 
+<!-- contents -->
+| Contents | Jump to |
+| --- | --- |
+| [1. From sign-in to a database transaction](#1-from-sign-in-to-a-database-transaction) | [1.1 OAuth scopes](#11-oauth-scopes) |
+| [2. How access works](#2-how-access-works) | [2.1 Spaces and circles](#21-spaces-and-circles) &middot; [2.2 Household records and direct shares](#22-household-records-and-direct-shares) &middot; [2.3 Project records and ticket links](#23-project-records-and-ticket-links) &middot; [2.4 Record roles and circle roles](#24-record-roles-and-circle-roles) &middot; [2.5 Joint ownership](#25-joint-ownership) &middot; [2.6 When permissions overlap](#26-when-permissions-overlap) &middot; [2.7 Vault access and attachments](#27-vault-access-and-attachments) &middot; [2.8 What new members can see](#28-what-new-members-can-see) |
+| [3. Search and version history](#3-search-and-version-history) | [3.1 Semantic search](#31-semantic-search) &middot; [3.2 Version history](#32-version-history) |
+| [4. Where data lives](#4-where-data-lives) | [4.1 Blob encryption](#41-blob-encryption) |
+<!-- /contents -->
+
 ![Clients reach one lifecontext server backed by PostgreSQL 18 and local file storage.](assets/overview.svg)
 
-## From sign-in to a database transaction
+<a name="from-sign-in-to-a-database-transaction"></a>
+
+## 1. From sign-in to a database transaction
 
 The [external authorization server](decisions/0002-external-authorization.md) authenticates the person. The console signs in through OpenID Connect. For MCP, the [OAuth layer](../crates/lifecontext-oauth/) checks the bearer token, including its issuer and intended audience. The issuer and subject identify a linked local account. Registration policy determines whether the first sign-in can create one.
 
@@ -19,23 +30,31 @@ For each request, [`with_user_tx`](../crates/lifecontext-core/src/db.rs) checks 
 
 The [role definitions](../crates/lifecontext/sql/roles.sql) set the allowed role transitions. The [connection pool](../crates/lifecontext-core/src/) resets role and session settings when connections change hands.
 
-### OAuth scopes
+<a name="oauth-scopes"></a>
+
+### 1.1 OAuth scopes
 
 The console uses an internal session scope. MCP clients can check `effective_scopes` in `orient`. A client needs read permission in a domain before it can request write access there. Sharing requires context read access. Context and vault permissions are independent. For example, a client can be allowed to find a note without being allowed to download its attachments.
 
 The [scope types](../crates/lifecontext-types/src/validated/auth.rs) define valid combinations. The [authorization configuration](../crates/lifecontext-config/src/auth.rs) determines what the provider advertises and what the server requests on the first challenge.
 
-## How access works
+<a name="how-access-works"></a>
+
+## 2. How access works
 
 Start with the record. In the web console, open **Access** and check **Space**, **People with access**, and **Shared circles**. Together they explain where the record lives, who can use it, and how they got access.
 
-### Spaces and circles
+<a name="spaces-and-circles"></a>
+
+### 2.1 Spaces and circles
 
 A **space** is a record's home. It can be your personal space or a circle. A **circle** is a group with its own membership and roles. Manage it in **Settings > Circles**.
 
 Creating a record in a circle automatically shares it with that circle for writing, subject to each member's role. A record in a personal space can also be shared directly or with several circles. Changing who can see that record does not share the rest of the space.
 
-### Household records and direct shares
+<a name="household-records-and-direct-shares"></a>
+
+### 2.2 Household records and direct shares
 
 [See which documents each family member can open](assets/family.svg).
 
@@ -58,7 +77,9 @@ flowchart TB
 
 The circle path assumes James has permission to write in Household. He doesn't need that permission to share directly. A child granting an adult access to one record keeps the rest of their personal space private.
 
-### Project records and ticket links
+<a name="project-records-and-ticket-links"></a>
+
+### 2.3 Project records and ticket links
 
 [Follow the decision to keep both CSV columns](assets/project.svg).
 
@@ -85,7 +106,9 @@ A link grants no access. You need read access to both records to see the link an
 
 Link changes have their own audit events and leave both record versions unchanged. An event must fall within [both records' visible histories](#what-new-members-can-see). Someone who gains access later may see the link without seeing the event that created it. Archiving a record preserves its links.
 
-### Record roles and circle roles
+<a name="record-roles-and-circle-roles"></a>
+
+### 2.4 Record roles and circle roles
 
 | Role | On a record | In a circle |
 | --- | --- | --- |
@@ -97,13 +120,17 @@ Each role includes the abilities above it in the same column. The creator of a r
 
 **Circle ownership and record ownership are separate.** A circle owner can unlink a record from the circle. They cannot change its direct owners just because they run the circle. By default, sharing with a circle grants at most write access.
 
-### Joint ownership
+<a name="joint-ownership"></a>
+
+### 2.5 Joint ownership
 
 Use write access when someone needs to edit. Make them a co-owner when they should also control sharing and archiving. On both records and circles, owners cannot remove or demote one another. An owner can step down only if another owner remains.
 
 **Joint ownership** is off by default. When enabled, linking a record to that circle with write access makes the circle's current owners direct owners of the record. A read link does not do this. Those direct roles survive unlinking the circle, archiving it, or turning off joint ownership. Adding a circle owner later, enabling joint ownership later, or changing an existing read link to write leaves existing record ownership unchanged.
 
-### When permissions overlap
+<a name="when-permissions-overlap"></a>
+
+### 2.6 When permissions overlap
 
 Each circle limits access twice. First check the person's role in the circle, then check the access the record owner gave that circle. The lower of the two applies. Across all active circles and direct grants, the strongest permission wins.
 
@@ -122,7 +149,9 @@ If Harvey removes Gilbert's direct access, he can still read the checklist throu
 
 To remove someone's access, check direct roles and every linked circle. Removing a member leaves their direct permissions intact. Archiving a circle suspends access through that circle. If a member leaves and no owner of a linked record remains in the circle, the database unlinks that record from the circle for everyone. If that was the record's home, it moves to another active linked circle or a remaining owner's personal space.
 
-### Vault access and attachments
+<a name="vault-access-and-attachments"></a>
+
+### 2.7 Vault access and attachments
 
 This table assumes the client can read or edit ordinary notes as indicated, and that the server allows secrets. Setting `server.allow_secrets = false` blocks secret reads and writes in the console and MCP. File access still follows the vault permissions.
 
@@ -138,7 +167,9 @@ A new private upload creates the personal record and attachment in one transacti
 
 The console and MCP use the [same file query](../crates/lifecontext-store/src/lib.rs). The query reads active attachments and the first matching [indexed PDF page](operations.md#index-pdf-text-and-scans). Page text is keyed by file, checksum, extractor version and page number. Its [row policies](../migrations/20261216000005_file_pages.up.sql) check the current attachment and parent access. A vault-only token cannot search parent titles. Listing files does not mint a download link.
 
-### What new members can see
+<a name="what-new-members-can-see"></a>
+
+### 2.8 What new members can see
 
 Sharing gives access to the current record. Earlier private drafts and old vault values can remain hidden. For example, if Audre shares her essay with her parents after several private edits, they can read the current essay without seeing her earlier drafts.
 
@@ -146,11 +177,15 @@ A circle's history starts from when the record was shared with the circle. Someo
 
 The [circle and ownership tests](../tests/05_circles_and_item_acl.sql) exercise these rules. The [record link tests](../tests/06_item_links.sql) cover visibility across records.
 
-## Search and version history
+<a name="search-and-version-history"></a>
+
+## 3. Search and version history
 
 `context.search()` ranks the title, tags, [agent-supplied aliases](operations.md#add-multilingual-search-terms), and body text with PostgreSQL full-text search. It normalizes accents with `unaccent`, splits URLs, email addresses, and identifiers into words, and stems with each configured search language. A search language is a PostgreSQL text search configuration, so stop words, stemming, and synonyms are chosen per deployment and no language is built in. Each query word counts by how rare it is, and a record that matches more of the query ranks higher. A word that no readable record contains is expanded through `pg_trgm` similarity. Quoted phrases must match exactly and `-word` excludes. See the [search decision](decisions/0004-search-architecture.md) for the alternatives we evaluated.
 
-### Semantic search
+<a name="semantic-search"></a>
+
+### 3.1 Semantic search
 
 The console and MCP can add [semantic search](operations.md#optional-semantic-search) to PostgreSQL keyword results.
 
@@ -158,7 +193,9 @@ The console and MCP can add [semantic search](operations.md#optional-semantic-se
 2. **Query selection.** The server checks for readable vectors matching the model and filters. Only plain relevance queries qualify. Quotes, exclusions, OR queries, expiration searches, source filters and non-relevance sorts stay lexical. Archived articles require an explicit request. In `fallback` mode even a partial keyword hit skips the encoder. In `hybrid` mode every qualifying query goes to the encoder.
 3. **Ranking.** The [server](../crates/lifecontext-store/src/embeddings/mod.rs) encodes the query once outside the database transaction. PostgreSQL computes exact cosine distance under row security and keeps the closest passage per article. Hybrid mode combines the lists using reciprocal rank fusion. Provider errors leave keyword results available. Calling `context.search()` directly always runs the keyword path.
 
-### Version history
+<a name="version-history"></a>
+
+### 3.2 Version history
 
 A client reads the record's version and supplies it as `expected_version` when editing by ID. In this example, both colleagues start with the same ticket note.
 
@@ -181,7 +218,9 @@ sequenceDiagram
 
 A rejected edit adds no revision. The console lets you compare record versions. Vault values have a separate history. Restoring an older vault value creates a new secret revision.
 
-## Where data lives
+<a name="where-data-lives"></a>
+
+## 4. Where data lives
 
 The [migrations](../migrations/) define the tables, policies, and storage limits.
 
@@ -198,7 +237,9 @@ A normal record read can indicate that a secret exists. Reading its value requir
 
 Uploads stream into a temporary file (or S3 staging for encrypted S3 stores). The server puts the completed immutable blob in place before committing its database reference, holding a shared `.maintenance.lock` across publication and commit on encrypted local stores so online garbage collection and key maintenance serialize safely. This ordering lets operators [back up the database first and files second](operations.md#back-up-the-instance). Short-lived download and upload URLs grant access to their holders, so keep them out of logs.
 
-### Blob encryption
+<a name="blob-encryption"></a>
+
+### 4.1 Blob encryption
 
 The [blob engine](../crates/lifecontext-blobs/src/) encrypts local and S3 payloads inside the server using the same authenticated `LCB2` format. Hybrid post-quantum `age` envelopes hold generation keys. Commitments in trusted configuration let the server detect a substituted envelope.
 

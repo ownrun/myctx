@@ -14,7 +14,7 @@ if views["Lee"][0]["evidence"] or not any(doc["evidence"] for doc in views["Harv
     raise SystemExit("Unexpected project link visibility")
 if views["Dad"][0]["files"] != ["home-policy.pdf"]:
     raise SystemExit("Missing household PDF")
-if not any(doc["aliases"] for doc in views["Dad after sharing"]):
+if not any("滤芯" in doc["aliases"] for doc in views["Dad after sharing"]):
     raise SystemExit("Missing shared alias")
 data = json.dumps(views, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c")
 pdf = base64.b64encode((root.parent / "home-policy.pdf").read_bytes()).decode()

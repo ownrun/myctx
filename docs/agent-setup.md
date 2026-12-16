@@ -2,6 +2,23 @@
 
 You'll need a [running server](setup.md) and a client that supports remote MCP and OAuth. The client uses [your account's permissions](#client-permissions).
 
+<!-- contents -->
+**Contents**
+
+- [1. Find your server URL](#1-find-your-server-url)
+- [2. Connect one client](#2-connect-one-client)
+  - [2.1 Web app](#21-web-app)
+  - [2.2 Codex CLI](#22-codex-cli)
+  - [2.3 Claude Code](#23-claude-code)
+  - [2.4 `pi` CLI](#24-pi-cli)
+- [3. Check the connection](#3-check-the-connection)
+- [4. Try it in two chats](#4-try-it-in-two-chats)
+- [5. Work with an attachment](#5-work-with-an-attachment)
+- [6. Client permissions](#6-client-permissions)
+- [7. If sign-in fails](#7-if-sign-in-fails)
+- [8. Disconnect a client](#8-disconnect-a-client)
+<!-- /contents -->
+
 ## 1. Find your server URL
 
 Sign in to the [web console](setup.md#first-sign-in). Add `/mcp` to the site's base address.
@@ -15,11 +32,15 @@ Sign in to the [web console](setup.md#first-sign-in). Add `/mcp` to the site's b
 
 Choose one option below. Replace `ctx.example.com` with your hostname and use the account from step 1.
 
-### Web app
+<a name="web-app"></a>
+
+### 2.1 Web app
 
 In the app's connector settings, add a remote MCP server named `lifecontext`. Paste the URL ending in `/mcp` and complete sign-in. A hosted app must be able to reach that URL from its servers.
 
-### Codex CLI
+<a name="codex-cli"></a>
+
+### 2.2 Codex CLI
 
 Run in your terminal and follow the browser prompt.
 
@@ -29,7 +50,9 @@ codex mcp add lifecontext --url https://ctx.example.com/mcp
 
 If sign-in doesn't start, run `codex mcp login lifecontext`.
 
-### Claude Code
+<a name="claude-code"></a>
+
+### 2.3 Claude Code
 
 Run in your terminal.
 
@@ -39,7 +62,9 @@ claude mcp add --transport http lifecontext https://ctx.example.com/mcp
 
 Open Claude Code, enter `/mcp`, and select `lifecontext` to sign in.
 
-### `pi` CLI
+<a name="pi-cli"></a>
+
+### 2.4 `pi` CLI
 
 Run in your terminal and complete sign-in in your browser:
 
@@ -62,7 +87,9 @@ Follow the [two-chat example](../README.md#try-it-in-two-chats). The first clien
 
 Check the saved note in the web console and verify that the second assistant searched lifecontext and cited it. Archive the test note when done. See [how aliases are saved](operations.md#add-multilingual-search-terms) and [when queries leave the server](operations.md#optional-semantic-search).
 
-## Work with an attachment
+<a name="work-with-an-attachment"></a>
+
+## 5. Work with an attachment
 
 With `vault:read`, ask the assistant to use `search_files` even if you only know the filename. Try this with a [fictional attachment](../examples/demo/README.md#try-a-shared-pdf) saved on your own installation.
 
@@ -72,13 +99,17 @@ With [PDF indexing](operations.md#index-pdf-text-and-scans) enabled, try searchi
 
 For a copy, ask the assistant for a download link. To add a file, ask for an upload link for that same record. Check the destination and its **Access** panel before uploading. Treat the link as private. See [how file links work](architecture.md#vault-access-and-attachments).
 
-## Client permissions
+<a name="client-permissions"></a>
+
+## 6. Client permissions
 
 PostgreSQL enforces both [record permissions](architecture.md#how-access-works) and [OAuth scopes](architecture.md#oauth-scopes). Filtering a search by circle only narrows that search.
 
 Review the permissions a client requests. A client with `vault:read` can send retrieved files and permitted [vault values](architecture.md#vault-access-and-attachments) to its model provider.
 
-## If sign-in fails
+<a name="if-sign-in-fails"></a>
+
+## 7. If sign-in fails
 
 | Problem | What to check |
 | --- | --- |
@@ -86,7 +117,9 @@ Review the permissions a client requests. A client with `vault:read` can send re
 | Callback rejected | Compare the registered callback URL with the [OIDC configuration](setup.md#register-the-oidc-client). |
 | Account missing | Open your invitation link to finish signing in. Ask an administrator for a new link if it expired. |
 
-## Disconnect a client
+<a name="disconnect-a-client"></a>
+
+## 8. Disconnect a client
 
 1. Revoke the client session/grant in your external Authorization Server (e.g. Rauthy Sessions UI).
 2. To invalidate already-issued Bearer tokens and browser sessions immediately, open **Settings > Account** in the console and choose **Sign out all browsers** (or run `lifecontext users revoke-sessions <username>` offline).
