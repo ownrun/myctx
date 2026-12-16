@@ -1,5 +1,5 @@
-pub mod circles;
-pub mod content;
-pub mod routes;
+mod circles;
+mod content;
+mod routes;
 
 pub use routes::{SourcesState, router};

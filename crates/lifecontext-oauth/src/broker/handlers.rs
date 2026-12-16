@@ -12,7 +12,7 @@ use axum::{
 use chrono::{DateTime, Duration, Utc};
 use lifecontext_core::config::{Config, ProviderRegistrationMode};
 use lifecontext_core::db::{IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams};
-use lifecontext_core::http_util::{escape_html, extract_cookie};
+use lifecontext_core::http_util::{add_no_store_headers, escape_html, extract_cookie};
 use lifecontext_core::types::{AuthAuditAction, AuthTransactionPurpose, AuthTransactionRecord};
 use lifecontext_core::validated::UserId;
 use serde::{Deserialize, Serialize};
@@ -1356,18 +1356,4 @@ fn redirect_found(location: &str) -> Response {
 
 fn redirect_see_other(location: &str) -> Response {
     redirect_with_status(StatusCode::SEE_OTHER, location)
-}
-
-fn add_no_store_headers(resp: &mut Response) {
-    let headers = resp.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
 }

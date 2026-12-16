@@ -1,0 +1,503 @@
+use std::sync::Arc;
+
+use axum::Json;
+use axum::body::Body;
+use axum::extract::multipart::MultipartRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Multipart, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use lifecontext_blobs::BlobStore;
+use lifecontext_blobs::registry::StoreRegistry;
+use lifecontext_blobs::safe_fs::StoreLockGuard;
+use lifecontext_core::db::{DbPools, TxContext};
+use lifecontext_core::error::AppError;
+use lifecontext_core::http_util::apply_json_security_headers;
+use lifecontext_core::validated::EffectiveScopes;
+use lifecontext_files::multipart::{MultipartCaller, MultipartInitInput, multipart_error_response};
+use lifecontext_files::routes::{TRANSFER_SEMAPHORE_WAIT, acquire_transfer_permit};
+use lifecontext_files::upload::{
+    CommitUploadParams, MultipartUploadOpts, ReplaceMissingBehavior, StagedUpload,
+    UploadMimePolicy, UploadedFileResult, commit_staged_upload, map_multipart_rejection,
+    parse_and_stage_multipart_upload, verify_upload_preflight,
+};
+use lifecontext_oauth::WebSessionUser;
+use lifecontext_sources::store::AUDIT_ACTOR_UI;
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::circles::{
+    ApiErr, ApiResult, parse_item_id, parse_json, parse_query, require_session,
+    require_write_session, ui_ro_tx,
+};
+use crate::routes::{SourcesState, api_error, api_json};
+
+// ============================================================================
+// Resumable Multipart File Upload Routes: /api/content/items/{id}/files/multipart/*
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsoleMultipartInitRequest {
+    pub filename: String,
+    pub total_size_bytes: u64,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub replace_file_id: Option<Uuid>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+pub fn console_multipart_caller(session: &WebSessionUser) -> MultipartCaller {
+    MultipartCaller {
+        user_id: session.user_id,
+        username: session.db_role.clone(),
+        actor: AUDIT_ACTOR_UI.to_string(),
+        scopes: EffectiveScopes::console_full(),
+        capability_token_hash: None,
+    }
+}
+
+pub fn parse_upload_id(raw: &str) -> Result<Uuid, ApiErr> {
+    Uuid::parse_str(raw)
+        .map_err(|_| ApiErr::from(api_error(StatusCode::BAD_REQUEST, "Invalid upload ID.")))
+}
+
+pub fn console_multipart_err(err: AppError) -> Response {
+    let mut resp = multipart_error_response(err);
+    apply_json_security_headers(resp.headers_mut());
+    resp
+}
+
+/// `POST /api/content/items/{id}/files/multipart/init`:
+/// Initialize a durable resumable S3 multipart upload session for the target item.
+pub async fn post_api_content_item_file_multipart_init(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<ConsoleMultipartInitRequest>, JsonRejection>,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let req = parse_json(payload)?;
+
+    let caller = console_multipart_caller(&session);
+    let reason = req
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Multipart file upload via web console")
+        .to_string();
+
+    match state
+        .multipart
+        .init_upload(
+            &caller,
+            MultipartInitInput {
+                item_id,
+                filename: req.filename,
+                description: req.description.unwrap_or_default(),
+                declared_mime_type: req.mime_type,
+                total_size_bytes: req.total_size_bytes,
+                expected_sha256: req.expected_sha256,
+                replace_file_id: req.replace_file_id,
+                reason,
+            },
+        )
+        .await
+    {
+        Ok(init_resp) => Ok(api_json(StatusCode::CREATED, &init_resp)),
+        Err(err) => Ok(console_multipart_err(err)),
+    }
+}
+
+/// `PUT /api/content/items/{id}/files/multipart/{upload_id}/parts/{part_number}`:
+/// Stream-encrypt and upload one R2-compliant sequential part for the scoped item upload.
+async fn resolve_console_multipart_upload(
+    state: &SourcesState,
+    headers: &HeaderMap,
+    raw_id: &str,
+    raw_upload_id: &str,
+    require_write: bool,
+) -> Result<Result<(MultipartCaller, Uuid), Response>, ApiErr> {
+    let session = if require_write {
+        require_write_session(state, headers).await?
+    } else {
+        require_session(state, headers).await?
+    };
+    let item_id = parse_item_id(raw_id)?;
+    let upload_id = parse_upload_id(raw_upload_id)?;
+    let caller = console_multipart_caller(&session);
+
+    if let Err(err) = state
+        .multipart
+        .assert_upload_belongs_to_item(&caller, upload_id, item_id)
+        .await
+    {
+        return Ok(Err(console_multipart_err(err)));
+    }
+    Ok(Ok((caller, upload_id)))
+}
+
+pub async fn put_api_content_item_file_multipart_part(
+    State(state): State<Arc<SourcesState>>,
+    Path((raw_id, raw_upload_id, part_number)): Path<(String, String, u32)>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult {
+    let (caller, upload_id) =
+        match resolve_console_multipart_upload(&state, &headers, &raw_id, &raw_upload_id, true)
+            .await?
+        {
+            Ok(v) => v,
+            Err(resp) => return Ok(resp),
+        };
+
+    match state
+        .multipart
+        .upload_part(&caller, upload_id, part_number, body)
+        .await
+    {
+        Ok(part_resp) => Ok(api_json(StatusCode::OK, &part_resp)),
+        Err(err) => Ok(console_multipart_err(err)),
+    }
+}
+
+/// `GET /api/content/items/{id}/files/multipart/{upload_id}/status`:
+/// Return the durable upload progress cursor and status for reload/resume recovery.
+pub async fn get_api_content_item_file_multipart_status(
+    State(state): State<Arc<SourcesState>>,
+    Path((raw_id, raw_upload_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let (caller, upload_id) =
+        match resolve_console_multipart_upload(&state, &headers, &raw_id, &raw_upload_id, false)
+            .await?
+        {
+            Ok(v) => v,
+            Err(resp) => return Ok(resp),
+        };
+
+    match state.multipart.get_status(&caller, upload_id).await {
+        Ok(status_resp) => Ok(api_json(StatusCode::OK, &status_resp)),
+        Err(err) => Ok(console_multipart_err(err)),
+    }
+}
+
+/// `POST /api/content/items/{id}/files/multipart/{upload_id}/complete`:
+/// Finalize the S3 multipart upload and publish the encrypted attachment row into `vault.files`.
+pub async fn post_api_content_item_file_multipart_complete(
+    State(state): State<Arc<SourcesState>>,
+    Path((raw_id, raw_upload_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let (caller, upload_id) =
+        match resolve_console_multipart_upload(&state, &headers, &raw_id, &raw_upload_id, true)
+            .await?
+        {
+            Ok(v) => v,
+            Err(resp) => return Ok(resp),
+        };
+
+    match state.multipart.complete_upload(&caller, upload_id).await {
+        Ok((status, result)) => Ok(api_json(status, &result)),
+        Err(err) => Ok(console_multipart_err(err)),
+    }
+}
+
+/// `DELETE /api/content/items/{id}/files/multipart/{upload_id}`:
+/// Abort an in-progress multipart upload session for the scoped item.
+pub async fn delete_api_content_item_file_multipart_abort(
+    State(state): State<Arc<SourcesState>>,
+    Path((raw_id, raw_upload_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let (caller, upload_id) =
+        match resolve_console_multipart_upload(&state, &headers, &raw_id, &raw_upload_id, true)
+            .await?
+        {
+            Ok(v) => v,
+            Err(resp) => return Ok(resp),
+        };
+
+    match state.multipart.abort_upload(&caller, upload_id).await {
+        Ok(status) => {
+            let mut resp = status.into_response();
+            apply_json_security_headers(resp.headers_mut());
+            Ok(resp)
+        }
+        Err(err) => Ok(console_multipart_err(err)),
+    }
+}
+
+// ============================================================================
+// Single-Shot Attachment Upload Route: POST /api/content/items/{id}/files
+// ============================================================================
+
+pub const SINGLE_SHOT_MULTIPART_OVERHEAD_BYTES: u64 = 256 * 1024;
+pub const MAX_SINGLE_SHOT_FIELDS: usize = 4;
+pub const DEFAULT_SINGLE_SHOT_UPLOAD_REASON: &str = "File upload via web console";
+
+/// Bounded route-scoped body limit (`max_blob_bytes + 256 KiB` framing headroom) for
+/// `POST /api/content/items/{id}/files` (RFC 0008 Section 6.4).
+pub fn single_shot_body_limit(max_blob_bytes: u64) -> usize {
+    max_blob_bytes
+        .checked_add(SINGLE_SHOT_MULTIPART_OVERHEAD_BYTES)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(usize::MAX)
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SingleShotUploadQuery {
+    #[serde(default)]
+    pub replace_file_id: Option<String>,
+}
+
+pub fn parse_single_shot_replace_file_id(
+    query: &SingleShotUploadQuery,
+) -> Result<Option<Uuid>, AppError> {
+    let Some(raw) = query.replace_file_id.as_deref() else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(
+            "Invalid `replace_file_id` query parameter.".to_string(),
+        ));
+    }
+    Uuid::parse_str(trimmed)
+        .map(Some)
+        .map_err(|_| AppError::BadRequest("Invalid `replace_file_id` query parameter.".to_string()))
+}
+
+pub struct ParsedSingleShotUpload {
+    pub filename: String,
+    pub mime_type: String,
+    pub description: String,
+    pub reason: String,
+    pub staged: StagedUpload,
+    pub _write_lock: Option<StoreLockGuard>,
+}
+
+pub async fn parse_and_stage_single_shot_multipart(
+    blobs: &Arc<dyn BlobStore>,
+    registry: Option<&Arc<StoreRegistry>>,
+    strict_mime_allowlist: bool,
+    multipart: Multipart,
+    max_bytes: u64,
+) -> Result<ParsedSingleShotUpload, AppError> {
+    let opts = MultipartUploadOpts {
+        blobs,
+        registry,
+        max_bytes,
+        // Always pass `inline_threshold = None` so Console single-shot uploads
+        // bypass `inline_threshold_bytes` (RFC 0008 Section 6.4).
+        inline_threshold: None,
+        mime_policy: UploadMimePolicy::Declared {
+            strict_allowlist: strict_mime_allowlist,
+        },
+        max_fields: Some(MAX_SINGLE_SHOT_FIELDS),
+        reject_unnamed_fields: true,
+        allow_reason: true,
+        duplicate_file_message: "Only one file may be uploaded per request.",
+        delete_staged_blob_on_error: true,
+    };
+    let parsed = parse_and_stage_multipart_upload(opts, multipart).await?;
+
+    Ok(ParsedSingleShotUpload {
+        filename: parsed.filename,
+        mime_type: parsed.mime_type,
+        description: parsed.description.unwrap_or_default(),
+        reason: parsed
+            .reason
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_SINGLE_SHOT_UPLOAD_REASON.to_string()),
+        staged: parsed.staged,
+        _write_lock: parsed.write_lock,
+    })
+}
+
+pub async fn run_commit_holding_write_lock<F, T>(
+    write_lock: Option<StoreLockGuard>,
+    commit_fut: F,
+) -> Result<T, AppError>
+where
+    F: std::future::Future<Output = Result<T, AppError>> + Send + 'static,
+    T: Send + 'static,
+{
+    // Spawn the commit future together with the shared `.maintenance.lock` guard onto an
+    // independent Tokio task. If the outer HTTP handler future is dropped mid-COMMIT (for
+    // example by `single_shot_timeout_middleware` or a client disconnect), dropping the
+    // `JoinHandle` detaches the task instead of cancelling it, so the shared write lock stays
+    // held until PostgreSQL finishes committing or rolling back and is released cleanly once
+    // the inner future returns.
+    tokio::spawn(async move {
+        let _write_lock = write_lock;
+        let result = commit_fut.await;
+        drop(_write_lock);
+        result
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.into()))?
+}
+
+pub async fn commit_single_shot_upload(
+    pools: DbPools,
+    write_ctx: TxContext,
+    item_id: Uuid,
+    replace_file_id: Option<Uuid>,
+    parsed: ParsedSingleShotUpload,
+) -> Result<UploadedFileResult, AppError> {
+    // Intentionally do NOT delete `parsed.staged` on `commit_staged_upload` errors:
+    // a lost PostgreSQL commit acknowledgement returns through the same error path
+    // as a rollback, so eager deletion could destroy live ciphertext referenced by a
+    // committed `vault.files` row. Reference-aware GC reclaims genuinely uncommitted
+    // blobs (matching `lifecontext-files/src/routes.rs`).
+    let ParsedSingleShotUpload {
+        filename,
+        mime_type,
+        description,
+        reason: _,
+        staged,
+        _write_lock,
+    } = parsed;
+
+    run_commit_holding_write_lock(_write_lock, async move {
+        commit_staged_upload(
+            &pools,
+            &write_ctx,
+            CommitUploadParams {
+                item_id,
+                filename,
+                description,
+                mime_type,
+                allow_db_mime_autodetect: false,
+                replace_file_id,
+            },
+            staged,
+        )
+        .await
+    })
+    .await
+}
+
+/// `POST /api/content/items/{id}/files`:
+/// Single-shot streaming attachment upload fallback for writable stores (RFC 0008 Section 6.4).
+pub async fn post_api_content_item_file_upload(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    query: Result<Query<SingleShotUploadQuery>, QueryRejection>,
+    headers: HeaderMap,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let item_id = parse_item_id(&raw_id)?;
+    let query = parse_query(query)?;
+    let replace_file_id = match parse_single_shot_replace_file_id(&query) {
+        Ok(id) => id,
+        Err(err) => return Ok(console_multipart_err(err)),
+    };
+
+    if !state
+        .config
+        .files
+        .default_store_config()
+        .is_some_and(|s| s.is_writable())
+    {
+        return Ok(console_multipart_err(AppError::Forbidden(
+            "Attachment uploads are disabled because the default blob store is read-only."
+                .to_string(),
+        )));
+    }
+
+    // Run item write authorization (`my_item_access >= 2`, vault privilege, not archived)
+    // AND replacement preflight (`ReplaceMissingBehavior::Conflict`) BEFORE reading any body bytes.
+    let preflight_ctx = ui_ro_tx(&state, session.user_id);
+    if let Err(err) = state
+        .pools
+        .with_user_tx(&preflight_ctx, move |tx| {
+            Box::pin(async move {
+                let _ = verify_upload_preflight(
+                    tx,
+                    item_id,
+                    replace_file_id,
+                    ReplaceMissingBehavior::Conflict,
+                )
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+    {
+        return Ok(console_multipart_err(err));
+    }
+
+    let max_bytes = state.config.files.max_blob_bytes;
+    let multipart = match multipart {
+        Ok(mp) => mp,
+        Err(rej) => {
+            return Ok(console_multipart_err(map_multipart_rejection(
+                rej, max_bytes,
+            )));
+        }
+    };
+
+    let _permit =
+        match acquire_transfer_permit(&state.transfer_semaphore, TRANSFER_SEMAPHORE_WAIT).await {
+            Ok(permit) => permit,
+            Err(err) => return Ok(console_multipart_err(err)),
+        };
+
+    let parsed = match parse_and_stage_single_shot_multipart(
+        &state.blobs,
+        state.multipart.registry(),
+        state.config.files.multipart_strict_mime_allowlist,
+        multipart,
+        max_bytes,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(err) => return Ok(console_multipart_err(err)),
+    };
+
+    let write_ctx = TxContext::read_write(
+        session.user_id,
+        EffectiveScopes::console_full(),
+        AUDIT_ACTOR_UI.to_string(),
+        Some(parsed.reason.clone()),
+        state.pools.file_statement_timeout_ms(),
+    );
+
+    let result = match commit_single_shot_upload(
+        state.pools.clone(),
+        write_ctx,
+        item_id,
+        replace_file_id,
+        parsed,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => return Ok(console_multipart_err(err)),
+    };
+
+    tracing::info!(
+        file_id = %result.file_id,
+        item_id = %result.item_id,
+        db_role = %session.db_role,
+        mime_type = %result.mime_type,
+        size_bytes = result.size_bytes,
+        storage = ?result.storage,
+        "uploaded single-shot attachment via web console"
+    );
+
+    Ok(api_json(StatusCode::CREATED, &result))
+}

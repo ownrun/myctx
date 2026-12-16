@@ -31,31 +31,31 @@ use crate::routes::{
 // ============================================================================
 
 #[derive(Debug, Deserialize, Default)]
-pub(crate) struct CirclesListQuery {
+pub struct CirclesListQuery {
     #[serde(default)]
     include_archived: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct CirclesListResponse {
+pub struct CirclesListResponse {
     pub circles: Vec<CircleView>,
     pub known_users: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct CircleEnvelope {
+pub struct CircleEnvelope {
     pub circle: CircleView,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct CircleMemberView {
+pub struct CircleMemberView {
     pub member: String,
     pub role: String,
     pub joined_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct CircleView {
+pub struct CircleView {
     pub name: String,
     pub description: String,
     pub auto_co_own: bool,
@@ -94,7 +94,7 @@ impl From<CircleDetail> for CircleView {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct CreateCircleRequest {
+pub struct CreateCircleRequest {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
@@ -106,7 +106,7 @@ pub(crate) struct CreateCircleRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct UpdateCircleRequest {
+pub struct UpdateCircleRequest {
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -117,14 +117,14 @@ pub(crate) struct UpdateCircleRequest {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OptionalReasonRequest {
+pub struct OptionalReasonRequest {
     #[serde(default)]
     pub reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct InviteCircleMemberRequest {
+pub struct InviteCircleMemberRequest {
     pub member: String,
     pub role: String,
     #[serde(default)]
@@ -133,14 +133,14 @@ pub(crate) struct InviteCircleMemberRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SetRoleRequest {
+pub struct SetRoleRequest {
     pub role: String,
     #[serde(default)]
     pub reason: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct RemoveCircleMemberResponse {
+pub struct RemoveCircleMemberResponse {
     pub removed: bool,
     pub detached_item_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -149,7 +149,7 @@ pub(crate) struct RemoveCircleMemberResponse {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct AddItemMemberRequest {
+pub struct AddItemMemberRequest {
     pub member: String,
     pub role: String,
     #[serde(default)]
@@ -160,7 +160,7 @@ pub(crate) struct AddItemMemberRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct LinkItemCircleRequest {
+pub struct LinkItemCircleRequest {
     pub circle: String,
     #[serde(default)]
     pub access: Option<String>,
@@ -172,14 +172,14 @@ pub(crate) struct LinkItemCircleRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SetCircleAccessRequest {
+pub struct SetCircleAccessRequest {
     pub access: String,
     #[serde(default)]
     pub reason: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct ItemAclMutationResponse {
+pub struct ItemAclMutationResponse {
     pub item_id: Uuid,
     pub my_access: Option<String>,
     pub members: Vec<ItemMemberAccess>,
@@ -187,7 +187,7 @@ pub(crate) struct ItemAclMutationResponse {
     pub has_secret: bool,
 }
 
-pub(crate) fn map_item_members(rows: Vec<ItemMemberRow>) -> Vec<ItemMemberAccess> {
+pub fn map_item_members(rows: Vec<ItemMemberRow>) -> Vec<ItemMemberAccess> {
     rows.into_iter()
         .map(|m| ItemMemberAccess {
             member: m.member,
@@ -197,7 +197,7 @@ pub(crate) fn map_item_members(rows: Vec<ItemMemberRow>) -> Vec<ItemMemberAccess
         .collect()
 }
 
-pub(crate) fn map_item_circles(rows: Vec<ItemCircleRow>) -> Vec<ItemCircleAccess> {
+pub fn map_item_circles(rows: Vec<ItemCircleRow>) -> Vec<ItemCircleAccess> {
     rows.into_iter()
         .map(|c| ItemCircleAccess {
             circle: c.circle,
@@ -226,7 +226,7 @@ impl From<ItemAclResult> for ItemAclMutationResponse {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct MoveItemSpaceRequest {
+pub struct MoveItemSpaceRequest {
     pub space: String,
     #[serde(default)]
     pub confirm_share_secret: Option<bool>,
@@ -235,7 +235,7 @@ pub(crate) struct MoveItemSpaceRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct MoveItemSpaceResponse {
+pub struct MoveItemSpaceResponse {
     pub item_id: Uuid,
     pub space: String,
     pub version: i32,
@@ -251,7 +251,7 @@ pub(crate) struct MoveItemSpaceResponse {
 // ============================================================================
 
 /// Unified error type for Console JSON handlers allowing clean `?` propagation.
-pub(crate) struct ApiErr(Response);
+pub struct ApiErr(Response);
 
 impl From<Response> for ApiErr {
     fn from(resp: Response) -> Self {
@@ -277,9 +277,9 @@ impl IntoResponse for ApiErr {
     }
 }
 
-pub(crate) type ApiResult = Result<Response, ApiErr>;
+pub type ApiResult = Result<Response, ApiErr>;
 
-pub(crate) async fn require_session(
+pub async fn require_session(
     state: &SourcesState,
     headers: &HeaderMap,
 ) -> Result<WebSessionUser, ApiErr> {
@@ -288,7 +288,7 @@ pub(crate) async fn require_session(
         .ok_or_else(|| ApiErr(api_error(StatusCode::UNAUTHORIZED, "Please sign in first.")))
 }
 
-pub(crate) async fn require_write_session(
+pub async fn require_write_session(
     state: &SourcesState,
     headers: &HeaderMap,
 ) -> Result<WebSessionUser, ApiErr> {
@@ -297,7 +297,7 @@ pub(crate) async fn require_write_session(
     Ok(session)
 }
 
-pub(crate) fn parse_json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiErr> {
+pub fn parse_json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiErr> {
     payload.map(|Json(v)| v).map_err(|err| {
         ApiErr(api_error(
             StatusCode::BAD_REQUEST,
@@ -306,7 +306,7 @@ pub(crate) fn parse_json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T
     })
 }
 
-pub(crate) fn parse_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiErr> {
+pub fn parse_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiErr> {
     query.map(|Query(q)| q).map_err(|_| {
         ApiErr(api_error(
             StatusCode::BAD_REQUEST,
@@ -315,15 +315,15 @@ pub(crate) fn parse_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<
     })
 }
 
-pub(crate) fn parse_item_id(raw: &str) -> Result<Uuid, ApiErr> {
+pub fn parse_item_id(raw: &str) -> Result<Uuid, ApiErr> {
     Uuid::parse_str(raw).map_err(|_| ApiErr(api_error(StatusCode::BAD_REQUEST, "Invalid item ID.")))
 }
 
-pub(crate) fn bad_request(msg: impl Into<String>) -> ApiErr {
+pub fn bad_request(msg: impl Into<String>) -> ApiErr {
     ApiErr(api_error(StatusCode::BAD_REQUEST, msg))
 }
 
-pub(crate) fn ui_ro_tx(state: &SourcesState, user_id: UserId) -> TxContext {
+pub fn ui_ro_tx(state: &SourcesState, user_id: UserId) -> TxContext {
     TxContext::read_only(
         user_id,
         EffectiveScopes::console_full(),
@@ -332,7 +332,7 @@ pub(crate) fn ui_ro_tx(state: &SourcesState, user_id: UserId) -> TxContext {
     )
 }
 
-pub(crate) fn ui_rw_tx(state: &SourcesState, user_id: UserId, reason: String) -> TxContext {
+pub fn ui_rw_tx(state: &SourcesState, user_id: UserId, reason: String) -> TxContext {
     TxContext::read_write(
         user_id,
         EffectiveScopes::console_full(),
@@ -421,7 +421,7 @@ fn parse_optional_reason_body(body: &Bytes, default: &'static str) -> Result<Str
 // Circles Endpoints
 // ============================================================================
 
-pub(crate) async fn get_api_circles(
+pub async fn get_api_circles(
     State(state): State<Arc<SourcesState>>,
     query: Result<Query<CirclesListQuery>, QueryRejection>,
     headers: HeaderMap,
@@ -460,7 +460,7 @@ pub(crate) async fn get_api_circles(
     ))
 }
 
-pub(crate) async fn post_api_create_circle(
+pub async fn post_api_create_circle(
     State(state): State<Arc<SourcesState>>,
     headers: HeaderMap,
     payload: Result<Json<CreateCircleRequest>, JsonRejection>,
@@ -489,7 +489,7 @@ pub(crate) async fn post_api_create_circle(
     ))
 }
 
-pub(crate) async fn put_api_update_circle(
+pub async fn put_api_update_circle(
     State(state): State<Arc<SourcesState>>,
     Path(raw_name): Path<String>,
     headers: HeaderMap,
@@ -527,7 +527,7 @@ pub(crate) async fn put_api_update_circle(
     ))
 }
 
-pub(crate) async fn post_api_archive_circle(
+pub async fn post_api_archive_circle(
     State(state): State<Arc<SourcesState>>,
     Path(raw_name): Path<String>,
     headers: HeaderMap,
@@ -536,7 +536,7 @@ pub(crate) async fn post_api_archive_circle(
     mutate_circle_archive_state(state, raw_name, headers, body, true).await
 }
 
-pub(crate) async fn post_api_restore_circle(
+pub async fn post_api_restore_circle(
     State(state): State<Arc<SourcesState>>,
     Path(raw_name): Path<String>,
     headers: HeaderMap,
@@ -578,7 +578,7 @@ async fn mutate_circle_archive_state(
     ))
 }
 
-pub(crate) async fn post_api_invite_circle_member(
+pub async fn post_api_invite_circle_member(
     State(state): State<Arc<SourcesState>>,
     Path(raw_name): Path<String>,
     headers: HeaderMap,
@@ -613,7 +613,7 @@ pub(crate) async fn post_api_invite_circle_member(
     ))
 }
 
-pub(crate) async fn put_api_set_circle_member_role(
+pub async fn put_api_set_circle_member_role(
     State(state): State<Arc<SourcesState>>,
     Path((raw_name, raw_member)): Path<(String, String)>,
     headers: HeaderMap,
@@ -648,7 +648,7 @@ pub(crate) async fn put_api_set_circle_member_role(
     ))
 }
 
-pub(crate) async fn delete_api_remove_circle_member(
+pub async fn delete_api_remove_circle_member(
     State(state): State<Arc<SourcesState>>,
     Path((raw_name, raw_member)): Path<(String, String)>,
     headers: HeaderMap,
@@ -698,7 +698,7 @@ pub(crate) async fn delete_api_remove_circle_member(
 // Document Access / Sharing Endpoints
 // ============================================================================
 
-pub(crate) async fn post_api_add_item_member(
+pub async fn post_api_add_item_member(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
@@ -730,7 +730,7 @@ pub(crate) async fn post_api_add_item_member(
     ))
 }
 
-pub(crate) async fn put_api_set_item_member_role(
+pub async fn put_api_set_item_member_role(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_member)): Path<(String, String)>,
     headers: HeaderMap,
@@ -762,7 +762,7 @@ pub(crate) async fn put_api_set_item_member_role(
     ))
 }
 
-pub(crate) async fn delete_api_remove_item_member(
+pub async fn delete_api_remove_item_member(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_member)): Path<(String, String)>,
     headers: HeaderMap,
@@ -803,7 +803,7 @@ pub(crate) async fn delete_api_remove_item_member(
     ))
 }
 
-pub(crate) async fn post_api_link_item_circle(
+pub async fn post_api_link_item_circle(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
@@ -842,7 +842,7 @@ pub(crate) async fn post_api_link_item_circle(
     ))
 }
 
-pub(crate) async fn put_api_set_item_circle_access(
+pub async fn put_api_set_item_circle_access(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_circle)): Path<(String, String)>,
     headers: HeaderMap,
@@ -873,7 +873,7 @@ pub(crate) async fn put_api_set_item_circle_access(
     ))
 }
 
-pub(crate) async fn delete_api_unlink_item_circle(
+pub async fn delete_api_unlink_item_circle(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_circle)): Path<(String, String)>,
     headers: HeaderMap,
@@ -898,7 +898,7 @@ pub(crate) async fn delete_api_unlink_item_circle(
     ))
 }
 
-pub(crate) async fn put_api_move_item_space(
+pub async fn put_api_move_item_space(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,

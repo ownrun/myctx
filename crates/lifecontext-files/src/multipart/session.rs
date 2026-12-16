@@ -1,0 +1,1574 @@
+use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
+use lifecontext_blobs::crypto::{compute_gen_kek_commitment, open_lcb2_footer, wrap_session_dek};
+use lifecontext_blobs::s3::{CompletedPart, S3Error};
+use lifecontext_blobs::s3_store::S3BlobStore;
+use lifecontext_core::db::TxContext;
+use lifecontext_core::error::AppError;
+use lifecontext_core::types::{
+    BlobRef, FileStorageKind, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, is_valid_sha256_hex,
+    lcb2_ciphertext_len,
+};
+use lifecontext_core::validated::{AuthScope, BlobId, EffectiveScopes, StoreId, StoreName, UserId};
+use rand::Rng as _;
+use sqlx::Row as _;
+use subtle::ConstantTimeEq as _;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use super::MultipartUploadService;
+use super::types::{
+    CompletePhaseAction, FooterReconcileOutcome, MultipartCaller, MultipartInitInput,
+    MultipartInitResponse, MultipartStatusResponse, SessionAccessRow, UploadSessionRow,
+    VerifiedSessionStore, acquire_upload_advisory_lock, compute_multipart_framing,
+    hash_capability_token, is_definite_business_rejection, is_definite_complete_rejection,
+    load_completed_parts, parse_session_row,
+};
+use crate::security::{extract_and_validate_filename, normalize_and_validate_mime_type};
+use crate::upload::{
+    CommitUploadParams, MAX_DESCRIPTION_CHARS, ReplaceMissingBehavior, StagedUpload,
+    UploadedFileResult, commit_staged_upload_with_file_id, verify_upload_preflight,
+};
+
+impl MultipartUploadService {
+    /// Authenticate a `/u/{tok}/multipart/{upload_id}/*` request after `init`:
+    /// hashes `tok` with SHA-256, compares constant-time against `capability_token_hash`,
+    /// enforces `expires_at > now()`, and verifies the user is still enabled in `mcp.users_ro`.
+    pub async fn authenticate_capability_session(
+        &self,
+        tok: &str,
+        upload_id: Uuid,
+    ) -> Result<MultipartCaller, AppError> {
+        let provided_hash = hash_capability_token(tok);
+        let row = sqlx::query(
+            "SELECT
+               user_id,
+               actor,
+               capability_token_hash,
+               created_at,
+               (expires_at <= now()) AS is_expired
+             FROM mcp.blob_uploads
+             WHERE id = $1",
+        )
+        .bind(upload_id)
+        .fetch_optional(self.pools.main_pool())
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        let Some(row) = row else {
+            return Err(AppError::NotFound("Upload session not found.".to_string()));
+        };
+        let stored_hash: Option<Vec<u8>> = row.get("capability_token_hash");
+        let Some(stored_hash) = stored_hash else {
+            return Err(AppError::NotFound("Upload session not found.".to_string()));
+        };
+        if stored_hash.len() != 32 || !bool::from(stored_hash.as_slice().ct_eq(&provided_hash)) {
+            return Err(AppError::NotFound("Upload session not found.".to_string()));
+        }
+        let is_expired: bool = row.get("is_expired");
+        if is_expired {
+            return Err(AppError::Gone("Upload session has expired.".to_string()));
+        }
+
+        let created_at: DateTime<Utc> = row.get("created_at");
+        let raw_user_id: Uuid = row.get("user_id");
+        let user_id = UserId::from_non_nil(raw_user_id).map_err(|e| {
+            AppError::Internal(anyhow::anyhow!("invalid user_id in mcp.blob_uploads: {e}"))
+        })?;
+        let Some(db_user) = self.pools.lookup_user_by_id(user_id).await? else {
+            return Err(AppError::Forbidden("User account is disabled.".to_string()));
+        };
+        if !db_user.enabled {
+            return Err(AppError::Forbidden("User account is disabled.".to_string()));
+        }
+        if let Some(cutoff) = db_user.tokens_valid_after
+            && created_at < cutoff
+        {
+            return Err(AppError::Gone(
+                "Upload session has been revoked.".to_string(),
+            ));
+        }
+
+        let cap_scopes =
+            EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite]).map_err(
+                |e| {
+                    AppError::Internal(anyhow::anyhow!(
+                        "failed constructing capability vault scopes: {e}"
+                    ))
+                },
+            )?;
+
+        Ok(MultipartCaller {
+            user_id: db_user.user_id,
+            username: db_user.username,
+            actor: row.get("actor"),
+            scopes: cap_scopes,
+            capability_token_hash: Some(provided_hash),
+        })
+    }
+
+    /// Verify that `upload_id` exists, belongs to `caller`, and targets `expected_item_id`
+    /// (for Console `/api/content/items/{id}/files/multipart/{upload_id}/*` route scoping).
+    pub async fn assert_upload_belongs_to_item(
+        &self,
+        caller: &MultipartCaller,
+        upload_id: Uuid,
+        expected_item_id: Uuid,
+    ) -> Result<(), AppError> {
+        let access = self.load_session_access(caller, upload_id).await?;
+        if access.item_id != expected_item_id {
+            return Err(AppError::NotFound("Upload session not found.".to_string()));
+        }
+        Ok(())
+    }
+
+    async fn load_session_access(
+        &self,
+        caller: &MultipartCaller,
+        upload_id: Uuid,
+    ) -> Result<SessionAccessRow, AppError> {
+        let row = sqlx::query(
+            "SELECT
+               user_id,
+               item_id,
+               capability_token_hash,
+               status,
+               (expires_at <= now()) AS is_expired
+             FROM mcp.blob_uploads
+             WHERE id = $1",
+        )
+        .bind(upload_id)
+        .fetch_optional(self.pools.main_pool())
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        let Some(row) = row else {
+            return Err(AppError::NotFound("Upload session not found.".to_string()));
+        };
+        let access = SessionAccessRow {
+            user_id: row.get("user_id"),
+            item_id: row.get("item_id"),
+            capability_token_hash: row.get("capability_token_hash"),
+            status: row.get("status"),
+            is_expired: row.get("is_expired"),
+        };
+
+        if access.user_id != caller.user_id.as_uuid() {
+            return Err(AppError::NotFound("Upload session not found.".to_string()));
+        }
+        if let Some(ref caller_hash) = caller.capability_token_hash {
+            let matches_cap = access
+                .capability_token_hash
+                .as_deref()
+                .is_some_and(|h| h.len() == 32 && bool::from(h.ct_eq(caller_hash)));
+            if !matches_cap {
+                return Err(AppError::NotFound("Upload session not found.".to_string()));
+            }
+            if access.is_expired {
+                return Err(AppError::Gone("Upload session has expired.".to_string()));
+            }
+        }
+        Ok(access)
+    }
+
+    async fn verify_live_write_authz(
+        &self,
+        caller: &MultipartCaller,
+        item_id: Uuid,
+        replace_file_id: Option<Uuid>,
+    ) -> Result<(), AppError> {
+        let tx_ctx = TxContext::read_only(
+            caller.user_id,
+            caller.scopes.clone(),
+            caller.actor.clone(),
+            self.pools.default_statement_timeout_ms(),
+        );
+        self.pools
+            .with_user_tx(&tx_ctx, move |tx| {
+                Box::pin(async move {
+                    let _ = verify_upload_preflight(
+                        tx,
+                        item_id,
+                        replace_file_id,
+                        ReplaceMissingBehavior::Conflict,
+                    )
+                    .await?;
+                    Ok(())
+                })
+            })
+            .await
+    }
+
+    async fn verify_live_read_authz(
+        &self,
+        caller: &MultipartCaller,
+        item_id: Uuid,
+    ) -> Result<(), AppError> {
+        let tx_ctx = TxContext::read_only(
+            caller.user_id,
+            caller.scopes.clone(),
+            caller.actor.clone(),
+            self.pools.default_statement_timeout_ms(),
+        );
+        self.pools
+            .with_user_tx(&tx_ctx, move |tx| {
+                Box::pin(async move {
+                    let row =
+                        sqlx::query("SELECT 1 FROM context.vault_parent_item_meta($1, false)")
+                            .bind(item_id)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?;
+                    if row.is_none() {
+                        return Err(AppError::NotFound(
+                            "Target item not accessible.".to_string(),
+                        ));
+                    }
+                    Ok(())
+                })
+            })
+            .await
+    }
+
+    /// 1. `POST .../multipart/init`: validate framing, preflight RLS, enforce open-upload quota,
+    ///    persist `initializing` row with 72B wrapped DEK, initiate S3 MPU, and open the session.
+    pub async fn init_upload(
+        &self,
+        caller: &MultipartCaller,
+        input: MultipartInitInput,
+    ) -> Result<MultipartInitResponse, AppError> {
+        let Some(s3_store) = self.default_s3_store() else {
+            return Err(AppError::coded(
+                StatusCode::BAD_REQUEST,
+                "MULTIPART_UNSUPPORTED_STORE",
+                "Resumable multipart upload requires an encrypted S3 default_store.",
+            ));
+        };
+
+        let filename = extract_and_validate_filename(&input.filename)?;
+        let description: String = input
+            .description
+            .trim()
+            .chars()
+            .take(MAX_DESCRIPTION_CHARS)
+            .collect();
+        let declared_mime_type = match input.declared_mime_type.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                let norm = normalize_and_validate_mime_type(raw).ok_or_else(|| {
+                    AppError::BadRequest(
+                        "Invalid mime_type format (expected lowercase type/subtype such as application/pdf)."
+                            .to_string(),
+                    )
+                })?;
+                Some(norm)
+            }
+            _ => None,
+        };
+        let expected_sha256 = match input.expected_sha256.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                let norm = raw.trim().to_ascii_lowercase();
+                if !is_valid_sha256_hex(&norm) {
+                    return Err(AppError::BadRequest(
+                        "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
+                            .to_string(),
+                    ));
+                }
+                Some(norm)
+            }
+            _ => None,
+        };
+        let actor = if caller.actor.trim().is_empty() {
+            "lifecontext-upload".to_string()
+        } else {
+            caller.actor.trim().to_string()
+        };
+        let reason = input.reason.trim().to_string();
+
+        let framing = compute_multipart_framing(
+            input.total_size_bytes,
+            &self.config.files,
+            s3_store.store_config(),
+        )?;
+
+        // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.
+        self.verify_live_write_authz(caller, input.item_id, input.replace_file_id)
+            .await?;
+
+        let runtime = s3_store.key_runtime();
+        let store_id = runtime.store_id();
+        let (gen_id, gen_kek) = runtime.active_gen_kek().map_err(AppError::Internal)?;
+        let gen_commitment = compute_gen_kek_commitment(store_id, gen_id, gen_kek);
+
+        let upload_id = Uuid::now_v7();
+        let file_id = Uuid::now_v7();
+        let blob_id = BlobId::now_v7();
+        let s3_key = s3_store.store_config().blob_object_key(blob_id);
+
+        let mut per_blob_dek = Zeroizing::new([0u8; 32]);
+        rand::rng().fill_bytes(&mut *per_blob_dek);
+        let wrapped_dek = wrap_session_dek(
+            gen_kek,
+            store_id,
+            gen_id,
+            blob_id,
+            input.total_size_bytes,
+            &per_blob_dek,
+        )
+        .map_err(AppError::Internal)?;
+        drop(per_blob_dek);
+
+        let ttl_secs =
+            i64::try_from(self.config.files.multipart_session_ttl_secs).unwrap_or(86_400);
+        let expires_at = Utc::now() + chrono::Duration::seconds(ttl_secs);
+        let total_size_i64 = i64::try_from(input.total_size_bytes).map_err(|_| {
+            AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".to_string())
+        })?;
+        let part_size_i64 = i64::try_from(framing.part_size_bytes).map_err(|_| {
+            AppError::PayloadTooLarge("Part size exceeds BIGINT maximum.".to_string())
+        })?;
+        let chunks_per_part_i32 = i32::try_from(framing.chunks_per_part).map_err(|_| {
+            AppError::PayloadTooLarge("chunks_per_part exceeds INTEGER maximum.".to_string())
+        })?;
+        let total_parts_i32 = i32::try_from(framing.total_parts).map_err(|_| {
+            AppError::PayloadTooLarge("total_parts exceeds INTEGER maximum.".to_string())
+        })?;
+        let max_open = self.config.files.max_open_uploads_per_user as i64;
+
+        // Serialize per-user quota check + `initializing` row insert BEFORE calling S3.
+        let mut init_tx = self
+            .pools
+            .main_pool()
+            .begin()
+            .await
+            .map_err(AppError::from_sqlx)?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(
+               hashtextextended('lifecontext:blob_uploads_quota:' || $1::text, 0)
+             )",
+        )
+        .bind(caller.user_id.as_uuid().to_string())
+        .execute(&mut *init_tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        // Reclaim any stale `initializing` row (> 60s) holding this capability token hash so a
+        // dropped/crashed `init` never deadlocks `/u/{tok}` with 23505 until the hourly sweeper.
+        let cap_hash_slice = caller.capability_token_hash.as_ref().map(|h| h.as_slice());
+        if let Some(cap_hash) = cap_hash_slice {
+            sqlx::query(
+                "UPDATE mcp.blob_uploads
+                 SET status = 'aborted',
+                     encrypted_dek = NULL,
+                     updated_at = now()
+                 WHERE capability_token_hash = $1
+                   AND status = 'initializing'
+                   AND updated_at < now() - interval '60 seconds'",
+            )
+            .bind(cap_hash)
+            .execute(&mut *init_tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+        }
+
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)
+             FROM mcp.blob_uploads
+             WHERE user_id = $1
+               AND status IN ('initializing', 'open', 'completing', 'object_committed')
+               AND (status <> 'open' OR expires_at > now())",
+        )
+        .bind(caller.user_id.as_uuid())
+        .fetch_one(&mut *init_tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        if active_count >= max_open {
+            return Err(AppError::coded(
+                StatusCode::TOO_MANY_REQUESTS,
+                "TOO_MANY_OPEN_UPLOADS",
+                format!(
+                    "Maximum open multipart uploads ({max_open}) reached; complete or cancel an existing upload first."
+                ),
+            ));
+        }
+
+        sqlx::query(
+            "INSERT INTO mcp.blob_uploads (
+               id, file_id, user_id, actor, item_id, replace_file_id, capability_token_hash,
+               store_name, store_id, blob_id, s3_key, s3_upload_id,
+               upload_mode, encryption_mode, format_version, chunk_size_bytes, chunks_per_part,
+               gen_id, gen_commitment, encrypted_dek,
+               filename, description, declared_mime_type, reason,
+               total_size_bytes, part_size_bytes, total_parts,
+               next_part_number, expected_sha256, status, expires_at
+             ) VALUES (
+               $1, $2, $3, $4, $5, $6, $7,
+               $8, $9, $10, $11, NULL,
+               'proxied', 'encrypted', 2, $12, $13,
+               $14, $15, $16,
+               $17, $18, $19, $20,
+               $21, $22, $23,
+               1, $24, 'initializing', $25
+             )",
+        )
+        .bind(upload_id)
+        .bind(file_id)
+        .bind(caller.user_id.as_uuid())
+        .bind(&actor)
+        .bind(input.item_id)
+        .bind(input.replace_file_id)
+        .bind(cap_hash_slice)
+        .bind(s3_store.store_name().as_str())
+        .bind(store_id.as_uuid())
+        .bind(blob_id.as_uuid())
+        .bind(&s3_key)
+        .bind(LCB2_CHUNK_BYTES as i32)
+        .bind(chunks_per_part_i32)
+        .bind(i64::from(gen_id))
+        .bind(gen_commitment.as_hex())
+        .bind(&wrapped_dek[..])
+        .bind(&filename)
+        .bind(&description)
+        .bind(declared_mime_type.as_deref())
+        .bind(&reason)
+        .bind(total_size_i64)
+        .bind(part_size_i64)
+        .bind(total_parts_i32)
+        .bind(expected_sha256.as_deref())
+        .bind(expires_at)
+        .execute(&mut *init_tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        init_tx.commit().await.map_err(AppError::from_sqlx)?;
+
+        // Call S3 CreateMultipartUpload outside any DB transaction.
+        let s3_upload_id = match s3_store
+            .s3_client()
+            .create_multipart_upload(&s3_key, Some("application/octet-stream"))
+            .await
+        {
+            Ok(uid) => uid,
+            Err(s3_err) => {
+                tracing::error!(
+                    upload_id = %upload_id,
+                    store = %s3_store.store_name(),
+                    error = %s3_err,
+                    "S3 CreateMultipartUpload failed during multipart init"
+                );
+                if let Err(db_err) = sqlx::query(
+                    "UPDATE mcp.blob_uploads
+                     SET status = 'aborted',
+                         encrypted_dek = NULL,
+                         updated_at = now()
+                     WHERE id = $1 AND status = 'initializing'",
+                )
+                .bind(upload_id)
+                .execute(self.pools.main_pool())
+                .await
+                {
+                    tracing::warn!(
+                        upload_id = %upload_id,
+                        error = %db_err,
+                        "failed marking initializing upload aborted after S3 CreateMultipartUpload failure"
+                    );
+                }
+                return Err(AppError::ServiceUnavailable(
+                    "Object storage failed to initiate multipart upload; please retry.".to_string(),
+                ));
+            }
+        };
+
+        let opened: Option<Uuid> = match sqlx::query_scalar(
+            "UPDATE mcp.blob_uploads
+             SET s3_upload_id = $2,
+                 status = 'open',
+                 updated_at = now()
+             WHERE id = $1 AND status = 'initializing'
+             RETURNING id",
+        )
+        .bind(upload_id)
+        .bind(&s3_upload_id)
+        .fetch_optional(self.pools.main_pool())
+        .await
+        {
+            Ok(v) => v,
+            Err(db_err) => {
+                let _ = s3_store
+                    .s3_client()
+                    .abort_multipart_upload(&s3_key, &s3_upload_id)
+                    .await;
+                if let Err(db_err) = sqlx::query(
+                    "UPDATE mcp.blob_uploads
+                     SET status = 'aborted',
+                         encrypted_dek = NULL,
+                         updated_at = now()
+                     WHERE id = $1 AND status = 'initializing'",
+                )
+                .bind(upload_id)
+                .execute(self.pools.main_pool())
+                .await
+                {
+                    tracing::warn!(
+                        upload_id = %upload_id,
+                        error = %db_err,
+                        "failed marking initializing upload aborted after S3 CreateMultipartUpload failure"
+                    );
+                }
+                return Err(AppError::from_sqlx(db_err));
+            }
+        };
+
+        if opened.is_none() {
+            let _ = s3_store
+                .s3_client()
+                .abort_multipart_upload(&s3_key, &s3_upload_id)
+                .await;
+            return Err(AppError::conflict_code(
+                "UPLOAD_ABORTED",
+                "Upload session was aborted during initialization.",
+            ));
+        }
+
+        tracing::info!(
+            upload_id = %upload_id,
+            file_id = %file_id,
+            item_id = %input.item_id,
+            store = %s3_store.store_name(),
+            total_size_bytes = input.total_size_bytes,
+            part_size_bytes = framing.part_size_bytes,
+            total_parts = framing.total_parts,
+            "initialized durable S3 multipart upload"
+        );
+
+        Ok(MultipartInitResponse {
+            upload_id,
+            file_id,
+            item_id: input.item_id,
+            store_name: s3_store.store_name().as_str().to_string(),
+            filename,
+            total_size_bytes: input.total_size_bytes,
+            part_size_bytes: framing.part_size_bytes,
+            total_parts: framing.total_parts,
+            chunks_per_part: framing.chunks_per_part,
+            next_part_number: 1,
+            expires_at,
+        })
+    }
+
+    /// 3. `GET .../multipart/{upload_id}/status`: live authz + current session state and cursor.
+    pub async fn get_status(
+        &self,
+        caller: &MultipartCaller,
+        upload_id: Uuid,
+    ) -> Result<MultipartStatusResponse, AppError> {
+        let access = self.load_session_access(caller, upload_id).await?;
+        if matches!(access.status.as_str(), "published" | "aborted") {
+            self.verify_live_read_authz(caller, access.item_id).await?;
+        } else {
+            self.verify_live_write_authz(caller, access.item_id, None)
+                .await?;
+        }
+
+        let row = sqlx::query(session_select_sql!("WHERE id = $1"))
+            .bind(upload_id)
+            .fetch_optional(self.pools.main_pool())
+            .await
+            .map_err(AppError::from_sqlx)?;
+        let Some(row) = row else {
+            return Err(AppError::NotFound("Upload session not found.".to_string()));
+        };
+        let session = parse_session_row(&row);
+        if session.user_id != caller.user_id.as_uuid() {
+            return Err(AppError::NotFound("Upload session not found.".to_string()));
+        }
+        if caller.is_capability_link() && session.is_expired {
+            return Err(AppError::Gone("Upload session has expired.".to_string()));
+        }
+
+        let total_size_bytes = session.total_size_u64()?;
+        let part_size_bytes = session.part_size_u64()?;
+        let total_parts = session.total_parts_u32()?;
+        let next_part_number = session.next_part_u32()?;
+        let uploaded_bytes = session.uploaded_bytes();
+        let active_in_flight = if session.lease_active {
+            session.in_flight_part.and_then(|p| u32::try_from(p).ok())
+        } else {
+            None
+        };
+
+        Ok(MultipartStatusResponse {
+            upload_id: session.id,
+            file_id: session.file_id,
+            item_id: session.item_id,
+            store_name: session.store_name,
+            filename: session.filename,
+            status: session.status.clone(),
+            total_size_bytes,
+            part_size_bytes,
+            total_parts,
+            next_part_number,
+            uploaded_bytes,
+            in_flight_part: active_in_flight,
+            complete_ready: session.status == "open"
+                && next_part_number > total_parts
+                && active_in_flight.is_none(),
+            resolved_mime_type: session.resolved_mime_type,
+            computed_sha256: session.computed_sha256,
+            created_at: session.created_at,
+            updated_at: session.updated_at,
+            expires_at: session.expires_at,
+        })
+    }
+
+    /// 4. `POST .../multipart/{upload_id}/complete`: durable completion state machine
+    ///    (`open -> completing -> object_committed -> published`), returning `201 Created` on
+    ///    publication or idempotent `200 OK` if already `published`.
+    pub async fn complete_upload(
+        &self,
+        caller: &MultipartCaller,
+        upload_id: Uuid,
+    ) -> Result<(StatusCode, UploadedFileResult), AppError> {
+        let access = self.load_session_access(caller, upload_id).await?;
+        if access.status == "published" {
+            self.verify_live_read_authz(caller, access.item_id).await?;
+        } else {
+            self.verify_live_write_authz(caller, access.item_id, None)
+                .await?;
+        }
+
+        // Brief FOR UPDATE transition step.
+        let action = {
+            let mut tx = self
+                .pools
+                .main_pool()
+                .begin()
+                .await
+                .map_err(AppError::from_sqlx)?;
+            let row = sqlx::query(session_select_sql!("WHERE id = $1 FOR UPDATE"))
+                .bind(upload_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+            let Some(row) = row else {
+                return Err(AppError::NotFound("Upload session not found.".to_string()));
+            };
+            let session = parse_session_row(&row);
+            if session.user_id != caller.user_id.as_uuid() {
+                return Err(AppError::NotFound("Upload session not found.".to_string()));
+            }
+            if let Some(ref caller_hash) = caller.capability_token_hash {
+                let ok = session
+                    .capability_token_hash
+                    .as_deref()
+                    .is_some_and(|h| h.len() == 32 && bool::from(h.ct_eq(caller_hash)));
+                if !ok {
+                    return Err(AppError::NotFound("Upload session not found.".to_string()));
+                }
+                if session.is_expired {
+                    return Err(AppError::Gone("Upload session has expired.".to_string()));
+                }
+            }
+
+            match session.status.as_str() {
+                "published" => CompletePhaseAction::AlreadyPublished {
+                    file_id: session.file_id,
+                    replace_file_id: session.replace_file_id,
+                },
+                "initializing" => {
+                    return Err(AppError::conflict_code(
+                        "UPLOAD_INITIALIZING",
+                        "Upload session is still initializing.",
+                    ));
+                }
+                "abort_requested" | "aborted" => {
+                    return Err(AppError::conflict_code(
+                        "UPLOAD_ABORTED",
+                        "Upload session has been aborted.",
+                    ));
+                }
+                "object_committed" => CompletePhaseAction::RunPublish {
+                    session: Box::new(session),
+                },
+                "completing" => {
+                    if !session.is_stale_15m {
+                        return Err(AppError::conflict_code(
+                            "COMPLETION_IN_PROGRESS",
+                            "Upload completion is already in progress.",
+                        ));
+                    }
+                    let VerifiedSessionStore {
+                        s3_store,
+                        store_id,
+                        gen_id,
+                        ..
+                    } = self.resolve_verified_session_store(&session, false)?;
+                    sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1")
+                        .bind(upload_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                    let parts = load_completed_parts(&mut *tx, upload_id).await?;
+                    tx.commit().await.map_err(AppError::from_sqlx)?;
+                    CompletePhaseAction::RunS3Complete {
+                        session: Box::new(session),
+                        s3_store,
+                        store_id,
+                        gen_id,
+                        parts,
+                    }
+                }
+                "open" => {
+                    if session.is_expired {
+                        return Err(AppError::Gone("Upload session has expired.".to_string()));
+                    }
+                    if session.in_flight_part.is_some() && session.lease_active {
+                        return Err(AppError::conflict_code(
+                            "PART_IN_FLIGHT",
+                            "A part upload is currently in flight; wait for it to finish before completing.",
+                        ));
+                    }
+                    let total_parts = session.total_parts_u32()?;
+                    let next_part = session.next_part_u32()?;
+                    if next_part != total_parts + 1 {
+                        return Err(AppError::coded_with_details(
+                            StatusCode::BAD_REQUEST,
+                            "INCOMPLETE_UPLOAD",
+                            format!(
+                                "Upload is incomplete: expected part {next_part} of {total_parts}."
+                            ),
+                            serde_json::json!({
+                                "next_part_number": next_part,
+                                "total_parts": total_parts,
+                            }),
+                        ));
+                    }
+
+                    let VerifiedSessionStore {
+                        s3_store,
+                        store_id,
+                        gen_id,
+                        ..
+                    } = self.resolve_verified_session_store(&session, true)?;
+
+                    let Some(ref computed_sha) = session.computed_sha256 else {
+                        return Err(AppError::Internal(anyhow::anyhow!(
+                            "complete upload missing computed_sha256"
+                        )));
+                    };
+                    if let Some(ref expected_sha) = session.expected_sha256
+                        && !bool::from(computed_sha.as_bytes().ct_eq(expected_sha.as_bytes()))
+                    {
+                        sqlx::query(
+                            "UPDATE mcp.blob_uploads
+                             SET status = 'abort_requested',
+                                 in_flight_part = NULL,
+                                 in_flight_attempt_id = NULL,
+                                 in_flight_until = NULL,
+                                 updated_at = now()
+                             WHERE id = $1 AND status = 'open'",
+                        )
+                        .bind(upload_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                        tx.commit().await.map_err(AppError::from_sqlx)?;
+                        return Err(AppError::coded(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "CHECKSUM_MISMATCH",
+                            "Uploaded content SHA-256 does not match expected_sha256.",
+                        ));
+                    }
+
+                    let parts = load_completed_parts(&mut *tx, upload_id).await?;
+                    if parts.len() != total_parts as usize {
+                        return Err(AppError::Internal(anyhow::anyhow!(
+                            "part table count {} does not match total_parts {total_parts}",
+                            parts.len()
+                        )));
+                    }
+
+                    sqlx::query(
+                        "UPDATE mcp.blob_uploads
+                         SET status = 'completing',
+                             in_flight_part = NULL,
+                             in_flight_attempt_id = NULL,
+                             in_flight_until = NULL,
+                             updated_at = now()
+                         WHERE id = $1 AND status = 'open'",
+                    )
+                    .bind(upload_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                    tx.commit().await.map_err(AppError::from_sqlx)?;
+
+                    CompletePhaseAction::RunS3Complete {
+                        session: Box::new(session),
+                        s3_store,
+                        store_id,
+                        gen_id,
+                        parts,
+                    }
+                }
+                other => {
+                    return Err(AppError::Internal(anyhow::anyhow!(
+                        "unexpected upload status {other:?}"
+                    )));
+                }
+            }
+        };
+
+        let session = match action {
+            CompletePhaseAction::AlreadyPublished {
+                file_id,
+                replace_file_id,
+            } => {
+                let res = self
+                    .fetch_published_file_result(caller, file_id, replace_file_id)
+                    .await?;
+                return Ok((StatusCode::OK, res));
+            }
+            CompletePhaseAction::RunPublish { session } => session,
+            CompletePhaseAction::RunS3Complete {
+                session,
+                s3_store,
+                store_id,
+                gen_id,
+                parts,
+            } => {
+                self.advance_completing_to_object_committed(
+                    &session, &s3_store, store_id, gen_id, &parts,
+                )
+                .await?;
+                session
+            }
+        };
+
+        // Phase B: Authoritative publication (`object_committed -> published`).
+        self.publish_object_committed_session(caller, &session)
+            .await
+    }
+
+    async fn advance_completing_to_object_committed(
+        &self,
+        session: &UploadSessionRow,
+        s3_store: &S3BlobStore,
+        store_id: StoreId,
+        gen_id: u32,
+        parts: &[CompletedPart],
+    ) -> Result<(), AppError> {
+        let Some(ref s3_upload_id) = session.s3_upload_id else {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "completing session missing s3_upload_id"
+            )));
+        };
+
+        match s3_store
+            .s3_client()
+            .complete_multipart_upload(&session.s3_key, s3_upload_id, parts)
+            .await
+        {
+            Ok(out) => {
+                let res = sqlx::query(
+                    "UPDATE mcp.blob_uploads
+                     SET status = 'object_committed',
+                         s3_etag = $2,
+                         updated_at = now()
+                     WHERE id = $1 AND status = 'completing'",
+                )
+                .bind(session.id)
+                .bind(&out.etag)
+                .execute(self.pools.main_pool())
+                .await
+                .map_err(AppError::from_sqlx)?;
+                if res.rows_affected() == 0 {
+                    return self.verify_concurrent_complete_transition(session.id).await;
+                }
+                Ok(())
+            }
+            Err(s3_err) if s3_err.is_no_such_upload() => {
+                // Confirmed NoSuchUpload: reconcile strictly via authenticated 160B EOF footer!
+                match self
+                    .reconcile_completing_via_footer(session, s3_store, store_id, gen_id)
+                    .await
+                {
+                    FooterReconcileOutcome::Matched { etag } => {
+                        let res = sqlx::query(
+                            "UPDATE mcp.blob_uploads
+                             SET status = 'object_committed',
+                                 s3_etag = COALESCE($2, s3_etag),
+                                 updated_at = now()
+                             WHERE id = $1 AND status = 'completing'",
+                        )
+                        .bind(session.id)
+                        .bind(etag.as_deref())
+                        .execute(self.pools.main_pool())
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                        if res.rows_affected() == 0 {
+                            return self.verify_concurrent_complete_transition(session.id).await;
+                        }
+                        Ok(())
+                    }
+                    FooterReconcileOutcome::ConfirmedAbsent => {
+                        sqlx::query(
+                            "UPDATE mcp.blob_uploads
+                             SET status = 'abort_requested',
+                                 updated_at = now()
+                             WHERE id = $1 AND status = 'completing'",
+                        )
+                        .bind(session.id)
+                        .execute(self.pools.main_pool())
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                        Err(AppError::conflict_code(
+                            "UPLOAD_ABORTED",
+                            "Multipart upload no longer exists in object storage.",
+                        ))
+                    }
+                    FooterReconcileOutcome::Quarantine(reason) => {
+                        tracing::error!(
+                            upload_id = %session.id,
+                            blob_id = %session.blob_id,
+                            s3_key = %session.s3_key,
+                            reason = %reason,
+                            "CRITICAL: quarantined completing upload after authenticated EOF footer mismatch; leaving S3 object intact for forensic inspection"
+                        );
+                        let _ = sqlx::query(
+                            "UPDATE mcp.blob_uploads
+                             SET status = 'aborted',
+                                 encrypted_dek = NULL,
+                                 updated_at = now()
+                             WHERE id = $1 AND status = 'completing'",
+                        )
+                        .bind(session.id)
+                        .execute(self.pools.main_pool())
+                        .await;
+                        Err(AppError::Internal(anyhow::anyhow!(
+                            "authenticated LCB2 EOF footer verification failed during completion reconciliation"
+                        )))
+                    }
+                    FooterReconcileOutcome::Transient(reason) => {
+                        tracing::warn!(
+                            upload_id = %session.id,
+                            reason = %reason,
+                            "transient S3 failure during completing footer check; preserving completing status"
+                        );
+                        Err(AppError::ServiceUnavailable(
+                            "Object storage temporarily unavailable during completion verification; please retry."
+                                .to_string(),
+                        ))
+                    }
+                }
+            }
+            Err(s3_err) if is_definite_complete_rejection(&s3_err) => {
+                // Definite S3 4xx rejection (e.g. InvalidPart, EntityTooSmall, InvalidPartOrder;
+                // excluding 404/NoSuchUpload and 429).
+                tracing::warn!(
+                    upload_id = %session.id,
+                    error = %s3_err,
+                    "definite S3 4xx error on CompleteMultipartUpload; transitioning to abort_requested"
+                );
+                let _ = sqlx::query(
+                    "UPDATE mcp.blob_uploads
+                     SET status = 'abort_requested',
+                         updated_at = now()
+                     WHERE id = $1 AND status = 'completing'",
+                )
+                .bind(session.id)
+                .execute(self.pools.main_pool())
+                .await;
+                Err(AppError::conflict_code(
+                    "UPLOAD_CONFLICT",
+                    "Object storage rejected multipart completion.",
+                ))
+            }
+            Err(s3_err) => {
+                // Uncertain/transient S3 error (Transport body/reset after 200, Protocol, Signing,
+                // 5xx, 429) -> MUST preserve `completing` so retry/sweeper reconciles via footer!
+                tracing::warn!(
+                    upload_id = %session.id,
+                    error = %s3_err,
+                    "ambiguous/transient S3 error on CompleteMultipartUpload; preserving completing status"
+                );
+                Err(AppError::ServiceUnavailable(
+                    "Object storage completion status is uncertain; please retry.".to_string(),
+                ))
+            }
+        }
+    }
+
+    async fn verify_concurrent_complete_transition(&self, upload_id: Uuid) -> Result<(), AppError> {
+        let cur: Option<String> =
+            sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+                .bind(upload_id)
+                .fetch_optional(self.pools.main_pool())
+                .await
+                .map_err(AppError::from_sqlx)?;
+        match cur.as_deref() {
+            Some("object_committed" | "published") => Ok(()),
+            Some("abort_requested" | "aborted") => Err(AppError::conflict_code(
+                "UPLOAD_ABORTED",
+                "Upload session was aborted during completion.",
+            )),
+            _ => Err(AppError::ServiceUnavailable(
+                "Upload completion state changed concurrently; please retry.".to_string(),
+            )),
+        }
+    }
+
+    async fn reconcile_completing_via_footer(
+        &self,
+        session: &UploadSessionRow,
+        s3_store: &S3BlobStore,
+        expected_store_id: StoreId,
+        expected_gen_id: u32,
+    ) -> FooterReconcileOutcome {
+        let Ok(total_size_bytes) = session.total_size_u64() else {
+            return FooterReconcileOutcome::Quarantine("invalid total_size_bytes".to_string());
+        };
+        let Ok(blob_id) = session.blob_id_validated() else {
+            return FooterReconcileOutcome::Quarantine("invalid blob_id".to_string());
+        };
+        let Some(ref expected_sha) = session.computed_sha256 else {
+            return FooterReconcileOutcome::Quarantine("missing computed_sha256".to_string());
+        };
+        let Some(expected_ct_len) = lcb2_ciphertext_len(total_size_bytes) else {
+            return FooterReconcileOutcome::Quarantine("ciphertext length overflow".to_string());
+        };
+
+        let range = format!(
+            "bytes={}-{}",
+            expected_ct_len - LCB2_FOOTER_BYTES,
+            expected_ct_len - 1
+        );
+        let resp = match s3_store
+            .s3_client()
+            .get_object(&session.s3_key, Some(&range), None)
+            .await
+        {
+            Ok(r) => r,
+            Err(S3Error::NotFound { .. }) => return FooterReconcileOutcome::ConfirmedAbsent,
+            Err(S3Error::RangeNotSatisfiable { message, .. }) => {
+                return FooterReconcileOutcome::Quarantine(format!(
+                    "S3 416 Range Not Satisfiable on EOF footer fetch: {message}"
+                ));
+            }
+            Err(err) => return FooterReconcileOutcome::Transient(err.to_string()),
+        };
+
+        let Some(cr) = resp.content_range else {
+            return FooterReconcileOutcome::Quarantine(
+                "missing Content-Range header on EOF footer fetch".to_string(),
+            );
+        };
+        if cr.total != expected_ct_len
+            || cr.start != expected_ct_len - LCB2_FOOTER_BYTES
+            || cr.end_inclusive != expected_ct_len - 1
+        {
+            return FooterReconcileOutcome::Quarantine(format!(
+                "EOF footer Content-Range mismatch: got {cr:?}, expected total {expected_ct_len}"
+            ));
+        }
+        if let Some(cl) = resp.content_length
+            && cl != LCB2_FOOTER_BYTES
+        {
+            return FooterReconcileOutcome::Quarantine(format!(
+                "EOF footer Content-Length {cl} != {LCB2_FOOTER_BYTES}"
+            ));
+        }
+        let etag = resp.etag.clone();
+        let footer_bytes = match resp.into_bytes_bounded(LCB2_FOOTER_BYTES as usize).await {
+            Ok(b) => b,
+            Err(S3Error::Transport(e)) => return FooterReconcileOutcome::Transient(e.to_string()),
+            Err(e) => return FooterReconcileOutcome::Quarantine(e.to_string()),
+        };
+        if footer_bytes.len() != LCB2_FOOTER_BYTES as usize {
+            return FooterReconcileOutcome::Quarantine(format!(
+                "EOF footer truncated ({} bytes)",
+                footer_bytes.len()
+            ));
+        }
+
+        let footer = match open_lcb2_footer(&footer_bytes, s3_store.key_runtime(), blob_id) {
+            Ok(f) => f,
+            Err(e) => return FooterReconcileOutcome::Quarantine(format!("AEAD open failed: {e}")),
+        };
+        if footer.header.store_id != expected_store_id {
+            return FooterReconcileOutcome::Quarantine("footer store_id mismatch".to_string());
+        }
+        if footer.header.gen_id != expected_gen_id {
+            return FooterReconcileOutcome::Quarantine("footer gen_id mismatch".to_string());
+        }
+        if footer.header.blob_id != blob_id {
+            return FooterReconcileOutcome::Quarantine("footer blob_id mismatch".to_string());
+        }
+        if footer.header.plaintext_len != total_size_bytes {
+            return FooterReconcileOutcome::Quarantine(format!(
+                "footer plaintext_len {} != expected {total_size_bytes}",
+                footer.header.plaintext_len
+            ));
+        }
+        if !footer.matches_sha256_hex(expected_sha) {
+            return FooterReconcileOutcome::Quarantine(
+                "footer plaintext_sha256 mismatch against computed_sha256".to_string(),
+            );
+        }
+
+        FooterReconcileOutcome::Matched { etag }
+    }
+
+    async fn publish_object_committed_session(
+        &self,
+        caller: &MultipartCaller,
+        session: &UploadSessionRow,
+    ) -> Result<(StatusCode, UploadedFileResult), AppError> {
+        let external_uri = session.external_uri();
+
+        // Check under advisory lock whether a prior attempt already committed `vault.files`.
+        {
+            let mut tx = self
+                .pools
+                .main_pool()
+                .begin()
+                .await
+                .map_err(AppError::from_sqlx)?;
+            acquire_upload_advisory_lock(&mut tx, session.file_id).await?;
+
+            let current_status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE")
+                    .bind(session.id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+
+            match current_status.as_deref() {
+                Some("published") => {
+                    tx.commit().await.map_err(AppError::from_sqlx)?;
+                    let res = self
+                        .fetch_published_file_result(
+                            caller,
+                            session.file_id,
+                            session.replace_file_id,
+                        )
+                        .await?;
+                    return Ok((StatusCode::OK, res));
+                }
+                Some("object_committed") => {
+                    let already_published: bool =
+                        sqlx::query_scalar("SELECT mcp.check_file_published($1, $2)")
+                            .bind(session.file_id)
+                            .bind(&external_uri)
+                            .fetch_one(&mut *tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?;
+                    if already_published {
+                        sqlx::query(
+                            "UPDATE mcp.blob_uploads
+                             SET status = 'published',
+                                 encrypted_dek = NULL,
+                                 updated_at = now()
+                             WHERE id = $1 AND status = 'object_committed'",
+                        )
+                        .bind(session.id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                        tx.commit().await.map_err(AppError::from_sqlx)?;
+                        let res = self
+                            .fetch_published_file_result(
+                                caller,
+                                session.file_id,
+                                session.replace_file_id,
+                            )
+                            .await?;
+                        return Ok((StatusCode::CREATED, res));
+                    }
+                    tx.commit().await.map_err(AppError::from_sqlx)?;
+                }
+                _ => {
+                    return Err(AppError::conflict_code(
+                        "UPLOAD_ABORTED",
+                        "Upload session is no longer publishable.",
+                    ));
+                }
+            }
+        }
+
+        let store_name = session.store_name_validated()?;
+        let blob_id = session.blob_id_validated()?;
+        let total_size_bytes = session.total_size_u64()?;
+        let Some(ref computed_sha) = session.computed_sha256 else {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "object_committed session missing computed_sha256"
+            )));
+        };
+        let Some(ref resolved_mime) = session.resolved_mime_type else {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "object_committed session missing resolved_mime_type"
+            )));
+        };
+
+        let reason = if session.reason.trim().is_empty() {
+            "Multipart file upload".to_string()
+        } else {
+            session.reason.clone()
+        };
+        let write_ctx = TxContext::read_write(
+            caller.user_id,
+            caller.scopes.clone(),
+            session.actor.clone(),
+            Some(reason),
+            self.pools.file_statement_timeout_ms(),
+        );
+
+        let commit_res = commit_staged_upload_with_file_id(
+            &self.pools,
+            &write_ctx,
+            CommitUploadParams {
+                item_id: session.item_id,
+                filename: session.filename.clone(),
+                description: session.description.clone(),
+                mime_type: resolved_mime.clone(),
+                allow_db_mime_autodetect: false,
+                replace_file_id: session.replace_file_id,
+            },
+            StagedUpload::Blob {
+                blob_ref: BlobRef::StoreV1 {
+                    store: store_name,
+                    blob_id,
+                },
+                sha256_hex: computed_sha.clone(),
+                size_bytes: total_size_bytes,
+            },
+            Some(session.file_id),
+        )
+        .await;
+
+        match commit_res {
+            Ok(uploaded) => {
+                if let Err(err) = sqlx::query(
+                    "UPDATE mcp.blob_uploads
+                     SET status = 'published',
+                         encrypted_dek = NULL,
+                         updated_at = now()
+                     WHERE id = $1 AND status = 'object_committed'",
+                )
+                .bind(session.id)
+                .execute(self.pools.main_pool())
+                .await
+                {
+                    // `vault.files` is already committed; sweeper / next retry will reconcile via
+                    // `mcp.check_file_published == true` and never delete the blob.
+                    tracing::warn!(
+                        upload_id = %session.id,
+                        file_id = %session.file_id,
+                        error = %err,
+                        "failed marking published after vault.files commit; sweeper will reconcile"
+                    );
+                }
+                tracing::info!(
+                    upload_id = %session.id,
+                    file_id = %uploaded.file_id,
+                    item_id = %uploaded.item_id,
+                    store = %session.store_name,
+                    size_bytes = uploaded.size_bytes,
+                    "published durable S3 multipart upload"
+                );
+                Ok((StatusCode::CREATED, uploaded))
+            }
+            Err(pub_err) => {
+                if is_definite_business_rejection(&pub_err) {
+                    // Definite business rejection (e.g. item archived, write access revoked,
+                    // replace target missing, duplicate file). Under advisory lock, verify
+                    // `mcp.check_file_published == false` before durably committing
+                    // `abort_requested` (leaving actual S3 deletion to sweeper / cleanup).
+                    if let Ok(mut tx) = self.pools.main_pool().begin().await
+                        && acquire_upload_advisory_lock(&mut tx, session.file_id)
+                            .await
+                            .is_ok()
+                        && let Ok(is_pub) =
+                            sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1, $2)")
+                                .bind(session.file_id)
+                                .bind(&external_uri)
+                                .fetch_one(&mut *tx)
+                                .await
+                    {
+                        if is_pub {
+                            let _ = sqlx::query(
+                                "UPDATE mcp.blob_uploads
+                                 SET status = 'published',
+                                     encrypted_dek = NULL,
+                                     updated_at = now()
+                                 WHERE id = $1 AND status = 'object_committed'",
+                            )
+                            .bind(session.id)
+                            .execute(&mut *tx)
+                            .await;
+                            let _ = tx.commit().await;
+                            if let Ok(res) = self
+                                .fetch_published_file_result(
+                                    caller,
+                                    session.file_id,
+                                    session.replace_file_id,
+                                )
+                                .await
+                            {
+                                return Ok((StatusCode::CREATED, res));
+                            }
+                        } else {
+                            let _ = sqlx::query(
+                                "UPDATE mcp.blob_uploads
+                                 SET status = 'abort_requested',
+                                     updated_at = now()
+                                 WHERE id = $1 AND status = 'object_committed'",
+                            )
+                            .bind(session.id)
+                            .execute(&mut *tx)
+                            .await;
+                            let _ = tx.commit().await;
+                        }
+                    }
+                }
+                // Uncertain DB error preserves `object_committed` so retry / sweeper reconciles.
+                Err(pub_err)
+            }
+        }
+    }
+
+    async fn fetch_published_file_result(
+        &self,
+        caller: &MultipartCaller,
+        file_id: Uuid,
+        replace_file_id: Option<Uuid>,
+    ) -> Result<UploadedFileResult, AppError> {
+        let tx_ctx = TxContext::read_only(
+            caller.user_id,
+            caller.scopes.clone(),
+            caller.actor.clone(),
+            self.pools.default_statement_timeout_ms(),
+        );
+        self.pools
+            .with_user_tx(&tx_ctx, move |tx| {
+                Box::pin(async move {
+                    let row = sqlx::query(
+                        "SELECT
+                           f.id,
+                           f.item_id,
+                           m.space,
+                           f.filename,
+                           f.description,
+                           f.mime_type,
+                           COALESCE(f.external_size_bytes, f.size_bytes::BIGINT, 0) AS size_bytes,
+                           f.checksum,
+                           f.external_uri,
+                           f.created_by,
+                           f.created_at
+                         FROM vault.files f
+                         CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, false) m
+                         WHERE f.id = $1",
+                    )
+                    .bind(file_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                    let Some(row) = row else {
+                        return Err(AppError::NotFound("Published file not found.".to_string()));
+                    };
+                    let size_i64: i64 = row.get("size_bytes");
+                    Ok(UploadedFileResult {
+                        file_id: row.get("id"),
+                        item_id: row.get("item_id"),
+                        space: row.get("space"),
+                        filename: row.get("filename"),
+                        description: row.get("description"),
+                        mime_type: row.get("mime_type"),
+                        size_bytes: size_i64.max(0) as u64,
+                        checksum: row.get("checksum"),
+                        storage: FileStorageKind::Blob,
+                        external_uri: row.get("external_uri"),
+                        replaced_file_id: replace_file_id,
+                        created_by: row.get("created_by"),
+                        created_at: row.get("created_at"),
+                    })
+                })
+            })
+            .await
+    }
+
+    /// 5. `DELETE .../multipart/{upload_id}`: abort an `initializing` or `open` session.
+    ///
+    /// Returns `409 COMPLETION_IN_PROGRESS` on `completing`, `409 ALREADY_COMMITTED` on
+    /// `object_committed`/`published`, and idempotent `204 No Content` on `abort_requested`/`aborted`.
+    pub async fn abort_upload(
+        &self,
+        caller: &MultipartCaller,
+        upload_id: Uuid,
+    ) -> Result<StatusCode, AppError> {
+        let access = self.load_session_access(caller, upload_id).await?;
+        if matches!(access.status.as_str(), "initializing" | "open") {
+            self.verify_live_write_authz(caller, access.item_id, None)
+                .await?;
+        } else {
+            self.verify_live_read_authz(caller, access.item_id).await?;
+        }
+
+        let cleanup_target: Option<(String, String, Option<String>)> = {
+            let mut tx = self
+                .pools
+                .main_pool()
+                .begin()
+                .await
+                .map_err(AppError::from_sqlx)?;
+            let row = sqlx::query(
+                "SELECT
+                   user_id,
+                   capability_token_hash,
+                   status,
+                   store_name,
+                   s3_key,
+                   s3_upload_id,
+                   (expires_at <= now()) AS is_expired
+                 FROM mcp.blob_uploads
+                 WHERE id = $1
+                 FOR UPDATE",
+            )
+            .bind(upload_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+            let Some(row) = row else {
+                return Err(AppError::NotFound("Upload session not found.".to_string()));
+            };
+            let row_user_id: Uuid = row.get("user_id");
+            if row_user_id != caller.user_id.as_uuid() {
+                return Err(AppError::NotFound("Upload session not found.".to_string()));
+            }
+            if let Some(ref caller_hash) = caller.capability_token_hash {
+                let stored: Option<Vec<u8>> = row.get("capability_token_hash");
+                let ok = stored
+                    .as_deref()
+                    .is_some_and(|h| h.len() == 32 && bool::from(h.ct_eq(caller_hash)));
+                if !ok {
+                    return Err(AppError::NotFound("Upload session not found.".to_string()));
+                }
+                let is_expired: bool = row.get("is_expired");
+                if is_expired {
+                    return Err(AppError::Gone("Upload session has expired.".to_string()));
+                }
+            }
+
+            let status: String = row.get("status");
+            match status.as_str() {
+                "initializing" | "open" => {
+                    // Clear ONLY the 3 nullable lease columns while preserving `in_flight_lease_epoch`.
+                    sqlx::query(
+                        "UPDATE mcp.blob_uploads
+                         SET status = 'abort_requested',
+                             in_flight_part = NULL,
+                             in_flight_attempt_id = NULL,
+                             in_flight_until = NULL,
+                             updated_at = now()
+                         WHERE id = $1 AND status IN ('initializing', 'open')",
+                    )
+                    .bind(upload_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                    tx.commit().await.map_err(AppError::from_sqlx)?;
+                    Some((
+                        row.get("store_name"),
+                        row.get("s3_key"),
+                        row.get("s3_upload_id"),
+                    ))
+                }
+                "completing" => {
+                    return Err(AppError::conflict_code(
+                        "COMPLETION_IN_PROGRESS",
+                        "Upload completion is currently in progress and cannot be aborted.",
+                    ));
+                }
+                "object_committed" | "published" => {
+                    return Err(AppError::conflict_code(
+                        "ALREADY_COMMITTED",
+                        "Upload has already been committed and cannot be aborted.",
+                    ));
+                }
+                "abort_requested" | "aborted" => None,
+                other => {
+                    return Err(AppError::Internal(anyhow::anyhow!(
+                        "unexpected upload status {other:?}"
+                    )));
+                }
+            }
+        };
+
+        // Best-effort immediate S3 AbortMultipartUpload; on failure, `abort_requested` stays
+        // durable for the background sweeper to finish cleanup.
+        if let Some((store_name_str, s3_key, s3_upload_id)) = cleanup_target {
+            let s3_cleaned = match s3_upload_id {
+                None => true,
+                Some(ref uid) => {
+                    if let Some(ref registry) = self.registry
+                        && let Ok(store_name) = StoreName::try_new(&store_name_str)
+                        && let Some(s3_store) = registry.s3_store(&store_name)
+                    {
+                        s3_store
+                            .s3_client()
+                            .abort_multipart_upload(&s3_key, uid)
+                            .await
+                            .is_ok()
+                    } else {
+                        false
+                    }
+                }
+            };
+            if s3_cleaned {
+                let _ = sqlx::query(
+                    "UPDATE mcp.blob_uploads
+                     SET status = 'aborted',
+                         encrypted_dek = NULL,
+                         updated_at = now()
+                     WHERE id = $1 AND status = 'abort_requested'",
+                )
+                .bind(upload_id)
+                .execute(self.pools.main_pool())
+                .await;
+            }
+        }
+
+        Ok(StatusCode::NO_CONTENT)
+    }
+}
+
+pub async fn load_session_access(
+    service: &MultipartUploadService,
+    caller: &MultipartCaller,
+    upload_id: Uuid,
+) -> Result<SessionAccessRow, AppError> {
+    service.load_session_access(caller, upload_id).await
+}
+
+pub async fn verify_live_write_authz(
+    service: &MultipartUploadService,
+    caller: &MultipartCaller,
+    item_id: Uuid,
+    replace_file_id: Option<Uuid>,
+) -> Result<(), AppError> {
+    service
+        .verify_live_write_authz(caller, item_id, replace_file_id)
+        .await
+}
+
+pub async fn reconcile_completing_via_footer(
+    service: &MultipartUploadService,
+    session: &UploadSessionRow,
+    s3_store: &S3BlobStore,
+    expected_store_id: StoreId,
+    expected_gen_id: u32,
+) -> FooterReconcileOutcome {
+    service
+        .reconcile_completing_via_footer(session, s3_store, expected_store_id, expected_gen_id)
+        .await
+}
