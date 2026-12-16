@@ -1,0 +1,682 @@
+use rstest::rstest;
+use schemars::schema_for;
+
+use super::*;
+
+#[rstest]
+#[case::date_only("2026-05-01", "starts_on", Some("2026-05-01T00:00:00+00:00"))]
+#[case::rfc3339_offset(
+    "2026-05-01T14:30:00-04:00",
+    "ends_on",
+    Some("2026-05-01T18:30:00+00:00")
+)]
+#[case::rfc3339_utc("2026-12-13T00:00:00Z", "starts_on", Some("2026-12-13T00:00:00+00:00"))]
+#[case::rejects_us_slash_date("05/01/2026", "starts_on", None)]
+#[case::rejects_garbage("not-a-date", "ends_on", None)]
+#[case::rejects_empty("", "starts_on", None)]
+fn parse_iso_timestamp_cases(
+    #[case] input: &str,
+    #[case] field: &str,
+    #[case] expected_rfc3339: Option<&str>,
+) {
+    let parsed = parse_iso_timestamp(input, field)
+        .ok()
+        .map(|d| d.to_rfc3339());
+    assert_eq!(parsed.as_deref(), expected_rfc3339);
+}
+
+#[rstest]
+#[case::trims_and_lowercases("  Family ", Some("family"))]
+#[case::allows_underscore_and_dash("kid_1-notes", Some("kid_1-notes"))]
+#[case::rejects_leading_digit("1bad", None)]
+#[case::rejects_whitespace("bad space", None)]
+#[case::rejects_empty("", None)]
+#[case::rejects_leading_dash("-bad", None)]
+fn normalize_space_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
+    assert_eq!(normalize_space(raw).ok().as_deref(), expected);
+}
+
+#[test]
+fn search_aliases_are_bounded_multilingual_phrases() -> anyhow::Result<()> {
+    assert_eq!(
+        normalize_search_aliases(&[" Брекеты ".into(), "Dental care".into(), "брекеты".into()])?,
+        ["dental care", "брекеты"]
+    );
+    assert!(normalize_search_aliases(&[])?.is_empty());
+    for bad in ["", "?!", "a\0b", &"x".repeat(41), &"x ".repeat(33)] {
+        assert!(normalize_search_aliases(&[bad.into()]).is_err());
+    }
+    assert!(normalize_search_aliases(&vec!["test".into(); 33]).is_err());
+    Ok(())
+}
+
+#[test]
+fn normalize_tags_deduplicates_lowercases_and_sorts() -> anyhow::Result<()> {
+    let tags = normalize_tags(
+        &[
+            "Travel".into(),
+            " italy ".into(),
+            "travel".into(),
+            "  ".into(),
+        ],
+        MAX_TAGS_COUNT,
+    )?;
+    assert_eq!(tags, vec!["italy", "travel"]);
+    Ok(())
+}
+
+#[test]
+fn reason_and_external_key_validation() -> anyhow::Result<()> {
+    assert_eq!(validate_reason("  updated hotel  ")?, "updated hotel");
+    assert!(validate_reason("   ").is_err());
+    assert!(
+        validate_reason(&"x".repeat(lifecontext_core::validated::MAX_MCP_AUDIT_REASON_CHARS + 1))
+            .is_err()
+    );
+
+    assert_eq!(validate_external_key(" google_doc:123 ")?, "google_doc:123");
+    assert!(validate_external_key(" ").is_err());
+    Ok(())
+}
+
+#[rstest]
+#[case::zero(0, Ok(0))]
+#[case::max_allowed(MAX_BODY_CHARS as u32, Ok(MAX_BODY_CHARS as i32))]
+#[case::one_past_max(MAX_BODY_CHARS as u32 + 1, Err(McpErrorCode::InvalidInput))]
+#[case::i32_overflow(i32::MAX as u32 + 1, Err(McpErrorCode::InvalidInput))]
+#[case::u32_max(u32::MAX, Err(McpErrorCode::InvalidInput))]
+fn validate_body_offset_cases(
+    #[case] offset: u32,
+    #[case] expected: Result<i32, McpErrorCode>,
+) -> anyhow::Result<()> {
+    match expected {
+        Ok(v) => assert_eq!(validate_body_offset(offset)?, v),
+        Err(code) => {
+            let Err(err) = validate_body_offset(offset) else {
+                anyhow::bail!("expected error for offset {offset}");
+            };
+            assert_eq!(err.mcp_error_payload().error.code, code);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn all_tool_input_schemas_are_flat_objects() -> anyhow::Result<()> {
+    let schemas = [
+        serde_json::to_value(schema_for!(OrientInput))?,
+        serde_json::to_value(schema_for!(SearchItemsInput))?,
+        serde_json::to_value(schema_for!(GetItemInput))?,
+        serde_json::to_value(schema_for!(SaveItemInput))?,
+        serde_json::to_value(schema_for!(ManageItemInput))?,
+        serde_json::to_value(schema_for!(GetFileInput))?,
+        serde_json::to_value(schema_for!(CreateUploadLinkInput))?,
+        serde_json::to_value(schema_for!(UploadFileInput))?,
+        serde_json::to_value(schema_for!(GetSecretInput))?,
+        serde_json::to_value(schema_for!(SetSecretInput))?,
+        serde_json::to_value(schema_for!(SearchSourcesInput))?,
+        serde_json::to_value(schema_for!(GetSourceItemInput))?,
+        serde_json::to_value(schema_for!(ImportSourceItemInput))?,
+        serde_json::to_value(schema_for!(ManageSourceInput))?,
+        serde_json::to_value(schema_for!(ManageCircleInput))?,
+        serde_json::to_value(schema_for!(ManageItemAccessInput))?,
+        serde_json::to_value(schema_for!(ManageItemLinksInput))?,
+    ];
+    assert_eq!(schemas.len(), 17);
+
+    for schema in &schemas {
+        assert_eq!(schema.get("type").and_then(|v| v.as_str()), Some("object"));
+        assert!(
+            schema.get("oneOf").is_none(),
+            "schema must not have top-level oneOf"
+        );
+        assert!(
+            schema.get("anyOf").is_none(),
+            "schema must not have top-level anyOf"
+        );
+        assert!(
+            schema.get("allOf").is_none(),
+            "schema must not have top-level allOf"
+        );
+        assert_eq!(
+            schema.get("additionalProperties").and_then(|v| v.as_bool()),
+            Some(false),
+            "schema must set additionalProperties: false"
+        );
+    }
+    Ok(())
+}
+
+#[rstest]
+#[case::valid_user("  Alice ", Some("alice"))]
+#[case::valid_underscore("kid_1", Some("kid_1"))]
+#[case::rejects_system_postgres("postgres", None)]
+#[case::rejects_system_context("context", None)]
+#[case::rejects_proxy_role("lifecontext_mcp", None)]
+#[case::rejects_space_role("space_family", None)]
+#[case::rejects_empty(" ", None)]
+fn normalize_member_role_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
+    assert_eq!(
+        normalize_member_role(raw, "member").ok().as_deref(),
+        expected
+    );
+}
+
+#[test]
+fn manage_circle_and_item_access_inputs_reject_unknown_fields() -> anyhow::Result<()> {
+    let valid_circle: ManageCircleInput = serde_json::from_value(serde_json::json!({
+        "action": "create",
+        "circle": "trips",
+        "description": "Trip planning",
+        "auto_co_own": false,
+        "reason": "create trips circle"
+    }))?;
+    assert_eq!(valid_circle.action, ManageCircleAction::Create);
+    assert_eq!(valid_circle.circle.as_deref(), Some("trips"));
+
+    let list_circles: ManageCircleInput = serde_json::from_value(serde_json::json!({
+        "action": "list",
+        "include_archived": false
+    }))?;
+    assert_eq!(list_circles.action, ManageCircleAction::List);
+    assert!(list_circles.circle.is_none());
+    assert!(list_circles.reason.is_none());
+    assert_eq!(list_circles.include_archived, Some(false));
+
+    assert!(
+        serde_json::from_value::<ManageCircleInput>(serde_json::json!({
+            "action": "create",
+            "circle": "trips",
+            "reason": "test",
+            "unexpected": true
+        }))
+        .is_err()
+    );
+
+    let valid_acl: ManageItemAccessInput = serde_json::from_value(serde_json::json!({
+        "id": "00000000-0000-0000-0000-000000000001",
+        "action": "link_circle",
+        "circle": "family",
+        "access": "read",
+        "confirm_share_secret": true,
+        "reason": "share itinerary"
+    }))?;
+    assert_eq!(valid_acl.action, ManageItemAccessAction::LinkCircle);
+    assert_eq!(valid_acl.access, Some(CircleLinkAccess::Read));
+
+    assert!(
+        serde_json::from_value::<ManageItemAccessInput>(serde_json::json!({
+            "id": "00000000-0000-0000-0000-000000000001",
+            "action": "leave",
+            "reason": "test",
+            "extra_field": 1
+        }))
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn upload_file_input_rejects_unknown_fields_and_redacts_debug() -> anyhow::Result<()> {
+    let valid: UploadFileInput = serde_json::from_value(serde_json::json!({
+        "item_id": "00000000-0000-0000-0000-000000000001",
+        "filename": "notes.txt",
+        "content_text": "super-secret-body",
+        "mime_type": "text/plain",
+        "description": "Trip notes",
+        "reason": "attach notes"
+    }))?;
+    let dbg = format!("{valid:?}");
+    assert!(!dbg.contains("super-secret-body"));
+    assert!(dbg.contains("content_text_bytes: Some(17)"));
+
+    assert!(
+        serde_json::from_value::<UploadFileInput>(serde_json::json!({
+            "item_id": "00000000-0000-0000-0000-000000000001",
+            "filename": "notes.txt",
+            "content_text": "hi",
+            "reason": "test",
+            "unknown": true
+        }))
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn decode_upload_content_validates_exclusivity_base64_variants_and_bounds() -> anyhow::Result<()> {
+    // Text
+    let (bytes, is_text) = decode_upload_content(Some("hello"), None, 16)?;
+    assert_eq!(bytes, b"hello");
+    assert!(is_text);
+
+    // Standard base64 with whitespace
+    let (bytes, is_text) = decode_upload_content(None, Some("aGVs\nbG8="), 16)?;
+    assert_eq!(bytes, b"hello");
+    assert!(!is_text);
+
+    // URL-safe base64 without padding (`[0xfb, 0xff, 0xfe]` -> `-__-`)
+    let (bytes, is_text) = decode_upload_content(None, Some("-__-"), 16)?;
+    assert_eq!(bytes, vec![0xfb, 0xff, 0xfe]);
+    assert!(!is_text);
+
+    // Mutually exclusive / empty / malformed / oversized rejections
+    assert!(decode_upload_content(Some("a"), Some("YQ=="), 16).is_err());
+    assert!(decode_upload_content(None, None, 16).is_err());
+    assert!(decode_upload_content(Some(""), None, 16).is_err());
+    assert!(decode_upload_content(None, Some("   "), 16).is_err());
+    assert!(decode_upload_content(None, Some("not!base64!"), 16).is_err());
+    assert!(decode_upload_content(Some("12345"), None, 4).is_err());
+    assert!(decode_upload_content(None, Some("MTIzNDU="), 4).is_err());
+    Ok(())
+}
+
+#[test]
+fn validate_upload_filename_rejects_empty_and_overlong() -> anyhow::Result<()> {
+    assert_eq!(validate_upload_filename("  scan.pdf ")?, "scan.pdf");
+    assert!(validate_upload_filename("   ").is_err());
+    assert!(validate_upload_filename(&"a".repeat(MAX_FILENAME_CHARS + 1)).is_err());
+    Ok(())
+}
+
+#[rstest]
+#[case::canonical("  Evidence_For ", Some("evidence_for"))]
+#[case::digits_and_underscore("part_of_2026", Some("part_of_2026"))]
+#[case::rejects_hyphen("part-of", None)]
+#[case::rejects_leading_digit("1part", None)]
+#[case::rejects_space("part of", None)]
+#[case::rejects_empty("  ", None)]
+fn normalize_link_relation_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
+    assert_eq!(normalize_link_relation(raw).ok().as_deref(), expected);
+}
+
+#[test]
+fn normalize_link_relation_rejects_overlong() {
+    assert!(normalize_link_relation(&"a".repeat(MAX_LINK_RELATION_CHARS)).is_ok());
+    assert!(normalize_link_relation(&"a".repeat(MAX_LINK_RELATION_CHARS + 1)).is_err());
+}
+
+#[test]
+fn manage_item_links_input_rejects_unknown_fields() -> anyhow::Result<()> {
+    let valid: ManageItemLinksInput = serde_json::from_value(serde_json::json!({
+        "action": "link",
+        "from_id": "00000000-0000-0000-0000-000000000001",
+        "to_id": "00000000-0000-0000-0000-000000000002",
+        "relation": "evidence_for",
+        "note": "Lease exhibit A",
+        "reason": "link lease to dossier"
+    }))?;
+    assert_eq!(valid.action, ManageItemLinksAction::Link);
+    assert_eq!(valid.relation, "evidence_for");
+
+    assert!(
+        serde_json::from_value::<ManageItemLinksInput>(serde_json::json!({
+            "action": "unlink",
+            "from_id": "00000000-0000-0000-0000-000000000001",
+            "to_id": "00000000-0000-0000-0000-000000000002",
+            "relation": "evidence_for",
+            "reason": "unlink",
+            "extra": 1
+        }))
+        .is_err()
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::valid("2026-12-13", true)]
+#[case::trims_spaces(" 2025-01-05 ", true)]
+#[case::rejects_rfc3339("2026-12-13T00:00:00Z", false)]
+#[case::rejects_slash("12/13/2026", false)]
+#[case::rejects_invalid_month("2026-13-01", false)]
+#[case::rejects_empty("", false)]
+fn parse_imap_date_filter_cases(#[case] raw: &str, #[case] ok: bool) {
+    assert_eq!(
+        parse_imap_date_filter(raw, "since").is_ok(),
+        ok,
+        "raw={raw:?}"
+    );
+}
+
+#[rstest]
+#[case::valid_inbox("INBOX", true)]
+#[case::valid_nested("[Gmail]/All Mail", true)]
+#[case::rejects_empty("  ", false)]
+#[case::rejects_crlf("INBOX\r\nLOGOUT", false)]
+#[case::rejects_nul("INBOX\0", false)]
+fn validate_imap_folder_cases(#[case] raw: &str, #[case] ok: bool) {
+    assert_eq!(validate_imap_folder(raw).is_ok(), ok, "raw={raw:?}");
+}
+
+#[test]
+fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyhow::Result<()> {
+    let search: SearchSourcesInput = serde_json::from_value(serde_json::json!({
+        "source_id": "00000000-0000-0000-0000-000000000001",
+        "kind": "imap",
+        "folder": "INBOX",
+        "query": "invoice",
+        "from": "billing@example.com",
+        "since": "2026-01-01",
+        "before": "2026-12-31",
+        "status": "new",
+        "limit": 10
+    }))?;
+    assert_eq!(search.limit, Some(10));
+    assert_eq!(search.status.as_deref(), Some("new"));
+    assert_eq!(search.kind.as_deref(), Some("imap"));
+
+    // Unified cross-source search omits `source_id`
+    let unified_search: SearchSourcesInput = serde_json::from_value(serde_json::json!({
+        "kind": "paperless",
+        "query": "passport",
+        "status": "new",
+        "limit": 15
+    }))?;
+    assert!(unified_search.source_id.is_none());
+    assert_eq!(unified_search.kind.as_deref(), Some("paperless"));
+
+    assert_eq!(parse_email_status_filter(None)?, None);
+    assert_eq!(parse_email_status_filter(Some("all"))?, None);
+    assert_eq!(
+        parse_email_status_filter(Some(" NEW "))?,
+        Some(lifecontext_sources::EmailImportStatus::New)
+    );
+    assert_eq!(
+        parse_email_status_filter(Some("imported"))?,
+        Some(lifecontext_sources::EmailImportStatus::Imported)
+    );
+    assert_eq!(
+        parse_email_status_filter(Some("archived"))?,
+        Some(lifecontext_sources::EmailImportStatus::Archived)
+    );
+    assert_eq!(
+        parse_email_status_filter(Some("dismissed"))?,
+        Some(lifecontext_sources::EmailImportStatus::Dismissed)
+    );
+    assert!(matches!(
+        parse_email_status_filter(Some("bogus")),
+        Err(err) if err.mcp_error_payload().error.code == McpErrorCode::InvalidInput
+    ));
+    assert!(
+        serde_json::from_value::<SearchSourcesInput>(serde_json::json!({
+            "source_id": "00000000-0000-0000-0000-000000000001",
+            "extra": true
+        }))
+        .is_err()
+    );
+
+    let get_imap: GetSourceItemInput = serde_json::from_value(serde_json::json!({
+        "source_id": "00000000-0000-0000-0000-000000000001",
+        "folder": "INBOX",
+        "uid": 42,
+        "uidvalidity": 1001,
+        "max_body_chars": 8000
+    }))?;
+    assert_eq!(get_imap.uid, Some(42));
+    let get_pl: GetSourceItemInput = serde_json::from_value(serde_json::json!({
+        "source_id": "00000000-0000-0000-0000-000000000001",
+        "document_id": 77
+    }))?;
+    assert_eq!(get_pl.document_id, Some(77));
+    assert!(
+        serde_json::from_value::<GetSourceItemInput>(serde_json::json!({
+            "source_id": "00000000-0000-0000-0000-000000000001",
+            "document_id": 77,
+            "unknown": 1
+        }))
+        .is_err()
+    );
+
+    let imp_thread: ImportSourceItemInput = serde_json::from_value(serde_json::json!({
+        "source_id": "00000000-0000-0000-0000-000000000001",
+        "thread_messages": [
+            { "folder": "INBOX", "uid": 10, "uidvalidity": 1001 },
+            { "folder": "INBOX", "uid": 11, "uidvalidity": 1001 }
+        ],
+        "space": "home",
+        "tags": ["tax", "2026"],
+        "save_attachments": true,
+        "link_to_id": "00000000-0000-0000-0000-000000000002",
+        "link_relation": "evidence_for",
+        "link_note": "Exhibit B",
+        "reason": "import tax receipt thread"
+    }))?;
+    assert_eq!(imp_thread.thread_messages.as_ref().map(Vec::len), Some(2));
+    assert_eq!(imp_thread.link_relation.as_deref(), Some("evidence_for"));
+    assert!(
+        serde_json::from_value::<ImportSourceItemInput>(serde_json::json!({
+            "source_id": "00000000-0000-0000-0000-000000000001",
+            "document_id": 42,
+            "reason": "test",
+            "bogus": "nope"
+        }))
+        .is_err()
+    );
+
+    let ms_setup: ManageSourceInput = serde_json::from_value(serde_json::json!({
+        "action": "setup_link",
+        "kind": "paperless",
+        "name": "Home Paperless",
+        "host_or_url": "https://paperless.example.com"
+    }))?;
+    assert_eq!(ms_setup.action, ManageSourceAction::SetupLink);
+    let ms_dismiss: ManageSourceInput = serde_json::from_value(serde_json::json!({
+        "action": "dismiss",
+        "source_id": "00000000-0000-0000-0000-000000000001",
+        "external_key": "paperless:00000000000000000000000000000001:42"
+    }))?;
+    assert_eq!(ms_dismiss.action, ManageSourceAction::Dismiss);
+    assert!(
+        serde_json::from_value::<ManageSourceInput>(serde_json::json!({
+            "action": "sync",
+            "source_id": "00000000-0000-0000-0000-000000000001",
+            "password": "never"
+        }))
+        .is_err()
+    );
+
+    assert!(validate_imap_search_term(Some("ok query"), "query", 100)?.is_some());
+    assert!(validate_imap_search_term(Some("  "), "query", 100)?.is_none());
+    assert!(validate_imap_search_term(Some("bad\r\nINJECT"), "query", 100).is_err());
+    assert!(validate_imap_search_term(Some(&"x".repeat(101)), "query", 100).is_err());
+    Ok(())
+}
+
+#[test]
+fn manage_item_input_accepts_all_actions_and_rejects_unknown_fields() -> anyhow::Result<()> {
+    let bulk: ManageItemInput = serde_json::from_value(serde_json::json!({
+        "action": "archive",
+        "ids": [
+            "00000000-0000-0000-0000-000000000001",
+            "00000000-0000-0000-0000-000000000002"
+        ],
+        "reason": "clean up duplicates"
+    }))?;
+    assert_eq!(bulk.action, ManageItemAction::Archive);
+    assert_eq!(bulk.ids.as_ref().map(Vec::len), Some(2));
+    assert!(bulk.id.is_none());
+
+    let restore_item: ManageItemInput = serde_json::from_value(serde_json::json!({
+        "action": "restore",
+        "id": "00000000-0000-0000-0000-000000000001",
+        "expected_version": 3,
+        "reason": "restore mistakenly archived note"
+    }))?;
+    assert_eq!(restore_item.action, ManageItemAction::Restore);
+    assert_eq!(restore_item.expected_version, Some(3));
+
+    let move_space: ManageItemInput = serde_json::from_value(serde_json::json!({
+        "action": "move_space",
+        "id": "00000000-0000-0000-0000-000000000001",
+        "expected_version": 2,
+        "target_space": "family",
+        "confirm_share_secret": true,
+        "reason": "promote to family"
+    }))?;
+    assert_eq!(move_space.action, ManageItemAction::MoveSpace);
+    assert_eq!(move_space.target_space.as_deref(), Some("family"));
+
+    assert!(
+        serde_json::from_value::<ManageItemInput>(serde_json::json!({
+            "action": "restore",
+            "id": "00000000-0000-0000-0000-000000000001",
+            "expected_version": 1,
+            "reason": "test",
+            "extra": true
+        }))
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow::Result<()> {
+    let src_id = Uuid::now_v7();
+    let standalone = SourceSearchHit {
+        source_id: src_id,
+        source_name: "Gmail".to_string(),
+        kind: "imap",
+        external_key: Some(format!(
+            "email:{}:000000000000000000000001",
+            src_id.simple()
+        )),
+        import_status: "new",
+        existing_item_id: None,
+        existing_space: None,
+        date: Some("2026-12-12T10:00:00Z".to_string()),
+        folder: Some("INBOX".to_string()),
+        uidvalidity: Some(9001),
+        uid: Some(10),
+        from: Some("Alice <alice@example.com>".to_string()),
+        subject: Some("Standalone".to_string()),
+        message_id: Some("m1@example.com".to_string()),
+        size_bytes: Some(512),
+        unseen: Some(true),
+        has_attachments: Some(false),
+        thread_id: None,
+        thread_count: Some(1),
+        thread_participants: Vec::new(),
+        thread_messages: Vec::new(),
+        document_id: None,
+        title: None,
+        correspondent: None,
+        document_type: None,
+        paperless_tags: None,
+        original_file_name: None,
+        external_uri: None,
+        archive_serial_number: None,
+    };
+    let standalone_json = serde_json::to_value(&standalone)?;
+    assert_eq!(standalone_json["kind"], "imap");
+    assert_eq!(standalone_json["thread_count"], 1);
+    assert!(standalone_json.get("thread_id").is_none());
+    assert!(standalone_json.get("document_id").is_none());
+
+    let chain = SourceSearchHit {
+        thread_id: Some(format!(
+            "thread:{}:0123456789abcdef01234567",
+            src_id.simple()
+        )),
+        thread_count: Some(2),
+        thread_participants: vec!["Dr. Elena Rossi".to_string(), "Yuri".to_string()],
+        thread_messages: vec![
+            EmailSearchThreadMember {
+                uid: 9,
+                uidvalidity: 9001,
+                folder: "INBOX".to_string(),
+                from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
+                subject: "Well-Visit".to_string(),
+                date: Some("2026-12-10T09:00:00Z".to_string()),
+                has_attachments: true,
+                external_key: Some(format!(
+                    "email:{}:000000000000000000000001",
+                    src_id.simple()
+                )),
+                import_status: "imported",
+                existing_item_id: Some(Uuid::now_v7()),
+                existing_space: Some("family".to_string()),
+                matched: false,
+            },
+            EmailSearchThreadMember {
+                uid: 10,
+                uidvalidity: 9001,
+                folder: "INBOX".to_string(),
+                from: "Yuri <yuri@example.com>".to_string(),
+                subject: "Re: Well-Visit".to_string(),
+                date: Some("2026-12-12T10:00:00Z".to_string()),
+                has_attachments: false,
+                external_key: Some(format!(
+                    "email:{}:000000000000000000000002",
+                    src_id.simple()
+                )),
+                import_status: "new",
+                existing_item_id: None,
+                existing_space: None,
+                matched: true,
+            },
+        ],
+        ..standalone
+    };
+    let chain_json = serde_json::to_value(&chain)?;
+    assert_eq!(chain_json["thread_count"], 2);
+    assert_eq!(
+        chain_json["thread_messages"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(chain_json["thread_messages"][0]["matched"], false);
+    assert_eq!(chain_json["thread_messages"][1]["matched"], true);
+    Ok(())
+}
+
+#[test]
+fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()> {
+    use lifecontext_core::validated::{
+        AuditReason, BootstrapTtlMinutes, CircleName, DisplayName, ExternalKey, ImapFolder,
+        InviteTtlHours, InviteTtlSeconds, LinkRelation, McpAuditReason, OidcIssuer, OidcSubject,
+        Sha256Hex, ShortDescription, SourceName, SpaceName, StoredOidcIssuer, Tag, UploadFilename,
+        Username,
+    };
+
+    let string_schemas = [
+        serde_json::to_value(schema_for!(Username))?,
+        serde_json::to_value(schema_for!(DisplayName))?,
+        serde_json::to_value(schema_for!(OidcIssuer))?,
+        serde_json::to_value(schema_for!(StoredOidcIssuer))?,
+        serde_json::to_value(schema_for!(OidcSubject))?,
+        serde_json::to_value(schema_for!(CircleName))?,
+        serde_json::to_value(schema_for!(SpaceName))?,
+        serde_json::to_value(schema_for!(Tag))?,
+        serde_json::to_value(schema_for!(ExternalKey))?,
+        serde_json::to_value(schema_for!(AuditReason))?,
+        serde_json::to_value(schema_for!(McpAuditReason))?,
+        serde_json::to_value(schema_for!(LinkRelation))?,
+        serde_json::to_value(schema_for!(ImapFolder))?,
+        serde_json::to_value(schema_for!(SourceName))?,
+        serde_json::to_value(schema_for!(UploadFilename))?,
+        serde_json::to_value(schema_for!(ShortDescription))?,
+        serde_json::to_value(schema_for!(Sha256Hex))?,
+    ];
+    let expected_string = serde_json::to_value(schema_for!(String))?;
+    for schema in &string_schemas {
+        assert_eq!(schema, &expected_string);
+        assert!(schema.get("$defs").is_none());
+        assert!(schema.get("oneOf").is_none());
+        assert!(schema.get("anyOf").is_none());
+    }
+
+    let expected_u32 = serde_json::to_value(schema_for!(u32))?;
+    let expected_i32 = serde_json::to_value(schema_for!(i32))?;
+    assert_eq!(
+        serde_json::to_value(schema_for!(InviteTtlHours))?,
+        expected_u32
+    );
+    assert_eq!(
+        serde_json::to_value(schema_for!(BootstrapTtlMinutes))?,
+        expected_u32
+    );
+    assert_eq!(
+        serde_json::to_value(schema_for!(InviteTtlSeconds))?,
+        expected_i32
+    );
+    Ok(())
+}

@@ -1,0 +1,1390 @@
+use std::fmt::Write as _;
+use std::time::{Duration as StdDuration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use axum::http::header;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use jsonwebtoken::jwk::{
+    AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
+};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use lifecontext_core::config::{
+    ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfig, ProviderRegistrationMode,
+    sanitize_actor,
+};
+use lifecontext_core::db::{IdentityLookupStatus, ProvisionOidcUserParams};
+use lifecontext_core::error::{AppError, McpErrorCode};
+use lifecontext_core::types::{AuthAuditAction, AuthUser};
+use lifecontext_core::validated::{
+    AuthScope, EffectiveScopes, InvalidScopeCombination, derive_username_candidate,
+    is_loopback_url, sanitize_display_name,
+};
+use secrecy::{ExposeSecret, SecretString};
+use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
+use subtle::ConstantTimeEq as _;
+use tokio::sync::RwLock;
+use url::{Host, Url};
+use zeroize::Zeroizing;
+
+use super::OAuthState;
+
+pub const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-logout";
+pub const MAX_OIDC_RESPONSE_BYTES: usize = 256 * 1024;
+pub const DISCOVERY_CACHE_TTL: StdDuration = StdDuration::from_secs(3600);
+pub const DISCOVERY_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
+pub const JWKS_CACHE_TTL: StdDuration = StdDuration::from_secs(600);
+pub const JWKS_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
+pub const JWT_CLOCK_SKEW_SECS: u64 = 30;
+
+/// Validated OIDC Discovery metadata (`/.well-known/openid-configuration`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct OidcDiscoveryDoc {
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub jwks_uri: String,
+    #[serde(default)]
+    pub end_session_endpoint: Option<String>,
+    #[serde(default)]
+    pub introspection_endpoint: Option<String>,
+    #[serde(default)]
+    pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
+    #[serde(default)]
+    pub authorization_response_iss_parameter_supported: Option<bool>,
+}
+
+/// Summary returned by `probe_oidc_discovery_and_jwks` for `lifecontext doctor`.
+#[derive(Debug, Clone)]
+pub struct OidcProbeSummary {
+    pub issuer: String,
+    pub total_keys: usize,
+    pub supported_sig_keys: usize,
+    pub algorithms: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct DiscoveryCache {
+    pub doc: Option<OidcDiscoveryDoc>,
+    pub fetched_at: Option<Instant>,
+    pub last_refresh_attempt: Option<Instant>,
+}
+
+#[derive(Debug, Default)]
+pub struct JwksCache {
+    pub jwks: Option<JwkSet>,
+    pub fetched_at: Option<Instant>,
+    pub last_refresh_attempt: Option<Instant>,
+}
+
+pub struct OidcProviderRuntime {
+    pub config: OidcProviderConfig,
+    pub client_secret: Option<SecretString>,
+    pub discovery: RwLock<DiscoveryCache>,
+    pub jwks: RwLock<JwksCache>,
+}
+
+pub enum AccessTokenVerifyError {
+    InvalidToken(anyhow::Error),
+    AccessDenied {
+        description: String,
+        detail: anyhow::Error,
+    },
+    InsufficientScope {
+        required_scopes: String,
+        detail: anyhow::Error,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct IntrospectionResponse {
+    active: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExternalAccessTokenClaims {
+    sub: String,
+    aud: AudClaim,
+    iat: i64,
+    #[serde(default)]
+    jti: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    scp: Option<Vec<String>>,
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    azp: Option<String>,
+    #[serde(default)]
+    nonce: Option<serde_json::Value>,
+    #[serde(default)]
+    events: Option<serde_json::Value>,
+    #[serde(default)]
+    typ: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    email_verified: Option<serde_json::Value>,
+    #[serde(default)]
+    preferred_username: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ExternalAccessTokenClaims {
+    fn email_verified_bool(&self) -> Option<bool> {
+        match &self.email_verified {
+            Some(serde_json::Value::Bool(b)) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum AudClaim {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl AudClaim {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Multiple(list) => list.len(),
+        }
+    }
+
+    pub fn contains(&self, target: &str) -> bool {
+        match self {
+            Self::Single(s) => s == target,
+            Self::Multiple(list) => list.iter().any(|s| s == target),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OidcIdTokenClaims {
+    pub sub: String,
+    pub nonce: Option<String>,
+    #[serde(default)]
+    pub auth_time: Option<i64>,
+    #[serde(default)]
+    pub sid: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub email_verified: Option<serde_json::Value>,
+    #[serde(default)]
+    pub preferred_username: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    pub aud: AudClaim,
+    pub azp: Option<String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl OidcIdTokenClaims {
+    pub fn email_verified_bool(&self) -> Option<bool> {
+        match &self.email_verified {
+            Some(serde_json::Value::Bool(b)) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BackchannelLogoutClaims {
+    pub jti: String,
+    #[serde(default)]
+    pub sub: Option<String>,
+    #[serde(default)]
+    pub sid: Option<String>,
+    #[serde(default)]
+    pub exp: Option<i64>,
+    #[serde(default)]
+    pub nonce: Option<serde_json::Value>,
+    pub aud: AudClaim,
+    pub events: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OidcTokenResponse {
+    pub id_token: Option<String>,
+}
+
+impl OAuthState {
+    /// Verify an external-AS Bearer JWT on `/mcp` and resolve an enabled `AuthUser`.
+    pub async fn verify_access_token(&self, token: &str) -> Result<AuthUser> {
+        verify_access_token_detailed(self, token)
+            .await
+            .map_err(|err| match err {
+                AccessTokenVerifyError::InvalidToken(e)
+                | AccessTokenVerifyError::AccessDenied { detail: e, .. }
+                | AccessTokenVerifyError::InsufficientScope { detail: e, .. } => e,
+            })
+    }
+
+    pub async fn discover_oidc(&self) -> Result<OidcDiscoveryDoc> {
+        let provider = self.default_provider();
+        discover_oidc_provider(self, &provider).await
+    }
+
+    pub async fn discover_all_oidc_providers(
+        &self,
+    ) -> Vec<(String, String, Result<OidcDiscoveryDoc>)> {
+        let mut out = Vec::with_capacity(self.providers.len());
+        for provider in &self.providers {
+            let res = discover_oidc_provider(self, provider).await;
+            out.push((
+                provider.config.id_str().to_string(),
+                provider.config.issuer_trimmed().to_string(),
+                res,
+            ));
+        }
+        out
+    }
+}
+
+pub async fn verify_access_token_detailed(
+    state: &OAuthState,
+    token: &str,
+) -> std::result::Result<AuthUser, AccessTokenVerifyError> {
+    let ext = &state.config.auth.external_as;
+    let provider = state
+        .resolve_provider(ext.provider_id.as_str())
+        .ok_or_else(|| {
+            AccessTokenVerifyError::InvalidToken(anyhow!(
+                "configured external_as provider {:?} not found",
+                ext.provider_id
+            ))
+        })?;
+
+    let header = decode_header(token)
+        .context("malformed external AS JWT header")
+        .map_err(AccessTokenVerifyError::InvalidToken)?;
+    if !is_allowed_oidc_alg(header.alg) {
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+            "external AS access token used unsupported alg {:?} (allowed: EdDSA, ES256, RS256)",
+            header.alg
+        )));
+    }
+    if let Some(ref typ) = header.typ
+        && !is_allowed_external_access_token_typ(typ)
+    {
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+            "external AS access token used unsupported header typ {typ:?}"
+        )));
+    }
+    let kid = header
+        .kid
+        .as_deref()
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| {
+            AccessTokenVerifyError::InvalidToken(anyhow!(
+                "external AS access token missing kid header"
+            ))
+        })?
+        .to_string();
+
+    let doc = discover_oidc_provider(state, &provider)
+        .await
+        .map_err(AccessTokenVerifyError::InvalidToken)?;
+    let decoding_key = get_oidc_decoding_key(state, &provider, &doc.jwks_uri, &kid, header.alg)
+        .await
+        .map_err(AccessTokenVerifyError::InvalidToken)?;
+
+    let issuer_no_slash = provider.config.issuer_trimmed();
+    let issuer_with_slash = format!("{issuer_no_slash}/");
+    let mcp_resource = state.config.server.mcp_resource_uri();
+
+    let mut validation = Validation::new(header.alg);
+    validation.leeway = JWT_CLOCK_SKEW_SECS;
+    validation.validate_nbf = true;
+    validation.set_issuer(&[issuer_no_slash, issuer_with_slash.as_str()]);
+    validation.set_audience(&[mcp_resource.as_str()]);
+    validation.set_required_spec_claims(&["exp", "iat", "iss", "sub", "aud"]);
+
+    let data = decode::<ExternalAccessTokenClaims>(token, &decoding_key, &validation)
+        .context("invalid or expired external AS JWT")
+        .map_err(AccessTokenVerifyError::InvalidToken)?;
+    let claims = data.claims;
+
+    let sub = claims.sub.trim();
+    if sub.is_empty() {
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+            "external AS access token sub must not be empty"
+        )));
+    }
+    if !claims.aud.contains(&mcp_resource) {
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+            "external AS access token aud does not contain {mcp_resource}"
+        )));
+    }
+    if claims.nonce.is_some() {
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+            "external AS JWT with nonce claim is not a valid access token"
+        )));
+    }
+    if claims.events.is_some() {
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+            "external AS JWT with events claim is not a valid access token"
+        )));
+    }
+    if let Some(ref claim_typ) = claims.typ
+        && !claim_typ.eq_ignore_ascii_case("bearer")
+        && !claim_typ.eq_ignore_ascii_case("access")
+        && !claim_typ.eq_ignore_ascii_case("at+jwt")
+    {
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+            "external AS JWT has non-access-token typ claim {claim_typ:?}"
+        )));
+    }
+
+    // Optional RFC 7662 token introspection for real-time revocation checks.
+    if ext.introspect {
+        verify_token_introspection(state, &provider, &doc, ext, token)
+            .await
+            .map_err(AccessTokenVerifyError::InvalidToken)?;
+    }
+
+    let token_scope = extract_external_token_scope(claims.scope.as_deref(), claims.scp.as_deref());
+    let token_effective_scopes = match EffectiveScopes::from_external_scope_str(&token_scope) {
+        Ok(s) => s,
+        Err(InvalidScopeCombination::InternalScopeForbidden) => {
+            return Err(AccessTokenVerifyError::AccessDenied {
+                description: "Token contains forbidden internal scope.".to_string(),
+                detail: anyhow!("external AS access token attempted console:full scope"),
+            });
+        }
+        Err(InvalidScopeCombination::WriteRequiresRead {
+            write_scope,
+            read_scope,
+        }) => {
+            return Err(AccessTokenVerifyError::AccessDenied {
+                description: format!("Scope {write_scope} requires {read_scope}."),
+                detail: anyhow!("external AS access token had invalid write-only scope"),
+            });
+        }
+    };
+    // When configured for stock OIDC IdPs without custom MCP scopes, fall back to
+    // `default_scopes` ONLY if the token carries no explicit canonical lifecontext scopes
+    // (never escalate an explicitly restricted client token).
+    let effective_scopes = if token_effective_scopes.is_empty() && !ext.default_scopes.is_empty() {
+        ext.default_scopes.clone()
+    } else {
+        token_effective_scopes
+    };
+
+    let group_gate_required = provider.config.registration == ProviderRegistrationMode::Group;
+    let groups_ok = if group_gate_required {
+        let token_groups = extract_groups_from_claims(&claims.extra, &provider.config.groups_claim);
+        provider.config.matches_allowed_groups(&token_groups)
+    } else {
+        true
+    };
+
+    let identity = match state
+        .repo
+        .lookup_identity_status(issuer_no_slash, sub)
+        .await
+        .map_err(AccessTokenVerifyError::InvalidToken)?
+    {
+        IdentityLookupStatus::Enabled(identity) => {
+            if let Some(cutoff) = identity.effective_tokens_valid_after()
+                && claims.iat < cutoff.timestamp()
+            {
+                return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+                    "external AS access token invalidated by tokens_valid_after"
+                )));
+            }
+            if !groups_ok {
+                return Err(AccessTokenVerifyError::AccessDenied {
+                    description: "Token does not satisfy required group membership.".to_string(),
+                    detail: anyhow!(
+                        "external AS access token failed live group gate on claim {:?}",
+                        provider.config.groups_claim
+                    ),
+                });
+            }
+            check_required_external_scopes(ext, &token_scope, &effective_scopes)?;
+            identity
+        }
+        IdentityLookupStatus::Disabled => {
+            return Err(AccessTokenVerifyError::AccessDenied {
+                description: "User account is disabled.".to_string(),
+                detail: anyhow!("external AS subject user is disabled in mcp.users_ro"),
+            });
+        }
+        IdentityLookupStatus::NotFound => {
+            if !provider.config.allows_jit_provisioning() {
+                return Err(AccessTokenVerifyError::AccessDenied {
+                    description: "Account is not registered on this server.".to_string(),
+                    detail: anyhow!(
+                        "external AS subject is not linked in mcp.user_identities (registration = invite_only)"
+                    ),
+                });
+            }
+            if !groups_ok {
+                return Err(AccessTokenVerifyError::AccessDenied {
+                    description: "Token does not satisfy required group membership.".to_string(),
+                    detail: anyhow!(
+                        "external AS access token failed live group gate on claim {:?}",
+                        provider.config.groups_claim
+                    ),
+                });
+            }
+            check_required_external_scopes(ext, &token_scope, &effective_scopes)?;
+
+            let email_verified = claims.email_verified_bool() == Some(true);
+            let truncated_email: String = if email_verified {
+                claims
+                    .email
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(320)
+                    .collect()
+            } else {
+                String::new()
+            };
+            let (preferred, display) = derive_jit_username_and_display(
+                issuer_no_slash,
+                sub,
+                claims.preferred_username.as_deref(),
+                (!truncated_email.is_empty()).then_some(truncated_email.as_str()),
+                claims.name.as_deref(),
+            );
+            let params = ProvisionOidcUserParams {
+                issuer: issuer_no_slash,
+                subject: sub,
+                preferred_username: &preferred,
+                display_name: &display,
+                email: &truncated_email,
+                email_verified,
+                starter_circles: &[],
+            };
+            let provisioned = match state.repo.provision_oidc_user(&params).await {
+                Ok(p) => p,
+                Err(AppError::Tool {
+                    code: McpErrorCode::UserDisabled,
+                    ..
+                }) => {
+                    return Err(AccessTokenVerifyError::AccessDenied {
+                        description: "User account is disabled.".to_string(),
+                        detail: anyhow!("external AS subject user is disabled"),
+                    });
+                }
+                Err(AppError::Tool {
+                    code: McpErrorCode::VerifiedEmailExists,
+                    message,
+                    ..
+                }) => {
+                    return Err(AccessTokenVerifyError::AccessDenied {
+                        description: message,
+                        detail: anyhow!(
+                            "external AS JIT blocked by atomic verified-email duplicate guard"
+                        ),
+                    });
+                }
+                Err(err) => {
+                    return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+                        "failed JIT auto-provisioning external AS user: {err}"
+                    )));
+                }
+            };
+            if let Some(cutoff) = provisioned.identity.effective_tokens_valid_after()
+                && claims.iat < cutoff.timestamp()
+            {
+                return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+                    "external AS access token invalidated by tokens_valid_after"
+                )));
+            }
+            if provisioned.created {
+                state
+                    .repo
+                    .record_auth_audit(
+                        Some(provisioned.identity.user.user_id),
+                        AuthAuditAction::UserProvisioned,
+                        "mcp-jit",
+                        Some(provider.config.id_str()),
+                        None,
+                        serde_json::json!({ "via": "mcp" }),
+                    )
+                    .await;
+            }
+            provisioned.identity
+        }
+    };
+
+    let client_id = claims
+        .client_id
+        .as_deref()
+        .or(claims.azp.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("external-as")
+        .to_string();
+    let actor = derive_external_as_actor(&client_id);
+
+    Ok(AuthUser {
+        user_id: identity.user.user_id,
+        subject: identity.subject,
+        issuer: identity.issuer,
+        db_role: identity.user.username,
+        client_id,
+        actor,
+        scopes: effective_scopes,
+        credential_id: claims.jti.filter(|s| !s.trim().is_empty()),
+    })
+}
+
+async fn verify_token_introspection(
+    state: &OAuthState,
+    provider: &OidcProviderRuntime,
+    doc: &OidcDiscoveryDoc,
+    ext: &ExternalAsConfig,
+    token: &str,
+) -> Result<()> {
+    let introspect_url = ext
+        .introspection_url
+        .as_deref()
+        .or(doc.introspection_endpoint.as_deref())
+        .context(
+            "auth.external_as.introspect = true but neither introspection_url nor discovered introspection_endpoint is available",
+        )?;
+    let client_id = ext
+        .introspection_client_id
+        .as_deref()
+        .context("missing introspection_client_id")?;
+    let secret = state
+        .config
+        .secrets
+        .introspection_client_secret()
+        .context("missing introspection client secret")?;
+
+    let enc_id: String = url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect();
+    let enc_secret: Zeroizing<String> = Zeroizing::new(
+        url::form_urlencoded::byte_serialize(secret.expose_secret().as_bytes()).collect(),
+    );
+    let raw_creds = Zeroizing::new(format!("{enc_id}:{}", enc_secret.as_str()));
+    let auth_hdr = Zeroizing::new(format!("Basic {}", STANDARD.encode(raw_creds.as_bytes())));
+    let body = {
+        let mut form = url::form_urlencoded::Serializer::new(String::new());
+        form.append_pair("token", token);
+        form.append_pair("token_type_hint", "access_token");
+        Zeroizing::new(form.finish())
+    };
+
+    let resp = build_oidc_request(
+        &state.http_client,
+        &provider.config,
+        reqwest::Method::POST,
+        introspect_url,
+    )?
+    .header(header::AUTHORIZATION, auth_hdr.as_str())
+    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+    .body(body.as_bytes().to_vec())
+    .send()
+    .await
+    .context("failed contacting RFC 7662 introspection endpoint")?;
+
+    let parsed: IntrospectionResponse =
+        read_bounded_json(resp, "RFC 7662 introspection response").await?;
+    if !parsed.active {
+        bail!("RFC 7662 token introspection reported active=false");
+    }
+    Ok(())
+}
+
+pub async fn discover_oidc_provider(
+    state: &OAuthState,
+    provider: &OidcProviderRuntime,
+) -> Result<OidcDiscoveryDoc> {
+    let cached_doc = {
+        let cache = provider.discovery.read().await;
+        if let (Some(doc), Some(fetched_at)) = (&cache.doc, cache.fetched_at)
+            && fetched_at.elapsed() < DISCOVERY_CACHE_TTL
+        {
+            Some(doc.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(doc) = cached_doc {
+        return Ok(doc);
+    }
+
+    let mut cache = provider.discovery.write().await;
+    if let (Some(doc), Some(fetched_at)) = (&cache.doc, cache.fetched_at)
+        && fetched_at.elapsed() < DISCOVERY_CACHE_TTL
+    {
+        return Ok(doc.clone());
+    }
+    if let Some(last_attempt) = cache.last_refresh_attempt
+        && last_attempt.elapsed() < DISCOVERY_REFRESH_COOLDOWN
+        && let Some(doc) = &cache.doc
+    {
+        return Ok(doc.clone());
+    }
+    cache.last_refresh_attempt = Some(Instant::now());
+    let fetched = fetch_oidc_discovery(&state.http_client, &provider.config).await?;
+    cache.doc = Some(fetched.clone());
+    cache.fetched_at = Some(Instant::now());
+    Ok(fetched)
+}
+
+pub async fn get_oidc_decoding_key(
+    state: &OAuthState,
+    provider: &OidcProviderRuntime,
+    jwks_uri: &str,
+    kid: &str,
+    header_alg: Algorithm,
+) -> Result<DecodingKey> {
+    {
+        let cache = provider.jwks.read().await;
+        if let (Some(jwks), Some(fetched_at)) = (&cache.jwks, cache.fetched_at)
+            && fetched_at.elapsed() < JWKS_CACHE_TTL
+            && let Some(res) = find_matching_jwk_for_algorithm(jwks, kid, header_alg)
+        {
+            return res;
+        }
+    }
+
+    let mut cache = provider.jwks.write().await;
+    if let (Some(jwks), Some(fetched_at)) = (&cache.jwks, cache.fetched_at)
+        && fetched_at.elapsed() < JWKS_CACHE_TTL
+    {
+        if let Some(res) = find_matching_jwk_for_algorithm(jwks, kid, header_alg) {
+            return res;
+        }
+        if let Some(last_attempt) = cache.last_refresh_attempt
+            && last_attempt.elapsed() < JWKS_REFRESH_COOLDOWN
+        {
+            return Err(anyhow!("unknown OIDC JWK kid (refresh on cooldown)"));
+        }
+    }
+
+    cache.last_refresh_attempt = Some(Instant::now());
+    let resp = build_oidc_request(
+        &state.http_client,
+        &provider.config,
+        reqwest::Method::GET,
+        jwks_uri,
+    )?
+    .send()
+    .await
+    .context("failed to fetch OIDC JWKS")?;
+
+    let jwks: JwkSet = read_bounded_json(resp, "OIDC JWKS").await?;
+    let decoding_key = find_matching_jwk_for_algorithm(&jwks, kid, header_alg)
+        .ok_or_else(|| anyhow!("kid not found in refreshed OIDC JWKS"))??;
+
+    cache.jwks = Some(jwks);
+    cache.fetched_at = Some(Instant::now());
+    Ok(decoding_key)
+}
+
+pub async fn verify_oidc_id_token(
+    state: &OAuthState,
+    provider: &OidcProviderRuntime,
+    jwks_uri: &str,
+    id_token: &str,
+    expected_nonce: &str,
+) -> Result<(OidcIdTokenClaims, String)> {
+    let header = decode_header(id_token).context("malformed OIDC id_token header")?;
+    if !is_allowed_oidc_alg(header.alg) {
+        return Err(anyhow!(
+            "OIDC id_token used unsupported alg {:?} (allowed: EdDSA, ES256, RS256)",
+            header.alg
+        ));
+    }
+    let kid = header
+        .kid
+        .as_deref()
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| anyhow!("OIDC id_token missing kid header"))?
+        .to_string();
+
+    let decoding_key = get_oidc_decoding_key(state, provider, jwks_uri, &kid, header.alg).await?;
+
+    let mut validation = Validation::new(header.alg);
+    validation.leeway = JWT_CLOCK_SKEW_SECS;
+    validation.validate_nbf = true;
+    let issuer_no_slash = provider.config.issuer_trimmed();
+    let issuer_with_slash = format!("{issuer_no_slash}/");
+    validation.set_issuer(&[issuer_no_slash, issuer_with_slash.as_str()]);
+    validation.set_audience(&[provider.config.client_id.as_str()]);
+    validation.set_required_spec_claims(&["exp", "iat", "iss", "sub", "aud"]);
+
+    let data = decode::<OidcIdTokenClaims>(id_token, &decoding_key, &validation)
+        .context("invalid OIDC id_token")?;
+    let claims = data.claims;
+
+    if claims.sub.trim().is_empty() {
+        return Err(anyhow!("OIDC id_token sub must not be empty"));
+    }
+
+    let client_id = provider.config.client_id.as_str();
+    if !claims.aud.contains(client_id) {
+        return Err(anyhow!("OIDC id_token aud does not contain client_id"));
+    }
+    if claims.aud.len() > 1 {
+        if claims.azp.as_deref() != Some(client_id) {
+            return Err(anyhow!(
+                "OIDC id_token with multiple aud values missing matching azp claim"
+            ));
+        }
+    } else if let Some(azp) = claims.azp.as_deref()
+        && azp != client_id
+    {
+        return Err(anyhow!("OIDC id_token azp does not match client_id"));
+    }
+
+    let nonce_ok = claims
+        .nonce
+        .as_deref()
+        .map(|n| bool::from(n.as_bytes().ct_eq(expected_nonce.as_bytes())))
+        .unwrap_or(false);
+    if !nonce_ok {
+        return Err(anyhow!("OIDC id_token nonce mismatch"));
+    }
+
+    Ok((claims, kid))
+}
+
+pub async fn verify_backchannel_logout_token(
+    state: &OAuthState,
+    provider: &OidcProviderRuntime,
+    jwks_uri: &str,
+    logout_token: &str,
+) -> Result<BackchannelLogoutClaims> {
+    let header = decode_header(logout_token).context("malformed logout_token header")?;
+    if !is_allowed_oidc_alg(header.alg) {
+        return Err(anyhow!(
+            "logout_token used unsupported alg {:?}",
+            header.alg
+        ));
+    }
+    if let Some(ref typ) = header.typ
+        && !typ.eq_ignore_ascii_case("logout+jwt")
+        && !typ.eq_ignore_ascii_case("application/logout+jwt")
+        && !typ.eq_ignore_ascii_case("jwt")
+        && !typ.eq_ignore_ascii_case("application/jwt")
+    {
+        return Err(anyhow!("logout_token used unsupported header typ {typ:?}"));
+    }
+    let kid = header
+        .kid
+        .as_deref()
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| anyhow!("logout_token missing kid header"))?
+        .to_string();
+
+    let decoding_key = get_oidc_decoding_key(state, provider, jwks_uri, &kid, header.alg).await?;
+
+    let mut validation = Validation::new(header.alg);
+    validation.leeway = JWT_CLOCK_SKEW_SECS;
+    validation.validate_nbf = true;
+    // OIDC Back-Channel Logout 1.0 Sec 2.4: `exp` MAY be present (validated if present) or omitted.
+    validation.validate_exp = true;
+    let issuer_no_slash = provider.config.issuer_trimmed();
+    let issuer_with_slash = format!("{issuer_no_slash}/");
+    validation.set_issuer(&[issuer_no_slash, issuer_with_slash.as_str()]);
+    validation.set_audience(&[provider.config.client_id.as_str()]);
+    validation.set_required_spec_claims(&["iat", "iss", "aud"]);
+
+    let data = decode::<BackchannelLogoutClaims>(logout_token, &decoding_key, &validation)
+        .context("invalid OIDC logout_token")?;
+    let claims = data.claims;
+
+    if claims.nonce.is_some() {
+        return Err(anyhow!("OIDC logout_token MUST NOT contain nonce claim"));
+    }
+    if claims.jti.trim().is_empty() {
+        return Err(anyhow!("OIDC logout_token missing jti claim"));
+    }
+    let has_bcl_event = claims
+        .events
+        .as_object()
+        .and_then(|map| map.get(BCL_EVENT_URI))
+        .is_some_and(|v| v.is_object());
+    if !has_bcl_event {
+        return Err(anyhow!(
+            "OIDC logout_token missing required backchannel-logout events entry"
+        ));
+    }
+    let has_sub = claims.sub.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let has_sid = claims.sid.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if !has_sub && !has_sid {
+        return Err(anyhow!("OIDC logout_token must include sub or sid"));
+    }
+    if !claims.aud.contains(&provider.config.client_id) {
+        return Err(anyhow!("OIDC logout_token aud does not contain client_id"));
+    }
+
+    Ok(claims)
+}
+
+fn check_required_external_scopes(
+    ext: &ExternalAsConfig,
+    token_scope: &str,
+    effective_scopes: &EffectiveScopes,
+) -> std::result::Result<(), AccessTokenVerifyError> {
+    let mut missing = Vec::new();
+    for req in &ext.required_scopes {
+        let satisfied = if let Some(canonical) = AuthScope::parse_external(req) {
+            effective_scopes.has(canonical)
+        } else {
+            scope_contains(token_scope, req)
+        };
+        if !satisfied {
+            missing.push(req.as_str());
+        }
+    }
+    if !missing.is_empty() {
+        return Err(AccessTokenVerifyError::InsufficientScope {
+            required_scopes: ext.required_scopes_param(),
+            detail: anyhow!(
+                "external AS access token missing required scope(s): {}",
+                missing.join(" ")
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn scope_contains(scope: &str, required: &str) -> bool {
+    scope.split_ascii_whitespace().any(|s| s == required)
+}
+
+fn is_allowed_external_access_token_typ(typ: &str) -> bool {
+    typ.eq_ignore_ascii_case("at+jwt")
+        || typ.eq_ignore_ascii_case("application/at+jwt")
+        || typ.eq_ignore_ascii_case("jwt")
+        || typ.eq_ignore_ascii_case("application/jwt")
+}
+
+fn extract_external_token_scope(scope: Option<&str>, scp: Option<&[String]>) -> String {
+    let mut out = Vec::new();
+    if let Some(raw) = scope {
+        for tok in raw.split_ascii_whitespace() {
+            if !out.iter().any(|existing: &String| existing == tok) {
+                out.push(tok.to_string());
+            }
+        }
+    }
+    if let Some(list) = scp {
+        for raw in list {
+            for tok in raw.split_ascii_whitespace() {
+                if !out.iter().any(|existing: &String| existing == tok) {
+                    out.push(tok.to_string());
+                }
+            }
+        }
+    }
+    out.join(" ")
+}
+
+pub fn extract_groups_from_claims(
+    extra: &serde_json::Map<String, serde_json::Value>,
+    claim_path: &str,
+) -> Vec<String> {
+    let resolved = if let Some(direct) = extra.get(claim_path) {
+        Some(direct)
+    } else if claim_path.contains('.') {
+        let mut segments = claim_path.split('.');
+        let first = segments.next();
+        let mut cur = first.and_then(|seg| extra.get(seg));
+        for seg in segments {
+            cur = cur.and_then(|v| v.get(seg));
+        }
+        cur
+    } else {
+        None
+    };
+
+    let Some(serde_json::Value::Array(items)) = resolved else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn derive_jit_username_and_display(
+    issuer: &str,
+    sub: &str,
+    preferred_username: Option<&str>,
+    email: Option<&str>,
+    name: Option<&str>,
+) -> (String, String) {
+    let fallback_sub_slug = || {
+        let mut hasher = Sha256::new();
+        hasher.update(issuer.as_bytes());
+        hasher.update([0x1f]);
+        hasher.update(sub.as_bytes());
+        let digest = hasher.finalize();
+        let mut out = String::with_capacity(14);
+        out.push_str("u_");
+        for byte in &digest[..6] {
+            let _ = write!(&mut out, "{byte:02x}");
+        }
+        out
+    };
+    let has_hint = [preferred_username, email, name]
+        .into_iter()
+        .flatten()
+        .any(|s| !s.trim().is_empty());
+    let preferred = if has_hint {
+        let candidate = derive_username_candidate(preferred_username, email, name);
+        if candidate == "u_user" {
+            fallback_sub_slug()
+        } else {
+            candidate
+        }
+    } else {
+        fallback_sub_slug()
+    };
+    let display = sanitize_display_name(
+        name,
+        preferred_username.or(email).or(Some(preferred.as_str())),
+    );
+    (preferred, display.into_inner())
+}
+
+fn derive_external_as_actor(client_id: &str) -> String {
+    if let Ok(parsed) = Url::parse(client_id)
+        && matches!(parsed.scheme(), "https" | "http")
+        && let Some(host) = parsed.host_str()
+    {
+        return sanitize_actor(&format!("cimd-{host}"));
+    }
+    sanitize_actor(client_id)
+}
+
+fn is_allowed_oidc_alg(alg: Algorithm) -> bool {
+    matches!(alg, Algorithm::EdDSA | Algorithm::ES256 | Algorithm::RS256)
+}
+
+fn oidc_alg_name(alg: Algorithm) -> &'static str {
+    match alg {
+        Algorithm::EdDSA => "EdDSA",
+        Algorithm::ES256 => "ES256",
+        Algorithm::RS256 => "RS256",
+        _ => "unsupported",
+    }
+}
+
+pub fn validate_jwk_for_algorithm(jwk: &Jwk, header_alg: Algorithm) -> Result<DecodingKey> {
+    if !is_allowed_oidc_alg(header_alg) {
+        bail!("unsupported OIDC JWT algorithm {header_alg:?}");
+    }
+    if let Some(ref key_use) = jwk.common.public_key_use
+        && *key_use != PublicKeyUse::Signature
+    {
+        bail!("JWK has disallowed public_key_use {key_use:?} (expected 'sig' or omitted)");
+    }
+    if let Some(ref key_ops) = jwk.common.key_operations
+        && !key_ops.contains(&KeyOperations::Verify)
+    {
+        bail!("JWK key_operations does not include 'verify'");
+    }
+    if let Some(jwk_alg) = jwk.common.key_algorithm {
+        let expected: KeyAlgorithm = header_alg.into();
+        if jwk_alg != expected {
+            bail!("JWK alg {jwk_alg:?} does not match JWT header alg {header_alg:?}");
+        }
+    }
+    match (header_alg, &jwk.algorithm) {
+        (Algorithm::EdDSA, AlgorithmParameters::OctetKeyPair(okp))
+            if okp.curve == EllipticCurve::Ed25519 => {}
+        (Algorithm::ES256, AlgorithmParameters::EllipticCurve(ec))
+            if ec.curve == EllipticCurve::P256 => {}
+        (Algorithm::RS256, AlgorithmParameters::RSA(_)) => {}
+        _ => {
+            bail!("JWK key parameters do not match JWT header alg {header_alg:?}");
+        }
+    }
+    DecodingKey::from_jwk(jwk).context("invalid JWK key material")
+}
+
+pub fn find_matching_jwk_for_algorithm(
+    jwks: &JwkSet,
+    kid: &str,
+    header_alg: Algorithm,
+) -> Option<Result<DecodingKey>> {
+    let mut last_err: Option<anyhow::Error> = None;
+    for jwk in jwks
+        .keys
+        .iter()
+        .filter(|k| k.common.key_id.as_deref() == Some(kid))
+    {
+        match validate_jwk_for_algorithm(jwk, header_alg) {
+            Ok(key) => return Some(Ok(key)),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    last_err.map(Err)
+}
+
+fn jwk_supported_signature_alg(jwk: &Jwk) -> Option<Algorithm> {
+    if let Some(ref key_use) = jwk.common.public_key_use
+        && *key_use != PublicKeyUse::Signature
+    {
+        return None;
+    }
+    let candidate = match &jwk.algorithm {
+        AlgorithmParameters::OctetKeyPair(okp) if okp.curve == EllipticCurve::Ed25519 => {
+            Algorithm::EdDSA
+        }
+        AlgorithmParameters::EllipticCurve(ec) if ec.curve == EllipticCurve::P256 => {
+            Algorithm::ES256
+        }
+        AlgorithmParameters::RSA(_) => Algorithm::RS256,
+        _ => return None,
+    };
+    validate_jwk_for_algorithm(jwk, candidate).ok()?;
+    Some(candidate)
+}
+
+fn is_link_local_or_unspecified_ip(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_link_local() || ip.is_unspecified(),
+        Some(Host::Ipv6(ip)) => {
+            (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_link_local() || v4.is_unspecified())
+        }
+        _ => false,
+    }
+}
+
+fn is_non_public_ip_or_localhost(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)
+        }
+        Some(Host::Ipv6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || ip.to_ipv4_mapped().is_some_and(|v4| {
+                    v4.is_loopback()
+                        || v4.is_private()
+                        || v4.is_link_local()
+                        || v4.is_unspecified()
+                        || v4.is_broadcast()
+                        || v4.is_documentation()
+                        || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
+                })
+        }
+        None => true,
+    }
+}
+
+fn same_origin(a: &Url, b: &Url) -> bool {
+    if a.scheme() != b.scheme() || a.port_or_known_default() != b.port_or_known_default() {
+        return false;
+    }
+    match (a.host(), b.host()) {
+        (Some(Host::Domain(da)), Some(Host::Domain(db))) => da.eq_ignore_ascii_case(db),
+        (Some(Host::Ipv4(ia)), Some(Host::Ipv4(ib))) => ia == ib,
+        (Some(Host::Ipv6(ia)), Some(Host::Ipv6(ib))) => ia == ib,
+        _ => false,
+    }
+}
+
+pub fn validate_oidc_endpoint_url(
+    raw: &str,
+    label: &str,
+    issuer_url: &Url,
+    allow_internal_rewrite: bool,
+) -> Result<Url> {
+    let parsed = Url::parse(raw).with_context(|| format!("invalid {label} URL: {raw}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("{label} must not contain userinfo: {raw}");
+    }
+    if parsed.fragment().is_some() {
+        bail!("{label} must not contain a fragment: {raw}");
+    }
+    if parsed.host_str().is_none() {
+        bail!("{label} missing host: {raw}");
+    }
+
+    let issuer_is_loopback_http = issuer_url.scheme() == "http" && is_loopback_url(issuer_url);
+    match parsed.scheme() {
+        "https" => {}
+        "http" if issuer_is_loopback_http && is_loopback_url(&parsed) => {}
+        _ => {
+            bail!(
+                "{label} must use https:// (loopback http:// is permitted only when provider issuer is loopback http://): {raw}"
+            );
+        }
+    }
+
+    if same_origin(&parsed, issuer_url) {
+        if !allow_internal_rewrite && is_link_local_or_unspecified_ip(&parsed) {
+            bail!("{label} must not target link-local or unspecified IP addresses: {raw}");
+        }
+    } else if issuer_is_loopback_http && is_loopback_url(&parsed) {
+        // Local loopback test IdP targeting another local loopback port.
+    } else if is_non_public_ip_or_localhost(&parsed) {
+        bail!(
+            "{label} on a non-issuer origin must not target loopback, private, or link-local addresses: {raw}"
+        );
+    }
+
+    Ok(parsed)
+}
+
+pub fn rewrite_oidc_backend_url_for_provider(
+    target_raw: &str,
+    provider: &OidcProviderConfig,
+) -> Result<(Url, bool)> {
+    let issuer_url =
+        Url::parse(provider.issuer_trimmed()).context("invalid provider issuer URL")?;
+    let target_url = validate_oidc_endpoint_url(
+        target_raw,
+        "OIDC endpoint",
+        &issuer_url,
+        provider.internal_url.is_some(),
+    )?;
+
+    if let Some(ref raw_internal) = provider.internal_url {
+        if same_origin(&target_url, &issuer_url) {
+            let internal_url = Url::parse(raw_internal).context("invalid provider internal_url")?;
+            let mut rewritten = target_url.clone();
+            rewritten
+                .set_scheme(internal_url.scheme())
+                .map_err(|()| anyhow!("failed rewriting scheme for OIDC internal_url"))?;
+            let internal_host = internal_url
+                .host_str()
+                .context("provider internal_url missing host")?;
+            rewritten
+                .set_host(Some(internal_host))
+                .context("failed rewriting host for OIDC internal_url")?;
+            rewritten
+                .set_port(internal_url.port())
+                .map_err(|()| anyhow!("failed rewriting port for OIDC internal_url"))?;
+            return Ok((rewritten, provider.forward_public_host));
+        }
+        return Ok((target_url, false));
+    }
+
+    Ok((target_url, false))
+}
+
+pub fn build_oidc_request(
+    client: &reqwest::Client,
+    provider: &OidcProviderConfig,
+    method: reqwest::Method,
+    target_url: &str,
+) -> Result<reqwest::RequestBuilder> {
+    let (url, forward_host) = rewrite_oidc_backend_url_for_provider(target_url, provider)?;
+    let mut req = client.request(method, url);
+    if forward_host {
+        let public_host = provider.public_host()?;
+        let issuer_scheme = Url::parse(provider.issuer_trimmed())
+            .map(|u| u.scheme().to_string())
+            .unwrap_or_else(|_| "https".to_string());
+        req = req
+            .header(header::HOST, public_host)
+            .header("X-Forwarded-Proto", issuer_scheme)
+            .header("X-Forwarded-For", "127.0.0.1");
+    }
+    Ok(req)
+}
+
+pub async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+    mut resp: reqwest::Response,
+    label: &str,
+) -> Result<T> {
+    if resp.status().is_redirection() {
+        bail!(
+            "{label} returned HTTP {} redirect (redirects are forbidden)",
+            resp.status()
+        );
+    }
+    if !resp.status().is_success() {
+        bail!("{label} returned HTTP {}", resp.status());
+    }
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_OIDC_RESPONSE_BYTES as u64)
+    {
+        bail!("{label} response exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit");
+    }
+
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .with_context(|| format!("failed reading {label} response body"))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_OIDC_RESPONSE_BYTES {
+            bail!("{label} response exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    serde_json::from_slice(&buf).with_context(|| format!("failed to parse {label} JSON"))
+}
+
+async fn fetch_oidc_discovery(
+    client: &reqwest::Client,
+    provider: &OidcProviderConfig,
+) -> Result<OidcDiscoveryDoc> {
+    let discovery_url = format!(
+        "{}/.well-known/openid-configuration",
+        provider.issuer_trimmed()
+    );
+    let resp = build_oidc_request(client, provider, reqwest::Method::GET, &discovery_url)?
+        .send()
+        .await
+        .context("failed to reach OIDC discovery endpoint")?;
+    let doc: OidcDiscoveryDoc = read_bounded_json(resp, "OIDC discovery document").await?;
+
+    let expected_issuer = provider.issuer_trimmed();
+    let discovered_issuer = doc.issuer.trim_end_matches('/');
+    if discovered_issuer != expected_issuer {
+        bail!(
+            "OIDC discovery issuer mismatch: expected {expected_issuer:?}, got {discovered_issuer:?}"
+        );
+    }
+
+    let issuer_url = Url::parse(expected_issuer).context("invalid provider issuer URL")?;
+    let allow_internal = provider.internal_url.is_some();
+    let _ = validate_oidc_endpoint_url(
+        &doc.authorization_endpoint,
+        "OIDC authorization_endpoint",
+        &issuer_url,
+        false,
+    )?;
+    let _ = validate_oidc_endpoint_url(
+        &doc.token_endpoint,
+        "OIDC token_endpoint",
+        &issuer_url,
+        allow_internal,
+    )?;
+    let _ =
+        validate_oidc_endpoint_url(&doc.jwks_uri, "OIDC jwks_uri", &issuer_url, allow_internal)?;
+    if let Some(ref end_session) = doc.end_session_endpoint {
+        let _ = validate_oidc_endpoint_url(
+            end_session,
+            "OIDC end_session_endpoint",
+            &issuer_url,
+            false,
+        )?;
+    }
+    if let Some(ref introspect_ep) = doc.introspection_endpoint {
+        let _ = validate_oidc_endpoint_url(
+            introspect_ep,
+            "OIDC introspection_endpoint",
+            &issuer_url,
+            allow_internal,
+        )?;
+    }
+
+    Ok(doc)
+}
+
+pub fn apply_oidc_token_client_auth(
+    mut req: reqwest::RequestBuilder,
+    form: &mut url::form_urlencoded::Serializer<'_, String>,
+    provider: &OidcProviderConfig,
+    client_secret: Option<&SecretString>,
+) -> Result<reqwest::RequestBuilder> {
+    match provider.client_auth {
+        ClientAuthMethod::None => {
+            form.append_pair("client_id", provider.client_id.as_str());
+        }
+        ClientAuthMethod::ClientSecretBasic => {
+            let secret = client_secret
+                .context("missing OIDC client secret for client_auth = \"client_secret_basic\"")?;
+            let enc_id: String =
+                url::form_urlencoded::byte_serialize(provider.client_id.as_bytes()).collect();
+            let enc_secret: Zeroizing<String> = Zeroizing::new(
+                url::form_urlencoded::byte_serialize(secret.expose_secret().as_bytes()).collect(),
+            );
+            let raw_creds = Zeroizing::new(format!("{enc_id}:{}", enc_secret.as_str()));
+            let creds = Zeroizing::new(STANDARD.encode(raw_creds.as_bytes()));
+            let auth_value = Zeroizing::new(format!("Basic {}", creds.as_str()));
+            req = req.header(header::AUTHORIZATION, auth_value.as_str());
+        }
+        ClientAuthMethod::ClientSecretPost => {
+            let secret = client_secret
+                .context("missing OIDC client secret for client_auth = \"client_secret_post\"")?;
+            form.append_pair("client_id", provider.client_id.as_str());
+            form.append_pair("client_secret", secret.expose_secret());
+        }
+    }
+    Ok(req)
+}
+
+/// Standalone OIDC Discovery & JWKS reachability probe for one `OidcProviderConfig`.
+pub async fn probe_oidc_provider_discovery_and_jwks(
+    provider: &OidcProviderConfig,
+) -> Result<OidcProbeSummary> {
+    let client = reqwest::Client::builder()
+        .timeout(StdDuration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("failed to build HTTP client for OIDC discovery probe")?;
+
+    let doc = fetch_oidc_discovery(&client, provider).await?;
+    let resp = build_oidc_request(&client, provider, reqwest::Method::GET, &doc.jwks_uri)?
+        .send()
+        .await
+        .context("failed to reach OIDC JWKS endpoint")?;
+
+    let jwks: JwkSet = read_bounded_json(resp, "OIDC JWKS").await?;
+    let mut supported_sig_keys = 0usize;
+    let mut algorithms = Vec::new();
+    for key in &jwks.keys {
+        if let Some(alg) = jwk_supported_signature_alg(key) {
+            supported_sig_keys += 1;
+            let name = oidc_alg_name(alg).to_string();
+            if !algorithms.contains(&name) {
+                algorithms.push(name);
+            }
+        }
+    }
+    if supported_sig_keys == 0 {
+        bail!(
+            "OIDC JWKS returned zero supported signature keys (expected EdDSA, ES256, or RS256 with use='sig' or omitted)"
+        );
+    }
+
+    Ok(OidcProbeSummary {
+        issuer: doc.issuer.trim_end_matches('/').to_string(),
+        total_keys: jwks.keys.len(),
+        supported_sig_keys,
+        algorithms,
+    })
+}
+
+/// Standalone OIDC Discovery & JWKS reachability probe for the configured external-AS provider.
+pub async fn probe_oidc_discovery_and_jwks(config: &Config) -> Result<OidcProbeSummary> {
+    probe_oidc_provider_discovery_and_jwks(config.auth.external_as_provider()).await
+}
