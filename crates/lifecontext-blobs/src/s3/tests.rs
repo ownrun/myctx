@@ -1,5 +1,8 @@
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
 use bytes::Bytes;
+use futures_util::StreamExt as _;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use lifecontext_config::{
     DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
@@ -8,8 +11,13 @@ use lifecontext_config::{
 };
 use lifecontext_types::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
 use secrecy::SecretString;
+use tokio::io::AsyncReadExt as _;
+use tokio::net::TcpListener;
 
 use super::client::{build_request_url_and_host_for_test, parse_last_modified};
+use super::types::{
+    MAX_STREAM_DOWNLOAD_TIMEOUT, MIN_STREAM_DOWNLOAD_TIMEOUT, compute_stream_download_timeout,
+};
 use super::xml::{
     build_complete_multipart_xml, build_delete_objects_xml, parse_delete_objects_xml,
     parse_list_objects_v2_xml, try_parse_s3_xml_error,
@@ -218,5 +226,217 @@ async fn conditional_put_object_does_not_retry_on_ambiguous_500() -> Result<()> 
         1,
         "conditional PutObject must issue strictly 1 attempt on ambiguous 500 (zero retries)"
     );
+    Ok(())
+}
+
+fn test_s3_config_and_creds(
+    endpoint: String,
+    bucket: &str,
+    request_timeout_secs: u64,
+) -> Result<(S3StoreConfig, S3Credentials)> {
+    let pq_id = age::pq::Identity::generate();
+    let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
+    let cfg = S3StoreConfig {
+        endpoint,
+        region: S3Region::try_new("us-east-1")?,
+        bucket: S3Bucket::try_new(bucket)?,
+        prefix: S3Prefix::try_new("prod")?,
+        path_style: true,
+        allow_insecure_http: true,
+        upload_cutoff_bytes: None,
+        chunks_per_part: None,
+        provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
+        provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+        sse: S3SseMode::None,
+        request_timeout_secs,
+        connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+        encryption: StoreEncryptionConfig {
+            mode: EncryptionMode::Encrypted,
+            store_id: Some(StoreId::now_v7()),
+            recipient_policy: RecipientPolicy::PqRequired,
+            active_gen: Some(1),
+            min_next_gen: Some(2),
+            generations: Vec::new(),
+            recipients: vec![recipient],
+        },
+    };
+    let creds = S3Credentials {
+        access_key_id: SecretString::from("AKIA".to_string()),
+        access_key_id_path: None,
+        secret_access_key: SecretString::from("SECRET".to_string()),
+        secret_access_key_path: None,
+        session_token: None,
+        session_token_path: None,
+    };
+    Ok((cfg, creds))
+}
+
+#[test]
+fn compute_stream_download_timeout_scales_with_size_and_clamps() {
+    assert_eq!(
+        compute_stream_download_timeout(Duration::from_secs(120), None),
+        MIN_STREAM_DOWNLOAD_TIMEOUT
+    );
+    assert_eq!(
+        compute_stream_download_timeout(Duration::from_secs(600), None),
+        Duration::from_secs(600)
+    );
+    assert_eq!(
+        compute_stream_download_timeout(Duration::from_secs(120), Some(50 * 1024 * 1024)),
+        Duration::from_secs(360 + 800)
+    );
+    assert_eq!(
+        compute_stream_download_timeout(Duration::from_secs(120), Some(10 * 1024 * 1024 * 1024)),
+        MAX_STREAM_DOWNLOAD_TIMEOUT
+    );
+}
+
+#[tokio::test]
+async fn streaming_upload_part_times_out_on_stalled_body_write() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let accept_task = tokio::spawn(async move {
+        if let Ok((_sock, _peer)) = listener.accept().await {
+            // Keep the TCP connection open without reading or responding.
+            std::future::pending::<()>().await;
+        }
+    });
+
+    let (cfg, creds) = test_s3_config_and_creds(format!("http://{addr}"), "test-bucket", 10)?;
+    let client = S3Client::new(&cfg, &creds)?;
+    assert_eq!(client.streaming_upload_timeout(), Duration::from_secs(360));
+    let client = client.with_streaming_upload_timeout(Duration::from_millis(150));
+
+    // Yield one initial chunk and then stall indefinitely so reqwest's response read_timeout
+    // is never armed and only the streaming upload total timeout can abort the request.
+    let stalled_stream = futures_util::stream::once(async {
+        Ok::<Bytes, std::io::Error>(Bytes::from_static(b"partial-chunk"))
+    })
+    .chain(futures_util::stream::pending());
+    let body = reqwest::Body::wrap_stream(stalled_stream);
+
+    let started = Instant::now();
+    let Err(err) = client
+        .upload_part_stream("prod/blobs/part", "upload-1", 1, 1024 * 1024, body)
+        .await
+    else {
+        anyhow::bail!("stalled upload_part_stream must time out");
+    };
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(err, S3Error::Transport(ref req_err) if req_err.is_timeout()),
+        "expected reqwest timeout error, got: {err:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "stalled upload took too long to time out: {elapsed:?}"
+    );
+
+    accept_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn get_object_slow_drip_bounds_async_read_into_bytes_and_error_body() -> Result<()> {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::response::Response;
+    use axum::routing::get;
+
+    fn trickle_body() -> Body {
+        let stream = futures_util::stream::unfold(0usize, |n| async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(b"x")), n + 1))
+        });
+        Body::from_stream(stream)
+    }
+
+    let app = Router::new()
+        .route(
+            "/test-bucket/slow-stream",
+            get(|| async {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .body(trickle_body())
+                    .unwrap_or_else(|_| Response::new(Body::empty()))
+            }),
+        )
+        .route(
+            "/test-bucket/slow-bytes",
+            get(|| async {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .body(trickle_body())
+                    .unwrap_or_else(|_| Response::new(Body::empty()))
+            }),
+        )
+        .route(
+            "/test-bucket/slow-error",
+            get(|| async {
+                Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .body(trickle_body())
+                    .unwrap_or_else(|_| Response::new(Body::empty()))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server_task = tokio::spawn(async move { axum::serve(listener, app).await });
+
+    // 1s request_timeout > 30ms chunk interval, so reqwest per-chunk read_timeout never fires.
+    let (cfg, creds) = test_s3_config_and_creds(format!("http://{addr}"), "test-bucket", 1)?;
+    let client = S3Client::new(&cfg, &creds)?;
+
+    // 1. Slow-drip streaming download terminates with TimedOut at the configured stream deadline.
+    let out = client
+        .get_object("slow-stream", None, None)
+        .await?
+        .with_stream_deadline(Duration::from_millis(150));
+    let mut reader = out.into_async_read();
+    let mut buf = Vec::new();
+    let started = Instant::now();
+    let Err(io_err) = reader.read_to_end(&mut buf).await else {
+        anyhow::bail!("slow-drip into_async_read must fail with TimedOut");
+    };
+    assert_eq!(io_err.kind(), std::io::ErrorKind::TimedOut);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "slow-drip stream exceeded expected deadline: {:?}",
+        started.elapsed()
+    );
+
+    // 2. Slow-drip into_bytes_bounded terminates at request_timeout (1s) despite 30ms chunks.
+    let out_bytes = client.get_object("slow-bytes", None, None).await?;
+    let started = Instant::now();
+    let Err(bytes_err) = out_bytes.into_bytes_bounded(64 * 1024).await else {
+        anyhow::bail!("slow-drip into_bytes_bounded must time out");
+    };
+    assert!(
+        matches!(bytes_err, S3Error::Protocol(ref msg) if msg.contains("timed out")),
+        "expected protocol timeout error, got: {bytes_err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "slow-drip into_bytes_bounded took too long: {:?}",
+        started.elapsed()
+    );
+
+    // 3. Slow-drip error body terminates cleanly at request_timeout (1s) instead of hanging.
+    let started = Instant::now();
+    let Err(err_resp) = client.get_object("slow-error", None, None).await else {
+        anyhow::bail!("slow-drip 400 response must return an error");
+    };
+    assert!(
+        matches!(err_resp, S3Error::HttpStatus { status: 400, .. }),
+        "expected HttpStatus 400, got: {err_resp:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "slow-drip error body took too long: {:?}",
+        started.elapsed()
+    );
+
+    server_task.abort();
     Ok(())
 }

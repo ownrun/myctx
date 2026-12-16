@@ -40,6 +40,9 @@ const RFC3986_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
+/// Minimum per-part total timeout applied to streaming uploads (`360 s`).
+const MIN_STREAMING_UPLOAD_TIMEOUT: Duration = Duration::from_secs(360);
+
 /// Pure-Rust AWS SigV4 S3 HTTP client over `reqwest 0.13` (`rustls-no-provider` + `ring` + `stream`).
 #[derive(Clone)]
 pub struct S3Client {
@@ -50,6 +53,7 @@ pub struct S3Client {
     path_style: bool,
     sse: S3SseMode,
     request_timeout: Duration,
+    streaming_upload_timeout: Duration,
     credentials: S3Credentials,
 }
 
@@ -75,6 +79,7 @@ impl S3Client {
             format!("invalid S3 endpoint URL: {:?}", config.canonical_endpoint())
         })?;
         let request_timeout = Duration::from_secs(config.request_timeout_secs);
+        let streaming_upload_timeout = request_timeout.max(MIN_STREAMING_UPLOAD_TIMEOUT);
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(config.connect_timeout_secs))
             // Use `read_timeout` (per-chunk idle timeout) on the shared client so large streaming
@@ -93,6 +98,7 @@ impl S3Client {
             path_style: config.path_style,
             sse: config.sse,
             request_timeout,
+            streaming_upload_timeout,
             credentials: credentials.clone(),
         })
     }
@@ -103,6 +109,17 @@ impl S3Client {
 
     pub fn region(&self) -> &str {
         &self.region
+    }
+
+    /// Return the total per-part timeout applied to streaming uploads (`upload_part_stream`).
+    pub fn streaming_upload_timeout(&self) -> Duration {
+        self.streaming_upload_timeout
+    }
+
+    /// Override the total per-part timeout applied to streaming uploads (`upload_part_stream`).
+    pub fn with_streaming_upload_timeout(mut self, timeout: Duration) -> Self {
+        self.streaming_upload_timeout = timeout.max(Duration::from_millis(1));
+        self
     }
 
     /// 1. `PutObject`: `PUT /<key>` with optional strict conditional CAS (`If-None-Match: *` or
@@ -150,7 +167,7 @@ impl S3Client {
                     let etag = extract_required_etag(resp.headers(), "PutObject")?;
                     return Ok(PutObjectOutput { etag });
                 }
-                Err(parse_error_response(status, resp, Some(key)).await)
+                Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
             }
         };
 
@@ -208,10 +225,15 @@ impl S3Client {
                         )));
                     }
                     if status != StatusCode::PARTIAL_CONTENT {
-                        return Err(parse_error_response(status, resp, Some(key)).await);
+                        return Err(
+                            parse_error_response(status, resp, Some(key), self.request_timeout)
+                                .await,
+                        );
                     }
                 } else if status != StatusCode::OK {
-                    return Err(parse_error_response(status, resp, Some(key)).await);
+                    return Err(
+                        parse_error_response(status, resp, Some(key), self.request_timeout).await,
+                    );
                 }
 
                 let headers = resp.headers();
@@ -234,6 +256,7 @@ impl S3Client {
                     content_length,
                     content_range,
                     last_modified,
+                    self.request_timeout,
                     resp,
                 ))
             }
@@ -252,7 +275,9 @@ impl S3Client {
                 return Ok(None);
             }
             if !status.is_success() {
-                return Err(parse_error_response(status, resp, Some(key)).await);
+                return Err(
+                    parse_error_response(status, resp, Some(key), self.request_timeout).await,
+                );
             }
             let headers = resp.headers();
             let content_length = parse_content_length(headers)?.ok_or_else(|| {
@@ -279,7 +304,7 @@ impl S3Client {
             if status.is_success() || status == StatusCode::NOT_FOUND {
                 return Ok(());
             }
-            Err(parse_error_response(status, resp, Some(key)).await)
+            Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
         })
         .await
     }
@@ -309,9 +334,11 @@ impl S3Client {
                 .await?;
             let status = resp.status();
             if !status.is_success() {
-                return Err(parse_error_response(status, resp, Some(key)).await);
+                return Err(
+                    parse_error_response(status, resp, Some(key), self.request_timeout).await,
+                );
             }
-            let body = read_bounded_xml_body(resp).await?;
+            let body = read_bounded_xml_body(resp, self.request_timeout).await?;
             if let Some(err) = try_parse_s3_xml_error(&body, status, None) {
                 return Err(err);
             }
@@ -354,7 +381,7 @@ impl S3Client {
                     let etag = extract_required_etag(resp.headers(), "UploadPart")?;
                     return Ok(CompletedPart { part_number, etag });
                 }
-                Err(parse_error_response(status, resp, Some(key)).await)
+                Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
             }
         })
         .await
@@ -390,7 +417,7 @@ impl S3Client {
             let etag = extract_required_etag(resp.headers(), "UploadPart")?;
             return Ok(CompletedPart { part_number, etag });
         }
-        Err(parse_error_response(status, resp, Some(key)).await)
+        Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
     }
 
     /// 7. `CompleteMultipartUpload`: `POST /<key>?uploadId=ID` with `quick-xml` serialized XML body.
@@ -440,9 +467,9 @@ impl S3Client {
             .await?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(parse_error_response(status, resp, Some(key)).await);
+            return Err(parse_error_response(status, resp, Some(key), self.request_timeout).await);
         }
-        let body = read_bounded_xml_body(resp).await?;
+        let body = read_bounded_xml_body(resp, self.request_timeout).await?;
         if let Some(err) = try_parse_s3_xml_error(&body, status, None) {
             return Err(err);
         }
@@ -466,7 +493,7 @@ impl S3Client {
             if status.is_success() || status == StatusCode::NOT_FOUND {
                 return Ok(());
             }
-            let err = parse_error_response(status, resp, Some(key)).await;
+            let err = parse_error_response(status, resp, Some(key), self.request_timeout).await;
             if err.is_no_such_upload() {
                 return Ok(());
             }
@@ -501,9 +528,11 @@ impl S3Client {
                     .await?;
                 let status = resp.status();
                 if !status.is_success() {
-                    return Err(parse_error_response(status, resp, None).await);
+                    return Err(
+                        parse_error_response(status, resp, None, self.request_timeout).await,
+                    );
                 }
-                let body = read_bounded_xml_body(resp).await?;
+                let body = read_bounded_xml_body(resp, self.request_timeout).await?;
                 if let Some(err) = try_parse_s3_xml_error(&body, status, None) {
                     return Err(err);
                 }
@@ -548,9 +577,11 @@ impl S3Client {
                     .await?;
                 let status = resp.status();
                 if !status.is_success() {
-                    return Err(parse_error_response(status, resp, None).await);
+                    return Err(
+                        parse_error_response(status, resp, None, self.request_timeout).await,
+                    );
                 }
-                let body = read_bounded_xml_body(resp).await?;
+                let body = read_bounded_xml_body(resp, self.request_timeout).await?;
                 if let Some(err) = try_parse_s3_xml_error(&body, status, None) {
                     return Err(err);
                 }
@@ -756,6 +787,7 @@ impl S3Client {
         self.http
             .request(method, &url)
             .headers(header_map)
+            .timeout(self.streaming_upload_timeout())
             .body(body)
             .send()
             .await
@@ -900,28 +932,43 @@ pub fn parse_last_modified(headers: &HeaderMap) -> Option<SystemTime> {
     })
 }
 
-async fn read_bounded_xml_body(resp: reqwest::Response) -> Result<String, S3Error> {
-    let mut out = Vec::new();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.try_next().await.map_err(S3Error::Transport)? {
-        if out.len().saturating_add(chunk.len()) > MAX_XML_BODY_BYTES {
-            return Err(S3Error::Protocol(format!(
-                "S3 XML response exceeded {MAX_XML_BODY_BYTES} byte limit"
-            )));
+async fn read_bounded_xml_body(
+    resp: reqwest::Response,
+    body_timeout: Duration,
+) -> Result<String, S3Error> {
+    tokio::time::timeout(body_timeout, async move {
+        let mut out = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.try_next().await.map_err(S3Error::Transport)? {
+            if out.len().saturating_add(chunk.len()) > MAX_XML_BODY_BYTES {
+                return Err(S3Error::Protocol(format!(
+                    "S3 XML response exceeded {MAX_XML_BODY_BYTES} byte limit"
+                )));
+            }
+            out.extend_from_slice(&chunk);
         }
-        out.extend_from_slice(&chunk);
-    }
-    String::from_utf8(out)
-        .map_err(|_| S3Error::Protocol("S3 XML response is not valid UTF-8".to_string()))
+        String::from_utf8(out)
+            .map_err(|_| S3Error::Protocol("S3 XML response is not valid UTF-8".to_string()))
+    })
+    .await
+    .map_err(|_| {
+        S3Error::Protocol(format!(
+            "S3 XML response body timed out after {}ms",
+            body_timeout.as_millis()
+        ))
+    })?
 }
 
 async fn parse_error_response(
     status: StatusCode,
     resp: reqwest::Response,
     key: Option<&str>,
+    body_timeout: Duration,
 ) -> S3Error {
     let retry_after = parse_retry_after(resp.headers());
-    let body = read_bounded_xml_body(resp).await.unwrap_or_default();
+    let body = read_bounded_xml_body(resp, body_timeout)
+        .await
+        .unwrap_or_default();
     if let Some(err) = try_parse_s3_xml_error(&body, status, retry_after) {
         if status == StatusCode::NOT_FOUND
             && let Some(k) = key

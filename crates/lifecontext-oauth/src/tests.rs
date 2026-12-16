@@ -1638,3 +1638,213 @@ client_id = "lc"
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn jwks_slow_refresh_for_unknown_kid_does_not_block_cached_kid_reads() -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration as StdDuration;
+
+    use tokio::sync::Notify;
+
+    let (ed_enc, mut ed_jwk) = ed25519_test_key(77)?;
+    ed_jwk.common.key_id = Some("cached-ed-1".to_string());
+    let jwks_json = serde_json::json!({ "keys": [ed_jwk] });
+
+    let jwks_calls = Arc::new(AtomicUsize::new(0));
+    let slow_fetch_started = Arc::new(Notify::new());
+    let release_slow_fetch = Arc::new(Notify::new());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let issuer = format!("http://{addr}/auth/v1");
+    let issuer_for_disc = issuer.clone();
+
+    let jwks_calls_srv = Arc::clone(&jwks_calls);
+    let slow_started_srv = Arc::clone(&slow_fetch_started);
+    let release_slow_srv = Arc::clone(&release_slow_fetch);
+
+    let mock_idp = Router::new()
+        .route(
+            "/auth/v1/.well-known/openid-configuration",
+            get(move || {
+                let iss = issuer_for_disc.clone();
+                async move {
+                    Json(serde_json::json!({
+                        "issuer": iss,
+                        "authorization_endpoint": format!("{iss}/oidc/authorize"),
+                        "token_endpoint": format!("{iss}/oidc/token"),
+                        "jwks_uri": format!("{iss}/oidc/certs"),
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/auth/v1/oidc/certs",
+            get(move || {
+                let body = jwks_json.clone();
+                let calls = Arc::clone(&jwks_calls_srv);
+                let started = Arc::clone(&slow_started_srv);
+                let release = Arc::clone(&release_slow_srv);
+                async move {
+                    let call_num = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    if call_num == 2 {
+                        started.notify_one();
+                        release.notified().await;
+                    }
+                    Json(body)
+                }
+            }),
+        );
+
+    let server_task = tokio::spawn(async move { axum::serve(listener, mock_idp).await });
+
+    let toml = format!(
+        r#"
+[server]
+public_base_url = "http://localhost:8090"
+
+[auth.provider]
+id = "rauthy"
+issuer = "{issuer}"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "context:read"]
+required_scopes = ["context:read"]
+"#
+    );
+    let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
+
+    let now = Utc::now().timestamp();
+    let users = vec![UserIdentity {
+        issuer: issuer.clone(),
+        subject: "sub-alice".to_string(),
+        email: "alice@example.com".to_string(),
+        email_verified: true,
+        tokens_valid_after: None,
+        user: DbUser {
+            user_id: test_alice_id()?,
+            username: DbRole::parse("alice")?,
+            display_name: "Alice".to_string(),
+            enabled: true,
+            tokens_valid_after: None,
+            merged_into_user_id: None,
+        },
+    }];
+    let state = Arc::new(OAuthState::with_test_users(
+        cfg.clone(),
+        lazy_pools()?,
+        users,
+    )?);
+    let protected = Router::new()
+        .route(
+            "/mcp",
+            get(|Extension(u): Extension<AuthUser>| async move { u.db_role.to_string() }),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            bearer_auth_middleware,
+        ));
+
+    let claims = serde_json::json!({
+        "iss": issuer,
+        "sub": "sub-alice",
+        "aud": "http://localhost:8090/mcp",
+        "exp": now + 300,
+        "iat": now,
+        "scope": "context:read",
+    });
+    let cached_tok = sign_jwt(
+        Algorithm::EdDSA,
+        "cached-ed-1",
+        Some("at+jwt"),
+        &ed_enc,
+        &claims,
+    )?;
+    let unknown_tok = sign_jwt(
+        Algorithm::EdDSA,
+        "unknown-kid-slow-refresh",
+        Some("at+jwt"),
+        &ed_enc,
+        &claims,
+    )?;
+
+    // 1. Warm up discovery and JWKS caches with the known kid.
+    let warmup = protected
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp")
+                .header(header::AUTHORIZATION, format!("Bearer {cached_tok}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(warmup.status(), StatusCode::OK);
+    assert_eq!(jwks_calls.load(Ordering::SeqCst), 1);
+
+    // Simulate cooldown expiry so an unknown kid triggers a live JWKS refresh while
+    // `cached-ed-1` remains cached and valid.
+    state.clear_oidc_refresh_cooldowns_for_test().await;
+
+    // 2. Spawn an unknown-kid request that enters the blocked JWKS HTTP fetch.
+    let app_for_slow = protected.clone();
+    let unknown_tok_clone = unknown_tok.clone();
+    let slow_task = tokio::spawn(async move {
+        app_for_slow
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp")
+                    .header(header::AUTHORIZATION, format!("Bearer {unknown_tok_clone}"))
+                    .body(Body::empty())
+                    .map_err(anyhow::Error::from)?,
+            )
+            .await
+            .map_err(anyhow::Error::from)
+    });
+
+    tokio::time::timeout(StdDuration::from_secs(5), slow_fetch_started.notified())
+        .await
+        .context("slow JWKS refresh did not start in time")?;
+
+    // 3. While the slow JWKS fetch is actively blocked in flight, concurrent reads for
+    // the already-cached kid MUST complete immediately without waiting on the refresh.
+    for _ in 0..5 {
+        let resp = tokio::time::timeout(
+            StdDuration::from_millis(500),
+            protected.clone().oneshot(
+                Request::builder()
+                    .uri("/mcp")
+                    .header(header::AUTHORIZATION, format!("Bearer {cached_tok}"))
+                    .body(Body::empty())?,
+            ),
+        )
+        .await
+        .context("cached kid read blocked behind slow JWKS refresh")??;
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    // 4. Release the slow fetch and verify the unknown kid fails cleanly and sets cooldown.
+    release_slow_fetch.notify_one();
+    let slow_resp = tokio::time::timeout(StdDuration::from_secs(5), slow_task)
+        .await
+        .context("slow unknown-kid task did not finish after release")???;
+    assert_eq!(slow_resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(jwks_calls.load(Ordering::SeqCst), 2);
+
+    // Cooldown must prevent a third JWKS fetch on another unknown kid immediately after.
+    let cooldown_resp = protected
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp")
+                .header(header::AUTHORIZATION, format!("Bearer {unknown_tok}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(cooldown_resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(jwks_calls.load(Ordering::SeqCst), 2);
+
+    server_task.abort();
+    Ok(())
+}

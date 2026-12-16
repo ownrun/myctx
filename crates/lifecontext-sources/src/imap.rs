@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
@@ -15,7 +16,7 @@ use lifecontext_core::validated::ImapFolder;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
-use tokio::time::timeout;
+use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
 use tokio_rustls::TlsConnector;
 
 use crate::crypto::ImapCredentials;
@@ -24,6 +25,7 @@ use crate::store::{ImapCursor, ImapSourceConfig, ImapTlsMode};
 
 const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const IMAP_OP_TIMEOUT: Duration = Duration::from_secs(45);
+const IMAP_SESSION_TIMEOUT: Duration = Duration::from_secs(180);
 const IMAP_FETCH_BATCH_SIZE: usize = 10;
 const MAX_LIST_FOLDERS: usize = 500;
 const MAX_SEARCH_LIMIT: usize = 50;
@@ -262,175 +264,26 @@ impl ImapTransport for LiveImapTransport {
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<FolderFetchResult>> {
         Box::pin(async move {
-            let mut session = connect_and_login(cfg, creds, allowed_private_hosts).await?;
-
-            // EXAMINE opens the mailbox read-only so we NEVER mutate \Seen flags in the user's inbox.
-            let mailbox = timeout(IMAP_OP_TIMEOUT, session.examine(folder))
-                .await
-                .with_context(|| format!("IMAP EXAMINE {folder:?} timed out"))?
-                .with_context(|| format!("IMAP EXAMINE {folder:?} failed"))?;
-
-            let uidvalidity = mailbox.uid_validity.unwrap_or(0);
-            let same_validity =
-                cursor.is_some_and(|c| c.uidvalidity == uidvalidity && uidvalidity > 0);
-            let prev_last_uid = if same_validity {
-                cursor.map(|c| c.last_uid).unwrap_or(0)
-            } else {
-                0
-            };
-
-            if mailbox.exists == 0 {
-                logout_best_effort(&mut session).await;
-                return Ok(FolderFetchResult {
-                    uidvalidity,
-                    highest_seen_uid: prev_last_uid,
-                    messages: Vec::new(),
-                    skipped_oversized: 0,
-                });
-            }
-
-            let search_query = if same_validity && prev_last_uid > 0 {
-                let start = prev_last_uid.saturating_add(1);
-                format!("UID {start}:*")
-            } else {
-                "ALL".to_string()
-            };
-
-            let uid_set = timeout(IMAP_OP_TIMEOUT, session.uid_search(&search_query))
-                .await
-                .with_context(|| format!("IMAP UID SEARCH in {folder:?} timed out"))?
-                .with_context(|| format!("IMAP UID SEARCH in {folder:?} failed"))?;
-
-            let uids = select_uids_for_pass(
-                uid_set,
-                same_validity,
-                prev_last_uid,
-                cfg.max_initial_messages as usize,
-            );
-
-            let mut highest_seen_uid = prev_last_uid;
-            let mut messages = Vec::new();
-            let mut skipped_oversized = 0u32;
-            let mut accumulated_bytes: usize = 0;
-
-            for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
-                if accumulated_bytes >= MAX_FOLDER_PASS_BYTES {
-                    tracing::warn!(
-                        host = %cfg.host,
-                        folder = %folder,
-                        accumulated_bytes,
-                        "IMAP folder pass reached cumulative byte cap; deferring remaining UIDs to next tick"
-                    );
-                    break;
-                }
-                let seq_set = format_uid_seq_set(chunk);
-                let max_responses_per_batch = chunk.len().saturating_mul(2).saturating_add(16);
-
-                // 1. Check RFC822.SIZE first so oversized messages are skipped without buffering them.
-                let size_fetches = uid_fetch_bounded(
+            let session_deadline = TokioInstant::now() + IMAP_SESSION_TIMEOUT;
+            timeout_at(session_deadline, async move {
+                let mut session = connect_and_login(cfg, creds, allowed_private_hosts).await?;
+                fetch_folder_on_session(
                     &mut session,
-                    &seq_set,
-                    "(UID RFC822.SIZE)",
-                    chunk.len(),
-                    max_responses_per_batch,
-                    &format!("IMAP size check in {folder:?}"),
+                    cfg,
+                    folder,
+                    cursor,
+                    max_message_bytes,
+                    session_deadline,
                 )
-                .await?;
-
-                let mut seen_size_uids = HashSet::with_capacity(chunk.len());
-                let mut oversized_uids = HashSet::new();
-                let mut fetchable_uids = Vec::new();
-                for f in size_fetches {
-                    let Some(uid) = f.uid else { continue };
-                    if chunk.binary_search(&uid).is_err() {
-                        continue;
-                    }
-                    let Some(size) = f.size else { continue };
-                    if !seen_size_uids.insert(uid) {
-                        continue;
-                    }
-                    if (size as usize) > max_message_bytes {
-                        oversized_uids.insert(uid);
-                    } else {
-                        fetchable_uids.push(uid);
-                    }
-                }
-
-                if seen_size_uids.is_empty() && !chunk.is_empty() {
-                    bail!(
-                        "IMAP RFC822.SIZE in {folder:?} returned no responses for {} requested UID(s)",
-                        chunk.len()
-                    );
-                }
-
-                let mut returned_body_uids = HashSet::with_capacity(fetchable_uids.len());
-                let mut chunk_messages = Vec::with_capacity(fetchable_uids.len());
-                let mut chunk_body_oversized = 0u32;
-
-                if !fetchable_uids.is_empty() {
-                    let fetchable_set: HashSet<u32> = fetchable_uids.iter().copied().collect();
-                    let body_seq = format_uid_seq_set(&fetchable_uids);
-
-                    // 2. Fetch full RFC822 bytes with BODY.PEEK[] (non-mutating, bounded).
-                    let body_fetches = uid_fetch_bounded(
-                        &mut session,
-                        &body_seq,
-                        "(UID BODY.PEEK[])",
-                        fetchable_uids.len(),
-                        max_responses_per_batch,
-                        &format!("IMAP BODY.PEEK[] fetch in {folder:?}"),
-                    )
-                    .await?;
-
-                    for f in body_fetches {
-                        let Some(uid) = f.uid else { continue };
-                        if !fetchable_set.contains(&uid) {
-                            continue;
-                        }
-                        let Some(body) = f.body() else { continue };
-                        if !returned_body_uids.insert(uid) {
-                            continue;
-                        }
-                        if body.len() > max_message_bytes {
-                            chunk_body_oversized = chunk_body_oversized.saturating_add(1);
-                            continue;
-                        }
-                        accumulated_bytes = accumulated_bytes.saturating_add(body.len());
-                        chunk_messages.push(FetchedMessage {
-                            uid,
-                            raw_rfc822: body.to_vec(),
-                        });
-                    }
-
-                    if returned_body_uids.len() < fetchable_set.len() {
-                        bail!(
-                            "IMAP BODY.PEEK[] in {folder:?} returned {}/{} expected message(s)",
-                            returned_body_uids.len(),
-                            fetchable_set.len()
-                        );
-                    }
-                }
-
-                // Only advance `highest_seen_uid` after confirming every expected UID in this chunk
-                // was either confirmed oversized or returned with a body.
-                skipped_oversized = skipped_oversized
-                    .saturating_add(oversized_uids.len() as u32)
-                    .saturating_add(chunk_body_oversized);
-                for uid in oversized_uids.into_iter().chain(returned_body_uids) {
-                    highest_seen_uid = highest_seen_uid.max(uid);
-                }
-                messages.extend(chunk_messages);
-            }
-
-            messages.sort_by_key(|m| m.uid);
-            logout_best_effort(&mut session).await;
-
-            Ok(FolderFetchResult {
-                uidvalidity,
-                highest_seen_uid,
-                messages,
-                skipped_oversized,
+                .await
             })
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "IMAP folder sync session for {folder:?} exceeded {}s deadline",
+                    IMAP_SESSION_TIMEOUT.as_secs()
+                )
+            })?
         })
     }
 
@@ -471,7 +324,8 @@ impl ImapTransport for LiveImapTransport {
             let search_query = build_imap_search_query(req, supports_utf8_literal)?;
 
             // Read-only EXAMINE: never mutates \Seen flags in the user's mailbox.
-            let mailbox = examine_folder_app(&mut session, &folder).await?;
+            let session_deadline = TokioInstant::now() + IMAP_SESSION_TIMEOUT;
+            let mailbox = examine_folder_app(&mut session, &folder, session_deadline).await?;
 
             let uidvalidity = mailbox.uid_validity.unwrap_or(0);
             if mailbox.exists == 0 {
@@ -518,6 +372,7 @@ impl ImapTransport for LiveImapTransport {
                 matched_uids.len(),
                 max_responses,
                 "IMAP header fetch",
+                session_deadline,
             )
             .await?;
 
@@ -627,7 +482,13 @@ fn format_uid_seq_set(uids: &[u32]) -> String {
         .join(",")
 }
 
-async fn logout_best_effort(session: &mut ImapSession) {
+fn effective_op_deadline(op_timeout: Duration, session_deadline: TokioInstant) -> TokioInstant {
+    (TokioInstant::now() + op_timeout).min(session_deadline)
+}
+
+async fn logout_best_effort<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+) {
     let _ = timeout(Duration::from_secs(5), session.logout()).await;
 }
 
@@ -641,11 +502,22 @@ async fn connect_and_login_app(
         .map_err(|e| AppError::ServiceUnavailable(format!("IMAP connection failed: {e}")))
 }
 
-async fn examine_folder_app(
-    session: &mut ImapSession,
+async fn examine_folder_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
     folder: &str,
+    session_deadline: TokioInstant,
 ) -> Result<async_imap::types::Mailbox, AppError> {
-    match timeout(IMAP_OP_TIMEOUT, session.examine(folder)).await {
+    if TokioInstant::now() >= session_deadline {
+        return Err(AppError::ServiceUnavailable(
+            "IMAP session exceeded overall deadline.".into(),
+        ));
+    }
+    match timeout_at(
+        effective_op_deadline(IMAP_OP_TIMEOUT, session_deadline),
+        session.examine(folder),
+    )
+    .await
+    {
         Ok(Ok(mb)) => Ok(mb),
         Ok(Err(e)) => {
             logout_best_effort(session).await;
@@ -654,6 +526,11 @@ async fn examine_folder_app(
             )))
         }
         Err(_) => {
+            if TokioInstant::now() >= session_deadline {
+                return Err(AppError::ServiceUnavailable(
+                    "IMAP session exceeded overall deadline.".into(),
+                ));
+            }
             logout_best_effort(session).await;
             Err(AppError::ServiceUnavailable(format!(
                 "IMAP EXAMINE {folder:?} timed out."
@@ -662,8 +539,8 @@ async fn examine_folder_app(
     }
 }
 
-async fn collect_uid_fetch_stream(
-    session: &mut ImapSession,
+async fn collect_uid_fetch_stream<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
     seq_set: &str,
     query: &str,
     capacity: usize,
@@ -688,32 +565,48 @@ async fn collect_uid_fetch_stream(
     Ok(collected)
 }
 
-async fn uid_fetch_bounded(
-    session: &mut ImapSession,
+async fn uid_fetch_bounded<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
     seq_set: &str,
     query: &str,
     capacity: usize,
     max_responses: usize,
     op_label: &str,
+    session_deadline: TokioInstant,
 ) -> Result<Vec<async_imap::types::Fetch>> {
-    timeout(
-        IMAP_OP_TIMEOUT,
+    if TokioInstant::now() >= session_deadline {
+        bail!("IMAP session exceeded overall deadline during {op_label}");
+    }
+    timeout_at(
+        effective_op_deadline(IMAP_OP_TIMEOUT, session_deadline),
         collect_uid_fetch_stream(session, seq_set, query, capacity, max_responses, op_label),
     )
     .await
-    .with_context(|| format!("{op_label} timed out"))?
+    .map_err(|_| {
+        if TokioInstant::now() >= session_deadline {
+            anyhow!("IMAP session exceeded overall deadline during {op_label}")
+        } else {
+            anyhow!("{op_label} timed out")
+        }
+    })?
 }
 
-async fn uid_fetch_bounded_app(
-    session: &mut ImapSession,
+async fn uid_fetch_bounded_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
     seq_set: &str,
     query: &str,
     capacity: usize,
     max_responses: usize,
     op_label: &str,
+    session_deadline: TokioInstant,
 ) -> Result<Vec<async_imap::types::Fetch>, AppError> {
-    match timeout(
-        IMAP_OP_TIMEOUT,
+    if TokioInstant::now() >= session_deadline {
+        return Err(AppError::ServiceUnavailable(
+            "IMAP session exceeded overall deadline.".into(),
+        ));
+    }
+    match timeout_at(
+        effective_op_deadline(IMAP_OP_TIMEOUT, session_deadline),
         collect_uid_fetch_stream(session, seq_set, query, capacity, max_responses, op_label),
     )
     .await
@@ -726,12 +619,209 @@ async fn uid_fetch_bounded_app(
             )))
         }
         Err(_) => {
+            if TokioInstant::now() >= session_deadline {
+                return Err(AppError::ServiceUnavailable(
+                    "IMAP session exceeded overall deadline.".into(),
+                ));
+            }
             logout_best_effort(session).await;
             Err(AppError::ServiceUnavailable(format!(
                 "{op_label} timed out."
             )))
         }
     }
+}
+
+async fn fetch_folder_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+    cfg: &ImapSourceConfig,
+    folder: &str,
+    cursor: Option<&ImapCursor>,
+    max_message_bytes: usize,
+    session_deadline: TokioInstant,
+) -> Result<FolderFetchResult> {
+    timeout_at(session_deadline, async move {
+        // EXAMINE opens the mailbox read-only so we NEVER mutate \Seen flags in the user's inbox.
+        let mailbox = timeout_at(
+            effective_op_deadline(IMAP_OP_TIMEOUT, session_deadline),
+            session.examine(folder),
+        )
+        .await
+        .with_context(|| format!("IMAP EXAMINE {folder:?} timed out"))?
+        .with_context(|| format!("IMAP EXAMINE {folder:?} failed"))?;
+
+        let uidvalidity = mailbox.uid_validity.unwrap_or(0);
+        let same_validity =
+            cursor.is_some_and(|c| c.uidvalidity == uidvalidity && uidvalidity > 0);
+        let prev_last_uid = if same_validity {
+            cursor.map(|c| c.last_uid).unwrap_or(0)
+        } else {
+            0
+        };
+
+        if mailbox.exists == 0 {
+            logout_best_effort(session).await;
+            return Ok(FolderFetchResult {
+                uidvalidity,
+                highest_seen_uid: prev_last_uid,
+                messages: Vec::new(),
+                skipped_oversized: 0,
+            });
+        }
+
+        let search_query = if same_validity && prev_last_uid > 0 {
+            let start = prev_last_uid.saturating_add(1);
+            format!("UID {start}:*")
+        } else {
+            "ALL".to_string()
+        };
+
+        let uid_set = timeout_at(
+            effective_op_deadline(IMAP_OP_TIMEOUT, session_deadline),
+            session.uid_search(&search_query),
+        )
+        .await
+        .with_context(|| format!("IMAP UID SEARCH in {folder:?} timed out"))?
+        .with_context(|| format!("IMAP UID SEARCH in {folder:?} failed"))?;
+
+        let uids = select_uids_for_pass(
+            uid_set,
+            same_validity,
+            prev_last_uid,
+            cfg.max_initial_messages as usize,
+        );
+
+        let mut highest_seen_uid = prev_last_uid;
+        let mut messages = Vec::new();
+        let mut skipped_oversized = 0u32;
+        let mut accumulated_bytes: usize = 0;
+
+        for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
+            if TokioInstant::now() >= session_deadline {
+                bail!("IMAP folder sync session for {folder:?} exceeded overall deadline");
+            }
+            if accumulated_bytes >= MAX_FOLDER_PASS_BYTES {
+                tracing::warn!(
+                    host = %cfg.host,
+                    folder = %folder,
+                    accumulated_bytes,
+                    "IMAP folder pass reached cumulative byte cap; deferring remaining UIDs to next tick"
+                );
+                break;
+            }
+            let seq_set = format_uid_seq_set(chunk);
+            let max_responses_per_batch = chunk.len().saturating_mul(2).saturating_add(16);
+
+            // 1. Check RFC822.SIZE first so oversized messages are skipped without buffering them.
+            let size_fetches = uid_fetch_bounded(
+                session,
+                &seq_set,
+                "(UID RFC822.SIZE)",
+                chunk.len(),
+                max_responses_per_batch,
+                &format!("IMAP size check in {folder:?}"),
+                session_deadline,
+            )
+            .await?;
+
+            let mut seen_size_uids = HashSet::with_capacity(chunk.len());
+            let mut oversized_uids = HashSet::new();
+            let mut fetchable_uids = Vec::new();
+            for f in size_fetches {
+                let Some(uid) = f.uid else { continue };
+                if chunk.binary_search(&uid).is_err() {
+                    continue;
+                }
+                let Some(size) = f.size else { continue };
+                if !seen_size_uids.insert(uid) {
+                    continue;
+                }
+                if (size as usize) > max_message_bytes {
+                    oversized_uids.insert(uid);
+                } else {
+                    fetchable_uids.push(uid);
+                }
+            }
+
+            if seen_size_uids.is_empty() && !chunk.is_empty() {
+                bail!(
+                    "IMAP RFC822.SIZE in {folder:?} returned no responses for {} requested UID(s)",
+                    chunk.len()
+                );
+            }
+
+            let mut returned_body_uids = HashSet::with_capacity(fetchable_uids.len());
+            let mut chunk_messages = Vec::with_capacity(fetchable_uids.len());
+            let mut chunk_body_oversized = 0u32;
+
+            if !fetchable_uids.is_empty() {
+                let fetchable_set: HashSet<u32> = fetchable_uids.iter().copied().collect();
+                let body_seq = format_uid_seq_set(&fetchable_uids);
+
+                // 2. Fetch full RFC822 bytes with BODY.PEEK[] (non-mutating, bounded).
+                let body_fetches = uid_fetch_bounded(
+                    session,
+                    &body_seq,
+                    "(UID BODY.PEEK[])",
+                    fetchable_uids.len(),
+                    max_responses_per_batch,
+                    &format!("IMAP BODY.PEEK[] fetch in {folder:?}"),
+                    session_deadline,
+                )
+                .await?;
+
+                for f in body_fetches {
+                    let Some(uid) = f.uid else { continue };
+                    if !fetchable_set.contains(&uid) {
+                        continue;
+                    }
+                    let Some(body) = f.body() else { continue };
+                    if !returned_body_uids.insert(uid) {
+                        continue;
+                    }
+                    if body.len() > max_message_bytes {
+                        chunk_body_oversized = chunk_body_oversized.saturating_add(1);
+                        continue;
+                    }
+                    accumulated_bytes = accumulated_bytes.saturating_add(body.len());
+                    chunk_messages.push(FetchedMessage {
+                        uid,
+                        raw_rfc822: body.to_vec(),
+                    });
+                }
+
+                if returned_body_uids.len() < fetchable_set.len() {
+                    bail!(
+                        "IMAP BODY.PEEK[] in {folder:?} returned {}/{} expected message(s)",
+                        returned_body_uids.len(),
+                        fetchable_set.len()
+                    );
+                }
+            }
+
+            // Only advance `highest_seen_uid` after confirming every expected UID in this chunk
+            // was either confirmed oversized or returned with a body.
+            skipped_oversized = skipped_oversized
+                .saturating_add(oversized_uids.len() as u32)
+                .saturating_add(chunk_body_oversized);
+            for uid in oversized_uids.into_iter().chain(returned_body_uids) {
+                highest_seen_uid = highest_seen_uid.max(uid);
+            }
+            messages.extend(chunk_messages);
+        }
+
+        messages.sort_by_key(|m| m.uid);
+        logout_best_effort(session).await;
+
+        Ok(FolderFetchResult {
+            uidvalidity,
+            highest_seen_uid,
+            messages,
+            skipped_oversized,
+        })
+    })
+    .await
+    .map_err(|_| anyhow!("IMAP folder sync session for {folder:?} exceeded overall deadline"))?
 }
 
 async fn fetch_messages_by_uid_inner(
@@ -773,116 +863,159 @@ async fn fetch_messages_by_uid_inner(
         }
     }
 
-    let mut session = connect_and_login_app(cfg, creds, allowed_private_hosts).await?;
+    let session_deadline = TokioInstant::now() + IMAP_SESSION_TIMEOUT;
+    let initial_capacity = refs.len();
+    timeout_at(session_deadline, async move {
+        let mut session = connect_and_login_app(cfg, creds, allowed_private_hosts).await?;
+        fetch_messages_by_uid_on_session(
+            &mut session,
+            groups,
+            max_message_bytes,
+            enforce_batch_budget,
+            initial_capacity,
+            session_deadline,
+        )
+        .await
+    })
+    .await
+    .map_err(|_| {
+        AppError::ServiceUnavailable(format!(
+            "IMAP message fetch session exceeded {}s deadline.",
+            IMAP_SESSION_TIMEOUT.as_secs()
+        ))
+    })?
+}
 
-    let mut results = Vec::with_capacity(refs.len());
-    let mut total_bytes: usize = 0;
+async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+    groups: Vec<(String, u32, Vec<u32>)>,
+    max_message_bytes: usize,
+    enforce_batch_budget: bool,
+    initial_capacity: usize,
+    session_deadline: TokioInstant,
+) -> Result<Vec<FetchedSingleMessage>, AppError> {
+    timeout_at(session_deadline, async move {
+        let mut results = Vec::with_capacity(initial_capacity);
+        let mut total_bytes: usize = 0;
 
-    for (folder, expected_uidvalidity, uids) in groups {
-        let mailbox = examine_folder_app(&mut session, &folder).await?;
+        for (folder, expected_uidvalidity, uids) in groups {
+            let mailbox = examine_folder_app(session, &folder, session_deadline).await?;
 
-        let actual_uidvalidity = mailbox.uid_validity.unwrap_or(0);
-        if let Err(err) = verify_uidvalidity(&folder, expected_uidvalidity, actual_uidvalidity) {
-            logout_best_effort(&mut session).await;
-            return Err(err);
-        }
-
-        for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
-            let seq_set = format_uid_seq_set(chunk);
-            let wanted: HashSet<u32> = chunk.iter().copied().collect();
-            let max_responses = chunk.len().saturating_mul(2).saturating_add(16);
-
-            // 1. Check RFC822.SIZE before buffering message bodies.
-            let size_fetches = uid_fetch_bounded_app(
-                &mut session,
-                &seq_set,
-                "(UID RFC822.SIZE)",
-                chunk.len(),
-                max_responses,
-                "IMAP size check",
-            )
-            .await?;
-
-            let mut seen_sizes = HashSet::with_capacity(chunk.len());
-            for f in size_fetches {
-                let Some(uid) = f.uid else { continue };
-                let Some(size) = f.size else { continue };
-                if !wanted.contains(&uid) || !seen_sizes.insert(uid) {
-                    continue;
-                }
-                if (size as usize) > max_message_bytes {
-                    logout_best_effort(&mut session).await;
-                    return Err(AppError::PayloadTooLarge(format!(
-                        "Email UID {uid} ({size} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes)."
-                    )));
-                }
-            }
-            for &uid in chunk {
-                if !seen_sizes.contains(&uid) {
-                    logout_best_effort(&mut session).await;
-                    return Err(AppError::NotFound(format!(
-                        "Email UID {uid} was not found in folder {folder:?}."
-                    )));
-                }
+            let actual_uidvalidity = mailbox.uid_validity.unwrap_or(0);
+            if let Err(err) = verify_uidvalidity(&folder, expected_uidvalidity, actual_uidvalidity)
+            {
+                logout_best_effort(session).await;
+                return Err(err);
             }
 
-            // 2. Fetch full RFC 5322 bytes with BODY.PEEK[] (non-mutating).
-            let body_fetches = uid_fetch_bounded_app(
-                &mut session,
-                &seq_set,
-                "(UID BODY.PEEK[])",
-                chunk.len(),
-                max_responses,
-                "IMAP message fetch",
-            )
-            .await?;
+            for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
+                if TokioInstant::now() >= session_deadline {
+                    return Err(AppError::ServiceUnavailable(
+                        "IMAP message fetch session exceeded overall deadline.".into(),
+                    ));
+                }
+                let seq_set = format_uid_seq_set(chunk);
+                let wanted: HashSet<u32> = chunk.iter().copied().collect();
+                let max_responses = chunk.len().saturating_mul(2).saturating_add(16);
 
-            let mut seen_bodies = HashSet::with_capacity(chunk.len());
-            for f in body_fetches {
-                let Some(uid) = f.uid else { continue };
-                if !wanted.contains(&uid) || !seen_bodies.insert(uid) {
-                    continue;
-                }
-                let Some(body) = f.body() else { continue };
-                if body.len() > max_message_bytes {
-                    logout_best_effort(&mut session).await;
-                    return Err(AppError::PayloadTooLarge(format!(
-                        "Email UID {uid} ({} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes).",
-                        body.len()
-                    )));
-                }
-                if enforce_batch_budget {
-                    total_bytes = total_bytes.saturating_add(body.len());
-                    if total_bytes > MAX_FOLDER_PASS_BYTES {
-                        logout_best_effort(&mut session).await;
+                // 1. Check RFC822.SIZE before buffering message bodies.
+                let size_fetches = uid_fetch_bounded_app(
+                    session,
+                    &seq_set,
+                    "(UID RFC822.SIZE)",
+                    chunk.len(),
+                    max_responses,
+                    "IMAP size check",
+                    session_deadline,
+                )
+                .await?;
+
+                let mut seen_sizes = HashSet::with_capacity(chunk.len());
+                for f in size_fetches {
+                    let Some(uid) = f.uid else { continue };
+                    let Some(size) = f.size else { continue };
+                    if !wanted.contains(&uid) || !seen_sizes.insert(uid) {
+                        continue;
+                    }
+                    if (size as usize) > max_message_bytes {
+                        logout_best_effort(session).await;
                         return Err(AppError::PayloadTooLarge(format!(
-                            "Combined email thread size exceeds maximum allowed budget ({MAX_FOLDER_PASS_BYTES} bytes)."
+                            "Email UID {uid} ({size} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes)."
                         )));
                     }
                 }
-                let raw = body.to_vec();
-                let size_bytes = raw.len();
-                results.push(FetchedSingleMessage {
-                    folder: folder.clone(),
-                    uid,
-                    uidvalidity: actual_uidvalidity,
-                    size_bytes,
-                    raw_rfc822: raw,
-                });
-            }
-            for &uid in chunk {
-                if !seen_bodies.contains(&uid) {
-                    logout_best_effort(&mut session).await;
-                    return Err(AppError::NotFound(format!(
-                        "Email UID {uid} body was not returned by IMAP server."
-                    )));
+                for &uid in chunk {
+                    if !seen_sizes.contains(&uid) {
+                        logout_best_effort(session).await;
+                        return Err(AppError::NotFound(format!(
+                            "Email UID {uid} was not found in folder {folder:?}."
+                        )));
+                    }
+                }
+
+                // 2. Fetch full RFC 5322 bytes with BODY.PEEK[] (non-mutating).
+                let body_fetches = uid_fetch_bounded_app(
+                    session,
+                    &seq_set,
+                    "(UID BODY.PEEK[])",
+                    chunk.len(),
+                    max_responses,
+                    "IMAP message fetch",
+                    session_deadline,
+                )
+                .await?;
+
+                let mut seen_bodies = HashSet::with_capacity(chunk.len());
+                for f in body_fetches {
+                    let Some(uid) = f.uid else { continue };
+                    if !wanted.contains(&uid) || !seen_bodies.insert(uid) {
+                        continue;
+                    }
+                    let Some(body) = f.body() else { continue };
+                    if body.len() > max_message_bytes {
+                        logout_best_effort(session).await;
+                        return Err(AppError::PayloadTooLarge(format!(
+                            "Email UID {uid} ({} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes).",
+                            body.len()
+                        )));
+                    }
+                    if enforce_batch_budget {
+                        total_bytes = total_bytes.saturating_add(body.len());
+                        if total_bytes > MAX_FOLDER_PASS_BYTES {
+                            logout_best_effort(session).await;
+                            return Err(AppError::PayloadTooLarge(format!(
+                                "Combined email thread size exceeds maximum allowed budget ({MAX_FOLDER_PASS_BYTES} bytes)."
+                            )));
+                        }
+                    }
+                    let raw = body.to_vec();
+                    let size_bytes = raw.len();
+                    results.push(FetchedSingleMessage {
+                        folder: folder.clone(),
+                        uid,
+                        uidvalidity: actual_uidvalidity,
+                        size_bytes,
+                        raw_rfc822: raw,
+                    });
+                }
+                for &uid in chunk {
+                    if !seen_bodies.contains(&uid) {
+                        logout_best_effort(session).await;
+                        return Err(AppError::NotFound(format!(
+                            "Email UID {uid} body was not returned by IMAP server."
+                        )));
+                    }
                 }
             }
         }
-    }
 
-    logout_best_effort(&mut session).await;
-    Ok(results)
+        logout_best_effort(session).await;
+        Ok(results)
+    })
+    .await
+    .map_err(|_| {
+        AppError::ServiceUnavailable("IMAP message fetch session exceeded overall deadline.".into())
+    })?
 }
 
 /// Validate and normalize an IMAP folder name (defaults empty to `"INBOX"`, canonicalizes
@@ -1574,6 +1707,221 @@ mod tests {
             anyhow::bail!("expected error on zero expected UIDVALIDITY");
         };
         assert!(matches!(zero_expected, AppError::BadRequest(_)));
+        Ok(())
+    }
+
+    async fn spawn_mock_imap_session(
+        uid_count: u32,
+        per_fetch_delay: Duration,
+    ) -> anyhow::Result<(
+        async_imap::Session<BoundedStream<tokio::io::DuplexStream>>,
+        tokio::task::JoinHandle<()>,
+    )> {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+        let server_task = tokio::spawn(async move {
+            let (read_half, mut write_half) = tokio::io::split(server_io);
+            let mut reader = BufReader::new(read_half);
+            let body_bytes = b"Subject: Hi\r\n\r\nHello world\r\n";
+
+            if write_half
+                .write_all(b"* OK Mock tarpit IMAP ready\r\n")
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let _ = write_half.flush().await;
+
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let Ok(n) = reader.read_line(&mut line).await else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                let Some((tag, rest)) = trimmed.split_once(' ') else {
+                    break;
+                };
+                let upper = rest.to_ascii_uppercase();
+                if upper.starts_with("LOGIN ") {
+                    let resp = format!("{tag} OK LOGIN completed\r\n");
+                    if write_half.write_all(resp.as_bytes()).await.is_err() {
+                        break;
+                    }
+                } else if upper.starts_with("EXAMINE ") {
+                    let resp = format!(
+                        "* {uid_count} EXISTS\r\n* OK [UIDVALIDITY 42] ok\r\n{tag} OK [READ-ONLY] EXAMINE completed\r\n"
+                    );
+                    if write_half.write_all(resp.as_bytes()).await.is_err() {
+                        break;
+                    }
+                } else if upper.starts_with("UID SEARCH ") {
+                    let uids_str = (1..=uid_count)
+                        .map(|u| u.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let resp = format!("* SEARCH {uids_str}\r\n{tag} OK UID SEARCH completed\r\n");
+                    if write_half.write_all(resp.as_bytes()).await.is_err() {
+                        break;
+                    }
+                } else if upper.starts_with("UID FETCH ") {
+                    if !per_fetch_delay.is_zero() {
+                        tokio::time::sleep(per_fetch_delay).await;
+                    }
+                    let after_fetch = &rest["UID FETCH ".len()..];
+                    let Some((seq_set, query)) = after_fetch.split_once(' ') else {
+                        break;
+                    };
+                    let mut out = Vec::new();
+                    let is_size = query.to_ascii_uppercase().contains("RFC822.SIZE");
+                    for raw_uid in seq_set.split(',') {
+                        let Ok(uid) = raw_uid.trim().parse::<u32>() else {
+                            continue;
+                        };
+                        if is_size {
+                            out.extend_from_slice(
+                                format!(
+                                    "* {uid} FETCH (UID {uid} RFC822.SIZE {})\r\n",
+                                    body_bytes.len()
+                                )
+                                .as_bytes(),
+                            );
+                        } else {
+                            out.extend_from_slice(
+                                format!(
+                                    "* {uid} FETCH (UID {uid} BODY[] {{{}}}\r\n",
+                                    body_bytes.len()
+                                )
+                                .as_bytes(),
+                            );
+                            out.extend_from_slice(body_bytes);
+                            out.extend_from_slice(b")\r\n");
+                        }
+                    }
+                    out.extend_from_slice(format!("{tag} OK UID FETCH completed\r\n").as_bytes());
+                    if write_half.write_all(&out).await.is_err() {
+                        break;
+                    }
+                } else if upper.starts_with("LOGOUT") {
+                    let resp = format!("* BYE\r\n{tag} OK LOGOUT completed\r\n");
+                    let _ = write_half.write_all(resp.as_bytes()).await;
+                    let _ = write_half.flush().await;
+                    break;
+                } else {
+                    let resp = format!("{tag} BAD unsupported command\r\n");
+                    if write_half.write_all(resp.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = write_half.flush().await;
+            }
+        });
+
+        let mut client =
+            async_imap::Client::new(BoundedStream::new(client_io, MAX_IMAP_SESSION_READ_BYTES));
+        let greeting = client
+            .read_response()
+            .await
+            .context("mock IMAP greeting failed")?;
+        check_imap_greeting(greeting.as_ref().map(|r| r.parsed()), "mock IMAP greeting")?;
+        let session = client
+            .login("alice", "secret")
+            .await
+            .map_err(|(e, _)| anyhow!("mock IMAP login failed: {e}"))?;
+        Ok((session, server_task))
+    }
+
+    #[tokio::test]
+    async fn imap_session_deadline_bounds_tarpit_multi_batch_fetches() -> anyhow::Result<()> {
+        let cfg = ImapSourceConfig {
+            host: "imap.example.com".to_string(),
+            port: 993,
+            tls_mode: ImapTlsMode::Implicit,
+            folders: vec!["INBOX".to_string()],
+            default_tags: vec!["email".to_string()],
+            sender_rules: Vec::new(),
+            only_matching_rules: false,
+            save_attachments: false,
+            max_initial_messages: 25,
+            poll_interval_secs: 900,
+            sync_mode: crate::store::SyncMode::Auto,
+        };
+
+        // 1. fetch_folder_on_session: 25 UIDs (3 batches = 6 fetches x 60ms = 360ms) with a 150ms
+        // session deadline must abort cleanly at the session deadline even though each fetch is
+        // far below IMAP_OP_TIMEOUT (45s).
+        let (mut session, server_task) =
+            spawn_mock_imap_session(25, Duration::from_millis(60)).await?;
+        let started = TokioInstant::now();
+        let deadline = started + Duration::from_millis(150);
+        let Err(err) =
+            fetch_folder_on_session(&mut session, &cfg, "INBOX", None, 1024 * 1024, deadline).await
+        else {
+            anyhow::bail!("tarpitting fetch_folder_on_session must fail on session deadline");
+        };
+        assert!(
+            err.to_string().contains("deadline"),
+            "expected deadline error, got: {err:#}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "fetch_folder_on_session took too long: {:?}",
+            started.elapsed()
+        );
+        server_task.abort();
+
+        // 2. fetch_messages_by_uid_on_session: same tarpit across 25 UIDs must return
+        // ServiceUnavailable when the session deadline expires.
+        let (mut session2, server_task2) =
+            spawn_mock_imap_session(25, Duration::from_millis(60)).await?;
+        let started2 = TokioInstant::now();
+        let deadline2 = started2 + Duration::from_millis(150);
+        let groups = vec![("INBOX".to_string(), 42u32, (1u32..=25).collect::<Vec<_>>())];
+        let Err(err2) = fetch_messages_by_uid_on_session(
+            &mut session2,
+            groups,
+            1024 * 1024,
+            true,
+            25,
+            deadline2,
+        )
+        .await
+        else {
+            anyhow::bail!(
+                "tarpitting fetch_messages_by_uid_on_session must fail on session deadline"
+            );
+        };
+        assert!(
+            matches!(err2, AppError::ServiceUnavailable(ref msg) if msg.contains("deadline")),
+            "expected ServiceUnavailable deadline error, got: {err2:?}"
+        );
+        assert!(
+            started2.elapsed() < Duration::from_secs(2),
+            "fetch_messages_by_uid_on_session took too long: {:?}",
+            started2.elapsed()
+        );
+        server_task2.abort();
+
+        // 3. Fast server within the session deadline succeeds and returns all 12 messages.
+        let (mut session3, server_task3) = spawn_mock_imap_session(12, Duration::ZERO).await?;
+        let ok_res = fetch_folder_on_session(
+            &mut session3,
+            &cfg,
+            "INBOX",
+            None,
+            1024 * 1024,
+            TokioInstant::now() + Duration::from_secs(5),
+        )
+        .await?;
+        assert_eq!(ok_res.uidvalidity, 42);
+        assert_eq!(ok_res.messages.len(), 12);
+        assert_eq!(ok_res.highest_seen_uid, 12);
+        server_task3.abort();
         Ok(())
     }
 }

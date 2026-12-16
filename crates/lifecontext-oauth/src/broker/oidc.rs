@@ -24,7 +24,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
@@ -82,7 +82,9 @@ pub struct OidcProviderRuntime {
     pub config: OidcProviderConfig,
     pub client_secret: Option<SecretString>,
     pub discovery: RwLock<DiscoveryCache>,
+    pub discovery_refresh_lock: Mutex<()>,
     pub jwks: RwLock<JwksCache>,
+    pub jwks_refresh_lock: Mutex<()>,
 }
 
 pub enum AccessTokenVerifyError {
@@ -607,36 +609,43 @@ pub async fn discover_oidc_provider(
     state: &OAuthState,
     provider: &OidcProviderRuntime,
 ) -> Result<OidcDiscoveryDoc> {
-    let cached_doc = {
+    {
         let cache = provider.discovery.read().await;
         if let (Some(doc), Some(fetched_at)) = (&cache.doc, cache.fetched_at)
             && fetched_at.elapsed() < DISCOVERY_CACHE_TTL
         {
-            Some(doc.clone())
-        } else {
-            None
+            return Ok(doc.clone());
         }
-    };
-    if let Some(doc) = cached_doc {
-        return Ok(doc);
     }
 
-    let mut cache = provider.discovery.write().await;
-    if let (Some(doc), Some(fetched_at)) = (&cache.doc, cache.fetched_at)
-        && fetched_at.elapsed() < DISCOVERY_CACHE_TTL
+    let _refresh_guard = provider.discovery_refresh_lock.lock().await;
     {
-        return Ok(doc.clone());
+        let cache = provider.discovery.read().await;
+        if let (Some(doc), Some(fetched_at)) = (&cache.doc, cache.fetched_at)
+            && fetched_at.elapsed() < DISCOVERY_CACHE_TTL
+        {
+            return Ok(doc.clone());
+        }
+        if let Some(last_attempt) = cache.last_refresh_attempt
+            && last_attempt.elapsed() < DISCOVERY_REFRESH_COOLDOWN
+        {
+            // Bound retries from public metadata requests even on a cold cache.
+            return cache.doc.clone().context("OIDC discovery retry pending");
+        }
     }
-    if let Some(last_attempt) = cache.last_refresh_attempt
-        && last_attempt.elapsed() < DISCOVERY_REFRESH_COOLDOWN
+
+    // Record cooldown timestamp without holding the RwLock write guard across network I/O.
     {
-        // Bound retries from public metadata requests even on a cold cache.
-        return cache.doc.clone().context("OIDC discovery retry pending");
+        let mut cache = provider.discovery.write().await;
+        cache.last_refresh_attempt = Some(Instant::now());
     }
-    cache.last_refresh_attempt = Some(Instant::now());
+
     let fetched = fetch_oidc_discovery(&state.http_client, &provider.config).await?;
-    cache.doc = Some(fetched.clone());
-    cache.fetched_at = Some(Instant::now());
+    {
+        let mut cache = provider.discovery.write().await;
+        cache.doc = Some(fetched.clone());
+        cache.fetched_at = Some(Instant::now());
+    }
     Ok(fetched)
 }
 
@@ -657,21 +666,29 @@ pub async fn get_oidc_decoding_key(
         }
     }
 
-    let mut cache = provider.jwks.write().await;
-    if let (Some(jwks), Some(fetched_at)) = (&cache.jwks, cache.fetched_at)
-        && fetched_at.elapsed() < JWKS_CACHE_TTL
+    let _refresh_guard = provider.jwks_refresh_lock.lock().await;
     {
-        if let Some(res) = find_matching_jwk_for_algorithm(jwks, kid, header_alg) {
-            return res;
-        }
-        if let Some(last_attempt) = cache.last_refresh_attempt
-            && last_attempt.elapsed() < JWKS_REFRESH_COOLDOWN
+        let cache = provider.jwks.read().await;
+        if let (Some(jwks), Some(fetched_at)) = (&cache.jwks, cache.fetched_at)
+            && fetched_at.elapsed() < JWKS_CACHE_TTL
         {
-            return Err(anyhow!("unknown OIDC JWK kid (refresh on cooldown)"));
+            if let Some(res) = find_matching_jwk_for_algorithm(jwks, kid, header_alg) {
+                return res;
+            }
+            if let Some(last_attempt) = cache.last_refresh_attempt
+                && last_attempt.elapsed() < JWKS_REFRESH_COOLDOWN
+            {
+                return Err(anyhow!("unknown OIDC JWK kid (refresh on cooldown)"));
+            }
         }
     }
 
-    cache.last_refresh_attempt = Some(Instant::now());
+    // Record cooldown timestamp without holding the RwLock write guard across network I/O.
+    {
+        let mut cache = provider.jwks.write().await;
+        cache.last_refresh_attempt = Some(Instant::now());
+    }
+
     let resp = build_oidc_request(
         &state.http_client,
         &provider.config,
@@ -683,12 +700,14 @@ pub async fn get_oidc_decoding_key(
     .context("failed to fetch OIDC JWKS")?;
 
     let jwks: JwkSet = read_bounded_json(resp, "OIDC JWKS").await?;
-    let decoding_key = find_matching_jwk_for_algorithm(&jwks, kid, header_alg)
-        .ok_or_else(|| anyhow!("kid not found in refreshed OIDC JWKS"))??;
+    let lookup = find_matching_jwk_for_algorithm(&jwks, kid, header_alg);
+    {
+        let mut cache = provider.jwks.write().await;
+        cache.jwks = Some(jwks);
+        cache.fetched_at = Some(Instant::now());
+    }
 
-    cache.jwks = Some(jwks);
-    cache.fetched_at = Some(Instant::now());
-    Ok(decoding_key)
+    lookup.ok_or_else(|| anyhow!("kid not found in refreshed OIDC JWKS"))?
 }
 
 pub async fn verify_oidc_id_token(

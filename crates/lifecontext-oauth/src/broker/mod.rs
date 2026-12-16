@@ -12,7 +12,7 @@ use lifecontext_core::config::Config;
 use lifecontext_core::db::DbPools;
 #[cfg(test)]
 use lifecontext_core::db::UserIdentity;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 pub use self::handlers::{bearer_auth_middleware, invite_router, router, www_authenticate_header};
 use self::oidc::{DiscoveryCache, JwksCache, OidcProviderRuntime};
@@ -69,7 +69,9 @@ impl OAuthState {
                 config: provider_cfg.clone(),
                 client_secret,
                 discovery: RwLock::new(DiscoveryCache::default()),
+                discovery_refresh_lock: Mutex::new(()),
                 jwks: RwLock::new(JwksCache::default()),
+                jwks_refresh_lock: Mutex::new(()),
             });
             providers_by_id.insert(id_key, Arc::clone(&runtime));
             providers.push(runtime);
@@ -111,6 +113,14 @@ impl OAuthState {
         F: FnOnce(&mut TestAuthStore),
     {
         self.repo.mutate_test_store(f).await;
+    }
+
+    #[cfg(test)]
+    pub async fn clear_oidc_refresh_cooldowns_for_test(&self) {
+        for provider in &self.providers {
+            provider.discovery.write().await.last_refresh_attempt = None;
+            provider.jwks.write().await.last_refresh_attempt = None;
+        }
     }
 
     pub fn config(&self) -> &Config {

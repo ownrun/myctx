@@ -113,7 +113,9 @@ impl StoreLockGuard {
 
 /// Acquire a shared or exclusive flock on `<root>/.maintenance.lock` via bounded async retry
 /// over `std::fs::File::try_lock_shared()` / `try_lock()`, opening a fresh independent file
-/// descriptor per acquisition. Never calls blocking `File::lock()` inside `spawn_blocking`.
+/// descriptor per acquisition. Offloads synchronous open and `flock(LOCK_NB)` syscalls to
+/// `tokio::task::spawn_blocking` so degraded storage never stalls Tokio worker threads, and
+/// never calls blocking `File::lock()` inside `spawn_blocking`.
 #[cfg(unix)]
 pub async fn acquire_store_lock(
     root: &SafeDir,
@@ -122,30 +124,42 @@ pub async fn acquire_store_lock(
     timeout: Duration,
     create_if_missing: bool,
 ) -> Result<StoreLockGuard, BlobError> {
-    let file = if create_if_missing {
-        root.open_or_create_lock_file_0600(MAINTENANCE_LOCK_FILE)
-    } else {
-        root.open_existing_lock_file(MAINTENANCE_LOCK_FILE, mode == StoreLockMode::Exclusive)
-    }
+    let started = Instant::now();
+    let root_for_open = root.clone();
+    let (file, mut attempt) = tokio::task::spawn_blocking(move || {
+        let file = if create_if_missing {
+            root_for_open.open_or_create_lock_file_0600(MAINTENANCE_LOCK_FILE)
+        } else {
+            root_for_open
+                .open_existing_lock_file(MAINTENANCE_LOCK_FILE, mode == StoreLockMode::Exclusive)
+        }?;
+        let file = Arc::new(file);
+        let attempt = match mode {
+            StoreLockMode::Shared => file.try_lock_shared(),
+            StoreLockMode::Exclusive => file.try_lock(),
+        };
+        Ok::<_, anyhow::Error>((file, attempt))
+    })
+    .await
+    .map_err(|e| {
+        BlobError::Internal(anyhow::anyhow!(
+            "blocking open/flock task failed for {MAINTENANCE_LOCK_FILE} in store {store_name:?}: {e}"
+        ))
+    })?
     .map_err(|e| {
         BlobError::Internal(anyhow::anyhow!(
             "failed opening {MAINTENANCE_LOCK_FILE} for store {store_name:?}: {e}"
         ))
     })?;
 
-    let started = Instant::now();
     let mut backoff = Duration::from_millis(5);
     let max_backoff = Duration::from_millis(50);
 
     loop {
-        let attempt = match mode {
-            StoreLockMode::Shared => file.try_lock_shared(),
-            StoreLockMode::Exclusive => file.try_lock(),
-        };
         match attempt {
             Ok(()) => {
                 return Ok(StoreLockGuard {
-                    file: Arc::new(file),
+                    file,
                     store_name: store_name.clone(),
                     mode,
                 });
@@ -173,6 +187,18 @@ pub async fn acquire_store_lock(
                 )));
             }
         }
+
+        let file_for_try = Arc::clone(&file);
+        attempt = tokio::task::spawn_blocking(move || match mode {
+            StoreLockMode::Shared => file_for_try.try_lock_shared(),
+            StoreLockMode::Exclusive => file_for_try.try_lock(),
+        })
+        .await
+        .map_err(|e| {
+            BlobError::Internal(anyhow::anyhow!(
+                "blocking flock task failed on {MAINTENANCE_LOCK_FILE} for store {store_name:?}: {e}"
+            ))
+        })?;
     }
 }
 

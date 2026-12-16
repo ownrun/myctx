@@ -181,8 +181,8 @@ pub async fn run_gc_blobs(config: &Config, db_url: &str) -> Result<GcStats> {
 
 enum PreparedGcAdmin {
     LocalCas(LocalFsBlobStore),
-    LocalEncrypted(LocalEncryptedAdminStore),
-    S3Encrypted(S3AdminStore),
+    LocalEncrypted(Box<LocalEncryptedAdminStore>),
+    S3Encrypted(Box<S3AdminStore>),
 }
 
 impl PreparedGcAdmin {
@@ -197,8 +197,8 @@ impl PreparedGcAdmin {
     fn as_admin(&self) -> &dyn BlobStoreAdmin {
         match self {
             Self::LocalCas(s) => s,
-            Self::LocalEncrypted(s) => s,
-            Self::S3Encrypted(s) => s,
+            Self::LocalEncrypted(s) => s.as_ref(),
+            Self::S3Encrypted(s) => s.as_ref(),
         }
     }
 }
@@ -292,7 +292,10 @@ pub async fn run_gc_blobs_with_options(
                                 "gc-blobs failed opening local encrypted admin handle for {store_name:?}"
                             )
                         })?;
-                prepared.push((store_name.clone(), PreparedGcAdmin::LocalEncrypted(admin)));
+                prepared.push((
+                    store_name.clone(),
+                    PreparedGcAdmin::LocalEncrypted(Box::new(admin)),
+                ));
             }
             StoreConfig::S3Encrypted(s3_cfg) => {
                 let creds = config.secrets.s3_credentials(store_name).with_context(|| {
@@ -303,7 +306,10 @@ pub async fn run_gc_blobs_with_options(
                     .with_context(|| {
                         format!("gc-blobs failed initializing S3 admin handle for {store_name:?}")
                     })?;
-                prepared.push((store_name.clone(), PreparedGcAdmin::S3Encrypted(admin)));
+                prepared.push((
+                    store_name.clone(),
+                    PreparedGcAdmin::S3Encrypted(Box::new(admin)),
+                ));
             }
         }
     }
