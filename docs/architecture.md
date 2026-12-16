@@ -37,6 +37,8 @@ Creating a record in a circle automatically shares it with that circle for writi
 
 ### Household records and direct shares
 
+[See which documents each family member can open](assets/family.svg).
+
 1. In **Settings > Circles**, one parent creates the Household circle. Make both parents circle owners and enable **Joint ownership** before adding the home insurance record.
 2. Create a record in Household for each policy term. Put the effective dates and insurer in the note so they are searchable. Attach the policy PDF. Check **People with access** for both owners. Both also need [vault access](#vault-access-and-attachments) to open the PDF.
 3. When the policy renews, open the new record and choose **Links > Link document**. Select **supersedes** and choose the old policy. A correction to a date is an edit to one record. A replacement policy is a different document with its own dates, permissions, and history.
@@ -57,6 +59,8 @@ flowchart TB
 The circle path assumes James has permission to write in Household. He doesn't need that permission to share directly. A child granting an adult access to one record keeps the rest of their personal space private.
 
 ### Project records and ticket links
+
+[Follow the decision to keep both CSV columns](assets/project.svg).
 
 Harvey creates a Billing circle and gives Gilbert write access. He creates the CSV export project and the EXP-42 and EXP-57 ticket notes in that circle. Each ticket note includes the tracker URL and enough context to understand the decision later. From each ticket, he opens **Links > Link document**, chooses **part of**, and selects the CSV export project.
 

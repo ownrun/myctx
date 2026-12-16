@@ -70,6 +70,8 @@ Check that the note appears in your personal space in the web console.
 
 Check that the assistant searched lifecontext and cited the right note. Try the Russian alias in the console, then archive the test note. See [how aliases are saved](operations.md#add-multilingual-search-terms) and [when queries leave the server](operations.md#optional-semantic-search).
 
+![Professor Fortran switches assistants again. His receipts and drafts stay in the same folder.](assets/models.svg)
+
 ## Work with an attachment
 
 With `vault:read`, ask the assistant to use `search_files` even if you only know the filename. Try this with a [fictional attachment](../examples/demo/README.md#try-a-shared-pdf) saved on your own installation.

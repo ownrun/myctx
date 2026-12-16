@@ -30,6 +30,8 @@ Sign in as **Mom** in another window. In **Files**, filter by **Text** and searc
 
 ## Move one document from a drive
 
+You can use lifecontext in place of Google Drive, Microsoft OneDrive, Dropbox or Box to store, search and share documents. Keep your drive for desktop sync, mounted folders or live editing. Folders, permissions, shared links and file versions do not migrate automatically.
+
 On a [persistent installation](../../docs/setup.md), download a copy from your drive or export a cloud document as a PDF. Use the private upload above. Choose a filename suitable for a document title. Check **Access** before sharing. Follow the [household example](../../docs/architecture.md#household-records-and-direct-shares) for joint ownership and renewals.
 
 Verify the download from a recipient's account and check that an unrelated account cannot open it. Keep the source copy until you have tested a [backup and restore](../../docs/operations.md#back-up-the-instance). Record history tracks edits to the note. Keep any file versions you need separately.
