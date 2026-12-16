@@ -58,19 +58,9 @@ The username and circles should match the web console. If the account is wrong, 
 
 ## 4. Try it in two chats
 
-**Chat 1.** Check that the client has `context:write` as well as `context:read`. Save a fictional note.
+Follow the [two-chat example](../README.md#try-it-in-two-chats). The first client needs `context:read` and `context:write`. For a second assistant, repeat steps 2 and 3 with the same account. Reading the note only requires `context:read`.
 
-> Save a private note in my personal space in lifecontext. Title it "Kitchen filter test". The kitchen sink uses a Blue Creek BC-42 cartridge. Include the Russian word фильтр as a search alias and keep the title and body in English.
-
-Check that the note appears in your personal space in the web console.
-
-**Chat 2.** Start a fresh chat. To try a different assistant, repeat steps 2 and 3 in the second client with the same lifecontext account. Then ask without pasting the first conversation.
-
-> Search lifecontext for my kitchen filter. Which cartridge do I need? Name the source note.
-
-Check that the assistant searched lifecontext and cited the right note. Try the Russian alias in the console, then archive the test note. See [how aliases are saved](operations.md#add-multilingual-search-terms) and [when queries leave the server](operations.md#optional-semantic-search).
-
-![Professor Fortran switches assistants again. His receipts and drafts stay in the same folder.](assets/models.svg)
+Check the saved note in the web console and verify that the second assistant searched lifecontext and cited it. Archive the test note when done. See [how aliases are saved](operations.md#add-multilingual-search-terms) and [when queries leave the server](operations.md#optional-semantic-search).
 
 ## Work with an attachment
 
