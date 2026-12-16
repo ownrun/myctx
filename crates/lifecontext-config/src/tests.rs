@@ -1,0 +1,2426 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use lifecontext_types::blob::{LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES};
+use lifecontext_types::validated::{AuthScope, BlobId, StoreId, StoreName};
+use rstest::rstest;
+use secrecy::{ExposeSecret, SecretString};
+
+use super::*;
+use crate::files::local_paths_overlap_with_case;
+use crate::secrets::{load_runtime_secrets_with, resolve_all_store_secrets};
+
+fn minimal_secrets() -> RuntimeSecrets {
+    RuntimeSecrets {
+        db_url: SecretString::from(
+            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
+        ),
+        oidc_client_secrets: HashMap::new(),
+        oidc_client_secret_paths: HashMap::new(),
+        introspection_client_secret: None,
+        introspection_client_secret_path: None,
+        sources_key: None,
+        sources_key_path: None,
+        store_secrets: HashMap::new(),
+    }
+}
+
+#[test]
+fn single_provider_shorthand_and_defaults_parse() -> Result<()> {
+    let toml = r#"
+[server]
+public_base_url = "https://ctx.example.com/"
+
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://auth.example.com/auth/v1/"
+client_id = "lifecontext-console"
+scopes = ["openid", "profile", "email", "groups"]
+registration = "group"
+allowed_groups = ["lifecontext"]
+"#;
+    let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
+    assert_eq!(cfg.server.public_base_url, "https://ctx.example.com");
+    assert!(!cfg.server.allow_secrets);
+    assert_eq!(
+        cfg.server.canonical_allowed_origins().len(),
+        DEFAULT_ALLOWED_ORIGINS.len()
+    );
+    assert_eq!(cfg.auth.providers.len(), 1);
+    assert_eq!(cfg.auth.providers[0].id_str(), "rauthy");
+    assert_eq!(
+        cfg.auth.providers[0].issuer_trimmed(),
+        "https://auth.example.com/auth/v1"
+    );
+    assert_eq!(cfg.auth.providers[0].client_auth, ClientAuthMethod::None);
+    assert_eq!(
+        cfg.auth.providers[0].registration,
+        ProviderRegistrationMode::Group
+    );
+    assert_eq!(cfg.auth.providers[0].groups_claim, "groups");
+    assert_eq!(cfg.auth.external_as.provider_id.as_str(), "rauthy");
+    assert_eq!(
+        cfg.auth.external_as.issuer,
+        "https://auth.example.com/auth/v1"
+    );
+    assert_eq!(
+        cfg.auth.external_as.scopes_supported,
+        vec!["context:read", "context:write"]
+    );
+    assert_eq!(cfg.auth.external_as.required_scopes, vec!["context:read"]);
+    assert_eq!(cfg.auth.sessions.idle_ttl_secs, 604_800);
+    assert_eq!(cfg.auth.sessions.absolute_ttl_secs, 2_592_000);
+    assert_eq!(cfg.auth.sessions.eligibility_recheck_ttl_secs, 86_400);
+    assert_eq!(cfg.auth.sessions.fresh_auth_ttl_secs, 600);
+    Ok(())
+}
+
+#[test]
+fn server_origins_none_and_additional_work() -> Result<()> {
+    let toml = r#"
+[server]
+public_base_url = "http://localhost:8090"
+allow_secrets = true
+
+[server.origins]
+base = "none"
+additional = ["https://app.example.com/", "https://app.example.com:443"]
+
+[auth.provider]
+issuer = "http://localhost:8085/auth/v1"
+client_id = "lifecontext-console"
+internal_url = "http://rauthy:8085"
+forward_public_host = true
+"#;
+    let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
+    assert!(cfg.server.allow_secrets);
+    assert_eq!(
+        cfg.server.canonical_allowed_origins(),
+        &["https://app.example.com".to_string()]
+    );
+    assert_eq!(
+        cfg.server.rmcp_allowed_origins()?,
+        vec!["https://app.example.com:443".to_string()]
+    );
+    assert_eq!(cfg.auth.providers[0].id_str(), DEFAULT_OIDC_PROVIDER_ID);
+    assert_eq!(
+        cfg.auth.providers[0].internal_url.as_deref(),
+        Some("http://rauthy:8085")
+    );
+    assert!(cfg.auth.providers[0].forward_public_host);
+    Ok(())
+}
+
+#[test]
+fn rejects_all_removed_legacy_fields() {
+    let legacy_cases = [
+        // [admin] removed
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+[admin]
+web_ui_enabled = false
+"#,
+        // server.state_dir removed
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+state_dir = "/tmp/lc"
+[auth.provider]
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+"#,
+        // [auth.oidc] removed
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.oidc]
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+"#,
+        // rauthy_* removed
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth]
+rauthy_public_issuer = "https://auth.example.com/auth/v1"
+"#,
+        // dcr_enabled removed
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth]
+dcr_enabled = true
+[auth.provider]
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+"#,
+        // sources.session_ttl_secs removed
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+[sources]
+session_ttl_secs = 3600
+"#,
+        // auto_provision removed
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+auto_provision = true
+"#,
+        // both [auth.provider] and [[auth.providers]]
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+[[auth.providers]]
+id = "other"
+issuer = "https://other.example.com"
+client_id = "lc"
+"#,
+    ];
+
+    for (idx, toml) in legacy_cases.iter().enumerate() {
+        assert!(
+            Config::from_toml_and_secrets(toml, minimal_secrets()).is_err(),
+            "legacy case #{idx} should have been rejected"
+        );
+    }
+}
+
+#[test]
+fn client_auth_and_introspection_secret_rules_fail_closed() -> Result<()> {
+    // client_auth = "none" with client_secret_env -> error
+    let none_with_env = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+client_auth = "none"
+client_secret_env = "LIFECONTEXT_RAUTHY_SECRET"
+"#;
+    assert!(Config::from_toml_and_secrets(none_with_env, minimal_secrets()).is_err());
+
+    // client_auth = "client_secret_basic" without client_secret_env -> error
+    let basic_no_env = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+client_auth = "client_secret_basic"
+"#;
+    assert!(Config::from_toml_and_secrets(basic_no_env, minimal_secrets()).is_err());
+
+    // client_auth = "client_secret_basic" with client_secret_env loads secret or fails closed
+    let basic_ok = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+client_auth = "client_secret_basic"
+client_secret_env = "LIFECONTEXT_RAUTHY_SECRET"
+"#;
+    let cfg = Config::from_toml_and_secrets(basic_ok, minimal_secrets())?;
+    // Missing secret must fail in load_for_auth_with AND verify_runtime_prereqs.
+    assert!(
+        load_runtime_secrets_with(
+            &cfg.auth,
+            &[],
+            &[],
+            |k| (k == "LIFECONTEXT_DB_URL")
+                .then(|| "postgres://lifecontext_mcp:pw@127.0.0.1/context".to_string()),
+            |_| Err(io::Error::new(io::ErrorKind::NotFound, "missing")),
+        )
+        .is_err()
+    );
+    assert!(cfg.verify_runtime_prereqs().is_err());
+
+    let loaded = load_runtime_secrets_with(
+        &cfg.auth,
+        &[],
+        &[],
+        |k| match k {
+            "LIFECONTEXT_DB_URL" => {
+                Some("postgres://lifecontext_mcp:pw@127.0.0.1/context".to_string())
+            }
+            "LIFECONTEXT_RAUTHY_SECRET" => Some("super-secret".to_string()),
+            _ => None,
+        },
+        |_| Err(io::Error::new(io::ErrorKind::NotFound, "missing")),
+    )?;
+    assert_eq!(
+        loaded
+            .oidc_client_secret("rauthy")
+            .map(ExposeSecret::expose_secret),
+        Some("super-secret")
+    );
+
+    // introspect = true requires client_id & client_secret_env
+    let introspect_bad = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+[auth.external_as]
+provider = "rauthy"
+introspect = true
+"#;
+    assert!(Config::from_toml_and_secrets(introspect_bad, minimal_secrets()).is_err());
+
+    let introspect_ok = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc"
+[auth.external_as]
+provider = "rauthy"
+introspect = true
+introspection_url = "https://auth.example.com/auth/v1/oidc/introspect"
+introspection_client_id = "lc-rs"
+introspection_client_secret_env = "LIFECONTEXT_INTROSPECT_SECRET"
+"#;
+    let cfg_i = Config::from_toml_and_secrets(introspect_ok, minimal_secrets())?;
+    assert!(cfg_i.auth.external_as.introspect);
+    assert!(cfg_i.verify_runtime_prereqs().is_err());
+    Ok(())
+}
+
+#[test]
+fn registration_external_as_scopes_and_sessions_fail_closed() -> Result<()> {
+    let make = |issuer: &str, provider_extra: &str, extra: &str| -> String {
+        format!(
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.provider]
+id = "idp"
+issuer = "{issuer}"
+client_id = "lc"
+{provider_extra}
+
+{extra}
+"#
+        )
+    };
+
+    // registration = "group" requires non-empty allowed_groups.
+    assert!(
+        Config::from_toml_and_secrets(
+            &make(
+                "https://auth.example.com/auth/v1",
+                r#"registration = "group""#,
+                ""
+            ),
+            minimal_secrets()
+        )
+        .is_err()
+    );
+
+    // registration = "anyone" rejects all well-known public consumer issuers.
+    for bad_issuer in [
+        "https://accounts.google.com",
+        "https://appleid.apple.com",
+        "https://github.com",
+        "https://login.microsoftonline.com/common",
+        "https://login.microsoftonline.com/consumers/v2.0",
+        "https://login.microsoftonline.com/organizations/v2.0",
+    ] {
+        assert!(
+            Config::from_toml_and_secrets(
+                &make(bad_issuer, r#"registration = "anyone""#, ""),
+                minimal_secrets()
+            )
+            .is_err(),
+            "expected {bad_issuer} to fail under registration = anyone"
+        );
+    }
+
+    // console:full forbidden in scopes_supported and required_scopes.
+    assert!(
+        Config::from_toml_and_secrets(
+            &make(
+                "https://auth.example.com/auth/v1",
+                "",
+                r#"
+[auth.external_as]
+scopes_supported = ["context:read", "console:full"]
+required_scopes = ["context:read"]
+"#
+            ),
+            minimal_secrets()
+        )
+        .is_err()
+    );
+
+    // Legacy/unknown scope name rejected in external_as.
+    assert!(
+        Config::from_toml_and_secrets(
+            &make(
+                "https://auth.example.com/auth/v1",
+                "",
+                r#"
+[auth.external_as]
+scopes_supported = ["lifecontext"]
+required_scopes = ["lifecontext"]
+"#
+            ),
+            minimal_secrets()
+        )
+        .is_err()
+    );
+
+    // Bare write-only required_scopes rejected.
+    assert!(
+        Config::from_toml_and_secrets(
+            &make(
+                "https://auth.example.com/auth/v1",
+                "",
+                r#"
+[auth.external_as]
+scopes_supported = ["context:read", "context:write"]
+required_scopes = ["context:write"]
+"#
+            ),
+            minimal_secrets()
+        )
+        .is_err()
+    );
+
+    // required_scopes must be subset of scopes_supported.
+    assert!(
+        Config::from_toml_and_secrets(
+            &make(
+                "https://auth.example.com/auth/v1",
+                "",
+                r#"
+[auth.external_as]
+scopes_supported = ["context:read"]
+required_scopes = ["context:read", "context:write"]
+"#
+            ),
+            minimal_secrets()
+        )
+        .is_err()
+    );
+
+    // Session TTL invariants fail closed.
+    for bad_sessions in [
+        "[auth.sessions]\nidle_ttl_secs = 0",
+        "[auth.sessions]\nidle_ttl_secs = 100\nabsolute_ttl_secs = 50",
+        "[auth.sessions]\nfresh_auth_ttl_secs = 0",
+        "[auth.sessions]\neligibility_recheck_ttl_secs = 9999999",
+    ] {
+        assert!(
+            Config::from_toml_and_secrets(
+                &make("https://auth.example.com/auth/v1", "", bad_sessions),
+                minimal_secrets()
+            )
+            .is_err(),
+            "expected {bad_sessions} to fail"
+        );
+    }
+
+    // Valid multi-provider selecting provider #2 as external_as.
+    let multi = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[[auth.providers]]
+id = "google"
+issuer = "https://accounts.google.com"
+client_id = "lc-google"
+registration = "invite_only"
+
+[[auth.providers]]
+id = "rauthy"
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc-rauthy"
+registration = "group"
+groups_claim = "realm_access.roles"
+allowed_groups = ["lifecontext"]
+backchannel_logout = true
+rp_initiated_logout = true
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "profile", "email", "groups", "context:read", "context:write", "vault:read", "vault:write", "offline_access"]
+required_scopes = ["context:read", "context:write"]
+"#;
+    let cfg = Config::from_toml_and_secrets(multi, minimal_secrets())?;
+    assert_eq!(cfg.auth.providers.len(), 2);
+    assert_eq!(cfg.auth.external_as_provider().id_str(), "rauthy");
+    assert!(cfg.auth.external_as_provider().backchannel_logout);
+    assert!(cfg.auth.external_as_provider().rp_initiated_logout);
+    Ok(())
+}
+
+#[test]
+fn config_path_resolution_uses_only_lifecontext_config() {
+    assert_eq!(
+        resolve_config_path_with(
+            |k| (k == "LIFECONTEXT_CONFIG").then(|| "  /custom/config.toml ".to_string()),
+            DEFAULT_CONFIG_PATH
+        ),
+        "/custom/config.toml"
+    );
+    assert_eq!(
+        resolve_config_path_with(
+            |k| (k == "LIFECONTEXT_MCP_CONFIG").then(|| "/legacy/mcp.toml".to_string()),
+            DEFAULT_CONFIG_PATH
+        ),
+        DEFAULT_CONFIG_PATH
+    );
+}
+
+#[test]
+fn normalize_database_url_strips_sslrootcert_and_rewrites_unix_socket() {
+    assert_eq!(
+        normalize_database_url(
+            "postgres://u:p@127.0.0.1/db?sslrootcert=system&sslmode=verify-full"
+        ),
+        "postgres://u:p@127.0.0.1/db?sslmode=verify-full"
+    );
+    assert_eq!(
+        normalize_database_url("postgresql://context@/context?host=/var/run/postgresql"),
+        "postgresql:///context?user=context&host=/var/run/postgresql"
+    );
+}
+
+#[test]
+fn parse_32_byte_key_accepts_hex_and_base64() -> Result<()> {
+    let hex = "01".repeat(32);
+    let parsed_hex = parse_32_byte_key(&hex)?;
+    assert_eq!(*parsed_hex, [1u8; 32]);
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode([2u8; 32]);
+    let parsed_b64 = parse_32_byte_key(&b64)?;
+    assert_eq!(*parsed_b64, [2u8; 32]);
+
+    assert!(parse_32_byte_key("too-short").is_err());
+    Ok(())
+}
+
+#[test]
+fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+
+    // 1. Primary example config (`examples/config/config.toml`) must parse unconditionally.
+    let main_example_path = repo_root.join("examples/config/config.toml");
+    let main_toml = fs::read_to_string(&main_example_path)
+        .with_context(|| format!("missing {}", main_example_path.display()))?;
+    let main_cfg = Config::from_toml_and_secrets(&main_toml, minimal_secrets())?;
+    assert!(!main_cfg.server.allow_secrets);
+    assert_eq!(main_cfg.auth.external_as.provider_id.as_str(), "rauthy");
+    assert_eq!(
+        main_cfg.auth.external_as.required_scopes,
+        vec!["context:read".to_string()]
+    );
+    assert_eq!(
+        main_cfg.auth.external_as_provider().registration,
+        ProviderRegistrationMode::Group
+    );
+    assert_eq!(
+        main_cfg.auth.external_as_provider().allowed_groups,
+        vec!["lifecontext".to_string()]
+    );
+
+    // 2. Rauthy external-AS integration config + bootstrap JSON files must parse and cross-check.
+    let rauthy_dir = repo_root.join("examples/integrations/rauthy-external-as");
+    let rauthy_toml_path = rauthy_dir.join("lifecontext.toml");
+    let rauthy_toml = fs::read_to_string(&rauthy_toml_path)
+        .with_context(|| format!("missing {}", rauthy_toml_path.display()))?;
+    let rauthy_cfg = Config::from_toml_and_secrets(&rauthy_toml, minimal_secrets())?;
+    assert!(!rauthy_cfg.server.allow_secrets);
+    let provider = rauthy_cfg.auth.external_as_provider();
+    assert_eq!(provider.id_str(), "rauthy");
+    assert_eq!(provider.registration, ProviderRegistrationMode::Group);
+    assert_eq!(provider.allowed_groups, vec!["lifecontext".to_string()]);
+    assert!(provider.backchannel_logout);
+    assert!(provider.rp_initiated_logout);
+
+    let scopes_json: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(rauthy_dir.join("bootstrap/scopes.json"))
+            .context("missing bootstrap/scopes.json")?,
+    )?;
+    let scope_names: Vec<&str> = scopes_json
+        .as_array()
+        .context("scopes.json must be an array")?
+        .iter()
+        .map(|item| item["name"].as_str().context("scope entry missing name"))
+        .collect::<Result<_>>()?;
+    for scope in &scope_names {
+        assert!(
+            AuthScope::parse_external(scope).is_some(),
+            "bootstrap/scopes.json contains non-canonical scope {scope:?}"
+        );
+    }
+    for supported in &rauthy_cfg.auth.external_as.scopes_supported {
+        if AuthScope::parse_external(supported).is_some() {
+            assert!(
+                scope_names.contains(&supported.as_str()),
+                "lifecontext.toml scope {supported:?} missing from bootstrap/scopes.json"
+            );
+        }
+    }
+
+    let clients_json: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(rauthy_dir.join("bootstrap/clients.json"))
+            .context("missing bootstrap/clients.json")?,
+    )?;
+    let console_client = clients_json
+        .as_array()
+        .context("clients.json must be an array")?
+        .iter()
+        .find(|c| c["id"].as_str() == Some(provider.client_id.as_str()))
+        .context("clients.json missing lifecontext-console client")?;
+    let expected_cb = format!(
+        "{}/oauth/callback",
+        rauthy_cfg.server.public_base_url_trimmed()
+    );
+    let redirect_uris: Vec<&str> = console_client["redirect_uris"]
+        .as_array()
+        .context("redirect_uris array")?
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        redirect_uris.contains(&expected_cb.as_str()),
+        "clients.json redirect_uris missing {expected_cb}"
+    );
+    let bcl_uri = console_client["backchannel_logout_uri"]
+        .as_str()
+        .context("clients.json missing backchannel_logout_uri")?;
+    assert!(
+        bcl_uri.ends_with("/oauth/backchannel-logout/rauthy"),
+        "unexpected backchannel_logout_uri: {bcl_uri}"
+    );
+
+    let groups_json: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(rauthy_dir.join("bootstrap/groups.json"))
+            .context("missing bootstrap/groups.json")?,
+    )?;
+    let group_names: Vec<&str> = groups_json
+        .as_array()
+        .context("groups.json must be an array")?
+        .iter()
+        .filter_map(|g| g["name"].as_str())
+        .collect();
+    for required_group in &provider.allowed_groups {
+        assert!(
+            group_names.contains(&required_group.as_str()),
+            "bootstrap/groups.json missing allowed group {required_group:?}"
+        );
+    }
+
+    let users_json: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(rauthy_dir.join("bootstrap/users.json"))
+            .context("missing bootstrap/users.json")?,
+    )?;
+    let users = users_json
+        .as_array()
+        .context("users.json must be an array")?;
+    assert!(
+        users.iter().any(|u| {
+            u["enabled"].as_bool() == Some(true)
+                && u["email_verified"].as_bool() == Some(true)
+                && u["groups"]
+                    .as_array()
+                    .is_some_and(|gs| gs.iter().any(|g| g.as_str() == Some("lifecontext")))
+        }),
+        "bootstrap/users.json must include an enabled verified member of group lifecontext"
+    );
+    assert!(
+        users.iter().any(|u| {
+            u["enabled"].as_bool() == Some(true)
+                && u["groups"]
+                    .as_array()
+                    .is_some_and(|gs| !gs.iter().any(|g| g.as_str() == Some("lifecontext")))
+        }),
+        "bootstrap/users.json must include an enabled outsider without group lifecontext"
+    );
+    Ok(())
+}
+
+fn base_toml(extra: &str) -> String {
+    format!(
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.provider]
+id = "rauthy"
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
+required_scopes = ["context:read"]
+{extra}
+"#
+    )
+}
+
+fn s3_test_secrets(stores: &[&str]) -> RuntimeSecrets {
+    let mut secrets = minimal_secrets();
+    for name in stores {
+        let store_name = StoreName::try_new(*name).unwrap_or_else(|_| unreachable!());
+        secrets.store_secrets.insert(
+            store_name,
+            StoreSecrets {
+                s3: Some(S3Credentials {
+                    access_key_id: SecretString::from("AKIAEXAMPLE".to_string()),
+                    access_key_id_path: None,
+                    secret_access_key: SecretString::from("SECRETEXAMPLE".to_string()),
+                    secret_access_key_path: None,
+                    session_token: None,
+                    session_token_path: None,
+                }),
+                identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+                identities_path: None,
+            },
+        );
+    }
+    secrets
+}
+
+fn s3_store_block(
+    name: &str,
+    endpoint: &str,
+    bucket: &str,
+    prefix: &str,
+    store_id: &str,
+    recipient: &str,
+) -> String {
+    let commitment = "0123456789abcdef".repeat(4);
+    format!(
+        r#"
+[files.stores.{name}]
+type = "s3"
+endpoint = "{endpoint}"
+region = "us-west-004"
+bucket = "{bucket}"
+prefix = "{prefix}"
+path_style = true
+
+[files.stores.{name}.encryption]
+mode = "encrypted"
+store_id = "{store_id}"
+recipient_policy = "pq-required"
+active_gen = 1
+min_next_gen = 2
+generations = [
+  {{ id = 1, commitment = "{commitment}" }},
+]
+recipients = [
+  "{recipient}",
+]
+"#
+    )
+}
+
+#[test]
+fn legacy_blob_dir_synthesizes_local_store_and_rejects_conflicts() -> anyhow::Result<()> {
+    let cfg = Config::from_toml_and_secrets(
+        &base_toml(
+            r#"
+[files]
+blob_dir = "/tmp/lifecontext-cfg-test-blobs"
+"#,
+        ),
+        minimal_secrets(),
+    )?;
+    assert_eq!(cfg.files.default_store.as_str(), "local");
+    assert_eq!(cfg.files.stores.len(), 1);
+    let (local_name, local_cfg) = cfg
+        .files
+        .legacy_cas_store()
+        .context("synthesized local CAS store must exist")?;
+    assert_eq!(local_name.as_str(), "local");
+    assert_eq!(
+        local_cfg.blob_dir,
+        PathBuf::from("/tmp/lifecontext-cfg-test-blobs")
+    );
+    assert!(cfg.files.s3_store_names().is_empty());
+
+    // Reject mixing legacy top-level blob_dir with [files.stores]
+    let conflicting = base_toml(
+        r#"
+[files]
+blob_dir = "/tmp/old"
+[files.stores.local]
+type = "local"
+blob_dir = "/tmp/new"
+"#,
+    );
+    assert!(
+        Config::from_toml_and_secrets(&conflicting, minimal_secrets())
+            .err()
+            .is_some_and(|e| e.to_string().contains("conflicting files configuration"))
+    );
+
+    // Reject more than one `type = "local"` store
+    let two_locals = base_toml(
+        r#"
+[files]
+default_store = "local"
+[files.stores.local]
+type = "local"
+blob_dir = "/tmp/a"
+[files.stores.local2]
+type = "local"
+blob_dir = "/tmp/b"
+"#,
+    );
+    assert!(
+        Config::from_toml_and_secrets(&two_locals, minimal_secrets())
+            .err()
+            .is_some_and(|e| e.to_string().contains("at most one plaintext local store"))
+    );
+    Ok(())
+}
+
+#[test]
+fn multi_store_s3_config_parses_canonicalizes_and_computes_keys() -> anyhow::Result<()> {
+    let pq1 = lifecontext_types::validated::test_pq_age_recipient(1);
+    let pq2 = lifecontext_types::validated::test_pq_age_recipient(2);
+    let id1 = StoreId::now_v7().to_string();
+    let id2 = StoreId::now_v7().to_string();
+    let toml = base_toml(&format!(
+        r#"
+[files]
+default_store = "myb2"
+max_blob_bytes = 5368709120
+upload_cutoff_bytes = 8388608
+multipart_chunks_per_part = 16
+max_proxied_chunks_per_part = 64
+
+[files.stores.local]
+type = "local"
+blob_dir = "/var/lib/lifecontext/blobs"
+{}
+{}
+"#,
+        s3_store_block(
+            "myb2",
+            "https://S3.US-West-004.BackblazeB2.com:443/",
+            "lifecontext-blobs",
+            "/prod/",
+            &id1,
+            &pq1,
+        ),
+        s3_store_block(
+            "my_r2",
+            "https://acct.r2.cloudflarestorage.com/",
+            "lifecontext-blobs",
+            "prod2",
+            &id2,
+            &pq2,
+        ),
+    ));
+
+    let cfg = Config::from_toml_and_secrets(&toml, s3_test_secrets(&["myb2", "my_r2"]))?;
+    assert_eq!(cfg.files.default_store.as_str(), "myb2");
+    assert_eq!(cfg.files.stores.len(), 3);
+    let myb2_name = StoreName::try_new("myb2")?;
+    let myb2 = cfg.files.s3_store(&myb2_name).context("myb2 store")?;
+    assert_eq!(
+        myb2.canonical_endpoint(),
+        "https://s3.us-west-004.backblazeb2.com"
+    );
+    assert_eq!(myb2.prefix.as_str(), "prod");
+    assert_eq!(myb2.provider_max_chunks_per_part(), 5114);
+    assert_eq!(myb2.effective_upload_cutoff_bytes(&cfg.files), 8_388_608);
+    assert_eq!(myb2.effective_chunks_per_part(&cfg.files), 16);
+    assert_eq!(myb2.gen_key_object_key(1), "prod/keys/gen-1.age");
+
+    let bid = BlobId::parse("01950a1b-0000-7000-8000-00000000abef")?;
+    assert_eq!(
+        myb2.blob_object_key(bid),
+        "prod/blobs/ab/ef/01950a1b-0000-7000-8000-00000000abef"
+    );
+
+    // AWS 5 GiB part cap -> 5119 chunks/part
+    let mut aws = myb2.clone();
+    aws.provider_max_part_bytes = 5 * 1024 * 1024 * 1024;
+    assert_eq!(aws.provider_max_chunks_per_part(), 5119);
+    Ok(())
+}
+
+#[test]
+fn s3_encryption_rejects_mixed_recipients_legacy_writer_and_bad_generations() -> anyhow::Result<()>
+{
+    let pq = lifecontext_types::validated::test_pq_age_recipient(7);
+    let classical = lifecontext_types::validated::test_classical_age_recipient(9);
+    let sid = StoreId::now_v7().to_string();
+    let commitment = "0123456789abcdef".repeat(4);
+
+    let wrap = |files_body: &str| base_toml(files_body);
+
+    // 1. Mixed classical + PQ recipients forbidden even under legacy-read-only
+    let mixed = wrap(&format!(
+        r#"
+[files]
+default_store = "local"
+[files.stores.local]
+type = "local"
+blob_dir = "/tmp/local"
+[files.stores.myb2]
+type = "s3"
+endpoint = "https://s3.example.com"
+region = "us-east-1"
+bucket = "my-bucket"
+[files.stores.myb2.encryption]
+mode = "encrypted"
+store_id = "{sid}"
+recipient_policy = "legacy-read-only"
+active_gen = 1
+min_next_gen = 2
+generations = [{{ id = 1, commitment = "{commitment}" }}]
+recipients = ["{pq}", "{classical}"]
+"#
+    ));
+    assert!(
+        Config::from_toml_and_secrets(&mixed, s3_test_secrets(&["myb2"]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("must not mix"))
+    );
+
+    // 2. Classical recipient forbidden under pq-required
+    let classical_under_pq = wrap(&format!(
+        r#"
+[files]
+default_store = "myb2"
+[files.stores.myb2]
+type = "s3"
+endpoint = "https://s3.example.com"
+region = "us-east-1"
+bucket = "my-bucket"
+[files.stores.myb2.encryption]
+mode = "encrypted"
+store_id = "{sid}"
+recipient_policy = "pq-required"
+active_gen = 1
+min_next_gen = 2
+generations = [{{ id = 1, commitment = "{commitment}" }}]
+recipients = ["{classical}"]
+"#
+    ));
+    assert!(
+        Config::from_toml_and_secrets(&classical_under_pq, s3_test_secrets(&["myb2"]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("pq-required"))
+    );
+
+    // 3. legacy-read-only rejected as default_store, allowed as non-default read-only store
+    let legacy_as_writer = wrap(&format!(
+        r#"
+[files]
+default_store = "old_s3"
+[files.stores.old_s3]
+type = "s3"
+endpoint = "https://s3.example.com"
+region = "us-east-1"
+bucket = "my-bucket"
+[files.stores.old_s3.encryption]
+mode = "encrypted"
+store_id = "{sid}"
+recipient_policy = "legacy-read-only"
+active_gen = 1
+min_next_gen = 2
+generations = [{{ id = 1, commitment = "{commitment}" }}]
+recipients = ["{classical}"]
+"#
+    ));
+    assert!(
+        Config::from_toml_and_secrets(&legacy_as_writer, s3_test_secrets(&["old_s3"]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("legacy-read-only"))
+    );
+
+    let legacy_as_reader = wrap(&format!(
+        r#"
+[files]
+default_store = "local"
+[files.stores.local]
+type = "local"
+blob_dir = "/tmp/local"
+[files.stores.old_s3]
+type = "s3"
+endpoint = "https://s3.example.com"
+region = "us-east-1"
+bucket = "my-bucket"
+[files.stores.old_s3.encryption]
+mode = "encrypted"
+store_id = "{sid}"
+recipient_policy = "legacy-read-only"
+active_gen = 1
+min_next_gen = 2
+generations = [{{ id = 1, commitment = "{commitment}" }}]
+recipients = ["{classical}"]
+"#
+    ));
+    assert!(Config::from_toml_and_secrets(&legacy_as_reader, s3_test_secrets(&["old_s3"])).is_ok());
+
+    // 4. active_gen not in generations
+    let missing_active = wrap(&format!(
+        r#"
+[files]
+default_store = "myb2"
+[files.stores.myb2]
+type = "s3"
+endpoint = "https://s3.example.com"
+region = "us-east-1"
+bucket = "my-bucket"
+[files.stores.myb2.encryption]
+mode = "encrypted"
+store_id = "{sid}"
+active_gen = 2
+min_next_gen = 3
+generations = [{{ id = 1, commitment = "{commitment}" }}]
+recipients = ["{pq}"]
+"#
+    ));
+    assert!(
+        Config::from_toml_and_secrets(&missing_active, s3_test_secrets(&["myb2"]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("active_gen (2) is not present"))
+    );
+
+    // 5. min_next_gen <= max(generations.id)
+    let bad_hwm = wrap(&format!(
+        r#"
+[files]
+default_store = "myb2"
+[files.stores.myb2]
+type = "s3"
+endpoint = "https://s3.example.com"
+region = "us-east-1"
+bucket = "my-bucket"
+[files.stores.myb2.encryption]
+mode = "encrypted"
+store_id = "{sid}"
+active_gen = 2
+min_next_gen = 2
+generations = [
+  {{ id = 1, commitment = "{commitment}" }},
+  {{ id = 2, commitment = "{commitment}" }},
+]
+recipients = ["{pq}"]
+"#
+    ));
+    assert!(
+        Config::from_toml_and_secrets(&bad_hwm, s3_test_secrets(&["myb2"]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("min_next_gen (2)"))
+    );
+
+    // 6. Insecure http:// endpoint rejected without allow_insecure_http = true
+    let insecure = wrap(&format!(
+        r#"
+[files]
+default_store = "myb2"
+{}
+"#,
+        s3_store_block("myb2", "http://minio.local:9000", "bkt", "prod", &sid, &pq)
+    ));
+    assert!(
+        Config::from_toml_and_secrets(&insecure, s3_test_secrets(&["myb2"]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("allow_insecure_http"))
+    );
+
+    // 7. Duplicate generation IDs rejected
+    let dup_gen = wrap(&format!(
+        r#"
+[files]
+default_store = "myb2"
+[files.stores.myb2]
+type = "s3"
+endpoint = "https://s3.example.com"
+region = "us-east-1"
+bucket = "my-bucket"
+[files.stores.myb2.encryption]
+mode = "encrypted"
+store_id = "{sid}"
+active_gen = 1
+min_next_gen = 2
+generations = [
+  {{ id = 1, commitment = "{commitment}" }},
+  {{ id = 1, commitment = "{commitment}" }},
+]
+recipients = ["{pq}"]
+"#
+    ));
+    assert!(
+        Config::from_toml_and_secrets(&dup_gen, s3_test_secrets(&["myb2"]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("duplicate generation id"))
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::same_prefix_canonical_endpoint(
+    "https://S3.Example.com:443/",
+    "bkt",
+    "prod",
+    "https://s3.example.com",
+    "bkt",
+    "/prod/",
+    false
+)]
+#[case::empty_prefix_overlaps_non_empty(
+    "https://s3.example.com",
+    "bkt",
+    "",
+    "https://s3.example.com",
+    "bkt",
+    "prod",
+    false
+)]
+#[case::segment_ancestor_overlaps(
+    "https://s3.example.com",
+    "bkt",
+    "prod",
+    "https://s3.example.com",
+    "bkt",
+    "prod/v2",
+    false
+)]
+#[case::sibling_prefix_allowed(
+    "https://s3.example.com",
+    "bkt",
+    "prod",
+    "https://s3.example.com",
+    "bkt",
+    "prod2",
+    true
+)]
+#[case::different_bucket_allowed(
+    "https://s3.example.com",
+    "bkt-a",
+    "prod",
+    "https://s3.example.com",
+    "bkt-b",
+    "prod",
+    true
+)]
+fn physical_namespace_overlap_cases(
+    #[case] ep_a: &str,
+    #[case] bkt_a: &str,
+    #[case] pfx_a: &str,
+    #[case] ep_b: &str,
+    #[case] bkt_b: &str,
+    #[case] pfx_b: &str,
+    #[case] allowed: bool,
+) {
+    let pq = lifecontext_types::validated::test_pq_age_recipient(11);
+    let id_a = StoreId::now_v7().to_string();
+    let id_b = StoreId::now_v7().to_string();
+    let toml = base_toml(&format!(
+        r#"
+[files]
+default_store = "store_a"
+{}
+{}
+"#,
+        s3_store_block("store_a", ep_a, bkt_a, pfx_a, &id_a, &pq),
+        s3_store_block("store_b", ep_b, bkt_b, pfx_b, &id_b, &pq),
+    ));
+    let res = Config::from_toml_and_secrets(&toml, s3_test_secrets(&["store_a", "store_b"]));
+    assert_eq!(res.is_ok(), allowed, "unexpected result: {res:?}");
+}
+
+#[test]
+fn bootstrap_mode_loads_s3_store_before_keys_init_and_rejects_strict() -> anyhow::Result<()> {
+    let pq = lifecontext_types::validated::test_pq_age_recipient(21);
+    let pre_init_toml = base_toml(&format!(
+        r#"
+[files]
+default_store = "myb2"
+
+[files.stores.myb2]
+type = "s3"
+endpoint = "https://s3.us-west-004.backblazeb2.com"
+region = "us-west-004"
+bucket = "lifecontext-blobs"
+prefix = "prod"
+
+[files.stores.myb2.encryption]
+mode = "encrypted"
+recipient_policy = "pq-required"
+recipients = ["{pq}"]
+"#
+    ));
+
+    let store_name = StoreName::try_new("myb2")?;
+
+    // Strict mode MUST fail before store_id / generations exist
+    assert!(Config::from_toml_and_secrets(&pre_init_toml, s3_test_secrets(&["myb2"])).is_err());
+
+    // Bootstrap mode (`keys --store myb2 init`) succeeds without DB/OAuth/identities/store_id
+    let env_map: HashMap<&str, &str> = HashMap::from([
+        ("LIFECONTEXT_S3_ACCESS_KEY_ID", "AKIA-BOOT"),
+        ("LIFECONTEXT_S3_SECRET_ACCESS_KEY_FILE", "/sec/s3_secret"),
+        ("LIFECONTEXT_S3_SECRET_ACCESS_KEY", "inline-should-lose"),
+    ]);
+    let files_map: HashMap<&str, &str> = HashMap::from([("/sec/s3_secret", "file-secret-wins\n")]);
+    let boot = Config::from_toml_for_keys_init_with_env(
+        &pre_init_toml,
+        &store_name,
+        |k| env_map.get(k).map(|v| (*v).to_string()),
+        |p| {
+            files_map
+                .get(p)
+                .map(|v| (*v).to_string())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
+        },
+    )?;
+    assert_eq!(boot.store_name, store_name);
+    assert!(boot.store.encryption.store_id.is_none());
+    assert!(boot.store.encryption.generations.is_empty());
+    assert_eq!(boot.credentials.access_key_id.expose_secret(), "AKIA-BOOT");
+    assert_eq!(
+        boot.credentials.secret_access_key.expose_secret(),
+        "file-secret-wins"
+    );
+    assert_eq!(
+        boot.credentials.secret_access_key_path,
+        Some(PathBuf::from("/sec/s3_secret"))
+    );
+
+    // Strict CLI loader rejects pre-init config
+    assert!(
+        Config::from_toml_for_cli_with_env(
+            &pre_init_toml,
+            &store_name,
+            |k| env_map.get(k).map(|v| (*v).to_string()),
+            |p| {
+                files_map
+                    .get(p)
+                    .map(|v| (*v).to_string())
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
+            },
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn store_secret_precedence_scoping_and_debug_redaction() -> anyhow::Result<()> {
+    let myb2 = StoreName::try_new("myb2")?;
+    let my_r2 = StoreName::try_new("my_r2")?;
+
+    let env_map: HashMap<&str, &str> = HashMap::from([
+        // Per-store FILE beats per-store inline
+        ("LIFECONTEXT_STORE_MYB2_ACCESS_KEY_ID_FILE", "/sec/b2_ak"),
+        ("LIFECONTEXT_STORE_MYB2_ACCESS_KEY_ID", "b2-ak-inline"),
+        ("LIFECONTEXT_STORE_MYB2_SECRET_ACCESS_KEY", "b2-sk-inline"),
+        ("LIFECONTEXT_STORE_MYB2_SESSION_TOKEN", "b2-sts-token"),
+        ("LIFECONTEXT_STORE_MYB2_IDENTITIES_FILE", "/sec/b2_id"),
+        ("LIFECONTEXT_STORE_MYB2_IDENTITIES", "inline-id-loses"),
+        // Unscoped S3 fallback (must NOT leak to my_r2 in multi-store mode)
+        ("LIFECONTEXT_S3_ACCESS_KEY_ID", "unscoped-ak"),
+        ("LIFECONTEXT_S3_SECRET_ACCESS_KEY", "unscoped-sk"),
+        // Shared identities fallback (applies to my_r2 because per-store is unset)
+        ("LIFECONTEXT_BLOBS_IDENTITIES_FILE", "/sec/shared_id"),
+    ]);
+    let files_map: HashMap<&str, &str> = HashMap::from([
+        ("/sec/b2_ak", "b2-ak-from-file\n"),
+        ("/sec/b2_id", "AGE-SECRET-KEY-PQ-1B2ONLY\n"),
+        ("/sec/shared_id", "AGE-SECRET-KEY-PQ-1SHARED\n"),
+    ]);
+    let lookup = |k: &str| env_map.get(k).map(|v| (*v).to_string());
+    let read_f = |p: &str| {
+        files_map
+            .get(p)
+            .map(|v| (*v).to_string())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
+    };
+
+    // Multi-store mode
+    let s3_both = [myb2.clone(), my_r2.clone()];
+    let multi = resolve_all_store_secrets(&s3_both, &s3_both, lookup, read_f)?;
+    let b2_sec = multi.get(&myb2).context("myb2 secrets")?;
+    let b2_s3 = b2_sec.s3.as_ref().context("myb2 s3 creds")?;
+    assert_eq!(b2_s3.access_key_id.expose_secret(), "b2-ak-from-file");
+    assert_eq!(b2_s3.access_key_id_path, Some(PathBuf::from("/sec/b2_ak")));
+    assert_eq!(b2_s3.secret_access_key.expose_secret(), "b2-sk-inline");
+    assert_eq!(
+        b2_s3
+            .session_token
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("b2-sts-token")
+    );
+    assert_eq!(
+        b2_sec.identities.as_ref().map(ExposeSecret::expose_secret),
+        Some("AGE-SECRET-KEY-PQ-1B2ONLY")
+    );
+
+    let r2_sec = multi.get(&my_r2).context("my_r2 secrets")?;
+    assert!(
+        r2_sec.s3.is_none(),
+        "unscoped LIFECONTEXT_S3_* must not leak in multi-S3 mode"
+    );
+    assert_eq!(
+        r2_sec.identities.as_ref().map(ExposeSecret::expose_secret),
+        Some("AGE-SECRET-KEY-PQ-1SHARED")
+    );
+
+    // Single-store mode falls back to LIFECONTEXT_S3_* for my_r2
+    let single = resolve_all_store_secrets(
+        std::slice::from_ref(&my_r2),
+        std::slice::from_ref(&my_r2),
+        lookup,
+        read_f,
+    )?;
+    let r2_single = single
+        .get(&my_r2)
+        .and_then(|s| s.s3.as_ref())
+        .context("single-store fallback")?;
+    assert_eq!(r2_single.access_key_id.expose_secret(), "unscoped-ak");
+    assert_eq!(r2_single.secret_access_key.expose_secret(), "unscoped-sk");
+
+    // Debug redaction check across RuntimeSecrets
+    let mut rt = minimal_secrets();
+    rt.store_secrets = multi;
+    let dbg = format!("{rt:?}");
+    for secret in [
+        "b2-ak-from-file",
+        "b2-sk-inline",
+        "b2-sts-token",
+        "AGE-SECRET-KEY-PQ-1B2ONLY",
+        "AGE-SECRET-KEY-PQ-1SHARED",
+    ] {
+        assert!(
+            !dbg.contains(secret),
+            "secret {secret:?} leaked in Debug: {dbg}"
+        );
+    }
+    assert!(dbg.contains("myb2"));
+    assert!(dbg.contains("[REDACTED]"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_only_verify_runtime_prereqs_skips_local_blob_dir_and_checks_file_modes()
+-> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("lc-cfg-s3prereq-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&dir)?;
+    let ak_file = dir.join("ak");
+    let id_file = dir.join("identities.key");
+    fs::write(&ak_file, "AKIA-TEST")?;
+    fs::write(&id_file, "AGE-SECRET-KEY-PQ-1TEST")?;
+    fs::set_permissions(&ak_file, fs::Permissions::from_mode(0o600))?;
+    fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?; // too permissive!
+
+    let pq = lifecontext_types::validated::test_pq_age_recipient(33);
+    let sid = StoreId::now_v7().to_string();
+    let toml = base_toml(&format!(
+        r#"
+[files]
+default_store = "myb2"
+{}
+"#,
+        s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &sid, &pq)
+    ));
+
+    let store_name = StoreName::try_new("myb2")?;
+    let mut secrets = minimal_secrets();
+    secrets.store_secrets.insert(
+        store_name,
+        StoreSecrets {
+            s3: Some(S3Credentials {
+                access_key_id: SecretString::from("AKIA-TEST".to_string()),
+                access_key_id_path: Some(ak_file.clone()),
+                secret_access_key: SecretString::from("SK-TEST".to_string()),
+                secret_access_key_path: None,
+                session_token: None,
+                session_token_path: None,
+            }),
+            identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+            identities_path: Some(id_file.clone()),
+        },
+    );
+
+    let mut cfg = Config::from_toml_and_secrets(&toml, secrets)?;
+    // Point unused legacy blob_dir at an impossible path to prove remote-only skips local dir creation
+    cfg.files.blob_dir = dir.join("never-created-local-blob-dir");
+    assert!(cfg.files.legacy_cas_store().is_none());
+    assert_eq!(cfg.files.local_stores().count(), 0);
+
+    // Overly permissive identities file (0644) must fail
+    let err = cfg
+        .verify_runtime_prereqs()
+        .err()
+        .context("0644 identities file must fail")?;
+    assert!(
+        err.to_string().contains("age identities file"),
+        "unexpected error: {err}"
+    );
+
+    // Tightening to 0400 passes, and local blob_dir is STILL never created
+    fs::set_permissions(&id_file, fs::Permissions::from_mode(0o400))?;
+    cfg.verify_runtime_prereqs()?;
+    assert!(
+        !cfg.files.blob_dir.exists(),
+        "remote-only S3 deployment must not create local blob_dir"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn multipart_phase2_config_defaults_helpers_and_validation() -> anyhow::Result<()> {
+    let base = |files_extra: &str| {
+        base_toml(&format!(
+            r#"
+[files]
+blob_dir = "/tmp/lc-blobs"
+{files_extra}
+"#
+        ))
+    };
+
+    // Defaults and byte-limit helpers at K = 64
+    let default_cfg = Config::from_toml_and_secrets(&base(""), minimal_secrets())?;
+    assert_eq!(default_cfg.files.multipart_session_ttl_secs, 86_400);
+    assert!(!default_cfg.files.multipart_strict_mime_allowlist);
+    assert_eq!(default_cfg.files.max_proxied_chunks_per_part, 64);
+    assert_eq!(
+        default_cfg.files.max_proxied_plaintext_part_bytes(),
+        67_108_864
+    );
+    assert_eq!(
+        default_cfg.files.max_proxied_ciphertext_part_bytes(),
+        67_111_584
+    );
+
+    // Explicit valid boundary overrides
+    let custom_cfg = Config::from_toml_and_secrets(
+        &base(
+            "multipart_session_ttl_secs = 60\nmultipart_strict_mime_allowlist = true\nmultipart_chunks_per_part = 5\nmax_proxied_chunks_per_part = 5119\n",
+        ),
+        minimal_secrets(),
+    )?;
+    assert_eq!(custom_cfg.files.multipart_session_ttl_secs, 60);
+    assert!(custom_cfg.files.multipart_strict_mime_allowlist);
+    assert_eq!(custom_cfg.files.max_proxied_chunks_per_part, 5119);
+    assert_eq!(
+        custom_cfg.files.max_proxied_plaintext_part_bytes(),
+        5119 * LCB2_CHUNK_BYTES
+    );
+    assert_eq!(
+        custom_cfg.files.max_proxied_ciphertext_part_bytes(),
+        5119 * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES
+    );
+
+    // Reject out-of-range TTL and chunk bounds
+    for bad in [
+        "multipart_session_ttl_secs = 59\n",
+        "multipart_session_ttl_secs = 604801\n",
+        "multipart_chunks_per_part = 5\nmax_proxied_chunks_per_part = 4\n",
+        "max_proxied_chunks_per_part = 5120\n",
+        "multipart_chunks_per_part = 32\nmax_proxied_chunks_per_part = 16\n",
+    ] {
+        assert!(
+            Config::from_toml_and_secrets(&base(bad), minimal_secrets()).is_err(),
+            "expected config error for: {bad:?}"
+        );
+    }
+
+    // Reject max_proxied_chunks_per_part exceeding S3 store provider_max_chunks_per_part (R2 = 5114)
+    let pq = lifecontext_types::validated::test_pq_age_recipient(42);
+    let sid = StoreId::now_v7().to_string();
+    let over_r2 = base_toml(&format!(
+        r#"
+[files]
+default_store = "my_r2"
+max_proxied_chunks_per_part = 5115
+{}
+"#,
+        s3_store_block(
+            "my_r2",
+            "https://acct.r2.cloudflarestorage.com",
+            "bkt",
+            "prod",
+            &sid,
+            &pq
+        )
+    ));
+    assert!(
+        Config::from_toml_and_secrets(&over_r2, s3_test_secrets(&["my_r2"]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("provider ceiling"))
+    );
+
+    Ok(())
+}
+
+fn local_enc_store_block(
+    name: &str,
+    blob_dir: &str,
+    store_id: &str,
+    recipient: &str,
+    policy: &str,
+) -> String {
+    let commitment = "0123456789abcdef".repeat(4);
+    format!(
+        r#"
+[files.stores.{name}]
+type = "local"
+blob_dir = "{blob_dir}"
+
+[files.stores.{name}.encryption]
+mode = "encrypted"
+store_id = "{store_id}"
+recipient_policy = "{policy}"
+active_gen = 1
+min_next_gen = 2
+generations = [
+  {{ id = 1, commitment = "{commitment}" }},
+]
+recipients = [
+  "{recipient}",
+]
+"#
+    )
+}
+
+fn local_enc_test_secrets(stores: &[&str]) -> RuntimeSecrets {
+    let mut secrets = minimal_secrets();
+    for name in stores {
+        let store_name = StoreName::try_new(*name).unwrap_or_else(|_| unreachable!());
+        secrets.store_secrets.insert(
+            store_name,
+            StoreSecrets {
+                s3: None,
+                identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1LOCAL".to_string())),
+                identities_path: None,
+            },
+        );
+    }
+    secrets
+}
+
+#[test]
+fn local_encrypted_store_parses_capabilities_and_multiplicity() -> anyhow::Result<()> {
+    let pq1 = lifecontext_types::validated::test_pq_age_recipient(51);
+    let pq2 = lifecontext_types::validated::test_pq_age_recipient(52);
+    let classical = lifecontext_types::validated::test_classical_age_recipient(53);
+    let id1 = StoreId::now_v7().to_string();
+    let id2 = StoreId::now_v7().to_string();
+    let id3 = StoreId::now_v7().to_string();
+    let id4 = StoreId::now_v7().to_string();
+
+    // 1. Fresh deployment naming its single LocalEncrypted store "local" with omitted default_store
+    let fresh_local_enc = format!(
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com"
+client_id = "lc"
+{}
+"#,
+        local_enc_store_block(
+            "local",
+            "/var/lib/lifecontext/blobs-enc",
+            &id1,
+            &pq1,
+            "pq-required"
+        )
+    );
+    let fresh_cfg =
+        Config::from_toml_and_secrets(&fresh_local_enc, local_enc_test_secrets(&["local"]))?;
+    assert_eq!(fresh_cfg.files.default_store.as_str(), "local");
+    assert!(fresh_cfg.files.legacy_cas_store().is_none());
+    let local_name = StoreName::try_new("local")?;
+    let default_store_cfg = fresh_cfg
+        .files
+        .default_store_config()
+        .context("default store")?;
+    assert!(matches!(default_store_cfg, StoreConfig::LocalEncrypted(_)));
+    assert!(default_store_cfg.encryption().is_some());
+    assert_eq!(
+        default_store_cfg.local_root(),
+        Some(Path::new("/var/lib/lifecontext/blobs-enc"))
+    );
+    assert!(!default_store_cfg.uses_legacy_cas());
+    assert!(default_store_cfg.is_encrypted());
+    assert!(default_store_cfg.is_writable());
+    assert!(!default_store_cfg.supports_resumable_uploads());
+    assert!(fresh_cfg.files.local_encrypted_store(&local_name).is_some());
+    assert!(fresh_cfg.files.s3_store(&local_name).is_none());
+    assert!(fresh_cfg.files.s3_store_names().is_empty());
+    assert_eq!(
+        fresh_cfg.files.encrypted_store_names(),
+        vec![local_name.clone()]
+    );
+
+    // 2. Mixed deployment: 1 LocalCas + 2 LocalEncrypted (1 writable + 1 legacy-read-only) + 1 S3Encrypted
+    let mixed_toml = format!(
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com"
+client_id = "lc"
+
+[files]
+default_store = "enc_a"
+
+[files.stores.local]
+type = "local"
+blob_dir = "/tmp/lc-mixed-cas"
+{}
+{}
+{}
+"#,
+        local_enc_store_block("enc_a", "/tmp/lc-mixed-enc-a", &id1, &pq1, "pq-required"),
+        local_enc_store_block(
+            "enc_ro",
+            "/tmp/lc-mixed-enc-ro",
+            &id2,
+            &classical,
+            "legacy-read-only"
+        ),
+        s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id3, &pq2),
+    );
+    let mut secrets = s3_test_secrets(&["myb2"]);
+    for name in ["enc_a", "enc_ro"] {
+        secrets.store_secrets.insert(
+            StoreName::try_new(name)?,
+            StoreSecrets {
+                s3: None,
+                identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+                identities_path: None,
+            },
+        );
+    }
+    let cfg = Config::from_toml_and_secrets(&mixed_toml, secrets)?;
+    assert_eq!(cfg.files.stores.len(), 4);
+
+    let local_cas = cfg
+        .files
+        .store(&StoreName::try_new("local")?)
+        .context("local")?;
+    assert!(local_cas.uses_legacy_cas());
+    assert!(!local_cas.is_encrypted());
+    assert!(local_cas.is_writable());
+    assert!(!local_cas.supports_resumable_uploads());
+    assert_eq!(local_cas.local_root(), Some(Path::new("/tmp/lc-mixed-cas")));
+    assert!(local_cas.encryption().is_none());
+
+    let enc_ro = cfg
+        .files
+        .store(&StoreName::try_new("enc_ro")?)
+        .context("enc_ro")?;
+    assert!(!enc_ro.uses_legacy_cas());
+    assert!(enc_ro.is_encrypted());
+    assert!(!enc_ro.is_writable());
+    assert!(!enc_ro.supports_resumable_uploads());
+
+    let s3 = cfg
+        .files
+        .store(&StoreName::try_new("myb2")?)
+        .context("myb2")?;
+    assert!(!s3.uses_legacy_cas());
+    assert!(s3.is_encrypted());
+    assert!(s3.is_writable());
+    assert!(s3.supports_resumable_uploads());
+    assert!(s3.local_root().is_none());
+
+    let local_list: Vec<(&str, &Path, bool)> = cfg
+        .files
+        .local_stores()
+        .map(|(n, p, enc)| (n.as_str(), p, enc))
+        .collect();
+    assert_eq!(
+        local_list,
+        vec![
+            ("enc_a", Path::new("/tmp/lc-mixed-enc-a"), true),
+            ("enc_ro", Path::new("/tmp/lc-mixed-enc-ro"), true),
+            ("local", Path::new("/tmp/lc-mixed-cas"), false),
+        ]
+    );
+    let enc_store_names = cfg.files.encrypted_store_names();
+    let enc_names: Vec<&str> = enc_store_names.iter().map(StoreName::as_str).collect();
+    assert_eq!(enc_names, vec!["enc_a", "enc_ro", "myb2"]);
+    assert_eq!(cfg.files.s3_store_names().len(), 1);
+    assert_eq!(cfg.files.local_encrypted_store_names().len(), 2);
+
+    // 3. Reject legacy-read-only LocalEncrypted as default_store
+    let ro_default = format!(
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com"
+client_id = "lc"
+[files]
+default_store = "enc_ro"
+{}
+"#,
+        local_enc_store_block(
+            "enc_ro",
+            "/tmp/lc-ro-default",
+            &id4,
+            &classical,
+            "legacy-read-only"
+        )
+    );
+    assert!(
+        Config::from_toml_and_secrets(&ro_default, local_enc_test_secrets(&["enc_ro"]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("legacy-read-only"))
+    );
+
+    Ok(())
+}
+
+fn wrap_files_toml(files_body: &str) -> String {
+    format!(
+        "[server]\npublic_base_url = \"https://ctx.example.com\"\n\
+         [auth.provider]\nid = \"rauthy\"\nissuer = \"https://id.example.com\"\nclient_id = \"lc\"\n{files_body}\n"
+    )
+}
+
+fn local_enc_toml(
+    store_name: &str,
+    blob_dir: &str,
+    sid: &str,
+    recipient: &str,
+    policy: &str,
+) -> String {
+    wrap_files_toml(&format!(
+        "[files]\ndefault_store = \"{store_name}\"\n{}",
+        local_enc_store_block(store_name, blob_dir, sid, recipient, policy)
+    ))
+}
+
+#[test]
+fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> anyhow::Result<()> {
+    let pq = lifecontext_types::validated::test_pq_age_recipient(61);
+    let sid = StoreId::now_v7().to_string();
+    let commitment = "0123456789abcdef".repeat(4);
+
+    let cases: [(&str, String, RuntimeSecrets, Option<&str>); 6] = [
+        (
+            "encryption.mode = none",
+            wrap_files_toml(&format!(
+                "[files]\ndefault_store = \"local_enc\"\n\
+                 [files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"/tmp/lc-mode-none\"\n\
+                 [files.stores.local_enc.encryption]\nmode = \"none\"\nrecipients = [\"{pq}\"]"
+            )),
+            local_enc_test_secrets(&["local_enc"]),
+            None,
+        ),
+        (
+            "missing encryption.mode",
+            wrap_files_toml(&format!(
+                "[files]\ndefault_store = \"local_enc\"\n\
+                 [files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"/tmp/lc-no-mode\"\n\
+                 [files.stores.local_enc.encryption]\nstore_id = \"{sid}\"\nactive_gen = 1\n\
+                 min_next_gen = 2\ngenerations = [{{ id = 1, commitment = \"{commitment}\" }}]\n\
+                 recipients = [\"{pq}\"]"
+            )),
+            local_enc_test_secrets(&["local_enc"]),
+            None,
+        ),
+        (
+            "relative blob_dir",
+            local_enc_toml("local_enc", "relative/blobs-enc", &sid, &pq, "pq-required"),
+            local_enc_test_secrets(&["local_enc"]),
+            Some("absolute path"),
+        ),
+        (
+            "missing blob_dir",
+            wrap_files_toml(&format!(
+                "[files]\ndefault_store = \"local_enc\"\n\
+                 [files.stores.local_enc]\ntype = \"local\"\n\
+                 [files.stores.local_enc.encryption]\nmode = \"encrypted\"\nstore_id = \"{sid}\"\n\
+                 active_gen = 1\nmin_next_gen = 2\n\
+                 generations = [{{ id = 1, commitment = \"{commitment}\" }}]\n\
+                 recipients = [\"{pq}\"]"
+            )),
+            local_enc_test_secrets(&["local_enc"]),
+            Some("blob_dir is required"),
+        ),
+        (
+            "max_blob_bytes LCB2 overflow",
+            wrap_files_toml(&format!(
+                "[files]\ndefault_store = \"local_enc\"\nmax_blob_bytes = 9223372036854775807\n{}",
+                local_enc_store_block("local_enc", "/tmp/lc-overflow", &sid, &pq, "pq-required")
+            )),
+            local_enc_test_secrets(&["local_enc"]),
+            Some("LCB2 maximum"),
+        ),
+        (
+            "missing age identities in strict mode",
+            local_enc_toml("local_enc", "/tmp/lc-missing-id", &sid, &pq, "pq-required"),
+            minimal_secrets(),
+            Some("missing age private identities"),
+        ),
+    ];
+
+    for (label, toml, secrets, expected_substr) in cases {
+        let err = Config::from_toml_and_secrets(&toml, secrets)
+            .err()
+            .with_context(|| format!("expected rejection for {label}"))?;
+        if let Some(substr) = expected_substr {
+            assert!(
+                err.to_string().contains(substr),
+                "case {label}: expected {substr:?} in {err}"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<()> {
+    let pq = lifecontext_types::validated::test_pq_age_recipient(71);
+    let id_a = StoreId::now_v7().to_string();
+    let id_b = StoreId::now_v7().to_string();
+
+    let two_local_toml = |dir_a: &str, id1: &str, dir_b: &str, id2: &str| {
+        wrap_files_toml(&format!(
+            "[files]\ndefault_store = \"enc_a\"\n{}\n{}",
+            local_enc_store_block("enc_a", dir_a, id1, &pq, "pq-required"),
+            local_enc_store_block("enc_b", dir_b, id2, &pq, "pq-required"),
+        ))
+    };
+
+    // 1. Duplicate store_id across LocalEncrypted + S3Encrypted rejected
+    let dup_cross = wrap_files_toml(&format!(
+        "[files]\ndefault_store = \"local_enc\"\n{}\n{}",
+        local_enc_store_block("local_enc", "/tmp/lc-dup-local", &id_a, &pq, "pq-required"),
+        s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id_a, &pq),
+    ));
+    let mut secrets = s3_test_secrets(&["myb2"]);
+    secrets.store_secrets.insert(
+        StoreName::try_new("local_enc")?,
+        StoreSecrets {
+            s3: None,
+            identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+            identities_path: None,
+        },
+    );
+    assert!(
+        Config::from_toml_and_secrets(&dup_cross, secrets)
+            .err()
+            .is_some_and(|e| e.to_string().contains("duplicate encryption.store_id"))
+    );
+
+    // 2. Duplicate store_id across two LocalEncrypted stores rejected
+    let dup_local = two_local_toml("/tmp/lc-dup-a", &id_a, "/tmp/lc-dup-b", &id_a);
+    assert!(
+        Config::from_toml_and_secrets(&dup_local, local_enc_test_secrets(&["enc_a", "enc_b"]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("duplicate encryption.store_id"))
+    );
+
+    // 3. Lexical normalization: equal, trailing slash, .., and nested paths rejected; sibling allowed
+    for (dir_a, dir_b, allowed) in [
+        ("/tmp/lc-ov-same", "/tmp/lc-ov-same/", false),
+        ("/tmp/lc-ov-dot/./x/../y", "/tmp/lc-ov-dot/y", false),
+        ("/tmp/lc-ov-parent", "/tmp/lc-ov-parent/child", false),
+        ("/tmp/lc-ov-parent/child", "/tmp/lc-ov-parent", false),
+        ("/tmp/lc-ov-sib", "/tmp/lc-ov-sib2", true),
+    ] {
+        let toml = two_local_toml(dir_a, &id_a, dir_b, &id_b);
+        let res = Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"]));
+        assert_eq!(
+            res.is_ok(),
+            allowed,
+            "unexpected overlap result for ({dir_a}, {dir_b}): {res:?}"
+        );
+    }
+
+    // 4. LocalCas + LocalEncrypted overlap rejected (equal & nested)
+    let cas_overlap = wrap_files_toml(&format!(
+        "[files]\ndefault_store = \"local_enc\"\n\
+         [files.stores.local]\ntype = \"local\"\nblob_dir = \"/tmp/lc-cas-root\"\n{}",
+        local_enc_store_block(
+            "local_enc",
+            "/tmp/lc-cas-root/encrypted",
+            &id_a,
+            &pq,
+            "pq-required"
+        ),
+    ));
+    assert!(
+        Config::from_toml_and_secrets(&cas_overlap, local_enc_test_secrets(&["local_enc"]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("equal or nested blob_dir"))
+    );
+
+    // 5. Deepest-existing-ancestor canonicalization through a symlinked parent detects overlap
+    //    even when the leaf store directories do NOT exist yet (pre-`keys init`).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("lc-stage1-sym-{}", uuid::Uuid::now_v7()));
+        let real_parent = base.join("real");
+        let link_parent = base.join("link");
+        fs::create_dir_all(&real_parent)?;
+        symlink(&real_parent, &link_parent)?;
+
+        let path_a = real_parent.join("not-created-yet");
+        let path_b = link_parent.join("not-created-yet").join("nested");
+        let toml = two_local_toml(
+            &path_a.display().to_string(),
+            &id_a,
+            &path_b.display().to_string(),
+            &id_b,
+        );
+        let res = Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"]));
+        let _ = fs::remove_dir_all(&base);
+        assert!(
+            res.err()
+                .is_some_and(|e| e.to_string().contains("equal or nested blob_dir")),
+            "symlinked ancestor overlap must be caught pre-init"
+        );
+    }
+
+    // 6. Case sensitivity helper check
+    assert!(local_paths_overlap_with_case(
+        Path::new("/Var/Lib/Blobs"),
+        Path::new("/var/lib/blobs/sub"),
+        true
+    ));
+    assert!(!local_paths_overlap_with_case(
+        Path::new("/Var/Lib/Blobs"),
+        Path::new("/var/lib/blobs/sub"),
+        false
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_loaders()
+-> anyhow::Result<()> {
+    let local_enc = StoreName::try_new("local_enc")?;
+    let myb2 = StoreName::try_new("myb2")?;
+    let pq = lifecontext_types::validated::test_pq_age_recipient(81);
+    let id_local = StoreId::now_v7().to_string();
+    let id_s3 = StoreId::now_v7().to_string();
+
+    let env_map: HashMap<&str, &str> = HashMap::from([
+        // Single-S3 fallback MUST still apply to myb2 even when local_enc is also encrypted!
+        ("LIFECONTEXT_S3_ACCESS_KEY_ID", "AKIA-SINGLE-S3"),
+        ("LIFECONTEXT_S3_SECRET_ACCESS_KEY", "SK-SINGLE-S3"),
+        // Per-store identity for local_enc overrides shared LIFECONTEXT_BLOBS_IDENTITIES
+        (
+            "LIFECONTEXT_STORE_LOCAL_ENC_IDENTITIES_FILE",
+            "/sec/local_id",
+        ),
+        ("LIFECONTEXT_BLOBS_IDENTITIES_FILE", "/sec/shared_id"),
+    ]);
+    let files_map: HashMap<&str, &str> = HashMap::from([
+        ("/sec/local_id", "AGE-SECRET-KEY-PQ-1LOCALONLY\n"),
+        ("/sec/shared_id", "AGE-SECRET-KEY-PQ-1SHARED\n"),
+    ]);
+    let lookup = |k: &str| env_map.get(k).map(|v| (*v).to_string());
+    let read_f = |p: &str| {
+        files_map
+            .get(p)
+            .map(|v| (*v).to_string())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
+    };
+
+    let resolved = resolve_all_store_secrets(
+        std::slice::from_ref(&myb2),
+        &[local_enc.clone(), myb2.clone()],
+        lookup,
+        read_f,
+    )?;
+    let local_sec = resolved.get(&local_enc).context("local_enc secrets")?;
+    assert!(
+        local_sec.s3.is_none(),
+        "LocalEncrypted must never receive S3 credentials"
+    );
+    assert_eq!(
+        local_sec
+            .identities
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("AGE-SECRET-KEY-PQ-1LOCALONLY")
+    );
+    assert_eq!(
+        local_sec.identities_path,
+        Some(PathBuf::from("/sec/local_id"))
+    );
+
+    let s3_sec = resolved.get(&myb2).context("myb2 secrets")?;
+    let s3_creds = s3_sec
+        .s3
+        .as_ref()
+        .context("single-S3 fallback must still work with LocalEncrypted present")?;
+    assert_eq!(s3_creds.access_key_id.expose_secret(), "AKIA-SINGLE-S3");
+    assert_eq!(
+        s3_sec.identities.as_ref().map(ExposeSecret::expose_secret),
+        Some("AGE-SECRET-KEY-PQ-1SHARED")
+    );
+
+    // Full TOML with 1 LocalEncrypted + 1 S3Encrypted
+    let strict_toml = wrap_files_toml(&format!(
+        "[files]\ndefault_store = \"local_enc\"\n{}\n{}",
+        local_enc_store_block(
+            "local_enc",
+            "/tmp/lc-cli-enc",
+            &id_local,
+            &pq,
+            "pq-required"
+        ),
+        s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id_s3, &pq),
+    ));
+
+    let deny_read = |_p: &str| {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "must not read",
+        ))
+    };
+
+    // blobs CLI with require_identities=false (gc-blobs) succeeds without reading any identity files
+    let gc_cfg = Config::from_toml_for_blobs_cli_with_env(
+        &strict_toml,
+        "postgres://context@localhost/context",
+        false,
+        None,
+        lookup,
+        deny_read,
+    )?;
+    assert!(gc_cfg.secrets.store_identities(&local_enc).is_none());
+    assert!(gc_cfg.secrets.store_identities(&myb2).is_none());
+    assert!(gc_cfg.secrets.s3_credentials(&myb2).is_some());
+
+    // blobs CLI with require_identities=true loads identities for BOTH local_enc and myb2
+    let verify_cfg = Config::from_toml_for_blobs_cli_with_env(
+        &strict_toml,
+        "postgres://context@localhost/context",
+        true,
+        None,
+        lookup,
+        read_f,
+    )?;
+    assert_eq!(
+        verify_cfg
+            .secrets
+            .store_identities(&local_enc)
+            .map(ExposeSecret::expose_secret),
+        Some("AGE-SECRET-KEY-PQ-1LOCALONLY")
+    );
+    assert_eq!(
+        verify_cfg
+            .secrets
+            .store_identities(&myb2)
+            .map(ExposeSecret::expose_secret),
+        Some("AGE-SECRET-KEY-PQ-1SHARED")
+    );
+
+    // Unified strict CLI loader for LocalEncrypted (no S3 creds needed)
+    let local_cli = Config::from_toml_for_encrypted_cli_with_env(
+        &strict_toml,
+        &local_enc,
+        true,
+        lookup,
+        read_f,
+    )?;
+    assert!(matches!(
+        local_cli.target,
+        EncryptedStoreCliTarget::Local(_)
+    ));
+    assert_eq!(
+        local_cli
+            .identities
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("AGE-SECRET-KEY-PQ-1LOCALONLY")
+    );
+
+    // Unified strict CLI loader with load_identities=false never touches identity files
+    let local_cli_no_id = Config::from_toml_for_encrypted_cli_with_env(
+        &strict_toml,
+        &local_enc,
+        false,
+        lookup,
+        deny_read,
+    )?;
+    assert!(local_cli_no_id.identities.is_none());
+    assert!(local_cli_no_id.identities_path.is_none());
+
+    // Unified strict CLI loader for S3Encrypted (single-S3 fallback still works!)
+    let s3_cli =
+        Config::from_toml_for_encrypted_cli_with_env(&strict_toml, &myb2, true, lookup, read_f)?;
+    assert!(matches!(s3_cli.target, EncryptedStoreCliTarget::S3 { .. }));
+
+    // Pre-init LocalEncrypted bootstrap loader for `keys init` and `keys inspect` and `local-qualify`
+    let pre_init_toml = format!(
+        "[files]\ndefault_store = \"local_enc\"\n\
+         [files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"/tmp/lc-pre-init-enc\"\n\
+         [files.stores.local_enc.encryption]\nmode = \"encrypted\"\n\
+         recipient_policy = \"pq-required\"\nrecipients = [\"{pq}\"]\n"
+    );
+    let no_files = |_: &str| Err(io::Error::new(io::ErrorKind::NotFound, "no files"));
+    let init_bundle = Config::from_toml_for_encrypted_keys_init_with_env(
+        &pre_init_toml,
+        &local_enc,
+        |_| None,
+        no_files,
+    )?;
+    assert!(matches!(
+        init_bundle.target,
+        EncryptedStoreCliTarget::Local(_)
+    ));
+    assert!(init_bundle.target.encryption().store_id.is_none());
+
+    let inspect_bundle = Config::from_toml_for_encrypted_inspect_with_env(
+        &pre_init_toml,
+        &local_enc,
+        |_| None,
+        no_files,
+    )?;
+    assert!(matches!(
+        inspect_bundle.target,
+        EncryptedStoreCliTarget::Local(_)
+    ));
+
+    let qual = Config::from_toml_for_local_qualify(&pre_init_toml, &local_enc)?;
+    assert!(qual.is_encrypted);
+    assert_eq!(qual.blob_dir, PathBuf::from("/tmp/lc-pre-init-enc"));
+
+    // local-qualify rejects S3 store
+    assert!(Config::from_toml_for_local_qualify(&strict_toml, &myb2).is_err());
+
+    // files-only strict loader works without any secrets
+    let files_only = Config::from_toml_files_only(&strict_toml)?;
+    assert_eq!(files_only.encrypted_store_names().len(), 2);
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let base = std::env::temp_dir().join(format!("lc-prereq-r007-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&base)?;
+
+    let pq = lifecontext_types::validated::test_pq_age_recipient(91);
+    let sid = StoreId::now_v7().to_string();
+
+    // 1. LocalCas with real or dangling symlink `.lifecontext-store`, `keys`, or `blobs`
+    //    MUST fail closed BEFORE any directory creation or chmod!
+    for sentinel in [".lifecontext-store", "keys", "blobs"] {
+        for dangling in [false, true] {
+            let cas_dir = base.join(format!("cas-{sentinel}-{dangling}"));
+            fs::create_dir_all(&cas_dir)?;
+            // Intentionally set 0755 so we can verify verify_runtime_prereqs does NOT chmod it!
+            fs::set_permissions(&cas_dir, fs::Permissions::from_mode(0o755))?;
+            let entry = cas_dir.join(sentinel);
+            if dangling {
+                symlink(base.join("does-not-exist-target"), &entry)?;
+            } else if sentinel == ".lifecontext-store" {
+                fs::write(&entry, "{}")?;
+            } else {
+                fs::create_dir_all(&entry)?;
+            }
+
+            let toml = wrap_files_toml(&format!("[files]\nblob_dir = \"{}\"", cas_dir.display()));
+            let cfg = Config::from_toml_and_secrets(&toml, minimal_secrets())?;
+            let err = cfg
+                .verify_runtime_prereqs()
+                .err()
+                .context("LocalCas downgrade sentinel must fail closed")?;
+            assert!(
+                err.to_string().contains("encrypted-store entry"),
+                "unexpected error for {sentinel} (dangling={dangling}): {err}"
+            );
+            // Verify ZERO mutations occurred: no sha256/, no .tmp/, mode still 0755!
+            assert!(!cas_dir.join("sha256").exists());
+            assert!(!cas_dir.join(".tmp").exists());
+            assert_eq!(
+                fs::metadata(&cas_dir)?.permissions().mode() & 0o777,
+                0o755,
+                "pre-mutation check must fail BEFORE chmod"
+            );
+        }
+    }
+
+    // 2. LocalEncrypted pointing to nonexistent directory fails closed and never creates it
+    let missing_enc = base.join("missing-enc-root");
+    let cfg_missing = Config::from_toml_and_secrets(
+        &local_enc_toml(
+            "local_enc",
+            &missing_enc.display().to_string(),
+            &sid,
+            &pq,
+            "pq-required",
+        ),
+        local_enc_test_secrets(&["local_enc"]),
+    )?;
+    assert!(
+        cfg_missing
+            .verify_runtime_prereqs()
+            .err()
+            .is_some_and(|e| e.to_string().contains("does not exist"))
+    );
+    assert!(
+        !missing_enc.exists(),
+        "serve must never auto-create LocalEncrypted root"
+    );
+
+    // 3. LocalEncrypted missing `.lifecontext-store` fails closed without creating marker
+    let uninit_enc = base.join("uninit-enc-root");
+    fs::create_dir_all(&uninit_enc)?;
+    fs::set_permissions(&uninit_enc, fs::Permissions::from_mode(0o700))?;
+    let cfg_uninit = Config::from_toml_and_secrets(
+        &local_enc_toml(
+            "local_enc",
+            &uninit_enc.display().to_string(),
+            &sid,
+            &pq,
+            "pq-required",
+        ),
+        local_enc_test_secrets(&["local_enc"]),
+    )?;
+    assert!(
+        cfg_uninit
+            .verify_runtime_prereqs()
+            .err()
+            .is_some_and(|e| e.to_string().contains(".lifecontext-store"))
+    );
+    assert!(!uninit_enc.join(".lifecontext-store").exists());
+
+    // 4. LocalEncrypted containing `sha256` (both real dir and dangling symlink) fails closed
+    for dangling in [false, true] {
+        let enc_with_sha = base.join(format!("enc-with-sha-{dangling}"));
+        fs::create_dir_all(&enc_with_sha)?;
+        fs::set_permissions(&enc_with_sha, fs::Permissions::from_mode(0o700))?;
+        let marker = enc_with_sha.join(".lifecontext-store");
+        fs::write(&marker, "{}")?;
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
+        if dangling {
+            symlink(base.join("missing-sha-target"), enc_with_sha.join("sha256"))?;
+        } else {
+            fs::create_dir_all(enc_with_sha.join("sha256"))?;
+        }
+        let cfg = Config::from_toml_and_secrets(
+            &local_enc_toml(
+                "local_enc",
+                &enc_with_sha.display().to_string(),
+                &sid,
+                &pq,
+                "pq-required",
+            ),
+            local_enc_test_secrets(&["local_enc"]),
+        )?;
+        assert!(
+            cfg.verify_runtime_prereqs()
+                .err()
+                .is_some_and(|e| e.to_string().contains("sha256")),
+            "LocalEncrypted with sha256 (dangling={dangling}) must fail closed"
+        );
+    }
+
+    // 5. Properly initialized LocalEncrypted (0700 root, 0600 marker, 0400 identity file) passes,
+    //    and overly permissive identity file (0644) fails!
+    let valid_enc = base.join("valid-enc-root");
+    fs::create_dir_all(&valid_enc)?;
+    fs::set_permissions(&valid_enc, fs::Permissions::from_mode(0o700))?;
+    let marker = valid_enc.join(".lifecontext-store");
+    fs::write(&marker, "{}")?;
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
+    let id_file = base.join("local-identities.key");
+    fs::write(&id_file, "AGE-SECRET-KEY-PQ-1TEST")?;
+    fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?;
+
+    let valid_toml = local_enc_toml(
+        "local_enc",
+        &valid_enc.display().to_string(),
+        &sid,
+        &pq,
+        "pq-required",
+    );
+    let mut sec = minimal_secrets();
+    sec.store_secrets.insert(
+        StoreName::try_new("local_enc")?,
+        StoreSecrets {
+            s3: None,
+            identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+            identities_path: Some(id_file.clone()),
+        },
+    );
+    let cfg_valid = Config::from_toml_and_secrets(&valid_toml, sec)?;
+    assert!(
+        cfg_valid
+            .verify_runtime_prereqs()
+            .err()
+            .is_some_and(|e| e.to_string().contains("age identities file"))
+    );
+
+    fs::set_permissions(&id_file, fs::Permissions::from_mode(0o400))?;
+    cfg_valid.verify_runtime_prereqs()?;
+    // Confirm verify_runtime_prereqs did NOT create sha256/ inside LocalEncrypted
+    assert!(!valid_enc.join("sha256").exists());
+
+    // 6. Symlinked LocalEncrypted root fails closed
+    let sym_root = base.join("sym-enc-root");
+    symlink(&valid_enc, &sym_root)?;
+    let cfg_sym = Config::from_toml_and_secrets(
+        &local_enc_toml(
+            "local_enc",
+            &sym_root.display().to_string(),
+            &sid,
+            &pq,
+            "pq-required",
+        ),
+        local_enc_test_secrets(&["local_enc"]),
+    )?;
+    assert!(
+        cfg_sym
+            .verify_runtime_prereqs()
+            .err()
+            .is_some_and(|e| e.to_string().contains("must not be a symlink"))
+    );
+
+    let _ = fs::remove_dir_all(&base);
+    Ok(())
+}
+
+#[test]
+fn external_as_default_scopes_validation() -> Result<()> {
+    // Stock OIDC IdP mode: OIDC-only scopes_supported/required_scopes + canonical default_scopes.
+    let valid_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+allow_secrets = true
+
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com/auth/v1"
+client_id = "lifecontext-console"
+registration = "group"
+allowed_groups = ["family"]
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "email", "groups"]
+required_scopes = ["openid", "email", "groups"]
+default_scopes = [
+  "context:read",
+  "context:write",
+  "vault:read",
+  "vault:write",
+  "sharing:write",
+  "sources:read",
+  "sources:write",
+]
+"#;
+    let cfg = Config::from_toml_and_secrets(valid_toml, minimal_secrets())?;
+    assert_eq!(
+        cfg.auth.external_as.scopes_supported,
+        vec!["openid", "email", "groups"]
+    );
+    assert_eq!(
+        cfg.auth.external_as.required_scopes,
+        vec!["openid", "email", "groups"]
+    );
+    assert!(
+        cfg.auth
+            .external_as
+            .default_scopes
+            .has(AuthScope::ContextRead)
+    );
+    assert!(
+        cfg.auth
+            .external_as
+            .default_scopes
+            .has(AuthScope::VaultWrite)
+    );
+    assert!(
+        cfg.auth
+            .external_as
+            .default_scopes
+            .has(AuthScope::SourcesWrite)
+    );
+    assert!(!cfg.auth.external_as.default_scopes.is_console_full());
+
+    // Reject console:full, OIDC protocol scopes, unknown scopes, and write-without-read.
+    for bad in [
+        r#"default_scopes = ["console:full"]"#,
+        r#"default_scopes = ["openid"]"#,
+        r#"default_scopes = ["unknown:scope"]"#,
+        r#"default_scopes = ["context:write"]"#,
+        r#"default_scopes = ["vault:write"]"#,
+        r#"default_scopes = ["sharing:write"]"#,
+        r#"default_scopes = ["sources:write"]"#,
+    ] {
+        let toml = format!(
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com/auth/v1"
+client_id = "lifecontext-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "email", "groups"]
+required_scopes = ["openid"]
+{bad}
+"#
+        );
+        assert!(
+            Config::from_toml_and_secrets(&toml, minimal_secrets()).is_err(),
+            "expected config error for {bad}"
+        );
+    }
+
+    Ok(())
+}
