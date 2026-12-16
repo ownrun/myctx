@@ -21,35 +21,62 @@ use crate::local_encrypted_store::{LocalEncryptedBlobStore, init_local_encrypted
 use crate::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
 use crate::s3_store::S3BlobStore;
 
-/// RAII temporary directory cleaned up automatically on drop (preventing `/tmp` leaks on panic).
+/// RAII temporary directory backed by [`tempfile::TempDir`] and cleaned up automatically on drop
+/// (preventing `/tmp` leaks on panic).
 #[derive(Debug)]
 pub struct TestTempDir {
+    _guard: Option<tempfile::TempDir>,
     path: PathBuf,
-    cleanup: bool,
+    cleanup_fallback: bool,
 }
 
 impl TestTempDir {
     /// Reserve a unique path in `std::env::temp_dir()` and create the directory.
     pub fn new(label: &str) -> Result<Self> {
-        let dir = Self::uncreated(label);
-        std::fs::create_dir_all(&dir.path)?;
-        Ok(dir)
+        let guard = tempfile::Builder::new()
+            .prefix(&format!("lifecontext-{label}-"))
+            .tempdir()?;
+        let path = guard.path().to_path_buf();
+        Ok(Self {
+            _guard: Some(guard),
+            path,
+            cleanup_fallback: false,
+        })
     }
 
-    /// Reserve a unique path in `std::env::temp_dir()` without creating it yet (still cleaned up on drop).
+    /// Reserve a unique path inside a managed temporary directory without creating the target
+    /// subdirectory yet (still cleaned up automatically on drop).
     pub fn uncreated(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("lifecontext-{label}-{}", Uuid::now_v7()));
-        Self {
-            path,
-            cleanup: true,
+        match tempfile::Builder::new()
+            .prefix(&format!("lifecontext-{label}-"))
+            .tempdir()
+        {
+            Ok(guard) => {
+                let path = guard.path().join("root");
+                Self {
+                    _guard: Some(guard),
+                    path,
+                    cleanup_fallback: false,
+                }
+            }
+            Err(_) => {
+                let path =
+                    std::env::temp_dir().join(format!("lifecontext-{label}-{}", Uuid::now_v7()));
+                Self {
+                    _guard: None,
+                    path,
+                    cleanup_fallback: true,
+                }
+            }
         }
     }
 
     /// Wrap an externally managed path without removing it on drop.
     pub fn unmanaged(path: PathBuf) -> Self {
         Self {
+            _guard: None,
             path,
-            cleanup: false,
+            cleanup_fallback: false,
         }
     }
 
@@ -70,7 +97,7 @@ impl AsRef<Path> for TestTempDir {
 
 impl Drop for TestTempDir {
     fn drop(&mut self) {
-        if self.cleanup {
+        if self.cleanup_fallback {
             let _ = std::fs::remove_dir_all(&self.path);
         }
     }

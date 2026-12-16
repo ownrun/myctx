@@ -1,0 +1,26 @@
+mod auth;
+mod bootstrap;
+mod users;
+
+#[cfg(test)]
+mod tests;
+
+pub use auth::{
+    CreatedInvite, RevokeSessionsOutcome, UserIdentityListItem, UsersIdentitiesArgs,
+    UsersInviteArgs, UsersLinkArgs, UsersRevokeSessionsArgs, UsersUnlinkArgs, create_user_invite,
+    link_user_identity, list_user_identities, revoke_user_sessions, unlink_user_identity,
+};
+pub use bootstrap::{
+    DatabaseUrlArg, MIGRATOR, ROLES_SQL, RevertArgs, SearchLanguagesArgs, assert_owner_role,
+    cmd_check, cmd_migrate, cmd_revert, cmd_search_languages, cmd_status, connect,
+    normalize_database_url, plan_revert, resolve_owner_database_url, up_migrations,
+};
+pub use users::{
+    InspectItemSummary, MergePersonalItemsPolicy, MergeReport, OrphanCircleEntry, OrphanItemEntry,
+    OrphansReport, OwnershipArgs, OwnershipCommand, OwnershipInspectArgs, OwnershipInspectReport,
+    OwnershipOrphansArgs, OwnershipTransferCircleArgs, OwnershipTransferItemArgs, RoleUpgrade,
+    TransferOutcome, UserListItem, UsersAddArgs, UsersArgs, UsersCommand, UsersListArgs,
+    UsersMergeArgs, UsersUpdateArgs, UsersUserArg, add_user, disable_user, enable_user, list_users,
+    merge_users, ownership_inspect, ownership_orphans, ownership_transfer_circle,
+    ownership_transfer_item, run_ownership_cmd, run_users_cmd, update_user, validate_username,
+};

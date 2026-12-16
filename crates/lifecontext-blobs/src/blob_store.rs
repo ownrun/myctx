@@ -819,13 +819,7 @@ fn scan_blobs_sync(sha_root: &Path) -> Result<Vec<BlobEntry>, BlobError> {
 }
 
 pub fn encode_hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+    hex::encode(bytes)
 }
 
 #[cfg(test)]

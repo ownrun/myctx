@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::Cursor;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,9 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::{DateTime, Utc};
 use md5::{Digest as _, Md5};
-use quick_xml::Reader;
-use quick_xml::Writer;
-use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -916,30 +913,26 @@ fn handle_list_objects_v2(state: &MockS3State, params: &HashMap<String, String>)
         None
     };
 
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    let _ = writer.write_event(Event::Start(BytesStart::new("ListBucketResult")));
-    write_xml_tag(&mut writer, "Name", &state.bucket);
-    write_xml_tag(&mut writer, "Prefix", prefix);
-    write_xml_tag(
-        &mut writer,
-        "IsTruncated",
-        if is_truncated { "true" } else { "false" },
-    );
-    if let Some(ref tok) = next_token {
-        write_xml_tag(&mut writer, "NextContinuationToken", tok);
-    }
-    for (k, obj) in page {
-        let _ = writer.write_event(Event::Start(BytesStart::new("Contents")));
-        write_xml_tag(&mut writer, "Key", k);
-        let lm: DateTime<Utc> = obj.last_modified.into();
-        write_xml_tag(&mut writer, "LastModified", &lm.to_rfc3339());
-        write_xml_tag(&mut writer, "ETag", &obj.etag);
-        write_xml_tag(&mut writer, "Size", &obj.bytes.len().to_string());
-        let _ = writer.write_event(Event::End(BytesEnd::new("Contents")));
-    }
-    let _ = writer.write_event(Event::End(BytesEnd::new("ListBucketResult")));
-
-    let xml = String::from_utf8(writer.into_inner().into_inner()).unwrap_or_default();
+    let contents = page
+        .iter()
+        .map(|(k, obj)| {
+            let lm: DateTime<Utc> = obj.last_modified.into();
+            MockListContentsXml {
+                key: k.as_str(),
+                last_modified: lm.to_rfc3339(),
+                etag: obj.etag.as_str(),
+                size: obj.bytes.len(),
+            }
+        })
+        .collect();
+    let payload = MockListBucketResultXml {
+        name: &state.bucket,
+        prefix,
+        is_truncated,
+        next_continuation_token: next_token.as_deref(),
+        contents,
+    };
+    let xml = quick_xml::se::to_string(&payload).unwrap_or_default();
     (StatusCode::OK, xml).into_response()
 }
 
@@ -980,32 +973,78 @@ fn handle_delete_objects(state: &MockS3State, headers: &HeaderMap, body: &Bytes)
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
 
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    let _ = writer.write_event(Event::Start(BytesStart::new("DeleteResult")));
+    let mut deleted = Vec::new();
+    let mut errors = Vec::new();
     for key in keys {
         if guard.delete_error_keys.contains(&key) {
-            let _ = writer.write_event(Event::Start(BytesStart::new("Error")));
-            write_xml_tag(&mut writer, "Key", &key);
-            write_xml_tag(&mut writer, "Code", "AccessDenied");
-            write_xml_tag(&mut writer, "Message", "Simulated partial delete error");
-            let _ = writer.write_event(Event::End(BytesEnd::new("Error")));
+            errors.push(MockDeleteErrorXml {
+                key,
+                code: "AccessDenied",
+                message: "Simulated partial delete error",
+            });
         } else {
             guard.objects.remove(&key);
-            let _ = writer.write_event(Event::Start(BytesStart::new("Deleted")));
-            write_xml_tag(&mut writer, "Key", &key);
-            let _ = writer.write_event(Event::End(BytesEnd::new("Deleted")));
+            deleted.push(MockDeletedKeyXml { key });
         }
     }
-    let _ = writer.write_event(Event::End(BytesEnd::new("DeleteResult")));
-
-    let xml = String::from_utf8(writer.into_inner().into_inner()).unwrap_or_default();
+    let payload = MockDeleteResultXml { deleted, errors };
+    let xml = quick_xml::se::to_string(&payload).unwrap_or_default();
     (StatusCode::OK, xml).into_response()
 }
 
-fn write_xml_tag(writer: &mut Writer<Cursor<Vec<u8>>>, tag: &str, text: &str) {
-    let _ = writer.write_event(Event::Start(BytesStart::new(tag)));
-    let _ = writer.write_event(Event::Text(BytesText::new(text)));
-    let _ = writer.write_event(Event::End(BytesEnd::new(tag)));
+#[derive(Serialize)]
+#[serde(rename = "ListBucketResult")]
+struct MockListBucketResultXml<'a> {
+    #[serde(rename = "Name")]
+    name: &'a str,
+    #[serde(rename = "Prefix")]
+    prefix: &'a str,
+    #[serde(rename = "IsTruncated")]
+    is_truncated: bool,
+    #[serde(
+        rename = "NextContinuationToken",
+        skip_serializing_if = "Option::is_none"
+    )]
+    next_continuation_token: Option<&'a str>,
+    #[serde(rename = "Contents")]
+    contents: Vec<MockListContentsXml<'a>>,
+}
+
+#[derive(Serialize)]
+struct MockListContentsXml<'a> {
+    #[serde(rename = "Key")]
+    key: &'a str,
+    #[serde(rename = "LastModified")]
+    last_modified: String,
+    #[serde(rename = "ETag")]
+    etag: &'a str,
+    #[serde(rename = "Size")]
+    size: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename = "DeleteResult")]
+struct MockDeleteResultXml {
+    #[serde(rename = "Deleted")]
+    deleted: Vec<MockDeletedKeyXml>,
+    #[serde(rename = "Error")]
+    errors: Vec<MockDeleteErrorXml>,
+}
+
+#[derive(Serialize)]
+struct MockDeletedKeyXml {
+    #[serde(rename = "Key")]
+    key: String,
+}
+
+#[derive(Serialize)]
+struct MockDeleteErrorXml {
+    #[serde(rename = "Key")]
+    key: String,
+    #[serde(rename = "Code")]
+    code: &'static str,
+    #[serde(rename = "Message")]
+    message: &'static str,
 }
 
 fn xml_error_response(status: StatusCode, code: &str, message: &str) -> Response {
@@ -1049,92 +1088,45 @@ fn parse_s3_range(raw: &str, total: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
-fn parse_complete_request_parts(xml: &str) -> Result<Vec<(u32, String)>> {
-    let mut reader = Reader::from_str(xml);
-    let mut parts = Vec::new();
-    let mut in_part = false;
-    let mut current_tag = String::new();
-    let mut buf = String::new();
-    let mut cur_num: Option<u32> = None;
-    let mut cur_etag = String::new();
+#[derive(Deserialize)]
+struct MockCompleteMultipartRequestXml {
+    #[serde(rename = "Part", default)]
+    parts: Vec<MockCompletePartXml>,
+}
 
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e)) => {
-                let name = e.local_name().as_ref().to_string();
-                if name == "Part" {
-                    in_part = true;
-                    cur_num = None;
-                    cur_etag.clear();
-                } else if in_part {
-                    current_tag = name;
-                    buf.clear();
-                }
-            }
-            Ok(Event::End(ref e)) => {
-                let name = e.local_name().as_ref().to_string();
-                if name == "Part" {
-                    in_part = false;
-                    let num = cur_num.context("missing PartNumber")?;
-                    parts.push((num, std::mem::take(&mut cur_etag)));
-                } else if in_part {
-                    if name == "PartNumber" {
-                        cur_num = Some(buf.trim().parse::<u32>()?);
-                    } else if name == "ETag" {
-                        cur_etag = std::mem::take(&mut buf);
-                    }
-                    buf.clear();
-                    current_tag.clear();
-                }
-            }
-            Ok(Event::Text(e)) if in_part && !current_tag.is_empty() => {
-                buf.push_str(e.as_ref());
-            }
-            Ok(Event::GeneralRef(e)) if in_part && !current_tag.is_empty() => {
-                let wrapped = format!("&{};", e.as_ref());
-                buf.push_str(&quick_xml::escape::unescape(&wrapped)?);
-            }
-            Ok(Event::Eof) => break,
-            Err(e) => anyhow::bail!("XML error: {e}"),
-            _ => {}
-        }
-    }
-    Ok(parts)
+#[derive(Deserialize)]
+struct MockCompletePartXml {
+    #[serde(rename = "PartNumber")]
+    part_number: u32,
+    #[serde(rename = "ETag", default)]
+    etag: String,
+}
+
+#[derive(Deserialize)]
+struct MockDeleteRequestXml {
+    #[serde(rename = "Object", default)]
+    objects: Vec<MockDeleteObjectXml>,
+}
+
+#[derive(Deserialize)]
+struct MockDeleteObjectXml {
+    #[serde(rename = "Key")]
+    key: String,
+}
+
+fn parse_complete_request_parts(xml: &str) -> Result<Vec<(u32, String)>> {
+    let parsed: MockCompleteMultipartRequestXml =
+        quick_xml::de::from_str(xml).context("XML error")?;
+    Ok(parsed
+        .parts
+        .into_iter()
+        .map(|p| (p.part_number, p.etag))
+        .collect())
 }
 
 fn parse_delete_request_keys(xml: &str) -> Result<Vec<String>> {
-    let mut reader = Reader::from_str(xml);
-    let mut keys = Vec::new();
-    let mut in_key = false;
-    let mut buf = String::new();
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e)) => {
-                if e.local_name().as_ref() == "Key" {
-                    in_key = true;
-                    buf.clear();
-                }
-            }
-            Ok(Event::End(ref e)) => {
-                if e.local_name().as_ref() == "Key" {
-                    in_key = false;
-                    keys.push(std::mem::take(&mut buf));
-                }
-            }
-            Ok(Event::Text(e)) if in_key => {
-                buf.push_str(e.as_ref());
-            }
-            Ok(Event::GeneralRef(e)) if in_key => {
-                let wrapped = format!("&{};", e.as_ref());
-                buf.push_str(&quick_xml::escape::unescape(&wrapped)?);
-            }
-            Ok(Event::Eof) => break,
-            Err(e) => anyhow::bail!("XML error: {e}"),
-            _ => {}
-        }
-    }
-    Ok(keys)
+    let parsed: MockDeleteRequestXml = quick_xml::de::from_str(xml).context("XML error")?;
+    Ok(parsed.objects.into_iter().map(|o| o.key).collect())
 }
 
 #[cfg(test)]
