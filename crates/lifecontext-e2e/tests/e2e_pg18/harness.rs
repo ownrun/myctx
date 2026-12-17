@@ -65,10 +65,17 @@ pub async fn run_e2e_test<F>(test_name: &str, run: F) -> Result<()>
 where
     F: AsyncFnOnce(&E2eEnv) -> Result<()>,
 {
+    run_configured_test(test_name, "", run).await
+}
+
+pub async fn run_configured_test<F>(test_name: &str, config: &str, run: F) -> Result<()>
+where
+    F: AsyncFnOnce(&E2eEnv) -> Result<()>,
+{
     let Some(admin_url) = test_admin_url(test_name) else {
         return Ok(());
     };
-    let env = E2eEnv::setup(&admin_url).await?;
+    let env = E2eEnv::setup(&admin_url, config).await?;
     let outcome = AssertUnwindSafe(Box::pin(run(&env))).catch_unwind().await;
     env.teardown().await;
     match outcome {
@@ -318,7 +325,7 @@ pub struct E2eEnv {
 }
 
 impl E2eEnv {
-    pub async fn setup(admin_url: &str) -> Result<Self> {
+    pub async fn setup(admin_url: &str, extra_config: &str) -> Result<Self> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -483,6 +490,8 @@ enabled = true
 poll_tick_secs = 60
 default_poll_interval_secs = 300
 max_initial_messages = 25
+
+{extra_config}
 "#,
             rauthy_addr = rauthy.addr,
             blob_dir = blob_dir.display(),

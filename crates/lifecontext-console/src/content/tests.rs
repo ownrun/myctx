@@ -1346,6 +1346,7 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
             st.registry.as_ref(),
             st.strict_mime,
             multipart,
+            Default::default(),
             st.max_bytes,
         )
         .await

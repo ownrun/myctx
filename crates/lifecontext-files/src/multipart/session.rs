@@ -171,18 +171,22 @@ impl MultipartUploadService {
         Ok(access)
     }
 
+    fn upload_context(&self, caller: &MultipartCaller) -> TxContext {
+        TxContext::read_only(
+            caller.user_id,
+            caller.scopes.clone(),
+            caller.actor.clone(),
+            self.pools.default_statement_timeout_ms(),
+        )
+    }
+
     async fn verify_live_write_authz(
         &self,
         caller: &MultipartCaller,
         item_id: Uuid,
         replace_file_id: Option<Uuid>,
     ) -> Result<(), AppError> {
-        let tx_ctx = TxContext::read_only(
-            caller.user_id,
-            caller.scopes.clone(),
-            caller.actor.clone(),
-            self.pools.default_statement_timeout_ms(),
-        );
+        let tx_ctx = self.upload_context(caller);
         self.pools
             .with_user_tx(&tx_ctx, move |tx| {
                 Box::pin(async move {
@@ -204,12 +208,7 @@ impl MultipartUploadService {
         caller: &MultipartCaller,
         item_id: Uuid,
     ) -> Result<(), AppError> {
-        let tx_ctx = TxContext::read_only(
-            caller.user_id,
-            caller.scopes.clone(),
-            caller.actor.clone(),
-            self.pools.default_statement_timeout_ms(),
-        );
+        let tx_ctx = self.upload_context(caller);
         self.pools
             .with_user_tx(&tx_ctx, move |tx| {
                 Box::pin(async move {
@@ -292,6 +291,9 @@ impl MultipartUploadService {
 
         // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.
         self.verify_live_write_authz(caller, input.item_id, input.replace_file_id)
+            .await?;
+        self.pools
+            .check_file_size(&self.upload_context(caller), input.total_size_bytes)
             .await?;
 
         let runtime = s3_store.key_runtime();
@@ -1343,12 +1345,7 @@ impl MultipartUploadService {
         file_id: Uuid,
         replace_file_id: Option<Uuid>,
     ) -> Result<UploadedFileResult, AppError> {
-        let tx_ctx = TxContext::read_only(
-            caller.user_id,
-            caller.scopes.clone(),
-            caller.actor.clone(),
-            self.pools.default_statement_timeout_ms(),
-        );
+        let tx_ctx = self.upload_context(caller);
         self.pools
             .with_user_tx(&tx_ctx, move |tx| {
                 Box::pin(async move {

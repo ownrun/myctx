@@ -84,3 +84,13 @@ BEGIN
     GRANT SELECT, INSERT ON vault.file_pages TO lifecontext_vault;
   END IF;
 END $$;
+
+DO $$
+BEGIN
+  IF to_regprocedure('context.reserve_embedding_bytes(bigint,uuid)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION context.reserve_embedding_bytes(BIGINT, UUID) TO lifecontext_user;
+  END IF;
+  IF to_regprocedure('context.upload_budget(boolean,uuid)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION context.upload_budget(BOOLEAN, UUID) TO lifecontext_vault;
+  END IF;
+END $$;

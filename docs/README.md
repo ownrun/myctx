@@ -35,6 +35,6 @@
 | Connect an AI assistant | [Agent setup](agent-setup.md) |
 | Import from a cloud drive | [Move one document](using.md#move-one-document-from-a-drive) |
 | Install a server | [Setup](setup.md) |
-| Operate and upgrade | [Operations hub](operations.md), [search](operations/search.md), [storage](operations/storage.md), [backup and restore](operations/backup-and-restore.md) |
+| Operate and upgrade | [Operations hub](operations.md), [search](operations/search.md), [storage](operations/storage.md), [usage quotas](operations/quotas.md), [backup and restore](operations/backup-and-restore.md) |
 | Understand the design | [Architecture](architecture.md), [decisions](decisions/), [search quality](research/search-quality.md) |
 | Contribute or report a vulnerability | [Contributing](../CONTRIBUTING.md), [Security policy](../SECURITY.md) |

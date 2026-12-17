@@ -4,7 +4,7 @@ use std::io::Cursor;
 use anyhow::anyhow;
 use chrono::{DateTime, Utc};
 use lifecontext_blobs::StoreLockGuard;
-use lifecontext_core::db::{DbPools, TxContext};
+use lifecontext_core::db::{DbPools, TxContext, UploadTarget};
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::AuthUser;
 use lifecontext_core::validated::{AuthScope, LinkRelation, SpaceName};
@@ -282,7 +282,7 @@ impl SourceSyncEngine {
             cmp_opt_dates_oldest_first(a.date, b.date).then_with(|| uid_a.cmp(uid_b))
         });
 
-        let prepared = prepare_email_thread_item_for_import(
+        let mut prepared = prepare_email_thread_item_for_import(
             source.id,
             &source.name,
             &creds.username,
@@ -346,7 +346,9 @@ impl SourceSyncEngine {
             } => {
                 let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
                     self,
-                    prepared.item.attachments,
+                    &import_context(self, auth),
+                    &mut prepared.item,
+                    UploadTarget::Edit(id),
                     can_access_vault && effective_save_attachments,
                 )
                 .await?;
@@ -458,13 +460,19 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         source_id: Uuid,
         common: CommonImportParams,
-        item: PreparedEmailItem,
+        mut item: PreparedEmailItem,
         should_stage: bool,
         clear_keys: &[String],
         clear_warn_ctx: &'static str,
     ) -> Result<ImportEmailOutcome, AppError> {
-        let (staged, has_inline_bytea, write_lock) =
-            stage_attachments_for_import(self, item.attachments, should_stage).await?;
+        let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
+            self,
+            &import_context(self, auth),
+            &mut item,
+            UploadTarget::NewDocument,
+            should_stage,
+        )
+        .await?;
         let payload = OnDemandEmailInsert {
             target_space: common.target_space,
             title: item.title,
@@ -499,6 +507,16 @@ impl SourceSyncEngine {
     }
 }
 
+fn import_context(engine: &SourceSyncEngine, auth: &AuthUser) -> TxContext {
+    TxContext::read_only(
+        auth.user_id,
+        auth.scopes.clone(),
+        auth.actor.clone(),
+        engine.pools.default_statement_timeout_ms(),
+    )
+    .with_credential_id(auth.credential_id.clone())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn preflight_import(
     engine: &SourceSyncEngine,
@@ -510,13 +528,7 @@ pub async fn preflight_import(
     item_label: &'static str,
     thread_member_keys: Option<Vec<String>>,
 ) -> Result<ImportPreflight, AppError> {
-    let preflight_ctx = TxContext::read_only(
-        auth.user_id,
-        auth.scopes.clone(),
-        auth.actor.clone(),
-        engine.pools.default_statement_timeout_ms(),
-    )
-    .with_credential_id(auth.credential_id.clone());
+    let preflight_ctx = import_context(engine, auth);
     let pf_key = external_key.to_string();
     let pf_space = target_space.to_string();
     let pf_role = auth.db_role.as_str().to_string();
@@ -591,12 +603,19 @@ pub async fn preflight_import(
 
 pub async fn stage_attachments_for_import(
     engine: &SourceSyncEngine,
-    attachments: Vec<crate::email::EmailAttachment>,
+    ctx: &TxContext,
+    item: &mut PreparedEmailItem,
+    target: UploadTarget,
     should_stage: bool,
 ) -> Result<(Vec<StagedAttachment>, bool, Option<StoreLockGuard>), AppError> {
+    let attachments = std::mem::take(&mut item.attachments);
     if !should_stage || attachments.is_empty() {
         return Ok((Vec::new(), false, None));
     }
+    let bytes = attachments.iter().map(|a| a.bytes.len() as u64).sum();
+    let budget = engine.pools.upload_budget(ctx, target).await?;
+    budget.check_content(&item.title, &item.body)?;
+    budget.check_size(bytes)?;
     let inline_threshold = engine
         .config
         .files

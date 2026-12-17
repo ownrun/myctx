@@ -12,7 +12,7 @@ use crate::suite::admin_and_users::{
     run_cli_users_merge_ownership_and_astra_e2e, run_migrator_and_revert_e2e, run_user_rename_e2e,
 };
 use crate::suite::core_flows::run_all_flows;
-use crate::suite::harness::run_e2e_test;
+use crate::suite::harness::{run_configured_test, run_e2e_test};
 use crate::suite::local_encrypted::run_local_encrypted_ops_e2e;
 use crate::suite::multipart_uploads::run_multipart_uploads_phase2_e2e;
 use crate::suite::oidc_and_jit::{
@@ -93,4 +93,9 @@ async fn e2e_local_encrypted_ops() -> Result<()> {
         run_local_encrypted_ops_e2e,
     ))
     .await
+}
+
+#[tokio::test]
+async fn e2e_quotas() -> Result<()> {
+    run_configured_test("e2e_quotas", suite::quotas::CONFIG, suite::quotas::run).await
 }

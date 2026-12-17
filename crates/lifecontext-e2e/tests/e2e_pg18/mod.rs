@@ -8,6 +8,7 @@ pub mod local_encrypted;
 pub mod mocks;
 pub mod multipart_uploads;
 pub mod oidc_and_jit;
+pub mod quotas;
 pub mod s3_blobs;
 pub mod s3_ops_phase3;
 pub mod sources_and_preview;

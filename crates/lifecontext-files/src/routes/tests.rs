@@ -753,8 +753,15 @@ async fn gateway_multipart_next_field_preserves_413_on_framing_limit_and_400_on_
             move |multipart: Multipart| {
                 let blobs = blobs.clone();
                 async move {
-                    match parse_and_stage_gateway_multipart(&blobs, None, multipart, max_bytes, 0)
-                        .await
+                    match parse_and_stage_gateway_multipart(
+                        &blobs,
+                        None,
+                        multipart,
+                        Default::default(),
+                        max_bytes,
+                        0,
+                    )
+                    .await
                     {
                         Ok(_) => StatusCode::OK.into_response(),
                         Err(err) => upload_error_response(err),

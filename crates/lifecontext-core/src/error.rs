@@ -37,6 +37,7 @@ pub enum McpErrorCode {
     InviteIssuerMismatch,
     InviteEmailMismatch,
     InviteLimitExceeded,
+    QuotaExceeded,
     IdentityAlreadyLinked,
     VerifiedEmailExists,
     LastIdentityProtected,
@@ -200,6 +201,16 @@ impl AppError {
         )
     }
 
+    pub fn quota_exceeded(resource: &str) -> Self {
+        let message = match resource {
+            "documents" => "Document count quota exceeded.",
+            "content_bytes" => "Document text quota exceeded.",
+            "file_bytes" => "File storage quota exceeded.",
+            _ => "Usage quota exceeded.",
+        };
+        Self::tool(McpErrorCode::QuotaExceeded, message)
+    }
+
     /// Map a `sqlx::Error` into a safe, non-leaking `AppError` using PostgreSQL SQLSTATE codes.
     pub fn from_sqlx(err: sqlx::Error) -> Self {
         match &err {
@@ -214,6 +225,7 @@ impl AppError {
                 let msg_lower = db_err.message().to_ascii_lowercase();
 
                 match code.as_ref() {
+                    "LC429" => Self::quota_exceeded(detail),
                     // no_data_found (e.g. context.admin_update_user / revoke_user_sessions / admin_create_invite)
                     "P0002" => {
                         if detail == "user_not_found" {
@@ -490,6 +502,7 @@ impl AppError {
         match self {
             Self::Tool { code, .. } => match code {
                 McpErrorCode::NotFound => StatusCode::NOT_FOUND,
+                McpErrorCode::QuotaExceeded => StatusCode::TOO_MANY_REQUESTS,
                 McpErrorCode::EligibilityRecheckRequired => StatusCode::UNAUTHORIZED,
                 McpErrorCode::SpaceAccessDenied
                 | McpErrorCode::VaultAccessDenied

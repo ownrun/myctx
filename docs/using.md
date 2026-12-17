@@ -78,4 +78,6 @@ To share one record without a circle, an owner reviews its note, attachments, an
 1. Export the file, open **Files > Upload file > New private document**, check the filename (it becomes the title), and choose **Save privately**.
 2. Download the stored copy and compare it with the original before sharing.
 
+If an upload returns `QUOTA_EXCEEDED`, ask your server operator to [check usage](operations/quotas.md#inspect-usage) before retrying.
+
 Folders, share links, and old versions stay on the drive. Keep the original until your operator has [tested backup recovery](operations/backup-and-restore.md#restore-a-backup).

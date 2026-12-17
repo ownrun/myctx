@@ -113,7 +113,9 @@ sudo -u postgres psql -d context -v ON_ERROR_STOP=1 < examples/integrations/dock
 
 ### 4.3 Manage enrollment
 
-Nobody is enrolled by default. Enroll as the database owner (no restart):
+Nobody is enrolled by default. To cap the initial indexing work and subsequent queries, [set an embedding budget](quotas.md#set-limits) before enrollment.
+
+The database owner can enroll users and circles without restarting the service.
 
 ```sh
 lifecontext embeddings

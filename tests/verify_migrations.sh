@@ -24,8 +24,9 @@ psql_admin() {
   psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -v ON_ERROR_STOP=1 "$@"
 }
 
+# Match sqlx: one transaction per migration, including locks and SET LOCAL.
 psql_owner() {
-  PGPASSWORD="$OWNER_PASSWORD" psql -h "$PGHOST" -p "$PGPORT" -U "$OWNER_USER" -v ON_ERROR_STOP=1 "$@"
+  PGPASSWORD="$OWNER_PASSWORD" psql --single-transaction -h "$PGHOST" -p "$PGPORT" -U "$OWNER_USER" -v ON_ERROR_STOP=1 "$@"
 }
 
 # 1. Verify CLI revert guardrails against the main database.

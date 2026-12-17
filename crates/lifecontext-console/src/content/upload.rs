@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use lifecontext_blobs::BlobStore;
 use lifecontext_blobs::registry::StoreRegistry;
 use lifecontext_blobs::safe_fs::StoreLockGuard;
-use lifecontext_core::db::{DbPools, TxContext};
+use lifecontext_core::db::{DbPools, TxContext, UploadBudget, UploadTarget};
 use lifecontext_core::error::AppError;
 use lifecontext_core::http_util::apply_json_security_headers;
 use lifecontext_core::validated::EffectiveScopes;
@@ -291,11 +291,13 @@ pub async fn parse_and_stage_single_shot_multipart(
     registry: Option<&Arc<StoreRegistry>>,
     strict_mime_allowlist: bool,
     multipart: Multipart,
+    budget: UploadBudget,
     max_bytes: u64,
 ) -> Result<ParsedSingleShotUpload, AppError> {
     let opts = MultipartUploadOpts {
         blobs,
         registry,
+        budget,
         max_bytes,
         // Always pass `inline_threshold = None` so Console single-shot uploads
         // bypass `inline_threshold_bytes` (RFC 0008 Section 6.4).
@@ -474,13 +476,25 @@ async fn upload_to(
             return Ok(console_multipart_err(err));
         }
     }
-    let max_bytes = state.config.files.max_blob_bytes;
+    let maximum = state.config.files.max_blob_bytes;
+    let budget = match state
+        .pools
+        .upload_budget(
+            &ui_ro_tx(&state, session.user_id),
+            match destination {
+                UploadDestination::NewPrivate => UploadTarget::NewDocument,
+                UploadDestination::Existing(_) => UploadTarget::Attachment,
+            },
+        )
+        .await
+    {
+        Ok(budget) => budget,
+        Err(err) => return Ok(console_multipart_err(err)),
+    };
     let multipart = match multipart {
         Ok(mp) => mp,
         Err(rej) => {
-            return Ok(console_multipart_err(map_multipart_rejection(
-                rej, max_bytes,
-            )));
+            return Ok(console_multipart_err(map_multipart_rejection(rej, maximum)));
         }
     };
 
@@ -495,7 +509,8 @@ async fn upload_to(
         state.multipart.registry(),
         state.config.files.multipart_strict_mime_allowlist,
         multipart,
-        max_bytes,
+        budget,
+        maximum,
     )
     .await
     {

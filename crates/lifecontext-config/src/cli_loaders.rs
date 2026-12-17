@@ -467,6 +467,7 @@ impl Config {
             files,
             sources: raw.sources,
             embeddings: raw.embeddings,
+            quotas: raw.quotas,
             secrets,
         };
         cfg.validate_and_normalize_with_store_policy(

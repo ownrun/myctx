@@ -500,7 +500,7 @@ impl SourceSyncEngine {
         source: &SourceRecord,
         owner_username: &str,
         folder: &str,
-        item: PreparedEmailItem,
+        mut item: PreparedEmailItem,
     ) -> Result<UpsertEmailResult> {
         let target_space = owner_username.to_string();
         let reason = format!("Synced email from {} ({folder})", source.name);
@@ -561,10 +561,15 @@ impl SourceSyncEngine {
         // Stage attachments only AFTER verifying `can_access_vault == true` and confirming
         // the email is new so restricted roles (e.g. `kid1`) and duplicate messages never create
         // orphan blobs in `blob_dir`.
-        let (staged, has_inline_bytea, write_lock) =
-            stage_attachments_for_import(self, item.attachments, can_access_vault)
-                .await
-                .map_err(|e| anyhow!("failed writing attachment blob: {e}"))?;
+        let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
+            self,
+            &preflight_ctx,
+            &mut item,
+            lifecontext_core::db::UploadTarget::NewDocument,
+            can_access_vault,
+        )
+        .await
+        .map_err(|e| anyhow!("failed writing attachment blob: {e}"))?;
 
         let triage_clear_key = item.external_key.clone();
         let payload = AtomicEmailInsert {

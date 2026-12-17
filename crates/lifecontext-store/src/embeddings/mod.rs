@@ -85,6 +85,13 @@ pub async fn prepare_query(
         return None;
     }
     let _permit = QUERY_SLOTS.try_acquire().ok()?;
+    if !pools
+        .reserve_embedding_bytes(ctx, None, query.len())
+        .await
+        .ok()?
+    {
+        return None;
+    }
     let mut vectors = tokio::time::timeout(QUERY_TIMEOUT, provider.encode(&[query], QUERY_TIMEOUT))
         .await
         .ok()?

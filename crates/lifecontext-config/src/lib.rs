@@ -4,6 +4,7 @@ mod defaults;
 mod embeddings;
 mod files;
 mod prereqs;
+mod quotas;
 mod secrets;
 mod server;
 #[cfg(test)]
@@ -50,6 +51,7 @@ pub use prereqs::{
     check_local_cas_no_encrypted_artifacts, check_local_encrypted_no_cas_artifacts,
     check_owner_only_file_mode, verify_s3_credentials_file_modes,
 };
+pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
 pub use secrets::{
     RuntimeSecrets, S3Credentials, StoreSecrets, normalize_database_url, parse_32_byte_key,
 };
@@ -86,6 +88,7 @@ pub struct Config {
     pub files: FilesConfig,
     pub sources: SourcesConfig,
     pub embeddings: EmbeddingsConfig,
+    pub quotas: QuotasConfig,
     pub secrets: RuntimeSecrets,
 }
 
@@ -100,6 +103,8 @@ struct RawConfig {
     sources: SourcesConfig,
     #[serde(default)]
     embeddings: EmbeddingsConfig,
+    #[serde(default)]
+    quotas: QuotasConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,30 +152,18 @@ impl Config {
         let (config_path, toml_str) = Self::read_config_toml()?;
         let raw: RawConfig = toml::from_str(&toml_str)
             .with_context(|| format!("failed to parse config file {config_path}"))?;
-        let server = resolve_raw_server(raw.server)?;
-        let auth = resolve_raw_auth(raw.auth)?;
-        let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
-        let s3_stores = files.s3_store_names();
-        let encrypted_stores = files.encrypted_store_names();
-        let secrets = RuntimeSecrets::load_from_env_for_auth_and_stores(
-            &auth,
-            &s3_stores,
-            &encrypted_stores,
-        )?;
-        Self::from_parts(
-            server,
-            auth,
-            files,
-            raw.sources,
-            raw.embeddings,
-            secrets,
-            FilesValidationMode::Strict,
-        )
+        Self::resolve(raw, FilesValidationMode::Strict, |auth, files| {
+            RuntimeSecrets::load_from_env_for_auth_and_stores(
+                auth,
+                &files.s3_store_names(),
+                &files.encrypted_store_names(),
+            )
+        })
     }
 
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
         let raw: RawConfig = toml::from_str(toml_str).context("failed to parse config.toml")?;
-        Self::from_raw_and_secrets(raw, secrets, FilesValidationMode::Strict)
+        Self::resolve(raw, FilesValidationMode::Strict, |_, _| Ok(secrets))
     }
 
     /// Parse and validate `config.toml` in bootstrap mode (permitting encrypted stores without `store_id` / `generations`).
@@ -179,55 +172,33 @@ impl Config {
         secrets: RuntimeSecrets,
     ) -> Result<Self> {
         let raw: RawConfig = toml::from_str(toml_str).context("failed to parse config.toml")?;
-        Self::from_raw_and_secrets(raw, secrets, FilesValidationMode::Bootstrap)
+        Self::resolve(raw, FilesValidationMode::Bootstrap, |_, _| Ok(secrets))
     }
 
-    fn from_raw_and_secrets(
+    fn resolve(
         raw: RawConfig,
-        secrets: RuntimeSecrets,
         files_mode: FilesValidationMode,
+        load_secrets: impl FnOnce(&AuthConfig, &FilesConfig) -> Result<RuntimeSecrets>,
     ) -> Result<Self> {
         let server = resolve_raw_server(raw.server)?;
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, files_mode)?;
-        Self::from_parts(
-            server,
-            auth,
-            files,
-            raw.sources,
-            raw.embeddings,
-            secrets,
-            files_mode,
-        )
-    }
-
-    fn from_parts(
-        server: ServerConfig,
-        auth: AuthConfig,
-        files: FilesConfig,
-        sources: SourcesConfig,
-        embeddings: EmbeddingsConfig,
-        secrets: RuntimeSecrets,
-        files_mode: FilesValidationMode,
-    ) -> Result<Self> {
+        let secrets = load_secrets(&auth, &files)?;
         let mut cfg = Self {
             server,
             auth,
             files,
-            sources,
-            embeddings,
+            sources: raw.sources,
+            embeddings: raw.embeddings,
+            quotas: raw.quotas,
             secrets,
         };
-        cfg.validate_and_normalize(files_mode)?;
-        Ok(cfg)
-    }
-
-    fn validate_and_normalize(&mut self, files_mode: FilesValidationMode) -> Result<()> {
-        self.validate_and_normalize_with_store_policy(
+        cfg.validate_and_normalize_with_store_policy(
             files_mode,
             files_mode == FilesValidationMode::Strict,
             None,
-        )
+        )?;
+        Ok(cfg)
     }
 
     fn validate_and_normalize_with_store_policy(

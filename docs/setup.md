@@ -218,4 +218,7 @@ Then [enable HTTPS](#enable-https) and [sign in](#first-sign-in).
 
 ## 7. Optional features
 
-After the base install: [search, PDF text, and OCR](operations/search.md), [semantic search](operations/search.md#optional-semantic-search), [storage encryption](operations/storage.md), [IMAP and Paperless-ngx](operations.md#enable-imap-or-paperless-ngx).
+- Configure [search, PDF text, and OCR](operations/search.md) or [semantic search](operations/search.md#optional-semantic-search).
+- Set [server and per-user quotas](operations/quotas.md) for records, attachments, and embedding requests.
+- Enable [storage encryption](operations/storage.md).
+- Connect [IMAP and Paperless-ngx](operations.md#enable-imap-or-paperless-ngx).

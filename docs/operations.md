@@ -99,7 +99,7 @@ More: `lifecontext users --help`, `lifecontext ownership --help`, [`config.toml`
 
 ## 2. Feature and recovery runbooks
 
-[Search](operations/search.md) | [Storage](operations/storage.md) | [Backup and restore](operations/backup-and-restore.md)
+[Search](operations/search.md) | [Storage](operations/storage.md) | [Usage quotas](operations/quotas.md) | [Backup and restore](operations/backup-and-restore.md)
 
 <a name="upgrade"></a>
 

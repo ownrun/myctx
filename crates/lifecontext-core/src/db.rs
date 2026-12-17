@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -173,6 +174,52 @@ impl TxContext {
     }
 }
 
+/// What will be published alongside the uploaded files.
+#[derive(Clone, Copy)]
+pub enum UploadTarget {
+    Attachment,
+    NewDocument,
+    Edit(Uuid),
+}
+
+/// Snapshot for early rejection. Publication rechecks the actual deltas in SQL.
+#[derive(Clone, Copy, Default)]
+pub struct UploadBudget {
+    file_bytes: Option<i64>,
+    content_bytes: Option<i64>,
+}
+
+impl UploadBudget {
+    pub fn check_content(&self, title: &str, body: &str) -> Result<(), AppError> {
+        if self
+            .content_bytes
+            .is_some_and(|limit| title.trim_matches(' ').len() + body.len() > limit as usize)
+        {
+            return Err(AppError::quota_exceeded("content_bytes"));
+        }
+        Ok(())
+    }
+
+    pub fn file_limit(&self, maximum: u64) -> u64 {
+        self.file_bytes
+            .map_or(maximum, |cap| maximum.min(cap as u64))
+    }
+
+    pub fn check_size(&self, bytes: u64) -> Result<(), AppError> {
+        if self.file_limit(bytes) < bytes {
+            return Err(AppError::quota_exceeded("file_bytes"));
+        }
+        Ok(())
+    }
+
+    pub fn stream_error(&self, maximum: u64, err: AppError) -> AppError {
+        if matches!(err, AppError::PayloadTooLarge(_)) && self.file_limit(maximum) < maximum {
+            return AppError::quota_exceeded("file_bytes");
+        }
+        err
+    }
+}
+
 /// Dual PostgreSQL connection pools:
 /// - `main`: metadata, text queries, `mcp.*` sessions/transactions/audit, and `blob_dir` commits (`max_connections = 8`).
 /// - `file`: dedicated legacy `BYTEA` pool (`max_connections = 2`, `idle_timeout = 30s`) so 25 MiB wire
@@ -181,6 +228,9 @@ impl TxContext {
 pub struct DbPools {
     main: PgPool,
     file: PgPool,
+    quota_policy: Arc<str>,
+    limit_embeddings: bool,
+    limit_files: bool,
     default_statement_timeout_ms: u64,
     file_statement_timeout_ms: u64,
 }
@@ -233,9 +283,36 @@ impl DbPools {
             .await
             .context("failed to connect legacy BYTEA PostgreSQL pool")?;
 
+        let quotas = &config.quotas;
+        let quota_policy = if quotas == &Default::default() {
+            Arc::from("")
+        } else {
+            // The runtime login has no USAGE on context or vault. Check the
+            // catalog directly so enabling caps on an old schema fails closed.
+            let ready: bool = sqlx::query_scalar(
+                "SELECT count(*) = 2 AND EXISTS (
+                   SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                   WHERE n.nspname = 'context' AND p.proname = 'upload_budget')
+                 FROM pg_catalog.pg_trigger t
+                 JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE (n.nspname, c.relname, t.tgname) IN
+                    (('context','items','track_document_quota'),('vault','files','track_file_quota'))
+                   AND t.tgenabled IN ('O','A')",
+            )
+            .fetch_one(&main)
+            .await?;
+            if !ready {
+                bail!("quota enforcement requires the usage quotas migration");
+            }
+            Arc::from(serde_json::to_string(quotas)?)
+        };
         Ok(Self {
             main,
             file,
+            quota_policy,
+            limit_embeddings: quotas.any_limit(|l| l.embedding_bytes),
+            limit_files: quotas.any_limit(|l| l.file_bytes),
             default_statement_timeout_ms: config.server.db_statement_timeout_ms,
             file_statement_timeout_ms: config.server.db_file_statement_timeout_ms,
         })
@@ -251,6 +328,9 @@ impl DbPools {
         Self {
             main,
             file,
+            quota_policy: Arc::from(""),
+            limit_embeddings: false,
+            limit_files: false,
             default_statement_timeout_ms,
             file_statement_timeout_ms,
         }
@@ -275,7 +355,7 @@ impl DbPools {
     where
         F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
     {
-        run_user_tx(&self.main, ctx, f).await
+        run_user_tx(&self.main, ctx, self.write_policy(ctx), f).await
     }
 
     /// Execute a closure inside an explicit RLS-isolated, scope-gated user transaction on the dedicated legacy `BYTEA` pool.
@@ -283,7 +363,94 @@ impl DbPools {
     where
         F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
     {
-        run_user_tx(&self.file, ctx, f).await
+        run_user_tx(&self.file, ctx, self.write_policy(ctx), f).await
+    }
+
+    /// Reserve the whole input before the first provider request. A failure or
+    /// timeout does not establish that the provider did no work.
+    pub async fn reserve_embedding_bytes(
+        &self,
+        ctx: &TxContext,
+        item: Option<Uuid>,
+        bytes: usize,
+    ) -> Result<bool, AppError> {
+        if !self.limit_embeddings {
+            return Ok(true);
+        }
+        let mut charge = ctx.clone();
+        charge.mode = TxMode::ReadWrite;
+        let bytes = i64::try_from(bytes)
+            .map_err(|_| AppError::BadRequest("Invalid embedding size.".into()))?;
+        let result = self
+            .with_user_tx(&charge, move |tx| {
+                Box::pin(async move {
+                    sqlx::query("SELECT context.reserve_embedding_bytes($1, $2)")
+                        .bind(bytes)
+                        .bind(item)
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                    Ok(true)
+                })
+            })
+            .await;
+        match result {
+            Err(AppError::Tool {
+                code: McpErrorCode::QuotaExceeded,
+                ..
+            }) => Ok(false),
+            other => other,
+        }
+    }
+
+    fn write_policy(&self, ctx: &TxContext) -> &str {
+        match ctx.mode {
+            TxMode::ReadOnly => "",
+            TxMode::ReadWrite => &self.quota_policy,
+        }
+    }
+
+    pub async fn upload_budget(
+        &self,
+        ctx: &TxContext,
+        target: UploadTarget,
+    ) -> Result<UploadBudget, AppError> {
+        if self.quota_policy.is_empty()
+            || (!self.limit_files && matches!(target, UploadTarget::Attachment))
+        {
+            return Ok(UploadBudget::default());
+        }
+        let edited = match target {
+            UploadTarget::Edit(id) => Some(id),
+            _ => None,
+        };
+        // The only read-only transaction that needs the policy.
+        run_user_tx(&self.main, ctx, &self.quota_policy, move |tx| {
+            Box::pin(async move {
+                let (file_bytes, content_bytes) = sqlx::query_as(
+                    "SELECT file_bytes, content_bytes FROM context.upload_budget($1, $2)",
+                )
+                .bind(matches!(target, UploadTarget::NewDocument))
+                .bind(edited)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                if file_bytes == Some(0) {
+                    return Err(AppError::quota_exceeded("file_bytes"));
+                }
+                Ok(UploadBudget {
+                    file_bytes,
+                    content_bytes,
+                })
+            })
+        })
+        .await
+    }
+
+    pub async fn check_file_size(&self, ctx: &TxContext, bytes: u64) -> Result<(), AppError> {
+        self.upload_budget(ctx, UploadTarget::Attachment)
+            .await?
+            .check_size(bytes)
     }
 
     /// Look up an external OIDC `(issuer, subject)` distinguishing `NotFound`, `Enabled(UserIdentity)`,
@@ -2034,7 +2201,12 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppEr
     })
 }
 
-async fn run_user_tx<T, F>(pool: &PgPool, ctx: &TxContext, f: F) -> Result<T, AppError>
+async fn run_user_tx<T, F>(
+    pool: &PgPool,
+    ctx: &TxContext,
+    quota_policy: &str,
+    f: F,
+) -> Result<T, AppError>
 where
     F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
 {
@@ -2069,7 +2241,8 @@ where
            pg_catalog.set_config('lock_timeout', '2s', true),
            pg_catalog.set_config('idle_in_transaction_session_timeout', '30s', true),
            pg_catalog.set_config('lifecontext.actor', $6, true),
-           pg_catalog.set_config('lifecontext.reason', COALESCE($7, ''), true)
+           pg_catalog.set_config('lifecontext.reason', COALESCE($7, ''), true),
+           pg_catalog.set_config('lifecontext.quotas', $8, true) IS NOT NULL
          FROM mcp.users_ro u
          WHERE u.user_id = $1 AND u.enabled = TRUE
          LIMIT 1",
@@ -2081,6 +2254,7 @@ where
     .bind(&timeout_str)
     .bind(&ctx.actor)
     .bind(ctx.reason.as_deref())
+    .bind(quota_policy)
     .fetch_optional(&mut *tx)
     .await
     {

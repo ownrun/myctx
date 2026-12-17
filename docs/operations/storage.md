@@ -2,7 +2,7 @@
 
 [Operations hub](../operations.md) | [Blob encryption design](../decisions/0003-blob-encryption.md) | [Trust boundaries](../architecture.md#trust-boundaries)
 
-Server-side `LCB2` file encryption for local and S3-compatible stores.
+Server-side `LCB2` file encryption for local and S3-compatible stores. To limit how much each account can store, see [storage quotas](quotas.md#what-counts).
 
 <!-- contents -->
 **Contents**

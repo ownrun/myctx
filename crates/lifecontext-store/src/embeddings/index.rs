@@ -157,6 +157,11 @@ async fn index_one(
     };
     *cursor = Some(id);
     let parts = chunks(&title, &body);
+    let bytes = parts.iter().map(|part| part.input.len()).sum();
+    if !pools.reserve_embedding_bytes(&ctx, Some(id), bytes).await? {
+        // Keep the cursor moving so a large document cannot block smaller ones.
+        return Ok(false);
+    }
     let mut vectors = Vec::with_capacity(parts.len());
     for batch in parts.chunks(BATCH_SIZE) {
         let texts: Vec<_> = batch.iter().map(|p| p.input.as_str()).collect();

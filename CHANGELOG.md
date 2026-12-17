@@ -4,6 +4,7 @@ Release-specific changes and upgrade notes. Downloads: [GitHub Releases](https:/
 
 ## Unreleased
 
+- Added optional [server and per-user quotas](docs/operations/quotas.md) for records, files, and embedding input. The upgrade counts existing records and files with known sizes and uses the audit trail to resolve renamed accounts. [Check usage](docs/operations/quotas.md#inspect-usage) before setting limits.
 - Restructured docs: [`docs/operations/`](docs/operations/) runbooks, [`docs/sharing.md`](docs/sharing.md), [trust boundaries](docs/architecture.md#trust-boundaries), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), this changelog.
 - MCP instructions and tool descriptions track `files.max_direct_upload_bytes` instead of hardcoding `1 MiB`.
 

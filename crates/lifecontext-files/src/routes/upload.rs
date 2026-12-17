@@ -9,7 +9,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use lifecontext_blobs::BlobStore;
 use lifecontext_blobs::registry::StoreRegistry;
-use lifecontext_core::db::TxContext;
+use lifecontext_core::db::{TxContext, UploadBudget, UploadTarget};
 use lifecontext_core::error::AppError;
 use lifecontext_core::http_util::apply_json_security_headers;
 use serde::Deserialize;
@@ -41,12 +41,14 @@ pub async fn parse_and_stage_gateway_multipart(
     blobs: &Arc<dyn BlobStore>,
     registry: Option<&Arc<StoreRegistry>>,
     multipart: Multipart,
+    budget: UploadBudget,
     max_bytes: u64,
     inline_threshold: u64,
 ) -> Result<ParsedMultipartUpload, AppError> {
     let opts = MultipartUploadOpts {
         blobs,
         registry,
+        budget,
         max_bytes,
         inline_threshold: (inline_threshold > 0).then_some(inline_threshold),
         mime_policy: UploadMimePolicy::SniffedAllowlist,
@@ -139,13 +141,21 @@ pub async fn post_upload_file(
     }
 
     // Parse multipart stream: strictly 1 file field + optional description field
-    let max_bytes = state.config.files.max_blob_bytes;
+    let maximum = state.config.files.max_blob_bytes;
+    let budget = match state
+        .pools
+        .upload_budget(&preflight_ctx, UploadTarget::Attachment)
+        .await
+    {
+        Ok(budget) => budget,
+        Err(err) => return upload_error_response(err),
+    };
     let inline_threshold = state
         .config
         .files
         .inline_threshold_bytes
         .min(MAX_INLINE_BYTEA_BYTES)
-        .min(max_bytes);
+        .min(budget.file_limit(maximum));
 
     let ParsedMultipartUpload {
         filename,
@@ -159,7 +169,8 @@ pub async fn post_upload_file(
         &state.blobs,
         state.registry.as_ref(),
         multipart,
-        max_bytes,
+        budget,
+        maximum,
         inline_threshold,
     )
     .await
@@ -400,13 +411,21 @@ pub async fn put_upload_raw(
         return err.into_response();
     }
 
-    let max_bytes = state.config.files.max_blob_bytes;
+    let maximum = state.config.files.max_blob_bytes;
+    let budget = match state
+        .pools
+        .upload_budget(&preflight_ctx, UploadTarget::Attachment)
+        .await
+    {
+        Ok(budget) => budget,
+        Err(err) => return err.into_response(),
+    };
     let inline_threshold = state
         .config
         .files
         .inline_threshold_bytes
         .min(MAX_INLINE_BYTEA_BYTES)
-        .min(max_bytes);
+        .min(budget.file_limit(maximum));
 
     let _write_lock = match &state.registry {
         Some(reg) => match reg.acquire_default_write_lock().await {
@@ -421,12 +440,12 @@ pub async fn put_upload_raw(
         body,
         explicit_mime.as_deref(),
         inline_threshold,
-        max_bytes,
+        budget.file_limit(maximum),
     )
     .await
     {
         Ok(v) => v,
-        Err(err) => return err.into_response(),
+        Err(err) => return budget.stream_error(maximum, err).into_response(),
     };
 
     let final_description = description_override.unwrap_or_else(|| {

@@ -568,6 +568,7 @@ fn mcp_error_code_slug(code: McpErrorCode) -> &'static str {
         McpErrorCode::InvalidInput => "invalid_input",
         McpErrorCode::QueryTimeout => "query_timeout",
         McpErrorCode::LockTimeout => "lock_timeout",
+        McpErrorCode::QuotaExceeded => "quota_exceeded",
         McpErrorCode::InternalError => "internal_error",
     }
 }

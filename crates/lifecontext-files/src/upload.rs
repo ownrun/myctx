@@ -12,7 +12,7 @@ use lifecontext_blobs::BlobStore;
 use lifecontext_blobs::registry::StoreRegistry;
 use lifecontext_blobs::safe_fs::StoreLockGuard;
 use lifecontext_core::config::FilesConfig;
-use lifecontext_core::db::{DbPools, TxContext};
+use lifecontext_core::db::{DbPools, TxContext, UploadBudget};
 use lifecontext_core::error::{AppError, McpErrorCode};
 use lifecontext_core::types::{AuthUser, BlobRef, FileLinkInfo, FileStorageKind};
 use serde::Serialize;
@@ -672,6 +672,7 @@ async fn store_direct_upload_inner(
         })
         .await?;
 
+    pools.check_file_size(&preflight_ctx, size_bytes).await?;
     let inline_threshold = files_config
         .inline_threshold_bytes
         .min(MAX_INLINE_BYTEA_BYTES)
@@ -1058,6 +1059,7 @@ pub enum UploadMimePolicy {
 pub struct MultipartUploadOpts<'a> {
     pub blobs: &'a Arc<dyn BlobStore>,
     pub registry: Option<&'a Arc<StoreRegistry>>,
+    pub budget: UploadBudget,
     pub max_bytes: u64,
     /// `Some(t)` stages files of at most `t` bytes inline (see [`stage_multipart_file_field`]).
     pub inline_threshold: Option<u64>,
@@ -1148,7 +1150,7 @@ pub async fn parse_and_stage_multipart_upload(
     opts: MultipartUploadOpts<'_>,
     mut multipart: Multipart,
 ) -> Result<ParsedMultipartUpload, AppError> {
-    let max_bytes = opts.max_bytes;
+    let max_bytes = opts.budget.file_limit(opts.max_bytes);
     let mut field_count: usize = 0;
     let mut description: Option<String> = None;
     let mut reason: Option<String> = None;
@@ -1230,6 +1232,7 @@ pub async fn parse_and_stage_multipart_upload(
                             &prefix,
                         )?;
 
+                    opts.budget.check_content(&filename, "")?;
                     let write_lock = match opts.registry {
                         Some(reg) => reg.acquire_default_write_lock().await?,
                         None => None,
@@ -1279,7 +1282,7 @@ pub async fn parse_and_stage_multipart_upload(
         {
             let _ = opts.blobs.delete(blob_ref).await;
         }
-        return Err(err);
+        return Err(opts.budget.stream_error(opts.max_bytes, err));
     }
 
     let Some(file) = file else {
