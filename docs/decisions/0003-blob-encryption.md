@@ -3,38 +3,33 @@
 **Accepted**
 
 <!-- contents -->
-**Contents** &nbsp; [1. Context](#1-context) | [2. Decision](#2-decision) | [3. Consequences](#3-consequences)
+**Contents** &nbsp; [1. Context](#1-context) | [2. Decision](#2-decision) | [3. Alternatives considered](#3-alternatives-considered) | [4. Consequences](#4-consequences)
 <!-- /contents -->
 
 <a name="context"></a>
 
 ## 1. Context
 
-A backup operator or storage provider can hold a complete copy of the
-attachments. Relying on disk or bucket encryption alone leaves anyone with
-storage read access able to recover plaintext. Separate formats for local
-and remote stores would also require separate recovery tools.
+Disk or bucket encryption alone exposes attachments to anyone with storage access. Per-store formats multiply recovery tools.
 
 <a name="decision"></a>
 
 ## 2. Decision
 
-Use a common authenticated, streaming format for encrypted stores. Give each
-blob a fresh data key and wrap that key under a store generation. Protect
-generation keys for the authorized recipients and pin their commitments in
-trusted configuration outside the store.
+Encrypted stores share `LCB2`, an authenticated streaming format. Fresh per-blob data keys are wrapped under store generation keys, sealed to recipients by hybrid post-quantum `age` envelopes. Trusted configuration outside the store pins generation-key commitments.
 
-Publish immutable blobs before committing their database references. Accept
-the possibility of unreferenced objects to avoid requiring a distributed
-transaction between PostgreSQL and storage.
+Immutable blobs are published before their database references commit, accepting unreferenced objects over a distributed transaction.
+
+<a name="alternatives-considered"></a>
+
+## 3. Alternatives considered
+
+- **Provider SSE or disk encryption only:** covers lost media, not backups or leaked credentials.
+- **Client-side encryption:** blocks server-side indexing, range reads, and verification unless every client holds keys.
+- **Per-blob `age` encryption:** rotation would re-encrypt every attachment.
 
 <a name="consequences"></a>
 
-## 3. Consequences
+## 4. Consequences
 
-Routine recipient changes can rewrap the generation keys without rewriting
-the payloads. A compromised key can expose previous copies and requires a
-different [recovery procedure](../operations.md#respond-to-a-key-compromise).
-Recovery depends on retaining matching configuration and keys. Publication
-order permits [consistent backups](../operations.md#back-up-the-instance)
-and requires coordination with garbage collection.
+Recipient changes rewrap generation keys, not payloads. Key compromise can expose earlier copies and requires [generation rotation](../operations/storage.md#respond-to-a-key-compromise). Recovery needs matching configuration and keys. Publication order permits [consistent DB-first backups](../operations/backup-and-restore.md#back-up-the-instance) but requires garbage-collection coordination.

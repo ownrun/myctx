@@ -55,7 +55,7 @@ Writing & Lifecycle:
 
 Access, Files & Sources:
 - Only call `manage_circle`/`manage_item_access` when asked; confirm before adding an `owner`, `move_space`, or sharing `has_secret: true`.
-- Files: `search_files`, `get_file`, `upload_file` (<= 1 MiB), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`).
+- Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`).
 - Sources (IMAP + Paperless): `search_sources`, `get_source_item`, `import_source_item`, `manage_source` (never ask for passwords/tokens in chat).";
 
 /// Stateless `rmcp 3.13` server handler exposing the typed lifecontext tools.
@@ -265,7 +265,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "create_upload_link",
-        description = "Create a short-lived upload link (`upload_url` browser form + `raw_upload_url` HTTP PUT for files > 1 MiB).",
+        description = "Create a short-lived upload link (`upload_url` browser form + `raw_upload_url` HTTP PUT for files above the direct-upload limit).",
         annotations(
             title = "Create Upload Link",
             read_only_hint = false,
@@ -287,7 +287,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "upload_file",
-        description = "Directly attach a small text or base64 file (<= 1 MiB) to an active item, optionally replacing `replace_file_id`.",
+        description = "Directly attach a small text or base64 file within the configured direct-upload limit to an active item, optionally replacing `replace_file_id`.",
         annotations(
             title = "Upload File",
             read_only_hint = false,

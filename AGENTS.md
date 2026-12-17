@@ -20,12 +20,29 @@ Repo conventions and verification gates for contributors and coding agents worki
 
 - **Rust lints:** `unsafe_code = "forbid"`, `unwrap_used = "deny"`, `expect_used = "deny"` in non-test code.
 - **Formatting & imports:** Pass `cargo fmt --all -- --check` and strict top-level import grouping (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
-- **Printable characters:** Only printable ASCII (`0x20..=0x7E`), `\t`, `\r`, and Unicode letters are allowed in git-tracked non-`dist` files (no em-dashes, smart quotes, or Unicode arrows).
+- **Printable characters:** Only printable ASCII (`0x20..=0x7E`), `\t`, `\r`, `\n`, and Unicode letters are allowed in git-tracked non-`dist` files (no em-dashes, smart quotes, or Unicode arrows).
 - **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates or npm packages.
 - **SQL & RLS invariants:** All `migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass CI `up -> down -> up` (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `lifecontext_user` / `lifecontext_vault` via `with_user_tx` (never app-only checks, never grant `lifecontext_mcp` `USAGE` on `context` or `vault`).
 - **Standalone blob engine:** Keep `lifecontext-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`crates/lifecontext-blobs/src/lib.rs`](crates/lifecontext-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
 - **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the owning file or `--help` instead.
 - **Web Console UI:** Whenever editing `crates/lifecontext-console/ui/src/`, run `npm run check && npm run build` and commit the updated `crates/lifecontext-console/ui/dist/`.
+
+## Docs SSOT Ownership Map
+
+| Fact class | Single authoritative owner | Rule for other docs |
+| --- | --- | --- |
+| Product thesis and entry points | `README.md` | Do not re-pitch in sub-guides |
+| Record model and everyday workflows | `docs/using.md` | Link; do not duplicate walkthroughs |
+| Sharing and access semantics | `docs/sharing.md` | Architecture links here for worked examples |
+| System topology and trust boundaries | `docs/architecture.md` | `SECURITY.md` and `docs/operations/` link here |
+| Installation and OIDC prerequisites | `docs/setup.md` | Integration READMEs link here instead of repeating RFC 8707/CIMD/DCR rules |
+| Operational and crypto runbooks | `docs/operations.md` + `docs/operations/*.md` | Keep backup and restore adjacent; move release-specific migrations to `CHANGELOG.md` |
+| CLI subcommands and flags | `lifecontext --help` | Show only commands a runbook executes; avoid subcommand catalogues |
+| MCP tools, schemas, and limits | `crates/lifecontext-mcp/src/` and `crates/lifecontext-config/src/` | Link schemas and config; never hardcode configurable limits in prose or tool strings |
+| Config defaults and env var names | `examples/config/config.toml` and `crates/lifecontext-config/` | Link template instead of duplicating env blocks in prose |
+| PostgreSQL roles and SQL schemas | `crates/lifecontext/sql/roles.sql` and `migrations/` | Explain conceptual boundaries; avoid full role or table inventories |
+| Demo cast and seed records | `examples/demo/dex.yaml` and `examples/demo/stories.sql` | Reuse `Mom`, `Dad`, `Lee`, and `Harvey` across examples |
+| CI and contributor verification gates | `.github/workflows/ci.yml` and `AGENTS.md` | `CONTRIBUTING.md` links here instead of duplicating commands |
 
 ## MCP tools
 
@@ -47,6 +64,9 @@ CARGO_INCREMENTAL=0 cargo test --workspace --exclude lifecontext-e2e --locked
 CARGO_INCREMENTAL=0 cargo test -p lifecontext-e2e --test e2e_pg18 --locked
 CARGO_INCREMENTAL=0 cargo test -p lifecontext-types --no-default-features --locked
 cargo deny check licenses sources advisories
+
+# Docs structure and link check:
+python3 tests/verify_docs.py
 
 # When UI source changes:
 cd crates/lifecontext-console/ui && npm run check && npm run build

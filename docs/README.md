@@ -1,46 +1,40 @@
-# How lifecontext fits together
-
-Ask an AI agent to save or find a document over MCP. Open the same document in the web console to check the source, see what changed and decide who can read it.
+# Documentation map
 
 <!-- contents -->
-**Contents** &nbsp; [1. Use lifecontext](#1-use-lifecontext) | [2. Run a server](#2-run-a-server) | [3. Understand the internals](#3-understand-the-internals)
+**Contents** &nbsp; [1. Guides](#1-guides)
 <!-- /contents -->
 
 ![Agents and browsers sign in through an identity provider and use one lifecontext server. PostgreSQL handles permissions and search. Files live on disk or in encrypted S3. Imports, PDF text extraction and embeddings are optional.](assets/overview.svg)
 
-<a name="using-lifecontext"></a>
+<a name="evaluate-and-try"></a>
+<a name="1-evaluate-and-try"></a>
 <a name="try-it-first"></a>
 <a name="1-try-it-first"></a>
+<a name="use-lifecontext"></a>
+<a name="2-use-lifecontext"></a>
+<a name="using-lifecontext"></a>
 <a name="use-your-own-data"></a>
 <a name="2-use-your-own-data"></a>
-
-## 1. Use lifecontext
-
-**Have a server address?** [Connect an agent](agent-setup.md), then [save a note in one chat and find it in another](../README.md#try-it-in-two-chats). You can also sign in to that address in a browser.
-
-**Just exploring?** [Choose a demo](../examples/README.md#choose-a-local-experiment) with fictional data.
-
-The [user guide](using.md) walks through [finding a source](using.md#find-a-source), [working with files](using.md#files), [sharing a document](using.md#share) and [linking related documents](using.md#links).
-
+<a name="self-host-and-operate"></a>
+<a name="3-self-host-and-operate"></a>
 <a name="run-a-server"></a>
 <a name="3-run-a-server"></a>
-
-## 2. Run a server
-
-Start with [installation](setup.md). Connect an [identity provider](setup.md#register-the-oidc-client) for sign-in. The base installation uses PostgreSQL for notes, permissions and keyword search, and local disk for files.
-
-| Optional feature | What to connect |
-| --- | --- |
-| Import messages and scans | [IMAP or Paperless-ngx](operations.md#enable-imap-or-paperless-ngx) |
-| Search inside PDFs | [Local text extraction and OCR](operations.md#index-pdf-text-and-scans) |
-| Find notes by meaning | [Embedding model and pgvector](setup.md#embeddings-and-semantic-search) |
-| Store files in a bucket | [Encrypted S3 storage](setup.md#encrypted-s3-storage) |
-
-After [first sign-in](setup.md#first-sign-in), [check the service](operations.md#check-the-service) and [test your backups](operations.md#back-up-the-instance). Use [operations](operations.md) for ongoing administration.
-
+<a name="understand-and-contribute"></a>
+<a name="4-understand-and-contribute"></a>
 <a name="develop-and-evaluate"></a>
 <a name="4-develop-and-evaluate"></a>
 
-## 3. Understand the internals
+## 1. Guides
 
-[Architecture](architecture.md) | [Design decisions](decisions/) | [Search measurements](research/search-quality.md) | [Contributing](../CONTRIBUTING.md) | [Report a vulnerability](../SECURITY.md)
+| Goal | Guide |
+| --- | --- |
+| Get the overview and quick start | [README](../README.md#try-it) |
+| Try a demo | [Read-only preview](../examples/demo/README.md#read-only-preview), [browser demo](../examples/demo/README.md#browser-demo), [MCP agent demo](../examples/integrations/rauthy-external-as/README.md), [all examples](../examples/README.md) |
+| Learn records and workflows | [Using lifecontext](using.md) |
+| Control who sees what | [Sharing and access](sharing.md) |
+| Connect an AI assistant | [Agent setup](agent-setup.md) |
+| Import from a cloud drive | [Move one document](using.md#move-one-document-from-a-drive) |
+| Install a server | [Setup](setup.md) |
+| Operate and upgrade | [Operations hub](operations.md), [search](operations/search.md), [storage](operations/storage.md), [backup and restore](operations/backup-and-restore.md) |
+| Understand the design | [Architecture](architecture.md), [decisions](decisions/), [search quality](research/search-quality.md) |
+| Contribute or report a vulnerability | [Contributing](../CONTRIBUTING.md), [Security policy](../SECURITY.md) |

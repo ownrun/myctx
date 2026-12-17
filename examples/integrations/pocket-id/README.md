@@ -1,6 +1,8 @@
-# Pocket ID OIDC Provider
+# Pocket ID OIDC provider
 
-Use this example for browser sign-in. Check [MCP requirements](../../../docs/setup.md#register-the-oidc-client) separately before connecting an agent.
+[Documentation map](../../../docs/README.md) | [Install](../../../docs/setup.md) | [Examples index](../../README.md)
+
+Web Console sign-in. MCP OAuth rules: [Register the OIDC client](../../../docs/setup.md#register-the-oidc-client).
 
 <!-- contents -->
 **Contents** &nbsp; [1. Register the browser client](#1-register-the-browser-client) | [2. Configure lifecontext](#2-configure-lifecontext) | [3. Verify access](#3-verify-access)
@@ -10,19 +12,16 @@ Use this example for browser sign-in. Check [MCP requirements](../../../docs/set
 
 ## 1. Register the browser client
 
-In Pocket ID, create a client with these settings.
+Public client `lifecontext`, PKCE `S256`:
 
-- **Name:** `lifecontext`
 - **Callback URL:** `https://ctx.example.com/oauth/callback`
 - **Logout Callback URL:** `https://ctx.example.com/`
-- **Public Client:** enabled (no client secret needed)
-- **PKCE:** enabled (`S256`)
 
 <a name="configure-lifecontext"></a>
 
 ## 2. Configure lifecontext
 
-Edit the generated Compose `config.toml` or the host file at `/etc/lifecontext/config.toml`. Replace the example issuer, client ID and group. For multiple providers, use an entry under `[[auth.providers]]`.
+In `config.toml`, replace issuer, client ID, and group. Multiple providers: `[[auth.providers]]`.
 
 ```toml
 [auth.provider]
@@ -43,4 +42,4 @@ provider = "pocket-id"
 
 ## 3. Verify access
 
-Check [first sign-in](../../../docs/setup.md#first-sign-in) with a member of the allowed group. If the provider supports your MCP client, [verify an agent connection](../../../docs/agent-setup.md#3-check-the-connection). To try agent access locally with a separate issuer, use the [Rauthy sandbox](../rauthy-external-as/README.md).
+[Sign in](../../../docs/setup.md#first-sign-in) as an allowed-group member. MCP: [`orient` check](../../../docs/agent-setup.md#check-the-connection); local test: [Local MCP agent demo](../rauthy-external-as/README.md).

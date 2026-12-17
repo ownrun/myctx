@@ -1,42 +1,21 @@
-# Try Rauthy as the external authorization server
+# Local MCP agent demo (Rauthy OAuth 2.1)
 
-Use this sandbox to test agent access with a local MCP client. **Local development only.** The [stack](docker-compose.yml) uses HTTP and throwaway credentials. Keep it on loopback.
+[Documentation map](../../../docs/README.md) | [Connect an agent](../../../docs/agent-setup.md) | [Examples index](../../README.md)
 
-The [Rauthy configuration](rauthy.toml) controls client registration and resource binding. Compare the [console client](bootstrap/clients.json) and [available scopes](bootstrap/scopes.json) with the [server configuration](lifecontext.toml) when adapting the example.
+Connect `pi`, Claude Code, or Codex to a local `lifecontext` over OAuth 2.1. **Local development only:** the [Compose stack](docker-compose.yml) uses plain HTTP and throwaway credentials. For production, adapt [rauthy.toml](rauthy.toml), [clients.json](bootstrap/clients.json), [scopes.json](bootstrap/scopes.json), and [lifecontext.toml](lifecontext.toml) per [setup](../../../docs/setup.md).
 
 <!-- contents -->
 | Contents | Jump to |
 | --- | --- |
-| [1. Build & Start the Stack](#1-build--start-the-stack) | [1.1 Option A: macOS Podman + Nix (`docker-compose`)](#11-option-a-macos-podman--nix-docker-compose) &middot; [1.2 Option B: Docker Desktop / OrbStack / Colima / Linux Docker](#12-option-b-docker-desktop--orbstack--colima--linux-docker) &middot; [1.3 Verify Live Services](#13-verify-live-services) |
-| [2. Connect a client](#2-connect-a-client) | [2.1 Connect `pi` via Rauthy OAuth 2.1](#21-connect-pi-via-rauthy-oauth-21) &middot; [2.2 Test MCP tools in `pi`](#22-test-mcp-tools-in-pi) |
-| [3. Inspect & Revoke Access in Rauthy](#3-inspect--revoke-access-in-rauthy) |  |
-| [4. Reset Local State](#4-reset-local-state) |  |
+| [1. Start](#1-start) | [1.1 Verify](#11-verify) |
+| [2. Connect](#2-connect) | [2.1 Test](#21-test) |
+| [3. Revoke](#3-revoke) |  |
+| [4. Reset](#4-reset) |  |
 <!-- /contents -->
 
-## 1. Build & Start the Stack
+<a name="start-the-stack"></a>
 
-<a name="option-a-macos-podman--nix-docker-compose"></a>
-
-### 1.1 Option A: macOS Podman + Nix (`docker-compose`)
-
-Ensure your Podman machine is running (`podman machine start`), then from the **repository root**:
-
-```bash
-# 1. Build the base lifecontext image (skips local target/ via --ignorefile):
-podman build \
-  --ignorefile examples/integrations/docker/Dockerfile.dockerignore \
-  -f examples/integrations/docker/Dockerfile \
-  -t localhost/lifecontext-local:dev .
-
-# 2. Bring up the full stack via docker-compose talking to the Podman socket:
-cd examples/integrations/rauthy-external-as
-export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
-nix run nixpkgs#docker-compose -- up -d --build
-```
-
-<a name="option-b-docker-desktop--orbstack--colima--linux-docker"></a>
-
-### 1.2 Option B: Docker Desktop / OrbStack / Colima / Linux Docker
+## 1. Start
 
 From the **repository root**:
 
@@ -49,11 +28,31 @@ cd examples/integrations/rauthy-external-as
 docker compose up -d --build
 ```
 
-Run the remaining commands from this directory. With Podman and Nix, substitute `nix run nixpkgs#docker-compose --` for `docker compose` throughout.
+Run later commands from `examples/integrations/rauthy-external-as`.
+
+<details>
+<summary>macOS Podman + Nix</summary>
+
+After `podman machine start`:
+
+```bash
+podman build \
+  --ignorefile examples/integrations/docker/Dockerfile.dockerignore \
+  -f examples/integrations/docker/Dockerfile \
+  -t localhost/lifecontext-local:dev .
+
+cd examples/integrations/rauthy-external-as
+export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
+nix run nixpkgs#docker-compose -- up -d --build
+```
+
+Below, use `nix run nixpkgs#docker-compose --` for `docker compose`.
+
+</details>
 
 <a name="verify-live-services"></a>
 
-### 1.3 Verify Live Services
+### 1.1 Verify
 
 ```bash
 curl -fsS http://localhost:8085/auth/v1/ping && echo "rauthy ok"
@@ -63,63 +62,56 @@ curl -fsS http://localhost:8090/.well-known/oauth-protected-resource/mcp && echo
 docker compose exec lifecontext lifecontext doctor
 ```
 
-Compare the discovery issuer with `authorization_servers` in the MCP metadata, including the trailing slash. The resource must match the URL you pass to `pi`.
+Discovery `issuer` must match `authorization_servers` exactly, trailing slash included; `resource` must be `http://localhost:8090/mcp`.
 
-## 2. Connect a client
-
-Use the [test accounts and passwords](bootstrap/users.json). First sign-in provisions the group member automatically.
-
+<a name="connect-a-client"></a>
 <a name="connect-pi-via-rauthy-oauth-21"></a>
 
-### 2.1 Connect `pi` via Rauthy OAuth 2.1
+## 2. Connect
+
+Sign in with [bootstrap/users.json](bootstrap/users.json) credentials; first sign-in provisions `lifecontext` group members. Initial scopes: `context:read`, `context:write`; `vault:*` and `sharing:write` are opt-in.
 
 ```bash
-# Uses auto registration (CIMD via https://pi.dev/oauth/client.json, falling back to DCR):
+# Auto: CIMD via https://pi.dev/oauth/client.json, then DCR
 pi mcp add lifecontext-local --url http://localhost:8090/mcp
-
-# Or force 100% offline RFC 7591 DCR (no outbound request from Rauthy to pi.dev):
+# Offline: DCR only
 # pi mcp add lifecontext-local --url http://localhost:8090/mcp --oauth-client-registration dcr
-
-# Choose the demo account in the browser.
 pi mcp login lifecontext-local
-
-# Verify connection status:
 pi mcp list
 ```
 
-Alternatively, merge [pi-mcp.json](./pi-mcp.json) into `~/.pi/agent/mcp.json` or the project-local `.pi/mcp.json`. For a project-local entry pass `-l` to `pi mcp login`.
+Or merge [pi-mcp.json](pi-mcp.json) into `~/.pi/agent/mcp.json`, or `.pi/mcp.json` with `pi mcp login -l`.
+
+Claude Code or Codex: follow [Connect one client](../../../docs/agent-setup.md#connect-one-client) with `http://localhost:8090/mcp`.
 
 <a name="test-mcp-tools-in-pi"></a>
 
-### 2.2 Test MCP tools in `pi`
+### 2.1 Test
 
-Use `lifecontext-local` in place of `lifecontext` in the [two-chat prompts](../../../README.md#try-it-in-two-chats).
+1. Run the [`orient` check](../../../docs/agent-setup.md#check-the-connection); confirm username and `effective_scopes`.
+2. Follow [Try it across two clients](../../../docs/agent-setup.md#try-it-in-two-chats) with server `lifecontext-local`.
+3. The [Web Console](http://localhost:8090/) shows the record's `actor_app` revision history; the outsider account (private window) is blocked.
 
-Open the [Web Console](http://localhost:8090/) with the same account to check the saved note. Try the outsider account in a private window to verify that the group restriction blocks access.
+<a name="inspect-and-revoke-access"></a>
 
-## 3. Inspect & Revoke Access in Rauthy
+## 3. Revoke
 
-1. Open the [Rauthy Admin UI](http://localhost:8085/auth/v1/admin) with the administrator credentials from your [environment](.env.example).
-2. Under **Sessions**, delete/invalidate active sessions to block refresh and trigger back-channel logout.
-3. Under **Users -> demo@localhost -> Groups**, removing `lifecontext` immediately rejects future logins and newly issued tokens (live group gate).
-4. Check the account name using `docker compose run --rm --no-deps lifecontext-migrate users list`. Substitute that username for `demo` below. For immediate revocation of already-issued short-lived access tokens inside `lifecontext`, sign out all browsers from the Web Console (`Settings -> Account`) or run the offline CLI:
-
-```bash
-docker compose run --rm --no-deps \
-  lifecontext-migrate users revoke-sessions demo
-```
-
-5. Clear cached OAuth tokens inside `pi`:
-
-```bash
-pi mcp logout lifecontext-local
-```
+1. Open the [Rauthy Admin UI](http://localhost:8085/auth/v1/admin) with [.env.example](.env.example) credentials.
+2. **Sessions**: delete sessions (stops refresh, triggers back-channel logout).
+3. **Users > demo@localhost > Groups**: remove `lifecontext` to block new logins and tokens.
+4. Revoke issued tokens now: **Sign out all browsers** (Web Console, **Settings > Account**) or:
+   ```bash
+   docker compose run --rm --no-deps lifecontext-migrate users list
+   docker compose run --rm --no-deps \
+     lifecontext-migrate users revoke-sessions <username>
+   ```
+5. Clear cached client tokens (`pi mcp logout lifecontext-local`).
 
 <a name="reset-local-state"></a>
 
-## 4. Reset Local State
+## 4. Reset
 
-Use `docker compose down` to keep the sandbox data. To delete the local database, identity provider state and uploaded files, run this in the sandbox directory.
+`docker compose down` keeps volumes. Wipe all state (database, Rauthy, uploads):
 
 ```bash
 docker compose down -v

@@ -1,82 +1,68 @@
 # lifecontext
 
-**Tell one agent. Ask another.**
+**One shared context server for the AI assistants you and your people use.**
 
-lifecontext is a self-hosted **MCP server**. Your AI agents save notes, organize files and find answers to everyday questions. Use the web console to check sources, review changes and control access.
-
-[Connect an agent](docs/agent-setup.md) | [Install](docs/setup.md) | [Component map](docs/README.md) | [User guide](docs/using.md)
+`lifecontext` keeps your records and original files on one self-hosted server instead of scattered across AI chats. Agents connect over MCP, people use the web console, and PostgreSQL 18 row-level security enforces who -- and which client -- can read or write each row.
 
 <!-- contents -->
-**Contents** &nbsp; [1. Try it in two chats](#1-try-it-in-two-chats) | [2. Run the demo](#2-run-the-demo) | [3. Everyday uses](#3-everyday-uses)
+**Contents** &nbsp; [1. One record, many clients](#1-one-record-many-clients) | [2. Three interfaces, one server](#2-three-interfaces-one-server) | [3. Try it](#3-try-it) | [4. How it works](#4-how-it-works) | [5. Documentation](#5-documentation)
 <!-- /contents -->
 
-![Every Monday, a new favorite AI assistant. The same folder of receipts, notes and drafts stays in the middle.](docs/assets/models.svg)
+![Every Monday, a new favorite AI assistant. The same shared context of notes, files, and receipts stays in the middle.](docs/assets/models.svg)
 
-![An agent saves a note via MCP. A different agent turns a question into a search, reads the permitted note and cites it.](docs/assets/agent-flow.svg)
-
+<a name="one-record-many-clients"></a>
 <a name="try-it-in-two-chats"></a>
 
-## 1. Try it in two chats
+## 1. One record, many clients
 
-Use the same lifecontext account in both chats. No server yet? [Try the local MCP sandbox](examples/integrations/rauthy-external-as/README.md) with a local client.
+1. **Upload.** Mom uploads `home-policy.pdf` in the web console and shares it with the **Household** circle.
+2. **Structure.** Mom's terminal agent titles it **Home insurance 2026**, summarizes coverage, and sets `ends_on`.
+3. **Ask.** Weeks later, in a different chat app, Dad asks what expires soon and gets the renewal date and PDF.
+4. **Block.** Lee, outside **Household**, asks the same and gets nothing.
 
-**Agent A** turns a message into a searchable note.
+More: [record anatomy](docs/using.md#record-anatomy).
 
-```text
-Our kitchen sink uses a Blue Creek BC-42 cartridge.
-Save this privately in lifecontext as "Kitchen filter test".
-Add 滤芯 (filter cartridge) as a Chinese search alias.
-```
+<a name="three-interfaces-one-server"></a>
 
-**Agent B** searches from a fresh chat, without seeing the first conversation.
+## 2. Three interfaces, one server
 
-```text
-Which cartridge should I order for the kitchen sink?
-Search lifecontext and cite the source note.
-```
+| Interface | Use it to |
+| --- | --- |
+| **MCP clients** | Search, save, link, and share records and files on explicit tool calls |
+| **Web console** | Browse records, review revision diffs, upload files, manage circles and access (no record text editor) |
+| **`lifecontext` CLI** | Run the server, migrations, and diagnostics (operators only) |
 
-You should get **Blue Creek BC-42** from **Kitchen filter test**.
-
-Try the same lookup in Chinese using the alias for "filter cartridge".
-
-> 在 lifecontext 中搜索 "滤芯"&#12290;我该买哪款滤芯&#65311;请注明来源&#12290;
-
+<a name="try-it"></a>
 <a name="run-the-demo"></a>
 
-## 2. Run the demo
+## 3. Try it
 
-Try the web console with Docker Compose. The demo enables semantic search with a local model. No AI account required. **Use fictional data only.** Anyone can choose any demo account.
+1. **Read-only preview:** switch between **Mom** and **Dad** in the [hosted preview](https://ykhrustalev.github.io/lifecontext/).
+2. **Local demo** (Docker, web console only):
+   ```sh
+   git clone https://github.com/ykhrustalev/lifecontext.git
+   cd lifecontext
+   docker compose -f examples/demo/compose.yaml up --build --wait
+   ```
+   Open [http://127.0.0.1:8091](http://127.0.0.1:8091) and follow the [browser walkthrough](examples/demo/README.md#browser-demo).
+3. **Self-host:** [install](docs/setup.md), then [connect an assistant](docs/agent-setup.md), or try MCP locally in the [Rauthy sandbox](examples/integrations/rauthy-external-as/README.md).
 
-```sh
-git clone https://github.com/ykhrustalev/lifecontext.git
-cd lifecontext
-docker compose -f examples/demo/compose.yaml up --build --wait
-```
+<a name="how-it-works"></a>
 
-Open the [local demo](http://127.0.0.1:8091), click **Continue to Dex (demo)** and choose **Dad**. [Search by meaning](examples/demo/README.md#try-semantic-search) for `when does our coverage expire`. Open **Home insurance** and [check the PDF](examples/demo/README.md#try-a-shared-pdf). Try the same search as **Lee**. The policy stays hidden. [Stop and reset](examples/demo/README.md#stop-and-reset).
+## 4. How it works
 
-<a name="everyday-uses"></a>
+![Many agents and people sharing one lifecontext server through user RLS and client OAuth scope checks](docs/assets/shared-context.svg)
 
-## 3. Everyday uses
+One Rust binary serves `/mcp`, the web console, and files in front of PostgreSQL 18. An external OIDC/OAuth 2.1 server handles sign-in; every request runs in a transaction bound to the user and effective scopes. Encrypted storage, OCR, connectors, and semantic search are opt-in. Review the [trust boundaries](docs/architecture.md#trust-boundaries) before storing sensitive data.
 
-**Invoices.** [Import a PDF from email](docs/using.md#import). With [local OCR](docs/operations.md#index-pdf-text-and-scans) enabled, [ask your agent](docs/agent-setup.md#work-with-an-attachment) to find the invoice number and cite the page.
+**What it is not:**
 
-<details>
-<summary><strong>Family</strong> &middot; Can grandparents see the pickup plan without seeing our insurance policy?</summary>
+- **Not a sync drive:** files are fetched on demand.
+- **Not a real-time editor:** writes use `expected_version` locking, not live merging.
+- **Not an agent framework:** it is context any MCP client can share.
 
-![Both parents own the policy. Grandparents can read the pickup plan. Each child chooses which notes to share.](docs/assets/family.svg)
+<a name="documentation"></a>
 
-Yes. [Share just the pickup plan](docs/using.md#household-records-and-direct-shares).
+## 5. Documentation
 
-</details>
-
-<details>
-<summary><strong>Team</strong> &middot; Why does our CSV still have two ID columns?</summary>
-
-![A ticket's history explains why the old ID column survived a rename. Only Harvey sees the linked email.](docs/assets/project.svg)
-
-An older importer still needs `id`. [Share the decision](docs/using.md#links) without exposing the private customer email.
-
-</details>
-
-[Moving from a cloud drive?](docs/using.md#move-one-document-from-a-drive) | [Architecture](docs/architecture.md) | [Examples](examples/README.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Apache 2.0](LICENSE)
+[Docs map](docs/README.md), [Using](docs/using.md), [Sharing](docs/sharing.md), [Connect an assistant](docs/agent-setup.md), [Examples](examples/README.md), [Install](docs/setup.md), [Operations](docs/operations.md) ([search and OCR](docs/operations/search.md), [storage](docs/operations/storage.md), [backup](docs/operations/backup-and-restore.md)), [Architecture](docs/architecture.md), [Decisions](docs/decisions/), [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Apache 2.0](LICENSE)

@@ -1,112 +1,116 @@
-# Try lifecontext locally
+# Browser demo and local previews
 
-[Component map](../../docs/README.md) | [User guide](../../docs/using.md)
+[Documentation map](../../docs/README.md) | [User guide](../../docs/using.md) | [Sharing and access](../../docs/sharing.md)
 
-To try an AI agent, use the [local MCP sandbox](../integrations/rauthy-external-as/README.md) or [connect to your own server](../../docs/agent-setup.md). The browser demo below runs with sample identities and a local search model.
+Web Console, sharing, PDFs, history, and semantic search as **Mom**, **Dad**, **Lee**, and **Harvey**.
+
+> **Browser only:** Dex cannot register MCP clients; for MCP use the [Rauthy demo](../integrations/rauthy-external-as/README.md).
 
 <!-- contents -->
 **Contents**
 
-- [1. Read-only preview](#1-read-only-preview)
-- [2. Browser demo](#2-browser-demo)
-  - [2.1 Try semantic search](#21-try-semantic-search)
-  - [2.2 Try a shared PDF](#22-try-a-shared-pdf)
-  - [2.3 Upload and retrieve a file](#23-upload-and-retrieve-a-file)
-  - [2.4 Trace a project decision](#24-trace-a-project-decision)
-  - [2.5 Try a multilingual search](#25-try-a-multilingual-search)
-  - [2.6 Stop and reset](#26-stop-and-reset)
-- [3. Database only](#3-database-only)
-- [4. Move one document from a drive](#4-move-one-document-from-a-drive)
+- [1. Static preview](#1-static-preview)
+- [2. Compose demo](#2-compose-demo)
+  - [2.1 Semantic search](#21-semantic-search)
+  - [2.2 Shared PDF](#22-shared-pdf)
+  - [2.3 File upload](#23-file-upload)
+  - [2.4 Decision trace](#24-decision-trace)
+  - [2.5 Multilingual search](#25-multilingual-search)
+  - [2.6 Reset](#26-reset)
+- [3. SQL walkthrough](#3-sql-walkthrough)
 <!-- /contents -->
 
 <a name="read-only-preview"></a>
 
-## 1. Read-only preview
+## 1. Static preview
 
-Open the [hosted preview](https://ykhrustalev.github.io/lifecontext/) when GitHub Pages is enabled, or download `lifecontext-demo.html` from a [release](https://github.com/ykhrustalev/lifecontext/releases) that includes it. Open the HTML file in your browser. No server, account or installation is needed.
+Open the [hosted preview](https://ykhrustalev.github.io/lifecontext/), or `lifecontext-demo.html` from a [release](https://github.com/ykhrustalev/lifecontext/releases). **One new reader** switches **Mom** to **Dad**; each view is a [query run under that account](preview/snapshot.sql).
 
-Try **One new reader**. Switch from Mom to Dad and then to Dad after sharing. Each view comes from a [query run under that account](preview/snapshot.sql) in a disposable database. Everyone who downloads the page has all of these fictional snapshots. Changing the view or filtering the sample records runs entirely in the browser.
+Rebuild (Docker, Python 3); never publish the writable Compose demo:
 
-To rebuild it from a checkout with Docker and Python 3, run `bash examples/demo/preview/render.sh > demo.html` from the repository root. The [Pages workflow](../../.github/workflows/demo.yml) publishes just that static page from a public repository. Never publish the writable Compose demo.
+```sh
+bash examples/demo/preview/render.sh > demo.html
+```
 
 <a name="browser-demo"></a>
 
-## 2. Browser demo
+## 2. Compose demo
 
-[Start the local demo](../../README.md#run-the-demo). If you already have a checkout, run just the Compose command from its root. The first run downloads images and builds the app. Later starts reuse the build cache.
+From the repository root:
 
-Choose **Continue to Dex (demo)**. Lifecontext redirects you to Dex, the local identity provider. Its [demo sign-in helper](accounts.html) replaces the password form with sample accounts. Choose one and Dex sends you back to lifecontext.
+```sh
+docker compose -f examples/demo/compose.yaml up --build --wait
+```
 
-**Use fictional data only.** Anyone who can reach this demo can use any account. Stopping the database erases the records.
+First run downloads a ~25 MB model (`all-MiniLM-L6-v2`). Open [http://127.0.0.1:8091](http://127.0.0.1:8091), click **Continue to Dex (demo)**, and pick from the [demo accounts](accounts.html). **Fictional data only:** anyone reaching localhost can pick any account. Compare accounts in private windows.
 
 <a name="try-semantic-search"></a>
 
-### 2.1 Try semantic search
+### 2.1 Semantic search
 
-1. As **Dad**, search for `when does our coverage expire`. Open **Home insurance** to see the October 1 renewal date. None of the search words appear in the title or note.
-2. Try `"when does our coverage expire"` with the quotes. This asks for the exact phrase, so the result disappears.
-3. As **Lee** in a private window, repeat the first search. Lee is outside the household and cannot find the policy.
+1. As **Dad**, search `when does our coverage expire`: **Home insurance** matches without containing those words.
+2. Quoted, the exact phrase skips semantic fallback and misses.
+3. **Lee** is outside **Household**, so PostgreSQL hides it.
 
-If the first search misses, wait for initial indexing and try again. The first build downloads [all-MiniLM-L6-v2](https://huggingface.co/second-state/All-MiniLM-L6-v2-Embedding-GGUF) (25 MB). At startup, lifecontext indexes private and shared notes for the demo accounts. If a keyword search finds nothing, [pgvector ranks similar notes](../../docs/architecture.md#semantic-search). The model runs locally and never reads attachments.
+Indexing takes seconds after startup and skips attachments; see [Semantic search](../../docs/architecture.md#semantic-search).
 
 <a name="try-a-shared-pdf"></a>
 
-### 2.2 Try a shared PDF
+### 2.2 Shared PDF
 
-1. As **Dad**, open **Files** in the sidebar. Choose **PDFs** and search for `policy`. Preview [home-policy.pdf](home-policy.pdf) or choose **Download**. The file list searches filenames, descriptions and document titles.
-2. Click **Home insurance** under the filename and compare the renewal date in the note with the PDF.
-3. Open the [demo](http://127.0.0.1:8091) in a private window as **Lee**. Lee is outside the household and cannot find the record or download the PDF.
+1. As **Dad**, filter **Files** by **PDFs**, search `policy`, and open [home-policy.pdf](home-policy.pdf).
+2. Click **Home insurance** under the filename to compare renewal dates.
+3. **Lee** finds neither.
 
-In the demo, **Files** searches metadata. To find `1042` inside the PDF on your own installation, enable [PDF text and OCR](../../docs/operations.md#index-pdf-text-and-scans).
+Only metadata is indexed; see [PDF text extraction and OCR](../../docs/operations/search.md#index-pdf-text-and-scans).
 
 <a name="upload-and-retrieve-a-file"></a>
 
-### 2.3 Upload and retrieve a file
+### 2.3 File upload
 
-Save a fictional sentence in a local file named `receipt.txt`. As **Dad**, open **Files > Upload file**. Under **New private document**, click **Choose file** and select the receipt. Rename it to `shop-receipt.txt` and click **Save privately**. Find it in **Files**, download it and check that Mom cannot find it.
-
-Now upload a second copy. As Dad, choose **Files > Upload file**, select **Home insurance** under **Attach to an existing document**, then choose **Attach file**. This adds a file to the existing record. Everyone with access to its attachments can read the new file.
-
-Sign in as **Mom** in a private window. In **Files**, filter by **Text** and search for `receipt`. Preview the sentence and download a copy. Open the parent document to check **Document actions and views > Access**. External references without a stored copy show **Reference only**.
+1. As **Dad**, save a fictional `receipt.txt` as `shop-receipt.txt` via **Files > Upload file > New private document**. **Mom** cannot see it.
+2. Upload it again with **Attach to an existing document**, picking **Home insurance**.
+3. As **Mom**, search **Files** for `receipt`: she reads **Home insurance**, so the attachment appears. **Document actions and views > Access** lists readers.
 
 <a name="trace-a-project-decision"></a>
 
-### 2.4 Trace a project decision
+### 2.4 Decision trace
 
-As **Lee**, open **EXP-42** and choose **History** in **Document actions and views**. Find the reason the old importer needs `id`. Check **Links**, then compare with **Harvey** in a private window. Only Harvey can see the linked customer email.
+1. As **Lee**, open **EXP-42**, then **Document actions and views > History**.
+2. Compare **Links** as **Lee** and **Harvey**: only Harvey sees the customer email linked as `evidence_for`.
 
 <a name="try-a-multilingual-search"></a>
 
-### 2.5 Try a multilingual search
+### 2.5 Multilingual search
 
-Search for `滤芯` (Chinese for "filter cartridge") as Mom. Open **Kitchen filter test** to see the English text. Try the same search as Dad before sharing. The [seed data](stories.sql) supplies the translation as a search alias. The search matches the alias before it needs the model.
-
-As Mom, open **Kitchen filter test > Access**. Under **People with access**, choose `demo_dad`, keep `read` and click **Add**. Repeat the search as Dad. He can now find the note through the same alias.
+1. As **Mom**, search `滤芯` ("filter cartridge"): **Kitchen filter test** matches a [seeded](stories.sql) search alias.
+2. **Dad** finds nothing.
+3. As **Mom**, open **Access**, add `demo_dad` with **read**, and repeat as **Dad**.
 
 <a name="stop-and-reset"></a>
 
-### 2.6 Stop and reset
+### 2.6 Reset
 
 ```sh
 docker compose -f examples/demo/compose.yaml down
 ```
 
-The [stack](compose.yaml) binds the app and local sign-in page to loopback. Run the Compose start command again for a fresh copy.
+Restart for a fresh database.
 
 <a name="database-only"></a>
 
-## 3. Database only
+## 3. SQL walkthrough
 
-To run the [keyword and sharing examples](stories.sql) without the console or vector search, use the PostgreSQL 18 server tools with `pg_trgm` and `unaccent`. Run as a regular user on Linux or macOS.
+Runs the [SQL stories](stories.sql) on PostgreSQL 18 server tools with `pg_trgm` and `unaccent`, as a non-root user (`initdb` refuses root):
 
 ```sh
 bash examples/demo/run.sh
 ```
 
-With Nix, run `nix-shell -p postgresql_18 --run "bash examples/demo/run.sh"` instead. The [runner](run.sh) creates a temporary cluster, checks each story, prints a final `ROLLBACK`, then removes the cluster.
+With Nix:
 
-<a name="move-one-document-from-a-drive"></a>
+```sh
+nix-shell -p postgresql_18 --run "bash examples/demo/run.sh"
+```
 
-## 4. Move one document from a drive
-
-Use your own server for real files. Follow [Bring a document from a cloud drive](../../docs/using.md#move-one-document-from-a-drive) to copy, verify and share a file.
+It checks every story in a temporary cluster, then removes it.

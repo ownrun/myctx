@@ -1,0 +1,175 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="470" viewBox="0 0 1100 470" role="img" aria-labelledby="title desc">
+  <title id="title">Anatomy of a lifecontext record</title>
+  <desc id="desc">A Home insurance 2026 dossier sheet separates ordinary context (notes, Oct 2026 to Oct 2027 dates, plain tags, and v1 to v3 history) from an opt-in vault pocket holding home-policy.pdf and policy_number. It is shared with the Household circle where Mom and Dad can edit while Lee cannot see it, and has a supersedes link only to Home insurance 2025.</desc>
+  <defs>
+    <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">
+      <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#193563" stroke-width="1.5"/>
+    </pattern>
+    <style>
+      text { font-family: Arial, Helvetica, sans-serif; font-size: 18px; fill: #193563 }
+      .label { font-size: 16px; font-weight: bold; letter-spacing: 1.8px }
+      .title { font-size: 22px; font-weight: bold }
+      .sub-title { font-size: 19px; font-weight: bold }
+      .big { font-size: 25px; font-weight: bold }
+      .ver { font-size: 16px; font-weight: bold }
+      .line { stroke: #193563; stroke-width: 3; fill: none; stroke-linejoin: round; stroke-linecap: round }
+    </style>
+  </defs>
+
+  <rect width="1100" height="470" rx="18" fill="#faf6eb"/>
+
+  <g class="line">
+    <!-- Left/Center: Physical dossier sheet cast shadow -->
+    <path fill="url(#hatch)" stroke="none" d="M44 438H618L644 452H68Z"/>
+
+    <!-- Physical dossier sheet with folded dog-ear corner -->
+    <path fill="#fffdf6" d="M36 28H570L618 76V438H36Z"/>
+    <path fill="#a6c6fa" d="M570 28V76H618Z"/>
+
+    <!-- Subtle rule under dossier title -->
+    <path d="M62 88H556" stroke="#9faec5" stroke-width="2"/>
+
+    <!-- Top half: Ordinary context tinted area -->
+    <rect x="60" y="102" width="534" height="154" rx="12" fill="#e1ecff" stroke="#9bb8e6" stroke-width="2"/>
+
+    <!-- Sketchy note lines -->
+    <path d="M80 170H310 M80 183H262" stroke="#6f8eb9" stroke-width="2.6"/>
+
+    <!-- Tiny hand-drawn tag icon -->
+    <g transform="translate(80 198)" stroke-width="2.4">
+      <path fill="#ffb451" d="M0 7L7 0H21V14H7Z"/>
+      <circle cx="8" cy="7" r="2" fill="#fffdf6" stroke="none"/>
+    </g>
+
+    <!-- Revision trail v1 -> v2 -> v3 with coral dots -->
+    <g stroke-width="2.4">
+      <circle cx="86" cy="238" r="5" fill="#ff693e"/>
+      <path d="M126 238H154 M149 233L155 238 149 243"/>
+      <circle cx="168" cy="238" r="5" fill="#ff693e"/>
+      <path d="M208 238H236 M231 233L237 238 231 243"/>
+      <circle cx="250" cy="238" r="5" fill="#ff693e"/>
+    </g>
+
+    <!-- Tiny drawn desk calendar -->
+    <g transform="translate(472 161)" stroke-width="2.6">
+      <ellipse cy="43" rx="46" ry="5" fill="url(#hatch)" stroke="none"/>
+      <rect x="-44" y="-34" width="88" height="70" rx="7" fill="#fffdf6"/>
+      <path fill="#ff693e" d="M-44 -14V-27Q-44 -34 -37 -34H37Q44 -34 44 -27V-14Z"/>
+      <path d="M-24 -42V-26 M24 -42V-26" stroke-width="4.5"/>
+      <path d="M-26 2H-18 M-4 2H4 M18 2H26 M-26 18H-18 M-4 18H4 M18 18H26" stroke-width="3.6"/>
+      <circle cx="22" cy="18" r="8" stroke="#ffb451" stroke-width="3"/>
+    </g>
+
+    <!-- Bottom half: Warm golden Vault pocket -->
+    <rect x="60" y="272" width="534" height="146" rx="12" fill="#ffedc8" stroke="#193563" stroke-width="2.5" stroke-dasharray="7 5"/>
+
+    <!-- Drawn padlock beside Vault heading -->
+    <g transform="translate(88 300)" stroke-width="2.4">
+      <path d="M-6 -6V-11A6 6 0 0 1 6 -11V-6" fill="none"/>
+      <rect x="-10" y="-6" width="20" height="16" rx="3" fill="#ffb451"/>
+      <path d="M0 0V5" stroke-width="3"/>
+    </g>
+
+    <!-- Vault object 1: Tilted folded PDF page -->
+    <g transform="translate(108 368)">
+      <path fill="url(#hatch)" stroke="none" d="M-24 27H24L32 33H-16Z"/>
+      <g transform="rotate(-6)" stroke-width="2.6">
+        <path fill="#fffdf6" d="M-22 -28H10L24 -14V26H-22Z"/>
+        <path fill="#ff693e" d="M10 -28V-14H24Z"/>
+        <path d="M-13 -12H3 M-13 -2H14 M-13 8H14 M-13 17H6" stroke-width="2.2"/>
+      </g>
+    </g>
+
+    <!-- Vault object 2: Drawn golden/coral key -->
+    <g transform="translate(362 368)">
+      <ellipse cx="14" cy="24" rx="28" ry="4.5" fill="url(#hatch)" stroke="none"/>
+      <g transform="rotate(-14)" stroke-width="2.8">
+        <circle cx="-6" cy="0" r="14" fill="#ff693e"/>
+        <circle cx="-10" cy="0" r="4.5" fill="#fffdf6" stroke-width="2.2"/>
+        <path d="M7 -4.5H39V7H32V2.5H26V9.5H20V2.5H7" fill="#ffb451"/>
+      </g>
+    </g>
+
+    <!-- Right top: Dashed editorial arrow -> Household circle -->
+    <path d="M618 132H728" stroke-dasharray="6 7"/>
+    <path d="M715 124L729 132 715 140Z" fill="#193563"/>
+
+    <!-- Household circle soft dashed zone -->
+    <rect x="736" y="28" width="338" height="208" rx="24" fill="#e3f2ec" stroke-width="2.2" stroke-dasharray="7 7"/>
+
+    <!-- Minimal person silhouettes: Mom, Dad | Lee (cannot see) -->
+    <!-- Mom -->
+    <g transform="translate(822 118)" stroke-width="2.4">
+      <circle r="27" fill="#ffedc8" stroke="none"/>
+      <path d="M-19 21Q-17 7 0 7Q17 7 19 21Z" fill="#ff693e"/>
+      <circle cy="-7" r="10.5" fill="#fffdf6"/>
+    </g>
+    <!-- Dad -->
+    <g transform="translate(888 118)" stroke-width="2.4">
+      <circle r="27" fill="#a6c6fa" stroke="none"/>
+      <path d="M-19 21Q-17 7 0 7Q17 7 19 21Z" fill="#2555ac"/>
+      <circle cy="-7" r="10.5" fill="#fffdf6"/>
+    </g>
+    <!-- Divider between editors and excluded person -->
+    <path d="M936 92V144" stroke="#8fb3a5" stroke-width="2" stroke-dasharray="4 5"/>
+    <!-- Lee (hidden / excluded) -->
+    <g transform="translate(990 118)" stroke-width="2.4">
+      <circle r="27" fill="#faf6eb" stroke="#9faec5" stroke-width="2" stroke-dasharray="4 4"/>
+      <path d="M-18 20Q-16 7 0 7Q16 7 18 20Z" fill="#d9e2ef" stroke="#7d91b0"/>
+      <circle cy="-7" r="10" fill="#fffdf6" stroke="#7d91b0"/>
+      <path d="M-19 19L19 -19" stroke="#ff693e" stroke-width="3.2"/>
+    </g>
+
+    <!-- Right bottom: Dashed editorial arrow -> Home insurance 2025 -->
+    <path d="M618 354H742" stroke-dasharray="6 7"/>
+    <path d="M729 346L743 354 729 362Z" fill="#193563"/>
+
+    <!-- Tucked smaller paper sheet: Home insurance 2025 -->
+    <path fill="url(#hatch)" stroke="none" d="M760 426H1064L1086 440H782Z"/>
+    <!-- Subtle back tucked sheet edge -->
+    <path fill="#e1ecff" d="M764 274H1036L1074 312V414H764Z" stroke-width="2.4"/>
+    <!-- Front folded-corner sheet -->
+    <path fill="#fffdf6" d="M750 284H1026L1064 322V426H750Z"/>
+    <path fill="#ffedc8" d="M1026 284V322H1064Z"/>
+  </g>
+
+  <!-- Dossier header & Ordinary context text -->
+  <text class="big" x="62" y="72">Home insurance 2026</text>
+
+  <text class="label" x="80" y="128" style="fill:#2555ac">ORDINARY CONTEXT</text>
+  <text class="sub-title" x="80" y="156">Dwelling policy note</text>
+  <text x="112" y="211">insurance, home</text>
+
+  <g class="ver">
+    <text x="98" y="244">v1</text>
+    <text x="180" y="244">v2</text>
+    <text x="262" y="244">v3</text>
+  </g>
+
+  <text x="472" y="238" text-anchor="middle">Oct 2026 - Oct 2027</text>
+
+  <!-- Vault pocket text -->
+  <text class="label" x="108" y="307">VAULT -- OPT-IN</text>
+  <text class="sub-title" x="148" y="362">home-policy.pdf</text>
+  <text x="148" y="390">Attached scan</text>
+
+  <text class="sub-title" x="414" y="362">policy_number</text>
+  <text x="414" y="390">Audited secret</text>
+
+  <!-- Arrow labels -->
+  <g text-anchor="middle">
+    <text x="676" y="118" style="font-size:17px">shared with</text>
+    <text x="682" y="338" style="font-size:18px; font-weight:bold">supersedes</text>
+    <text x="682" y="380" style="font-size:17px">(link only)</text>
+
+    <!-- Household circle text -->
+    <text class="title" x="905" y="66">Household circle</text>
+    <text class="sub-title" x="905" y="180">Mom &amp; Dad can edit</text>
+    <text x="905" y="210" style="font-size:19px">Lee cannot see it</text>
+  </g>
+
+  <!-- Tucked 2025 sheet text -->
+  <text class="title" x="774" y="340">Home insurance 2025</text>
+  <text x="774" y="372">Prior policy term</text>
+  <text x="774" y="400">Own access &amp; history</text>
+</svg>

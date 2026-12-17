@@ -1,45 +1,39 @@
 # Examples
 
-[Component map](../docs/README.md) | [User guide](../docs/using.md)
+[Documentation map](../docs/README.md) | [User guide](../docs/using.md) | [Install](../docs/setup.md)
 
 <!-- contents -->
-**Contents** &nbsp; [1. Choose a local experiment](#1-choose-a-local-experiment) | [2. Choose a deployment](#2-choose-a-deployment) | [3. Connect the surrounding services](#3-connect-the-surrounding-services)
+**Contents** &nbsp; [1. Local demos and experiments](#1-local-demos-and-experiments) | [2. Deployment templates](#2-deployment-templates) | [3. Surrounding services and add-ons](#3-surrounding-services-and-add-ons)
 <!-- /contents -->
 
 <a name="choose-a-local-experiment"></a>
 
-## 1. Choose a local experiment
+## 1. Local demos and experiments
 
-Use fictional data. Keep these services on loopback.
+Fictional data only; keep demo services on loopback.
 
-| Goal | Run | What to check |
-| --- | --- | --- |
-| Explore without a server | [Read-only preview](demo/README.md#read-only-preview) | Switch readers to see what sharing changes |
-| Try the web console | [Docker Compose demo](../README.md#run-the-demo) | [Search by meaning](demo/README.md#try-semantic-search), [open a PDF](demo/README.md#try-a-shared-pdf) and switch accounts |
-| Connect a local MCP client | [Rauthy sandbox](integrations/rauthy-external-as/README.md) | Sign in through OAuth and [use the same note in two chats](../README.md#try-it-in-two-chats) |
-| Test permissions with PostgreSQL alone | [Terminal demo](demo/README.md#database-only) | Read the results of the [SQL stories](demo/stories.sql) before rollback |
+- [Read-only preview](demo/README.md#read-only-preview): zero-install snapshot of sharing boundaries.
+- [Browser demo (Dex)](demo/README.md#browser-demo): Web Console, PDFs, semantic search; no MCP clients.
+- [MCP agent demo (Rauthy)](integrations/rauthy-external-as/README.md): Compose stack for real agents over OAuth 2.1.
+- [Database-only runner](demo/README.md#database-only): [stories.sql](demo/stories.sql) RLS stories on temporary PostgreSQL 18.
 
 <a name="choose-a-deployment"></a>
 
-## 2. Choose a deployment
+## 2. Deployment templates
 
-Start with the [installation guide](../docs/setup.md). Use templates from the same revision as your binary or image. Replace `ctx.example.com` consistently in the server configuration, proxy and identity provider.
+Start with the [installation guide](../docs/setup.md). Use templates from your release's commit or tag; replace `ctx.example.com` across server config, proxy, and identity provider.
 
-| Deployment | Files | Instructions |
-| --- | --- | --- |
-| Docker Compose | [Setup helper](integrations/docker/prepare.py), [stack](integrations/docker/docker-compose.yml), [database initialization](integrations/docker/init-db.sh), [local build](integrations/docker/Dockerfile) | [Generate local files](../docs/setup.md#generate-the-local-files) |
-| NixOS with Compose | [Host module](integrations/nixos/host.nix) | [Prepare NixOS](../docs/setup.md#nixos-host) |
-| Linux services | [Configuration](config/config.toml), [systemd unit](integrations/systemd/lifecontext.service) | [Install on the host](../docs/setup.md#linux-with-systemd) |
+- [Docker Compose](../docs/setup.md#generate-the-local-files) (recommended): [prepare.py](integrations/docker/prepare.py), [docker-compose.yml](integrations/docker/docker-compose.yml), [init-db.sh](integrations/docker/init-db.sh), [Dockerfile](integrations/docker/Dockerfile)
+- [NixOS with Compose](../docs/setup.md#nixos-host): [host.nix](integrations/nixos/host.nix)
+- [Linux with systemd](../docs/setup.md#linux-with-systemd): [config.toml](config/config.toml), [lifecontext.service](integrations/systemd/lifecontext.service)
 
 <a name="connect-the-surrounding-services"></a>
 
-## 3. Connect the surrounding services
+## 3. Surrounding services and add-ons
 
-| Task | Example files | Guide |
-| --- | --- | --- |
-| Sign in | [Rauthy client](integrations/rauthy/client.json), [Pocket ID](integrations/pocket-id/README.md) | [Register the client](../docs/setup.md#register-the-oidc-client) |
-| Serve HTTPS | [Caddy site](integrations/caddy/Caddyfile), [separate Rauthy site](integrations/caddy/Caddyfile.rauthy) | [Enable HTTPS](../docs/setup.md#enable-https) |
-| Search PDF pages | [Compose overlay](integrations/docker/compose.pdf.yaml), [local extractor](integrations/pdf/) | [Text and OCR](../docs/operations.md#index-pdf-text-and-scans) |
-| Search by meaning | [Compose overlay](integrations/docker/compose.embeddings.yaml), [pgvector initialization](integrations/docker/enable-vector.sql) | [Embeddings setup](../docs/setup.md#embeddings-and-semantic-search) |
-| Store files in S3 | [Compose overlay](integrations/docker/compose.s3.yaml), lifecycle rules for [versioned buckets](integrations/s3/lifecycle-versioned.json) or [R2](integrations/s3/lifecycle-r2.json) | [S3 setup](../docs/setup.md#encrypted-s3-storage) |
-| Back up data | [restic script](integrations/restic/backup.sh) | [Backup order and recovery](../docs/operations.md#back-up-the-instance) |
+- [Identity provider](../docs/setup.md#register-the-oidc-client): [Rauthy client](integrations/rauthy/client.json), [Pocket ID](integrations/pocket-id/README.md)
+- [HTTPS reverse proxy](../docs/setup.md#enable-https): [Caddyfile](integrations/caddy/Caddyfile), [Caddyfile.rauthy](integrations/caddy/Caddyfile.rauthy)
+- [PDF search (OCR)](../docs/operations/search.md#index-pdf-text-and-scans): [compose.pdf.yaml](integrations/docker/compose.pdf.yaml), [PDF extractor](integrations/pdf/)
+- [Semantic search](../docs/operations/search.md#optional-semantic-search) (`pgvector`): [compose.embeddings.yaml](integrations/docker/compose.embeddings.yaml), [enable-vector.sql](integrations/docker/enable-vector.sql)
+- [Encrypted S3 blobs](../docs/operations/storage.md#operate-encrypted-s3-blob-stores): [compose.s3.yaml](integrations/docker/compose.s3.yaml), [versioned lifecycle](integrations/s3/lifecycle-versioned.json), [R2 lifecycle](integrations/s3/lifecycle-r2.json)
+- [Backups](../docs/operations/backup-and-restore.md#back-up-the-instance): [restic backup.sh](integrations/restic/backup.sh)

@@ -3,38 +3,31 @@
 **Accepted**
 
 <!-- contents -->
-**Contents** &nbsp; [1. Context](#1-context) | [2. Decision](#2-decision) | [3. Consequences](#3-consequences)
+**Contents** &nbsp; [1. Context](#1-context) | [2. Decision](#2-decision) | [3. Alternatives considered](#3-alternatives-considered) | [4. Consequences](#4-consequences)
 <!-- /contents -->
 
 <a name="context"></a>
 
 ## 1. Context
 
-A search should find an English record from another language or a paraphrase
-without disclosing a private match. A separate search service would need
-to track changes to records, permissions and circle membership. The
-[search experiment](../research/search-quality.md) found that better lexical
-ranking and aliases accounted for much of the improvement on the test corpus.
-Encoders helped most with paraphrases.
+Search must match records across languages and paraphrases without disclosing private matches. In the [search experiment](../research/search-quality.md), lexical ranking and aliases gave much of the gain.
 
 <a name="decision"></a>
 
 ## 2. Decision
 
-Keep retrieval and ranking alongside the [access policies](0001-access-model.md).
-Let the writing agent supply multilingual aliases when it has enough context.
-Make semantic search optional so a deployment can run without an encoder.
-Keep inference outside database transactions and associate stored passages
-with the model that produced them.
+Keep retrieval and ranking in PostgreSQL beside the [access policies](0001-access-model.md). Writing agents supply multilingual aliases. Semantic search (`pgvector`) is optional. Inference runs outside transactions; stored passages record their model.
+
+<a name="alternatives-considered"></a>
+
+## 3. Alternatives considered
+
+- **External search engine:** another stateful service to keep synchronized with permission changes.
+- **Mandatory embeddings:** self-hosters must run inference or send notes to a third party.
+- **ANN index (pgvector HNSW):** RLS filters rows after the index picks global nearest neighbors, so results can be empty or incomplete when those belong to others. Exact cosine distance over RLS-filtered rows stays accurate.
 
 <a name="consequences"></a>
 
-## 3. Consequences
+## 4. Consequences
 
-Keyword search remains available during an encoder outage. Indexing can lag
-behind writes. Providers introduce a [data disclosure boundary](../operations.md#optional-semantic-search).
-Exact similarity comparisons cost more as the visible corpus grows. Revisit
-indexing strategy if measurements under real permissions show unacceptable
-latency.
-
-See [the query path](../architecture.md#search-and-version-history).
+Keyword search survives encoder outages. Indexing can lag writes. External encoders add a [data disclosure boundary](../architecture.md#trust-boundaries). Exact comparison cost grows with the visible corpus; revisit indexing if measured latency becomes unacceptable. See [architecture](../architecture.md#search-and-version-history) and [operations](../operations/search.md).

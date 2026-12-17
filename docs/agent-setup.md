@@ -1,130 +1,132 @@
 # Connect an AI assistant to lifecontext
 
-[Component map](README.md) | [User guide](using.md)
+[Documentation map](README.md) | [User guide](using.md) | [Sharing and access](sharing.md)
 
-Ask the person who runs lifecontext for the server address. Choose a client that supports remote MCP and OAuth. If you don't have a server, [try the local MCP sandbox](../examples/integrations/rauthy-external-as/README.md) or [install your own](setup.md).
+Requires an MCP client with remote HTTP transport and OAuth 2.1. No server? Run the [local Rauthy MCP demo](../examples/integrations/rauthy-external-as/README.md) or [install your own](setup.md).
 
 <!-- contents -->
 **Contents**
 
-- [1. Find your server URL](#1-find-your-server-url)
-- [2. Connect one client](#2-connect-one-client)
+- [1. Server URL](#1-server-url)
+- [2. Connect](#2-connect)
   - [2.1 Web app](#21-web-app)
   - [2.2 Codex CLI](#22-codex-cli)
   - [2.3 Claude Code](#23-claude-code)
   - [2.4 `pi` CLI](#24-pi-cli)
-- [3. Check the connection](#3-check-the-connection)
-- [4. Try it in two chats](#4-try-it-in-two-chats)
-- [5. Work with an attachment](#5-work-with-an-attachment)
-- [6. Client permissions](#6-client-permissions)
-- [7. If sign-in fails](#7-if-sign-in-fails)
-- [8. Disconnect a client](#8-disconnect-a-client)
+- [3. Verify](#3-verify)
+- [4. Two-client test](#4-two-client-test)
+- [5. Attachments](#5-attachments)
+- [6. Permissions](#6-permissions)
+- [7. Troubleshooting](#7-troubleshooting)
+- [8. Disconnect](#8-disconnect)
 <!-- /contents -->
 
-## 1. Find your server URL
+<a name="find-your-server-url"></a>
 
-Sign in to the web console with your browser. If you received an invitation link, open it first. Add `/mcp` to the site's base address.
+## 1. Server URL
 
-| For | Example URL |
-| --- | --- |
-| Your browser | `https://ctx.example.com` |
-| Your AI assistant | `https://ctx.example.com/mcp` |
+Sign in to the Web Console first. MCP clients use the same base URL plus `/mcp`.
 
-## 2. Connect one client
+<a name="connect-one-client"></a>
 
-Choose one option below. Replace `ctx.example.com` with your hostname and use the account from step 1.
+## 2. Connect
+
+Replace `https://ctx.example.com` with your server URL (`http://localhost:8090` for the demo).
 
 <a name="web-app"></a>
 
 ### 2.1 Web app
 
-In the app's connector settings, add a remote MCP server named `lifecontext`. Paste the URL ending in `/mcp` and complete sign-in. A hosted app must be able to reach that URL from its servers.
+In connector settings, add a remote MCP server with the `/mcp` URL and sign in. Hosted apps must reach the URL from their own servers.
 
 <a name="codex-cli"></a>
 
 ### 2.2 Codex CLI
 
-Run in your terminal and follow the browser prompt.
-
 ```sh
 codex mcp add lifecontext --url https://ctx.example.com/mcp
 ```
 
-If sign-in doesn't start, run `codex mcp login lifecontext`.
+If sign-in does not start: `codex mcp login lifecontext`.
 
 <a name="claude-code"></a>
 
 ### 2.3 Claude Code
 
-Run in your terminal.
-
 ```sh
 claude mcp add --transport http lifecontext https://ctx.example.com/mcp
 ```
 
-Open Claude Code, enter `/mcp`, and select `lifecontext` to sign in.
+Then run `/mcp` and select `lifecontext` to sign in.
 
 <a name="pi-cli"></a>
 
 ### 2.4 `pi` CLI
-
-Run in your terminal and complete sign-in in your browser:
 
 ```sh
 pi mcp add lifecontext --url https://ctx.example.com/mcp
 pi mcp login lifecontext
 ```
 
-## 3. Check the connection
+<a name="check-the-connection"></a>
 
-Open a chat with lifecontext enabled and send this prompt.
+## 3. Verify
 
-> Run `orient` in lifecontext. Show only my username, spaces, and circles.
+> Run `orient` in lifecontext. Show my username, spaces, circles, and `effective_scopes`.
 
-The username and circles should match the web console. If the account is wrong, [disconnect](#disconnect-a-client) and repeat step 2 before saving anything.
+Wrong username or circles? [Disconnect](#disconnect-a-client) and sign in again. The [config template](../examples/config/config.toml) requests only `context:read` by default.
 
-## 4. Try it in two chats
+<a name="try-it-in-two-chats"></a>
 
-Follow the [two-chat example](../README.md#try-it-in-two-chats). The first client needs `context:read` and `context:write`. For a second assistant, repeat steps 2 and 3 with the same account. Reading the note only requires `context:read`.
+## 4. Two-client test
 
-[Check the source and its history in the web console](using.md#find-a-source). Archive the test note when done.
+Client A (`context:write`):
+
+```text
+Our kitchen sink uses a Blue Creek BC-42 cartridge.
+Save this privately in lifecontext as "Kitchen filter test" with search alias "滤芯".
+```
+
+Client B, fresh chat on the same account (`context:read` is enough):
+
+```text
+Which cartridge fits the kitchen sink? Search lifecontext and cite the source record.
+```
+
+Expect **Blue Creek BC-42** citing **Kitchen filter test**; `滤芯` finds it too. Its Web Console **History** shows the saving client (`actor_app`). Archive it when done.
 
 <a name="work-with-an-attachment"></a>
 
-## 5. Work with an attachment
+## 5. Attachments
 
-With `vault:read`, ask the assistant to use `search_files` even if you only know the filename. Try this with a [fictional attachment](../examples/demo/README.md#try-a-shared-pdf) saved on your own installation.
+- **Read (`vault:read`):** `search_files`, `get_file`.
+- **Write (`vault:read` + `vault:write`):** `upload_file` for small files, `create_upload_link` for larger ones (always needs `vault:write`).
 
-> Find home-policy.pdf in lifecontext. Tell me its size and the parent document if available. Do not generate a download link.
+> Find `home-policy.pdf` in lifecontext; report its size and parent record without a download link.
 
-With [PDF indexing](operations.md#index-pdf-text-and-scans) enabled, try searching for a phrase inside the PDF and ask for the page number. Verify excerpts against the original before relying on OCR.
-
-For a copy, ask the assistant for a download link. To add a file, ask for an upload link for that same record. Check the destination and its **Access** panel before uploading. Treat the link as private. See [how file links work](architecture.md#vault-access-and-attachments).
+With [PDF text extraction and OCR](operations/search.md#index-pdf-text-and-scans), phrases inside PDFs are searchable. Links work for anyone holding them until expiry: [Vault access and attachments](sharing.md#vault-access-and-attachments).
 
 <a name="client-permissions"></a>
 
-## 6. Client permissions
+## 6. Permissions
 
-Your agent can only act within the permissions you grant it at sign-in. A client needs `context:read` to search notes and `context:write` to save them. File access uses separate vault permissions. Review [when search text goes to an embedding provider](operations.md#optional-semantic-search).
-
-PostgreSQL enforces both [record permissions](architecture.md#how-access-works) and [OAuth scopes](architecture.md#oauth-scopes). Filtering a search by circle only narrows that search.
-
-Review the permissions a client requests. A client with `vault:read` can send retrieved files and permitted [vault values](architecture.md#vault-access-and-attachments) to its model provider.
+PostgreSQL enforces both [who you are and what the client may do](sharing.md#two-locks). Everyday assistants need only `context:read` and `context:write`; reserve vault and `sharing:write` scopes for trusted clients. Before giving a hosted model provider `vault:read`, review [trust boundaries](architecture.md#trust-boundaries) and [semantic search data flow](operations/search.md#optional-semantic-search).
 
 <a name="if-sign-in-fails"></a>
 
-## 7. If sign-in fails
+## 7. Troubleshooting
 
-| Problem | What to check |
+| Problem | Check |
 | --- | --- |
-| Server unreachable | Verify the hostname and `/mcp` path. Ask the operator to [check server health](operations.md#check-the-service). |
-| Callback rejected | Send the error to your operator so they can [check the registered callback](setup.md#register-the-oidc-client). |
-| Account missing | Open your invitation link to finish signing in. Ask an administrator for a new link if it expired. |
+| Server unreachable | Hostname and `/mcp` path; operator [health check](operations.md#check-the-service). |
+| Callback or registration rejected | Send your operator the error: [OIDC client registration](setup.md#register-the-oidc-client). |
+| Account missing | Invitation link (request a new one if expired) or group membership. |
+| `INSUFFICIENT_SCOPE` | `effective_scopes` in `orient`. Saves need `context:write`; uploads need `vault:read` and `vault:write`. |
 
 <a name="disconnect-a-client"></a>
 
-## 8. Disconnect a client
+## 8. Disconnect
 
-1. Revoke the client session/grant in your external Authorization Server (e.g. Rauthy Sessions UI).
-2. To invalidate already-issued Bearer tokens and browser sessions immediately, open **Settings > Account** in the console and choose **Sign out all browsers** (or run `lifecontext users revoke-sessions <username>` offline).
-3. Remove the connector from the client. Previously copied chat content remains there.
+1. Revoke the client's session or grant at your authorization server.
+2. To invalidate issued tokens immediately: **Settings > Account > Sign out all browsers**, or `lifecontext users revoke-sessions <username>`.
+3. Remove the MCP server entry from the client; existing chat history stays with that provider.

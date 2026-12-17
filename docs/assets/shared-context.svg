@@ -1,0 +1,179 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="470" viewBox="0 0 1120 470" role="img" aria-labelledby="title desc">
+  <title id="title">Many agents and people sharing one lifecontext server</title>
+  <desc id="desc">Coding agents via MCP, chat apps, and the web console all connect to one lifecontext server. Two locks protect access: who you are via PostgreSQL RLS and client scopes via OAuth 2.1. Authorized clients share one store of records and history plus separate opt-in files and vault.</desc>
+  <defs>
+    <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">
+      <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#193563" stroke-width="1.5"/>
+    </pattern>
+    <style>
+      text { font-family: Arial, Helvetica, sans-serif; font-size: 18px; fill: #193563 }
+      .label { font-size: 17px; font-weight: bold; letter-spacing: 2px }
+      .title { font-size: 22px; font-weight: bold }
+      .sub-title { font-size: 20px; font-weight: bold }
+      .big { font-size: 25px; font-weight: bold }
+      .box { stroke: #193563; stroke-width: 2.5; fill: #fffdf6 }
+      .line { stroke: #193563; stroke-width: 3; fill: none; stroke-linejoin: round; stroke-linecap: round }
+    </style>
+  </defs>
+
+  <rect width="1120" height="470" rx="18" fill="#faf6eb"/>
+
+  <!-- Section kickers -->
+  <g text-anchor="middle">
+    <text class="label" x="171" y="38">AGENTS &amp; PEOPLE</text>
+    <text class="label" x="560" y="38">ONE SERVER, TWO LOCKS</text>
+    <text class="label" x="949" y="38">ONE SHARED STORE</text>
+  </g>
+
+  <!-- Vertical zone dividers -->
+  <path d="M348 22V446 M772 22V446" stroke="#9faec5" stroke-width="2" stroke-dasharray="5 7"/>
+
+  <!-- Containers -->
+  <g class="box">
+    <!-- Left: clients -->
+    <rect x="20" y="64" width="302" height="106" rx="15"/>
+    <rect x="20" y="196" width="302" height="106" rx="15"/>
+    <rect x="20" y="328" width="302" height="106" rx="15"/>
+    <!-- Center: server -->
+    <rect x="374" y="64" width="372" height="370" rx="16" style="fill:#ffedc8"/>
+    <!-- Right: live shared store -->
+    <rect x="798" y="64" width="302" height="172" rx="15"/>
+    <rect x="798" y="262" width="302" height="172" rx="15"/>
+  </g>
+
+  <!-- Orthogonal bus lines and coral junction dots -->
+  <g class="line">
+    <path d="M322 117H348V381H322 M322 249H374"/>
+    <path d="M746 150H798 M746 348H798"/>
+    <g fill="#ff693e">
+      <circle cx="348" cy="117" r="6"/>
+      <circle cx="348" cy="249" r="6"/>
+      <circle cx="348" cy="381" r="6"/>
+      <circle cx="772" cy="150" r="6"/>
+      <circle cx="772" cy="348" r="6"/>
+    </g>
+
+    <!-- Left icon 1: Dark terminal -->
+    <g transform="translate(36 92)">
+      <ellipse cx="28" cy="48" rx="26" ry="4.5" fill="url(#hatch)" stroke="none"/>
+      <rect x="0" y="0" width="56" height="44" rx="7" fill="#193563"/>
+      <path d="M13 13L23 22 13 31 M30 31H43" stroke="#faf6eb" stroke-width="3.5"/>
+    </g>
+
+    <!-- Left icon 2: Sky chat bubble -->
+    <g transform="translate(36 225)">
+      <ellipse cx="28" cy="49" rx="25" ry="4.5" fill="url(#hatch)" stroke="none"/>
+      <path d="M8 0H48Q56 0 56 8V30Q56 38 48 38H23L10 47V38H8Q0 38 0 30V8Q0 0 8 0Z" fill="#a6c6fa"/>
+      <path d="M14 14H42 M14 24H33" stroke-width="3"/>
+    </g>
+
+    <!-- Left icon 3: Browser window -->
+    <g transform="translate(36 357)">
+      <ellipse cx="28" cy="48" rx="26" ry="4.5" fill="url(#hatch)" stroke="none"/>
+      <rect x="0" y="0" width="56" height="44" rx="5" fill="#fffdf6"/>
+      <path fill="#a6c6fa" d="M0 13H56V5Q56 0 51 0H5Q0 0 0 5Z"/>
+      <path d="M8 6.5H9 M16 6.5H17 M18 13V44 M28 24H46 M28 33H40" stroke-width="2.6"/>
+    </g>
+
+    <!-- Center hero: tilted folder with envelope and house paper (adapted from overview.svg) -->
+    <g transform="translate(248 64) scale(.37)" stroke-width="6">
+      <path fill="url(#hatch)" stroke="none" d="M407 233L677 216 709 258H445Z"/>
+      <path fill="#2555ac" d="M422 235L395 88Q394 80 402 80H471L488 96H631Q641 96 639 106L624 235Z"/>
+      <g transform="rotate(-13 475 128)">
+        <rect x="426" y="65" width="136" height="104" rx="4" fill="#a6c6fa"/>
+        <path d="M426 68L493 126 562 68 M426 166L477 113"/>
+      </g>
+      <g transform="rotate(8 578 115)">
+        <path fill="#fffdf6" d="M501 37H616L646 67V189H501Z"/>
+        <path fill="#a6c6fa" d="M616 37V67H646Z"/>
+        <path d="M521 58H571 M521 69H556 M589 97H625 M589 109H625 M589 121H613"/>
+        <path fill="#ffb451" d="M525 104V132H572V104L549 84Z"/>
+        <path fill="#fffdf6" d="M543 132V115H554V132Z"/>
+        <path d="M518 109L549 83 579 109" stroke-width="5"/>
+      </g>
+      <path fill="#193563" d="M422 239L402 154H683L659 239Z"/>
+      <path fill="#ff693e" d="M417 234L398 155Q396 146 406 146H668Q678 146 675 156L653 234Z"/>
+      <rect x="449" y="169" width="176" height="43" rx="3" fill="#fffdf6"/>
+    </g>
+
+    <!-- Warm divider between server header and two padlocks -->
+    <path d="M402 190H718" stroke="#c9a568" stroke-width="2" stroke-dasharray="5 6"/>
+
+    <!-- Padlock 1: Sky padlock (Who you are / PostgreSQL RLS) -->
+    <g transform="translate(468 286)">
+      <ellipse cy="34" rx="39" ry="6" fill="url(#hatch)" stroke="none"/>
+      <path d="M-20 -18V-36A20 20 0 0 1 20 -36V-18H10V-36A10 10 0 0 0 -10 -36V-18Z" fill="#fffdf6"/>
+      <rect x="-32" y="-22" width="64" height="52" rx="9" fill="#a6c6fa"/>
+      <circle cy="0" r="6.5" fill="#193563"/>
+      <path d="M0 4V16" stroke-width="6"/>
+    </g>
+
+    <!-- Plus connector between locks -->
+    <path d="M551 286H569 M560 277V295" stroke="#193563" stroke-width="3.2"/>
+
+    <!-- Padlock 2: Gold padlock (Client scopes / OAuth 2.1) -->
+    <g transform="translate(652 286)">
+      <ellipse cy="34" rx="39" ry="6" fill="url(#hatch)" stroke="none"/>
+      <path d="M-20 -18V-36A20 20 0 0 1 20 -36V-18H10V-36A10 10 0 0 0 -10 -36V-18Z" fill="#fffdf6"/>
+      <rect x="-32" y="-22" width="64" height="52" rx="9" fill="#ffb451"/>
+      <circle cy="0" r="6.5" fill="#193563"/>
+      <path d="M0 4V16" stroke-width="6"/>
+    </g>
+
+    <!-- Right icon 1: Blue cylinder (Records & history) -->
+    <g transform="translate(949 116)">
+      <ellipse cy="34" rx="36" ry="6" fill="url(#hatch)" stroke="none"/>
+      <path fill="#a6c6fa" d="M-30 -24V22A30 10 0 0 0 30 22V-24Z"/>
+      <ellipse fill="#fffdf6" cx="0" cy="-24" rx="30" ry="10"/>
+      <path d="M-30 -8A30 10 0 0 0 30 -8 M-30 8A30 10 0 0 0 30 8"/>
+    </g>
+
+    <!-- Right icon 2: Tilted coral/cream vault folder + tiny key (Files & vault) -->
+    <g transform="translate(936 324)">
+      <path fill="url(#hatch)" stroke="none" d="M-46 21H36L48 29H-34Z"/>
+      <g transform="rotate(-6)">
+        <path fill="#2555ac" d="M-38 18L-43 -22Q-44 -26 -39 -26H-14L-8 -19H30Q35 -19 34 -14L28 18Z"/>
+        <path fill="#fffdf6" d="M-26 -29H12L23 -18V12H-26Z"/>
+        <path fill="#a6c6fa" d="M12 -29V-18H23Z"/>
+        <path d="M-16 -14H4 M-16 -5H10" stroke-width="2.4"/>
+        <path fill="#ff693e" d="M-38 19L-44 -6Q-45 -10 -40 -10H34Q39 -10 38 -5L30 19Z"/>
+        <rect x="-20" y="-1" width="36" height="11" rx="2" fill="#fffdf6" stroke-width="2.2"/>
+      </g>
+      <!-- Tiny golden key -->
+      <g transform="translate(36 8) rotate(24)">
+        <circle cx="0" cy="0" r="10.5" fill="#ffb451"/>
+        <circle cx="-3" cy="0" r="3" fill="#fffdf6" stroke-width="2"/>
+        <path d="M9 -3.5H30V5.5H25V2H20V7H15V2H9" fill="#ffb451"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- Left labels -->
+  <text class="title" x="108" y="109">Coding agents</text>
+  <text x="108" y="138">via MCP</text>
+
+  <text class="title" x="108" y="241">Chat apps</text>
+  <text x="108" y="270">yours or a teammate's</text>
+
+  <text class="title" x="108" y="373">Web console</text>
+  <text x="108" y="402">diffs, files, sharing</text>
+
+  <!-- Center labels -->
+  <g text-anchor="middle">
+    <text class="big" x="624" y="124">lifecontext</text>
+    <text x="624" y="155" style="font-size:20px">One server</text>
+
+    <text class="sub-title" x="468" y="366">Who you are</text>
+    <text x="468" y="395">PostgreSQL RLS</text>
+
+    <text class="sub-title" x="652" y="366">Client scopes</text>
+    <text x="652" y="395">OAuth 2.1</text>
+
+    <!-- Right labels -->
+    <text class="title" x="949" y="186">Records &amp; history</text>
+    <text x="949" y="214">Fresh on every request</text>
+
+    <text class="title" x="949" y="384">Files &amp; vault</text>
+    <text x="949" y="412">Separate opt-in access</text>
+  </g>
+</svg>

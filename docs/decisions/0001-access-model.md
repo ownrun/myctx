@@ -3,35 +3,33 @@
 **Accepted**
 
 <!-- contents -->
-**Contents** &nbsp; [1. Context](#1-context) | [2. Decision](#2-decision) | [3. Consequences](#3-consequences)
+**Contents** &nbsp; [1. Context](#1-context) | [2. Decision](#2-decision) | [3. Alternatives considered](#3-alternatives-considered) | [4. Consequences](#4-consequences)
 <!-- /contents -->
 
 <a name="context"></a>
 
 ## 1. Context
 
-A family can share a policy while keeping related correspondence private. A
-record may be shared directly, through several circles, or both. A single
-folder permission cannot express those relationships. Even a link placeholder
-or an autocomplete suggestion can reveal the existence of a private record.
+Records are shared directly, through several circles, or both; folders cannot express that. Link placeholders and autocomplete can reveal private records.
 
 <a name="decision"></a>
 
 ## 2. Decision
 
-Use stable user identities and evaluate grants on the records themselves
-through PostgreSQL row-level security. Keep circle administration separate
-from ownership of the records in the circle. Treat a link as a statement
-made on its source, with no authority to share its target.
+Enforce grants on records with PostgreSQL row-level security and stable user identities. Separate circle administration from record ownership. Links are statements on their source and cannot share their target.
+
+<a name="alternatives-considered"></a>
+
+## 3. Alternatives considered
+
+- **Application-layer checks:** one missed `WHERE` on any query path leaks across users.
+- **Folders:** one container per record cannot express overlapping shares; listings leak existence.
+- **Per-space schemas:** block cross-circle search, make moves costly, and still need cross-space checks.
 
 <a name="consequences"></a>
 
-## 3. Consequences
+## 4. Consequences
 
-The console, MCP and background jobs can share the same authorization rules.
-Membership changes affect subsequent reads without copying records or
-rewriting a search index for each reader. The cost is more work at query time.
-Every new way of deriving data from records must preserve visibility, including
-the history of both endpoints of a link.
+Console, MCP, and background jobs share one rule set. Membership changes apply on the next read without copying or reindexing. Costs: query-time work, and every derivation must preserve visibility, including the history of both link endpoints.
 
-See [how access works](../architecture.md#how-access-works).
+See [Architecture](../architecture.md#from-sign-in-to-a-database-transaction) and [Sharing and access](../sharing.md).
