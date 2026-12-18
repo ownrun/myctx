@@ -45,22 +45,13 @@ Add the generated `Caddyfile` site block to your Caddy configuration, reload Cad
 
 ## Connect your agent
 
-Choose one client. For a solo test, omit `sharing:write`.
+Replace the URL and paste this into your coding agent.
 
-**Codex CLI** opens your browser to sign in.
-
-```sh
-codex mcp add myctx --url https://ctx.example.com/mcp
-codex mcp login myctx --scopes context:read,context:write,sharing:write
+```text
+Connect to myctx at https://ctx.example.com/mcp. Request permission
+to read and save notes. Help me sign in, then run orient to verify access.
+If you can't add an MCP server here, walk me through it.
 ```
-
-In **Claude Code**, add the server and sign in through `/mcp`.
-
-```sh
-claude mcp add --transport http myctx https://ctx.example.com/mcp
-```
-
-Ask your agent to run `orient` in myctx and check your username and granted permissions.
 
 <a name="try-it"></a>
 <a name="try-it-in-two-chats"></a>
@@ -84,7 +75,7 @@ You should get **courtyard entrance**, citing **Studio access**.
 
 <a name="one-record-many-clients"></a>
 
-To share the note, replace `alex` with the other person's myctx username. Skip this step for a solo test.
+To share the note, authorize your agent to manage sharing and replace `alex` with the other person's myctx username. Skip this step if you're trying it alone.
 
 ```text
 Give alex read-only access to "Studio access" in myctx.

@@ -49,7 +49,7 @@ In connector settings, add a remote MCP server with the `/mcp` URL and sign in. 
 codex mcp add myctx --url https://ctx.example.com/mcp
 ```
 
-If sign-in does not start: `codex mcp login myctx`.
+If sign-in does not start, run `codex mcp login myctx`.
 
 <a name="claude-code"></a>
 
@@ -78,7 +78,7 @@ The connection check can return record titles and tags to the client even when t
 
 > Run `orient` in myctx. Show my username, spaces, circles, and `effective_scopes`.
 
-Wrong username or circles? [Disconnect](#disconnect-a-client) and sign in again. The [config template](../examples/config/config.toml) requests only `context:read` by default.
+Wrong username or circles? [Disconnect](#disconnect-a-client) and sign in again. The [server template](../examples/config/config.toml) requests read access by default. The [local MCP demo](../examples/integrations/rauthy-external-as/myctx.toml) also requests write access.
 
 <a name="try-it-in-two-chats"></a>
 
@@ -163,6 +163,19 @@ PostgreSQL enforces both [who you are and what the client may do](sharing.md#two
 | Callback or registration rejected | For the console, check the [OIDC redirect](setup.md#register-the-oidc-client). For an assistant, check its own redirect URI and registration with the provider. |
 | Account missing | Invitation link (request a new one if expired) or group membership. |
 | `INSUFFICIENT_SCOPE` | Compare `required_scopes` in the error with `effective_scopes` from `orient`. Authorize only the permissions needed for the task, reconnect and recheck. |
+
+<details>
+<summary>Codex signed in, but I can only read notes</summary>
+
+Check `effective_scopes` with `orient`. If your provider supports myctx scopes and write access is missing, request it for this login.
+
+```sh
+codex mcp login myctx --scopes context:read,context:write
+```
+
+Add `,sharing:write` only if you want this agent to manage access. After signing in, run `orient` again to verify what the provider granted.
+
+</details>
 
 <a name="disconnect-a-client"></a>
 
