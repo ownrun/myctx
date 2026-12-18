@@ -1,49 +1,38 @@
 # Connect an AI assistant to myctx
 
-[Documentation map](README.md) | [User guide](using.md) | [Sharing and access](sharing.md)
+Running the [local demo](../examples/integrations/rauthy-external-as/README.md#connect-a-client)? Use its address and test accounts. For your own server, replace `ctx.example.com` below with its hostname. Open any invitation first.
 
-Requires an MCP client with remote HTTP transport and OAuth 2.1. No server? Run the [local Rauthy MCP demo](../examples/integrations/rauthy-external-as/README.md) or [install your own](setup.md).
-
-Review [client permissions](#client-permissions) before connecting. The client may send retrieved content to its model provider. Use fictional data for your first test.
-
-<!-- contents -->
-**Contents**
-
-- [1. Server URL](#1-server-url)
-- [2. Connect](#2-connect)
-  - [2.1 Web app](#21-web-app)
-  - [2.2 Codex CLI](#22-codex-cli)
-  - [2.3 Claude Code](#23-claude-code)
-  - [2.4 `pi` CLI](#24-pi-cli)
-- [3. Verify](#3-verify)
-- [4. Two-client test](#4-two-client-test)
-- [5. Attachments](#5-attachments)
-- [6. Permissions](#6-permissions)
-- [7. Troubleshooting](#7-troubleshooting)
-- [8. Disconnect](#8-disconnect)
-<!-- /contents -->
-
+<a name="1-server-url"></a>
 <a name="find-your-server-url"></a>
-
-## 1. Server URL
-
-Use the address of your myctx server with `/mcp` appended. If you received an invitation, open it first to link your account.
-
+<a name="2-connect"></a>
 <a name="connect-one-client"></a>
 
-## 2. Connect
+## 1. Connect and sign in
 
-Replace `https://ctx.example.com` with your server URL (`http://localhost:8090` for the demo).
+Paste this into an agent that supports remote MCP over HTTP and OAuth. Sign in through the browser. Your model provider may receive anything the agent retrieves.
 
+```text
+Connect to myctx at https://ctx.example.com/mcp and help me sign in.
+Run orient and tell me my username and whether I can read and save notes.
+If you can't add the server here, walk me through it.
+```
+
+<details>
+<summary>Manual setup for a web app or CLI</summary>
+
+For the local demo, substitute `http://localhost:8090/mcp`. Hosted apps must be able to reach the server from their own network.
+
+<a name="21-web-app"></a>
 <a name="web-app"></a>
 
-### 2.1 Web app
+**Web app**
 
-In connector settings, add a remote MCP server with the `/mcp` URL and sign in. Hosted apps must reach the URL from their own servers.
+In connector settings, add a remote MCP server with the `/mcp` URL and sign in.
 
+<a name="22-codex-cli"></a>
 <a name="codex-cli"></a>
 
-### 2.2 Codex CLI
+**Codex CLI**
 
 ```sh
 codex mcp add myctx --url https://ctx.example.com/mcp
@@ -51,9 +40,10 @@ codex mcp add myctx --url https://ctx.example.com/mcp
 
 If sign-in does not start, run `codex mcp login myctx`.
 
+<a name="23-claude-code"></a>
 <a name="claude-code"></a>
 
-### 2.3 Claude Code
+**Claude Code**
 
 ```sh
 claude mcp add --transport http myctx https://ctx.example.com/mcp
@@ -61,49 +51,54 @@ claude mcp add --transport http myctx https://ctx.example.com/mcp
 
 Then run `/mcp` and select `myctx` to sign in.
 
+<a name="24-pi-cli"></a>
 <a name="pi-cli"></a>
 
-### 2.4 `pi` CLI
+**`pi` CLI**
 
 ```sh
 pi mcp add myctx --url https://ctx.example.com/mcp
 pi mcp login myctx
 ```
 
+</details>
+
+<a name="3-verify"></a>
 <a name="check-the-connection"></a>
-
-## 3. Verify
-
-The connection check can return record titles and tags to the client even when the assistant displays only part of the result.
-
-> Run `orient` in myctx. Show my username, spaces, circles, and `effective_scopes`.
-
-Wrong username or circles? [Disconnect](#disconnect-a-client) and sign in again. The [server template](../examples/config/config.toml) requests read access by default. The [local MCP demo](../examples/integrations/rauthy-external-as/myctx.toml) also requests write access.
-
+<a name="4-two-client-test"></a>
 <a name="try-it-in-two-chats"></a>
-
-## 4. Two-client test
-
-For the [two-chat example](../examples/integrations/rauthy-external-as/README.md#try-it-in-two-chats), the first assistant needs `context:read` and `context:write`. With read access only, [try a document search](#read-only-search).
-
-To [share the note](../examples/integrations/rauthy-external-as/README.md#share-the-note), the owner's assistant also needs `sharing:write`. The recipient connects with their own account and needs `context:read` to look it up. Your server may require additional scopes to connect.
-
 <a name="read-only-search"></a>
 
-**Try a read-only search.** Use the [private sample PDF](using.md#first-document) from setup. If you already uploaded it, skip straight to this prompt.
+## 2. Check access
 
-> Use `search_items` in myctx to find "home-policy.pdf". Give me the matching document title and space. Do not open the attachment.
+Confirm that `orient` shows your account. It can return titles and tags. Check `effective_scopes` if a tool is unavailable.
 
-Check that the title matches the filename and the document is in your personal space. Title search works without file access.
+- **Read only.** The [server template](../examples/config/config.toml) initially requests `context:read`. Try searching for the [sample document](using.md#first-document) after uploading it.
+
+  > Search myctx for the note titled "home-policy.pdf". Show the title and space without opening the attachment.
+
+- **Read and write.** The [demo](../examples/integrations/rauthy-external-as/myctx.toml) also requests `context:write`. Try [saving a note and finding it in another chat](using.md#save-a-note).
+- **Sharing.** To [share a record](sharing.md#share-one-note), the owner also needs `sharing:write`. A recipient can read the note with `context:read`.
+
+<a name="6-permissions"></a>
+<a name="client-permissions"></a>
+<a name="5-attachments"></a>
+<a name="work-with-an-attachment"></a>
+
+## 3. Files and secrets
+
+Grant [vault access](sharing.md#vault-access-and-attachments) only to trusted clients. `vault:read` allows attachment searches and downloads. Uploading also requires `vault:write`. Treat a download link like a copy of the file. Anyone holding it can use it until it expires.
+
+The demo and server template disable secret tools. Enabling them requires a server configuration change as well as the appropriate vault permissions.
 
 <a name="studio-vault"></a>
 
-**Optional studio door code.** Everyone visiting the studio needs directions. If only a few people need the door code, store it on a separate record and share that record with them.
-
 <details>
-<summary>Try a fictional door code and compare two clients on Alex's account</summary>
+<summary>Try a fictional studio door code with two clients</summary>
 
-The [local MCP sandbox](../examples/integrations/rauthy-external-as/myctx.toml) starts with secret tools disabled. For the vault example, use an isolated test server with `server.allow_secrets = true` and two eligible accounts. Check the [scope requirements](sharing.md#two-locks) for each client. The owner needs vault read and write access to store the code. The recipient can compare a notes-only client with one that also has `vault:read`.
+Keep the code on a separate record if fewer people need it than need the directions.
+
+For the vault example, use an isolated test server with `server.allow_secrets = true` and two eligible accounts. Check the [scope requirements](sharing.md#two-locks) for each client. The owner needs vault read and write access to store the code. The recipient can compare a notes-only client with one that also has `vault:read`.
 
 **Never paste a real code into this demo.** Your chat provider may retain what you enter or retrieve.
 
@@ -136,26 +131,10 @@ Archive the test notes when done.
 
 </details>
 
-<a name="work-with-an-attachment"></a>
-
-## 5. Attachments
-
-- **Read (`vault:read`):** `search_files`, `get_file`.
-- **Write (`vault:read` + `vault:write`):** `upload_file` for small files, `create_upload_link` for larger ones (always needs `vault:write`).
-
-> Find `home-policy.pdf` in myctx; report its size and parent record without a download link.
-
-With [PDF text extraction and OCR](operations/search.md#index-pdf-text-and-scans), phrases inside PDFs are searchable. Links work for anyone holding them until expiry: [Vault access and attachments](sharing.md#vault-access-and-attachments).
-
-<a name="client-permissions"></a>
-
-## 6. Permissions
-
-PostgreSQL enforces both [who you are and what the client may do](sharing.md#two-locks). Everyday assistants need only `context:read` and `context:write`; reserve vault and `sharing:write` scopes for trusted clients. Before giving a hosted model provider `vault:read`, review [trust boundaries](architecture.md#trust-boundaries) and [semantic search data flow](operations/search.md#optional-semantic-search).
-
+<a name="7-troubleshooting"></a>
 <a name="if-sign-in-fails"></a>
 
-## 7. Troubleshooting
+## 4. Troubleshooting
 
 | Problem | Check |
 | --- | --- |
@@ -177,9 +156,10 @@ Add `,sharing:write` only if you want this agent to manage access. After signing
 
 </details>
 
+<a name="8-disconnect"></a>
 <a name="disconnect-a-client"></a>
 
-## 8. Disconnect
+## 5. Disconnect
 
 1. Revoke the client's session or grant at your authorization server.
 2. To invalidate issued tokens for the whole account immediately, follow the [session guide](operations.md#manage-people-and-sessions).

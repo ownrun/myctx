@@ -3,16 +3,7 @@
 [Operations hub](../operations.md) | [Architecture](../architecture.md#search-and-version-history) | [Trust boundaries](../architecture.md#trust-boundaries)
 
 <!-- contents -->
-**Contents**
-
-- [1. Choose search languages](#1-choose-search-languages)
-- [2. Add multilingual search terms](#2-add-multilingual-search-terms)
-- [3. Index PDF text and scans](#3-index-pdf-text-and-scans)
-- [4. Optional semantic search](#4-optional-semantic-search)
-  - [4.1 Choose one provider](#41-choose-one-provider)
-  - [4.2 Enable pgvector (Compose or systemd)](#42-enable-pgvector-compose-or-systemd)
-  - [4.3 Manage enrollment](#43-manage-enrollment)
-  - [4.4 Check indexing](#44-check-indexing)
+**Contents** &nbsp; [1. Choose search languages](#1-choose-search-languages) | [2. Add multilingual search terms](#2-add-multilingual-search-terms) | [3. Index PDF text and scans](#3-index-pdf-text-and-scans) | [4. Optional semantic search](#4-optional-semantic-search)
 <!-- /contents -->
 
 <a name="choose-search-languages"></a>

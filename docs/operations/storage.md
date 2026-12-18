@@ -5,16 +5,7 @@
 Server-side `LCB2` file encryption for local and S3-compatible stores. To limit how much each account can store, see [storage quotas](quotas.md#what-counts).
 
 <!-- contents -->
-**Contents**
-
-- [1. Protect store credentials](#1-protect-store-credentials)
-- [2. Local stores](#2-local-stores)
-- [3. S3 stores](#3-s3-stores)
-- [4. Maintenance](#4-maintenance)
-  - [4.1 Change recipients](#41-change-recipients)
-  - [4.2 Key compromise](#42-key-compromise)
-  - [4.3 Lost identity](#43-lost-identity)
-  - [4.4 Migrate, verify, collect](#44-migrate-verify-collect)
+**Contents** &nbsp; [1. Protect store credentials](#1-protect-store-credentials) | [2. Local stores](#2-local-stores) | [3. S3 stores](#3-s3-stores) | [4. Maintenance](#4-maintenance)
 <!-- /contents -->
 
 <a name="protect-store-credentials"></a>

@@ -4,10 +4,6 @@
 
 Limit retained records and files or set a recurring budget for text sent to the encoder. All limits are optional.
 
-<!-- contents -->
-**Contents** &nbsp; [1. Set limits](#1-set-limits) | [2. What counts](#2-what-counts) | [3. Inspect usage](#3-inspect-usage)
-<!-- /contents -->
-
 <a name="set-limits"></a>
 
 ## 1. Set limits

@@ -1,20 +1,7 @@
 # Architecture
 
-[Component map](README.md) | [User guide](using.md) | [Sharing and access](sharing.md)
-
 <!-- contents -->
-**Contents**
-
-- [1. System topology and components](#1-system-topology-and-components)
-- [2. Request path and two-lock enforcement](#2-request-path-and-two-lock-enforcement)
-  - [2.1 OAuth scopes](#21-oauth-scopes)
-- [3. Sharing and access model](#3-sharing-and-access-model)
-- [4. Optimistic concurrency and version history](#4-optimistic-concurrency-and-version-history)
-- [5. Search and blob storage](#5-search-and-blob-storage)
-  - [5.1 Semantic search](#51-semantic-search)
-  - [5.2 Where data lives](#52-where-data-lives)
-  - [5.3 Blob encryption](#53-blob-encryption)
-- [6. Trust boundaries](#6-trust-boundaries)
+**Contents** &nbsp; [1. System topology and components](#1-system-topology-and-components) | [2. From sign-in to a database transaction](#2-from-sign-in-to-a-database-transaction) | [3. Sharing and access model](#3-sharing-and-access-model) | [4. Optimistic concurrency and version history](#4-optimistic-concurrency-and-version-history) | [5. Search and blob storage](#5-search-and-blob-storage) | [6. Trust boundaries](#6-trust-boundaries)
 <!-- /contents -->
 
 <a name="system-topology"></a>
@@ -36,11 +23,12 @@ PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the s
 - **PDF extractor and OCR** (optional): [isolated local helper](operations/search.md#index-pdf-text-and-scans).
 - **Embedding encoder** (optional): model for [semantic search](operations/search.md#optional-semantic-search).
 
+<a name="2-request-path-and-two-lock-enforcement"></a>
 <a name="from-sign-in-to-a-database-transaction"></a>
 
-## 2. Request path and two-lock enforcement
+## 2. From sign-in to a database transaction
 
-Two locks guard every request, both enforced by PostgreSQL row-level security (RLS): the person's grants and the client's OAuth scopes.
+PostgreSQL row-level security (RLS) enforces the [record permissions and client scopes](sharing.md#two-locks) on each request.
 
 1. **Authenticate.** The console uses OpenID Connect; [`crates/myctx-oauth/`](../crates/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user.
 2. **Bind.** [`with_user_tx`](../crates/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, and `actor_app` (OAuth client ID, `web-console`, or `myctx-cli`).
@@ -65,9 +53,7 @@ See the [scope rules](../crates/myctx-types/src/validated/auth.rs) and [advertis
 
 ## 3. Sharing and access model
 
-Every record lives in a **space** (personal or a shared **circle**) and can carry direct grants or circle links. PostgreSQL intersects the person's permissions with the client's scopes on every query: the strongest grant path wins, links between records never grant access, and secrets and attachments also need `vault:*` scopes.
-
-[Sharing and access](sharing.md) has the worked examples.
+See [sharing and access](sharing.md) for direct grants, circle membership, overlapping permissions and history visibility. [Decision 0001](decisions/0001-access-model.md) explains why PostgreSQL enforces these rules.
 
 <a name="version-history"></a>
 

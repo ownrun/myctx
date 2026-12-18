@@ -3,12 +3,7 @@
 This local demo uses HTTP and public [test accounts](bootstrap/users.json). Use fictional data. For your own server, follow the [installation guide](../../../docs/setup.md).
 
 <!-- contents -->
-| Contents | Jump to |
-| --- | --- |
-| [1. Start](#1-start) | [1.1 Verify](#11-verify) |
-| [2. Connect your agent](#2-connect-your-agent) | [2.1 Try it in two chats](#21-try-it-in-two-chats) &middot; [2.2 Share the note (optional)](#22-share-the-note-optional) |
-| [3. Revoke](#3-revoke) |  |
-| [4. Stop or reset](#4-stop-or-reset) |  |
+**Contents** &nbsp; [1. Start](#1-start) | [2. Connect your agent](#2-connect-your-agent) | [3. Revoke](#3-revoke) | [4. Stop or reset](#4-stop-or-reset)
 <!-- /contents -->
 
 <a name="start-the-stack"></a>
@@ -120,11 +115,11 @@ The [web console](http://localhost:8090/) shows which client made each edit unde
 1. Open the [Rauthy Admin UI](http://localhost:8085/auth/v1/admin) with [.env.example](.env.example) credentials.
 2. **Sessions**: delete sessions (stops refresh, triggers back-channel logout).
 3. **Users > demo@localhost > Groups**: remove `myctx` to block new logins and tokens.
-4. To revoke issued tokens immediately, follow the [session guide](../../../docs/operations.md#manage-people-and-sessions) or run the following commands. Replace `<username>` with the name from the connection test.
+4. To revoke issued tokens immediately, follow the [session guide](../../../docs/operations.md#manage-people-and-sessions) or run the following commands. Confirm the username is `demo` before revoking its sessions.
    ```bash
    docker compose run --rm --no-deps myctx-migrate users list
    docker compose run --rm --no-deps \
-     myctx-migrate users revoke-sessions <username>
+     myctx-migrate users revoke-sessions demo
    ```
 5. Clear cached client tokens (`pi mcp logout myctx-local`).
 

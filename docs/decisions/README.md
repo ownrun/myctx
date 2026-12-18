@@ -3,10 +3,6 @@
 These records explain why we chose a design. For current behavior see
 [architecture](../architecture.md). For changes see [contributing](../../CONTRIBUTING.md#propose-a-design).
 
-<!-- contents -->
-**Contents** &nbsp; [1. Accepted decisions](#1-accepted-decisions) | [2. Earlier RFCs](#2-earlier-rfcs)
-<!-- /contents -->
-
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions

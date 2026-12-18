@@ -1,30 +1,18 @@
 # Browser demo and local previews
 
-[Documentation map](../../docs/README.md) | [User guide](../../docs/using.md) | [Sharing and access](../../docs/sharing.md)
-
 Web Console, sharing, PDFs, history, and semantic search as **Mom**, **Dad**, **Lee**, and **Harvey**.
 
 > **Browser only:** Dex cannot register MCP clients; for MCP use the [Rauthy demo](../integrations/rauthy-external-as/README.md).
 
 <!-- contents -->
-**Contents**
-
-- [1. Static preview](#1-static-preview)
-- [2. Compose demo](#2-compose-demo)
-  - [2.1 Semantic search](#21-semantic-search)
-  - [2.2 Shared PDF](#22-shared-pdf)
-  - [2.3 File upload](#23-file-upload)
-  - [2.4 Decision trace](#24-decision-trace)
-  - [2.5 Multilingual search](#25-multilingual-search)
-  - [2.6 Reset](#26-reset)
-- [3. SQL walkthrough](#3-sql-walkthrough)
+**Contents** &nbsp; [1. Static preview](#1-static-preview) | [2. Compose demo](#2-compose-demo) | [3. SQL walkthrough](#3-sql-walkthrough)
 <!-- /contents -->
 
 <a name="read-only-preview"></a>
 
 ## 1. Static preview
 
-Download the HTML demo from the [latest release](https://github.com/ykhrustalev/myctx/releases/latest) and open it in your browser. Once downloaded, it works offline without a myctx account.
+Choose a [release](https://github.com/ykhrustalev/myctx/releases) that includes `myctx-demo.html`, download the file and open it in your browser. It works offline without an account.
 
 1. In **Shared policy**, preview the PDF as **Dad** and find the renewal date. Switch to **Lee**. The same filter now returns no results.
 2. In **One new reader**, compare **Mom**, **Dad** and **Dad after sharing**. Dad can find the note only after Mom shares it.
@@ -72,6 +60,8 @@ If the first search misses, try `insurance` as Dad and retry the question after 
 3. **Lee** finds neither.
 
 Only metadata is indexed; see [PDF text extraction and OCR](../../docs/operations/search.md#index-pdf-text-and-scans).
+
+![Anatomy of a Home insurance 2026 record showing ordinary context, vault boundary, Household access, and a supersedes link to Home insurance 2025](../../docs/assets/record-anatomy.svg)
 
 <a name="upload-and-retrieve-a-file"></a>
 

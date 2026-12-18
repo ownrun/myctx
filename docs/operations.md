@@ -1,17 +1,7 @@
 # Operating myctx
 
-[Component map](README.md) | [Installation](setup.md) | [User guide](using.md)
-
 <!-- contents -->
-**Contents**
-
-- [1. Service and access](#1-service-and-access)
-  - [1.1 Check the service](#11-check-the-service)
-  - [1.2 Run administration commands](#12-run-administration-commands)
-  - [1.3 Manage people and sessions](#13-manage-people-and-sessions)
-  - [1.4 Enable IMAP or Paperless-ngx](#14-enable-imap-or-paperless-ngx)
-- [2. Feature and recovery runbooks](#2-feature-and-recovery-runbooks)
-- [3. Upgrade](#3-upgrade)
+**Contents** &nbsp; [1. Service and access](#1-service-and-access) | [2. Feature and recovery runbooks](#2-feature-and-recovery-runbooks) | [3. Upgrade](#3-upgrade)
 <!-- /contents -->
 
 <a name="service-and-access"></a>
@@ -46,18 +36,18 @@ Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](agent-setup
 
 ### 1.2 Run administration commands
 
-Runs as database owner (`context`); see `myctx --help`.
+Run these commands as the database owner (`context`). See `myctx --help` for other commands.
 
-Docker Compose: `docker compose run --rm admin <command>`, or for commands needing `config.toml` or store secrets:
+With Compose, run `docker compose run --rm admin users list` to list accounts. Commands that also need `config.toml` or store credentials use a one-off service container. For example, to check encrypted file headers, run
 
 ```sh
 docker compose run --rm \
   -v "$PWD/secrets/owner_url:/run/secrets/owner_url:ro" \
   -e DATABASE_URL_FILE=/run/secrets/owner_url \
-  myctx <command>
+  myctx verify-blobs --all-stores --headers-only
 ```
 
-Host:
+On a host with peer authentication, list accounts as follows.
 
 ```sh
 sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' \

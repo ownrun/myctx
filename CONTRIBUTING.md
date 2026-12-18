@@ -2,10 +2,6 @@
 
 Follow the [Code of Conduct](CODE_OF_CONDUCT.md). [Report vulnerabilities privately](SECURITY.md#report-a-vulnerability-privately).
 
-<!-- contents -->
-**Contents** &nbsp; [1. Propose a design](#1-propose-a-design) | [2. Build and test](#2-build-and-test) | [3. Send the change](#3-send-the-change)
-<!-- /contents -->
-
 <a name="propose-a-design"></a>
 
 ## 1. Propose a design

@@ -1,11 +1,7 @@
-# Documentation map
+# Documentation
 
-<!-- contents -->
-**Contents** &nbsp; [1. Guides](#1-guides)
-<!-- /contents -->
-
-![Agents and browsers sign in through an identity provider and use one myctx server. PostgreSQL handles permissions and search. Files live on disk or in encrypted S3. Imports, PDF text extraction and embeddings are optional.](assets/overview.svg)
-
+<a name="documentation-map"></a>
+<a name="1-guides"></a>
 <a name="evaluate-and-try"></a>
 <a name="1-evaluate-and-try"></a>
 <a name="try-it-first"></a>
@@ -24,17 +20,16 @@
 <a name="develop-and-evaluate"></a>
 <a name="4-develop-and-evaluate"></a>
 
-## 1. Guides
+## Start here
 
-| Goal | Guide |
+| I want to | Guide |
 | --- | --- |
-| Try myctx locally | [Quick Docker Compose demo](../README.md#quick-docker-compose-demo), [first note](../examples/integrations/rauthy-external-as/README.md#try-it-in-two-chats) |
-| Try a demo | [Read-only preview](../examples/demo/README.md#read-only-preview), [browser demo](../examples/demo/README.md#browser-demo), [MCP agent demo](../examples/integrations/rauthy-external-as/README.md), [all examples](../examples/README.md) |
-| Learn records and workflows | [Using myctx](using.md) |
-| Control who sees what | [Sharing and access](sharing.md) |
-| Connect an AI assistant | [Agent setup](agent-setup.md) |
-| Import from a cloud drive | [Move one document](using.md#move-one-document-from-a-drive) |
-| Deploy a server | [Production setup](setup.md), [identity provider and OAuth requirements](setup.md#register-the-oidc-client) |
-| Operate and upgrade | [Operations hub](operations.md), [search](operations/search.md), [storage](operations/storage.md), [usage quotas](operations/quotas.md), [backup and restore](operations/backup-and-restore.md) |
-| Understand the design | [Architecture](architecture.md), [decisions](decisions/), [search quality](research/search-quality.md) |
-| Contribute or report a vulnerability | [Contributing](../CONTRIBUTING.md), [Security policy](../SECURITY.md) |
+| Try myctx on my computer | [Run the Docker Compose demo](../README.md#quick-docker-compose-demo) |
+| Set up my own server | [Install myctx](setup.md) |
+| Use an existing server | [Connect my agent](agent-setup.md) |
+| Save, find and share notes | [Use myctx across chats](using.md) |
+| Understand where my data goes | [Architecture and trust boundaries](architecture.md) |
+
+**Operators** &nbsp; [Operations](operations.md) | [Backups](operations/backup-and-restore.md) | [Security](../SECURITY.md)
+
+**Contributors** &nbsp; [Contributing](../CONTRIBUTING.md) | [Design decisions](decisions/) | [Search research](research/search-quality.md)

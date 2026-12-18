@@ -1,21 +1,9 @@
 # Install myctx
 
-[Component map](README.md) | [Deployment examples](../examples/README.md#choose-a-deployment) | [Operations](operations.md)
-
-Run myctx and PostgreSQL 18 with [Docker Compose](#docker-compose) or [systemd](#linux-with-systemd). You need a domain name, an OpenID Connect (OIDC) provider and an HTTPS reverse proxy. You can keep your existing proxy.
-
-Keyword search works out of the box. For [semantic search with embeddings](#embeddings-and-semantic-search), choose an encoder and prepare PostgreSQL before the first startup.
+For a first installation, use Docker Compose. You need a domain name, an HTTPS reverse proxy and an OpenID Connect (OIDC) provider that supports MCP. To try myctx without setting these up, run the [local demo](../README.md#quick-docker-compose-demo).
 
 <!-- contents -->
-| Contents | Jump to |
-| --- | --- |
-| [1. Prepare the host and DNS](#1-prepare-the-host-and-dns) | [1.1 NixOS host](#11-nixos-host) |
-| [2. Register the OIDC client](#2-register-the-oidc-client) |  |
-| [3. Docker Compose](#3-docker-compose) | [3.1 Generate the local files](#31-generate-the-local-files) &middot; [3.2 Choose an image](#32-choose-an-image) &middot; [3.3 Choose optional Compose overlays](#33-choose-optional-compose-overlays) &middot; [3.4 Start PostgreSQL and myctx](#34-start-postgresql-and-myctx) |
-| [4. Enable HTTPS](#4-enable-https) | [4.1 Reverse proxy requirements](#41-reverse-proxy-requirements) &middot; [4.2 Optional Caddy example](#42-optional-caddy-example) &middot; [4.3 Verify the public endpoint](#43-verify-the-public-endpoint) |
-| [5. First sign-in](#5-first-sign-in) |  |
-| [6. Linux with systemd](#6-linux-with-systemd) | [6.1 Prepare PostgreSQL](#61-prepare-postgresql) &middot; [6.2 Start the service](#62-start-the-service) |
-| [7. Optional features](#7-optional-features) | [7.1 Embeddings and semantic search](#71-embeddings-and-semantic-search) &middot; [7.2 Compose with semantic search](#72-compose-with-semantic-search) &middot; [7.3 systemd with semantic search](#73-systemd-with-semantic-search) &middot; [7.4 Enroll and verify](#74-enroll-and-verify) &middot; [7.5 Storage and other features](#75-storage-and-other-features) |
+**Contents** &nbsp; [1. Prepare the host and DNS](#1-prepare-the-host-and-dns) | [2. Register the OIDC client](#2-register-the-oidc-client) | [3. Docker Compose](#3-docker-compose) | [4. Enable HTTPS](#4-enable-https) | [5. First sign-in](#5-first-sign-in) | [6. Linux with systemd](#6-linux-with-systemd) | [7. Optional features](#7-optional-features)
 <!-- /contents -->
 
 ![DNS points to an HTTPS reverse proxy in front of myctx. The app uses an identity provider and private PostgreSQL. For semantic search, an optional embedding service converts text and queries into vectors that myctx compares using pgvector.](assets/setup.svg)
@@ -24,36 +12,50 @@ Keyword search works out of the box. For [semantic search with embeddings](#embe
 
 ## 1. Prepare the host and DNS
 
-Work from a release checkout and replace `ctx.example.com` throughout. Compose hosts need [Docker Engine with Compose](https://docs.docker.com/engine/install/), Python 3 and curl.
+Choose a [release](https://github.com/ykhrustalev/myctx/releases) with `myctx` assets and check out its Git tag, including the `v` prefix. Use your hostname in place of `ctx.example.com`. For Compose, install Git, [Docker Engine with Compose](https://docs.docker.com/engine/install/), Python 3 and curl on the server.
 
 - Point the hostname at the proxy. Publish an **AAAA** record only if the proxy accepts IPv6. Check the addresses with `getent ahosts ctx.example.com`.
 - Allow inbound TCP **443** at the proxy. Open **80** only if needed for certificate issuance or HTTP redirects. Keep myctx and PostgreSQL private.
-- For a native Linux service, [prepare systemd](#linux-with-systemd) after [registering the OIDC client](#register-the-oidc-client).
 
+<a name="11-nixos-host"></a>
 <a name="nixos-host"></a>
 
-### 1.1 NixOS host
+<details>
+<summary>NixOS host configuration</summary>
 
 Copy [`host.nix`](../examples/integrations/nixos/host.nix) into your NixOS configuration as `nixos/host.nix`. For its built-in Caddy example, copy the [`Caddyfile`](../examples/integrations/caddy/Caddyfile) to `caddy/Caddyfile` and set `host`. With another proxy, omit the `services.caddy` and `let ... in` blocks and adjust the firewall as above.
 
 Import `./nixos/host.nix` and run `sudo nixos-rebuild switch`. Keep the checkout and generated secrets out of that configuration and the Nix store.
 
+</details>
+
 <a name="register-the-oidc-client"></a>
 
 ## 2. Register the OIDC client
 
-Background: [Decision 0002](decisions/0002-external-authorization.md). Examples: [Rauthy external-AS stack](../examples/integrations/rauthy-external-as/README.md), [Rauthy client template](../examples/integrations/rauthy/client.json), [Pocket ID notes](../examples/integrations/pocket-id/README.md).
+Register a public client for the web console. Keep the issuer URL and client ID for the next step.
 
-Register a Web Console client with redirect URI `https://ctx.example.com/oauth/callback`, authorization code flow with [PKCE S256](https://www.rfc-editor.org/rfc/rfc7636.html) and scopes `openid profile email groups`. The provider needs OIDC discovery and EdDSA, ES256, or RS256 signing.
+| Setting | Value |
+| --- | --- |
+| Redirect URI | `https://ctx.example.com/oauth/callback` |
+| Flow | Authorization code with [PKCE S256](https://www.rfc-editor.org/rfc/rfc7636.html) |
+| Scopes | `openid profile email groups` |
+| Provider | OIDC discovery and EdDSA, ES256 or RS256 signing |
 
-For MCP, check that your provider supports [resource indicators (RFC 8707)](https://www.rfc-editor.org/rfc/rfc8707.html) and either client ID metadata documents (CIMD) or [dynamic client registration (RFC 7591)](https://www.rfc-editor.org/rfc/rfc7591.html). Browser sign-in alone does not test these features.
+For **agent sign-in**, the provider must support [resource indicators](https://www.rfc-editor.org/rfc/rfc8707.html) and either client ID metadata documents (CIMD) or [dynamic client registration](https://www.rfc-editor.org/rfc/rfc7591.html). The token audience must include `https://ctx.example.com/mcp`. Test this separately from browser sign-in.
 
-myctx publishes [protected resource metadata (RFC 9728)](https://www.rfc-editor.org/rfc/rfc9728.html) at `/.well-known/oauth-protected-resource/mcp` so agents can discover the authorization server. The token audience must include the exact MCP URL, such as `https://ctx.example.com/mcp`. With `registration = "group"`, add your first user to the allowed group and check that the access token includes that group.
+The [configuration template](../examples/config/config.toml) allows members of the `myctx` group. Add your first user and check that the token includes the group. For per-client grants, define the scopes listed under `scopes_supported` in `[auth.external_as]` at your provider. The initial request is read-only.
 
-Scopes in `[auth.external_as]` ([`examples/config/config.toml`](../examples/config/config.toml)):
+<details>
+<summary>Provider examples and alternatives to custom scopes</summary>
 
-- **Custom scopes (recommended):** define `context:read`, `context:write`, `vault:read`, `vault:write`, and `sharing:write` at the provider for per-client grants.
-- **Stock OIDC provider:** set `scopes_supported` and `required_scopes` to standard scopes (such as `["openid", "email", "groups"]`) and `default_scopes` to the canonical scopes to grant. `default_scopes` [applies only](../crates/myctx-oauth/src/broker/oidc.rs) to tokens without canonical scopes, so it never escalates a restricted client.
+See the [Rauthy client](../examples/integrations/rauthy/client.json), [Pocket ID browser setup](../examples/integrations/pocket-id/README.md) and [authorization design](decisions/0002-external-authorization.md).
+
+If your provider issues only standard OIDC scopes, set `scopes_supported` and `required_scopes` to those scopes. Set `default_scopes` to the minimum myctx permissions needed by all such clients. These grants [apply only to tokens without myctx scopes](../crates/myctx-oauth/src/broker/oidc.rs).
+
+</details>
+
+For a native Linux service, skip to [systemd](#linux-with-systemd).
 
 <a name="docker-compose"></a>
 
@@ -63,13 +65,12 @@ Scopes in `[auth.external_as]` ([`examples/config/config.toml`](../examples/conf
 
 ### 3.1 Generate the local files
 
-On a **fresh install** (check `docker volume ls`), from the repository root, with your hostname, issuer URL, and client ID:
+For a fresh installation, start in the repository root. Check `docker volume ls` for an existing deployment first. Substitute your hostname, issuer URL and client ID.
 
 ```sh
 cd examples/integrations/docker
 docker compose version
 python3 prepare.py ctx.example.com https://id.example.com myctx-console
-docker compose config -q
 ```
 
 [`prepare.py`](../examples/integrations/docker/prepare.py) writes `config.toml`, a private `.env`, `secrets/` and a sample `Caddyfile` without overwriting. Ignore the sample if you use another proxy. Review `registration`, `groups_claim`, `allowed_groups`, and `[auth.external_as]` scopes before first start. [`init-db.sh`](../examples/integrations/docker/init-db.sh) sets role passwords only on an empty database.
@@ -78,15 +79,26 @@ docker compose config -q
 
 ### 3.2 Choose an image
 
-The [Compose stack](../examples/integrations/docker/docker-compose.yml) uses the `latest` GHCR tag by default. [Prereleases](../.github/workflows/release.yml) have their own tags. To use one or pin a stable release, set `MYCTX_IMAGE=ghcr.io/ykhrustalev/myctx:<release-tag>` in `.env` with the tag matching your checkout. If no image is available, build from source below.
-
-Without GHCR, load a [verified](../SECURITY.md#verify-a-linux-binary) release archive (`amd64` or `arm64`) from a tagged checkout:
+Pin the [Compose stack](../examples/integrations/docker/docker-compose.yml) to your checkout. Prereleases have their own image tags and leave `latest` unchanged. From the directory above, run this once on a tagged checkout with access to GitHub Container Registry.
 
 ```sh
-tag=$(git describe --tags --exact-match)
+tag=$(git describe --tags --exact-match) &&
+  docker pull "ghcr.io/ykhrustalev/myctx:$tag" &&
+  echo "MYCTX_IMAGE=ghcr.io/ykhrustalev/myctx:$tag" >> .env
+```
+
+If this fails, choose an alternative below before starting the stack. Without `MYCTX_IMAGE`, Compose falls back to `latest`.
+
+<details>
+<summary>Load an image archive or build from source</summary>
+
+To load a [verified](../SECURITY.md#verify-a-linux-binary) release archive, set `arch` to `amd64` or `arm64` for your server. Run this from a tagged checkout with the GitHub CLI installed.
+
+```sh
 arch=amd64
 archive="myctx-image-linux-$arch.tar.gz"
-curl -fLO "https://github.com/ykhrustalev/myctx/releases/download/$tag/$archive" &&
+tag=$(git describe --tags --exact-match) &&
+  curl -fLO "https://github.com/ykhrustalev/myctx/releases/download/$tag/$archive" &&
   gh attestation verify "$archive" --repo ykhrustalev/myctx &&
   docker load --input "$archive" &&
   echo "MYCTX_IMAGE=myctx:$tag" >> .env
@@ -99,11 +111,17 @@ docker build -f Dockerfile -t myctx:local ../../.. &&
   echo 'MYCTX_IMAGE=myctx:local' >> .env
 ```
 
+</details>
+
+<a name="33-choose-optional-compose-overlays"></a>
 <a name="compose-overlays"></a>
 
-### 3.3 Choose optional Compose overlays
+Keyword search and local file storage work without extras. If you want [semantic search](#embeddings-and-semantic-search), [PDF text extraction](operations/search.md#index-pdf-text-and-scans) or [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores), prepare the overlays before starting PostgreSQL.
 
-Before starting PostgreSQL, complete the setup for any features you want. Follow [embeddings](#embeddings-and-semantic-search), [PDF OCR](operations/search.md#index-pdf-text-and-scans) or [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores). Combine your overlays in **one** `COMPOSE_FILE` line in `.env`. This example enables embeddings and S3.
+<details>
+<summary>Combine optional Compose overlays</summary>
+
+Combine overlays in one `COMPOSE_FILE` line in `.env`. This example enables embeddings and S3 together.
 
 ```sh
 COMPOSE_FILE=docker-compose.yml:compose.embeddings.yaml:compose.s3.yaml
@@ -111,13 +129,17 @@ COMPOSE_FILE=docker-compose.yml:compose.embeddings.yaml:compose.s3.yaml
 
 Keep it across upgrades and run `docker compose config -q` after edits.
 
+</details>
+
+<a name="34-start-postgresql-and-myctx"></a>
 <a name="start-postgresql-and-myctx"></a>
 
-### 3.4 Start PostgreSQL and myctx
+### 3.3 Start PostgreSQL and myctx
 
-With encrypted S3, complete [qualification and key initialization](operations/storage.md#operate-encrypted-s3-blob-stores) before starting `myctx`. Run in order:
+With encrypted S3, complete [qualification and key initialization](operations/storage.md#operate-encrypted-s3-blob-stores) before starting `myctx`. Run these commands in order and stop if a check fails.
 
 ```sh
+docker compose config -q
 docker compose up -d --wait postgres
 docker compose run --rm admin migrate
 docker compose run --rm admin check
@@ -125,7 +147,7 @@ docker compose up -d --wait myctx
 curl -fsS http://127.0.0.1:8090/readyz
 ```
 
-Only the one-off `admin` container mounts `secrets/owner_url`; the service runs as unprivileged `lifecontext_mcp`.
+Only the one-off `admin` container mounts `secrets/owner_url`. The service runs as unprivileged `lifecontext_mcp`.
 
 <a name="enable-https"></a>
 
@@ -141,7 +163,10 @@ Use any HTTPS reverse proxy that supports streaming, such as nginx, Traefik, HAP
 - For `/mcp`, allow GET, POST and DELETE. Disable response buffering and allow long-lived event streams. For uploads, allow the configured file size plus multipart overhead. The [example proxy rules](../examples/integrations/caddy/Caddyfile) show which routes need larger limits.
 - Omit or redact sensitive URLs in all proxy and load balancer logs. File, upload, invite and draft links (`/f/`, `/u/`, `/invite/`, `/api/draft/`) can contain tokens. The `/oauth/callback` query can contain a sign-in code.
 
-### 4.2 Optional Caddy example
+<a name="42-optional-caddy-example"></a>
+
+<details>
+<summary>Caddy example</summary>
 
 If you chose [Caddy](https://caddyserver.com/docs/install), use the generated `Caddyfile` or edit the [template](../examples/integrations/caddy/Caddyfile) with your hostname. With the NixOS example, skip to verification. On a shared host, merge the site block into the existing configuration. Run the following only on a dedicated host, from the directory containing the file.
 
@@ -152,7 +177,11 @@ sudo systemctl enable --now caddy
 sudo systemctl reload caddy
 ```
 
-### 4.3 Verify the public endpoint
+</details>
+
+<a name="43-verify-the-public-endpoint"></a>
+
+### 4.2 Verify the public endpoint
 
 From another network, check TLS, discovery and the readiness restriction through your proxy.
 
@@ -173,13 +202,18 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://ctx.example.com/readyz
 
 With `registration = "group"` or `"anyone"`, signing in at `https://ctx.example.com` creates your account. With `"invite_only"`, the database owner first runs `myctx users add` and `myctx users invite` (see `myctx users --help`); open the `/invite/` link.
 
-Confirm your identity in **Settings > Account** and [check the service](operations.md#check-the-service). If you configured embeddings, [enroll your account and verify indexing](#enroll-and-verify). Then [upload and find a fictional document](using.md#first-document) or [connect an assistant](agent-setup.md). Before moving real files, [back up and test a restore](operations/backup-and-restore.md#back-up-the-instance).
+Confirm your identity in **Settings > Account**. [Connect an agent](agent-setup.md) and check which permissions it received. The template starts with read access and secret tools disabled. To try a read-only search, [upload a fictional file](using.md#first-document) first.
+
+If you configured embeddings, [enroll your account](#enroll-and-verify). Before storing real data, [check the service](operations.md#check-the-service) and [test backup and restore](operations/backup-and-restore.md#back-up-the-instance).
 
 <a name="linux-with-systemd"></a>
 
 ## 6. Linux with systemd
 
-Install the [verified release binary](../SECURITY.md#verify-a-linux-binary) at `/usr/local/bin/myctx` (`0755`) and PostgreSQL 18 with `pg_trgm` and `unaccent`, using peer authentication on `/run/postgresql`:
+<details>
+<summary>Install the binary and run PostgreSQL on the same host without Docker</summary>
+
+Use the [verified release binary](../SECURITY.md#verify-a-linux-binary) or [build from reviewed source](../CONTRIBUTING.md#build-and-test). Place the binary at `/usr/local/bin/myctx` (`0755`). Install PostgreSQL 18 with `pg_trgm` and `unaccent`, using peer authentication on `/run/postgresql`. Create the service accounts.
 
 ```sh
 sudo useradd --system --user-group --no-create-home context
@@ -239,11 +273,16 @@ sudo systemctl enable --now myctx.service
 
 Then [enable HTTPS](#enable-https) and [sign in](#first-sign-in).
 
+</details>
+
 <a name="optional-features"></a>
 
 ## 7. Optional features
 
 <a name="embeddings-and-semantic-search"></a>
+
+<details>
+<summary>Configure semantic search, choose an encoder and enroll users</summary>
 
 ### 7.1 Embeddings and semantic search
 
@@ -321,6 +360,8 @@ sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx embeddings en
 ```
 
 Save a fictional record such as "The bicycle is locked beside the station." Wait for the worker to index it and [check passage counts](operations/search.md#check-indexing). Try a paraphrase such as "parked bike" that has no keyword or alias match. `doctor` does not call the encoder. See [manage enrollment](operations/search.md#manage-enrollment) to withdraw access or purge stored vectors.
+
+</details>
 
 <a name="encrypted-s3-storage"></a>
 <a name="verify-file-storage"></a>

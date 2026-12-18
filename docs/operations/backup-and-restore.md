@@ -2,14 +2,7 @@
 
 [Operations hub](../operations.md) | [Storage operations](storage.md) | [Where data lives](../architecture.md#where-data-lives)
 
-Dump PostgreSQL first (`T0`), then snapshot files (`T1 >= T0`); blobs publish before their database references commit, so uploads continue.
-
-<!-- contents -->
-| Contents | Jump to |
-| --- | --- |
-| [1. Back up](#1-back-up) |  |
-| [2. Restore](#2-restore) | [2.1 Docker Compose](#21-docker-compose) &middot; [2.2 Host PostgreSQL](#22-host-postgresql) &middot; [2.3 Post-restore checks](#23-post-restore-checks) |
-<!-- /contents -->
+Dump PostgreSQL first, then copy files. Uploads can continue because myctx stores each file before committing its database reference.
 
 <a name="back-up-the-instance"></a>
 
@@ -17,17 +10,28 @@ Dump PostgreSQL first (`T0`), then snapshot files (`T1 >= T0`); blobs publish be
 
 Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a backup. For hosts, [`backup.sh`](../../examples/integrations/restic/backup.sh) provides a shared `flock`.
 
-1. Dump PostgreSQL (`T0`) and let it finish:
+1. Create a private backup directory outside the checkout. Use the command for your deployment and wait for it to finish successfully before copying files.
 
    ```sh
-   # Docker Compose (from examples/integrations/docker/):
-   docker compose exec -T postgres pg_dump -U postgres -Fc context > context.dump
-
-   # Host PostgreSQL (peer auth):
-   sudo -u postgres pg_dump -Fc -d context -f context.dump
+   # From examples/integrations/docker/
+   backup=$(mktemp -d "$HOME/myctx-backup.XXXXXXXX") &&
+     docker compose exec -T postgres pg_dump -U postgres -Fc context > "$backup/context.dump"
    ```
 
-2. Snapshot `context.dump` and the paths `myctx backup-manifest` prints (`T1`), honoring its exclusions.
+   ```sh
+   # Host PostgreSQL with peer authentication
+   backup=$(mktemp -d "$HOME/myctx-backup.XXXXXXXX") &&
+     sudo -u postgres pg_dump -Fc -d context > "$backup/context.dump"
+   ```
+
+2. Back up `$backup/context.dump` and the paths from `myctx backup-manifest`. Honor its exclusions. For Compose, run `docker compose exec -T myctx myctx backup-manifest` and copy the listed paths from the container mounts.
+
+   On a Linux host with a symlinked config, run this as the service user with your actual path. Back up the resolved file.
+
+   ```sh
+   myctx backup-manifest --config "$(readlink -f /etc/myctx/config.toml)"
+   ```
+
 3. Mirror S3 prefixes append-only (never deletions) with dated `keys/` snapshots, or use a versioned repository.
 4. Store separately: private `age` identities (offline recovery key included), `MYCTX_SOURCES_KEY_FILE`, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
 
@@ -35,7 +39,7 @@ Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a b
 
 ## 2. Restore
 
-Drill restores on an isolated same-release host with the offline recovery identity. Keep `myctx` stopped until the end.
+Drill restores on an isolated same-release host with the offline recovery identity. Put `context.dump` in the working directory and keep myctx stopped until the offline checks pass.
 
 <a name="restore-docker-compose"></a>
 
@@ -68,7 +72,7 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
    ```
 
 3. Copy every backed-up local store into `myctx_state`, owner `65532:65532`, directories `0700`. Recreate empty `<blob_dir>/.tmp` (`0700`, every local store) and `<blob_dir>/.maintenance.lock` (`0600`, encrypted stores).
-4. Complete [post-restore checks](#post-restore-checks), then:
+4. Complete the [offline checks](#post-restore-checks). Run these commands in order, stopping on any error.
 
    ```sh
    docker compose run --rm admin check
@@ -80,6 +84,8 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
    docker compose run --rm myctx doctor
    docker compose up -d --wait myctx
    ```
+
+5. Once myctx is running, [test access](#test-access).
 
 <a name="restore-host-postgresql"></a>
 
@@ -101,12 +107,18 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
    ```
 
 3. Restore local stores, `/etc/myctx/config.toml`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` and `.maintenance.lock` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`.
-4. Complete [post-restore checks](#post-restore-checks), run `myctx check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `lifecontext_mcp`, then start `myctx.service`.
+4. Complete the [offline checks](#post-restore-checks). Run `myctx check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `lifecontext_mcp`. After they pass, start `myctx.service` and [test access](#test-access).
 
+<a name="23-post-restore-checks"></a>
 <a name="post-restore-checks"></a>
 
-### 2.3 Post-restore checks
+### 2.3 Before starting myctx
 
 - **Keys and S3:** Restore matching S3 objects and dated `keys/` snapshots; verify envelopes against `config.toml` ([Storage operations](storage.md)). `min_next_gen` must exceed every generation ID ever issued, even ones retired after the snapshot; never lower it. Reconcile unfinished S3 uploads as database owner: `myctx keys --store STORE drain-uploads --all-gens`.
 - **Embeddings:** Keep `[embeddings]` disabled during drills so nothing reaches an external encoder; review [enrollments](search.md#manage-enrollment) before re-enabling.
-- **Smoke test:** Sign in, download a known attachment, and check sharing.
+
+<a name="test-access"></a>
+
+### 2.4 After starting myctx
+
+Sign in, download a known attachment and check that a shared note is visible to the intended recipient. Confirm that an unrelated account cannot read it.

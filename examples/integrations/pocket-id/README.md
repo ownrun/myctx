@@ -1,12 +1,6 @@
 # Pocket ID OIDC provider
 
-[Documentation map](../../../docs/README.md) | [Install](../../../docs/setup.md) | [Examples index](../../README.md)
-
 Web Console sign-in. MCP OAuth rules: [Register the OIDC client](../../../docs/setup.md#register-the-oidc-client).
-
-<!-- contents -->
-**Contents** &nbsp; [1. Register the browser client](#1-register-the-browser-client) | [2. Configure myctx](#2-configure-myctx) | [3. Verify access](#3-verify-access)
-<!-- /contents -->
 
 <a name="register-the-browser-client"></a>
 

@@ -1,20 +1,14 @@
 # Examples
 
-[Documentation map](../docs/README.md) | [User guide](../docs/using.md) | [Install](../docs/setup.md)
-
-<!-- contents -->
-**Contents** &nbsp; [1. Local demos and experiments](#1-local-demos-and-experiments) | [2. Deployment templates](#2-deployment-templates) | [3. Surrounding services and add-ons](#3-surrounding-services-and-add-ons)
-<!-- /contents -->
-
 <a name="choose-a-local-experiment"></a>
 
 ## 1. Local demos and experiments
 
-Fictional data only; keep demo services on loopback.
+Use fictional data and keep the demos on loopback.
 
+- [MCP agent demo (Rauthy)](integrations/rauthy-external-as/README.md): Compose stack for real agents over OAuth 2.1.
 - [Read-only preview](demo/README.md#read-only-preview): zero-install snapshot of sharing boundaries.
 - [Browser demo (Dex)](demo/README.md#browser-demo): Web Console, PDFs, semantic search; no MCP clients.
-- [MCP agent demo (Rauthy)](integrations/rauthy-external-as/README.md): Compose stack for real agents over OAuth 2.1.
 - [Database-only runner](demo/README.md#database-only): [stories.sql](demo/stories.sql) RLS stories on temporary PostgreSQL 18.
 
 <a name="choose-a-deployment"></a>

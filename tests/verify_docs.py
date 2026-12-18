@@ -26,7 +26,8 @@ def render(path, source):
     # Fenced examples may include shell comments that resemble Markdown headings.
     text = re.sub(rf"{START}.*?{END}\n\n", "", source, flags=re.DOTALL)
     lines = text.splitlines()
-    rows = []
+    sections = []
+    heading_count = 0
     counters = []
     fenced = False
     for i, line in enumerate(lines):
@@ -44,30 +45,18 @@ def render(path, source):
         number = ".".join(map(str, counters)) + ("." if depth == 1 else "")
         label = number + " " + NUMBER.sub("", title)
         lines[i] = marks + " " + label
-        link = f"[{label}](#{slug(label)})"
+        heading_count += 1
         if depth == 1:
-            rows.append([link])
-        else:
-            rows[-1].append(link)
-    if not rows or fenced:
+            sections.append(f"[{label}](#{slug(label)})")
+    if not sections or fenced:
         raise ValueError(f"{path}: missing sections or unclosed code fence")
-    # The project landing page uses plain headings without a contents menu.
-    # Still check its structure above and its links and anchors in main().
-    if path == ROOT / "README.md":
+    # Landing pages provide their own navigation. Still validate headings and links.
+    if path in (ROOT / "README.md", ROOT / "docs/README.md"):
         return text
-    if all(len(row) == 1 for row in rows):
-        contents = "**Contents** &nbsp; " + " | ".join(row[0] for row in rows)
-    elif sum(len(row) > 1 for row in rows) < len(rows) / 2:
-        items = ["**Contents**", ""]
-        for section, *topics in rows:
-            items.append("- " + section)
-            items.extend("  - " + topic for topic in topics)
-        contents = "\n".join(items)
-    else:
-        table = ["| Contents | Jump to |", "| --- | --- |"]
-        for section, *topics in rows:
-            table.append(f"| {section} | {' &middot; '.join(topics)} |")
-        contents = "\n".join(table)
+    # Short guides need no menu. Longer guides link only to main sections.
+    if heading_count <= 6:
+        return "\n".join(lines) + "\n"
+    contents = "**Contents** &nbsp; " + " | ".join(sections)
     # Place navigation above diagrams and below the introduction.
     first = next(i for i, line in enumerate(lines)
                  if line.startswith(("## ", "![", "<a name=")))

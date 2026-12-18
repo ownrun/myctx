@@ -3,15 +3,7 @@
 Study date 2026-12-15
 
 <!-- contents -->
-| Contents | Jump to |
-| --- | --- |
-| [1. What the results measure](#1-what-the-results-measure) |  |
-| [2. Method](#2-method) | [2.1 Lab](#21-lab) &middot; [2.2 Query set](#22-query-set) &middot; [2.3 Scoring](#23-scoring) |
-| [3. Results](#3-results) | [3.1 Overall, held-out (554 queries)](#31-overall-held-out-554-queries) &middot; [3.2 Top 10 by query kind, held-out](#32-top-10-by-query-kind-held-out) &middot; [3.3 Rank 1 by query kind, held-out](#33-rank-1-by-query-kind-held-out) &middot; [3.4 Implemented engine by query language, held-out](#34-implemented-engine-by-query-language-held-out) |
-| [4. Findings per approach](#4-findings-per-approach) | [4.1 Where the baseline engine is weak](#41-where-the-baseline-engine-is-weak) &middot; [4.2 Built-in rework](#42-built-in-rework) &middot; [4.3 Aliases](#43-aliases) &middot; [4.4 Embeddings](#44-embeddings) &middot; [4.5 BM25 and rum](#45-bm25-and-rum) &middot; [4.6 Attachment metadata](#46-attachment-metadata) |
-| [5. Validation and limits of the ranking migration](#5-validation-and-limits-of-the-ranking-migration) | [5.1 How the review findings were handled](#51-how-the-review-findings-were-handled) &middot; [5.2 Review of the implementation](#52-review-of-the-implementation) &middot; [5.3 Limitations observed in the experiment](#53-limitations-observed-in-the-experiment) |
-| [6. Limits of the evidence](#6-limits-of-the-evidence) |  |
-| [7. Reproducing](#7-reproducing) |  |
+**Contents** &nbsp; [1. What the results measure](#1-what-the-results-measure) | [2. Method](#2-method) | [3. Results](#3-results) | [4. Findings per approach](#4-findings-per-approach) | [5. Validation and limits of the ranking migration](#5-validation-and-limits-of-the-ranking-migration) | [6. Limits of the evidence](#6-limits-of-the-evidence) | [7. Reproducing](#7-reproducing)
 <!-- /contents -->
 
 ## 1. What the results measure
