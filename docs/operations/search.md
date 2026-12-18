@@ -66,48 +66,32 @@ OCR languages: rebuild with the `OCR_PACKAGES` build argument (`tesseract-ocr-en
 
 ## 4. Optional semantic search
 
-Uncomment `[embeddings]` in `config.toml`: `mode = "fallback"` runs only when keyword search misses, `mode = "hybrid"` combines both. See [trust boundaries](../architecture.md#trust-boundaries), [ranking](../architecture.md#semantic-search), and [ADR 0004](../decisions/0004-search-architecture.md).
-
-- Enrolled spaces send titles, passages (archived and imported records too), and queries to the encoder.
-- Vault secrets and attachments are never sent; tag records `no-embed` before enrolling to exclude them.
+For a new installation, follow [embeddings and semantic search](../setup.md#embeddings-and-semantic-search) through enrollment and verification. Review [trust boundaries](../architecture.md#trust-boundaries), [ranking](../architecture.md#semantic-search) and [ADR 0004](../decisions/0004-search-architecture.md) before changing what the encoder receives.
 
 <a name="choose-one-provider"></a>
 
 ### 4.1 Choose one provider
 
-Set one provider for the service and `doctor`. Token files must be `0400`/`0600`.
-
-Self-hosted OpenAI-compatible (HTTPS except loopback; batch input, indexed float vectors):
-
-```sh
-MYCTX_EMBEDDING_URL=https://encoder.example.com/v1/embeddings
-MYCTX_EMBEDDING_MODEL=local-multilingual-v1
-MYCTX_EMBEDDING_DIMENSIONS=384
-# MYCTX_EMBEDDING_TOKEN_FILE=/run/secrets/local-encoder
-```
-
-Cloudflare Workers AI (account-scoped token; [data usage](https://developers.cloudflare.com/workers-ai/platform/data-usage/)):
-
-```sh
-MYCTX_CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef
-MYCTX_WORKERS_AI_TOKEN_FILE=/run/secrets/myctx-workers-ai
-```
-
-Restart after changes. Switching providers reindexes enrolled content at the new destination. Change `MYCTX_EMBEDDING_MODEL` when weights or preprocessing change.
+Use the same [provider settings](../setup.md#embeddings-and-semantic-search) for the service and `doctor`. Restart after changes. Switching providers reindexes enrolled content at the new destination. Change `MYCTX_EMBEDDING_MODEL` when weights or preprocessing change.
 
 <a name="compose-with-semantic-search"></a>
 
 ### 4.2 Enable pgvector (Compose or systemd)
 
-**Compose, fresh database.** Add [`compose.embeddings.yaml`](../../examples/integrations/docker/compose.embeddings.yaml) to `COMPOSE_FILE` and the provider variables to `.env`; `127.0.0.1` there is the container itself. For bearer auth, uncomment the overlay's token variable and both secret sections; for Cloudflare, swap in its variables and mount its token likewise. The overlay runs `pgvector/pgvector:pg18` and [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql).
+For a new database, follow the [Compose](../setup.md#compose-with-semantic-search) or [systemd](../setup.md#systemd-embeddings) installation steps.
 
-**Compose, existing database.** [Back up](backup-and-restore.md#back-up-the-instance), test a `pgvector` image on a restored copy, then run `enable-vector.sql` as `postgres`.
+**Existing Compose database.** [Back up and test a restore](backup-and-restore.md#back-up-the-instance). Test the [overlay](../../examples/integrations/docker/compose.embeddings.yaml) on the restored copy before changing the live database. Keep the existing volume. Initialization scripts run only for an empty database.
 
-**systemd.** Install `pgvector`, add the provider variables to `/etc/myctx/env`, and run:
+After [configuring the overlay and provider](../setup.md#compose-with-semantic-search), run these commands from `examples/integrations/docker` during maintenance.
 
 ```sh
-sudo -u postgres psql -d context -v ON_ERROR_STOP=1 < examples/integrations/docker/enable-vector.sql
+docker compose stop myctx
+docker compose up -d --wait postgres
+docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1 < enable-vector.sql
+docker compose up -d --wait --force-recreate myctx
 ```
+
+For an existing systemd installation, [enable pgvector and configure the service](../setup.md#systemd-embeddings), then run `sudo systemctl daemon-reload` and `sudo systemctl restart myctx`.
 
 <a name="manage-enrollment"></a>
 

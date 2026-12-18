@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="520" viewBox="0 0 1100 520" role="img" aria-labelledby="title desc">
-  <title id="title">One host running myctx</title>
-  <desc id="desc">DNS resolves the public name. The browser or MCP client connects to Caddy over HTTPS. Caddy forwards requests to myctx on the same host. myctx uses a private PostgreSQL database and an OIDC provider for sign-in.</desc>
+  <title id="title">One host running myctx with optional embeddings</title>
+  <desc id="desc">DNS resolves the public name. The browser or MCP client connects to the reverse proxy over HTTPS. The proxy forwards requests to myctx on the same host. myctx uses a private PostgreSQL database and an OIDC provider for sign-in. For semantic search, myctx sends enrolled text and eligible queries to an optional embedding service and uses pgvector in PostgreSQL to compare vectors.</desc>
   <defs>
     <marker id="end" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
       <path d="M1 1L11 6L1 11Z" fill="#153c38"/>
@@ -14,24 +14,37 @@
     <rect x="345" y="170" width="732" height="325" rx="30" stroke-width="2" stroke-dasharray="7 8" fill="#e1efe4"/>
     <g stroke-width="3" stroke-dasharray="5 8" marker-end="url(#end)" marker-start="url(#end)">
       <path d="M118 249V132"/>
-      <path d="M695 245V132"/>
+      <path d="M660 240L476 132"/>
+      <path d="M730 240L792 132"/>
     </g>
     <g marker-end="url(#end)">
       <path d="M218 318H368"/>
       <path d="M505 318H615"/>
       <path d="M775 318H887"/>
     </g>
-    <!-- DNS and sign-in are separate from the request path. -->
+    <!-- DNS, sign-in and the optional encoder. -->
     <g transform="translate(118 78)" fill="#aad5eb">
       <circle r="42"/>
       <ellipse rx="19" ry="42" stroke-width="3"/>
       <path d="M-42 0H42M-36 -21H36M-36 21H36" stroke-width="3"/>
     </g>
-    <g transform="translate(695 78)">
+    <g transform="translate(452 78)">
       <rect x="-56" y="-36" width="112" height="76" rx="9" fill="#fffdf3"/>
       <circle cx="-21" cy="-7" r="12" fill="#ffbf53"/>
       <path d="M-41 23C-41 2 -1 2 -1 23Z" fill="#ed875d"/>
       <path d="M11 -7H38M11 7H30M-17 -29V-45H17V-29Z" fill="#87b8d7"/>
+    </g>
+    <g transform="translate(804 78)">
+      <rect x="-46" y="-41" width="92" height="82" rx="16" fill="#ffdfad"/>
+      <g stroke-width="3">
+        <path d="M-26 -17L0 -24L26 0L0 24L-26 17L0 0ZM-26 17L0 -24M-26 -17L0 24M0 0H26"/>
+        <circle cx="-26" cy="-17" r="7" fill="#fffdf3"/>
+        <circle cx="-26" cy="17" r="7" fill="#fffdf3"/>
+        <circle cy="-24" r="7" fill="#ed875d"/>
+        <circle r="7" fill="#ed875d"/>
+        <circle cy="24" r="7" fill="#ed875d"/>
+        <circle cx="26" r="8" fill="#87b8d7"/>
+      </g>
     </g>
     <!-- Client -->
     <g transform="translate(118 316)">
@@ -42,7 +55,7 @@
       <path d="M-70 53H70L85 74H-85Z" fill="#fffdf3"/>
       <path d="M-60 64H60" stroke-dasharray="5 7"/>
     </g>
-    <!-- Caddy terminates HTTPS. -->
+    <!-- The reverse proxy terminates HTTPS. -->
     <g transform="translate(440 317)">
       <ellipse cy="68" rx="62" ry="8" fill="url(#shadow)" stroke="none"/>
       <path d="M-32 0V-29a32 32 0 0 1 64 0V0H16V-29a16 16 0 0 0-32 0V0Z" fill="#fffdf3"/>
@@ -69,12 +82,18 @@
     </g>
   </g>
   <g font-family="Arial, sans-serif" fill="#153c38" font-size="22">
-    <g font-size="28" font-weight="bold">
+    <g font-size="24" font-weight="bold">
       <text x="187" y="70">DNS</text>
-      <text x="778" y="70">Identity provider</text>
+      <text x="526" y="70">Identity provider</text>
+      <text x="868" y="70">Embeddings</text>
     </g>
     <text x="187" y="103">ctx.example.com</text>
-    <text x="778" y="103">OIDC sign-in</text>
+    <text x="526" y="103">OIDC sign-in</text>
+    <text x="868" y="103">Optional service</text>
+    <g font-size="20" fill="#196852">
+      <text x="784" y="202">Text and queries in</text>
+      <text x="784" y="228">Vectors out</text>
+    </g>
     <text x="371" y="209" font-weight="bold" fill="#196852">One Linux host</text>
     <g text-anchor="middle">
       <g font-weight="bold" font-size="21">
@@ -87,14 +106,14 @@
       <text x="831" y="349">private</text>
       <g font-weight="bold" font-size="27">
         <text x="118" y="431">Browser</text>
-        <text x="440" y="431">Caddy</text>
+        <text x="440" y="431" font-size="23">Reverse proxy</text>
         <text x="695" y="431">myctx</text>
         <text x="963" y="431">PostgreSQL</text>
       </g>
       <text x="118" y="462">or MCP client</text>
       <text x="440" y="462">TLS certificate</text>
       <text x="695" y="462">Web app + MCP</text>
-      <text x="963" y="462">Records</text>
+      <text x="963" y="462" font-size="20">Optional pgvector</text>
     </g>
   </g>
 </svg>

@@ -43,17 +43,19 @@ If you can't add an MCP server here, walk me through it.
 
 ## Usage
 
-**Save privately**
+**Save a private note.**
 
 > Save "Studio access" privately in myctx. After 6 pm, use the courtyard entrance.
 
-**Recall in another agent** signed in to the same account
+**Open a fresh chat** with any agent signed in to the same account.
 
-> Check myctx. Which entrance should I use at the studio at 7 pm?
+> Check myctx. Which entrance should I use at the studio at 7 pm? Cite the note.
+
+The answer should be **courtyard entrance**, citing **Studio access**.
 
 <a name="one-record-many-clients"></a>
 
-**Share with someone** after they sign in once. For the demo, use `alex@localhost` in a separate profile with the same password.
+**Optional sharing test.** Sign in once as `alex@localhost` in a separate profile with the demo password. Return to `demo@localhost` and [allow sharing](docs/agent-setup.md#try-it-in-two-chats) for that agent.
 
 > Give alex read-only access to "Studio access" in myctx.
 
@@ -61,4 +63,4 @@ Stop the demo from the same directory with `docker compose down`. This keeps the
 
 <a name="documentation"></a>
 
-[Documentation](docs/README.md) covers production setup, architecture and OAuth requirements.
+[Install myctx](docs/setup.md) on your own server or [browse the documentation](docs/README.md).
