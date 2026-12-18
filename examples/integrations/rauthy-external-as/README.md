@@ -1,16 +1,14 @@
-# Local MCP agent demo (Rauthy OAuth 2.1)
+# Local MCP agent demo
 
-[Documentation map](../../../docs/README.md) | [Connect an agent](../../../docs/agent-setup.md) | [Examples index](../../README.md)
-
-Connect `pi`, Claude Code, or Codex to a local `myctx` over OAuth 2.1. **Local development only:** the [Compose stack](docker-compose.yml) uses plain HTTP and throwaway credentials. For production, adapt [rauthy.toml](rauthy.toml), [clients.json](bootstrap/clients.json), [scopes.json](bootstrap/scopes.json), and [myctx.toml](myctx.toml) per [setup](../../../docs/setup.md).
+This local demo uses HTTP and public [test accounts](bootstrap/users.json). Use fictional data. For your own server, follow the [installation guide](../../../docs/setup.md).
 
 <!-- contents -->
 | Contents | Jump to |
 | --- | --- |
 | [1. Start](#1-start) | [1.1 Verify](#11-verify) |
-| [2. Connect](#2-connect) | [2.1 Test](#21-test) |
+| [2. Connect your agent](#2-connect-your-agent) | [2.1 Try it in two chats](#21-try-it-in-two-chats) &middot; [2.2 Share the note (optional)](#22-share-the-note-optional) |
 | [3. Revoke](#3-revoke) |  |
-| [4. Reset](#4-reset) |  |
+| [4. Stop or reset](#4-stop-or-reset) |  |
 <!-- /contents -->
 
 <a name="start-the-stack"></a>
@@ -49,11 +47,25 @@ docker compose exec myctx myctx doctor
 Discovery `issuer` must match `authorization_servers` exactly, trailing slash included; `resource` must be `http://localhost:8090/mcp`.
 
 <a name="connect-a-client"></a>
+
+<a name="2-connect"></a>
+
+## 2. Connect your agent
+
+Paste this into a coding agent running on the same computer as the demo.
+
+```text
+Connect to myctx at http://localhost:8090/mcp and help me sign in.
+Run orient to check that I can read and save notes.
+If you can't add an MCP server here, walk me through it.
+```
+
+Sign in as `demo@localhost` with `LocalDevUser123!` in the browser. If you need to add the server manually, follow the [client instructions](../../../docs/agent-setup.md#connect-one-client).
+
 <a name="connect-pi-via-rauthy-oauth-21"></a>
 
-## 2. Connect
-
-Use the [demo accounts](bootstrap/users.json). Each account is created in myctx on first sign-in. Initial access includes reading and writing notes. To share, grant the owner's client `sharing:write` as well. The outsider account is deliberately blocked.
+<details>
+<summary>Alternative registration options for pi</summary>
 
 ```bash
 # Auto: CIMD via https://pi.dev/oauth/client.json, then DCR
@@ -66,15 +78,40 @@ pi mcp list
 
 Or merge [pi-mcp.json](pi-mcp.json) into `~/.pi/agent/mcp.json`, or `.pi/mcp.json` with `pi mcp login -l`.
 
-Claude Code or Codex: follow [Connect one client](../../../docs/agent-setup.md#connect-one-client) with `http://localhost:8090/mcp`.
+</details>
 
 <a name="test-mcp-tools-in-pi"></a>
+<a name="try-it-in-two-chats"></a>
 
-### 2.1 Test
+<a name="21-test"></a>
 
-1. Run the [`orient` check](../../../docs/agent-setup.md#check-the-connection); confirm username and `effective_scopes`.
-2. Follow the [two-chat example](../../../README.md#try-it-in-two-chats) with server `myctx-local`. Try it alone or sign in as Alex in a separate client profile. The demo disables secret tools.
-3. The [Web Console](http://localhost:8090/) shows the record's `actor_app` revision history; the outsider account (private window) is blocked.
+### 2.1 Try it in two chats
+
+Ask your agent to save a private note.
+
+> Save "Studio access" privately in myctx. After 6 pm, use the courtyard entrance.
+
+Open a fresh chat with any connected agent signed in to the same account.
+
+> Check myctx. Which entrance should I use at the studio at 7 pm? Cite the note.
+
+The answer should be **courtyard entrance**, citing **Studio access**.
+
+<a name="share-the-note"></a>
+
+### 2.2 Share the note (optional)
+
+In a separate client profile, sign in as `alex@localhost` with the same demo password. This creates Alex's account in myctx. Return to the original profile. If your agent needs [permission to share](../../../docs/agent-setup.md#if-sign-in-fails), authorize `sharing:write` for that agent.
+
+> Give alex read-only access to "Studio access" in myctx.
+
+Update the note from the original profile.
+
+> The courtyard is closed. Update "Studio access" in myctx to use the side entrance after 6 pm.
+
+Ask the 7 pm question as Alex. The answer should now be **side entrance**, citing the same note.
+
+The [web console](http://localhost:8090/) shows which client made each edit under **History**. The demo disables secret tools and blocks the outsider account.
 
 <a name="inspect-and-revoke-access"></a>
 
@@ -93,9 +130,13 @@ Claude Code or Codex: follow [Connect one client](../../../docs/agent-setup.md#c
 
 <a name="reset-local-state"></a>
 
-## 4. Reset
+<a name="4-reset"></a>
 
-`docker compose down` keeps volumes. Wipe all state (database, Rauthy, uploads):
+## 4. Stop or reset
+
+Run `docker compose down` in the directory where you started the demo. This keeps the data for next time.
+
+To delete all demo data, including uploads and sign-in accounts, run the following command instead.
 
 ```bash
 docker compose down -v

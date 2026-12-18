@@ -46,7 +46,7 @@ Each role includes the previous, on records and circles alike:
 
 A record's creator owns it. Linking a record to a circle requires owning it and holding `write` in the circle.
 
-To [share one note through an agent](../README.md#one-record-many-clients), grant a direct role. In the web console, open **Document actions and views > Access**. Under **People with access**, select the person's username, choose **read** and click **Add**. Check **Shared circles** for any other access they already have.
+To [share one note through an agent](../examples/integrations/rauthy-external-as/README.md#share-the-note), grant a direct role. In the web console, open **Document actions and views > Access**. Under **People with access**, select the person's username, choose **read** and click **Add**. Check **Shared circles** for any other access they already have.
 
 A circle link grants at most `write` unless joint ownership applies; a circle owner can unlink records, not own them.
 

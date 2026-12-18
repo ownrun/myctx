@@ -84,11 +84,9 @@ Wrong username or circles? [Disconnect](#disconnect-a-client) and sign in again.
 
 ## 4. Two-client test
 
-For the [two-chat example](../README.md#try-it-in-two-chats), the first assistant needs `context:read` and `context:write`. With read access only, [try a document search](#read-only-search).
+For the [two-chat example](../examples/integrations/rauthy-external-as/README.md#try-it-in-two-chats), the first assistant needs `context:read` and `context:write`. With read access only, [try a document search](#read-only-search).
 
-To test an edit, ask the first assistant to change the directions to the side entrance. Repeat the question in a fresh chat. Check that the answer changes and the citation points to the same note. **History** in the web console shows which client saved it.
-
-To [share the note](../README.md#one-record-many-clients), the owner's assistant also needs `sharing:write`. The recipient connects with their own account and needs `context:read` to look it up. Your server may require additional scopes to connect.
+To [share the note](../examples/integrations/rauthy-external-as/README.md#share-the-note), the owner's assistant also needs `sharing:write`. The recipient connects with their own account and needs `context:read` to look it up. Your server may require additional scopes to connect.
 
 <a name="read-only-search"></a>
 
