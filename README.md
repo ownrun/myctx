@@ -1,85 +1,120 @@
 # lifecontext
 
-**Switch AI assistants without starting over.**
+**Shared context for your AI agents and the people you choose.**
 
-Save a part number in one chat. Ask another assistant to find it next month and cite the note.
+Save a note with one assistant. Update it with another. Share it once and someone else can ask their own agent for the latest version.
 
-Lifecontext is a self-hosted web app and Model Context Protocol (MCP) server for notes and files. You choose what to save and share. PostgreSQL enforces [record permissions and client scopes](docs/sharing.md#two-locks) in every request.
+Lifecontext is a self-hosted [Model Context Protocol (MCP) server](docs/architecture.md) for notes and files. You choose what your agent saves and who can read it.
 
-| I want to... | Start here |
-| --- | --- |
-| See who can read a document | [Download the offline preview](https://github.com/ykhrustalev/lifecontext/releases/latest/download/lifecontext-demo.html) or [read the walkthrough](examples/demo/README.md#read-only-preview). |
-| Try the web app | [Run the local browser demo](#run-the-demo) with Docker Compose and fictional accounts. |
-| Try an AI assistant | [Connect to an existing server](docs/agent-setup.md) or [try MCP locally](examples/integrations/rauthy-external-as/README.md). |
-| Keep my own files | [Install on Linux](docs/setup.md) with a domain and a sign-in provider, then [bring one document](docs/using.md#move-one-document-from-a-drive). |
+[Connect an assistant](docs/agent-setup.md) | [Try MCP locally](examples/integrations/rauthy-external-as/README.md) | [Install your own server](docs/setup.md)
 
 <!-- contents -->
-**Contents** &nbsp; [1. One record, many clients](#1-one-record-many-clients) | [2. Three interfaces, one server](#2-three-interfaces-one-server) | [3. Try it](#3-try-it) | [4. How it works](#4-how-it-works) | [5. Documentation](#5-documentation)
+**Contents** &nbsp; [1. Save a note and switch agents](#1-save-a-note-and-switch-agents) | [2. Share once and update the directions](#2-share-once-and-update-the-directions) | [3. Optional vault demo](#3-optional-vault-demo) | [4. How access works](#4-how-access-works) | [5. Documentation](#5-documentation)
 <!-- /contents -->
 
-![Home insurance in the web console. The Access panel shows Mom and Dad as joint owners and the attached policy PDF.](docs/assets/console.svg)
+![Alex asks where to enter at 7 pm. After you update the shared note, the same question gets a new answer, from the courtyard to the side entrance.](docs/assets/dist/studio-share.gif)
+
+*Replay of two agent sessions using a demo MCP client and fictional accounts. Timing shortened.*
+
+<a name="try-it"></a>
+<a name="try-it-in-two-chats"></a>
+
+## 1. Save a note and switch agents
+
+[Connect an assistant](docs/agent-setup.md#check-the-connection) with permission to read and write notes. You can try this on your own in the [local sandbox](examples/integrations/rauthy-external-as/README.md).
+
+```text
+Save a private note in lifecontext called "Studio access".
+After 6 pm, use the courtyard entrance.
+```
+
+Switch assistants or open a fresh chat on the same account.
+
+```text
+I'm arriving at the studio at 7 pm. Which entrance should I use?
+Check lifecontext and cite the note.
+```
+
+The answer should point you to the **courtyard entrance** and cite **Studio access**.
+
+![Me, every Monday. The favorite AI assistant changes, but the same folder of notes, drafts and receipts stays in the middle.](docs/assets/models.svg)
 
 <a name="one-record-many-clients"></a>
 
-## 1. One record, many clients
+## 2. Share once and update the directions
 
-1. **Upload.** Mom uploads `home-policy.pdf` in the web console and shares it with the **Household** circle.
-2. **Structure.** Mom's terminal agent titles it **Home insurance 2026**, summarizes coverage, and sets `ends_on`.
-3. **Ask.** Weeks later, in a different chat app, Dad asks what expires soon and gets the renewal date and PDF.
-4. **Block.** Lee, outside **Household**, asks the same and gets nothing.
+**Trying it solo?** Skip to the update below.
 
-More: [record anatomy](docs/using.md#record-anatomy).
+To try this with someone else, [check sharing permissions](docs/agent-setup.md#try-it-in-two-chats) and replace `alex` with their username on your server.
+
+```text
+Give alex read-only access to "Studio access" in lifecontext.
+```
+
+Alex can now ask the same 7 pm question from their own account. Their agent should find the courtyard entrance too.
+
+**Update the original note.** Ask an assistant with write access on your account to make the change.
+
+```text
+The courtyard is closed for repairs. Update "Studio access" in
+lifecontext to use the side entrance after 6 pm.
+```
+
+Ask the 7 pm question again in a fresh chat. Your agent should now say **side entrance**. If you shared the note, Alex can get the new directions without you sending another message.
+
+## 3. Optional vault demo
+
+Everyone visiting the studio needs directions. If only a few people need the door code, store it on a separate record and share that record with them.
+
+<details>
+<summary>Try a fictional door code and compare two clients on Alex's account</summary>
+
+Use an [isolated test server with secret tools enabled](docs/agent-setup.md#studio-vault). **Never paste a real code into this demo.** Your chat provider may retain what you enter or retrieve.
+
+```text
+Create a separate private note called "Studio key" in lifecontext.
+Use set_secret to store the fictional door_code DEMO-4826 on it.
+Keep the code out of the note body and search terms.
+```
+
+[Anyone who can read this record](docs/sharing.md#vault-access-and-attachments) and has vault access can retrieve the entire secret as soon as you share it. There is no time or location check.
+
+```text
+Give alex read-only access to "Studio key" in lifecontext.
+Ask me to confirm before sharing the attached secret.
+```
+
+After you confirm, Alex can ask a trusted assistant to retrieve the code.
+
+```text
+Use get_secret on "Studio key" in lifecontext to show me the fictional door code.
+```
+
+An ordinary note read shows that a secret exists. A notes-only client gets `INSUFFICIENT_SCOPE` when it requests the secret. A client with `vault:read` gets **DEMO-4826**. Lifecontext audits the successful read.
+
+The two shells below use demo helpers to summarize real MCP responses. Both use Alex's account.
+
+![The first shell reads the note but cannot retrieve the code. The second has vault access and retrieves the fictional code.](docs/assets/dist/studio-reveal.gif)
+
+</details>
 
 <a name="three-interfaces-one-server"></a>
+<a name="how-it-works"></a>
 
-## 2. Three interfaces, one server
+## 4. How access works
 
-| Interface | Use it to |
-| --- | --- |
-| **MCP clients** | Search, save, link, and share records and files on explicit tool calls |
-| **Web console** | Browse records, review revision diffs, upload files, manage circles and access (no record text editor) |
-| **`lifecontext` CLI** | Run the server, migrations, and diagnostics (operators only) |
+![Different assistants connect to one server. PostgreSQL checks each person's access and the permissions granted to their assistant.](docs/assets/shared-context.svg)
 
-<a name="try-it"></a>
+[Record permissions](docs/sharing.md) determine what each person can access. [Client permissions](docs/agent-setup.md#client-permissions) limit what their assistant can do on their behalf. A client may send retrieved information to its model provider. Removing access prevents future reads through that grant, but cannot recall copies already made.
 
-## 3. Try it
-
-<a name="try-it-in-two-chats"></a>
-
-**Try it in two chats.** [Check your connection and permissions](docs/agent-setup.md#check-the-connection) first. Save a fictional note and retrieve it in a fresh chat using the [two-chat prompts](docs/agent-setup.md#try-it-in-two-chats). With read access only, [find a document by title](docs/agent-setup.md#read-only-search).
+Use the web console to [review access](docs/sharing.md#record-roles-and-circle-roles), inspect revision history or check an original file. Operators use the [CLI](docs/operations.md#run-administration-commands) to manage the server.
 
 <a name="run-the-demo"></a>
 
-**Try the web app.** You need Git and Docker Compose. The first run builds the app and downloads a local search model. No AI account required. **Use fictional data only.** Anyone who can reach the demo can choose any account. Stopping the database erases the records.
-
-```sh
-git clone https://github.com/ykhrustalev/lifecontext.git
-cd lifecontext
-docker compose -f examples/demo/compose.yaml up --build --wait
-```
-
-1. Open the [local demo](http://127.0.0.1:8091), select **Continue to Dex (demo)** and choose **Dad**.
-2. Press **Ctrl+K** or **Cmd+K**, search for `insurance` and open **Home insurance**. [Check the PDF](examples/demo/README.md#try-a-shared-pdf) for the October 1 renewal date.
-3. In a private window, sign in as **Lee**. Repeat the search. Lee should see no policy.
-
-Next, [search by meaning](examples/demo/README.md#try-semantic-search) or [share one private note](examples/demo/README.md#try-a-multilingual-search). [Stop and reset](examples/demo/README.md#stop-and-reset) when done.
-
-<a name="how-it-works"></a>
-
-## 4. How it works
-
-![Many agents and people sharing one lifecontext server through user RLS and client OAuth scope checks](docs/assets/shared-context.svg)
-
-One Rust binary serves `/mcp`, the web console, and files in front of PostgreSQL 18. An external OIDC/OAuth 2.1 server handles sign-in; every request runs in a transaction bound to the user and effective scopes. Encrypted storage, OCR, connectors, and semantic search are opt-in. Review the [trust boundaries](docs/architecture.md#trust-boundaries) before storing sensitive data.
-
-**What it is not:**
-
-- **Not a sync drive:** files are fetched on demand.
-- **Not a real-time editor:** writes use `expected_version` locking, not live merging.
-- **Not an agent framework:** it is context any MCP client can share.
+To explore permissions without an AI account, [download the offline preview](https://github.com/ykhrustalev/lifecontext/releases/latest/download/lifecontext-demo.html) or [run the browser demo](examples/demo/README.md#browser-demo).
 
 <a name="documentation"></a>
 
 ## 5. Documentation
 
-[Docs map](docs/README.md), [Using](docs/using.md), [Sharing](docs/sharing.md), [Connect an assistant](docs/agent-setup.md), [Examples](examples/README.md), [Install](docs/setup.md), [Operations](docs/operations.md) ([search and OCR](docs/operations/search.md), [storage](docs/operations/storage.md), [backup](docs/operations/backup-and-restore.md)), [Architecture](docs/architecture.md), [Decisions](docs/decisions/), [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Apache 2.0](LICENSE)
+[Connect an assistant](docs/agent-setup.md) | [User guide](docs/using.md) | [Sharing](docs/sharing.md) | [Setup](docs/setup.md) | [All guides](docs/README.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Apache 2.0](LICENSE)

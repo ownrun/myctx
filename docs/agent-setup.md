@@ -27,7 +27,7 @@ Review [client permissions](#client-permissions) before connecting. The client m
 
 ## 1. Server URL
 
-Sign in to the Web Console first. MCP clients use the same base URL plus `/mcp`.
+Use the address of your lifecontext server with `/mcp` appended. If you received an invitation, open it first to link your account.
 
 <a name="connect-one-client"></a>
 
@@ -84,20 +84,15 @@ Wrong username or circles? [Disconnect](#disconnect-a-client) and sign in again.
 
 ## 4. Two-client test
 
-In the first chat, check that you have `context:read` and `context:write`. With read access only, [try a document search](#read-only-search).
+For the [two-chat example](../README.md#try-it-in-two-chats), the first assistant needs `context:read` and `context:write`. With read access only, [try a document search](#read-only-search). Otherwise, ask for directions in a fresh chat on the same account before and after the edit. Check that the answer changes and the citation points to the same note. **History** in the web console shows which client saved it.
 
-```text
-Our kitchen sink uses a Blue Creek BC-42 cartridge.
-Save this privately in lifecontext as "Kitchen filter test" with search alias "滤芯".
-```
+To [share the note](../README.md#one-record-many-clients), the owner's assistant also needs `sharing:write`. The recipient connects with their own account and needs `context:read` to look it up. Your server may require additional scopes to connect.
 
-Open a fresh chat or switch assistants using the same account. Reading the note requires `context:read`. Your server may require additional scopes to connect.
+<a name="studio-vault"></a>
 
-```text
-Which cartridge fits the kitchen sink? Search lifecontext and cite the source record.
-```
+**Optional studio door code.** The [local MCP sandbox](../examples/integrations/rauthy-external-as/lifecontext.toml) starts with secret tools disabled. For the vault example, use an isolated test server with `server.allow_secrets = true` and two eligible accounts. Check the [scope requirements](sharing.md#two-locks) for each client. The owner needs vault read and write access to store the code. The recipient can compare a notes-only client with one that also has `vault:read`.
 
-Expect **Blue Creek BC-42** citing **Kitchen filter test**; `滤芯` finds it too. Its Web Console **History** shows the saving client (`actor_app`). Archive it when done.
+Sharing a record with a secret requires explicit confirmation before the agent sends `confirm_share_secret: true`. A recipient with the right permissions can request the secret immediately after sharing. The read returns the entire secret object. Keep the code on a separate record if fewer people need it than need directions. Archive the test notes when done.
 
 <a name="read-only-search"></a>
 

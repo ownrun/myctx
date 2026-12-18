@@ -1,10 +1,5 @@
-## Summary
+## What changed and why?
 
--
+## How did you verify it?
 
-## Verification
-
-- [ ] `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings`
-- [ ] `cargo test --workspace --locked` (and `tests/*.sql` if SQL/RLS changed)
-- [ ] Rebuilt `crates/lifecontext-console/ui/dist/` if UI source changed
-- [ ] Updated relevant docs if behavior or config changed
+<!-- See https://github.com/ykhrustalev/lifecontext/blob/main/CONTRIBUTING.md#build-and-test -->

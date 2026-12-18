@@ -1,27 +1,15 @@
 # Code of Conduct
 
-Participation in `lifecontext` is harassment-free for everyone, regardless of background or identity, in all project spaces and wherever you represent the project.
+Treat everyone with respect in project spaces and when representing the project. Give constructive feedback and take responsibility for mistakes.
 
-## Expected behavior
-
-- Be kind, respectful, and open to differing views.
-- Give and accept constructive feedback gracefully.
-- Own mistakes, apologize, and learn from them.
-
-## Unacceptable behavior
-
-- Sexualized language, imagery, or advances.
-- Trolling, insults, and personal or political attacks.
-- Harassment, public or private.
-- Publishing others' private information without permission.
-- Other conduct inappropriate in a professional setting.
+Harassment, discrimination, personal attacks, sexual advances or content, and sharing private information without permission are unacceptable.
 
 ## Reporting
 
-Contact the maintainer privately, or open an issue asking only for a private contact method with no public details; see [`SECURITY.md`](SECURITY.md#report-a-vulnerability-privately). Reports are reviewed promptly and fairly, and the reporter's privacy is protected.
+Report concerns to a maintainer privately. If you need contact details, request them in an issue without naming anyone or describing the incident.
 
 ## Enforcement
 
-Maintainers may remove, edit, or reject contributions that violate this code and take other fair corrective action, explaining decisions when appropriate.
+Maintainers review reports promptly and fairly and protect the reporter's privacy. They may edit, reject or remove contributions.
 
-Adapted from the [Contributor Covenant](https://www.contributor-covenant.org/version/2/1/code_of_conduct.html), version 2.1.
+Adapted from the [Contributor Covenant 2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct.html).

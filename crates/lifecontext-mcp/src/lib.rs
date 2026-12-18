@@ -306,7 +306,7 @@ impl LifecontextMcpServer {
 
     #[tool(
         name = "get_secret",
-        description = "Read raw sensitive JSON from `vault.secrets` (or historical `version`) only when full ID/policy numbers are needed.",
+        description = "Read the entire vault secret JSON (or historical `version`) only on explicit user request. Reads are audited.",
         annotations(
             title = "Get Vault Secret",
             read_only_hint = true,

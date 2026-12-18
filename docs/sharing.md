@@ -42,7 +42,9 @@ Each role includes the previous, on records and circles alike:
 - **Write:** edit the note; in a circle, create records and edit write-linked ones.
 - **Owner:** manage sharing, moves, archive, restore; in a circle, manage membership, roles, settings.
 
-A record's creator owns it. Linking a record to a circle requires owning it and holding `write` in the circle. To share with one person, grant a direct role under **Document actions and views > Access**.
+A record's creator owns it. Linking a record to a circle requires owning it and holding `write` in the circle.
+
+To [share one note through an agent](../README.md#one-record-many-clients), grant a direct role. In the web console, open **Document actions and views > Access**. Under **People with access**, select the person's username, choose **read** and click **Add**. Check **Shared circles** for any other access they already have.
 
 A circle link grants at most `write` unless joint ownership applies; a circle owner can unlink records, not own them.
 
@@ -53,6 +55,8 @@ A circle link grants at most `write` unless joint ownership applies; a circle ow
 Owners cannot remove or demote each other on a record or circle; an owner can step down only while another remains.
 
 **Mom** and **Dad** own **Household** with opt-in `auto_co_own` enabled: when Mom write-links **Home insurance**, Dad becomes a direct co-owner.
+
+![The Access panel for Home insurance lists both joint owners and shows the attached policy PDF.](assets/console.svg)
 
 - Only write links grant ownership, and only to the circle's current owners.
 - Granted roles persist after unlinking, archiving the circle, or disabling the setting.

@@ -89,7 +89,7 @@ Claude Code or Codex: follow [Connect one client](../../../docs/agent-setup.md#c
 ### 2.1 Test
 
 1. Run the [`orient` check](../../../docs/agent-setup.md#check-the-connection); confirm username and `effective_scopes`.
-2. Follow [Try it across two clients](../../../docs/agent-setup.md#try-it-in-two-chats) with server `lifecontext-local`.
+2. Follow the [two-chat example](../../../README.md#try-it-in-two-chats) with server `lifecontext-local`. Skip the share, update the note, then ask again in a fresh chat. You should get the side entrance. The sandbox blocks the outsider account and disables secret tools.
 3. The [Web Console](http://localhost:8090/) shows the record's `actor_app` revision history; the outsider account (private window) is blocked.
 
 <a name="inspect-and-revoke-access"></a>

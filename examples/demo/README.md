@@ -41,13 +41,17 @@ bash examples/demo/preview/render.sh > demo.html
 
 ## 2. Compose demo
 
-From the repository root:
+You need Git and Docker Compose. Start from a fresh checkout, or run just the Compose command from the repository root. Stopping the database erases its records.
 
 ```sh
+git clone https://github.com/ykhrustalev/lifecontext.git
+cd lifecontext
 docker compose -f examples/demo/compose.yaml up --build --wait
 ```
 
 First run downloads a ~25 MB model (`all-MiniLM-L6-v2`). Open [http://127.0.0.1:8091](http://127.0.0.1:8091), click **Continue to Dex (demo)**, and pick from the [demo accounts](accounts.html). **Fictional data only:** anyone reaching localhost can pick any account. Compare accounts in private windows.
+
+As **Dad**, press **Ctrl+K** or **Cmd+K**, search for `insurance` and open **Home insurance**. Check the October 1 renewal date. As **Lee** in a private window, repeat the search. Lee should see no policy.
 
 <a name="try-semantic-search"></a>
 
