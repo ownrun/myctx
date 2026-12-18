@@ -39,59 +39,51 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          emit_flags() {
+            {
+              echo "build_needed=$1"
+              echo "ui_changed=$2"
+              echo "release_check_needed=$3"
+            } | tee -a "$GITHUB_OUTPUT"
+          }
+
           if [[ "$EVENT_NAME" == "schedule" ]]; then
-            echo "Scheduled run: running advisory audit + multi-arch release smoke."
-            echo "build_needed=false" >> "$GITHUB_OUTPUT"
-            echo "ui_changed=false" >> "$GITHUB_OUTPUT"
-            echo "release_check_needed=true" >> "$GITHUB_OUTPUT"
+            emit_flags false false true
             exit 0
           fi
 
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            FILES="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
-          elif [[ "$EVENT_NAME" == "push" && -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            FILES="$(git diff --name-only "${BEFORE_SHA}" "${HEAD_SHA}")"
+            range=("origin/${BASE_REF}...HEAD")
+          elif [[ "$EVENT_NAME" == "push" && -n "$BEFORE_SHA" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            range=("$BEFORE_SHA" "$HEAD_SHA")
           else
-            echo "Cannot determine diff base safely; running full CI."
-            echo "build_needed=true" >> "$GITHUB_OUTPUT"
-            echo "ui_changed=true" >> "$GITHUB_OUTPUT"
-            echo "release_check_needed=true" >> "$GITHUB_OUTPUT"
+            echo "Unknown base, running full CI."
+            emit_flags true true true
             exit 0
           fi
 
-          if [[ -z "$FILES" ]]; then
-            echo "Empty diff; running full CI defensively."
-            echo "build_needed=true" >> "$GITHUB_OUTPUT"
-            echo "ui_changed=true" >> "$GITHUB_OUTPUT"
-            echo "release_check_needed=true" >> "$GITHUB_OUTPUT"
+          # Include both sides of renames so moving code into docs still runs the build.
+          paths="$RUNNER_TEMP/changed-paths"
+          git diff --no-renames --name-only -z "${range[@]}" > "$paths"
+          if [[ ! -s "$paths" ]]; then
+            echo "Empty diff, running full CI."
+            emit_flags true true true
             exit 0
           fi
 
-          BUILD_NEEDED=false
-          UI_CHANGED=false
-          RELEASE_CHECK_NEEDED=false
-          while IFS= read -r f; do
-            [[ -z "$f" ]] && continue
-            case "$f" in
-              *.md|*.svg|LICENSE) ;;
-              crates/myctx-console/ui/*)
-                BUILD_NEEDED=true
-                UI_CHANGED=true
-                ;;
+          build=false
+          ui=false
+          release=false
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              *.md|*.MD|*.svg|LICENSE|docs/assets/*|tests/verify_docs.py) continue ;;
+              crates/myctx-console/ui/*) ui=true ;;
               .github/workflows/*|.github/docker/*|.github/actions/*|Cargo.toml|Cargo.lock|crates/*/Cargo.toml)
-                BUILD_NEEDED=true
-                RELEASE_CHECK_NEEDED=true
-                ;;
-              *)
-                BUILD_NEEDED=true
-                ;;
+                release=true ;;
             esac
-          done <<< "$FILES"
-
-          echo "build_needed=${BUILD_NEEDED}" >> "$GITHUB_OUTPUT"
-          echo "ui_changed=${UI_CHANGED}" >> "$GITHUB_OUTPUT"
-          echo "release_check_needed=${RELEASE_CHECK_NEEDED}" >> "$GITHUB_OUTPUT"
-          echo "build_needed=${BUILD_NEEDED} ui_changed=${UI_CHANGED} release_check_needed=${RELEASE_CHECK_NEEDED}"
+            build=true
+          done < "$paths"
+          emit_flags "$build" "$ui" "$release"
 
       - name: Setup Rust toolchain
         if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
@@ -160,6 +152,9 @@ jobs:
           print("Top-level import grouping OK across all crates.")
           PY
 
+      - name: Check documentation structure and links
+        run: python3 tests/verify_docs.py
+
       - name: Check for non-typeable characters
         run: |
           python3 - <<'PY'
@@ -196,6 +191,7 @@ jobs:
           PY
 
       - name: Check migration up/down pairing
+        if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
         run: |
           python3 - <<'PY'
           import os, re, sys
@@ -223,6 +219,7 @@ jobs:
           PY
 
       - name: Check UI npm licenses (anti-GPL/AGPL)
+        if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
         run: |
           python3 - <<'PY'
           import json, re, sys
