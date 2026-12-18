@@ -1652,7 +1652,7 @@ impl DbPools {
 
     async fn probe_empty_guc_fail_closed(&self) -> Result<()> {
         // 3a. READ ONLY probe as `lifecontext_user` with unset, empty `''`, and invalid `'not-a-uuid'`
-        // `lifecontext.user_id`, plus empty `lifecontext.scopes`.
+        // `myctx.user_id`, plus empty `myctx.scopes`.
         {
             let mut tx = self
                 .main
@@ -1732,14 +1732,14 @@ impl DbPools {
             let probe_uuid = Uuid::now_v7().to_string();
             sqlx::query(
                 "SELECT
-                   pg_catalog.set_config('lifecontext.user_id', $1, true),
-                   pg_catalog.set_config('lifecontext.user_id', '', true),
-                   pg_catalog.set_config('lifecontext.scopes', '', true)",
+                   pg_catalog.set_config('myctx.user_id', $1, true),
+                   pg_catalog.set_config('myctx.user_id', '', true),
+                   pg_catalog.set_config('myctx.scopes', '', true)",
             )
             .bind(&probe_uuid)
             .execute(&mut *tx)
             .await
-            .context("boot self-check empty-GUC probe failed clearing lifecontext.user_id")?;
+            .context("boot self-check empty-GUC probe failed clearing myctx.user_id")?;
 
             let cleared = sqlx::query(
                 "SELECT
@@ -1770,10 +1770,10 @@ impl DbPools {
             }
 
             // Explicitly verify invalid non-UUID GUC `'not-a-uuid'` fails closed cleanly (no 22P02 crash, 0 rows).
-            sqlx::query("SELECT pg_catalog.set_config('lifecontext.user_id', 'not-a-uuid', true)")
+            sqlx::query("SELECT pg_catalog.set_config('myctx.user_id', 'not-a-uuid', true)")
                 .execute(&mut *tx)
                 .await
-                .context("boot self-check invalid-GUC probe failed setting lifecontext.user_id")?;
+                .context("boot self-check invalid-GUC probe failed setting myctx.user_id")?;
 
             let invalid = sqlx::query(
                 "SELECT
@@ -1796,14 +1796,14 @@ impl DbPools {
                 || invalid_items != 0
             {
                 bail!(
-                    "boot self-check failed: invalid lifecontext.user_id GUC must fail closed (uid={invalid_uid:?}, uname={invalid_uname:?}, user_directory={invalid_dir}, items={invalid_items})"
+                    "boot self-check failed: invalid myctx.user_id GUC must fail closed (uid={invalid_uid:?}, uname={invalid_uname:?}, user_directory={invalid_dir}, items={invalid_items})"
                 );
             }
         }
 
         // 3b. READ ONLY probe as `lifecontext_vault`:
-        //     - empty/invalid `lifecontext.user_id` sees 0 rows across context.* and vault.*
-        //     - `lifecontext.scopes = 'vault:read'` cannot read `context.items` or `context.user_directory`.
+        //     - empty/invalid `myctx.user_id` sees 0 rows across context.* and vault.*
+        //     - `myctx.scopes = 'vault:read'` cannot read `context.items` or `context.user_directory`.
         for (bad_guc, scopes_val) in [("", ""), ("not-a-uuid", ""), ("", "vault:read")] {
             let mut tx = self
                 .main
@@ -1816,8 +1816,8 @@ impl DbPools {
             sqlx::query(
                 "SELECT
                    pg_catalog.set_config('role', 'lifecontext_vault', true),
-                   pg_catalog.set_config('lifecontext.user_id', $1, true),
-                   pg_catalog.set_config('lifecontext.scopes', $2, true),
+                   pg_catalog.set_config('myctx.user_id', $1, true),
+                   pg_catalog.set_config('myctx.scopes', $2, true),
                    pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
             )
             .bind(bad_guc)
@@ -1874,8 +1874,8 @@ impl DbPools {
             sqlx::query(
                 "SELECT
                    pg_catalog.set_config('role', 'lifecontext_vault', true),
-                   pg_catalog.set_config('lifecontext.user_id', $1, true),
-                   pg_catalog.set_config('lifecontext.scopes', '', true),
+                   pg_catalog.set_config('myctx.user_id', $1, true),
+                   pg_catalog.set_config('myctx.scopes', '', true),
                    pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
             )
             .bind(bad_guc)
@@ -1915,8 +1915,8 @@ impl DbPools {
             sqlx::query(
                 "SELECT
                    pg_catalog.set_config('role', 'lifecontext_user', true),
-                   pg_catalog.set_config('lifecontext.user_id', $1, true),
-                   pg_catalog.set_config('lifecontext.scopes', '', true),
+                   pg_catalog.set_config('myctx.user_id', $1, true),
+                   pg_catalog.set_config('myctx.scopes', '', true),
                    pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
             )
             .bind(bad_guc)
@@ -2229,20 +2229,20 @@ where
 
     // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the scope-selected static capability
     // PG role (`lifecontext_vault` iff scopes intersect vault/console:full, else `lifecontext_user`)
-    // plus transaction-local `lifecontext.{user_id,scopes,credential_id,actor,reason}` GUCs in 1 RTT.
+    // plus transaction-local `myctx.{user_id,scopes,credential_id,actor,reason}` GUCs in 1 RTT.
     match sqlx::query(
         "SELECT
            pg_catalog.set_config('role', $2, true),
-           pg_catalog.set_config('lifecontext.user_id', u.user_id::text, true),
-           pg_catalog.set_config('lifecontext.scopes', $3, true),
-           pg_catalog.set_config('lifecontext.credential_id', COALESCE($4, ''), true),
+           pg_catalog.set_config('myctx.user_id', u.user_id::text, true),
+           pg_catalog.set_config('myctx.scopes', $3, true),
+           pg_catalog.set_config('myctx.credential_id', COALESCE($4, ''), true),
            pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
            pg_catalog.set_config('statement_timeout', $5, true),
            pg_catalog.set_config('lock_timeout', '2s', true),
            pg_catalog.set_config('idle_in_transaction_session_timeout', '30s', true),
-           pg_catalog.set_config('lifecontext.actor', $6, true),
-           pg_catalog.set_config('lifecontext.reason', COALESCE($7, ''), true),
-           pg_catalog.set_config('lifecontext.quotas', $8, true) IS NOT NULL
+           pg_catalog.set_config('myctx.actor', $6, true),
+           pg_catalog.set_config('myctx.reason', COALESCE($7, ''), true),
+           pg_catalog.set_config('myctx.quotas', $8, true) IS NOT NULL
          FROM mcp.users_ro u
          WHERE u.user_id = $1 AND u.enabled = TRUE
          LIMIT 1",

@@ -27,10 +27,10 @@ BEGIN
   -- 1. Circle CRUD, User Collision Guard & Iron Ownership Rules on Circles
   -- ==========================================================================
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
-  PERFORM pg_catalog.set_config('lifecontext.actor', 'acl-test', true);
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'setup circles', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.actor', 'acl-test', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'setup circles', true);
 
   -- Circle name colliding with an existing user MUST be rejected (prevents namespace hijack!)
   v_blocked := FALSE;
@@ -99,7 +99,7 @@ BEGIN
     ('c_family', v_guest_uid, 'read');
 
   -- Non-owner self-promotion blocked (c_carol CANNOT UPDATE own circle_members row to owner!)
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_carol_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
   UPDATE context.circle_members SET role = 'owner' WHERE circle = 'c_family' AND user_id = v_carol_uid;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   IF v_cnt <> 0 OR context.my_circle_role('c_family') <> 'write' THEN
@@ -109,7 +109,7 @@ BEGIN
   -- ==========================================================================
   -- 2. Joint Ownership (auto_co_own = TRUE) & Archiving Circle Preserves Owner Docs
   -- ==========================================================================
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('c_home', 'Oak Street Lease', 'Joint household lease', ARRAY['housing'])
   RETURNING id INTO v_home_doc;
@@ -139,7 +139,7 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: invite into archived circle succeeded'; END IF;
 
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
   IF context.my_item_access(v_home_doc) <> 3 THEN
     RAISE EXCEPTION 'FAIL: co-owner bob lost ownership after c_home archived (got %)', context.my_item_access(v_home_doc);
   END IF;
@@ -150,7 +150,7 @@ BEGIN
   -- ==========================================================================
   -- 3. Voluntary Self-Deassign Revokes ALL Ghost Access (created_by grants ZERO access!)
   -- ==========================================================================
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   INSERT INTO context.items (space, title, body)
   VALUES ('c_alice', 'Handover Doc', 'Transferred to bob')
   RETURNING id INTO v_ghost_doc;
@@ -166,7 +166,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: self-deassigned creator retained ghost SELECT access!'; END IF;
 
   -- Bob is now sole owner: acl_ready is TRUE & cannot be forged to FALSE, and he CANNOT self-remove!
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
 
   UPDATE context.items SET acl_ready = FALSE WHERE id = v_ghost_doc;
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_ghost_doc AND acl_ready = TRUE;
@@ -182,22 +182,22 @@ BEGIN
   -- ==========================================================================
   -- 4. Read-Only Enforcement Across Items, Vault Secrets, Vault Files & Read-Capped Circle Link
   -- ==========================================================================
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
 
   -- Draft v1..v2 privately + secret v1..v2 privately BEFORE sharing
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'private draft v1', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'private draft v1', true);
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('c_alice', 'Private Passport', 'SECRET-PRE-SHARE-DRAFT-V1', ARRAY['passport'])
   RETURNING id INTO v_priv_doc;
 
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'clean v2 before share', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'clean v2 before share', true);
   UPDATE context.items SET body = 'Clean public metadata Last 4: 9999' WHERE id = v_priv_doc;
 
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'secret v1', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'secret v1', true);
   INSERT INTO vault.secrets (item_id, data)
   VALUES (v_priv_doc, '{"passport":"OLD-V1-NUM"}'::jsonb);
 
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'secret v2', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'secret v2', true);
   UPDATE vault.secrets SET data = '{"passport":"CURR-V2-NUM"}'::jsonb WHERE item_id = v_priv_doc;
 
   INSERT INTO vault.files (item_id, filename, mime_type, data)
@@ -227,8 +227,8 @@ BEGIN
   -- Switch to c_guest (direct 'read' on v_priv_doc):
   --   CAN read item, current vault.secrets, vault.files, and call vault.log_secret_read(v2, 'c_alice')
   --   CANNOT update item, INSERT/UPDATE vault.secrets, INSERT/UPDATE vault.files, or see pre-share history!
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_guest_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'guest read check', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_guest_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'guest read check', true);
 
   IF context.my_item_access_name(v_priv_doc) <> 'read' THEN
     RAISE EXCEPTION 'FAIL: expected read access for c_guest, got %', context.my_item_access_name(v_priv_doc);
@@ -288,7 +288,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user archived vault.files'; END IF;
 
   -- Switch to c_bob (direct 'write' on v_priv_doc; 'read'-capped on v_read_cap_doc):
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
 
   -- Verify 'read' link on auto_co_own c_home did NOT promote c_bob to owner!
   IF context.my_item_access_name(v_read_cap_doc) <> 'read' THEN
@@ -296,7 +296,7 @@ BEGIN
   END IF;
 
   -- Direct 'write' member CAN edit body on alice's personal doc (space stays 'c_alice') and update secret (v3)
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'post-share edit v3', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'post-share edit v3', true);
   UPDATE context.items SET body = 'Post-share collaborative edit' WHERE id = v_priv_doc
   RETURNING version INTO v_ver;
   IF v_ver <> 3 THEN RAISE EXCEPTION 'FAIL: direct write member could not edit shared personal doc'; END IF;
@@ -323,7 +323,7 @@ BEGIN
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: non-owner write member changed item space'; END IF;
 
   -- Now c_guest sees ONLY post-share v3 in item_versions and v3 in vault.secret_versions (still ZERO pre-share!)
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_guest_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_guest_uid::text, true);
   SELECT count(*) INTO v_cnt FROM context.item_versions WHERE item_id = v_priv_doc;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: guest expected exactly 1 post-share item_version (v3), got %', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE item_id = v_priv_doc AND version = 3;
@@ -332,7 +332,7 @@ BEGIN
   -- ==========================================================================
   -- 5. Removing Circle Member: Owner Retains Access + Auto-Detach + Space Reassignment + Collision Guard
   -- ==========================================================================
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_carol_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
 
   -- Seed a colliding external_key in c_carol's personal space first
   INSERT INTO context.items (space, title, body, external_key)
@@ -345,7 +345,7 @@ BEGIN
   RETURNING id INTO v_carol_doc;
 
   -- Alice (owner of c_family) removes c_carol from c_family
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   DELETE FROM context.circle_members WHERE circle = 'c_family' AND user_id = v_carol_uid;
 
   -- c_carol's sole-owner link in c_family was auto-detached -> alice no longer sees v_carol_doc!
@@ -353,7 +353,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: alice still saw carol sole-owner doc after removing carol from c_family'; END IF;
 
   -- Carol retains 100% ownership, space was reassigned to 'c_carol', and colliding external_key was disambiguated!
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_carol_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
   SELECT space, external_key INTO v_space, v_ext FROM context.items WHERE id = v_carol_doc;
   IF v_space <> 'c_carol' THEN
     RAISE EXCEPTION 'FAIL: detached doc space was %, expected c_carol', v_space;
@@ -368,7 +368,7 @@ BEGIN
   -- ==========================================================================
   -- 6. Cross-User Oracle Prevention
   -- ==========================================================================
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_guest_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_guest_uid::text, true);
 
   -- item_current_space returns NULL for unauthorized UUID (v_home_doc)
   IF context.item_current_space(v_home_doc) IS NOT NULL THEN

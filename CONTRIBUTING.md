@@ -40,10 +40,12 @@ Follow the [project rules](AGENTS.md#hard-rules) and run the [verification comma
 - **Console** - Use the Node.js version in [CI](.github/workflows/ci.yml), run `npm ci` in `crates/myctx-console/ui` and commit the rebuilt assets.
 - **Database** - [Prepare a disposable PostgreSQL cluster](docs/setup.md#prepare-postgresql). Tests create databases and change cluster roles. Run SQL tests as a cluster administrator.
 - **End-to-end tests** - Set `MYCTX_TEST_ADMIN_URL` to the cluster's TCP administrator URL and append `-- --nocapture` to the test command. Confirm no tests were skipped.
-- **Migrations** - Check [migrations](tests/verify_migrations.sh) and [upgrades](tests/verify_upgrade_12.sh). Test both allowed and denied access.
+- **Migrations** - Check [migration reversibility](tests/verify_migrations.sh). Test both allowed and denied access.
 
 <a name="send-the-change"></a>
 
 ## 3. Send the change
 
 Open a focused pull request against `main`. Include regression tests and updated guides for behavior changes. Use fictional data in examples and screenshots. Maintainers squash-merge after CI passes.
+
+The [release workflow](.github/workflows/release.yml) uses the workspace version in `Cargo.toml`. A version such as `0.1.0-rc.1` produces a GitHub prerelease and a versioned image without updating `latest`.

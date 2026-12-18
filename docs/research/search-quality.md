@@ -22,7 +22,7 @@ aliases improved cross-language matching and encoders helped with paraphrases.
 The [overall results](#31-overall-held-out-554-queries) distinguish three cases.
 
 - **Baseline** is the PostgreSQL function before the ranking change.
-- **Implemented** is the [ranking migration](../../migrations/20261215000004_search_ranking_rework.up.sql)
+- **Implemented** is the revised PostgreSQL ranking function
   measured under the application role with row security, before the alias
   migration and optional semantic search.
 - **Built-in** is a lab prototype. It used file metadata and language-specific

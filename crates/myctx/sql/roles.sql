@@ -62,35 +62,3 @@ BEGIN
     END IF;
   END IF;
 END $$;
-
--- Also support role bootstrap after the embedding cache has been created.
-DO $$
-BEGIN
-  IF to_regclass('context.item_embeddings') IS NOT NULL THEN
-    GRANT SELECT, INSERT ON context.item_embeddings TO lifecontext_user;
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF to_regprocedure('context.embedding_access(text)') IS NOT NULL THEN
-    GRANT EXECUTE ON FUNCTION context.embedding_access(TEXT) TO lifecontext_user;
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF to_regclass('vault.file_pages') IS NOT NULL THEN
-    GRANT SELECT, INSERT ON vault.file_pages TO lifecontext_vault;
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF to_regprocedure('context.reserve_embedding_bytes(bigint,uuid)') IS NOT NULL THEN
-    GRANT EXECUTE ON FUNCTION context.reserve_embedding_bytes(BIGINT, UUID) TO lifecontext_user;
-  END IF;
-  IF to_regprocedure('context.upload_budget(boolean,uuid)') IS NOT NULL THEN
-    GRANT EXECUTE ON FUNCTION context.upload_budget(BOOLEAN, UUID) TO lifecontext_vault;
-  END IF;
-END $$;

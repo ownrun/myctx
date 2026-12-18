@@ -67,10 +67,10 @@ BEGIN
 
   -- 2. Create a real item for u_alice as lifecontext_vault so we can publish a vault.files row later
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
-  PERFORM pg_catalog.set_config('lifecontext.actor', 'p2-sql-test', true);
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'seed item for upload test', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.actor', 'p2-sql-test', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'seed item for upload test', true);
 
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('u_alice', 'Multipart Test Item', 'Phase 2 upload lifecycle test.', ARRAY['test'])
@@ -99,7 +99,7 @@ BEGIN
 
   -- Verify lifecontext_user also gets 42501 calling mcp.check_file_published and touching mcp.blob_upload_parts
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
 
   v_blocked := FALSE;
   BEGIN
@@ -199,7 +199,7 @@ BEGIN
 
   -- Verify context.assert_upload_publishable returns FALSE while status = 'open'
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT context.assert_upload_publishable(v_file_id, v_ext_uri) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
     RAISE EXCEPTION 'FAIL: assert_upload_publishable returned % on status = open', v_res;
@@ -338,7 +338,7 @@ BEGIN
   -- 5. Verify context.assert_upload_publishable at status = 'object_committed'
   -- 5a. Owner as lifecontext_vault -> TRUE (exact match), FALSE (mismatched URI or file_id)
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT context.assert_upload_publishable(v_file_id, v_ext_uri) INTO v_res;
   IF v_res IS DISTINCT FROM TRUE THEN
     RAISE EXCEPTION 'FAIL: assert_upload_publishable returned % for owner at object_committed (vault)', v_res;
@@ -350,26 +350,26 @@ BEGIN
 
   -- 5b. Owner as lifecontext_user -> TRUE
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT context.assert_upload_publishable(v_file_id, v_ext_uri) INTO v_res;
   IF v_res IS DISTINCT FROM TRUE THEN
     RAISE EXCEPTION 'FAIL: assert_upload_publishable returned % for owner at object_committed (user)', v_res;
   END IF;
 
   -- 5c. Different user (u_bob) -> FALSE
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
   SELECT context.assert_upload_publishable(v_file_id, v_ext_uri) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
     RAISE EXCEPTION 'FAIL: assert_upload_publishable returned % for another user', v_res;
   END IF;
 
   -- 5d. Empty GUC and invalid GUC -> FALSE
-  PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   SELECT context.assert_upload_publishable(v_file_id, v_ext_uri) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
     RAISE EXCEPTION 'FAIL: assert_upload_publishable returned % on empty GUC', v_res;
   END IF;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', 'not-a-uuid', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', 'not-a-uuid', true);
   SELECT context.assert_upload_publishable(v_file_id, v_ext_uri) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
     RAISE EXCEPTION 'FAIL: assert_upload_publishable returned % on invalid GUC', v_res;
@@ -383,9 +383,9 @@ BEGIN
   END IF;
 
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.actor', 'claude-mcp', true);
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'publish multipart upload', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.actor', 'claude-mcp', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'publish multipart upload', true);
 
   INSERT INTO vault.files (
     id, item_id, filename, mime_type, external_uri, checksum, external_size_bytes
@@ -406,7 +406,7 @@ BEGIN
 
   -- Soft-archive vault.files row and verify mcp.check_file_published STILL returns TRUE
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   UPDATE vault.files SET archived_at = now() WHERE id = v_file_id;
 
   SET LOCAL ROLE lifecontext_mcp;
@@ -435,7 +435,7 @@ BEGIN
 
   -- Verify assert_upload_publishable returns FALSE after transition to published
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT context.assert_upload_publishable(v_file_id, v_ext_uri) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
     RAISE EXCEPTION 'FAIL: assert_upload_publishable returned % on status = published', v_res;
@@ -519,7 +519,7 @@ BEGIN
 
   -- Verify assert_upload_publishable returns FALSE on abort_requested
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT context.assert_upload_publishable(v_abort_fid, v_abort_uri) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
     RAISE EXCEPTION 'FAIL: assert_upload_publishable returned % on status = abort_requested', v_res;
@@ -546,7 +546,7 @@ BEGIN
 
   -- Verify assert_upload_publishable returns FALSE on aborted
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT context.assert_upload_publishable(v_abort_fid, v_abort_uri) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
     RAISE EXCEPTION 'FAIL: assert_upload_publishable returned % on status = aborted', v_res;

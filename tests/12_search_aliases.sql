@@ -13,8 +13,8 @@ DECLARE
   doc UUID;
   audit_before BIGINT;
 BEGIN
-  PERFORM set_config('lifecontext.user_id', alice::TEXT, TRUE);
-  PERFORM set_config('lifecontext.scopes', 'context:read,context:write', TRUE);
+  PERFORM set_config('myctx.user_id', alice::TEXT, TRUE);
+  PERFORM set_config('myctx.scopes', 'context:read,context:write', TRUE);
   SET LOCAL ROLE lifecontext_user;
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('alias_alice', 'Dental plan', 'Orthodontic treatment', ARRAY['benefits'])
@@ -34,14 +34,14 @@ BEGIN
     RAISE EXCEPTION 'A translated alias must match with only the simple configuration';
   END IF;
 
-  PERFORM set_config('lifecontext.user_id', bob::TEXT, TRUE);
+  PERFORM set_config('myctx.user_id', bob::TEXT, TRUE);
   IF EXISTS (SELECT 1 FROM context.search('брекеты') WHERE id = doc)
      OR EXISTS (SELECT 1 FROM context.my_search_expansions('брекетты') WHERE word = 'брекеты') THEN
     RAISE EXCEPTION 'Another reader found a private alias';
   END IF;
 
   RESET ROLE;
-  PERFORM set_config('lifecontext.user_id', alice::TEXT, TRUE);
+  PERFORM set_config('myctx.user_id', alice::TEXT, TRUE);
   PERFORM context.search_set_languages(ARRAY['english','russian']::REGCONFIG[]);
   SET LOCAL ROLE lifecontext_user;
   UPDATE context.items SET ends_on = now() WHERE id = doc;

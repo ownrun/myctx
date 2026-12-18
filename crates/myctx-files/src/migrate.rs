@@ -785,14 +785,14 @@ async fn migrate_one_row_inner(
         .begin()
         .await
         .context("failed starting migrate-blobs PostgreSQL transaction")?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await
-        .context("failed setting lifecontext.actor GUC")?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'migrate-blobs', true)")
+        .context("failed setting myctx.actor GUC")?;
+    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'migrate-blobs', true)")
         .execute(&mut *tx)
         .await
-        .context("failed setting lifecontext.reason GUC")?;
+        .context("failed setting myctx.reason GUC")?;
 
     let res = sqlx::query(
         "UPDATE vault.files

@@ -6,16 +6,6 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
-      version:
-        description: "Optional explicit tag override. Leave empty for auto monthly tag vYYYY.MM.N."
-        required: false
-        default: ""
-        type: string
-      prerelease:
-        description: "Mark release as prerelease."
-        required: false
-        default: false
-        type: boolean
       draft:
         description: "Create release as draft."
         required: false
@@ -27,9 +17,11 @@ permissions:
 
 jobs:
   resolve-tag:
+    if: github.event.deleted != true
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
 
     steps:
       - name: Checkout
@@ -40,34 +32,25 @@ jobs:
 
       - name: Resolve release tag
         id: version
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-
+          TAG="$(python3 -c 'import tomllib; print("v" + tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            TAG="$GITHUB_REF_NAME"
-          else
-            RAW="$(printf '%s' "${INPUT_VERSION:-}" | tr -d '[:space:]')"
-            if [[ -n "$RAW" ]]; then
-              TAG="$RAW"
-              [[ "$TAG" == v* ]] || TAG="v$TAG"
-              if [[ ! "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]] || ! git check-ref-format "refs/tags/$TAG"; then
-                echo "::error::Invalid version tag '$TAG' (expected ^v[0-9A-Za-z._-]+$)"
-                exit 1
-              fi
-            else
-              MONTH="v$(date -u +%Y.%m)"
-              MAX_N="$(git tag -l "${MONTH}.*" | awk -F. 'NF == 3 && $3 ~ /^[0-9]+$/ { if ($3 + 0 > m) m = $3 + 0 } END { print m + 0 }')"
-              TAG="${MONTH}.$((MAX_N + 1))"
-            fi
-
-            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-              echo "::error::Tag $TAG already exists"
+            if [[ "$GITHUB_REF_NAME" != "$TAG" ]]; then
+              echo "::error::Tag must match the workspace version $TAG"
               exit 1
             fi
+          elif git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::Tag $TAG already exists. Bump the workspace version first."
+            exit 1
           fi
 
+          # Keep Cargo, GitHub and GHCR on the same version, including release candidates.
+          if [[ "$TAG" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
           echo "Resolved release tag: $TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
@@ -167,15 +150,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.resolve-tag.outputs.tag }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_PRERELEASE: ${{ needs.resolve-tag.outputs.prerelease }}
           INPUT_DRAFT: ${{ inputs.draft }}
         run: |
           set -euo pipefail
 
           RELEASE_URL_BASE="https://github.com/$GITHUB_REPOSITORY"
-          INTRO="See how sharing works. [Download the offline demo]($RELEASE_URL_BASE/releases/download/$TAG/myctx-demo.html), open it in your browser and switch from Dad to Lee. The insurance policy disappears.
-
-          To save and retrieve a note with an AI assistant, [try it in two chats]($RELEASE_URL_BASE/tree/$TAG#try-it-in-two-chats)."
+          INTRO="[Try myctx with Docker Compose]($RELEASE_URL_BASE/tree/$TAG#quick-docker-compose-demo) or [open the offline demo]($RELEASE_URL_BASE/releases/download/$TAG/myctx-demo.html)."
 
           ARGS=(
             "$TAG"
@@ -189,10 +170,9 @@ jobs:
             --target "$GITHUB_SHA"
             --title "$TAG"
             --notes "$INTRO"
-            --generate-notes
           )
           if [[ "${INPUT_PRERELEASE:-false}" == "true" ]]; then
-            ARGS+=(--prerelease)
+            ARGS+=(--prerelease --latest=false)
           fi
           if [[ "${INPUT_DRAFT:-false}" == "true" ]]; then
             ARGS+=(--draft)
@@ -268,7 +248,7 @@ jobs:
         id: docker-meta
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_PRERELEASE: ${{ needs.resolve-tag.outputs.prerelease }}
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"

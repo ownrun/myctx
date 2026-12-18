@@ -25,16 +25,16 @@ DECLARE
   revisions text[];
 BEGIN
   SET LOCAL ROLE lifecontext_user;
-  PERFORM set_config('lifecontext.user_id', mom::text, true);
-  PERFORM set_config('lifecontext.scopes', 'console:full', true);
-  PERFORM set_config('lifecontext.actor', 'demo-client-a', true);
+  PERFORM set_config('myctx.user_id', mom::text, true);
+  PERFORM set_config('myctx.scopes', 'console:full', true);
+  PERFORM set_config('myctx.actor', 'demo-client-a', true);
 
   -- 1. Two actors use the same account. The second searches without the part number.
   INSERT INTO context.items (space, title, body)
   VALUES ('demo_mom', 'Kitchen filter test', 'The kitchen sink uses a Blue Creek BC-42 cartridge.')
   RETURNING id INTO filter_note;
 
-  PERFORM set_config('lifecontext.actor', 'demo-client-b', true);
+  PERFORM set_config('myctx.actor', 'demo-client-b', true);
   SELECT i.body INTO STRICT answer
   FROM context.search('kitchen filter') s JOIN context.items i ON i.id = s.id
   WHERE i.id = filter_note;
@@ -54,16 +54,16 @@ BEGIN
   VALUES (policy, 'home-policy.pdf', 'application/pdf', decode(current_setting('demo.policy_pdf'), 'base64'))
   RETURNING id INTO policy_file;
 
-  PERFORM set_config('lifecontext.user_id', dad::text, true);
+  PERFORM set_config('myctx.user_id', dad::text, true);
   IF NOT EXISTS (SELECT FROM vault.files WHERE id = policy_file AND substring(data FOR 5) = convert_to('%PDF-', 'UTF8')) THEN
     RAISE EXCEPTION 'Dad cannot read the policy PDF';
   END IF;
-  PERFORM set_config('lifecontext.user_id', lee::text, true);
+  PERFORM set_config('myctx.user_id', lee::text, true);
   IF EXISTS (SELECT FROM vault.files WHERE id = policy_file) THEN
     RAISE EXCEPTION 'Lee can read the household PDF';
   END IF;
   SET LOCAL ROLE lifecontext_user;
-  PERFORM set_config('lifecontext.user_id', dad::text, true);
+  PERFORM set_config('myctx.user_id', dad::text, true);
   SELECT body INTO STRICT answer FROM context.items WHERE id = policy;
   IF EXISTS (SELECT FROM context.items WHERE id = filter_note) THEN
     RAISE EXCEPTION 'Dad can see the private filter note';
@@ -71,7 +71,7 @@ BEGIN
   RAISE NOTICE '2. Dad can read the PDF. Lee cannot. Home insurance -> % No private filter note.', answer;
 
   -- 3. A new reader can trace the decision without seeing the customer email.
-  PERFORM set_config('lifecontext.user_id', harvey::text, true);
+  PERFORM set_config('myctx.user_id', harvey::text, true);
   INSERT INTO context.circles (name, description) VALUES ('demo_billing', 'Billing');
   INSERT INTO context.circle_members (circle, user_id, role)
   VALUES ('demo_billing', gilbert, 'write');
@@ -84,17 +84,17 @@ BEGIN
   INSERT INTO context.item_links (from_id, to_id, relation)
   VALUES (email, ticket, 'evidence_for');
 
-  PERFORM set_config('lifecontext.user_id', gilbert::text, true);
+  PERFORM set_config('myctx.user_id', gilbert::text, true);
   UPDATE context.items SET body = 'The old importer needs id.'
   WHERE id = ticket AND version = 1;
 
-  PERFORM set_config('lifecontext.user_id', harvey::text, true);
+  PERFORM set_config('myctx.user_id', harvey::text, true);
   UPDATE context.items SET body = 'Keep both until EXP-57 ships.'
   WHERE id = ticket AND version = 2;
   INSERT INTO context.circle_members (circle, user_id, role)
   VALUES ('demo_billing', lee, 'read');
 
-  PERFORM set_config('lifecontext.user_id', lee::text, true);
+  PERFORM set_config('myctx.user_id', lee::text, true);
   SELECT array_agg(body ORDER BY version) INTO revisions
   FROM context.item_versions WHERE item_id = ticket;
   IF revisions IS DISTINCT FROM ARRAY[
@@ -109,13 +109,13 @@ BEGIN
   RAISE NOTICE '3. Lee sees EXP-42 -> % No customer email or link.', array_to_string(revisions, ' -> ');
 
   -- 4. A translated alias works without a provider and follows record access.
-  PERFORM set_config('lifecontext.user_id', mom::text, true);
+  PERFORM set_config('myctx.user_id', mom::text, true);
   IF EXISTS (SELECT FROM context.search('滤芯') WHERE id = filter_note) THEN
     RAISE EXCEPTION 'Unexpected match before adding the alias';
   END IF;
   UPDATE context.items SET search_aliases = ARRAY['滤芯'] WHERE id = filter_note;
   SELECT title INTO STRICT answer FROM context.search('滤芯') WHERE id = filter_note;
-  PERFORM set_config('lifecontext.user_id', dad::text, true);
+  PERFORM set_config('myctx.user_id', dad::text, true);
   IF EXISTS (SELECT FROM context.search('滤芯') WHERE id = filter_note) THEN
     RAISE EXCEPTION 'Dad found a private record through its alias';
   END IF;

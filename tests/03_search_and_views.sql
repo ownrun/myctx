@@ -21,8 +21,8 @@ DECLARE
   v_audit_after  INTEGER;
 BEGIN
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   -- Dedicated short doc whose title matches "Widget Benchmarking"
   INSERT INTO context.items (space, title, body, tags)

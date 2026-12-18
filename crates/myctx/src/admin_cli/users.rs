@@ -454,10 +454,10 @@ pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
     };
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'CLI users add', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users add', true)")
         .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
@@ -528,10 +528,10 @@ pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
     }
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'CLI users update', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users update', true)")
         .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
@@ -570,10 +570,10 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
     let owner = assert_owner_role(pool).await?;
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'CLI users disable', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users disable', true)")
         .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
@@ -664,10 +664,10 @@ pub async fn enable_user(pool: &PgPool, raw_user: &str) -> Result<()> {
     let _ = assert_owner_role(pool).await?;
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'CLI users enable', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users enable', true)")
         .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
@@ -1398,10 +1398,10 @@ pub async fn merge_users(
     let cipher = sources_cipher_override.or(env_cipher.as_ref());
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'CLI users merge', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users merge', true)")
         .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
@@ -1650,11 +1650,11 @@ pub async fn ownership_transfer_circle(
     let circle = CircleName::try_new(&args.circle)?.into_inner();
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "SELECT pg_catalog.set_config('lifecontext.reason', 'CLI ownership transfer-circle', true)",
+        "SELECT pg_catalog.set_config('myctx.reason', 'CLI ownership transfer-circle', true)",
     )
     .execute(&mut *tx)
     .await?;
@@ -1739,11 +1739,11 @@ pub async fn ownership_transfer_item(
     let owner = assert_owner_role(pool).await?;
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "SELECT pg_catalog.set_config('lifecontext.reason', 'CLI ownership transfer-item', true)",
+        "SELECT pg_catalog.set_config('myctx.reason', 'CLI ownership transfer-item', true)",
     )
     .execute(&mut *tx)
     .await?;

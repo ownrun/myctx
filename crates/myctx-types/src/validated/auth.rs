@@ -795,7 +795,7 @@ impl EffectiveScopes {
         self.needs_vault_role()
     }
 
-    /// Comma-separated GUC value written into `lifecontext.scopes`.
+    /// Comma-separated GUC value written into `myctx.scopes`.
     pub fn to_guc_value(&self) -> String {
         let mut out = String::new();
         for (idx, scope) in self.0.iter().enumerate() {

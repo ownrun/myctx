@@ -70,9 +70,9 @@ BEGIN
 
   -- Seed one private item + secret + file as u7_owner1 so empty/invalid-GUC probes prove non-empty tables return 0 rows
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_owner1_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
-  PERFORM pg_catalog.set_config('lifecontext.actor', 'suite-07', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_owner1_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.actor', 'suite-07', true);
 
   INSERT INTO context.circles (name, description, auto_co_own)
   VALUES ('u7_circle_a', 'Circle A owned by owner1', FALSE),
@@ -97,8 +97,8 @@ BEGIN
   -- Have u7_member create a private circle u7_member_circle
   RESET ROLE;
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_member_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write,sharing:write', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
   INSERT INTO context.circles (name, description) VALUES ('u7_member_circle', 'Owned by member only');
 
   -- Verify context.user_directory works for active user with context:read and exposes ONLY non-privileged columns
@@ -116,13 +116,13 @@ BEGIN
   END IF;
 
   -- ==========================================================================
-  -- 1. Empty, Invalid & Non-Existent lifecontext.user_id GUC Fail-Closed RLS
-  --    (even when lifecontext.scopes = 'console:full'!)
+  -- 1. Empty, Invalid & Non-Existent myctx.user_id GUC Fail-Closed RLS
+  --    (even when myctx.scopes = 'console:full'!)
   -- ==========================================================================
   FOREACH v_text IN ARRAY ARRAY['', '   ', 'not-a-valid-uuid', 'u7_owner1'] LOOP
     RESET ROLE;
-    PERFORM pg_catalog.set_config('lifecontext.user_id', v_text, true);
-    PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+    PERFORM pg_catalog.set_config('myctx.user_id', v_text, true);
+    PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
     SET LOCAL ROLE lifecontext_user;
 
     IF context.acting_user_id() IS NOT NULL THEN
@@ -180,8 +180,8 @@ BEGIN
   -- Non-existent valid UUID GUC fails closed across reads & writes (42501/user_disabled)
   RESET ROLE;
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', '00000000-0000-7000-8000-000000000000', true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', '00000000-0000-7000-8000-000000000000', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
   IF context.acting_user() IS NOT NULL THEN
     RAISE EXCEPTION 'FAIL: nonexistent UUID returned non-null acting_user()';
@@ -200,8 +200,8 @@ BEGIN
   IF v_sqlstate <> '42501' OR v_detail <> 'user_disabled' THEN
     RAISE EXCEPTION 'FAIL: nonexistent UUID INSERT expected 42501/user_disabled, got %/%', v_sqlstate, v_detail;
   END IF;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', '', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', '', true);
 
   -- ==========================================================================
   -- 2. lifecontext_mcp Firewall: ZERO USAGE on context/vault + SELECT ONLY on mcp.users_ro
@@ -246,8 +246,8 @@ BEGIN
   -- ==========================================================================
   RESET SESSION AUTHORIZATION;
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_member_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write,sharing:write', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
 
   -- Layer 1: plan-time 42501 on vault.* for lifecontext_user
   IF pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') THEN
@@ -279,8 +279,8 @@ BEGIN
 
   RESET ROLE;
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_vaulted_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write,vault:read,vault:write', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_vaulted_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true);
   INSERT INTO context.items (space, title, body)
   VALUES ('u7_member_circle', 'Vaulted Circle Doc', 'Owned by vaulted user')
   RETURNING id INTO v_vault_item_c;
@@ -289,8 +289,8 @@ BEGIN
 
   RESET ROLE;
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_member_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write,sharing:write', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
   DELETE FROM context.circle_members
   WHERE circle = 'u7_member_circle' AND user_id = v_vaulted_uid;
 
@@ -302,8 +302,8 @@ BEGIN
 
   -- Layer 2: Belt-and-suspenders scope RLS even if lifecontext_vault role is used WITHOUT vault:read!
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_member_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   SELECT count(*) INTO v_cnt FROM vault.secrets WHERE item_id = v_item_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: scope RLS leaked vault.secrets without vault:read'; END IF;
@@ -324,9 +324,9 @@ BEGIN
   -- 4. User Lifecycle, Audit Privacy, Collision Guard, Immutable user_id & Rename
   -- ==========================================================================
   RESET ROLE;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', '', true);
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'offline cli add user', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', '', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'offline cli add user', true);
 
   INSERT INTO context.users (username, display_name, enabled)
   VALUES ('  U7_Newbie  ', '  New Kid  ', TRUE)
@@ -357,18 +357,18 @@ BEGIN
 
   -- Verify another user CANNOT see u7_newbie's context.users audit_log row (zero runtime admin!)
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_owner1_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_owner1_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'context.users' AND space = 'u7_newbie';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: another user saw u7_newbie context.users audit row'; END IF;
 
   -- Target user CAN see own context.users audit row under console:full (and NOT under context:read alone)
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_newbie_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_newbie_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read', true);
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'context.users' AND space = 'u7_newbie';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: context:read alone saw context.users audit row'; END IF;
 
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'context.users' AND space = 'u7_newbie';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: target user with console:full could not see own context.users audit row'; END IF;
 
@@ -379,8 +379,8 @@ BEGIN
   END IF;
 
   -- 4b. Bidirectional users <-> circles collision guard & reserved names
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_owner1_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_owner1_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
@@ -393,7 +393,7 @@ BEGIN
   END IF;
 
   RESET ROLE;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
 
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
@@ -446,8 +446,8 @@ BEGIN
   VALUES ('u7_circle_a', v_rename_uid, 'write', 'u7_owner1');
 
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_rename_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('u7_rename_src', 'Rename Vaulted Note', 'Original body before rename', ARRAY['rename'])
   RETURNING id INTO v_rename_item_id;
@@ -457,7 +457,7 @@ BEGIN
   VALUES (v_rename_item_id, 'doc.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
 
   RESET ROLE;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   INSERT INTO mcp.user_identities (issuer, subject, user_id, email, email_verified)
   VALUES ('https://id.example.com', 'sub-rename', v_rename_uid, 'rename@example.com', TRUE);
   INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
@@ -486,8 +486,8 @@ BEGIN
   UPDATE context.users SET username = '  U7_Rename_Dst  ' WHERE id = v_rename_uid;
 
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_rename_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
   SELECT user_id, username, allowed_spaces
   INTO v_who_uid, v_who_user, v_who_spaces
@@ -510,7 +510,7 @@ BEGIN
   IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: renamed user expected 2 own context.users audit rows, got %', v_cnt; END IF;
 
   RESET ROLE;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   SELECT count(*) INTO v_cnt FROM ingest.sources WHERE id = v_rename_src_id AND owner_user_id = v_rename_uid AND aad_owner = 'u7_rename_src';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: ingest.sources owner_user_id or aad_owner corrupted after rename'; END IF;
   SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE owner_user_id = v_rename_uid AND source_id = v_rename_src_id;
@@ -544,8 +544,8 @@ BEGIN
   );
 
   -- Switch to lifecontext_mcp for mcp.redeem_invite, mcp.touch_identity_login, mcp.advance_identity_tokens_valid_after
-  PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', '', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', '', true);
   SET LOCAL SESSION AUTHORIZATION lifecontext_mcp;
 
   -- Revoked and expired invites fail with 23514/invite_invalid_or_expired
@@ -645,14 +645,14 @@ BEGIN
   END IF;
 
   -- Redeem v_tok_1 for u7_newbie with oversized (>320 char) verified email -> truncated to 320,
-  -- starter circles applied without downgrading existing owner, and lifecontext.user_id reset
+  -- starter circles applied without downgrading existing owner, and myctx.user_id reset
   SELECT user_id, username INTO v_redeem_uid, v_redeem_user
   FROM mcp.redeem_invite(v_tok_1, 'https://id.example.com', 'sub-newbie', repeat('a', 350), TRUE);
   IF v_redeem_uid <> v_newbie_uid OR v_redeem_user <> 'u7_newbie' THEN
     RAISE EXCEPTION 'FAIL: expected u7_newbie, got (%, %)', v_redeem_uid, v_redeem_user;
   END IF;
-  IF NULLIF(btrim(COALESCE(pg_catalog.current_setting('lifecontext.user_id', true), '')), '') IS NOT NULL THEN
-    RAISE EXCEPTION 'FAIL: mcp.redeem_invite leaked lifecontext.user_id GUC after return';
+  IF NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.user_id', true), '')), '') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL: mcp.redeem_invite leaked myctx.user_id GUC after return';
   END IF;
   SELECT email, email_verified INTO v_email, v_email_verified
   FROM mcp.user_identities WHERE issuer = 'https://id.example.com' AND subject = 'sub-newbie';
@@ -719,8 +719,8 @@ BEGIN
 
   RESET SESSION AUTHORIZATION;
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_vaulted_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_vaulted_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   -- Without console:full -> 42501
   v_blocked := FALSE;
@@ -734,7 +734,7 @@ BEGIN
   END IF;
 
   -- With console:full -> advances tokens_valid_after + revokes own web_sessions ONLY
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   SELECT context.revoke_my_sessions() INTO v_tva;
   SELECT context.revoke_my_sessions() INTO v_tva_2;
   IF v_tva_2 < v_tva + interval '1 second' THEN
@@ -757,10 +757,10 @@ BEGIN
   -- 7. mcp.provision_oidc_user: JIT Provisioning, Verified-Email Guard, Idempotency,
   --    Disabled Guard, Slug Collision & Reserved Prefixing, Role Firewall
   -- ==========================================================================
-  PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', '', true);
-  PERFORM pg_catalog.set_config('lifecontext.actor', '', true);
-  PERFORM pg_catalog.set_config('lifecontext.reason', '', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', '', true);
+  PERFORM pg_catalog.set_config('myctx.actor', '', true);
+  PERFORM pg_catalog.set_config('myctx.reason', '', true);
 
   SET LOCAL SESSION AUTHORIZATION lifecontext_mcp;
 
@@ -786,8 +786,8 @@ BEGIN
       v_prov_uid, v_prov_user, v_prov_display, v_prov_enabled, v_prov_created;
   END IF;
 
-  IF NULLIF(btrim(COALESCE(pg_catalog.current_setting('lifecontext.user_id', true), '')), '') IS NOT NULL THEN
-    RAISE EXCEPTION 'FAIL: mcp.provision_oidc_user leaked lifecontext.user_id GUC';
+  IF NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.user_id', true), '')), '') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL: mcp.provision_oidc_user leaked myctx.user_id GUC';
   END IF;
 
   -- Verify starter circles & audit_log

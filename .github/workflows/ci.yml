@@ -163,9 +163,6 @@ jobs:
           SKIP_EXT = (".png", ".ico", ".lock")
           SKIP_EXACT = {
               "crates/myctx-console/ui/package-lock.json",
-              # Immutable applied sqlx migrations (editing breaks checksums on existing DBs).
-              "migrations/20261213000001_init.up.sql",
-              "migrations/20261214000001_email_triage.up.sql",
           }
 
           errors = []
@@ -438,12 +435,6 @@ jobs:
             echo "=== Running $f ==="
             psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < "$f"
           done
-
-      - name: Verify live upgrade from Migrations 01..11 to Migration 12
-        if: matrix.suite == 'sql-and-cli'
-        env:
-          PGPASSWORD: postgres
-        run: ./tests/verify_upgrade_12.sh
 
   release-binary:
     needs: [lint]

@@ -148,10 +148,10 @@ pub async fn revoke_user_sessions(
     let _ = assert_owner_role(pool).await?;
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'CLI revoke sessions', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI revoke sessions', true)")
         .execute(&mut *tx)
         .await?;
 
@@ -253,10 +253,10 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
     let invite_url = format_invite_url(args.public_base_url.as_deref(), &token)?;
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'CLI users invite', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users invite', true)")
         .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
@@ -418,10 +418,10 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
     }
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'CLI users link', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users link', true)")
         .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
@@ -511,10 +511,10 @@ pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Resu
     let subject = OidcSubject::try_new(&args.sub)?.into_inner();
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'myctx-cli', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'CLI users unlink', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users unlink', true)")
         .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")

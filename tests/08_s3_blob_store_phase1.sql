@@ -64,10 +64,10 @@ BEGIN
 
   -- 4. Insert items and vault.files as b_alice (scoped vault+context access)
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
-  PERFORM pg_catalog.set_config('lifecontext.actor', 's3-phase1-test', true);
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'verify external_size_bytes', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.actor', 's3-phase1-test', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'verify external_size_bytes', true);
 
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('b_alice', 'Large Family Video Archive', 'Stored in named S3 store.', ARRAY['archive'])
@@ -149,7 +149,7 @@ BEGIN
   END IF;
 
   -- 6. Verify RLS isolation via security_invoker on vault.active_files for b_carol (different vault user)
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_carol_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
   SELECT count(*) INTO v_cnt FROM vault.active_files WHERE item_id = v_item_id;
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: b_carol saw % rows in b_alice private vault.active_files', v_cnt;
@@ -157,7 +157,7 @@ BEGIN
 
   -- 7. Verify non-vault lifecontext_user cannot read vault.active_files
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
   v_blocked := FALSE;
   BEGIN
     PERFORM 1 FROM vault.active_files LIMIT 1;

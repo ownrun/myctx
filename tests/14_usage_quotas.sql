@@ -9,9 +9,9 @@ DECLARE
   doc UUID;
   f UUID;
 BEGIN
-  PERFORM set_config('lifecontext.scopes','console:full',true);
-  PERFORM set_config('lifecontext.user_id',alice::text,true);
-  PERFORM set_config('lifecontext.quotas','{
+  PERFORM set_config('myctx.scopes','console:full',true);
+  PERFORM set_config('myctx.user_id',alice::text,true);
+  PERFORM set_config('myctx.quotas','{
     "period":"day",
     "server":{"documents":2,"content_bytes":10,"file_bytes":7,"embedding_bytes":10},
     "per_user":{"documents":1,"content_bytes":6,"file_bytes":3,"embedding_bytes":8},
@@ -81,7 +81,7 @@ BEGIN
     RAISE EXCEPTION 'Exceeded shared query and indexing budget';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
 
-  PERFORM set_config('lifecontext.user_id',bob::text,true);
+  PERFORM set_config('myctx.user_id',bob::text,true);
   BEGIN
     PERFORM context.reserve_embedding_bytes(1,doc);
     RAISE EXCEPTION 'Charged another users private item';
@@ -100,7 +100,7 @@ BEGIN
   INSERT INTO vault.files(item_id,filename,mime_type,external_uri,external_size_bytes)
     VALUES (doc,'c.txt','text/plain','blob:sha256/'||repeat('b',64),3);
   IF (SELECT file_bytes FROM context.upload_budget(false,NULL)) <> 0 THEN RAISE EXCEPTION 'External bytes unaccounted'; END IF;
-  PERFORM set_config('lifecontext.quotas','{"per_user":{"content_bytes":0}}',true);
+  PERFORM set_config('myctx.quotas','{"per_user":{"content_bytes":0}}',true);
   UPDATE context.items SET title='a' WHERE id=doc;
   UPDATE context.items SET archived_at=now() WHERE id=doc;
   BEGIN
@@ -125,7 +125,7 @@ BEGIN
   END IF;
   UPDATE context.quota_usage SET period_start=period_start-interval '1 day'
     WHERE resource='embedding_bytes';
-  PERFORM set_config('lifecontext.quotas','{"period":"day","server":{"embedding_bytes":1}}',true);
+  PERFORM set_config('myctx.quotas','{"period":"day","server":{"embedding_bytes":1}}',true);
   SET LOCAL ROLE lifecontext_user;
   PERFORM context.reserve_embedding_bytes(1,NULL);
   RESET ROLE;
@@ -146,8 +146,8 @@ DECLARE
   creator UUID := context.resolve_user_id('quota_owner');
   doc UUID;
 BEGIN
-  PERFORM set_config('lifecontext.scopes','console:full',true);
-  PERFORM set_config('lifecontext.user_id',creator::text,true);
+  PERFORM set_config('myctx.scopes','console:full',true);
+  PERFORM set_config('myctx.user_id',creator::text,true);
   SET LOCAL ROLE lifecontext_vault;
   INSERT INTO context.circles(name,description) VALUES ('quota_shared','Quota checks');
   INSERT INTO context.circle_members(circle,user_id,role) VALUES ('quota_shared',uploader,'write');
@@ -155,8 +155,8 @@ BEGIN
   RESET ROLE;
   INSERT INTO context.embedding_circles VALUES ('quota_shared');
   UPDATE context.users SET username='quota_renamed' WHERE id=creator;
-  PERFORM set_config('lifecontext.user_id',uploader::text,true);
-  PERFORM set_config('lifecontext.quotas','{
+  PERFORM set_config('myctx.user_id',uploader::text,true);
+  PERFORM set_config('myctx.quotas','{
     "users":{"quota_renamed":{"content_bytes":3,"embedding_bytes":0},"quota_writer":{"file_bytes":0}}
   }',true);
   SET LOCAL ROLE lifecontext_vault;
@@ -180,16 +180,11 @@ BEGIN
 END $$;
 ROLLBACK;
 
--- Exercise a real upgrade with a historical username that was reassigned.
--- The single transaction deliberately gives every audit entry the same time.
+-- Reusing a username must not transfer the previous user's usage.
 BEGIN;
-SET LOCAL ROLE context;
-\i migrations/20261217000002_quota_accounting.down.sql
-\i migrations/20261217000001_usage_quotas.down.sql
-RESET ROLE;
 INSERT INTO context.users(username, display_name) VALUES ('quota_first','Original');
-SELECT set_config('lifecontext.user_id', context.resolve_user_id('quota_first')::text, true),
-       set_config('lifecontext.scopes','console:full',true);
+SELECT set_config('myctx.user_id', context.resolve_user_id('quota_first')::text, true),
+       set_config('myctx.scopes','console:full',true);
 SET LOCAL ROLE lifecontext_vault;
 INSERT INTO context.items(space,title,body) VALUES('quota_first','A','abc') RETURNING id AS quota_doc \gset
 INSERT INTO vault.files(item_id,filename,mime_type,data) VALUES(:'quota_doc','file.txt','text/plain','hello');
@@ -197,8 +192,6 @@ RESET ROLE;
 UPDATE context.users SET username='quota_original' WHERE username='quota_first';
 INSERT INTO context.users(username,display_name) VALUES ('quota_first','Unrelated');
 SET LOCAL ROLE context;
-\i migrations/20261217000001_usage_quotas.up.sql
-\i migrations/20261217000002_quota_accounting.up.sql
 DO $$
 DECLARE
   original UUID := context.resolve_user_id('quota_original');

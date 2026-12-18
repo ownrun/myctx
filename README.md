@@ -43,38 +43,19 @@ If you can't add an MCP server here, walk me through it.
 
 ## Usage
 
-Ask your agent to save a private note.
+**Save privately**
 
-```text
-Save "Studio access" privately in myctx. After 6 pm, use the courtyard entrance.
-```
+> Save "Studio access" privately in myctx. After 6 pm, use the courtyard entrance.
 
-Switch agents or open a fresh chat on the same account.
+**Recall in another agent** signed in to the same account
 
-```text
-I'm arriving at the studio at 7 pm. Which entrance should I use?
-Check myctx and cite the note.
-```
-
-You should get **courtyard entrance**, citing **Studio access**.
+> Check myctx. Which entrance should I use at the studio at 7 pm?
 
 <a name="one-record-many-clients"></a>
 
-**Optional sharing test.** Sign in once as `alex@localhost` with the same demo password in a separate client profile. Return to your original session.
+**Share with someone** after they sign in once. For the demo, use `alex@localhost` in a separate profile with the same password.
 
-```text
-Request sharing permission if needed, then give alex read-only access
-to "Studio access" in myctx.
-```
-
-Now change the directions.
-
-```text
-The courtyard is closed for repairs. Update "Studio access" in myctx
-to use the side entrance after 6 pm.
-```
-
-Ask the 7 pm question again. You should get **side entrance**. If you shared the note, Alex can ask too.
+> Give alex read-only access to "Studio access" in myctx.
 
 Stop the demo from the same directory with `docker compose down`. This keeps the demo data.
 

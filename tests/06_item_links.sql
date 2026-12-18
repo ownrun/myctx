@@ -27,10 +27,10 @@ BEGIN
   -- 1. Setup Circle & Documents
   -- ==========================================================================
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
-  PERFORM pg_catalog.set_config('lifecontext.actor', 'item-links-test', true);
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'setup item links test', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.actor', 'item-links-test', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'setup item links test', true);
 
   INSERT INTO context.circles (name, description, auto_co_own)
   VALUES ('l_home', 'Test joint circle', TRUE);
@@ -156,7 +156,7 @@ BEGIN
   END IF;
 
   -- Bob (co-owner of l_home, NO access to v_priv_doc) MUST see ONLY the shared-to-shared link
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
 
   SELECT COUNT(*) INTO v_cnt FROM context.item_links;
   IF v_cnt <> 1 THEN
@@ -188,9 +188,9 @@ BEGIN
   -- ==========================================================================
   -- 4. Read-Only Enforcement & Cross-Role Linking Semantics
   -- ==========================================================================
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_carol_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.actor', 'item-links-test', true);
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'carol link checks', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.actor', 'item-links-test', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'carol link checks', true);
 
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('l_carol', 'Carol Renewed Passport', 'New passport record', ARRAY['passport'])
@@ -242,13 +242,13 @@ BEGIN
 
   -- Alice attaches an outgoing link from v_shared_ro -> v_home_doc
   -- Share v_home_doc read-only with carol so carol can SEE the link, then verify carol CANNOT update/delete it!
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   INSERT INTO context.item_members (item_id, user_id, role)
   VALUES (v_home_doc, v_carol_uid, 'read');
   INSERT INTO context.item_links (from_id, to_id, relation, note)
   VALUES (v_shared_ro, v_home_doc, 'part_of', 'Included in dossier');
 
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_carol_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
   SELECT COUNT(*) INTO v_cnt
   FROM context.item_links
   WHERE from_id = v_shared_ro AND to_id = v_home_doc;

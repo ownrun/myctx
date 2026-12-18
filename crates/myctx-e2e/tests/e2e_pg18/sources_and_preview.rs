@@ -873,7 +873,7 @@ async fn verify_content_preview_api(
 
     // A vault-only grant can discover the file but not the title, even as a search oracle.
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
-    sqlx::query("SELECT set_config('lifecontext.scopes','vault:read',true)")
+    sqlx::query("SELECT set_config('myctx.scopes','vault:read',true)")
         .execute(&mut *tx)
         .await?;
     let filter = |q: &str| {

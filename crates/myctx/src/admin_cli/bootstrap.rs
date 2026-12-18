@@ -447,10 +447,10 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
             }
         }
 
-        // Verify `lifecontext.user_id` GUC & `context.acting_user_id()` fail closed on unset/empty/invalid values.
+        // Verify `myctx.user_id` GUC & `context.acting_user_id()` fail closed on unset/empty/invalid values.
         let mut probe_tx = pool.begin_with("BEGIN TRANSACTION READ ONLY").await?;
         for bad_guc in ["", "not-a-uuid"] {
-            sqlx::query("SELECT pg_catalog.set_config('lifecontext.user_id', $1, true)")
+            sqlx::query("SELECT pg_catalog.set_config('myctx.user_id', $1, true)")
                 .bind(bad_guc)
                 .execute(&mut *probe_tx)
                 .await?;
@@ -462,7 +462,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
                 .await?;
             if uid.is_some() || uname.is_some() {
                 identity_issues.push(format!(
-                    "lifecontext.user_id={bad_guc:?} did not fail closed (uid={uid:?}, user={uname:?})"
+                    "myctx.user_id={bad_guc:?} did not fail closed (uid={uid:?}, user={uname:?})"
                 ));
             }
             if has_user_directory {
@@ -472,7 +472,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
                         .await?;
                 if dir_cnt != 0 {
                     identity_issues.push(format!(
-                        "context.user_directory returned {dir_cnt} row(s) with lifecontext.user_id={bad_guc:?}"
+                        "context.user_directory returned {dir_cnt} row(s) with myctx.user_id={bad_guc:?}"
                     ));
                 }
             }
@@ -481,7 +481,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
 
         if identity_issues.is_empty() {
             println!(
-                "Identity: OK (lifecontext.user_id fail-closed, context.user_directory & mcp.users_ro verified)"
+                "Identity: OK (myctx.user_id fail-closed, context.user_directory & mcp.users_ro verified)"
             );
         } else {
             println!("Identity: ISSUES [{}]", identity_issues.join("; "));

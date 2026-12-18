@@ -19,7 +19,7 @@ use crate::validated::{EffectiveScopes, UserId, Username};
 /// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
 #[derive(Debug, Clone)]
 pub struct AuthUser {
-    /// Immutable user UUID (`context.users.id`), bound as `lifecontext.user_id` GUC.
+    /// Immutable user UUID (`context.users.id`), bound as `myctx.user_id` GUC.
     pub user_id: UserId,
     /// Immutable external OIDC subject (`sub`).
     pub subject: String,
@@ -31,7 +31,7 @@ pub struct AuthUser {
     pub actor: String,
     /// Validated effective capability scopes (enforcing the write-requires-read lattice).
     pub scopes: EffectiveScopes,
-    /// Optional JWT `jti` bound to `lifecontext.credential_id`.
+    /// Optional JWT `jti` bound to `myctx.credential_id`.
     pub credential_id: Option<String>,
 }
 

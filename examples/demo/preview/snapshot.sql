@@ -5,7 +5,7 @@ RESET ROLE;
 SELECT context.resolve_user_id('demo_mom') AS mom, context.resolve_user_id('demo_dad') AS dad,
        context.resolve_user_id('demo_lee') AS lee, context.resolve_user_id('demo_harvey') AS harvey \gset
 SET LOCAL ROLE lifecontext_vault;
-SET LOCAL lifecontext.scopes = 'console:full';
+SET LOCAL myctx.scopes = 'console:full';
 PREPARE snapshot(text) AS
 SELECT json_build_object('account', $1, 'docs', json_agg(json_build_object(
     'title', i.title, 'space', i.space, 'body', i.body, 'aliases', i.search_aliases,
@@ -15,17 +15,17 @@ SELECT json_build_object('account', $1, 'docs', json_agg(json_build_object(
                       WHERE l.to_id = i.id AND l.relation = 'evidence_for')
   ) ORDER BY i.title))
 FROM context.items i;
-SET LOCAL lifecontext.user_id = :'mom';
+SET LOCAL myctx.user_id = :'mom';
 EXECUTE snapshot('Mom');
-SET LOCAL lifecontext.user_id = :'dad';
+SET LOCAL myctx.user_id = :'dad';
 EXECUTE snapshot('Dad');
-SET LOCAL lifecontext.user_id = :'lee';
+SET LOCAL myctx.user_id = :'lee';
 EXECUTE snapshot('Lee');
-SET LOCAL lifecontext.user_id = :'harvey';
+SET LOCAL myctx.user_id = :'harvey';
 EXECUTE snapshot('Harvey');
-SET LOCAL lifecontext.user_id = :'mom';
+SET LOCAL myctx.user_id = :'mom';
 INSERT INTO context.item_members (item_id, user_id, role)
 SELECT id, :'dad'::uuid, 'read' FROM context.items WHERE title = 'Kitchen filter test';
-SET LOCAL lifecontext.user_id = :'dad';
+SET LOCAL myctx.user_id = :'dad';
 EXECUTE snapshot('Dad after sharing');
 ROLLBACK;

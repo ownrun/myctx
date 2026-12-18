@@ -334,10 +334,10 @@ async fn setup_local_encrypted_e2e(env: &E2eEnv) -> Result<Box<LocalEncryptedE2e
     let item_id = Uuid::now_v7();
     {
         let mut tx = context_pool.begin().await?;
-        sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'e2e-local-enc', true)")
+        sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'e2e-local-enc', true)")
             .execute(&mut *tx)
             .await?;
-        sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'seed item', true)")
+        sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'seed item', true)")
             .execute(&mut *tx)
             .await?;
         sqlx::query(

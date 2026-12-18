@@ -117,7 +117,7 @@ pub async fn run_migrator_and_revert_e2e() -> Result<()> {
             .is_err()
         );
 
-        // Preview the latest reversible migration.
+        // Preview the latest migration.
         cmd_revert(
             &ctx_pool,
             &RevertArgs {
@@ -130,36 +130,23 @@ pub async fn run_migrator_and_revert_e2e() -> Result<()> {
         )
         .await?;
 
-        // Revert to the auth rewrite barrier regardless of later reversible migrations.
-        cmd_revert(
-            &ctx_pool,
-            &RevertArgs {
-                database_url: None,
-                steps: None,
-                to: Some(20261215000003),
-                dry_run: false,
-                yes: true,
-            },
-        )
-        .await?;
-
-        // Real revert of Migration 15 MUST fail closed with ERRCODE 0A000 (irreversible auth rewrite).
+        // The baseline must protect the customized search configuration.
         let revert_err = cmd_revert(
             &ctx_pool,
             &RevertArgs {
                 database_url: None,
-                steps: Some(1),
-                to: None,
+                steps: None,
+                to: Some(0),
                 dry_run: false,
                 yes: true,
             },
         )
         .await
         .err()
-        .context("expected Migration 15 revert to fail closed with 0A000")?;
+        .context("expected revert to protect the existing configuration")?;
         let msg = format!("{revert_err:#}");
         assert!(
-            msg.contains("0A000") || msg.contains("irreversible") || msg.contains("not supported"),
+            msg.contains("Cannot revert the initial schema with data in context.search_settings"),
             "unexpected revert error: {msg}"
         );
 
@@ -266,9 +253,9 @@ pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result
     // 2. Seed circle, items, colliding external_key, and encrypted IMAP source on `dave_old`.
     let mut tx = ctx_pool.begin().await?;
     sqlx::query(
-        "SELECT pg_catalog.set_config('lifecontext.user_id', $1, true),
-                pg_catalog.set_config('lifecontext.scopes', 'console:full', true),
-                pg_catalog.set_config('lifecontext.actor', 'e2e', true)",
+        "SELECT pg_catalog.set_config('myctx.user_id', $1, true),
+                pg_catalog.set_config('myctx.scopes', 'console:full', true),
+                pg_catalog.set_config('myctx.actor', 'e2e', true)",
     )
     .bind(src_uid.to_string())
     .execute(&mut *tx)

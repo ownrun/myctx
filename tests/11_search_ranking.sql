@@ -22,8 +22,8 @@ DECLARE
   v_id        UUID;
 BEGIN
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   INSERT INTO context.items (space, title, body, tags) VALUES
     ('r_family', 'Clinic visit notes',
@@ -137,7 +137,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: % new function grant(s) to PUBLIC or lifecontext_mcp', v_cnt; END IF;
 
   -- 10. Words of items a user cannot read never reach that user's expansions or results.
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
   INSERT INTO context.items (space, title, body)
   VALUES ('r_bob', 'Bob private note', 'Codename zyxwvutsrq for the surprise party.');
 
@@ -147,12 +147,12 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: owner typo search expected 1 hit, got %', v_cnt; END IF;
 
   -- Without the context:read scope even the owner gets no expansions.
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'sources:read', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'sources:read', true);
   SELECT count(*) INTO v_cnt FROM context.my_search_expansions('zyxwvutsr');
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: expansions returned % word(s) without context:read', v_cnt; END IF;
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT count(*) INTO v_cnt FROM context.my_search_expansions('zyxwvutsr');
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: expansion leaked % word(s) of an unreadable item', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.search('zyxwvutsr');
@@ -163,10 +163,10 @@ BEGIN
   -- A hidden near-match must not take a fuzzy slot from, or change the known/unknown decision
   -- for, a word the caller can read.
   SELECT s.title INTO v_title FROM context.search('wheelbarow', p_space => 'r_family') s LIMIT 1;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
   INSERT INTO context.items (space, title, body)
   VALUES ('r_bob', 'Bob second note', 'wheelbarow wheelbarows wheelbarowa wheelbarowb wheelbarowc wheelbarowd wheelbarowe wheelbarowf wheelbarowg');
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   IF v_title IS DISTINCT FROM (SELECT s.title FROM context.search('wheelbarow', p_space => 'r_family') s LIMIT 1) THEN
     RAISE EXCEPTION 'FAIL: hidden vocabulary words changed another user''s result';
   END IF;
@@ -204,8 +204,8 @@ DECLARE
   v_audit_before BIGINT;
   v_stamp_before TEXT;
 BEGIN
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   SET LOCAL ROLE lifecontext_user;
   INSERT INTO context.items (space, title, body)

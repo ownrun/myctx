@@ -254,8 +254,8 @@ pub async fn begin_role_tx<'a>(
     sqlx::query(
         "SELECT
            pg_catalog.set_config('role', $1, true),
-           pg_catalog.set_config('lifecontext.user_id', $2, true),
-           pg_catalog.set_config('lifecontext.scopes', 'console:full', true),
+           pg_catalog.set_config('myctx.user_id', $2, true),
+           pg_catalog.set_config('myctx.scopes', 'console:full', true),
            pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
     )
     .bind(role)
@@ -1015,10 +1015,10 @@ pub async fn insert_vault_file_owner(
     archived: bool,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.actor', 'e2e-owner-seed', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'e2e-owner-seed', true)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT pg_catalog.set_config('lifecontext.reason', 'e2e test seed', true)")
+    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'e2e test seed', true)")
         .execute(&mut *tx)
         .await?;
     sqlx::query(

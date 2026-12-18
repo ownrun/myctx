@@ -38,7 +38,7 @@ use super::harness::{
     test_s3_creds,
 };
 
-/// Helper to insert a non-terminal `mcp.blob_uploads` row obeying all Migration 14 CHECK constraints.
+/// Helper to insert a non-terminal `mcp.blob_uploads` row obeying all CHECK constraints.
 #[allow(clippy::too_many_arguments)]
 async fn insert_blob_upload_row(
     pool: &sqlx::PgPool,

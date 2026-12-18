@@ -17,13 +17,13 @@ const MAX_MIME_TYPE_LEN: usize = 128;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SniffedMime {
     pub mime: &'static str,
-    /// True when `migrations/20261213000001_init.sql`'s `trg_vault_files_before_write`
+    /// True when the database trigger `trg_vault_files_before_write`
     /// can auto-detect this exact header if `mime_type = ''` is passed for inline `BYTEA`.
     pub db_auto_detectable: bool,
 }
 
 /// Sniff the first >=12 bytes of a file against the strict safe allowlist
-/// matching `migrations/20261213000001_init.sql` (PDF, JPEG, PNG, GIF, WebP, HEIC).
+/// matching the database trigger (PDF, JPEG, PNG, GIF, WebP, HEIC).
 /// Returns `None` for HTML, SVG, scripts, ZIPs, executables, or unknown formats.
 pub fn sniff_mime(head: &[u8]) -> Option<SniffedMime> {
     if head.len() >= 5 && &head[0..5] == b"%PDF-" {

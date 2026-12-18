@@ -56,7 +56,7 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     ) -> myctx::types::BoxFuture<'a, Result<bool, AppError>> {
         Box::pin(async move {
             sqlx::query_scalar::<_, bool>(
-                "SELECT current_setting('lifecontext.quotas') = ''
+                "SELECT current_setting('myctx.quotas') = ''
                     AND current_setting('transaction_read_only') = 'on'",
             )
             .fetch_one(&mut **tx)
@@ -70,7 +70,7 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     // Keep a document transaction open during the race. A shared lock across
     // resources would time out here. Rollback must free both storage counters.
     let mut held = env.begin_vault_tx(env.bob_id).await?;
-    sqlx::query("SELECT set_config('lifecontext.quotas', $1, true)")
+    sqlx::query("SELECT set_config('myctx.quotas', $1, true)")
         .bind(serde_json::to_string(&env.config.quotas)?)
         .execute(&mut *held)
         .await?;

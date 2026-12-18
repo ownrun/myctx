@@ -432,11 +432,11 @@ BEGIN
   -- 3. Atomic 1-RTT user role switch via mcp.users_ro (identical to DbPools::with_user_tx)
   PERFORM
     pg_catalog.set_config('role', 'lifecontext_vault', true),
-    pg_catalog.set_config('lifecontext.user_id', u.user_id::text, true),
-    pg_catalog.set_config('lifecontext.scopes', 'console:full', true),
+    pg_catalog.set_config('myctx.user_id', u.user_id::text, true),
+    pg_catalog.set_config('myctx.scopes', 'console:full', true),
     pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
-    pg_catalog.set_config('lifecontext.actor', 'claude-mcp', true),
-    pg_catalog.set_config('lifecontext.reason', 'mcp proxy write test', true)
+    pg_catalog.set_config('myctx.actor', 'claude-mcp', true),
+    pg_catalog.set_config('myctx.reason', 'mcp proxy write test', true)
   FROM mcp.users_ro u
   WHERE u.user_id = v_alice_uid AND u.enabled = TRUE
   LIMIT 1;
@@ -585,11 +585,11 @@ BEGIN
 
   -- 4. Switch to t_mcp_bob: cannot see alice's item, files, or mcp.web_sessions
   RESET ROLE;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM
     pg_catalog.set_config('role', 'lifecontext_vault', true),
-    pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true),
-    pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+    pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true),
+    pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_item_id;
   IF v_cnt <> 0 THEN
@@ -623,8 +623,8 @@ BEGIN
 
   -- 5. RESET ROLE + clear GUCs (end of tx / after_release): returns to lifecontext_mcp with zero privilege on context.*
   RESET ROLE;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', '', true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', '', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', '', true);
 
   v_blocked := FALSE;
   BEGIN
@@ -650,8 +650,8 @@ BEGIN
 
   -- Belt-and-suspenders: even if lifecontext_vault + console:full are set manually, disabled user fails closed across ALL RLS!
   PERFORM pg_catalog.set_config('role', 'lifecontext_vault', true);
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   IF context.my_is_enabled() THEN
     RAISE EXCEPTION 'FAIL: disabled user retained my_is_enabled() = TRUE';
   END IF;

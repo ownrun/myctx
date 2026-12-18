@@ -488,7 +488,7 @@ impl SourceSyncEngine {
     }
 
     /// Idempotently insert one prepared email AND its safe attachments into the owner's userspace
-    /// (`space = owner_username`) under `lifecontext.user_id = source.owner_user_id` in a single atomic DB transaction.
+    /// (`space = owner_username`) under `myctx.user_id = source.owner_user_id` in a single atomic DB transaction.
     ///
     /// - Read-only preflight checks whether `(space, external_key)` already exists (active or
     ///   soft-archived) and verifies `vault` schema privilege BEFORE writing any blobs to `blob_dir`.

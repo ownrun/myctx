@@ -22,8 +22,8 @@ DECLARE
 BEGIN
   -- 0. Alice (vault-enabled session) creates two SQL-managed circles (ZERO superuser DDL!): t_family and t_parents
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
   INSERT INTO context.circles (name, description, auto_co_own)
   VALUES ('t_family', 'Test family circle', FALSE);
@@ -77,7 +77,7 @@ BEGIN
   -- 2. Bob (vault-enabled) sees t_family + t_parents + family vault, NOT t_alice (items, vault, audit, search)
   RESET ROLE;
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
 
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice item'; END IF;
@@ -133,7 +133,7 @@ BEGIN
   END IF;
 
   INSERT INTO context.items (space, title) VALUES ('t_bob', 'Bob Private') RETURNING id INTO v_bob_id;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   IF EXISTS (SELECT FROM context.items WHERE id = v_bob_id)
      OR EXISTS (SELECT FROM context.audit_log WHERE item_id = v_bob_id) THEN
     RAISE EXCEPTION 'FAIL: alice saw bob personal item or its audit history';
@@ -142,8 +142,8 @@ BEGIN
   -- 3. Kid without vault role/scopes (lifecontext_user + context:read,context:write) sees t_family + personal t_kid_novault ONLY
   RESET ROLE;
   SET LOCAL ROLE lifecontext_user;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_kid_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'context:read,context:write', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_kid_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   SELECT user_id, username, allowed_spaces, active_scopes
   INTO v_who_uid, v_who_name, v_spaces, v_scopes

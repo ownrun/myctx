@@ -27,10 +27,10 @@ DECLARE
   v_leaked        BOOLEAN;
 BEGIN
   SET LOCAL ROLE lifecontext_vault;
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.scopes', 'console:full', true);
-  PERFORM pg_catalog.set_config('lifecontext.actor', 'ci-test-agent', true);
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'initial draft', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
+  PERFORM pg_catalog.set_config('myctx.actor', 'ci-test-agent', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'initial draft', true);
 
   -- v1 insert with unnormalized tags + TIMESTAMPTZ starts_on/ends_on
   INSERT INTO context.items (space, title, body, tags, starts_on, ends_on)
@@ -61,7 +61,7 @@ BEGIN
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: optimistic lock matched stale version'; END IF;
 
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'added hotels', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'added hotels', true);
   UPDATE context.items
   SET body = E'Line 1: Flights\nLine 2: Hotels',
       created_by = 'spoofed',
@@ -92,7 +92,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: archived item still in active_items';
   END IF;
 
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'restore v1', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'restore v1', true);
   UPDATE context.items i
   SET title = v.title, body = v.body, tags = v.tags,
       starts_on = v.starts_on, ends_on = v.ends_on, archived_at = NULL
@@ -133,13 +133,13 @@ BEGIN
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: direct DELETE on audit_log allowed'; END IF;
 
   -- Vault secrets versioning & audit hygiene (no secret values logged in audit_log; full snapshots in vault.secret_versions)
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'initial secret', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'initial secret', true);
   INSERT INTO vault.secrets (item_id, data)
   VALUES (v_id, '{"ssn":"123-45-6789","pin":"9988"}'::jsonb)
   RETURNING version INTO v_ver;
   IF v_ver <> 1 THEN RAISE EXCEPTION 'FAIL: expected vault.secrets v1, got %', v_ver; END IF;
 
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'rotate pin', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'rotate pin', true);
   UPDATE vault.secrets
   SET data = '{"ssn":"123-45-6789","pin":"4455"}'::jsonb
   WHERE item_id = v_id
@@ -205,7 +205,7 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault.secrets UPDATE did not log exact changed key [pin]'; END IF;
 
   -- Secret read auditing via vault.log_secret_read() (key names only, zero secret values, space enforced)
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'populate tax form', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'populate tax form', true);
   PERFORM vault.log_secret_read(v_id, 2, 'v_alice', ARRAY['ssn', 'pin']);
 
   SELECT count(*) INTO v_cnt FROM context.audit_log
@@ -304,7 +304,7 @@ BEGIN
   -- v_family -> v_alice revokes v_bob's access (zero post-unshare leak!)
   UPDATE context.items SET space = 'v_family' WHERE id = v_id;
 
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
 
   SELECT count(*) INTO v_cnt FROM context.audit_log
   WHERE item_id = v_id AND (old_data->>'redacted')::boolean = TRUE;
@@ -322,27 +322,27 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob could not read current v_family vault.secrets row'; END IF;
 
   -- Alice updates the secret while in v_family -> creates v3; bob sees ONLY v3
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('lifecontext.reason', 'shared pin update', true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'shared pin update', true);
   UPDATE vault.secrets SET data = '{"ssn":"123-45-6789","pin":"7788"}'::jsonb WHERE item_id = v_id
   RETURNING version INTO v_ver;
   IF v_ver <> 3 THEN RAISE EXCEPTION 'FAIL: expected vault.secrets v3, got %', v_ver; END IF;
 
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
   SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE item_id = v_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob should see only v3 in vault.secret_versions, got %', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE item_id = v_id AND version = 3 AND data->>'pin' = '7788';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob did not see v3 snapshot in vault.secret_versions'; END IF;
 
   -- Alice moves it back to v_alice: detaches v_family, redacts new_data in audit_log, AND immediately revokes bob's access!
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   UPDATE context.items SET space = 'v_alice', body = 'Now private again' WHERE id = v_id;
 
   SELECT count(*) INTO v_cnt FROM context.audit_log
   WHERE item_id = v_id AND (new_data->>'redacted')::boolean = TRUE AND new_data::text NOT LIKE '%Now private again%';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: circle->personal transition did not redact new_data'; END IF;
 
-  PERFORM pg_catalog.set_config('lifecontext.user_id', v_bob_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob still saw item after move back to v_alice'; END IF;
 
