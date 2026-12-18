@@ -65,7 +65,7 @@ def main():
     # Compose bind-mounts each file individually. Only the operator can enter
     # this directory on the host. The non-root container must read its mount.
     Path("secrets").mkdir(mode=0o700)
-    write_new(Path("secrets/db_url"), f"postgresql://lifecontext_mcp:{runtime}@postgres:5432/context\n", 0o444)
+    write_new(Path("secrets/db_url"), f"postgresql://myctx_mcp:{runtime}@postgres:5432/context\n", 0o444)
     write_new(Path("secrets/owner_url"), f"postgresql://context:{owner}@postgres:5432/context\n", 0o444)
     write_new(Path(".env"), (
         f"POSTGRES_PASSWORD={admin}\n"

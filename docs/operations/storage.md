@@ -36,7 +36,7 @@ Replace the bootstrap `[files.stores.local_enc.encryption]` block with the print
 After an interrupted `init` or a lost snippet:
 
 - **No `keys/gen-1.age`:** re-run `init`.
-- **`keys/gen-1.age` without `.lifecontext-store`:** run `myctx keys --store local_enc init --recover-existing --identity /path/to/identity.key`.
+- **`keys/gen-1.age` without `.myctx-store`:** run `myctx keys --store local_enc init --recover-existing --identity /path/to/identity.key`.
 - **Both:** run `myctx keys --store local_enc inspect --gen 1 --identity /path/to/identity.key` to reprint the snippet. Never overwrite pinned commitments.
 
 <a name="operate-encrypted-s3-blob-stores"></a>

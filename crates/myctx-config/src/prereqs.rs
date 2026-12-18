@@ -132,7 +132,7 @@ fn path_exists_lstat(path: &Path) -> Result<bool> {
 /// Pre-mutation downgrade guard for `LocalCas` stores (RFC 0008 Section 3.3).
 ///
 /// Uses `symlink_metadata` (`lstat`) BEFORE any `create_dir_all`, `chmod`, or `.tmp` sweep,
-/// failing closed if `.lifecontext-store`, `keys`, or `blobs` exists (including dangling symlinks).
+/// failing closed if `.myctx-store`, `keys`, or `blobs` exists (including dangling symlinks).
 pub fn check_local_cas_no_encrypted_artifacts(root: &Path) -> Result<()> {
     for forbidden in [LOCAL_STORE_MARKER_FILE, "keys", "blobs"] {
         let sentinel = root.join(forbidden);

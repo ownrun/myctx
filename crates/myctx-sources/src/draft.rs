@@ -174,7 +174,7 @@ impl SourceDraftStore {
 
 fn hash_draft_token(token: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(b"lifecontext:source-draft:v1:");
+    hasher.update(b"myctx:source-draft:v1:");
     hasher.update(token.as_bytes());
     hasher.finalize().into()
 }

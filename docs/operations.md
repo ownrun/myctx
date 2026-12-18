@@ -25,8 +25,8 @@ Host ([systemd unit](../examples/integrations/systemd/myctx.service)):
 
 ```sh
 sudo systemctl status myctx
-sudo -u lifecontext_mcp /usr/local/bin/myctx healthcheck
-sudo -u lifecontext_mcp env MYCTX_CONFIG=/etc/myctx/config.toml \
+sudo -u myctx_mcp /usr/local/bin/myctx healthcheck
+sudo -u myctx_mcp env MYCTX_CONFIG=/etc/myctx/config.toml \
   MYCTX_DB_URL='postgresql:///context?host=/run/postgresql' /usr/local/bin/myctx doctor
 ```
 

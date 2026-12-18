@@ -384,7 +384,7 @@ impl E2eEnv {
                 .context("failed applying myctx::ROLES_SQL")?;
             ephemeral_admin_pool
                 .execute(sqlx::AssertSqlSafe(format!(
-                    "ALTER ROLE lifecontext_mcp PASSWORD '{proxy_pw}' CONNECTION LIMIT 100"
+                    "ALTER ROLE myctx_mcp PASSWORD '{proxy_pw}' CONNECTION LIMIT 100"
                 )))
                 .await?;
         }
@@ -411,8 +411,7 @@ impl E2eEnv {
             .context("failed seeding context.users and mcp.user_identities")?;
 
         {
-            let mut tx =
-                begin_role_tx(&ephemeral_admin_pool, "lifecontext_vault", alice_id).await?;
+            let mut tx = begin_role_tx(&ephemeral_admin_pool, "myctx_vault", alice_id).await?;
             sqlx::query(
                 "INSERT INTO context.circles (name, description, auto_co_own)
                  VALUES ('family', 'Shared family circle', FALSE)",
@@ -433,7 +432,7 @@ impl E2eEnv {
         }
 
         let proxy_url =
-            replace_db_and_creds(admin_url, Some("lifecontext_mcp"), Some(proxy_pw), &db_name)?;
+            replace_db_and_creds(admin_url, Some("myctx_mcp"), Some(proxy_pw), &db_name)?;
         let context_url =
             replace_db_and_creds(admin_url, Some("context"), Some("context"), &db_name)?;
 
@@ -639,7 +638,7 @@ max_initial_messages = 25
     }
 
     pub async fn begin_vault_tx(&self, user_id: UserId) -> Result<Transaction<'_, Postgres>> {
-        begin_role_tx(&self.ephemeral_admin_pool, "lifecontext_vault", user_id).await
+        begin_role_tx(&self.ephemeral_admin_pool, "myctx_vault", user_id).await
     }
 
     pub async fn get(&self, path: &str) -> Result<Response> {

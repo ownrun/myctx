@@ -152,7 +152,7 @@ fn all_tool_input_schemas_are_flat_objects() -> anyhow::Result<()> {
 #[case::valid_underscore("kid_1", Some("kid_1"))]
 #[case::rejects_system_postgres("postgres", None)]
 #[case::rejects_system_context("context", None)]
-#[case::rejects_proxy_role("lifecontext_mcp", None)]
+#[case::rejects_proxy_role("myctx_mcp", None)]
 #[case::rejects_space_role("space_family", None)]
 #[case::rejects_empty(" ", None)]
 fn normalize_member_role_cases(#[case] raw: &str, #[case] expected: Option<&str>) {

@@ -20,13 +20,13 @@ use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 /// Current Tier 1 JSON generation KEK envelope schema version (RFC 0006 Section 2.1).
-pub const GEN_KEK_ENVELOPE_VERSION: u32 = 2;
+pub const GEN_KEK_ENVELOPE_VERSION: u32 = 3;
 
 /// Canonical algorithm tag stored in Tier 1 generation KEK envelopes (RFC 0006 Section 2.1).
 pub const GEN_KEK_ENVELOPE_ALGORITHM: &str = "lcb2-xchacha20poly1305-v1";
 
-/// 22-byte domain tag for the 74-byte SHA-256 generation KEK commitment preimage.
-pub const GEN_KEK_COMMITMENT_DOMAIN: &[u8; 22] = b"lifecontext-gen-kek-v1";
+/// Domain tag for the SHA-256 generation KEK commitment.
+pub const GEN_KEK_COMMITMENT_DOMAIN: &[u8] = b"myctx-gen-kek-v1";
 
 /// Hard upper bound (`64 KiB`) on `<prefix>/keys/gen-<N>.age` ciphertexts and decrypted JSON.
 pub const MAX_GEN_ENVELOPE_BYTES: usize = 64 * 1024;
@@ -125,20 +125,20 @@ impl GenKekEnvelope {
     }
 }
 
-/// Compute the 74-byte-preimage SHA-256 commitment for a generation KEK:
-/// `SHA-256("lifecontext-gen-kek-v1" || store_id[16] || gen_id_be32 || gen_kek[32])`.
+/// Compute the SHA-256 commitment for a generation KEK:
+/// `SHA-256("myctx-gen-kek-v1" || store_id[16] || gen_id_be32 || gen_kek[32])`.
 pub fn compute_gen_kek_commitment(
     store_id: StoreId,
     gen_id: u32,
     gen_kek: &[u8; 32],
 ) -> GenerationCommitment {
-    let mut preimage = Zeroizing::new([0u8; 74]);
-    preimage[0..22].copy_from_slice(GEN_KEK_COMMITMENT_DOMAIN);
-    preimage[22..38].copy_from_slice(store_id.as_bytes());
-    preimage[38..42].copy_from_slice(&gen_id.to_be_bytes());
-    preimage[42..74].copy_from_slice(gen_kek);
-
-    let digest: [u8; 32] = Sha256::digest(&preimage[..]).into();
+    let digest = Sha256::new()
+        .chain_update(GEN_KEK_COMMITMENT_DOMAIN)
+        .chain_update(store_id.as_bytes())
+        .chain_update(gen_id.to_be_bytes())
+        .chain_update(gen_kek)
+        .finalize()
+        .into();
     GenerationCommitment::from_bytes(digest)
 }
 

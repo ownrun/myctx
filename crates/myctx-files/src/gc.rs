@@ -211,7 +211,7 @@ impl PreparedGcAdmin {
 ///    `allow_short_grace == true`, and validates non-overlapping store namespaces (Stage 1 + Stage 2
 ///    dirfd overlap checks) before touching DB or deleting objects.
 /// 2. Opens all targeted admin handles BEFORE connecting to PostgreSQL (validating
-///    `.lifecontext-store` `store_id` AND strict `initial_store_name == configured store_name` on
+///    `.myctx-store` `store_id` AND strict `initial_store_name == configured store_name` on
 ///    every `LocalEncrypted` store, with zero `age` private identities required).
 /// 3. Acquires exclusive `.maintenance.lock` on all targeted `LocalEncrypted` stores in
 ///    deterministic ascending `StoreName` order BEFORE capturing `cutoff_now` or taking the
@@ -283,7 +283,7 @@ pub async fn run_gc_blobs_with_options(
                 prepared.push((store_name.clone(), PreparedGcAdmin::LocalCas(local)));
             }
             StoreConfig::LocalEncrypted(enc_cfg) => {
-                // Identity-free admin handle; validates `.lifecontext-store` including strict
+                // Identity-free admin handle; validates `.myctx-store` including strict
                 // `initial_store_name == store_name` match.
                 let admin =
                     LocalEncryptedAdminStore::open(store_name.clone(), (**enc_cfg).clone())

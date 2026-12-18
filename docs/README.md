@@ -24,8 +24,8 @@
 
 | I want to | Guide |
 | --- | --- |
-| Try myctx on my computer | [Run the Docker Compose demo](../README.md#quick-docker-compose-demo) |
 | Set up my own server | [Install myctx](setup.md) |
+| Try myctx with fictional data | [Run the local demo](../examples/integrations/rauthy-external-as/README.md) |
 | Use an existing server | [Connect my agent](agent-setup.md) |
 | Save, find and share notes | [Use myctx across chats](using.md) |
 | Understand where my data goes | [Architecture and trust boundaries](architecture.md) |

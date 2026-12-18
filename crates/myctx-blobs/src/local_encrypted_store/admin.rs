@@ -39,7 +39,7 @@ pub struct TmpSweepStats {
 ///
 /// Used by offline `gc-blobs`:
 /// - Requires ZERO `age` private identities and structurally NEVER opens or enumerates `keys/`.
-/// - Validates `.lifecontext-store` `store_id == config.encryption.store_id` AND fails closed if
+/// - Validates `.myctx-store` `store_id == config.encryption.store_id` AND fails closed if
 ///   `initial_store_name != configured store_name`.
 /// - Provides sorted within-shard `BlobStoreAdmin::list_page` and exclusive-lock `.tmp/*.part`
 ///   orphan sweeps with strict timestamp safety.

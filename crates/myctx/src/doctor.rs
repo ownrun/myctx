@@ -267,7 +267,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
             ""
         };
         Ok::<String, anyhow::Error>(format!(
-            "connected as lifecontext_mcp; zero context/vault grants; static roles + fail-closed scoped RLS ok; mcp.* tables ok{ingest_summary}; {users_summary}"
+            "connected as myctx_mcp; zero context/vault grants; static roles + fail-closed scoped RLS ok; mcp.* tables ok{ingest_summary}; {users_summary}"
         ))
     }
     .await;
@@ -291,9 +291,9 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
 /// `[3]` Strictly read-only verification of every configured blob store in `config.files.stores`
 /// (RFC 0008 Section 6.3): NEVER creates, chmods, writes, or deletes any files.
 /// - `LocalCas`: verifies `root`, `sha256/`, `.tmp/` exist as non-symlink `0700` dirs and contain
-///   no encrypted store artifacts (`.lifecontext-store`, `keys`, `blobs`).
+///   no encrypted store artifacts (`.myctx-store`, `keys`, `blobs`).
 /// - `LocalEncrypted`: verifies `root`, `keys/`, `blobs/`, `.tmp/` exist as non-symlink `0700`
-///   dirs, no `sha256` artifact, valid `.lifecontext-store` (`store_id` match; warns on
+///   dirs, no `sha256` artifact, valid `.myctx-store` (`store_id` match; warns on
 ///   `initial_store_name` mismatch), `.maintenance.lock` exists (`0600`/`0400`), identity file
 ///   mode `0400`/`0600`, lists `keys/gen-*.age`, eagerly decrypts & commitment-verifies every
 ///   allowlisted generation (immediately zeroizing KEKs), and warns on unlisted/out-of-range
@@ -762,7 +762,7 @@ blob_dir = "{}"
 
         let secrets = RuntimeSecrets {
             db_url: SecretString::from(
-                "postgres://lifecontext_mcp:supersecret@127.0.0.1:5432/context".to_string(),
+                "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context".to_string(),
             ),
             oidc_client_secrets: Default::default(),
             oidc_client_secret_paths: Default::default(),
@@ -968,9 +968,7 @@ default_scopes = ["context:read", "context:write"]
 "#;
         let cfg_with_defaults = Config::from_toml_and_secrets(
             toml_with_defaults,
-            RuntimeSecrets::empty_for_db_url(
-                "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
-            ),
+            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context"),
         )?;
         let c_defaults = check_external_as_sanity(&cfg_with_defaults);
         assert!(c_defaults.passed);
@@ -1039,7 +1037,7 @@ enabled = {enabled}
             );
             let secrets = RuntimeSecrets {
                 db_url: SecretString::from(
-                    "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
+                    "postgres://myctx_mcp:pw@127.0.0.1:5432/context".to_string(),
                 ),
                 oidc_client_secrets: Default::default(),
                 oidc_client_secret_paths: Default::default(),
@@ -1141,10 +1139,11 @@ enabled = {enabled}
         fs::write(&id_file, id.to_string().expose_secret())?;
         fs::set_permissions(&id_file, fs::Permissions::from_mode(0o400))?;
 
-        let build_multi_cfg =
-            |enc_store_name: &str, inline_threshold: u64, id_path: Option<PathBuf>| {
-                let toml = format!(
-                    r#"
+        let build_multi_cfg = |enc_store_name: &str,
+                               inline_threshold: u64,
+                               id_path: Option<PathBuf>| {
+            let toml = format!(
+                r#"
 [server]
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
@@ -1181,30 +1180,29 @@ min_next_gen = 2
 generations = [{{ id = 1, commitment = "{commit}" }}]
 recipients = ["{pub_rec}"]
 "#,
-                    cas = cas_dir.display(),
-                    enc = enc_dir.display(),
-                    sid = store_id,
-                    commit = commitment,
-                    pub_rec = rec.as_str(),
-                );
-                let mut store_secrets = HashMap::new();
-                let sname = StoreName::parse_strict(enc_store_name)?;
-                store_secrets.insert(
-                    sname,
-                    StoreSecrets {
-                        s3: None,
-                        identities: Some(SecretString::from(
-                            id.to_string().expose_secret().to_string(),
-                        )),
-                        identities_path: id_path,
-                    },
-                );
-                let mut secrets = RuntimeSecrets::empty_for_db_url(
-                    "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
-                );
-                secrets.store_secrets = store_secrets;
-                Config::from_toml_and_secrets(&toml, secrets)
-            };
+                cas = cas_dir.display(),
+                enc = enc_dir.display(),
+                sid = store_id,
+                commit = commitment,
+                pub_rec = rec.as_str(),
+            );
+            let mut store_secrets = HashMap::new();
+            let sname = StoreName::parse_strict(enc_store_name)?;
+            store_secrets.insert(
+                sname,
+                StoreSecrets {
+                    s3: None,
+                    identities: Some(SecretString::from(
+                        id.to_string().expose_secret().to_string(),
+                    )),
+                    identities_path: id_path,
+                },
+            );
+            let mut secrets =
+                RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
+            secrets.store_secrets = store_secrets;
+            Config::from_toml_and_secrets(&toml, secrets)
+        };
 
         // 1. Clean check with `inline_threshold_bytes = 0` passes with ZERO writes in `.tmp/`
         let cfg_clean = build_multi_cfg("orig_enc", 0, Some(id_file.clone()))?;
@@ -1269,7 +1267,7 @@ recipients = ["{pub_rec}"]
         assert_eq!(fs::read_dir(cas_dir.join(".tmp"))?.count(), 0);
         fs::set_permissions(cas_dir.join(".tmp"), fs::Permissions::from_mode(0o700))?;
 
-        // 5. Plaintext downgrade artifact (`.lifecontext-store` inside `LocalCas`) fails closed
+        // 5. Plaintext downgrade artifact (`.myctx-store` inside `LocalCas`) fails closed
         fs::write(cas_dir.join(LOCAL_STORE_MARKER_FILE), b"{}")?;
         let c_downgrade = check_blob_stores(&cfg_clean).await;
         assert!(

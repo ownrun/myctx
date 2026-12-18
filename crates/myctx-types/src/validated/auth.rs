@@ -782,7 +782,7 @@ impl EffectiveScopes {
         self.0.contains(&AuthScope::ConsoleFull)
     }
 
-    /// Returns `true` when database transactions need `lifecontext_vault` (`vault:read`,
+    /// Returns `true` when database transactions need `myctx_vault` (`vault:read`,
     /// `vault:write`, or `console:full`).
     pub fn needs_vault_role(&self) -> bool {
         self.0.contains(&AuthScope::ConsoleFull)

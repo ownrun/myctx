@@ -105,7 +105,7 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
 }
 
 /// Fail-closed check ensuring offline owner maintenance commands run as `context` or `postgres`,
-/// never accidentally as the runtime proxy `lifecontext_mcp`.
+/// never accidentally as the runtime proxy `myctx_mcp`.
 pub async fn assert_owner_role(pool: &PgPool) -> Result<String> {
     let usr: String = sqlx::query_scalar("SELECT current_user::text")
         .fetch_one(pool)
@@ -366,17 +366,12 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
     let roles: Vec<String> = sqlx::query_scalar(
         "SELECT rolname::text
          FROM pg_catalog.pg_roles
-         WHERE rolname IN ('context', 'lifecontext_user', 'lifecontext_vault', 'lifecontext_mcp')
+         WHERE rolname IN ('context', 'myctx_user', 'myctx_vault', 'myctx_mcp')
          ORDER BY rolname",
     )
     .fetch_all(pool)
     .await?;
-    let expected_roles = [
-        "context",
-        "lifecontext_mcp",
-        "lifecontext_user",
-        "lifecontext_vault",
-    ];
+    let expected_roles = ["context", "myctx_mcp", "myctx_user", "myctx_vault"];
     let missing: Vec<&str> = expected_roles
         .iter()
         .copied()
@@ -424,7 +419,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         }
 
         if has_user_directory && missing.is_empty() {
-            for role_name in ["lifecontext_user", "lifecontext_vault"] {
+            for role_name in ["myctx_user", "myctx_vault"] {
                 let privs = sqlx::query(
                     "SELECT
                        pg_catalog.has_table_privilege($1, 'context.user_directory', 'SELECT') AS can_select,

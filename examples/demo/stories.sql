@@ -24,7 +24,7 @@ DECLARE
   answer text;
   revisions text[];
 BEGIN
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id', mom::text, true);
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.actor', 'demo-client-a', true);
@@ -49,7 +49,7 @@ BEGIN
   VALUES ('demo_home', 'Home insurance', 'Example Mutual. Renewal is October 1.')
   RETURNING id INTO policy;
 
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   INSERT INTO vault.files (item_id, filename, mime_type, data)
   VALUES (policy, 'home-policy.pdf', 'application/pdf', decode(current_setting('demo.policy_pdf'), 'base64'))
   RETURNING id INTO policy_file;
@@ -62,7 +62,7 @@ BEGIN
   IF EXISTS (SELECT FROM vault.files WHERE id = policy_file) THEN
     RAISE EXCEPTION 'Lee can read the household PDF';
   END IF;
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id', dad::text, true);
   SELECT body INTO STRICT answer FROM context.items WHERE id = policy;
   IF EXISTS (SELECT FROM context.items WHERE id = filter_note) THEN

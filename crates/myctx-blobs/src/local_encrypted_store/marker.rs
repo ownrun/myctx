@@ -7,13 +7,13 @@ use uuid::Uuid;
 
 use crate::safe_fs::SafeDir;
 
-/// Current schema version of `<blob_dir>/.lifecontext-store`.
+/// Current schema version of `<blob_dir>/.myctx-store`.
 pub const LOCAL_MARKER_VERSION: u32 = 1;
 
-/// Current format identifier of `<blob_dir>/.lifecontext-store`.
+/// Current format identifier of `<blob_dir>/.myctx-store`.
 pub const LOCAL_MARKER_FORMAT: &str = "local-lcb2-v1";
 
-/// Maximum accepted byte size of `.lifecontext-store` JSON marker (`16 KiB`).
+/// Maximum accepted byte size of `.myctx-store` JSON marker (`16 KiB`).
 const MAX_MARKER_BYTES: usize = 16 * 1024;
 
 /// Immutable operational identity marker written as the final commit step of
@@ -28,7 +28,7 @@ pub struct LocalStoreMarker {
     pub created_at: DateTime<Utc>,
 }
 
-/// Read and parse `<root>/.lifecontext-store` without mutating disk (`Ok(None)` if absent).
+/// Read and parse `<root>/.myctx-store` without mutating disk (`Ok(None)` if absent).
 pub fn read_marker_from_dir(root: &SafeDir) -> Result<Option<LocalStoreMarker>> {
     let Some(raw) = root
         .read_owner_only_regular_file_bounded(LOCAL_STORE_MARKER_FILE, MAX_MARKER_BYTES)
@@ -65,7 +65,7 @@ pub fn read_marker_from_dir(root: &SafeDir) -> Result<Option<LocalStoreMarker>> 
     Ok(Some(marker))
 }
 
-/// Read and validate `<root>/.lifecontext-store` against expected `store_id` and `store_name`.
+/// Read and validate `<root>/.myctx-store` against expected `store_id` and `store_name`.
 ///
 /// When `strict_store_name` is `true` (destructive `gc-blobs` via [`LocalEncryptedAdminStore`]),
 /// a mismatch between `marker.initial_store_name` and `expected_store_name` fails closed.
@@ -119,12 +119,12 @@ pub fn read_and_validate_marker(
     Ok(marker)
 }
 
-/// Stage and atomically publish `<root>/.lifecontext-store` (`0600`) without replacing an existing
+/// Stage and atomically publish `<root>/.myctx-store` (`0600`) without replacing an existing
 /// marker (fails closed on `EEXIST`). Stages strictly inside `<root>/` (same mount).
 pub fn write_marker_exclusive(root: &SafeDir, marker: &LocalStoreMarker) -> Result<()> {
     let tmp_name = format!("{LOCAL_STORE_MARKER_FILE}.tmp-{}", Uuid::now_v7());
-    let mut payload = serde_json::to_vec_pretty(marker)
-        .context("failed serializing .lifecontext-store marker JSON")?;
+    let mut payload =
+        serde_json::to_vec_pretty(marker).context("failed serializing .myctx-store marker JSON")?;
     payload.push(b'\n');
     let _ = root.write_and_publish_no_replace_0600(&tmp_name, LOCAL_STORE_MARKER_FILE, &payload)?;
     Ok(())

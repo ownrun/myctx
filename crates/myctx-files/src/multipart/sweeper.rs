@@ -288,7 +288,7 @@ impl MultipartUploadService {
                 let mut tx = self.pools.main_pool().begin().await?;
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(
-                       hashtextextended('lifecontext:blob_upload:' || $1::text, 0)
+                       hashtextextended('myctx:blob_upload:' || $1::text, 0)
                      )",
                 )
                 .bind(session.file_id.to_string())
@@ -438,7 +438,7 @@ impl MultipartUploadService {
                 let mut tx = self.pools.main_pool().begin().await?;
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(
-                       hashtextextended('lifecontext:blob_upload:' || $1::text, 0)
+                       hashtextextended('myctx:blob_upload:' || $1::text, 0)
                      )",
                 )
                 .bind(session.file_id.to_string())

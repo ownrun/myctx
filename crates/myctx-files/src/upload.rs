@@ -357,7 +357,7 @@ pub async fn commit_staged_upload(
 /// `vault.files` row inside a `ReadWrite` user transaction (`SET LOCAL ROLE` + audit context).
 ///
 /// When `preallocated_file_id` is `Some(file_id)` (Phase 2 resumable multipart uploads),
-/// acquires `pg_advisory_xact_lock(hashtextextended('lifecontext:blob_upload:' || file_id, 0))`
+/// acquires `pg_advisory_xact_lock(hashtextextended('myctx:blob_upload:' || file_id, 0))`
 /// and verifies `context.assert_upload_publishable(file_id, external_uri)` inside the same
 /// transaction BEFORE inserting `vault.files` with explicit `id = file_id`, holding the lock
 /// through `COMMIT` so sweeper abort/delete and publication are mutually exclusive.
@@ -401,7 +401,7 @@ pub async fn commit_staged_upload_with_file_id(
                         if let Some(file_id) = preallocated_file_id {
                             sqlx::query(
                                 "SELECT pg_advisory_xact_lock(
-                                   hashtextextended('lifecontext:blob_upload:' || $1::text, 0)
+                                   hashtextextended('myctx:blob_upload:' || $1::text, 0)
                                  )",
                             )
                             .bind(file_id.to_string())
@@ -1341,10 +1341,10 @@ mod tests {
     );
 
     fn dummy_env() -> anyhow::Result<DummyUploadEnv> {
-        let main_pool = PgPoolOptions::new()
-            .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
-        let file_pool = PgPoolOptions::new()
-            .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
+        let main_pool =
+            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+        let file_pool =
+            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
         let root = myctx_blobs::test_helpers::TestTempDir::uncreated("upload-test");
         let blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);

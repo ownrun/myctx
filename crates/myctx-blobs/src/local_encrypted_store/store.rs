@@ -71,7 +71,7 @@ impl std::fmt::Debug for LocalEncryptedBlobStore {
 }
 
 /// Open and verify a `LocalEncrypted` root directory (`lstat` downgrade check + `0700` `SafeDir` +
-/// `.lifecontext-store` marker validation).
+/// `.myctx-store` marker validation).
 pub fn open_verified_local_root(
     root: &Path,
     store_name: &StoreName,
@@ -90,7 +90,7 @@ impl LocalEncryptedBlobStore {
     /// Open an already-initialized encrypted local store (NEVER auto-initializes or sweeps `.tmp/`).
     ///
     /// - Fails closed before any mutation if `sha256` exists, if `<blob_dir>` is missing/symlink/
-    ///   permissive, or if `.lifecontext-store` is missing or has a mismatched `store_id`.
+    ///   permissive, or if `.myctx-store` is missing or has a mismatched `store_id`.
     /// - Eagerly decrypts and constant-time commitment-verifies every generation in
     ///   `store_config.encryption.generations`, then immediately drops & zeroizes private identities.
     pub async fn open(
@@ -232,7 +232,7 @@ impl LocalEncryptedBlobStore {
     }
 
     /// Mount-aware readiness check for `/readyz` (RFC 0008 Section 6.3): re-stats `<blob_dir>` to assert
-    /// `(st_dev, st_ino)` matches the pinned boot descriptor and confirms `.lifecontext-store` is
+    /// `(st_dev, st_ino)` matches the pinned boot descriptor and confirms `.myctx-store` is
     /// still readable with matching `store_id`.
     pub fn verify_health(&self) -> Result<()> {
         self.root_dir.verify_mount_identity()?;

@@ -25,17 +25,17 @@ pub const LCB2_MAGIC: &[u8; 4] = b"LCB2";
 /// 4-byte `LCB2` trailing EOF footer magic bytes.
 pub const LCB2_FOOTER_MAGIC: &[u8; 4] = b"2BCL";
 
-/// `LCB2` container wire format version (`2`).
-pub const LCB2_VERSION: u16 = 2;
+/// `LCB2` container wire format version. Version 3 uses the myctx stream key domain.
+pub const LCB2_VERSION: u16 = 3;
 
-/// Fixed `log2(chunk_size)` for `LCB2` v2 (`2^20 = 1_048_576` B).
+/// Fixed `log2(chunk_size)` for `LCB2` (`2^20 = 1_048_576` B).
 pub const LCB2_CHUNK_LOG2: u8 = 20;
 
-/// Reserved `LCB2` v2 flags byte (must be `0x00`).
+/// Reserved `LCB2` flags byte (must be `0x00`).
 pub const LCB2_FLAGS: u8 = 0x00;
 
 /// HKDF-SHA256 `info` string for deriving `stream_key` from `per_blob_dek`.
-pub const LCB2_STREAM_KEY_INFO: &[u8] = b"lifecontext-lcb2-stream-v1";
+pub const LCB2_STREAM_KEY_INFO: &[u8] = b"myctx-lcb2-stream-v1";
 
 /// XChaCha20-Poly1305 extended nonce length (`24` bytes).
 pub const LCB2_NONCE_BYTES: usize = 24;
@@ -57,7 +57,7 @@ pub const LCB2_WRAPPED_DEK_AND_HASH_BYTES: usize = 80;
 // ============================================================================
 
 /// Derive the domain-separated 32-byte `LCB2` record stream key from `per_blob_dek` and `blob_id`:
-/// `HKDF-SHA256(ikm = per_blob_dek, salt = blob_id[16], info = b"lifecontext-lcb2-stream-v1")`.
+/// `HKDF-SHA256(ikm = per_blob_dek, salt = blob_id[16], info = b"myctx-lcb2-stream-v1")`.
 pub fn derive_lcb2_stream_key(per_blob_dek: &[u8; 32], blob_id: BlobId) -> Zeroizing<[u8; 32]> {
     let hk = Hkdf::<Sha256>::new(Some(blob_id.as_bytes()), per_blob_dek);
     let mut out = Zeroizing::new([0u8; 32]);

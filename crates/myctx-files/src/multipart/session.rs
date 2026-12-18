@@ -345,7 +345,7 @@ impl MultipartUploadService {
             .map_err(AppError::from_sqlx)?;
         sqlx::query(
             "SELECT pg_advisory_xact_lock(
-               hashtextextended('lifecontext:blob_uploads_quota:' || $1::text, 0)
+               hashtextextended('myctx:blob_uploads_quota:' || $1::text, 0)
              )",
         )
         .bind(caller.user_id.as_uuid().to_string())

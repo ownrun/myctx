@@ -26,7 +26,7 @@ BEGIN
   -- ==========================================================================
   -- 1. Circle CRUD, User Collision Guard & Iron Ownership Rules on Circles
   -- ==========================================================================
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'acl-test', true);

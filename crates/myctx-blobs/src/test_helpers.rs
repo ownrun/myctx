@@ -117,7 +117,7 @@ pub fn test_s3_credentials(access_key: &str, secret_key: &str) -> S3Credentials 
 /// Construct standard [`RuntimeSecrets`] populated with the given per-store secrets.
 pub fn test_runtime_secrets(store_secrets: HashMap<StoreName, StoreSecrets>) -> RuntimeSecrets {
     let mut secrets =
-        RuntimeSecrets::empty_for_db_url("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context");
+        RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
     secrets.store_secrets = store_secrets;
     secrets
 }

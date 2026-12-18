@@ -43,8 +43,7 @@ blob_dir = "/tmp/myctx-routes-test-blobs"
 [sources]
 enabled = true
 "#;
-    let mut secrets =
-        RuntimeSecrets::empty_for_db_url("postgres://lifecontext_mcp:pw@127.0.0.1/context");
+    let mut secrets = RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1/context");
     secrets.sources_key = Some(SecretString::from("0123456789abcdef".repeat(4)));
     Config::from_toml_and_secrets(toml, secrets)
 }
@@ -238,7 +237,7 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
     myctx_sources::imap::install_default_crypto_provider();
     let cfg = Arc::new(test_config()?);
     let lazy_pool =
-        PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
+        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
     let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
     let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
     let sem = Arc::new(Semaphore::new(4));
@@ -956,7 +955,7 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
 
     let cfg = Arc::new(test_config()?);
     let lazy_pool =
-        PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
+        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
     let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
     let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
     let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
@@ -1062,7 +1061,7 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
 
     let cfg = Arc::new(test_config()?);
     let lazy_pool =
-        PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
+        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
     let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
     let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
     let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
@@ -1272,7 +1271,7 @@ async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_sess
     cfg.auth.providers[0].display_name = "Pocket ID".to_string();
     let cfg = Arc::new(cfg);
     let lazy_pool =
-        PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
+        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
     let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
     let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
     let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
@@ -1549,11 +1548,11 @@ provider = "rauthy"
 blob_dir = "/tmp/myctx-console-multi-test"
 "#;
     let secrets = myctx_core::config::RuntimeSecrets::empty_for_db_url(
-        "postgres://lifecontext_mcp:pw@127.0.0.1/context",
+        "postgres://myctx_mcp:pw@127.0.0.1/context",
     );
     let cfg = Arc::new(Config::from_toml_and_secrets(toml, secrets)?);
     let lazy_pool =
-        PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
+        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
     let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
     let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
     let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
@@ -1665,7 +1664,7 @@ async fn single_shot_upload_route_auth_csrf_same_origin_and_capabilities() -> an
 
     let cfg = Arc::new(test_config()?);
     let lazy_pool =
-        PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
+        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
     let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
     let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
     let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);

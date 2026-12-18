@@ -584,7 +584,7 @@ pub async fn acquire_upload_advisory_lock(
 ) -> Result<(), AppError> {
     sqlx::query(
         "SELECT pg_advisory_xact_lock(
-           hashtextextended('lifecontext:blob_upload:' || $1::text, 0)
+           hashtextextended('myctx:blob_upload:' || $1::text, 0)
          )",
     )
     .bind(file_id.to_string())

@@ -26,7 +26,7 @@ BEGIN
   -- ==========================================================================
   -- 1. Setup Circle & Documents
   -- ==========================================================================
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'item-links-test', true);
@@ -276,12 +276,12 @@ BEGIN
   -- 5. Proxy Role Zero-Grant Check
   -- ==========================================================================
   RESET ROLE;
-  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
-    IF pg_catalog.has_table_privilege('lifecontext_mcp', 'context.item_links', 'SELECT')
-       OR pg_catalog.has_table_privilege('lifecontext_mcp', 'context.item_links', 'INSERT')
-       OR pg_catalog.has_table_privilege('lifecontext_mcp', 'context.item_links', 'UPDATE')
-       OR pg_catalog.has_table_privilege('lifecontext_mcp', 'context.item_links', 'DELETE') THEN
-      RAISE EXCEPTION 'FAIL: lifecontext_mcp unexpectedly has privilege on context.item_links';
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'myctx_mcp') THEN
+    IF pg_catalog.has_table_privilege('myctx_mcp', 'context.item_links', 'SELECT')
+       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.item_links', 'INSERT')
+       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.item_links', 'UPDATE')
+       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.item_links', 'DELETE') THEN
+      RAISE EXCEPTION 'FAIL: myctx_mcp unexpectedly has privilege on context.item_links';
     END IF;
   END IF;
 

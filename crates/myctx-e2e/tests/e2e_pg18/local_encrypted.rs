@@ -710,7 +710,7 @@ async fn phase_gc_marker_name_mismatch_guard(
     env: &E2eEnv,
     ctx: &LocalEncryptedE2eCtx,
 ) -> Result<()> {
-    // 5. Fail-closed guard when `.lifecontext-store` `initial_store_name` ("local_enc") differs
+    // 5. Fail-closed guard when `.myctx-store` `initial_store_name` ("local_enc") differs
     //    from the configured store name ("local_enc_renamed"): destructive GC must refuse before
     //    deleting any unreferenced blob.
     let renamed_name = StoreName::parse_strict("local_enc_renamed")?;
@@ -804,7 +804,7 @@ async fn phase_gc_marker_name_mismatch_guard(
 /// 3. `verify-blobs --all-stores` across both `local_enc` and `myb2`
 /// 4. `recover-blob --store local_enc` (zero PG)
 /// 5. Identity-free `gc-blobs` on `local_enc` sweeping unreferenced blobs & `.tmp/*.part` orphans,
-///    plus fail-closed guard when `.lifecontext-store` `initial_store_name` differs.
+///    plus fail-closed guard when `.myctx-store` `initial_store_name` differs.
 pub async fn run_local_encrypted_ops_e2e(env: &E2eEnv) -> Result<()> {
     let ctx = Box::pin(setup_local_encrypted_e2e(env)).await?;
     Box::pin(phase_seed_rotate_and_verify_gen2(&ctx)).await?;

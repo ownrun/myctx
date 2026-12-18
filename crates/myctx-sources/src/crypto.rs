@@ -151,7 +151,7 @@ impl SourceCipher {
         let cipher = Aes256Gcm::new_from_slice(key)
             .map_err(|e| anyhow!("failed to initialize AES-256-GCM cipher: {e}"))?;
         let mut hasher = Sha256::new();
-        hasher.update(b"lifecontext:sources-key-id:v1:");
+        hasher.update(b"myctx:sources-key-id:v1:");
         hasher.update(key);
         let digest = hasher.finalize();
         let key_id = format!(
@@ -315,12 +315,12 @@ impl SourceCipher {
 }
 
 fn build_aad_v1(owner_role: &str, source_id: Uuid) -> String {
-    format!("lifecontext:ingest.sources:v1:{owner_role}:{source_id}")
+    format!("myctx:ingest.sources:v1:{owner_role}:{source_id}")
 }
 
 fn build_aad_v2(binding: &EndpointBinding<'_>) -> String {
     format!(
-        "lifecontext:ingest.sources:v2:{}:{}:{}:{}:{}",
+        "myctx:ingest.sources:v2:{}:{}:{}:{}:{}",
         binding.owner_role,
         binding.source_id,
         binding.host.trim().to_ascii_lowercase(),
@@ -331,7 +331,7 @@ fn build_aad_v2(binding: &EndpointBinding<'_>) -> String {
 
 fn build_paperless_aad_v2(binding: &PaperlessEndpointBinding<'_>) -> String {
     format!(
-        "lifecontext:ingest.sources:v2:paperless:{}:{}:{}",
+        "myctx:ingest.sources:v2:paperless:{}:{}:{}",
         binding.owner_role,
         binding.source_id,
         binding.base_url.trim().trim_end_matches('/'),

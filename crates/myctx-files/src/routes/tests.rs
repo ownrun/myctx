@@ -112,12 +112,12 @@ max_blob_bytes = 1048576
         root.path().display()
     );
     let secrets =
-        RuntimeSecrets::empty_for_db_url("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context");
+        RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
     let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
-    let main_pool = PgPoolOptions::new()
-        .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
-    let file_pool = PgPoolOptions::new()
-        .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
+    let main_pool =
+        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+    let file_pool =
+        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
     let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
     let caps: Arc<dyn CapabilityStore> =
         Arc::new(InMemoryCapabilityStore::from_config(&config.files));

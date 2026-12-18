@@ -336,7 +336,7 @@ impl DbPools {
         }
     }
 
-    /// Raw main pool - ONLY for `mcp.*` / `ingest.*` queries as `lifecontext_mcp` and `/readyz`.
+    /// Raw main pool - ONLY for `mcp.*` / `ingest.*` queries as `myctx_mcp` and `/readyz`.
     /// Never use this directly for `context.*` or `vault.*` queries; use `with_user_tx`.
     pub fn main_pool(&self) -> &PgPool {
         &self.main
@@ -1185,7 +1185,7 @@ impl DbPools {
     /// Check runtime privileges, empty identity settings and scope isolation before
     /// returning enabled users. Fail startup if any check fails.
     pub async fn boot_self_check(&self) -> Result<Vec<DbUser>> {
-        // Stage 1: Verify runtime proxy role (`lifecontext_mcp`) firewall & mcp.* grants.
+        // Stage 1: Verify runtime proxy role (`myctx_mcp`) firewall & mcp.* grants.
         let row = sqlx::query(
             "SELECT
                current_user::text AS usr,
@@ -1210,9 +1210,9 @@ impl DbPools {
         let has_vault: bool = row.get("has_vault");
         let has_mcp: bool = row.get("has_mcp");
 
-        if current_usr != "lifecontext_mcp" {
+        if current_usr != "myctx_mcp" {
             bail!(
-                "boot self-check failed: expected current_user = 'lifecontext_mcp', got {current_usr:?}"
+                "boot self-check failed: expected current_user = 'myctx_mcp', got {current_usr:?}"
             );
         }
         if rolsuper || rolbypassrls || rolinherit {
@@ -1252,7 +1252,7 @@ impl DbPools {
 
         let mcp_can_check_pub = self
             .role_has_function_priv_oid(
-                "lifecontext_mcp",
+                "myctx_mcp",
                 "mcp",
                 "check_file_published",
                 "uuid, text",
@@ -1266,7 +1266,7 @@ impl DbPools {
         }
         let mcp_can_assert_pub = self
             .role_has_function_priv_oid(
-                "lifecontext_mcp",
+                "myctx_mcp",
                 "context",
                 "assert_upload_publishable",
                 "uuid, text",
@@ -1279,7 +1279,7 @@ impl DbPools {
             );
         }
 
-        // Verify lifecontext_mcp has SELECT/INSERT ONLY (no UPDATE/DELETE) on mcp.auth_audit_log.
+        // Verify myctx_mcp has SELECT/INSERT ONLY (no UPDATE/DELETE) on mcp.auth_audit_log.
         {
             let privs = sqlx::query(
                 "SELECT
@@ -1294,12 +1294,12 @@ impl DbPools {
             let can_ud = privs.get::<bool, _>("can_update") || privs.get::<bool, _>("can_delete");
             if !can_si || can_ud {
                 bail!(
-                    "boot self-check failed: lifecontext_mcp must have SELECT/INSERT ONLY on mcp.auth_audit_log (si={can_si}, ud={can_ud})"
+                    "boot self-check failed: myctx_mcp must have SELECT/INSERT ONLY on mcp.auth_audit_log (si={can_si}, ud={can_ud})"
                 );
             }
         }
 
-        // Verify lifecontext_mcp has SELECT ONLY on mcp.users_ro, mcp.user_identities, mcp.user_invites.
+        // Verify myctx_mcp has SELECT ONLY on mcp.users_ro, mcp.user_identities, mcp.user_invites.
         for tbl in ["mcp.users_ro", "mcp.user_identities", "mcp.user_invites"] {
             let privs = sqlx::query(
                 "SELECT
@@ -1319,14 +1319,14 @@ impl DbPools {
                 || privs.get::<bool, _>("can_delete");
             if !can_select || can_write {
                 bail!(
-                    "boot self-check failed: lifecontext_mcp must have SELECT ONLY on {tbl} (select={can_select}, write={can_write})"
+                    "boot self-check failed: myctx_mcp must have SELECT ONLY on {tbl} (select={can_select}, write={can_write})"
                 );
             }
         }
 
-        // Stage 2: O(1) verification of static capability roles (`lifecontext_user` & `lifecontext_vault`)
-        // using OID overloads so zero schema USAGE on `context`/`vault` for `lifecontext_mcp` is preserved.
-        for role_name in ["lifecontext_user", "lifecontext_vault"] {
+        // Stage 2: O(1) verification of static capability roles (`myctx_user` & `myctx_vault`)
+        // using OID overloads so zero schema USAGE on `context`/`vault` for `myctx_mcp` is preserved.
+        for role_name in ["myctx_user", "myctx_vault"] {
             let target = sqlx::query(
                 "SELECT
                    r.rolsuper,
@@ -1378,7 +1378,7 @@ impl DbPools {
             }
             if !can_set {
                 bail!(
-                    "boot self-check failed: lifecontext_mcp lacks SET membership on static role {role_name:?}"
+                    "boot self-check failed: myctx_mcp lacks SET membership on static role {role_name:?}"
                 );
             }
             if !target_has_context {
@@ -1391,7 +1391,7 @@ impl DbPools {
                     "boot self-check failed: static role {role_name:?} must NOT have USAGE on mcp/ingest (mcp={target_has_mcp}, ingest={target_has_ingest})"
                 );
             }
-            let expect_vault = role_name == "lifecontext_vault";
+            let expect_vault = role_name == "myctx_vault";
             if target_has_vault != expect_vault {
                 bail!(
                     "boot self-check failed: static role {role_name:?} vault USAGE mismatch (expected={expect_vault}, actual={target_has_vault})"
@@ -1475,22 +1475,17 @@ impl DbPools {
             }
         }
 
-        // Verify `lifecontext_user` table grants (OID overloads).
+        // Verify `myctx_user` table grants (OID overloads).
         for tbl in ["items", "circles"] {
             let rw = self
-                .role_has_table_priv_oid(
-                    "lifecontext_user",
-                    "context",
-                    tbl,
-                    "SELECT, INSERT, UPDATE",
-                )
+                .role_has_table_priv_oid("myctx_user", "context", tbl, "SELECT, INSERT, UPDATE")
                 .await?;
             let del = self
-                .role_has_table_priv_oid("lifecontext_user", "context", tbl, "DELETE")
+                .role_has_table_priv_oid("myctx_user", "context", tbl, "DELETE")
                 .await?;
             if !rw || del {
                 bail!(
-                    "boot self-check failed: lifecontext_user must have SELECT/INSERT/UPDATE and NO DELETE on context.{tbl} (rw={rw}, del={del})"
+                    "boot self-check failed: myctx_user must have SELECT/INSERT/UPDATE and NO DELETE on context.{tbl} (rw={rw}, del={del})"
                 );
             }
         }
@@ -1502,7 +1497,7 @@ impl DbPools {
         ] {
             let rw = self
                 .role_has_table_priv_oid(
-                    "lifecontext_user",
+                    "myctx_user",
                     "context",
                     tbl,
                     "SELECT, INSERT, UPDATE, DELETE",
@@ -1510,62 +1505,55 @@ impl DbPools {
                 .await?;
             if !rw {
                 bail!(
-                    "boot self-check failed: lifecontext_user lacks SELECT/INSERT/UPDATE/DELETE on context.{tbl}"
+                    "boot self-check failed: myctx_user lacks SELECT/INSERT/UPDATE/DELETE on context.{tbl}"
                 );
             }
         }
         let audit_sel = self
-            .role_has_table_priv_oid("lifecontext_user", "context", "audit_log", "SELECT")
+            .role_has_table_priv_oid("myctx_user", "context", "audit_log", "SELECT")
             .await?;
         let audit_ins = self
-            .role_has_table_priv_oid("lifecontext_user", "context", "audit_log", "INSERT")
+            .role_has_table_priv_oid("myctx_user", "context", "audit_log", "INSERT")
             .await?;
         let audit_upd = self
-            .role_has_table_priv_oid("lifecontext_user", "context", "audit_log", "UPDATE")
+            .role_has_table_priv_oid("myctx_user", "context", "audit_log", "UPDATE")
             .await?;
         let audit_del = self
-            .role_has_table_priv_oid("lifecontext_user", "context", "audit_log", "DELETE")
+            .role_has_table_priv_oid("myctx_user", "context", "audit_log", "DELETE")
             .await?;
         if !audit_sel || audit_ins || audit_upd || audit_del {
-            bail!(
-                "boot self-check failed: lifecontext_user must have SELECT ONLY on context.audit_log"
-            );
+            bail!("boot self-check failed: myctx_user must have SELECT ONLY on context.audit_log");
         }
 
-        // Verify `lifecontext_vault` vault table grants (OID overloads).
+        // Verify `myctx_vault` vault table grants (OID overloads).
         for tbl in ["secrets", "files"] {
             let rw = self
-                .role_has_table_priv_oid(
-                    "lifecontext_vault",
-                    "vault",
-                    tbl,
-                    "SELECT, INSERT, UPDATE",
-                )
+                .role_has_table_priv_oid("myctx_vault", "vault", tbl, "SELECT, INSERT, UPDATE")
                 .await?;
             let del = self
-                .role_has_table_priv_oid("lifecontext_vault", "vault", tbl, "DELETE")
+                .role_has_table_priv_oid("myctx_vault", "vault", tbl, "DELETE")
                 .await?;
             if !rw || del {
                 bail!(
-                    "boot self-check failed: lifecontext_vault must have SELECT/INSERT/UPDATE and NO DELETE on vault.{tbl} (rw={rw}, del={del})"
+                    "boot self-check failed: myctx_vault must have SELECT/INSERT/UPDATE and NO DELETE on vault.{tbl} (rw={rw}, del={del})"
                 );
             }
         }
         let sv_sel = self
-            .role_has_table_priv_oid("lifecontext_vault", "vault", "secret_versions", "SELECT")
+            .role_has_table_priv_oid("myctx_vault", "vault", "secret_versions", "SELECT")
             .await?;
         let sv_ins = self
-            .role_has_table_priv_oid("lifecontext_vault", "vault", "secret_versions", "INSERT")
+            .role_has_table_priv_oid("myctx_vault", "vault", "secret_versions", "INSERT")
             .await?;
         let sv_upd = self
-            .role_has_table_priv_oid("lifecontext_vault", "vault", "secret_versions", "UPDATE")
+            .role_has_table_priv_oid("myctx_vault", "vault", "secret_versions", "UPDATE")
             .await?;
         let sv_del = self
-            .role_has_table_priv_oid("lifecontext_vault", "vault", "secret_versions", "DELETE")
+            .role_has_table_priv_oid("myctx_vault", "vault", "secret_versions", "DELETE")
             .await?;
         if !sv_sel || sv_ins || sv_upd || sv_del {
             bail!(
-                "boot self-check failed: lifecontext_vault must have SELECT ONLY on vault.secret_versions"
+                "boot self-check failed: myctx_vault must have SELECT ONLY on vault.secret_versions"
             );
         }
 
@@ -1651,23 +1639,23 @@ impl DbPools {
     }
 
     async fn probe_empty_guc_fail_closed(&self) -> Result<()> {
-        // 3a. READ ONLY probe as `lifecontext_user` with unset, empty `''`, and invalid `'not-a-uuid'`
+        // 3a. READ ONLY probe as `myctx_user` with unset, empty `''`, and invalid `'not-a-uuid'`
         // `myctx.user_id`, plus empty `myctx.scopes`.
         {
             let mut tx = self
                 .main
                 .begin_with("BEGIN TRANSACTION READ ONLY")
                 .await
-                .context("boot self-check empty-GUC probe failed to begin tx (lifecontext_user)")?;
+                .context("boot self-check empty-GUC probe failed to begin tx (myctx_user)")?;
 
             sqlx::query(
                 "SELECT
-                   pg_catalog.set_config('role', 'lifecontext_user', true),
+                   pg_catalog.set_config('role', 'myctx_user', true),
                    pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
             )
             .execute(&mut *tx)
             .await
-            .context("boot self-check empty-GUC probe failed switching to lifecontext_user")?;
+            .context("boot self-check empty-GUC probe failed switching to myctx_user")?;
 
             let acting_id: Option<Uuid> = sqlx::query_scalar("SELECT context.acting_user_id()")
                 .fetch_one(&mut *tx)
@@ -1724,7 +1712,7 @@ impl DbPools {
             if dir_cnt != 0 || items_cnt != 0 || circles_cnt != 0 || audit_cnt != 0 {
                 let _ = tx.rollback().await;
                 bail!(
-                    "boot self-check failed: empty-GUC SELECT as lifecontext_user leaked rows (user_directory={dir_cnt}, items={items_cnt}, circles={circles_cnt}, audit_log={audit_cnt})"
+                    "boot self-check failed: empty-GUC SELECT as myctx_user leaked rows (user_directory={dir_cnt}, items={items_cnt}, circles={circles_cnt}, audit_log={audit_cnt})"
                 );
             }
 
@@ -1801,7 +1789,7 @@ impl DbPools {
             }
         }
 
-        // 3b. READ ONLY probe as `lifecontext_vault`:
+        // 3b. READ ONLY probe as `myctx_vault`:
         //     - empty/invalid `myctx.user_id` sees 0 rows across context.* and vault.*
         //     - `myctx.scopes = 'vault:read'` cannot read `context.items` or `context.user_directory`.
         for (bad_guc, scopes_val) in [("", ""), ("not-a-uuid", ""), ("", "vault:read")] {
@@ -1809,13 +1797,11 @@ impl DbPools {
                 .main
                 .begin_with("BEGIN TRANSACTION READ ONLY")
                 .await
-                .context(
-                    "boot self-check empty-GUC probe failed to begin tx (lifecontext_vault)",
-                )?;
+                .context("boot self-check empty-GUC probe failed to begin tx (myctx_vault)")?;
 
             sqlx::query(
                 "SELECT
-                   pg_catalog.set_config('role', 'lifecontext_vault', true),
+                   pg_catalog.set_config('role', 'myctx_vault', true),
                    pg_catalog.set_config('myctx.user_id', $1, true),
                    pg_catalog.set_config('myctx.scopes', $2, true),
                    pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
@@ -1824,7 +1810,7 @@ impl DbPools {
             .bind(scopes_val)
             .execute(&mut *tx)
             .await
-            .context("boot self-check empty-GUC probe failed switching to lifecontext_vault")?;
+            .context("boot self-check empty-GUC probe failed switching to myctx_vault")?;
 
             let has_ctx_read: bool = sqlx::query_scalar("SELECT context.has_scope('context:read')")
                 .fetch_one(&mut *tx)
@@ -1858,12 +1844,12 @@ impl DbPools {
             let _ = tx.rollback().await;
             if dir_cnt != 0 || items_cnt != 0 || secrets_cnt != 0 || files_cnt != 0 || sv_cnt != 0 {
                 bail!(
-                    "boot self-check failed: probe ({bad_guc:?}, scopes={scopes_val:?}) SELECT as lifecontext_vault leaked rows (user_directory={dir_cnt}, items={items_cnt}, secrets={secrets_cnt}, files={files_cnt}, secret_versions={sv_cnt})"
+                    "boot self-check failed: probe ({bad_guc:?}, scopes={scopes_val:?}) SELECT as myctx_vault leaked rows (user_directory={dir_cnt}, items={items_cnt}, secrets={secrets_cnt}, files={files_cnt}, secret_versions={sv_cnt})"
                 );
             }
         }
 
-        // 3c. READ WRITE probe as `lifecontext_vault` with empty/invalid GUC: INSERT into context.items MUST fail with 42501.
+        // 3c. READ WRITE probe as `myctx_vault` with empty/invalid GUC: INSERT into context.items MUST fail with 42501.
         for bad_guc in ["", "not-a-uuid"] {
             let mut tx = self
                 .main
@@ -1873,7 +1859,7 @@ impl DbPools {
 
             sqlx::query(
                 "SELECT
-                   pg_catalog.set_config('role', 'lifecontext_vault', true),
+                   pg_catalog.set_config('role', 'myctx_vault', true),
                    pg_catalog.set_config('myctx.user_id', $1, true),
                    pg_catalog.set_config('myctx.scopes', '', true),
                    pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
@@ -1881,9 +1867,7 @@ impl DbPools {
             .bind(bad_guc)
             .execute(&mut *tx)
             .await
-            .context(
-                "boot self-check empty-GUC write probe failed switching to lifecontext_vault",
-            )?;
+            .context("boot self-check empty-GUC write probe failed switching to myctx_vault")?;
 
             let insert_res = sqlx::query(
                 "INSERT INTO context.items (space, title, body) VALUES ('__lc_probe_empty_guc', 'probe', 'probe')",
@@ -1904,7 +1888,7 @@ impl DbPools {
             }
         }
 
-        // 3d. READ WRITE probe as `lifecontext_user` with empty/invalid GUC: INSERT into context.circles MUST fail with 42501.
+        // 3d. READ WRITE probe as `myctx_user` with empty/invalid GUC: INSERT into context.circles MUST fail with 42501.
         for bad_guc in ["", "not-a-uuid"] {
             let mut tx = self
                 .main
@@ -1914,7 +1898,7 @@ impl DbPools {
 
             sqlx::query(
                 "SELECT
-                   pg_catalog.set_config('role', 'lifecontext_user', true),
+                   pg_catalog.set_config('role', 'myctx_user', true),
                    pg_catalog.set_config('myctx.user_id', $1, true),
                    pg_catalog.set_config('myctx.scopes', '', true),
                    pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
@@ -1922,9 +1906,7 @@ impl DbPools {
             .bind(bad_guc)
             .execute(&mut *tx)
             .await
-            .context(
-                "boot self-check empty-GUC write probe failed switching to lifecontext_user",
-            )?;
+            .context("boot self-check empty-GUC write probe failed switching to myctx_user")?;
 
             let insert_res =
                 sqlx::query("INSERT INTO context.circles (name) VALUES ('__lc_probe_empty_guc')")
@@ -1994,7 +1976,7 @@ impl DbPools {
         .await
         .context("ingest self-check failed checking USAGE on schema ingest (run `myctx migrate` and `myctx roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1`)")?;
         if !has_ingest {
-            bail!("ingest self-check failed: lifecontext_mcp lacks USAGE on schema ingest");
+            bail!("ingest self-check failed: myctx_mcp lacks USAGE on schema ingest");
         }
 
         let public_has_ingest: bool = sqlx::query_scalar(
@@ -2016,7 +1998,7 @@ impl DbPools {
             .await
             .with_context(|| format!("ingest self-check failed checking privileges on {tbl}"))?;
             if !ok {
-                bail!("ingest self-check failed: lifecontext_mcp lacks rw privileges on {tbl}");
+                bail!("ingest self-check failed: myctx_mcp lacks rw privileges on {tbl}");
             }
         }
 
@@ -2027,9 +2009,7 @@ impl DbPools {
         .await
         .context("ingest self-check failed checking SELECT/INSERT privileges on ingest.audit_log")?;
         if !audit_select_insert {
-            bail!(
-                "ingest self-check failed: lifecontext_mcp lacks SELECT/INSERT on ingest.audit_log"
-            );
+            bail!("ingest self-check failed: myctx_mcp lacks SELECT/INSERT on ingest.audit_log");
         }
 
         let audit_can_update: bool = sqlx::query_scalar(
@@ -2046,7 +2026,7 @@ impl DbPools {
         .context("ingest self-check failed checking DELETE privilege on ingest.audit_log")?;
         if audit_can_update || audit_can_delete {
             bail!(
-                "ingest self-check failed: lifecontext_mcp must have SELECT/INSERT ONLY (no UPDATE/DELETE) on ingest.audit_log"
+                "ingest self-check failed: myctx_mcp must have SELECT/INSERT ONLY (no UPDATE/DELETE) on ingest.audit_log"
             );
         }
 
@@ -2058,7 +2038,7 @@ impl DbPools {
         .context("ingest self-check failed checking SELECT/INSERT/DELETE privileges on ingest.email_triage")?;
         if !triage_privs {
             bail!(
-                "ingest self-check failed: lifecontext_mcp lacks SELECT/INSERT/DELETE on ingest.email_triage"
+                "ingest self-check failed: myctx_mcp lacks SELECT/INSERT/DELETE on ingest.email_triage"
             );
         }
 
@@ -2070,11 +2050,11 @@ impl DbPools {
         .context("ingest self-check failed checking UPDATE privilege on ingest.email_triage")?;
         if triage_can_update {
             bail!(
-                "ingest self-check failed: lifecontext_mcp must have SELECT/INSERT/DELETE ONLY (no UPDATE) on ingest.email_triage"
+                "ingest self-check failed: myctx_mcp must have SELECT/INSERT/DELETE ONLY (no UPDATE) on ingest.email_triage"
             );
         }
 
-        for role_name in ["lifecontext_user", "lifecontext_vault"] {
+        for role_name in ["myctx_user", "myctx_vault"] {
             let role_has_ingest: bool =
                 sqlx::query_scalar("SELECT pg_catalog.has_schema_privilege($1, 'ingest', 'USAGE')")
                     .bind(role_name)
@@ -2221,14 +2201,14 @@ where
         .map_err(AppError::from_sqlx)?;
     let timeout_str = format!("{}ms", ctx.statement_timeout_ms);
     let target_role = if ctx.scopes.needs_vault_role() {
-        "lifecontext_vault"
+        "myctx_vault"
     } else {
-        "lifecontext_user"
+        "myctx_user"
     };
     let scopes_guc = ctx.scopes.to_guc_value();
 
     // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the scope-selected static capability
-    // PG role (`lifecontext_vault` iff scopes intersect vault/console:full, else `lifecontext_user`)
+    // PG role (`myctx_vault` iff scopes intersect vault/console:full, else `myctx_user`)
     // plus transaction-local `myctx.{user_id,scopes,credential_id,actor,reason}` GUCs in 1 RTT.
     match sqlx::query(
         "SELECT

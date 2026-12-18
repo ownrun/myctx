@@ -1774,7 +1774,7 @@ async fn verify_private_link_audit_visibility(
             "Alice must see both audit_log rows for her private item links",
         ),
     ] {
-        let mut tx = begin_role_tx(pool, "lifecontext_vault", uid).await?;
+        let mut tx = begin_role_tx(pool, "myctx_vault", uid).await?;
         let cnt: i64 = sqlx::query_scalar(query)
             .bind(alice_priv_link_uuid)
             .fetch_one(&mut *tx)

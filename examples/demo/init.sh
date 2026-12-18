@@ -9,7 +9,7 @@ CREATE EXTENSION unaccent;
 CREATE EXTENSION vector WITH SCHEMA public;
 ALTER DATABASE context OWNER TO context;
 ALTER ROLE context SET search_path = public;
-ALTER ROLE lifecontext_mcp PASSWORD 'demo-runtime';
+ALTER ROLE myctx_mcp PASSWORD 'demo-runtime';
 SQL
 for migration in migrations/*.up.sql; do
   PGOPTIONS='-c client_min_messages=warning' psql -X -q -v ON_ERROR_STOP=1 -1 -U context -f "$migration"

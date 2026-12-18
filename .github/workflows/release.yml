@@ -242,7 +242,7 @@ jobs:
             -t myctx:smoke \
             .
           docker run --rm myctx:smoke --help >/dev/null
-          docker run --rm myctx:smoke roles-sql | grep -q "lifecontext_mcp"
+          docker run --rm myctx:smoke roles-sql | grep -q "myctx_mcp"
 
       - name: Resolve GHCR tags
         id: docker-meta

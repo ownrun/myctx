@@ -93,7 +93,7 @@ services:
       - "127.0.0.1:8090:8090"
     environment:
       MYCTX_CONFIG: /etc/myctx/config.toml
-      MYCTX_DB_URL: postgresql://lifecontext_mcp:${MYCTX_MCP_PASSWORD:-local-mcp-dev-pass}@postgres:5432/context
+      MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:-local-mcp-dev-pass}@postgres:5432/context
       RUST_LOG: info,myctx=info,myctx_oauth=debug,sqlx=warn
     volumes:
       - myctx_state:/var/lib/myctx

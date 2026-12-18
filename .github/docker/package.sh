@@ -13,4 +13,4 @@ done
 rmdir "$scratch"
 docker load --input dist/myctx-image-linux-amd64.tar.gz
 docker run --pull=never --rm "myctx:$tag" --help > /dev/null
-docker run --pull=never --rm "myctx:$tag" roles-sql | grep "lifecontext_mcp" > /dev/null
+docker run --pull=never --rm "myctx:$tag" roles-sql | grep "myctx_mcp" > /dev/null

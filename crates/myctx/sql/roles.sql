@@ -9,37 +9,37 @@ BEGIN
     CREATE ROLE context LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
-    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'myctx_user') THEN
+    CREATE ROLE myctx_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
-    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'myctx_vault') THEN
+    CREATE ROLE myctx_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
-    CREATE ROLE lifecontext_mcp
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'myctx_mcp') THEN
+    CREATE ROLE myctx_mcp
       LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS CONNECTION LIMIT 20;
   END IF;
 
-  EXECUTE format('GRANT CONNECT ON DATABASE %I TO lifecontext_mcp', current_database());
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO myctx_mcp', current_database());
 END $$;
 
--- Capability inheritance: lifecontext_vault inherits lifecontext_user (cannot SET role downward).
-GRANT lifecontext_user TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
+-- Capability inheritance: myctx_vault inherits myctx_user (cannot SET role downward).
+GRANT myctx_user TO myctx_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
 
 -- Runtime proxy can SET LOCAL ROLE to either capability role, with NOINHERIT.
-GRANT lifecontext_user  TO lifecontext_mcp WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-GRANT lifecontext_vault TO lifecontext_mcp WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+GRANT myctx_user  TO myctx_mcp WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+GRANT myctx_vault TO myctx_mcp WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
 
 -- Public schema hardening
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 -- Session defaults on proxy role (ALTER ROLE SET does not fire on SET LOCAL ROLE)
-ALTER ROLE lifecontext_mcp SET search_path = pg_catalog, context, public;
-ALTER ROLE lifecontext_mcp SET statement_timeout = '10s';
-ALTER ROLE lifecontext_mcp SET lock_timeout = '2s';
-ALTER ROLE lifecontext_mcp SET idle_in_transaction_session_timeout = '30s';
+ALTER ROLE myctx_mcp SET search_path = pg_catalog, context, public;
+ALTER ROLE myctx_mcp SET statement_timeout = '10s';
+ALTER ROLE myctx_mcp SET lock_timeout = '2s';
+ALTER ROLE myctx_mcp SET idle_in_transaction_session_timeout = '30s';
 
 -- Apply object grants immediately if migrations already ran and caller can execute grant_static_roles()
 DO $$

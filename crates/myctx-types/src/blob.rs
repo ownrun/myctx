@@ -42,25 +42,25 @@ pub enum FileStorageKind {
     External,
 }
 
-/// Fixed plaintext chunk size for `LCB2` v2 encrypted records (`2^20` = 1 MiB).
+/// Fixed plaintext chunk size for `LCB2` encrypted records (`2^20` = 1 MiB).
 pub const LCB2_CHUNK_BYTES: u64 = 1_048_576;
 
-/// Per-record AEAD overhead for `LCB2` v2 (`24` B nonce + `16` B Poly1305 tag).
+/// Per-record AEAD overhead for `LCB2` (`24` B nonce + `16` B Poly1305 tag).
 pub const LCB2_RECORD_OVERHEAD_BYTES: u64 = 40;
 
-/// Full encrypted record byte length for `LCB2` v2 (`LCB2_CHUNK_BYTES + LCB2_RECORD_OVERHEAD_BYTES`).
+/// Full encrypted record byte length for `LCB2` (`LCB2_CHUNK_BYTES + LCB2_RECORD_OVERHEAD_BYTES`).
 pub const LCB2_FULL_RECORD_BYTES: u64 = LCB2_CHUNK_BYTES + LCB2_RECORD_OVERHEAD_BYTES;
 
-/// Fixed authenticated EOF footer length for `LCB2` v2 (`160` bytes).
+/// Fixed authenticated EOF footer length for `LCB2` (`160` bytes).
 pub const LCB2_FOOTER_BYTES: u64 = 160;
 
 /// Maximum number of `LCB2` records (`u32::MAX`, `chunk_idx` in `0..num_chunks`).
 pub const LCB2_MAX_CHUNKS: u64 = u32::MAX as u64;
 
-/// Maximum plaintext byte length representable in `LCB2` v2 (`(2^32 - 1) * 1 MiB`).
+/// Maximum plaintext byte length representable in `LCB2` (`(2^32 - 1) * 1 MiB`).
 pub const LCB2_MAX_PLAINTEXT_BYTES: u64 = LCB2_MAX_CHUNKS * LCB2_CHUNK_BYTES;
 
-/// Compute exact total `LCB2` v2 ciphertext object length `L_c` for a plaintext byte length `L_p`.
+/// Compute exact total `LCB2` ciphertext object length `L_c` for a plaintext byte length `L_p`.
 /// Returns `None` if `plaintext_len` exceeds `LCB2_MAX_PLAINTEXT_BYTES` or overflows `u64`.
 pub fn lcb2_ciphertext_len(plaintext_len: u64) -> Option<u64> {
     if plaintext_len == 0 {

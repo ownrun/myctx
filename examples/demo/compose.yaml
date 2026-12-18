@@ -68,7 +68,7 @@ services:
       MYCTX_EMBEDDING_MODEL: all-MiniLM-L6-v2
       MYCTX_EMBEDDING_DIMENSIONS: "384"
       MYCTX_CONFIG: /etc/myctx/demo.toml
-      MYCTX_DB_URL: postgresql://lifecontext_mcp:demo-runtime@postgres/context
+      MYCTX_DB_URL: postgresql://myctx_mcp:demo-runtime@postgres/context
     volumes:
       - ./demo.toml:/etc/myctx/demo.toml:ro
     tmpfs:

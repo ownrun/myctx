@@ -33,17 +33,17 @@ fn make_runtime(store_id: StoreId, gen_id: u32, kek: [u8; 32]) -> Result<StoreKe
 }
 
 #[test]
-fn commitment_deterministic_74_byte_preimage() -> Result<()> {
+fn commitment_matches_domain_separated_preimage() -> Result<()> {
     let store_id = StoreId::parse("01950a1b-0000-7000-8000-000000000001")?;
     let gen_id = 1u32;
     let gen_kek = [0x42u8; 32];
 
     let mut manual_preimage = Vec::new();
-    manual_preimage.extend_from_slice(b"lifecontext-gen-kek-v1");
+    manual_preimage.extend_from_slice(b"myctx-gen-kek-v1");
     manual_preimage.extend_from_slice(store_id.as_bytes());
     manual_preimage.extend_from_slice(&gen_id.to_be_bytes());
     manual_preimage.extend_from_slice(&gen_kek);
-    assert_eq!(manual_preimage.len(), 74);
+    assert_eq!(manual_preimage.len(), 68);
 
     let expected_hex = encode_hex_lower(&Sha256::digest(&manual_preimage));
     let commitment = compute_gen_kek_commitment(store_id, gen_id, &gen_kek);
@@ -186,7 +186,10 @@ fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
     )?;
     assert_eq!(footer.len(), 160);
     assert_eq!(&footer[0..4], b"LCB2");
-    assert_eq!(&footer[4..6], &2u16.to_be_bytes());
+    assert_eq!(&footer[4..6], &3u16.to_be_bytes());
+    let mut rc1_footer = footer;
+    rc1_footer[4..6].copy_from_slice(&2u16.to_be_bytes());
+    assert!(parse_lcb2_footer_header(&rc1_footer).is_err());
     assert_eq!(footer[6], 20);
     assert_eq!(footer[7], 0);
     assert_eq!(&footer[156..160], b"2BCL");

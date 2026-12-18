@@ -221,7 +221,7 @@ max_proxied_chunks_per_part = 16
 ///    including distinct S3 `blob_id`s for identical plaintext and BOTH `uq_vault_files_item_uri`
 ///    preflight failure cases on `--to local`.
 /// 3. S3 `gc-blobs` (active, soft-archived, non-terminal `open` & `object_committed` uploads,
-///    fresh vs expired orphan, `keys/gen-*.age` preservation, `dry_run`, and `lifecontext_mcp`
+///    fresh vs expired orphan, `keys/gen-*.age` preservation, `dry_run`, and `myctx_mcp`
 ///    fail-closed guard).
 /// 4. `s3-qualify`, `verify-blobs --all-stores`, and `recover-blob --store` (zero Postgres, `0600`
 ///    atomic write, no-clobber, override `--identity`).
@@ -1820,7 +1820,7 @@ default_store = "my_gc"
             "GC config must operate with zero age private identities"
         );
 
-        // 3c. Verify running GC as proxy role `lifecontext_mcp` fails closed!
+        // 3c. Verify running GC as proxy role `myctx_mcp` fails closed!
         let proxy_err = run_gc_blobs_with_options(
             &gc_identity_free_cfg,
             &env.proxy_url,
@@ -1834,7 +1834,7 @@ default_store = "my_gc"
         )
         .await
         .err()
-        .context("gc-blobs as lifecontext_mcp MUST fail closed")?;
+        .context("gc-blobs as myctx_mcp MUST fail closed")?;
         assert!(proxy_err.to_string().contains("context"));
 
         // 3d. Verify short grace period without `allow_short_grace = true` fails closed!

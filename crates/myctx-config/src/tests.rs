@@ -15,9 +15,7 @@ use crate::secrets::{load_runtime_secrets_with, resolve_all_store_secrets};
 
 fn minimal_secrets() -> RuntimeSecrets {
     RuntimeSecrets {
-        db_url: SecretString::from(
-            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
-        ),
+        db_url: SecretString::from("postgres://myctx_mcp:pw@127.0.0.1:5432/context".to_string()),
         oidc_client_secrets: HashMap::new(),
         oidc_client_secret_paths: HashMap::new(),
         introspection_client_secret: None,
@@ -250,7 +248,7 @@ client_secret_env = "MYCTX_RAUTHY_SECRET"
             &[],
             &[],
             |k| (k == "MYCTX_DB_URL")
-                .then(|| "postgres://lifecontext_mcp:pw@127.0.0.1/context".to_string()),
+                .then(|| "postgres://myctx_mcp:pw@127.0.0.1/context".to_string()),
             |_| Err(io::Error::new(io::ErrorKind::NotFound, "missing")),
         )
         .is_err()
@@ -262,7 +260,7 @@ client_secret_env = "MYCTX_RAUTHY_SECRET"
         &[],
         &[],
         |k| match k {
-            "MYCTX_DB_URL" => Some("postgres://lifecontext_mcp:pw@127.0.0.1/context".to_string()),
+            "MYCTX_DB_URL" => Some("postgres://myctx_mcp:pw@127.0.0.1/context".to_string()),
             "MYCTX_RAUTHY_SECRET" => Some("super-secret".to_string()),
             _ => None,
         },
@@ -2151,9 +2149,9 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
     let pq = myctx_types::validated::test_pq_age_recipient(91);
     let sid = StoreId::now_v7().to_string();
 
-    // 1. LocalCas with real or dangling symlink `.lifecontext-store`, `keys`, or `blobs`
+    // 1. LocalCas with real or dangling symlink `.myctx-store`, `keys`, or `blobs`
     //    MUST fail closed BEFORE any directory creation or chmod!
-    for sentinel in [".lifecontext-store", "keys", "blobs"] {
+    for sentinel in [".myctx-store", "keys", "blobs"] {
         for dangling in [false, true] {
             let cas_dir = base.join(format!("cas-{sentinel}-{dangling}"));
             fs::create_dir_all(&cas_dir)?;
@@ -2162,7 +2160,7 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
             let entry = cas_dir.join(sentinel);
             if dangling {
                 symlink(base.join("does-not-exist-target"), &entry)?;
-            } else if sentinel == ".lifecontext-store" {
+            } else if sentinel == ".myctx-store" {
                 fs::write(&entry, "{}")?;
             } else {
                 fs::create_dir_all(&entry)?;
@@ -2212,7 +2210,7 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
         "serve must never auto-create LocalEncrypted root"
     );
 
-    // 3. LocalEncrypted missing `.lifecontext-store` fails closed without creating marker
+    // 3. LocalEncrypted missing `.myctx-store` fails closed without creating marker
     let uninit_enc = base.join("uninit-enc-root");
     fs::create_dir_all(&uninit_enc)?;
     fs::set_permissions(&uninit_enc, fs::Permissions::from_mode(0o700))?;
@@ -2230,16 +2228,16 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
         cfg_uninit
             .verify_runtime_prereqs()
             .err()
-            .is_some_and(|e| e.to_string().contains(".lifecontext-store"))
+            .is_some_and(|e| e.to_string().contains(".myctx-store"))
     );
-    assert!(!uninit_enc.join(".lifecontext-store").exists());
+    assert!(!uninit_enc.join(".myctx-store").exists());
 
     // 4. LocalEncrypted containing `sha256` (both real dir and dangling symlink) fails closed
     for dangling in [false, true] {
         let enc_with_sha = base.join(format!("enc-with-sha-{dangling}"));
         fs::create_dir_all(&enc_with_sha)?;
         fs::set_permissions(&enc_with_sha, fs::Permissions::from_mode(0o700))?;
-        let marker = enc_with_sha.join(".lifecontext-store");
+        let marker = enc_with_sha.join(".myctx-store");
         fs::write(&marker, "{}")?;
         fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
         if dangling {
@@ -2270,7 +2268,7 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
     let valid_enc = base.join("valid-enc-root");
     fs::create_dir_all(&valid_enc)?;
     fs::set_permissions(&valid_enc, fs::Permissions::from_mode(0o700))?;
-    let marker = valid_enc.join(".lifecontext-store");
+    let marker = valid_enc.join(".myctx-store");
     fs::write(&marker, "{}")?;
     fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
     let id_file = base.join("local-identities.key");

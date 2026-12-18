@@ -85,9 +85,7 @@ fn test_disabled_id() -> anyhow::Result<UserId> {
 
 fn minimal_secrets() -> RuntimeSecrets {
     RuntimeSecrets {
-        db_url: SecretString::from(
-            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context".to_string(),
-        ),
+        db_url: SecretString::from("postgres://myctx_mcp:pw@127.0.0.1:5432/context".to_string()),
         oidc_client_secrets: HashMap::new(),
         oidc_client_secret_paths: HashMap::new(),
         introspection_client_secret: None,
@@ -100,10 +98,10 @@ fn minimal_secrets() -> RuntimeSecrets {
 }
 
 fn lazy_pools() -> anyhow::Result<DbPools> {
-    let main = PgPoolOptions::new()
-        .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
-    let file = PgPoolOptions::new()
-        .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
+    let main =
+        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+    let file =
+        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
     Ok(DbPools::from_pools(main, file, 10_000, 30_000))
 }
 

@@ -1,8 +1,8 @@
-# Install myctx
+# Install myctx on your own server
 
-For a trial on the same computer as your agent, use the [local demo](../README.md#quick-docker-compose-demo). It needs no DNS. Never publish the demo or store real data in it.
+This guide sets up a persistent instance with Docker Compose on Linux. Start with a fresh deployment directory. For an existing installation, follow the [upgrade guide](operations.md#upgrade).
 
-For remote agents, use Docker Compose on a Linux server. You need a stable HTTPS address and an [OpenID Connect (OIDC) provider that supports MCP](#register-the-oidc-client). Check this before renting a VM. Compose starts myctx and PostgreSQL only.
+**Check sign-in first.** Compose runs myctx and PostgreSQL. You supply a stable HTTPS address and an [OpenID Connect (OIDC) provider that supports MCP](#register-the-oidc-client). Confirm that your provider meets those requirements before renting a VM.
 
 <!-- contents -->
 **Contents** &nbsp; [1. Prepare the host and DNS](#1-prepare-the-host-and-dns) | [2. Register the OIDC client](#2-register-the-oidc-client) | [3. Docker Compose](#3-docker-compose) | [4. Enable HTTPS](#4-enable-https) | [5. First sign-in](#5-first-sign-in) | [6. Linux with systemd](#6-linux-with-systemd) | [7. Optional features](#7-optional-features)
@@ -26,7 +26,14 @@ Choose a hostname and use it everywhere this guide says `ctx.example.com`, inclu
 
 For direct HTTPS, check the addresses with `getent ahosts ctx.example.com`. Allow inbound TCP **443** at the proxy and **80** for HTTP redirects or certificate issuance. [Caddy](https://caddyserver.com/docs/automatic-https) handles certificates automatically. Keep myctx and PostgreSQL private in every setup.
 
-Choose a [release](https://github.com/ykhrustalev/myctx/releases) with `myctx` assets and check out its Git tag, including the `v` prefix. For Compose, install Git, [Docker Engine with Compose](https://docs.docker.com/engine/install/), Python 3 and curl on the server.
+Install Git, [Docker Engine with Compose](https://docs.docker.com/engine/install/), Python 3 and curl on the server. Replace `vX.Y.Z` with the exact [release tag](https://github.com/ykhrustalev/myctx/releases), including any prerelease suffix.
+
+```sh
+git clone --branch vX.Y.Z --depth 1 https://github.com/ykhrustalev/myctx.git
+cd myctx
+```
+
+Continue with `docs/setup.md` from that checkout so the instructions match the image and database roles.
 
 <a name="11-nixos-host"></a>
 <a name="nixos-host"></a>
@@ -44,7 +51,7 @@ Import `./nixos/host.nix` and run `sudo nixos-rebuild switch`. Keep the checkout
 
 ## 2. Register the OIDC client
 
-If you already have a compatible provider, keep its existing issuer URL. If you host your own provider such as Rauthy on the same VM, give it a separate hostname (for example, `my-login.duckdns.org`) and configure HTTPS for it too. The [demo provider](../examples/integrations/rauthy-external-as/README.md) uses public passwords and insecure HTTP settings.
+If you already have a compatible provider, keep its existing issuer URL. If you host your own provider such as Rauthy on the same VM, give it a separate hostname (for example, `my-login.duckdns.org`) and configure HTTPS for it too. Only use accounts and credentials you control.
 
 Register a public client for the web console. Keep the issuer URL and client ID for the next step.
 
@@ -160,7 +167,7 @@ docker compose up -d --wait myctx
 curl -fsS http://127.0.0.1:8090/readyz
 ```
 
-Only the one-off `admin` container mounts `secrets/owner_url`. The service runs as unprivileged `lifecontext_mcp`.
+Only the one-off `admin` container mounts `secrets/owner_url`. The service runs as unprivileged `myctx_mcp`.
 
 <a name="enable-https"></a>
 
@@ -249,7 +256,7 @@ Use the [verified release binary](../SECURITY.md#verify-a-linux-binary) or [buil
 
 ```sh
 sudo useradd --system --user-group --no-create-home context
-sudo useradd --system --user-group --no-create-home lifecontext_mcp
+sudo useradd --system --user-group --no-create-home myctx_mcp
 ```
 
 <a name="prepare-postgresql"></a>
@@ -318,7 +325,7 @@ Then [enable HTTPS](#enable-https) and [sign in](#first-sign-in).
 
 ### 7.1 Embeddings and semantic search
 
-Semantic search needs pgvector, one embedding provider and explicit enrollment. For a working local encoder example, see the [demo](../examples/demo/compose.yaml). The production Compose overlay supplies pgvector only.
+Semantic search needs pgvector, one embedding provider and explicit enrollment. The Compose overlay supplies pgvector only.
 
 In the [configuration](../examples/config/config.toml), uncomment both `[embeddings]` and `mode = "fallback"`. This calls the encoder for queries when keyword search misses. Use `"hybrid"` to combine both kinds of results. Leave the section commented for keyword search alone.
 
@@ -369,7 +376,7 @@ Install pgvector for your PostgreSQL version. From the checkout root, enable it 
 sudo -u postgres psql -d context -v ON_ERROR_STOP=1 < examples/integrations/docker/enable-vector.sql
 ```
 
-On a fresh installation, continue with [database migrations](#prepare-postgresql). When [installing the service](#start-the-service), set the mode in `/etc/myctx/config.toml`, put the selected provider variables in `/etc/myctx/env` and enable `EnvironmentFile` in the unit. Make any token file readable by `lifecontext_mcp`.
+On a fresh installation, continue with [database migrations](#prepare-postgresql). When [installing the service](#start-the-service), set the mode in `/etc/myctx/config.toml`, put the selected provider variables in `/etc/myctx/env` and enable `EnvironmentFile` in the unit. Make any token file readable by `myctx_mcp`.
 
 <a name="enroll-and-verify"></a>
 

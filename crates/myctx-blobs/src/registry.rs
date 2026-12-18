@@ -74,7 +74,7 @@ impl StoreRegistry {
     ///   non-overlap across all configured local stores.
     /// - Opens `LocalFsBlobStore` ONLY if a `LocalCas` store is configured.
     /// - Opens every `LocalEncrypted` store (never auto-initializing; fails closed on missing
-    ///   `.lifecontext-store` or `store_id` mismatch) and every `S3Encrypted` store, eagerly
+    ///   `.myctx-store` or `store_id` mismatch) and every `S3Encrypted` store, eagerly
     ///   decrypting & commitment-verifying every generation in each store's allowlist and
     ///   dropping private `age` identities immediately afterward.
     pub async fn open_from_config(config: &Config) -> Result<Self> {
@@ -411,7 +411,7 @@ impl StoreRegistry {
     /// `LocalEncrypted`) for `/readyz` (RFC 0008 Section 6.3).
     ///
     /// Re-stats every local root to confirm `(st_dev, st_ino)` matches the pinned boot descriptor,
-    /// and verifies `.lifecontext-store` readability + `store_id` on every `LocalEncrypted` store.
+    /// and verifies `.myctx-store` readability + `store_id` on every `LocalEncrypted` store.
     /// Cheap and bounded; never decrypts keys or calls S3.
     pub fn verify_local_stores_health(&self) -> Result<(), BlobError> {
         for (name, managed) in &self.stores {

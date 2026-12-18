@@ -32,7 +32,7 @@ PostgreSQL row-level security (RLS) enforces the [record permissions and client 
 
 1. **Authenticate.** The console uses OpenID Connect; [`crates/myctx-oauth/`](../crates/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user.
 2. **Bind.** [`with_user_tx`](../crates/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, and `actor_app` (OAuth client ID, `web-console`, or `myctx-cli`).
-3. **Enforce.** The pool connects as `lifecontext_mcp`, which has no `USAGE` on the record or vault schemas. `with_user_tx` switches to `lifecontext_user` or `lifecontext_vault`; role and session state reset before reuse. No identity or no scopes means no access.
+3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the record or vault schemas. `with_user_tx` switches to `myctx_user` or `myctx_vault`; role and session state reset before reuse. No identity or no scopes means no access.
 
 Roles: [`crates/myctx/sql/roles.sql`](../crates/myctx/sql/roles.sql). Policies: [`migrations/`](../migrations/).
 

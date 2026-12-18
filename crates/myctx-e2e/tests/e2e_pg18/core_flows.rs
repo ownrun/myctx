@@ -1032,10 +1032,10 @@ async fn run_flow_4_blobs_and_gc(
         .open(&orphan_path)?
         .set_modified(old_time)?;
 
-    // gc-blobs MUST refuse to run as lifecontext_mcp!
+    // gc-blobs MUST refuse to run as myctx_mcp!
     assert!(
         run_gc_blobs(&env.config, &env.proxy_url).await.is_err(),
-        "gc-blobs must refuse lifecontext_mcp"
+        "gc-blobs must refuse myctx_mcp"
     );
 
     // Default 24h GC uses max(mtime, ctime) on Unix (RFC 0008), so a freshly created orphan
@@ -1178,7 +1178,7 @@ async fn seed_flow5_inline_files(
     inline_html_bytes: &[u8],
     inline_svg_bytes: &[u8],
 ) -> Result<(Uuid, Uuid, Uuid, Uuid)> {
-    let mut tx = begin_role_tx(pool, "lifecontext_vault", alice_id).await?;
+    let mut tx = begin_role_tx(pool, "myctx_vault", alice_id).await?;
     let mut ids = Vec::with_capacity(4);
     for (filename, desc, mime, data) in [
         (

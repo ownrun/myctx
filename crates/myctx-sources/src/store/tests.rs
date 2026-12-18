@@ -273,7 +273,7 @@ fn validate_paperless_external_key_and_config_roundtrip() -> anyhow::Result<()> 
 
 #[test]
 fn paperless_triage_migration_sql_defines_both_source_bound_check_patterns() {
-    let sql = include_str!("../../../../migrations/20261218000001_initial.up.sql");
+    let sql = include_str!("../../../../migrations/20261218000002_myctx.up.sql");
     assert!(sql.contains("chk_ingest_sources_kind"));
     assert!(sql.contains("CHECK (kind IN ('imap', 'paperless'))"));
     assert!(sql.contains("chk_ingest_triage_external_key"));

@@ -270,15 +270,15 @@ CREATE FUNCTION context.grant_static_roles() RETURNS void
     SET search_path TO 'pg_catalog', 'context', 'vault', 'mcp', 'ingest'
     AS $$
 BEGIN
-  -- 1. Runtime proxy role: lifecontext_mcp (ZERO USAGE on context and vault!)
-  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
-    REVOKE ALL ON SCHEMA context, vault FROM lifecontext_mcp;
-    REVOKE ALL ON FUNCTION context.assert_upload_publishable(UUID, TEXT) FROM lifecontext_mcp;
+  -- 1. Runtime proxy role: myctx_mcp (ZERO USAGE on context and vault!)
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'myctx_mcp') THEN
+    REVOKE ALL ON SCHEMA context, vault FROM myctx_mcp;
+    REVOKE ALL ON FUNCTION context.assert_upload_publishable(UUID, TEXT) FROM myctx_mcp;
 
-    GRANT USAGE ON SCHEMA mcp, ingest TO lifecontext_mcp;
+    GRANT USAGE ON SCHEMA mcp, ingest TO myctx_mcp;
 
-    REVOKE ALL ON TABLE mcp.users_ro, mcp.user_identities, mcp.user_invites FROM lifecontext_mcp;
-    GRANT SELECT ON mcp.users_ro, mcp.user_identities, mcp.user_invites TO lifecontext_mcp;
+    REVOKE ALL ON TABLE mcp.users_ro, mcp.user_identities, mcp.user_invites FROM myctx_mcp;
+    GRANT SELECT ON mcp.users_ro, mcp.user_identities, mcp.user_invites TO myctx_mcp;
 
     REVOKE ALL ON TABLE
       mcp.web_sessions,
@@ -286,26 +286,26 @@ BEGIN
       mcp.logout_token_jtis,
       mcp.blob_uploads,
       mcp.blob_upload_parts
-    FROM lifecontext_mcp;
+    FROM myctx_mcp;
     GRANT SELECT, INSERT, UPDATE, DELETE ON
       mcp.web_sessions,
       mcp.auth_transactions,
       mcp.logout_token_jtis,
       mcp.blob_uploads,
       mcp.blob_upload_parts
-    TO lifecontext_mcp;
+    TO myctx_mcp;
 
-    REVOKE ALL ON TABLE mcp.auth_audit_log FROM lifecontext_mcp;
-    GRANT SELECT, INSERT ON mcp.auth_audit_log TO lifecontext_mcp;
-    GRANT USAGE, SELECT ON SEQUENCE mcp.auth_audit_log_id_seq TO lifecontext_mcp;
+    REVOKE ALL ON TABLE mcp.auth_audit_log FROM myctx_mcp;
+    GRANT SELECT, INSERT ON mcp.auth_audit_log TO myctx_mcp;
+    GRANT USAGE, SELECT ON SEQUENCE mcp.auth_audit_log_id_seq TO myctx_mcp;
 
-    GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sources, ingest.imap_cursors TO lifecontext_mcp;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sources, ingest.imap_cursors TO myctx_mcp;
 
-    REVOKE ALL ON TABLE ingest.audit_log FROM lifecontext_mcp;
-    GRANT SELECT, INSERT ON ingest.audit_log TO lifecontext_mcp;
+    REVOKE ALL ON TABLE ingest.audit_log FROM myctx_mcp;
+    GRANT SELECT, INSERT ON ingest.audit_log TO myctx_mcp;
 
-    REVOKE ALL ON TABLE ingest.email_triage FROM lifecontext_mcp;
-    GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO lifecontext_mcp;
+    REVOKE ALL ON TABLE ingest.email_triage FROM myctx_mcp;
+    GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_mcp;
 
     GRANT EXECUTE ON FUNCTION
       mcp.touch_identity_login(TEXT, TEXT),
@@ -315,30 +315,30 @@ BEGIN
       mcp.link_oidc_identity(UUID, TEXT, TEXT, TEXT, BOOLEAN),
       mcp.unlink_oidc_identity(UUID, TEXT, TEXT),
       mcp.check_file_published(UUID, TEXT)
-    TO lifecontext_mcp;
+    TO myctx_mcp;
   END IF;
 
-  -- 2. Base user capability role: lifecontext_user (ZERO USAGE on vault, mcp, ingest; ZERO grants on context.users)
-  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
-    REVOKE ALL ON SCHEMA vault, mcp, ingest FROM lifecontext_user;
-    REVOKE ALL ON TABLE context.users FROM lifecontext_user;
-    REVOKE ALL ON TABLE mcp.blob_uploads, mcp.blob_upload_parts FROM lifecontext_user;
-    REVOKE ALL ON FUNCTION mcp.check_file_published(UUID, TEXT) FROM lifecontext_user;
-    REVOKE ALL ON FUNCTION context.vault_parent_item_meta(UUID, BOOLEAN) FROM lifecontext_user;
+  -- 2. Base user capability role: myctx_user (ZERO USAGE on vault, mcp, ingest; ZERO grants on context.users)
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'myctx_user') THEN
+    REVOKE ALL ON SCHEMA vault, mcp, ingest FROM myctx_user;
+    REVOKE ALL ON TABLE context.users FROM myctx_user;
+    REVOKE ALL ON TABLE mcp.blob_uploads, mcp.blob_upload_parts FROM myctx_user;
+    REVOKE ALL ON FUNCTION mcp.check_file_published(UUID, TEXT) FROM myctx_user;
+    REVOKE ALL ON FUNCTION context.vault_parent_item_meta(UUID, BOOLEAN) FROM myctx_user;
 
-    GRANT USAGE ON SCHEMA context TO lifecontext_user;
-    GRANT SELECT, INSERT ON context.item_embeddings TO lifecontext_user;
+    GRANT USAGE ON SCHEMA context TO myctx_user;
+    GRANT SELECT, INSERT ON context.item_embeddings TO myctx_user;
     GRANT EXECUTE ON FUNCTION context.embedding_access(TEXT),
-      context.reserve_embedding_bytes(BIGINT, UUID) TO lifecontext_user;
+      context.reserve_embedding_bytes(BIGINT, UUID) TO myctx_user;
 
-    REVOKE ALL ON TABLE context.items, context.circles, context.audit_log, context.user_directory FROM lifecontext_user;
-    GRANT SELECT, INSERT, UPDATE ON context.items, context.circles TO lifecontext_user;
+    REVOKE ALL ON TABLE context.items, context.circles, context.audit_log, context.user_directory FROM myctx_user;
+    GRANT SELECT, INSERT, UPDATE ON context.items, context.circles TO myctx_user;
     GRANT SELECT, INSERT, UPDATE, DELETE ON
       context.circle_members,
       context.item_members,
       context.item_circles,
       context.item_links
-    TO lifecontext_user;
+    TO myctx_user;
     GRANT SELECT ON
       context.audit_log,
       context.active_items,
@@ -348,7 +348,7 @@ BEGIN
       context.item_versions,
       context.user_directory,
       context.search_settings
-    TO lifecontext_user;
+    TO myctx_user;
 
     GRANT EXECUTE ON FUNCTION
       context.acting_user_id(),
@@ -379,28 +379,28 @@ BEGIN
       context.my_item_added_at(UUID),
       context.item_current_space(UUID),
       context.assert_upload_publishable(UUID, TEXT)
-    TO lifecontext_user;
+    TO myctx_user;
   END IF;
 
-  -- 3. Vault capability role: lifecontext_vault (inherits lifecontext_user + vault.* + vault_parent_item_meta)
-  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
-    REVOKE ALL ON SCHEMA mcp, ingest FROM lifecontext_vault;
-    REVOKE ALL ON TABLE context.users FROM lifecontext_vault;
-    REVOKE ALL ON TABLE mcp.blob_uploads, mcp.blob_upload_parts FROM lifecontext_vault;
-    REVOKE ALL ON FUNCTION mcp.check_file_published(UUID, TEXT) FROM lifecontext_vault;
+  -- 3. Vault capability role: myctx_vault (inherits myctx_user + vault.* + vault_parent_item_meta)
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'myctx_vault') THEN
+    REVOKE ALL ON SCHEMA mcp, ingest FROM myctx_vault;
+    REVOKE ALL ON TABLE context.users FROM myctx_vault;
+    REVOKE ALL ON TABLE mcp.blob_uploads, mcp.blob_upload_parts FROM myctx_vault;
+    REVOKE ALL ON FUNCTION mcp.check_file_published(UUID, TEXT) FROM myctx_vault;
 
-    GRANT USAGE ON SCHEMA vault TO lifecontext_vault;
-    GRANT SELECT, INSERT ON vault.file_pages TO lifecontext_vault;
-    GRANT EXECUTE ON FUNCTION context.upload_budget(BOOLEAN, UUID) TO lifecontext_vault;
+    GRANT USAGE ON SCHEMA vault TO myctx_vault;
+    GRANT SELECT, INSERT ON vault.file_pages TO myctx_vault;
+    GRANT EXECUTE ON FUNCTION context.upload_budget(BOOLEAN, UUID) TO myctx_vault;
 
-    REVOKE ALL ON TABLE vault.secrets, vault.files, vault.secret_versions FROM lifecontext_vault;
-    GRANT SELECT, INSERT, UPDATE ON vault.secrets, vault.files TO lifecontext_vault;
-    GRANT SELECT ON vault.active_files, vault.secret_versions TO lifecontext_vault;
+    REVOKE ALL ON TABLE vault.secrets, vault.files, vault.secret_versions FROM myctx_vault;
+    GRANT SELECT, INSERT, UPDATE ON vault.secrets, vault.files TO myctx_vault;
+    GRANT SELECT ON vault.active_files, vault.secret_versions TO myctx_vault;
     GRANT EXECUTE ON FUNCTION
       vault.log_secret_read(UUID, INTEGER, TEXT, TEXT[]),
       context.vault_parent_item_meta(UUID, BOOLEAN),
       context.assert_upload_publishable(UUID, TEXT)
-    TO lifecontext_vault;
+    TO myctx_vault;
   END IF;
 END;
 $$;
@@ -1061,7 +1061,7 @@ BEGIN
   IF v_actor IS NULL THEN
     IF v_pg_role IN ('postgres', 'context') THEN
       v_actor := v_pg_role;
-    ELSIF v_pg_role = 'lifecontext_mcp' AND v_user_id IS NULL THEN
+    ELSIF v_pg_role = 'myctx_mcp' AND v_user_id IS NULL THEN
       v_actor := COALESCE(v_app, 'system');
     ELSIF v_user_id IS NOT NULL THEN
       RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
@@ -1310,7 +1310,7 @@ BEGIN
       v_actor := NEW.username;
     ELSIF v_pg_role IN ('postgres', 'context') THEN
       v_actor := v_pg_role;
-    ELSIF v_pg_role = 'lifecontext_mcp' AND v_user_id IS NULL THEN
+    ELSIF v_pg_role = 'myctx_mcp' AND v_user_id IS NULL THEN
       v_actor := COALESCE(v_app, 'system');
     ELSIF v_user_id IS NOT NULL THEN
       RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
@@ -1507,7 +1507,7 @@ BEGIN
   IF v_actor IS NULL THEN
     IF v_pg_role IN ('postgres', 'context') THEN
       v_actor := v_pg_role;
-    ELSIF v_pg_role = 'lifecontext_mcp' AND v_caller_id IS NULL THEN
+    ELSIF v_pg_role = 'myctx_mcp' AND v_caller_id IS NULL THEN
       v_actor := COALESCE(
         NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''),
         'system'
@@ -1544,7 +1544,7 @@ BEGIN
         USING ERRCODE = '23514', DETAIL = 'member_not_found';
     END IF;
 
-    IF v_pg_role IN ('postgres', 'context', 'lifecontext_mcp')
+    IF v_pg_role IN ('postgres', 'context', 'myctx_mcp')
        AND v_caller_id IS NULL
        AND NULLIF(btrim(COALESCE(NEW.invited_by, '')), '') IS NOT NULL THEN
       NEW.invited_by := lower(btrim(NEW.invited_by));
@@ -2852,8 +2852,8 @@ BEGIN
         OR v_base LIKE 'space_%'
         OR v_base LIKE 'pg_%'
         OR v_base IN (
-          'postgres', 'context', 'lifecontext_app', 'lifecontext_mcp',
-          'lifecontext_user', 'lifecontext_vault', 'public'
+          'postgres', 'context', 'myctx_app', 'myctx_mcp',
+          'myctx_user', 'myctx_vault', 'public'
         ) THEN
     v_base := 'u_' || v_base;
   END IF;
@@ -3500,7 +3500,7 @@ CREATE TABLE context.circles (
     archived_at timestamp with time zone,
     acl_ready boolean DEFAULT false NOT NULL,
     CONSTRAINT circles_description_check CHECK ((char_length(description) <= 500)),
-    CONSTRAINT circles_name_check CHECK (((name ~ '^[a-z][a-z0-9_-]*$'::text) AND (char_length(name) <= 63) AND (name !~~ 'space_%'::text) AND (name !~~ 'pg_%'::text) AND (name <> ALL (ARRAY['postgres'::text, 'context'::text, 'lifecontext_app'::text, 'lifecontext_mcp'::text, 'lifecontext_user'::text, 'lifecontext_vault'::text, 'public'::text]))))
+    CONSTRAINT circles_name_check CHECK (((name ~ '^[a-z][a-z0-9_-]*$'::text) AND (char_length(name) <= 63) AND (name !~~ 'space_%'::text) AND (name !~~ 'pg_%'::text) AND (name <> ALL (ARRAY['postgres'::text, 'context'::text, 'myctx_app'::text, 'myctx_mcp'::text, 'myctx_user'::text, 'myctx_vault'::text, 'public'::text]))))
 );
 
 CREATE TABLE context.embedding_circles (
@@ -3663,7 +3663,7 @@ CREATE TABLE context.users (
     merged_into_user_id uuid,
     CONSTRAINT chk_context_users_no_self_merge CHECK (((merged_into_user_id IS NULL) OR (merged_into_user_id <> id))),
     CONSTRAINT users_display_name_check CHECK ((char_length(display_name) <= 120)),
-    CONSTRAINT users_username_check CHECK (((username ~ '^[a-z][a-z0-9_]*$'::text) AND (char_length(username) <= 63) AND (username !~~ 'space_%'::text) AND (username !~~ 'pg_%'::text) AND (username <> ALL (ARRAY['postgres'::text, 'context'::text, 'lifecontext_app'::text, 'lifecontext_mcp'::text, 'lifecontext_user'::text, 'lifecontext_vault'::text, 'public'::text]))))
+    CONSTRAINT users_username_check CHECK (((username ~ '^[a-z][a-z0-9_]*$'::text) AND (char_length(username) <= 63) AND (username !~~ 'space_%'::text) AND (username !~~ 'pg_%'::text) AND (username <> ALL (ARRAY['postgres'::text, 'context'::text, 'myctx_app'::text, 'myctx_mcp'::text, 'myctx_user'::text, 'myctx_vault'::text, 'public'::text]))))
 );
 
 COMMENT ON TABLE context.users IS 'SQL-managed user accounts with immutable UUIDv7 id, renameable unique username, enabled flag, tokens_valid_after cutoff, and optional merged_into_user_id tombstone. Runtime proxy reads solely via mcp.users_ro; account lifecycle operations run offline via CLI.';
@@ -3696,7 +3696,7 @@ CREATE TABLE ingest.audit_log (
     CONSTRAINT chk_ingest_audit_log_non_empty CHECK (((length(btrim(action)) > 0) AND (length(btrim(actor)) > 0)))
 );
 
-COMMENT ON TABLE ingest.audit_log IS 'Append-only audit log for /sources authentication, source mutations, and sync runs with non-secret key/session attribution. Granted SELECT, INSERT only to lifecontext_mcp; never logs passwords, cookies, or ciphertext.';
+COMMENT ON TABLE ingest.audit_log IS 'Append-only audit log for /sources authentication, source mutations, and sync runs with non-secret key/session attribution. Granted SELECT, INSERT only to myctx_mcp; never logs passwords, cookies, or ciphertext.';
 
 ALTER TABLE ingest.audit_log ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
     SEQUENCE NAME ingest.audit_log_id_seq
@@ -3717,7 +3717,7 @@ CREATE TABLE ingest.email_triage (
     CONSTRAINT email_triage_status_check CHECK ((status = 'dismissed'::text))
 );
 
-COMMENT ON TABLE ingest.email_triage IS 'Per-user hash-only triage state (dismissed/skipped feed items). Stores only source-bound email:<source32>:<hash24> or paperless:<source32>:<doc_id> keys (zero subject, sender, title, or body). Granted SELECT, INSERT, DELETE only to lifecontext_mcp.';
+COMMENT ON TABLE ingest.email_triage IS 'Per-user hash-only triage state (dismissed/skipped feed items). Stores only source-bound email:<source32>:<hash24> or paperless:<source32>:<doc_id> keys (zero subject, sender, title, or body). Granted SELECT, INSERT, DELETE only to myctx_mcp.';
 
 CREATE TABLE ingest.imap_cursors (
     source_id uuid NOT NULL,
@@ -3764,7 +3764,7 @@ CREATE TABLE ingest.sources (
     CONSTRAINT sources_name_check CHECK (((btrim(name) <> ''::text) AND (char_length(name) <= 120)))
 );
 
-COMMENT ON TABLE ingest.sources IS 'Per-user connected ingestion sources (IMAP, Paperless) with AES-256-GCM encrypted credentials. Keyed by owner_user_id -> context.users(id); aad_owner stores immutable AAD owner string (legacy slug or owner_user_id::text) so ciphertexts survive username renames with zero re-encryption. Accessed solely by lifecontext_mcp.';
+COMMENT ON TABLE ingest.sources IS 'Per-user connected ingestion sources (IMAP, Paperless) with AES-256-GCM encrypted credentials. Keyed by owner_user_id -> context.users(id); aad_owner stores immutable AAD owner string (legacy slug or owner_user_id::text) so ciphertexts survive username renames with zero re-encryption. Accessed solely by myctx_mcp.';
 
 CREATE TABLE mcp.auth_audit_log (
     id bigint NOT NULL,
@@ -3781,7 +3781,7 @@ CREATE TABLE mcp.auth_audit_log (
     CONSTRAINT auth_audit_log_provider_id_check CHECK (((provider_id IS NULL) OR (char_length(provider_id) <= 64)))
 );
 
-COMMENT ON TABLE mcp.auth_audit_log IS 'Append-only always-on security lifecycle audit log (independent of [sources].enabled). lifecontext_mcp holds SELECT and INSERT only.';
+COMMENT ON TABLE mcp.auth_audit_log IS 'Append-only always-on security lifecycle audit log (independent of [sources].enabled). myctx_mcp holds SELECT and INSERT only.';
 
 CREATE SEQUENCE mcp.auth_audit_log_id_seq
     START WITH 1
@@ -3816,7 +3816,7 @@ CREATE TABLE mcp.auth_transactions (
     CONSTRAINT auth_transactions_tx_hash_check CHECK ((octet_length(tx_hash) = 32))
 );
 
-COMMENT ON TABLE mcp.auth_transactions IS 'Durable single-use OIDC PKCE / invite / identity-link / fresh-reauth transactions bound to browser cookies. Accessed solely by lifecontext_mcp.';
+COMMENT ON TABLE mcp.auth_transactions IS 'Durable single-use OIDC PKCE / invite / identity-link / fresh-reauth transactions bound to browser cookies. Accessed solely by myctx_mcp.';
 
 CREATE TABLE mcp.blob_upload_parts (
     upload_id uuid NOT NULL,
@@ -3915,7 +3915,7 @@ CREATE TABLE mcp.logout_token_jtis (
     CONSTRAINT logout_token_jtis_jti_check CHECK ((btrim(jti) <> ''::text))
 );
 
-COMMENT ON TABLE mcp.logout_token_jtis IS 'Replay-defense cache for OIDC Back-Channel Logout token JTIs. Accessed solely by lifecontext_mcp.';
+COMMENT ON TABLE mcp.logout_token_jtis IS 'Replay-defense cache for OIDC Back-Channel Logout token JTIs. Accessed solely by myctx_mcp.';
 
 CREATE TABLE mcp.user_identities (
     issuer text NOT NULL,
@@ -3931,7 +3931,7 @@ CREATE TABLE mcp.user_identities (
     CONSTRAINT user_identities_subject_check CHECK (((btrim(subject) <> ''::text) AND (subject = btrim(subject))))
 );
 
-COMMENT ON TABLE mcp.user_identities IS 'External OIDC (issuer, subject) -> context.users(id) bindings. lifecontext_mcp holds SELECT ONLY; mutations pass through SECURITY DEFINER RPCs.';
+COMMENT ON TABLE mcp.user_identities IS 'External OIDC (issuer, subject) -> context.users(id) bindings. myctx_mcp holds SELECT ONLY; mutations pass through SECURITY DEFINER RPCs.';
 
 CREATE TABLE mcp.user_invites (
     token_hash bytea NOT NULL,
@@ -3951,7 +3951,7 @@ CREATE TABLE mcp.user_invites (
     CONSTRAINT user_invites_token_hash_check CHECK ((octet_length(token_hash) = 32))
 );
 
-COMMENT ON TABLE mcp.user_invites IS 'Single-use SHA-256 hashed onboarding invites for binding external OIDC identities to context.users(id). lifecontext_mcp holds SELECT ONLY; creation/revocation/redemption pass through SECURITY DEFINER RPCs.';
+COMMENT ON TABLE mcp.user_invites IS 'Single-use SHA-256 hashed onboarding invites for binding external OIDC identities to context.users(id). myctx_mcp holds SELECT ONLY; creation/revocation/redemption pass through SECURITY DEFINER RPCs.';
 
 CREATE VIEW mcp.users_ro WITH (security_invoker='false') AS
  SELECT id AS user_id,
@@ -3964,7 +3964,7 @@ CREATE VIEW mcp.users_ro WITH (security_invoker='false') AS
     updated_at
    FROM context.users;
 
-COMMENT ON VIEW mcp.users_ro IS 'Read-only view owned by context (security_invoker = false) exposing user_id and auth metadata to lifecontext_mcp with ZERO USAGE on schema context.';
+COMMENT ON VIEW mcp.users_ro IS 'Read-only view owned by context (security_invoker = false) exposing user_id and auth metadata to myctx_mcp with ZERO USAGE on schema context.';
 
 CREATE TABLE mcp.web_sessions (
     id uuid DEFAULT uuidv7() NOT NULL,
@@ -3990,7 +3990,7 @@ CREATE TABLE mcp.web_sessions (
     CONSTRAINT web_sessions_user_agent_check CHECK ((char_length(user_agent) <= 256))
 );
 
-COMMENT ON TABLE mcp.web_sessions IS 'Durable sliding Console BFF sessions keyed by SHA-256 hashed opaque session tokens. Accessed solely by lifecontext_mcp.';
+COMMENT ON TABLE mcp.web_sessions IS 'Durable sliding Console BFF sessions keyed by SHA-256 hashed opaque session tokens. Accessed solely by myctx_mcp.';
 
 CREATE TABLE vault.files (
     id uuid DEFAULT uuidv7() NOT NULL,

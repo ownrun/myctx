@@ -30,7 +30,7 @@ use crate::secrets::S3Credentials;
 pub const DEFAULT_LOCAL_STORE_NAME: &str = "local";
 
 /// Immutable JSON marker file written inside every initialized `LocalEncrypted` store root (RFC 0008 Section 3.3).
-pub const LOCAL_STORE_MARKER_FILE: &str = ".lifecontext-store";
+pub const LOCAL_STORE_MARKER_FILE: &str = ".myctx-store";
 
 /// Maximum number of `age` public recipients permitted on a single encrypted store (RFC 0006 Section 2.1).
 pub const MAX_STORE_RECIPIENTS: usize = 16;

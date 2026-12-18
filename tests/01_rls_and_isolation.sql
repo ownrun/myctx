@@ -21,7 +21,7 @@ DECLARE
   v_blocked    BOOLEAN;
 BEGIN
   -- 0. Alice (vault-enabled session) creates two SQL-managed circles (ZERO superuser DDL!): t_family and t_parents
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
@@ -76,7 +76,7 @@ BEGIN
 
   -- 2. Bob (vault-enabled) sees t_family + t_parents + family vault, NOT t_alice (items, vault, audit, search)
   RESET ROLE;
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
 
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_alice_id;
@@ -139,9 +139,9 @@ BEGIN
     RAISE EXCEPTION 'FAIL: alice saw bob personal item or its audit history';
   END IF;
 
-  -- 3. Kid without vault role/scopes (lifecontext_user + context:read,context:write) sees t_family + personal t_kid_novault ONLY
+  -- 3. Kid without vault role/scopes (myctx_user + context:read,context:write) sees t_family + personal t_kid_novault ONLY
   RESET ROLE;
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_kid_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 

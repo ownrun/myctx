@@ -127,7 +127,7 @@ enum KeysAction {
         /// Allow minting a fresh store_id on S3 even when config.toml already configures store_id or generations (local stores never overwrite existing init artifacts)
         #[arg(long, conflicts_with = "recover_existing")]
         force: bool,
-        /// Recover an interrupted local encrypted store init (`keys/gen-1.age` exists without `.lifecontext-store`) and print TOML snippet
+        /// Recover an interrupted local encrypted store init (`keys/gen-1.age` exists without `.myctx-store`) and print TOML snippet
         #[arg(long, requires = "identity", conflicts_with = "force")]
         recover_existing: bool,
     },
@@ -944,12 +944,12 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 let outcome = run_keys_init_recover_existing(&bundle, id_path).await?;
                 if outcome.marker_created {
                     eprintln!(
-                        "Recovered interrupted init for store {:?}: committed missing .lifecontext-store (store_id={}).",
+                        "Recovered interrupted init for store {:?}: committed missing .myctx-store (store_id={}).",
                         outcome.store_name, outcome.store_id
                     );
                 } else {
                     eprintln!(
-                        "Verified existing store {:?}: .lifecontext-store matches keys/gen-1.age (store_id={}, initial_store_name={:?}).",
+                        "Verified existing store {:?}: .myctx-store matches keys/gen-1.age (store_id={}, initial_store_name={:?}).",
                         outcome.store_name, outcome.store_id, outcome.initial_store_name
                     );
                 }

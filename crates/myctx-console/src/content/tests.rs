@@ -1876,7 +1876,7 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
 
     let unreachable_pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(200))
-        .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:1/context")?;
+        .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
     let failing_pools =
         DbPools::from_pools(unreachable_pool.clone(), unreachable_pool, 5_000, 30_000);
     let write_ctx = TxContext::read_write(

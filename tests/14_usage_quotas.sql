@@ -17,7 +17,7 @@ BEGIN
     "per_user":{"documents":1,"content_bytes":6,"file_bytes":3,"embedding_bytes":8},
     "users":{"quota_alice":{"content_bytes":7,"file_bytes":4}}
   }',true);
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   BEGIN
     PERFORM 1 FROM context.quota_usage;
     RAISE EXCEPTION 'Runtime can read other users counters';
@@ -45,7 +45,7 @@ BEGIN
      OR EXISTS (SELECT FROM context.quota_usage WHERE user_id = alice) THEN
     RAISE EXCEPTION 'Partial import survived quota failure';
   END IF;
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   INSERT INTO context.items(space,title,body) VALUES ('quota_alice','a','滤芯') RETURNING id INTO doc;
   BEGIN
     UPDATE context.items SET body = body || '!' WHERE id = doc;
@@ -126,7 +126,7 @@ BEGIN
   UPDATE context.quota_usage SET period_start=period_start-interval '1 day'
     WHERE resource='embedding_bytes';
   PERFORM set_config('myctx.quotas','{"period":"day","server":{"embedding_bytes":1}}',true);
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM context.reserve_embedding_bytes(1,NULL);
   RESET ROLE;
   IF (SELECT used FROM context.quota_usage WHERE user_id=bob AND resource='embedding_bytes') <> 1 THEN
@@ -148,7 +148,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   PERFORM set_config('myctx.user_id',creator::text,true);
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   INSERT INTO context.circles(name,description) VALUES ('quota_shared','Quota checks');
   INSERT INTO context.circle_members(circle,user_id,role) VALUES ('quota_shared',uploader,'write');
   INSERT INTO context.items(space,title) VALUES ('quota_shared','abc') RETURNING id INTO doc;
@@ -159,7 +159,7 @@ BEGIN
   PERFORM set_config('myctx.quotas','{
     "users":{"quota_renamed":{"content_bytes":3,"embedding_bytes":0},"quota_writer":{"file_bytes":0}}
   }',true);
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   IF (SELECT content_bytes FROM context.upload_budget(false, doc)) IS DISTINCT FROM 3 THEN
     RAISE EXCEPTION 'Preflight failed to use creator allowance plus previous size';
   END IF;
@@ -185,7 +185,7 @@ BEGIN;
 INSERT INTO context.users(username, display_name) VALUES ('quota_first','Original');
 SELECT set_config('myctx.user_id', context.resolve_user_id('quota_first')::text, true),
        set_config('myctx.scopes','console:full',true);
-SET LOCAL ROLE lifecontext_vault;
+SET LOCAL ROLE myctx_vault;
 INSERT INTO context.items(space,title,body) VALUES('quota_first','A','abc') RETURNING id AS quota_doc \gset
 INSERT INTO vault.files(item_id,filename,mime_type,data) VALUES(:'quota_doc','file.txt','text/plain','hello');
 RESET ROLE;

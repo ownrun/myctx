@@ -21,7 +21,7 @@ fn temp_dir(label: &str) -> TestTempDir {
 #[test]
 fn single_component_validation_rejects_traversal_and_separators() {
     assert!(validate_single_component("gen-1.age").is_ok());
-    assert!(validate_single_component(".lifecontext-store").is_ok());
+    assert!(validate_single_component(".myctx-store").is_ok());
     assert!(validate_single_component("").is_err());
     assert!(validate_single_component(".").is_err());
     assert!(validate_single_component("..").is_err());

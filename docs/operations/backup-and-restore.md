@@ -107,7 +107,7 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
    ```
 
 3. Restore local stores, `/etc/myctx/config.toml`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` and `.maintenance.lock` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`.
-4. Complete the [offline checks](#post-restore-checks). Run `myctx check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `lifecontext_mcp`. After they pass, start `myctx.service` and [test access](#test-access).
+4. Complete the [offline checks](#post-restore-checks). Run `myctx check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>
 <a name="post-restore-checks"></a>

@@ -1,6 +1,6 @@
 # Connect an AI assistant to myctx
 
-Running the [local demo](../examples/integrations/rauthy-external-as/README.md#connect-a-client)? Use its address and test accounts. For your own server, replace `ctx.example.com` below with its hostname. Open any invitation first.
+Replace `ctx.example.com` with the hostname of your myctx server. Open any invitation first.
 
 <a name="1-server-url"></a>
 <a name="find-your-server-url"></a>
@@ -20,7 +20,7 @@ If you can't add the server here, walk me through it.
 <details>
 <summary>Manual setup for a web app or CLI</summary>
 
-For the local demo, substitute `http://localhost:8090/mcp`. Hosted apps must be able to reach the server from their own network.
+Hosted apps must be able to reach the server from their own network.
 
 <a name="21-web-app"></a>
 <a name="web-app"></a>
@@ -77,7 +77,7 @@ Confirm that `orient` shows your account. It can return titles and tags. Check `
 
   > Search myctx for the note titled "home-policy.pdf". Show the title and space without opening the attachment.
 
-- **Read and write.** The [demo](../examples/integrations/rauthy-external-as/myctx.toml) also requests `context:write`. Try [saving a note and finding it in another chat](using.md#save-a-note).
+- **Read and write.** With `context:write`, try [saving a note and finding it in another chat](using.md#save-a-note).
 - **Sharing.** To [share a record](sharing.md#share-one-note), the owner also needs `sharing:write`. A recipient can read the note with `context:read`.
 
 <a name="6-permissions"></a>
@@ -89,7 +89,7 @@ Confirm that `orient` shows your account. It can return titles and tags. Check `
 
 Grant [vault access](sharing.md#vault-access-and-attachments) only to trusted clients. `vault:read` allows attachment searches and downloads. Uploading also requires `vault:write`. Treat a download link like a copy of the file. Anyone holding it can use it until it expires.
 
-The demo and server template disable secret tools. Enabling them requires a server configuration change as well as the appropriate vault permissions.
+The server template disables secret tools. Enabling them requires a server configuration change as well as the appropriate vault permissions.
 
 <a name="studio-vault"></a>
 

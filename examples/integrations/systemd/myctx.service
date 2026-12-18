@@ -5,9 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Runs as `lifecontext_mcp` for passwordless Unix-socket `peer` auth.
-User=lifecontext_mcp
-Group=lifecontext_mcp
+# Runs as `myctx_mcp` for passwordless Unix-socket `peer` auth.
+User=myctx_mcp
+Group=myctx_mcp
 StateDirectory=myctx
 StateDirectoryMode=0700
 ConfigurationDirectory=myctx

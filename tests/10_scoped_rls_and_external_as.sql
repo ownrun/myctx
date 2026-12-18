@@ -35,7 +35,7 @@ BEGIN
   -- ==========================================================================
   -- 1. Seed Fixtures Under console:full
   -- ==========================================================================
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'suite-08', true);
@@ -147,7 +147,7 @@ BEGIN
   -- ==========================================================================
   -- 3. Complete 10-Table AS RESTRICTIVE Enforcement Matrix
   -- ==========================================================================
-  -- 3a. Empty scopes on lifecontext_vault -> ZERO rows across ALL 10 RLS tables + user_directory!
+  -- 3a. Empty scopes on myctx_vault -> ZERO rows across ALL 10 RLS tables + user_directory!
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
   SELECT count(*) INTO v_cnt FROM context.items;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.items', v_cnt; END IF;
@@ -179,7 +179,7 @@ BEGIN
 
   -- 3b. context:read ONLY -> read context tables + context audit_log; ZERO writes; ZERO vault or users audit_log
   RESET ROLE;
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read', true);
 
@@ -292,12 +292,12 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: sharing:write inserted context.items without context:write'; END IF;
 
-  -- 3e. vault:read ONLY on lifecontext_vault (NO context:read!) ->
+  -- 3e. vault:read ONLY on myctx_vault (NO context:read!) ->
   --     CAN read vault.secrets, vault.files, vault.secret_versions, vault.active_files, vault.log_secret_read, vault audit rows;
   --     ZERO visibility on context.items, context.circles, context.user_directory, item_current_space, whoami.allowed_spaces;
   --     ZERO writes on vault.*!
   RESET ROLE;
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read', true);
 
@@ -353,7 +353,7 @@ BEGIN
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: bare vault:write updated vault.secrets without vault:read'; END IF;
 
-  -- 3f. vault:read,vault:write on lifecontext_vault -> CAN write vault.*, STILL sees 0 context.items!
+  -- 3f. vault:read,vault:write on myctx_vault -> CAN write vault.*, STILL sees 0 context.items!
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read,vault:write', true);
   UPDATE vault.secrets SET data = '{"api_key":"rotated-v2"}'::jsonb WHERE item_id = v_priv_secret_id;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
@@ -365,9 +365,9 @@ BEGIN
   -- 4. Cross-Schema Scoped Bridges (`item_has_secret`, `vault_parent_item_meta`)
   --    & `trg_guard_vault_space_move`
   -- ==========================================================================
-  -- 4a. context.item_has_secret under lifecontext_user + context:read
+  -- 4a. context.item_has_secret under myctx_user + context:read
   RESET ROLE;
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read', true);
 
@@ -381,19 +381,19 @@ BEGIN
     RAISE EXCEPTION 'FAIL: item_has_secret leaked existence of inaccessible Bob secret!';
   END IF;
 
-  -- lifecontext_user has ZERO EXECUTE on context.vault_parent_item_meta!
+  -- myctx_user has ZERO EXECUTE on context.vault_parent_item_meta!
   v_blocked := FALSE;
   BEGIN
     PERFORM * FROM context.vault_parent_item_meta(v_priv_secret_id, FALSE);
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_user executed context.vault_parent_item_meta';
+    RAISE EXCEPTION 'FAIL: myctx_user executed context.vault_parent_item_meta';
   END IF;
 
-  -- 4b. context.vault_parent_item_meta under lifecontext_vault + vault:read (no context:read!)
+  -- 4b. context.vault_parent_item_meta under myctx_vault + vault:read (no context:read!)
   RESET ROLE;
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read', true);
 
@@ -450,7 +450,7 @@ BEGIN
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
-  SET LOCAL SESSION AUTHORIZATION lifecontext_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
 
   -- Link primary identity for Alice and Bob
   PERFORM mcp.link_oidc_identity(v_alice_uid, 'https://idp1.example.com', 'alice-1', 'alice@example.com', TRUE);

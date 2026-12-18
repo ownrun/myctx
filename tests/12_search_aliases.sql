@@ -15,7 +15,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.user_id', alice::TEXT, TRUE);
   PERFORM set_config('myctx.scopes', 'context:read,context:write', TRUE);
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO context.items (space, title, body, tags)
   VALUES ('alias_alice', 'Dental plan', 'Orthodontic treatment', ARRAY['benefits'])
   RETURNING id INTO doc;
@@ -43,7 +43,7 @@ BEGIN
   RESET ROLE;
   PERFORM set_config('myctx.user_id', alice::TEXT, TRUE);
   PERFORM context.search_set_languages(ARRAY['english','russian']::REGCONFIG[]);
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   UPDATE context.items SET ends_on = now() WHERE id = doc;
   IF NOT EXISTS (SELECT 1 FROM context.search('брекеты') WHERE id = doc)
      OR NOT EXISTS (SELECT 1 FROM context.my_search_expansions('брекетты') WHERE word = 'брекеты')

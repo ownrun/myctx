@@ -135,7 +135,7 @@ impl KeysInitOutcome {
 /// Initialize generation 1 of any encrypted store (`LocalEncrypted` or `S3Encrypted`) in bootstrap mode:
 /// - Refuses to run when `[files.stores.<name>.encryption]` already pins `store_id` or `generations`
 ///   unless `force == true`.
-/// - For `LocalEncrypted`, NEVER overwrites an existing `.lifecontext-store` or `keys/gen-1.age`
+/// - For `LocalEncrypted`, NEVER overwrites an existing `.myctx-store` or `keys/gen-1.age`
 ///   (even with `force == true`) and fails closed if `sha256` exists (RFC 0008 Section 5.5).
 /// - Mints a fresh immutable `StoreId` (UUIDv7) and random 32-byte `gen_kek`.
 /// - Encrypts `GenKekEnvelope` strictly to configured PQ recipients (`recipient_policy = "pq-required"`).
@@ -274,7 +274,7 @@ impl KeysRecoverExistingOutcome {
 }
 
 /// Recover an interrupted local encrypted store initialization (`keys/gen-1.age` exists without
-/// `.lifecontext-store`, or both exist and the operator lost the printed TOML snippet).
+/// `.myctx-store`, or both exist and the operator lost the printed TOML snippet).
 ///
 /// Reconstructed commitments are strictly trust-on-first-use operator output and never modify
 /// `config.toml` automatically (RFC 0008 Section 5.5).
@@ -946,7 +946,7 @@ pub async fn run_keys_drain_uploads(
             .context("failed starting drain-uploads transaction")?;
         sqlx::query(
             "SELECT pg_advisory_xact_lock(
-               hashtextextended('lifecontext:blob_upload:' || $1::text, 0)
+               hashtextextended('myctx:blob_upload:' || $1::text, 0)
              )",
         )
         .bind(file_id.to_string())

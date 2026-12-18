@@ -245,9 +245,9 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
 /// Validates:
 /// - `config_path` exists as a non-symlink regular file and parses cleanly under `[files]` rules.
 /// - Every configured `LocalCas` store has an existing non-symlink root, `sha256/` directory,
-///   and ZERO encrypted store artifacts (`.lifecontext-store`, `keys`, `blobs`).
+///   and ZERO encrypted store artifacts (`.myctx-store`, `keys`, `blobs`).
 /// - Every configured `LocalEncrypted` store has an existing non-symlink root, ZERO `sha256`
-///   artifact, valid `.lifecontext-store` matching `store_id`, existing `keys/` and `blobs/`
+///   artifact, valid `.myctx-store` matching `store_id`, existing `keys/` and `blobs/`
 ///   directories, and EVERY pinned `keys/gen-<N>.age` regular file present and size-bounded.
 /// - Every `MYCTX_BLOBS_IDENTITIES_FILE` and `MYCTX_STORE_*_IDENTITIES_FILE` env var
 ///   is an absolute path with no `.`/`..` components, resolves cleanly without symlink loops, and

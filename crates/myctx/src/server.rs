@@ -523,14 +523,13 @@ blob_dir = "{}"
             blob_dir.path().display()
         );
 
-        let secrets = RuntimeSecrets::empty_for_db_url(
-            "postgres://lifecontext_mcp:pw@127.0.0.1:5432/context",
-        );
+        let secrets =
+            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
-        let main_pool = PgPoolOptions::new()
-            .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
-        let file_pool = PgPoolOptions::new()
-            .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:5432/context")?;
+        let main_pool =
+            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+        let file_pool =
+            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
         let blobs: Arc<dyn BlobStore> =
             Arc::new(LocalFsBlobStore::open(blob_dir.path().to_path_buf())?);
@@ -1142,7 +1141,7 @@ recipients = ["{pub_rec}"]
             },
         );
         let mut secrets =
-            RuntimeSecrets::empty_for_db_url("postgres://lifecontext_mcp:pw@127.0.0.1:1/context");
+            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:1/context");
         secrets.store_secrets = store_secrets;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
@@ -1152,10 +1151,10 @@ recipients = ["{pub_rec}"]
         // isolating `blob_store` health field in `/readyz` response JSON.
         let main_pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_millis(200))
-            .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:1/context")?;
+            .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
         let file_pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_millis(200))
-            .connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1:1/context")?;
+            .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
         let caps: Arc<dyn CapabilityStore> =
             Arc::new(InMemoryCapabilityStore::from_config(&config.files));
@@ -1185,7 +1184,7 @@ recipients = ["{pub_rec}"]
         let v1: serde_json::Value = serde_json::from_slice(&to_bytes(r1.into_body(), 4096).await?)?;
         assert_eq!(v1["blob_store"], "ok", "expected healthy blob_store: {v1}");
 
-        // 2. Tamper/remove `.lifecontext-store` -> blob_store == "error"
+        // 2. Tamper/remove `.myctx-store` -> blob_store == "error"
         let marker_path = enc_dir.join(LOCAL_STORE_MARKER_FILE);
         let marker_backup = std::fs::read(&marker_path)?;
         std::fs::remove_file(&marker_path)?;

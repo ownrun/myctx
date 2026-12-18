@@ -970,7 +970,7 @@ mod tests {
 
         assert_eq!(normalize_member_role(" Alice ").unwrap(), "alice");
         assert!(normalize_member_role("postgres").is_err());
-        assert!(normalize_member_role("lifecontext_mcp").is_err());
+        assert!(normalize_member_role("myctx_mcp").is_err());
         assert!(normalize_member_role("bad-dash").is_err());
 
         assert_eq!(parse_acl_role("Owner").unwrap(), "owner");

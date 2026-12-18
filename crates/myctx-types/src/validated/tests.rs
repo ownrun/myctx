@@ -38,10 +38,10 @@ fn username_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn s
     for reserved in [
         "postgres",
         "context",
-        "lifecontext_mcp",
-        "lifecontext_user",
-        "lifecontext_vault",
-        "lifecontext_app",
+        "myctx_mcp",
+        "myctx_user",
+        "myctx_vault",
+        "myctx_app",
         "public",
         "space_family",
         "pg_monitor",
@@ -775,7 +775,7 @@ fn derive_username_and_sanitize_display_name_handle_edge_cases() {
     for (p, e, n) in [
         (Some("postgres"), None, None),
         (Some("12345"), None, None),
-        (None, Some("lifecontext_mcp@example.com"), None),
+        (None, Some("myctx_mcp@example.com"), None),
         (None, None, Some("___")),
     ] {
         let candidate = derive_username_candidate(p, e, n);
@@ -1222,7 +1222,7 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
     assert_eq!(ctx_rw.to_guc_value(), "context:read,context:write");
     assert_eq!(ctx_rw.to_strings(), vec!["context:read", "context:write"]);
 
-    // Vault-only scope is independent from context:* and selects lifecontext_vault.
+    // Vault-only scope is independent from context:* and selects myctx_vault.
     let vault_ro = EffectiveScopes::from_external_scope_str("vault:read")?;
     assert!(vault_ro.has(AuthScope::VaultRead));
     assert!(!vault_ro.has(AuthScope::ContextRead));

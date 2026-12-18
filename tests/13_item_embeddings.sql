@@ -11,7 +11,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.user_id', alice::text, true);
   PERFORM set_config('myctx.scopes', 'context:read,context:write', true);
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO context.items(space,title,body) VALUES ('embed_alice','Example','abcdef')
     RETURNING id INTO article;
   INSERT INTO context.item_embeddings VALUES (article,'m1',0,0,4,v), (article,'m1',1,3,6,v),
@@ -79,7 +79,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.user_id', owner_id::text, true);
   PERFORM set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO context.circles(name, description) VALUES ('embed_group','Test');
   INSERT INTO context.circle_members(circle, user_id, role)
     VALUES ('embed_group',reader_id,'read');
@@ -94,7 +94,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RESET ROLE;
   INSERT INTO context.embedding_circles VALUES ('embed_group');
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO context.item_embeddings VALUES (shared_id,'m',0,0,4,v);
   UPDATE context.items SET archived_at = now() WHERE id IN (shared_id,private_id);
   IF EXISTS (SELECT FROM context.item_embeddings WHERE item_id=shared_id) THEN
@@ -112,7 +112,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RESET ROLE;
   INSERT INTO context.embedding_users VALUES (reader_id);
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   IF NOT EXISTS (SELECT FROM context.item_embeddings WHERE item_id=shared_id)
     OR EXISTS (SELECT FROM context.item_embeddings WHERE item_id=private_id) THEN
     RAISE EXCEPTION 'Archived cache did not follow circle visibility';
@@ -123,13 +123,13 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RESET ROLE;
   DELETE FROM context.embedding_circles WHERE circle='embed_group';
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   IF EXISTS (SELECT FROM context.item_embeddings WHERE item_id=shared_id) THEN
     RAISE EXCEPTION 'Revoking circle enrollment left embeddings visible';
   END IF;
   RESET ROLE;
   INSERT INTO context.embedding_circles VALUES ('embed_group');
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   DELETE FROM context.circle_members WHERE circle='embed_group' AND user_id=reader_id;

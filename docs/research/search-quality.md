@@ -204,7 +204,7 @@ A separate adversarial review of the migration itself found the following; each 
 | The `SECURITY DEFINER` helper resolved type names through the caller's temporary schema, so a caller-made temporary type could run the caller's code as the owner role | The definer functions list `pg_temp` last in `search_path` and qualify their casts. A test builds the shadowing type and asserts it is never resolved. Earlier functions were outside this review |
 | The helper's "is this word known" probe scanned every item's access check before the index, about 86 ms per query word at 8,000 items | The probe takes its query as a parameter, so the index applies first. With 8,000 synthetic items, half unreadable to the caller, searches took 133 to 440 ms against 408 to 598 ms for the previous engine |
 | Writers of the same new word waited on each other through the vocabulary's unique index (lock timeouts, and deadlocks in multi-item transactions) | The vocabulary is not unique; a rare duplicate row is harmless because readers group by word |
-| The function grants were not covered by tests | Added assertions that nothing new is executable by PUBLIC or `lifecontext_mcp`. The cross-script tier, also untested then, is no longer shipped |
+| The function grants were not covered by tests | Added assertions that nothing new is executable by PUBLIC or `myctx_mcp`. The cross-script tier, also untested then, is no longer shipped |
 
 ### 5.3 Limitations observed in the experiment
 

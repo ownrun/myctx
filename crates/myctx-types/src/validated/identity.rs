@@ -12,10 +12,10 @@ pub const MAX_DISPLAY_NAME_CHARS: usize = 120;
 pub const FORBIDDEN_USERNAMES: &[&str] = &[
     "postgres",
     "context",
-    "lifecontext_mcp",
-    "lifecontext_user",
-    "lifecontext_vault",
-    "lifecontext_app",
+    "myctx_mcp",
+    "myctx_user",
+    "myctx_vault",
+    "myctx_app",
     "public",
 ];
 

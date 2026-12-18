@@ -1,6 +1,6 @@
 # Local MCP agent demo
 
-This local demo uses HTTP and public [test accounts](bootstrap/users.json). Use fictional data. For your own server, follow the [installation guide](../../../docs/setup.md).
+This local demo uses HTTP and public [test accounts](bootstrap/users.json). Use fictional data. Never expose this stack to the internet or reuse its credentials or volumes for a permanent installation.
 
 <!-- contents -->
 **Contents** &nbsp; [1. Start](#1-start) | [2. Connect your agent](#2-connect-your-agent) | [3. Revoke](#3-revoke) | [4. Stop or reset](#4-stop-or-reset)
@@ -10,7 +10,15 @@ This local demo uses HTTP and public [test accounts](bootstrap/users.json). Use 
 
 ## 1. Start
 
-Follow the [Quick Docker Compose demo](../../../README.md#quick-docker-compose-demo). Run later commands from this directory.
+Run this on the same computer as your coding agent. The first build can take several minutes.
+
+```sh
+git clone https://github.com/ykhrustalev/myctx.git
+cd myctx/examples/integrations/rauthy-external-as
+docker compose up -d --build --wait
+```
+
+Run the remaining commands from this directory. [Stop or delete the demo](#reset-local-state) when done.
 
 <details>
 <summary>macOS Podman + Nix</summary>
@@ -50,12 +58,12 @@ Discovery `issuer` must match `authorization_servers` exactly, trailing slash in
 Paste this into a coding agent running on the same computer as the demo.
 
 ```text
-Connect to myctx at http://localhost:8090/mcp and help me sign in.
+Add http://localhost:8090/mcp as myctx-local and help me sign in.
 Run orient to check that I can read and save notes.
 If you can't add an MCP server here, walk me through it.
 ```
 
-Sign in as `demo@localhost` with `LocalDevUser123!` in the browser. If you need to add the server manually, follow the [client instructions](../../../docs/agent-setup.md#connect-one-client).
+Sign in as `demo@localhost` with `LocalDevUser123!` in the browser. If you need to add the server manually, use the name `myctx-local` and the URL in the prompt.
 
 <a name="connect-pi-via-rauthy-oauth-21"></a>
 

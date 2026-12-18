@@ -124,7 +124,7 @@ impl LocalFsBlobStore {
     /// and sweep stale `.tmp/*.part` files older than 1 hour.
     ///
     /// Executes pre-mutation `lstat` downgrade checks BEFORE creating any directory, changing
-    /// permissions, or sweeping `.tmp/`, failing closed if `.lifecontext-store`, `keys`, or
+    /// permissions, or sweeping `.tmp/`, failing closed if `.myctx-store`, `keys`, or
     /// `blobs` exists (including dangling symlinks).
     pub fn open(root: PathBuf) -> Result<Self> {
         check_local_cas_no_encrypted_artifacts(&root)?;
@@ -951,11 +951,11 @@ mod tests {
     -> anyhow::Result<()> {
         use std::os::unix::fs::symlink;
 
-        for artifact in [".lifecontext-store", "keys", "blobs"] {
+        for artifact in [".myctx-store", "keys", "blobs"] {
             // Regular file/dir case
             let root = temp_root(&format!("downgrade-real-{artifact}"));
             fs::create_dir_all(root.path())?;
-            if artifact == ".lifecontext-store" {
+            if artifact == ".myctx-store" {
                 fs::write(root.join(artifact), b"{}")?;
             } else {
                 fs::create_dir_all(root.join(artifact))?;
@@ -1083,7 +1083,7 @@ mod tests {
         fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o700))?;
 
         // Pre-mutation downgrade guard still rejects encrypted artifacts on open_readonly.
-        fs::write(root.join(".lifecontext-store"), b"{}")?;
+        fs::write(root.join(".myctx-store"), b"{}")?;
         assert!(LocalFsBlobStore::open_readonly(root.path().to_path_buf()).is_err());
 
         Ok(())

@@ -55,15 +55,15 @@ BEGIN
   END IF;
 
   -- 3. Verify static role privileges on vault.active_files
-  IF NOT pg_catalog.has_table_privilege('lifecontext_vault', 'vault.active_files', 'SELECT') THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_vault lacks SELECT on vault.active_files';
+  IF NOT pg_catalog.has_table_privilege('myctx_vault', 'vault.active_files', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL: myctx_vault lacks SELECT on vault.active_files';
   END IF;
-  IF pg_catalog.has_table_privilege('lifecontext_user', 'vault.active_files', 'SELECT') THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_user must NOT have SELECT on vault.active_files';
+  IF pg_catalog.has_table_privilege('myctx_user', 'vault.active_files', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL: myctx_user must NOT have SELECT on vault.active_files';
   END IF;
 
   -- 4. Insert items and vault.files as b_alice (scoped vault+context access)
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 's3-phase1-test', true);
@@ -155,8 +155,8 @@ BEGIN
     RAISE EXCEPTION 'FAIL: b_carol saw % rows in b_alice private vault.active_files', v_cnt;
   END IF;
 
-  -- 7. Verify non-vault lifecontext_user cannot read vault.active_files
-  SET LOCAL ROLE lifecontext_user;
+  -- 7. Verify non-vault myctx_user cannot read vault.active_files
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
   v_blocked := FALSE;
   BEGIN
@@ -165,7 +165,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_user was allowed to SELECT vault.active_files';
+    RAISE EXCEPTION 'FAIL: myctx_user was allowed to SELECT vault.active_files';
   END IF;
 
   RAISE NOTICE 'PASS: Test Suite 08 (RFC 0006 Phase 1 external_size_bytes & vault.active_files)';

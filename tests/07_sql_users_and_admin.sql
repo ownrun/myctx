@@ -69,7 +69,7 @@ BEGIN
   END IF;
 
   -- Seed one private item + secret + file as u7_owner1 so empty/invalid-GUC probes prove non-empty tables return 0 rows
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_owner1_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'suite-07', true);
@@ -96,7 +96,7 @@ BEGIN
 
   -- Have u7_member create a private circle u7_member_circle
   RESET ROLE;
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
   INSERT INTO context.circles (name, description) VALUES ('u7_member_circle', 'Owned by member only');
@@ -123,7 +123,7 @@ BEGIN
     RESET ROLE;
     PERFORM pg_catalog.set_config('myctx.user_id', v_text, true);
     PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
-    SET LOCAL ROLE lifecontext_user;
+    SET LOCAL ROLE myctx_user;
 
     IF context.acting_user_id() IS NOT NULL THEN
       RAISE EXCEPTION 'FAIL: acting_user_id() should be NULL for GUC %, got %', v_text, context.acting_user_id();
@@ -166,9 +166,9 @@ BEGIN
     END;
     IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) INSERT into context.items succeeded', v_text; END IF;
 
-    -- Repeat under lifecontext_vault
+    -- Repeat under myctx_vault
     RESET ROLE;
-    SET LOCAL ROLE lifecontext_vault;
+    SET LOCAL ROLE myctx_vault;
     SELECT count(*) INTO v_cnt FROM vault.secrets;
     IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % vault.secrets', v_text, v_cnt; END IF;
     SELECT count(*) INTO v_cnt FROM vault.files;
@@ -179,7 +179,7 @@ BEGIN
 
   -- Non-existent valid UUID GUC fails closed across reads & writes (42501/user_disabled)
   RESET ROLE;
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', '00000000-0000-7000-8000-000000000000', true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
@@ -204,20 +204,20 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
 
   -- ==========================================================================
-  -- 2. lifecontext_mcp Firewall: ZERO USAGE on context/vault + SELECT ONLY on mcp.users_ro
+  -- 2. myctx_mcp Firewall: ZERO USAGE on context/vault + SELECT ONLY on mcp.users_ro
   -- ==========================================================================
   RESET ROLE;
-  IF pg_catalog.has_function_privilege('lifecontext_mcp', 'context.search(TEXT, TEXT, TEXT[], BOOLEAN, INTEGER)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_mcp has EXECUTE on context.search';
+  IF pg_catalog.has_function_privilege('myctx_mcp', 'context.search(TEXT, TEXT, TEXT[], BOOLEAN, INTEGER)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL: myctx_mcp has EXECUTE on context.search';
   END IF;
 
-  SET LOCAL SESSION AUTHORIZATION lifecontext_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
 
   IF pg_catalog.has_schema_privilege(current_user, 'context', 'USAGE') THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_mcp has USAGE on schema context';
+    RAISE EXCEPTION 'FAIL: myctx_mcp has USAGE on schema context';
   END IF;
   IF pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_mcp has USAGE on schema vault';
+    RAISE EXCEPTION 'FAIL: myctx_mcp has USAGE on schema vault';
   END IF;
 
   v_blocked := FALSE;
@@ -227,31 +227,31 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_mcp executed context.search without schema USAGE';
+    RAISE EXCEPTION 'FAIL: myctx_mcp executed context.search without schema USAGE';
   END IF;
   IF pg_catalog.has_table_privilege(current_user, 'mcp.users_ro', 'INSERT')
      OR pg_catalog.has_table_privilege(current_user, 'mcp.users_ro', 'UPDATE')
      OR pg_catalog.has_table_privilege(current_user, 'mcp.users_ro', 'DELETE')
      OR NOT pg_catalog.has_table_privilege(current_user, 'mcp.users_ro', 'SELECT') THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_mcp must have SELECT ONLY on mcp.users_ro';
+    RAISE EXCEPTION 'FAIL: myctx_mcp must have SELECT ONLY on mcp.users_ro';
   END IF;
 
   SELECT count(*) INTO v_cnt
   FROM mcp.users_ro
   WHERE user_id = v_owner1_uid AND username = 'u7_owner1' AND enabled AND merged_into_user_id IS NULL;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: lifecontext_mcp could not read u7_owner1 from mcp.users_ro'; END IF;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: myctx_mcp could not read u7_owner1 from mcp.users_ro'; END IF;
 
   -- ==========================================================================
-  -- 3. Vault Defense-in-Depth: Schema Layer (lifecontext_user) + Scope Layer (AS RESTRICTIVE)
+  -- 3. Vault Defense-in-Depth: Schema Layer (myctx_user) + Scope Layer (AS RESTRICTIVE)
   -- ==========================================================================
   RESET SESSION AUTHORIZATION;
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
 
-  -- Layer 1: plan-time 42501 on vault.* for lifecontext_user
+  -- Layer 1: plan-time 42501 on vault.* for myctx_user
   IF pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') THEN
-    RAISE EXCEPTION 'FAIL: lifecontext_user has USAGE on vault';
+    RAISE EXCEPTION 'FAIL: myctx_user has USAGE on vault';
   END IF;
   v_blocked := FALSE;
   BEGIN
@@ -259,7 +259,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: lifecontext_user read vault.secrets'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: myctx_user read vault.secrets'; END IF;
 
   -- Vault space move guard blocks non-vault co-owner from moving item with vault attachments (42501/vault_access_denied)
   v_sqlstate := NULL; v_detail := NULL;
@@ -278,7 +278,7 @@ BEGIN
   VALUES ('u7_member_circle', v_vaulted_uid, 'write');
 
   RESET ROLE;
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_vaulted_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true);
   INSERT INTO context.items (space, title, body)
@@ -288,7 +288,7 @@ BEGIN
   VALUES (v_vault_item_c, '{"pin":"9999"}'::jsonb);
 
   RESET ROLE;
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
   DELETE FROM context.circle_members
@@ -300,8 +300,8 @@ BEGIN
     RAISE EXCEPTION 'FAIL: detached vaulted circle item expected space=u7_vaulted, got %', v_text;
   END IF;
 
-  -- Layer 2: Belt-and-suspenders scope RLS even if lifecontext_vault role is used WITHOUT vault:read!
-  SET LOCAL ROLE lifecontext_vault;
+  -- Layer 2: Belt-and-suspenders scope RLS even if myctx_vault role is used WITHOUT vault:read!
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
@@ -356,7 +356,7 @@ BEGIN
   END IF;
 
   -- Verify another user CANNOT see u7_newbie's context.users audit_log row (zero runtime admin!)
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_owner1_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'context.users' AND space = 'u7_newbie';
@@ -405,7 +405,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: user colliding with circle expected 23514/username_conflicts_with_circle, got %/%', v_sqlstate, v_detail;
   END IF;
 
-  FOREACH v_text IN ARRAY ARRAY['lifecontext_app', 'lifecontext_user', 'lifecontext_vault', 'pg_monitor', 'space_family', 'public'] LOOP
+  FOREACH v_text IN ARRAY ARRAY['myctx_app', 'myctx_user', 'myctx_vault', 'pg_monitor', 'space_family', 'public'] LOOP
     v_blocked := FALSE;
     BEGIN
       INSERT INTO context.users (username, display_name) VALUES (v_text, 'Reserved');
@@ -445,7 +445,7 @@ BEGIN
   INSERT INTO context.circle_members (circle, user_id, role, invited_by)
   VALUES ('u7_circle_a', v_rename_uid, 'write', 'u7_owner1');
 
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   INSERT INTO context.items (space, title, body, tags)
@@ -485,7 +485,7 @@ BEGIN
   -- Valid offline rename succeeds and syncs personal space (even with vaulted items!)
   UPDATE context.users SET username = '  U7_Rename_Dst  ' WHERE id = v_rename_uid;
 
-  SET LOCAL ROLE lifecontext_vault;
+  SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
@@ -543,10 +543,10 @@ BEGIN
     'https://pinned.example.com', 'Expected@Example.COM'
   );
 
-  -- Switch to lifecontext_mcp for mcp.redeem_invite, mcp.touch_identity_login, mcp.advance_identity_tokens_valid_after
+  -- Switch to myctx_mcp for mcp.redeem_invite, mcp.touch_identity_login, mcp.advance_identity_tokens_valid_after
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
-  SET LOCAL SESSION AUTHORIZATION lifecontext_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
 
   -- Revoked and expired invites fail with 23514/invite_invalid_or_expired
   v_sqlstate := NULL; v_detail := NULL;
@@ -622,7 +622,7 @@ BEGIN
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: invite from disabled creator unexpectedly granted starter_circles';
   END IF;
-  SET LOCAL SESSION AUTHORIZATION lifecontext_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
 
   -- Cross-user identity conflict MUST fail 23505 AND leave invite unconsumed
   v_sqlstate := NULL; v_detail := NULL;
@@ -684,7 +684,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: sensitive email or token_hash leaked into audit_log'; END IF;
 
   -- Test mcp.touch_identity_login(TEXT, TEXT) and mcp.advance_identity_tokens_valid_after(TEXT, TEXT)
-  SET LOCAL SESSION AUTHORIZATION lifecontext_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
   PERFORM mcp.touch_identity_login('https://id.example.com', 'sub-vaulted');
   SELECT email, last_login_at INTO v_email, v_last_login
   FROM mcp.user_identities WHERE issuer = 'https://id.example.com' AND subject = 'sub-vaulted';
@@ -718,7 +718,7 @@ BEGIN
     (sha256('u7-ws-3'::bytea), v_newbie_uid,  'https://id.example.com', 'sub-newbie',  sha256('c3'::bytea), now(), now(), now(), now() + interval '7 days', now() + interval '30 days');
 
   RESET SESSION AUTHORIZATION;
-  SET LOCAL ROLE lifecontext_user;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_vaulted_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
@@ -762,7 +762,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.actor', '', true);
   PERFORM pg_catalog.set_config('myctx.reason', '', true);
 
-  SET LOCAL SESSION AUTHORIZATION lifecontext_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
 
   -- 7a. Provision a new user with verified email and starter circles (active + archived + missing)
   SELECT user_id, username, display_name, enabled, created
@@ -809,7 +809,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: provision_oidc_user leaked email into audit_log'; END IF;
 
   -- 7b. Verified-email collision across DIFFERENT (issuer, subject) -> 23505/verified_email_exists!
-  SET LOCAL SESSION AUTHORIZATION lifecontext_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
     PERFORM * FROM mcp.provision_oidc_user(
@@ -903,7 +903,7 @@ BEGIN
   -- 7d. Disabled user MUST fail closed 42501/user_disabled without creating a second account
   RESET SESSION AUTHORIZATION;
   SELECT count(*) INTO v_user_cnt_pre FROM context.users;
-  SET LOCAL SESSION AUTHORIZATION lifecontext_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
 
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
@@ -930,7 +930,7 @@ BEGIN
   END IF;
 
   -- 7e. Circle collisions, 63-char truncation, reserved prefixes, and bare 'space'/'pg' collision guards
-  SET LOCAL SESSION AUTHORIZATION lifecontext_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
   SELECT username INTO v_prov_user
   FROM mcp.provision_oidc_user('https://accounts.google.com', 'google-sub-circle-collide', 'u7_circle_a', 'Circle Collide', '', FALSE, '{}');
   IF v_prov_user <> 'u7_circle_a_2' THEN
@@ -948,7 +948,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: long slug 2 unexpected: %', v_prov_user;
   END IF;
 
-  FOREACH v_text IN ARRAY ARRAY['postgres', 'lifecontext_mcp', 'space_foo', 'pg_bar', '12345', ''] LOOP
+  FOREACH v_text IN ARRAY ARRAY['postgres', 'myctx_mcp', 'space_foo', 'pg_bar', '12345', ''] LOOP
     SELECT username INTO v_prov_user
     FROM mcp.provision_oidc_user('https://accounts.google.com', 'google-sub-reserved-' || v_text, v_text, 'Reserved Test', '', FALSE, '{}');
     IF v_prov_user NOT LIKE 'u_%' OR v_prov_user !~ '^[a-z][a-z0-9_]*$' THEN
@@ -970,14 +970,14 @@ BEGIN
     IF v_prov_user <> 'u_' || v_text || '_2' THEN RAISE EXCEPTION 'FAIL: third bare % slug got %', v_text, v_prov_user; END IF;
   END LOOP;
 
-  -- 7f. lifecontext_user and lifecontext_vault CANNOT execute mcp.provision_oidc_user
+  -- 7f. myctx_user and myctx_vault CANNOT execute mcp.provision_oidc_user
   RESET SESSION AUTHORIZATION;
   IF pg_catalog.has_function_privilege(
-    'lifecontext_user',
+    'myctx_user',
     'mcp.provision_oidc_user(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, TEXT[])',
     'EXECUTE'
   ) OR pg_catalog.has_function_privilege(
-    'lifecontext_vault',
+    'myctx_vault',
     'mcp.provision_oidc_user(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, TEXT[])',
     'EXECUTE'
   ) THEN

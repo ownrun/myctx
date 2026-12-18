@@ -838,13 +838,13 @@ scopes_supported = ["context:read", "context:write"]
 required_scopes = ["context:read"]
 "#;
         let secrets = myctx_core::config::RuntimeSecrets::empty_for_db_url(
-            "postgres://lifecontext_mcp:pw@127.0.0.1/context",
+            "postgres://myctx_mcp:pw@127.0.0.1/context",
         );
         let config = Arc::new(Config::from_toml_and_secrets(toml, secrets)?);
         let main_pool =
-            PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
+            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
         let file_pool =
-            PgPoolOptions::new().connect_lazy("postgres://lifecontext_mcp:pw@127.0.0.1/context")?;
+            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
         let blob_dir = tempfile::Builder::new().prefix("lc-mcp-info-").tempdir()?;
         let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalFsBlobStore::open(
@@ -887,7 +887,7 @@ enabled = true
             blob_dir = blob_dir.path().display()
         );
         let mut secrets_with_sources = myctx_core::config::RuntimeSecrets::empty_for_db_url(
-            "postgres://lifecontext_mcp:pw@127.0.0.1/context",
+            "postgres://myctx_mcp:pw@127.0.0.1/context",
         );
         secrets_with_sources.sources_key = Some(SecretString::from("a5".repeat(32)));
         let cfg_no_secrets = Arc::new(Config::from_toml_and_secrets(

@@ -184,7 +184,7 @@ async fn interrupted_init_recovery_and_inspect_all_three_states() -> Result<()> 
             .is_err()
     );
 
-    // State 2: envelope-only root (keys/gen-1.age exists, .lifecontext-store missing)
+    // State 2: envelope-only root (keys/gen-1.age exists, .myctx-store missing)
     let root2 = TestTempDir::uncreated("local-enc-interrupted-envelope-only");
     let safe2 = create_root_dir_0700_and_sync_parent(root2.path())?;
     let keys2 = safe2.ensure_child_dir_0700("keys")?;
@@ -342,7 +342,7 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_admin_rena
         .is_err()
     );
     assert!(!sha_root.join("keys").exists());
-    assert!(!sha_root.join(".lifecontext-store").exists());
+    assert!(!sha_root.join(".myctx-store").exists());
 
     Ok(())
 }
@@ -372,7 +372,7 @@ async fn admin_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     fs::create_dir_all(&shard)?;
     fs::set_permissions(&shard, fs::Permissions::from_mode(0o700))?;
     symlink(
-        fx.root.join(".lifecontext-store"),
+        fx.root.join(".myctx-store"),
         shard.join(fake_id.to_string()),
     )?;
 
@@ -761,7 +761,7 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
     let env_ct = encrypt_gen_kek_envelope(&env, &[rec], RecipientPolicy::PqRequired)?;
 
     // 1. Newly created target nested inside a sibling store fails post-open validation
-    //    without creating keys/, blobs/, .tmp/, .maintenance.lock, or .lifecontext-store.
+    //    without creating keys/, blobs/, .tmp/, .maintenance.lock, or .myctx-store.
     let nested_new = sibling_root.join("nested_new");
     let err_new = init_local_encrypted_store(
         &nested_new,
@@ -837,7 +837,7 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
 
     // 4. `recover_existing_local_encrypted_store` rejects an envelope-only
     //    root that overlaps a sibling (including via symlinked parent) BEFORE creating
-    //    blobs/, .tmp/, .maintenance.lock, or .lifecontext-store.
+    //    blobs/, .tmp/, .maintenance.lock, or .myctx-store.
     let env_only = base.join("env_only");
     fs::create_dir_all(env_only.join("keys"))?;
     fs::set_permissions(&env_only, fs::Permissions::from_mode(0o700))?;

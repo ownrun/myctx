@@ -556,7 +556,7 @@ async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<
         no_fs_read,
     )?;
 
-    // 1. Clean `keys init` on LocalEncrypted creates gen-1.age + .lifecontext-store
+    // 1. Clean `keys init` on LocalEncrypted creates gen-1.age + .myctx-store
     assert_eq!(fx.init.gen_id, 1);
     assert_eq!(fx.init.min_next_gen, 2);
     assert!(fx.init.roundtrip_verified);
@@ -586,7 +586,7 @@ async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<
         Some(&fx.store_name)
     );
 
-    // 4. Simulate interrupted init (crash between committing keys/gen-1.age and .lifecontext-store)
+    // 4. Simulate interrupted init (crash between committing keys/gen-1.age and .myctx-store)
     fs::remove_file(fx.enc_dir.join(LOCAL_STORE_MARKER_FILE))?;
     assert!(
         run_keys_init_encrypted(&boot, Some(&parsed_id1), false)
@@ -595,7 +595,7 @@ async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<
         "normal keys init must refuse when keys/gen-1.age exists without marker"
     );
 
-    // `keys init --recover-existing --identity` restores missing .lifecontext-store
+    // `keys init --recover-existing --identity` restores missing .myctx-store
     let recovered = run_keys_init_recover_existing(&inspect_boot, &fx.id1_file).await?;
     assert!(recovered.marker_created);
     assert_eq!(recovered.store_id, fx.init.store_id);
@@ -948,13 +948,13 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
     fs::write(&gen1_path, &gen1_backup)?;
     fs::set_permissions(&gen1_path, fs::Permissions::from_mode(0o600))?;
 
-    // 3. Fail-closed: missing `.lifecontext-store` marker
+    // 3. Fail-closed: missing `.myctx-store` marker
     let marker_path = fx.enc_dir.join(LOCAL_STORE_MARKER_FILE);
     let marker_backup = fs::read(&marker_path)?;
     fs::remove_file(&marker_path)?;
     assert!(
         build_backup_manifest_with_env(&cfg_path, &[]).is_err(),
-        "missing .lifecontext-store must fail closed"
+        "missing .myctx-store must fail closed"
     );
     fs::write(&marker_path, &marker_backup)?;
     fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600))?;

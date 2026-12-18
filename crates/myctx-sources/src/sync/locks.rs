@@ -94,7 +94,7 @@ impl Drop for PgAdvisoryLockGuard {
 
 pub fn advisory_lock_key(source_id: Uuid) -> i64 {
     let mut hasher = Sha256::new();
-    hasher.update(b"lifecontext:source_sync:");
+    hasher.update(b"myctx:source_sync:");
     hasher.update(source_id.as_bytes());
     let digest = hasher.finalize();
     i64::from_be_bytes([

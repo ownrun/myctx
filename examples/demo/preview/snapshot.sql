@@ -4,7 +4,7 @@ BEGIN;
 RESET ROLE;
 SELECT context.resolve_user_id('demo_mom') AS mom, context.resolve_user_id('demo_dad') AS dad,
        context.resolve_user_id('demo_lee') AS lee, context.resolve_user_id('demo_harvey') AS harvey \gset
-SET LOCAL ROLE lifecontext_vault;
+SET LOCAL ROLE myctx_vault;
 SET LOCAL myctx.scopes = 'console:full';
 PREPARE snapshot(text) AS
 SELECT json_build_object('account', $1, 'docs', json_agg(json_build_object(

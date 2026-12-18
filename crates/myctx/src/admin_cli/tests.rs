@@ -34,8 +34,8 @@ use super::*;
     "postgresql:///context?user=context&host=/run/postgresql"
 )]
 #[case::unix_socket_peer_dsn_strips_sslrootcert(
-    "postgres://lifecontext_mcp@/context?host=/run/postgresql&sslrootcert=system",
-    "postgres:///context?user=lifecontext_mcp&host=/run/postgresql"
+    "postgres://myctx_mcp@/context?host=/run/postgresql&sslrootcert=system",
+    "postgres:///context?user=myctx_mcp&host=/run/postgresql"
 )]
 #[case::unix_socket_peer_dsn_encoded_host(
     "postgresql://alice@/context?host=%2Frun%2Fpostgresql",
@@ -63,10 +63,10 @@ fn validate_display_name_rejects_control_chars() -> Result<()> {
 #[case::valid_digits("kid_1", true)]
 #[case::rejects_postgres("postgres", false)]
 #[case::rejects_context("context", false)]
-#[case::rejects_mcp("lifecontext_mcp", false)]
-#[case::rejects_user("lifecontext_user", false)]
-#[case::rejects_vault("lifecontext_vault", false)]
-#[case::rejects_app("lifecontext_app", false)]
+#[case::rejects_mcp("myctx_mcp", false)]
+#[case::rejects_user("myctx_user", false)]
+#[case::rejects_vault("myctx_vault", false)]
+#[case::rejects_app("myctx_app", false)]
 #[case::rejects_public("public", false)]
 #[case::rejects_space("space_family", false)]
 #[case::rejects_pg("pg_stat", false)]
@@ -78,9 +78,9 @@ fn validate_username_cases(#[case] raw: &str, #[case] valid: bool) {
 #[test]
 fn roles_sql_is_embedded_and_non_empty() {
     assert!(!ROLES_SQL.trim().is_empty());
-    assert!(ROLES_SQL.contains("lifecontext_mcp"));
-    assert!(ROLES_SQL.contains("lifecontext_user"));
-    assert!(ROLES_SQL.contains("lifecontext_vault"));
+    assert!(ROLES_SQL.contains("myctx_mcp"));
+    assert!(ROLES_SQL.contains("myctx_user"));
+    assert!(ROLES_SQL.contains("myctx_vault"));
 }
 
 #[test]

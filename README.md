@@ -15,41 +15,33 @@ When you update a shared note, Alex's agent can look up the new directions.
 
 *Two agent sessions with fictional accounts. Replay edited for timing and branding.*
 
-<a name="run-the-demo"></a>
+<a name="installation"></a>
+<a name="documentation"></a>
+<a name="self-hosting"></a>
 
-## Quick Docker Compose demo
+## Install on your own server
 
-Run this on the same computer as your coding agent. The first build can take several minutes.
+You'll need a Linux server and a compatible sign-in provider. A free hostname works.
 
-```sh
-git clone https://github.com/ykhrustalev/myctx.git
-cd myctx/examples/integrations/rauthy-external-as
-docker compose up -d --build --wait
+Give this to a coding agent with access to your server.
+
+```text
+Install myctx for ongoing use on my server. Follow
+https://github.com/ykhrustalev/myctx/blob/main/docs/setup.md
+Check my sign-in provider first. Help me choose a hostname, configure
+HTTPS and set up backups. Ask before spending money or going public.
+Connect my agent and verify my permissions.
 ```
 
-**Local use only.** The demo uses HTTP and public test passwords. Use fictional data.
+[Installation guide](docs/setup.md) | [Documentation](docs/README.md)
 
+<a name="run-the-demo"></a>
 <a name="connect-your-agent"></a>
 <a name="usage"></a>
 <a name="try-it"></a>
 <a name="try-it-in-two-chats"></a>
 <a name="one-record-many-clients"></a>
 
-[Connect your agent and try it in two chats](examples/integrations/rauthy-external-as/README.md#connect-a-client)
+## Quick Docker Compose demo
 
-<a name="installation"></a>
-<a name="documentation"></a>
-
-## Self-hosting
-
-You can use a free hostname. You'll need a server and a compatible sign-in provider.
-
-Paste this into a coding agent with access to your server.
-
-```text
-Install myctx using https://github.com/ykhrustalev/myctx/blob/main/docs/setup.md
-Help me choose a hostname and set up sign-in. Ask before spending money
-or exposing the server. Connect my agent and verify my permissions.
-```
-
-[Installation guide](docs/setup.md) | [Documentation](docs/README.md)
+[Try myctx locally in two chats](examples/integrations/rauthy-external-as/README.md) using public test accounts and fictional data. No server or domain needed.

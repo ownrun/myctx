@@ -30,8 +30,8 @@ pub struct LocalRecoverResult {
     pub marker: LocalStoreMarker,
     pub envelope: GenKekEnvelope,
     pub commitment: GenerationCommitment,
-    /// `true` when `.lifecontext-store` was missing (interrupted init) and newly committed;
-    /// `false` when `.lifecontext-store` already existed and matched `envelope.store_id`.
+    /// `true` when `.myctx-store` was missing (interrupted init) and newly committed;
+    /// `false` when `.myctx-store` already existed and matched `envelope.store_id`.
     pub marker_created: bool,
 }
 
@@ -84,10 +84,10 @@ pub struct LocalQualifyReport {
 ///    identities against `sibling_local_roots` BEFORE creating subdirectories or publishing artifacts.
 /// 3. Enforce `0700` on the validated `SafeDir`, create `keys/`, `blobs/`, `.tmp/` (`0700`), and
 ///    `.maintenance.lock` (`0600`), then acquire exclusive `.maintenance.lock`.
-/// 4. Under exclusive lock, recheck preconditions: fail closed if `sha256`, `.lifecontext-store`,
+/// 4. Under exclusive lock, recheck preconditions: fail closed if `sha256`, `.myctx-store`,
 ///    or `keys/gen-1.age` already exists (NEVER overwrites or regenerates, even with `--force`).
 /// 5. Commit step A: publish `keys/gen-1.age` atomically (`EEXIST` fails closed).
-/// 6. Commit step B: publish `.lifecontext-store` atomically LAST (commit point).
+/// 6. Commit step B: publish `.myctx-store` atomically LAST (commit point).
 pub async fn init_local_encrypted_store(
     root: &Path,
     store_name: &StoreName,
@@ -100,7 +100,7 @@ pub async fn init_local_encrypted_store(
     let mut opened_root = open_or_create_root_dir_and_sync_parent(root)?;
 
     // Post-open Stage 2 overlap check on the pinned `root_dir` descriptor BEFORE chmod or
-    // creating any store subdirectories, lock file, `keys/gen-1.age`, or `.lifecontext-store`.
+    // creating any store subdirectories, lock file, `keys/gen-1.age`, or `.myctx-store`.
     if let Err(err) = validate_opened_local_store_dirfd_overlaps(
         store_name,
         &opened_root.dir,
@@ -178,7 +178,7 @@ pub async fn init_local_encrypted_store(
             )
         })?;
 
-    // Commit step B: `.lifecontext-store` last (initialization commit point).
+    // Commit step B: `.myctx-store` last (initialization commit point).
     let marker = LocalStoreMarker {
         marker_version: LOCAL_MARKER_VERSION,
         format: LOCAL_MARKER_FORMAT.to_string(),
@@ -195,11 +195,11 @@ pub async fn init_local_encrypted_store(
 /// under exclusive `.maintenance.lock` (RFC 0008 Section 5.5).
 ///
 /// Validates the pinned target [`SafeDir`] against `sibling_local_roots` before touching
-/// subdirectories, lock files, or `.lifecontext-store`, then uses
+/// subdirectories, lock files, or `.myctx-store`, then uses
 /// [`decrypt_gen_kek_envelope_bootstrap`] to recover `store_id` and recompute the generation 1
 /// SHA-256 commitment from `keys/gen-1.age`:
-/// - If `.lifecontext-store` is missing, atomically commits it with `envelope.store_id`.
-/// - If `.lifecontext-store` already exists, asserts `marker.store_id == envelope.store_id`.
+/// - If `.myctx-store` is missing, atomically commits it with `envelope.store_id`.
+/// - If `.myctx-store` already exists, asserts `marker.store_id == envelope.store_id`.
 pub async fn recover_existing_local_encrypted_store(
     root: &Path,
     store_name: &StoreName,
@@ -216,7 +216,7 @@ pub async fn recover_existing_local_encrypted_store(
         )
     })?;
     // Post-open Stage 2 overlap check on the pinned `root_dir` descriptor BEFORE touching
-    // subdirectories, `.maintenance.lock`, or `.lifecontext-store`.
+    // subdirectories, `.maintenance.lock`, or `.myctx-store`.
     validate_opened_local_store_dirfd_overlaps(store_name, &root_dir, sibling_local_roots)
         .with_context(|| {
             format!(
@@ -301,9 +301,9 @@ pub async fn recover_existing_local_encrypted_store(
 }
 
 /// Strictly read-only inspection of a `LocalEncrypted` store's `keys/gen-<gen_id>.age` envelope
-/// and optional `.lifecontext-store` marker (RFC 0008 Section 5.5).
+/// and optional `.myctx-store` marker (RFC 0008 Section 5.5).
 ///
-/// Never mutates disk or creates lock files. If `.lifecontext-store` is present, asserts
+/// Never mutates disk or creates lock files. If `.myctx-store` is present, asserts
 /// `marker.store_id == envelope.store_id`.
 pub async fn inspect_local_encrypted_store(
     root: &Path,
@@ -345,7 +345,7 @@ pub async fn inspect_local_encrypted_store(
 }
 
 /// Open a [`LocalKeyEnvelopeBackend`] for maintenance (`keys rewrap`, `keys rotate-gen --init-only`)
-/// after validating `.lifecontext-store` and acquiring the exclusive `.maintenance.lock`.
+/// after validating `.myctx-store` and acquiring the exclusive `.maintenance.lock`.
 pub async fn open_local_key_envelope_backend_for_maintenance(
     root: &Path,
     store_name: &StoreName,
