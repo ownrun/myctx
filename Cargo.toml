@@ -41,7 +41,7 @@ dotenvy = "0.15"
 futures-util = "0.3"
 hex = { version = "0.4", default-features = false, features = ["alloc"] }
 hkdf = "0.13"
-html-escape = "0.2"
+html-escape = "0.3"
 http = "1"
 http-range-header = "1"
 httpdate = "1"
