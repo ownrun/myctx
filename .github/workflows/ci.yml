@@ -261,7 +261,7 @@ jobs:
 
       - name: Install cargo-machete and cargo-deny
         if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-machete@0.10.1, cargo-deny@0.22.3
 
@@ -309,7 +309,12 @@ jobs:
             exit 1
           fi
 
-  sql-and-cli:
+  backend:
+    name: ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [clippy, sql-and-cli, rust-tests, postgres-e2e]
     needs: [lint]
     if: needs.lint.outputs.build_needed == 'true'
     runs-on: ubuntu-latest
@@ -323,7 +328,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:18
+        image: ${{ (matrix.suite == 'sql-and-cli' || matrix.suite == 'postgres-e2e') && 'postgres:18' || '' }}
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -350,10 +355,40 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-debug
+          shared-key: ci-debug-${{ matrix.suite }}
           cache-on-failure: true
 
+      - name: Run Clippy
+        if: matrix.suite == 'clippy'
+        run: |
+          set -euo pipefail
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-config --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
+
+      - name: Run Rust workspace and no-default-features tests
+        if: matrix.suite == 'rust-tests'
+        run: |
+          set -euo pipefail
+          cargo test --workspace --exclude myctx-e2e --locked -- --nocapture
+          cargo test -p myctx-types --no-default-features --locked
+
+      - name: Run PostgreSQL 18 end-to-end tests
+        if: matrix.suite == 'postgres-e2e'
+        env:
+          MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+        run: |
+          set -euo pipefail
+          test -n "${MYCTX_TEST_ADMIN_URL}"
+          cargo test -p myctx-e2e --test e2e_pg18 --locked -- --nocapture
+
+      - name: Build CLI for migration checks
+        if: matrix.suite == 'sql-and-cli'
+        run: cargo build --locked -p myctx --bin myctx
+
       - name: Bootstrap database and built-in extensions
+        if: matrix.suite == 'sql-and-cli'
         env:
           PGPASSWORD: postgres
         run: |
@@ -365,17 +400,8 @@ jobs:
           CREATE EXTENSION unaccent;
           SQL
 
-      - name: Clippy and compile workspace binaries and tests
-        run: |
-          set -euo pipefail
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-config --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
-          cargo build --locked -p myctx --bin myctx
-          cargo test --workspace --no-run --locked
-
       - name: Apply sqlx migrations and verify roles-sql
+        if: matrix.suite == 'sql-and-cli'
         env:
           PGPASSWORD: postgres
           DATABASE_URL: postgresql://context:context@127.0.0.1:5432/context
@@ -384,9 +410,9 @@ jobs:
           ./target/debug/myctx migrate
           STATUS_OUT=$(./target/debug/myctx status)
           echo "$STATUS_OUT"
-          UP_COUNT=$(ls migrations/*.up.sql | wc -l | tr -d ' ')
+          migrations=(migrations/*.up.sql)
           APPLIED_COUNT=$(printf '%s\n' "$STATUS_OUT" | grep -c '^applied ')
-          test "$APPLIED_COUNT" -eq "$UP_COUNT"
+          test "$APPLIED_COUNT" -eq "${#migrations[@]}"
           ./target/debug/myctx check
           {
             echo "BEGIN;"
@@ -397,12 +423,14 @@ jobs:
           ./target/debug/myctx roles-sql | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
 
       - name: Verify revert guardrails and up -> down -> up reversibility
+        if: matrix.suite == 'sql-and-cli'
         env:
           PGPASSWORD: postgres
           DATABASE_URL: postgresql://context:context@127.0.0.1:5432/context
         run: ./tests/verify_migrations.sh
 
       - name: Run SQL test suites
+        if: matrix.suite == 'sql-and-cli'
         env:
           PGPASSWORD: postgres
         run: |
@@ -412,19 +440,10 @@ jobs:
           done
 
       - name: Verify live upgrade from Migrations 01..11 to Migration 12
+        if: matrix.suite == 'sql-and-cli'
         env:
           PGPASSWORD: postgres
         run: ./tests/verify_upgrade_12.sh
-
-      - name: Run Rust workspace unit, no-default-features, and PG18 E2E tests
-        env:
-          MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/context
-        run: |
-          set -euo pipefail
-          cargo test --workspace --exclude myctx-e2e --locked -- --nocapture
-          cargo test -p myctx-types --no-default-features --locked
-          test -n "${MYCTX_TEST_ADMIN_URL}"
-          cargo test -p myctx-e2e --test e2e_pg18 --locked -- --nocapture
 
   release-binary:
     needs: [lint]
@@ -511,7 +530,7 @@ jobs:
         run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/demo.html"
 
   ci:
-    needs: [lint, ui, sql-and-cli, release-binary, release-docker-smoke]
+    needs: [lint, ui, backend, release-binary, release-docker-smoke]
     if: always()
     runs-on: ubuntu-latest
 
@@ -520,19 +539,19 @@ jobs:
         env:
           LINT_RESULT: ${{ needs.lint.result }}
           UI_RESULT: ${{ needs.ui.result }}
-          SQL_AND_CLI_RESULT: ${{ needs.sql-and-cli.result }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
           RELEASE_BINARY_RESULT: ${{ needs.release-binary.result }}
           RELEASE_DOCKER_SMOKE_RESULT: ${{ needs.release-docker-smoke.result }}
         run: |
           set -euo pipefail
-          echo "lint=${LINT_RESULT} ui=${UI_RESULT} sql-and-cli=${SQL_AND_CLI_RESULT} release-binary=${RELEASE_BINARY_RESULT} release-docker-smoke=${RELEASE_DOCKER_SMOKE_RESULT}"
+          echo "lint=${LINT_RESULT} ui=${UI_RESULT} backend=${BACKEND_RESULT} release-binary=${RELEASE_BINARY_RESULT} release-docker-smoke=${RELEASE_DOCKER_SMOKE_RESULT}"
           if [[ "${LINT_RESULT}" != "success" ]]; then
             echo "::error::lint did not succeed (${LINT_RESULT})"
             exit 1
           fi
           for pair in \
             "ui:${UI_RESULT}" \
-            "sql-and-cli:${SQL_AND_CLI_RESULT}" \
+            "backend:${BACKEND_RESULT}" \
             "release-binary:${RELEASE_BINARY_RESULT}" \
             "release-docker-smoke:${RELEASE_DOCKER_SMOKE_RESULT}"; do
             name="${pair%%:*}"

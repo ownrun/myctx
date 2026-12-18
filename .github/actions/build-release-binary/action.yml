@@ -28,15 +28,36 @@ runs:
         toolchain: stable
         targets: ${{ inputs.rust_target }}
 
-    - name: Setup Zig
-      uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+    - name: Cache Zig download and compiler artifacts
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        cache-key: ${{ inputs.arch }}
+        path: |
+          ${{ runner.temp }}/zig.tar.xz
+          ~/.cache/zig
+        key: zig-${{ runner.arch }}-${{ inputs.arch }}-${{ hashFiles('.github/actions/build-release-binary/action.yml') }}
+
+    # Both Linux targets are cross-compiled on x86_64 Ubuntu runners.
+    - name: Install Zig from the verified upstream archive
+      shell: bash
+      env:
+        ZIG_VERSION: 0.17.1
+        ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        if [[ ! -f zig.tar.xz ]]; then
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
+        fi
+        echo "${ZIG_SHA256}  zig.tar.xz" | sha256sum -c -
+        mkdir -p zig
+        tar -xJf zig.tar.xz --strip-components=1 -C zig
+        echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
     - name: Install cargo-zigbuild
-      uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       with:
-        tool: cargo-zigbuild@0.24.1
+        tool: cargo-zigbuild@0.25.0
 
     - name: Cache Cargo artifacts
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
