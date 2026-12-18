@@ -10,7 +10,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked -p myctx && cp target/debug/myctx /myctx && \
     mkdir -p /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp
 
-FROM gcr.io/distroless/cc-debian12:nonroot AS browser
+FROM gcr.io/distroless/cc-debian13:nonroot AS browser
 COPY --from=builder /myctx /usr/local/bin/myctx
 ENTRYPOINT ["/usr/local/bin/myctx"]
 CMD ["serve"]

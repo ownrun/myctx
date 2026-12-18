@@ -1,4 +1,4 @@
-# Rauthy v0.38.2 configuration for local external-AS MCP OAuth 2.1 testing with myctx + pi.
+# Rauthy configuration for local external-AS MCP OAuth 2.1 testing with myctx + pi.
 # LOCAL DEVELOPMENT ONLY: plain HTTP on localhost with `cookie_mode = 'danger-insecure'`.
 
 [server]

@@ -77,6 +77,8 @@ jobs:
           while IFS= read -r -d '' path; do
             case "$path" in
               *.md|*.MD|*.svg|LICENSE|docs/assets/*|tests/verify_docs.py) continue ;;
+              examples/demo/compose.yaml|examples/integrations/rauthy-external-as/Dockerfile.rauthy)
+                release=true ;;
               crates/myctx-console/ui/*) ui=true ;;
               .github/workflows/*|.github/docker/*|.github/actions/*|Cargo.toml|Cargo.lock|crates/*/Cargo.toml)
                 release=true ;;
@@ -269,6 +271,11 @@ jobs:
       - name: Check crate licenses, sources, and RustSec advisories
         if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
         run: cargo deny check licenses sources advisories
+
+      - name: Check UI dependencies for known vulnerabilities
+        if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
+        working-directory: crates/myctx-console/ui
+        run: npm audit --package-lock-only --include=dev --audit-level=high
 
   ui:
     needs: [lint]
@@ -516,6 +523,17 @@ jobs:
         run: |
           bash .github/docker/package.sh ci-smoke
           docker buildx build --platform linux/amd64,linux/arm64 --file .github/docker/Dockerfile.release .
+
+      - name: Install Grype
+        id: grype
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          grype-version: v0.124.0
+
+      - name: Check release and example images for known vulnerabilities
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+        run: bash .github/docker/scan.sh
 
       - name: Verify the standalone public demo
         run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/demo.html"

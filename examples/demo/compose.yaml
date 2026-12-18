@@ -22,7 +22,7 @@ services:
       retries: 30
 
   login:
-    image: ghcr.io/dexidp/dex:v2.45.1
+    image: ghcr.io/dexidp/dex:v2.46.1
     command: ["dex", "serve", "/etc/dex/demo.yaml"]
     volumes:
       - ./dex.yaml:/etc/dex/demo.yaml:ro

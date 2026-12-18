@@ -1,4 +1,4 @@
-# Self-contained local stack: Rauthy v0.38.2 (external OAuth 2.1 AS + OIDC IdP)
+# Self-contained local stack: Rauthy (external OAuth 2.1 AS + OIDC IdP)
 # + PostgreSQL 18 + myctx (RFC 9728 MCP Resource Server + scoped RLS).
 #
 # LOCAL DEVELOPMENT ONLY: defaults below use plain HTTP on 127.0.0.1 and

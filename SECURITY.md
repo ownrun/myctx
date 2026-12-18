@@ -20,6 +20,8 @@ We aim to acknowledge reports within a few days. There is no bug bounty.
 
 Fixes land on `main` and ship in the [latest release](https://github.com/ykhrustalev/myctx/releases/latest). Older versions receive no backports. See the [upgrade guide](docs/operations.md#upgrade).
 
+[CI](.github/workflows/ci.yml) checks Rust and npm advisories on build changes and on a schedule. The [image scan](.github/docker/scan.sh) checks both release archives for high and critical findings with available fixes. Findings in the third-party sign-in examples appear separately in the job summary. Review those images before using them outside a local demo.
+
 <a name="verify-a-linux-binary"></a>
 
 ## 3. Verify a Linux binary

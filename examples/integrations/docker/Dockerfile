@@ -34,7 +34,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     chmod 0700 /var/lib/myctx /var/lib/myctx/blobs /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp && \
     chown -R 65532:65532 /var/lib/myctx
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian13:nonroot
 
 COPY --from=builder /usr/local/bin/myctx /usr/local/bin/myctx
 COPY --from=builder /usr/local/bin/myctx-mcp /usr/local/bin/myctx-mcp
