@@ -1,5 +1,5 @@
 # Disposable local sandbox. Run from this directory with docker compose up --build --wait.
-name: lifecontext-demo
+name: myctx-demo
 services:
   postgres:
     image: pgvector/pgvector:pg18
@@ -13,7 +13,7 @@ services:
       - ./stories.sql:/demo/stories.sql:ro
       - ./home-policy.pdf:/demo/home-policy.pdf:ro
       - ./seed.sql:/demo/seed.sql:ro
-      - ../../crates/lifecontext/sql/roles.sql:/demo/roles.sql:ro
+      - ../../crates/myctx/sql/roles.sql:/demo/roles.sql:ro
       - ../../migrations:/demo/migrations:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "context"]
@@ -50,7 +50,7 @@ services:
 
   app:
     network_mode: service:encoder
-    image: lifecontext-demo:local
+    image: myctx-demo:local
     pull_policy: never
     build:
       context: ../..
@@ -63,17 +63,17 @@ services:
       login:
         condition: service_started
     environment:
-      LIFECONTEXT_EMBEDDING_URL: http://127.0.0.1:8080/v1/embeddings
-      LIFECONTEXT_EMBEDDING_MODEL: all-MiniLM-L6-v2
-      LIFECONTEXT_EMBEDDING_DIMENSIONS: "384"
-      LIFECONTEXT_CONFIG: /etc/lifecontext/demo.toml
-      LIFECONTEXT_DB_URL: postgresql://lifecontext_mcp:demo-runtime@postgres/context
+      MYCTX_EMBEDDING_URL: http://127.0.0.1:8080/v1/embeddings
+      MYCTX_EMBEDDING_MODEL: all-MiniLM-L6-v2
+      MYCTX_EMBEDDING_DIMENSIONS: "384"
+      MYCTX_CONFIG: /etc/myctx/demo.toml
+      MYCTX_DB_URL: postgresql://lifecontext_mcp:demo-runtime@postgres/context
     volumes:
-      - ./demo.toml:/etc/lifecontext/demo.toml:ro
+      - ./demo.toml:/etc/myctx/demo.toml:ro
     tmpfs:
       - /tmp
     healthcheck:
-      test: ["CMD", "/usr/local/bin/lifecontext", "healthcheck", "--addr", "127.0.0.1:8090"]
+      test: ["CMD", "/usr/local/bin/myctx", "healthcheck", "--addr", "127.0.0.1:8090"]
       interval: 2s
       timeout: 3s
       retries: 30

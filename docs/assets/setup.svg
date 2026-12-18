@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="520" viewBox="0 0 1100 520" role="img" aria-labelledby="title desc">
-  <title id="title">One host running lifecontext</title>
-  <desc id="desc">DNS resolves the public name. The browser or MCP client connects to Caddy over HTTPS. Caddy forwards requests to lifecontext on the same host. lifecontext uses a private PostgreSQL database and an OIDC provider for sign-in.</desc>
+  <title id="title">One host running myctx</title>
+  <desc id="desc">DNS resolves the public name. The browser or MCP client connects to Caddy over HTTPS. Caddy forwards requests to myctx on the same host. myctx uses a private PostgreSQL database and an OIDC provider for sign-in.</desc>
   <defs>
     <marker id="end" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
       <path d="M1 1L11 6L1 11Z" fill="#153c38"/>
@@ -88,7 +88,7 @@
       <g font-weight="bold" font-size="27">
         <text x="118" y="431">Browser</text>
         <text x="440" y="431">Caddy</text>
-        <text x="695" y="431">lifecontext</text>
+        <text x="695" y="431">myctx</text>
         <text x="963" y="431">PostgreSQL</text>
       </g>
       <text x="118" y="462">or MCP client</text>

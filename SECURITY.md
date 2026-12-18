@@ -8,7 +8,7 @@
 
 ## 1. Report a vulnerability privately
 
-[Submit a private report on GitHub](https://github.com/ykhrustalev/lifecontext/security/advisories/new). If the form is unavailable, open an issue asking only for a private contact. Keep details out of public posts and CI logs.
+[Submit a private report on GitHub](https://github.com/ykhrustalev/myctx/security/advisories/new). If the form is unavailable, open an issue asking only for a private contact. Keep details out of public posts and CI logs.
 
 Include the version, environment, access required, steps to reproduce and impact. Remove personal data, credentials and private links.
 
@@ -18,18 +18,18 @@ We aim to acknowledge reports within a few days. There is no bug bounty.
 
 ## 2. Supported releases
 
-Fixes land on `main` and ship in the [latest release](https://github.com/ykhrustalev/lifecontext/releases/latest). Older versions receive no backports. See the [upgrade guide](docs/operations.md#upgrade).
+Fixes land on `main` and ship in the [latest release](https://github.com/ykhrustalev/myctx/releases/latest). Older versions receive no backports. See the [upgrade guide](docs/operations.md#upgrade).
 
 <a name="verify-a-linux-binary"></a>
 
 ## 3. Verify a Linux binary
 
-Download the binary and `SHA256SUMS` from the same release. Keep the original filenames. For ARM64, use `lifecontext-linux-arm64`.
+Download the binary and `SHA256SUMS` from the same release. Keep the original filenames. For ARM64, use `myctx-linux-arm64`.
 
 ```sh
-binary=lifecontext-linux-x86_64
+binary=myctx-linux-x86_64
 grep -F "  $binary" SHA256SUMS | sha256sum --check -
-gh attestation verify "$binary" --repo ykhrustalev/lifecontext
+gh attestation verify "$binary" --repo ykhrustalev/myctx
 ```
 
 If either check fails, do not install the binary. A checksum alone cannot authenticate it. If the [release workflow](.github/workflows/release.yml) skipped attestation, [build from reviewed source](CONTRIBUTING.md#build-and-test).

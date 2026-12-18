@@ -7,7 +7,7 @@ allow_secrets = false
 id = "demo"
 issuer = "http://127.0.0.1:5556"
 internal_url = "http://login:5556"
-client_id = "lifecontext-demo"
+client_id = "myctx-demo"
 display_name = "Dex (demo)"
 registration = "invite_only"
 
@@ -15,7 +15,7 @@ registration = "invite_only"
 provider = "demo"
 
 [files]
-blob_dir = "/tmp/lifecontext/blobs"
+blob_dir = "/tmp/myctx/blobs"
 
 [embeddings]
 mode = "fallback"

@@ -5,15 +5,15 @@ services:
     image: pgvector/pgvector:pg18
     volumes:
       - ./enable-vector.sql:/docker-entrypoint-initdb.d/03-enable-vector.sql:ro
-  lifecontext:
+  myctx:
     environment:
-      LIFECONTEXT_EMBEDDING_URL: ${LIFECONTEXT_EMBEDDING_URL:?set the full HTTPS inference URL}
-      LIFECONTEXT_EMBEDDING_MODEL: ${LIFECONTEXT_EMBEDDING_MODEL:?set the served model name}
-      LIFECONTEXT_EMBEDDING_DIMENSIONS: ${LIFECONTEXT_EMBEDDING_DIMENSIONS:?set the vector width}
-      # LIFECONTEXT_EMBEDDING_TOKEN_FILE: /etc/lifecontext/encoder_token
+      MYCTX_EMBEDDING_URL: ${MYCTX_EMBEDDING_URL:?set the full HTTPS inference URL}
+      MYCTX_EMBEDDING_MODEL: ${MYCTX_EMBEDDING_MODEL:?set the served model name}
+      MYCTX_EMBEDDING_DIMENSIONS: ${MYCTX_EMBEDDING_DIMENSIONS:?set the vector width}
+      # MYCTX_EMBEDDING_TOKEN_FILE: /etc/myctx/encoder_token
     # secrets:
     #   - source: encoder_token
-    #     target: /etc/lifecontext/encoder_token
+    #     target: /etc/myctx/encoder_token
 # secrets:
 #   encoder_token:
 #     file: ./secrets/encoder_token

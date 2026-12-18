@@ -1,4 +1,4 @@
-# Contributing to lifecontext
+# Contributing to myctx
 
 Follow the [Code of Conduct](CODE_OF_CONDUCT.md). [Report vulnerabilities privately](SECURITY.md#report-a-vulnerability-privately).
 
@@ -24,8 +24,8 @@ For substantial changes, outline the problem, alternatives, trade-offs and open 
 Build with stable Rust. The console assets are included.
 
 ```sh
-cargo build --locked -p lifecontext
-./target/debug/lifecontext --help
+cargo build --locked -p myctx
+./target/debug/myctx --help
 ```
 
 Follow the [project rules](AGENTS.md#hard-rules) and run the [verification commands](AGENTS.md#verification-commands).
@@ -37,9 +37,9 @@ Follow the [project rules](AGENTS.md#hard-rules) and run the [verification comma
 
 - **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `python3 tests/verify_docs.py --write` before checking links.
 - **Dependencies** - Run `cargo machete --with-metadata`.
-- **Console** - Use the Node.js version in [CI](.github/workflows/ci.yml), run `npm ci` in `crates/lifecontext-console/ui` and commit the rebuilt assets.
+- **Console** - Use the Node.js version in [CI](.github/workflows/ci.yml), run `npm ci` in `crates/myctx-console/ui` and commit the rebuilt assets.
 - **Database** - [Prepare a disposable PostgreSQL cluster](docs/setup.md#prepare-postgresql). Tests create databases and change cluster roles. Run SQL tests as a cluster administrator.
-- **End-to-end tests** - Set `LIFECONTEXT_TEST_ADMIN_URL` to the cluster's TCP administrator URL and append `-- --nocapture` to the test command. Confirm no tests were skipped.
+- **End-to-end tests** - Set `MYCTX_TEST_ADMIN_URL` to the cluster's TCP administrator URL and append `-- --nocapture` to the test command. Confirm no tests were skipped.
 - **Migrations** - Check [migrations](tests/verify_migrations.sh) and [upgrades](tests/verify_upgrade_12.sh). Test both allowed and denied access.
 
 <a name="send-the-change"></a>

@@ -5,7 +5,7 @@ title: ""
 labels: bug
 ---
 
-[Report vulnerabilities privately](https://github.com/ykhrustalev/lifecontext/security/advisories/new).
+[Report vulnerabilities privately](https://github.com/ykhrustalev/myctx/security/advisories/new).
 Remove personal data, credentials and private links from logs and screenshots.
 
 ## Steps to reproduce
@@ -18,6 +18,6 @@ Remove personal data, credentials and private links from logs and screenshots.
 
 ## Environment
 
-- lifecontext version or commit
+- myctx version or commit
 - Client and deployment
 - PostgreSQL version and identity provider, if relevant

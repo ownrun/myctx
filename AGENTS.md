@@ -1,16 +1,16 @@
 # Developer & Coding-Agent Guide
 
-Repo conventions and verification gates for contributors and coding agents working on `lifecontext`.
+Repo conventions and verification gates for contributors and coding agents working on `myctx`.
 
 ## Layout
 
-- `crates/lifecontext/` - unified `lifecontext` binary (`lifecontext --help`) and embedded role bootstrap (`sql/roles.sql`).
-- `crates/lifecontext-e2e/` - end-to-end PostgreSQL 18 integration test crate (`tests/e2e_pg18.rs`, `publish = false`).
-- `crates/lifecontext-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers (also tested with `--no-default-features`).
-- `crates/lifecontext-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
-- `crates/lifecontext-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
-- `crates/lifecontext-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
-- `crates/lifecontext-{oauth,blobs,files,sources,store,console}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and embedded Svelte Web Console (`crates/lifecontext-console/ui/`).
+- `crates/myctx/` - unified `myctx` binary (`myctx --help`) and embedded role bootstrap (`sql/roles.sql`).
+- `crates/myctx-e2e/` - end-to-end PostgreSQL 18 integration test crate (`tests/e2e_pg18.rs`, `publish = false`).
+- `crates/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers (also tested with `--no-default-features`).
+- `crates/myctx-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
+- `crates/myctx-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
+- `crates/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
+- `crates/myctx-{oauth,blobs,files,sources,store,console}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and embedded Svelte Web Console (`crates/myctx-console/ui/`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
 - `tests/` - transactional SQL RLS/smoke suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
@@ -23,9 +23,9 @@ Repo conventions and verification gates for contributors and coding agents worki
 - **Printable characters:** Only printable ASCII (`0x20..=0x7E`), `\t`, `\r`, `\n`, and Unicode letters are allowed in git-tracked non-`dist` files (no em-dashes, smart quotes, or Unicode arrows).
 - **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates or npm packages.
 - **SQL & RLS invariants:** All `migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass CI `up -> down -> up` (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `lifecontext_user` / `lifecontext_vault` via `with_user_tx` (never app-only checks, never grant `lifecontext_mcp` `USAGE` on `context` or `vault`).
-- **Standalone blob engine:** Keep `lifecontext-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`crates/lifecontext-blobs/src/lib.rs`](crates/lifecontext-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
+- **Standalone blob engine:** Keep `myctx-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`crates/myctx-blobs/src/lib.rs`](crates/myctx-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
 - **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the owning file or `--help` instead.
-- **Web Console UI:** Whenever editing `crates/lifecontext-console/ui/src/`, run `npm run check && npm run build` and commit the updated `crates/lifecontext-console/ui/dist/`.
+- **Web Console UI:** Whenever editing `crates/myctx-console/ui/src/`, run `npm run check && npm run build` and commit the updated `crates/myctx-console/ui/dist/`.
 
 ## Docs SSOT Ownership Map
 
@@ -37,39 +37,39 @@ Repo conventions and verification gates for contributors and coding agents worki
 | System topology and trust boundaries | `docs/architecture.md` | `SECURITY.md` and `docs/operations/` link here |
 | Installation and OIDC prerequisites | `docs/setup.md` | Integration READMEs link here instead of repeating RFC 8707/CIMD/DCR rules |
 | Operational and crypto runbooks | `docs/operations.md` + `docs/operations/*.md` | Keep backup and restore adjacent; move release-specific migrations to `CHANGELOG.md` |
-| CLI subcommands and flags | `lifecontext --help` | Show only commands a runbook executes; avoid subcommand catalogues |
-| MCP tools, schemas, and limits | `crates/lifecontext-mcp/src/` and `crates/lifecontext-config/src/` | Link schemas and config; never hardcode configurable limits in prose or tool strings |
-| Config defaults and env var names | `examples/config/config.toml` and `crates/lifecontext-config/` | Link template instead of duplicating env blocks in prose |
-| PostgreSQL roles and SQL schemas | `crates/lifecontext/sql/roles.sql` and `migrations/` | Explain conceptual boundaries; avoid full role or table inventories |
+| CLI subcommands and flags | `myctx --help` | Show only commands a runbook executes; avoid subcommand catalogues |
+| MCP tools, schemas, and limits | `crates/myctx-mcp/src/` and `crates/myctx-config/src/` | Link schemas and config; never hardcode configurable limits in prose or tool strings |
+| Config defaults and env var names | `examples/config/config.toml` and `crates/myctx-config/` | Link template instead of duplicating env blocks in prose |
+| PostgreSQL roles and SQL schemas | `crates/myctx/sql/roles.sql` and `migrations/` | Explain conceptual boundaries; avoid full role or table inventories |
 | Demo cast and seed records | `examples/demo/dex.yaml` and `examples/demo/stories.sql` | Reuse `Mom`, `Dad`, `Lee`, and `Harvey` across examples |
 | CI and contributor verification gates | `.github/workflows/ci.yml` and `AGENTS.md` | `CONTRIBUTING.md` links here instead of duplicating commands |
 
 ## MCP tools
 
 - Keep session summaries in `orient`. Use lowercase `verb_noun` names for other tools. Use `search` for collections, `get` for individual reads, `save` or `set` for writes, and `upload` or `import` for ingestion. Group related lifecycle operations under `manage` with an action enum. Use `create_*_link` for out-of-band actions.
-- Keep schemas flat with primitive fields and inline enums. Describe outcomes and safe defaults. Gate optional tools on configuration. Check the [router and budget tests](crates/lifecontext-mcp/src/lib.rs) for the tool surface, annotations and size limits.
-- Use the [scope checks](crates/lifecontext-mcp/src/tools/) and the database rules above. Report missing grantable scopes with `INSUFFICIENT_SCOPE` and `required_scopes`. Support vault-only tokens through the restricted parent metadata lookup.
+- Keep schemas flat with primitive fields and inline enums. Describe outcomes and safe defaults. Gate optional tools on configuration. Check the [router and budget tests](crates/myctx-mcp/src/lib.rs) for the tool surface, annotations and size limits.
+- Use the [scope checks](crates/myctx-mcp/src/tools/) and the database rules above. Report missing grantable scopes with `INSUFFICIENT_SCOPE` and `required_scopes`. Support vault-only tokens through the restricted parent metadata lookup.
 - Never accept connector credentials in tool arguments. Use a single-use console setup link. Reveal vault values only through an explicit audited secret read. Require `confirm_share_secret` before sharing or moving a record with a secret.
-- Keep optimistic locking on record updates by ID and single-record lifecycle actions. Reject `expected_version` for bulk or file operations. Cover changes in the [schema tests](crates/lifecontext-mcp/src/schema/tests.rs).
+- Keep optimistic locking on record updates by ID and single-record lifecycle actions. Reject `expected_version` for bulk or file operations. Cover changes in the [schema tests](crates/myctx-mcp/src/schema/tests.rs).
 
 ## Verification Commands
 
 ```bash
 CARGO_INCREMENTAL=0 cargo fmt --all -- --check
 CARGO_INCREMENTAL=0 cargo clippy --workspace --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p lifecontext-types --no-default-features --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p lifecontext-config --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p lifecontext-blobs --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo test --workspace --exclude lifecontext-e2e --locked
-CARGO_INCREMENTAL=0 cargo test -p lifecontext-e2e --test e2e_pg18 --locked
-CARGO_INCREMENTAL=0 cargo test -p lifecontext-types --no-default-features --locked
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-e2e --locked
+CARGO_INCREMENTAL=0 cargo test -p myctx-e2e --test e2e_pg18 --locked
+CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
 cargo deny check licenses sources advisories
 
 # Docs structure and link check:
 python3 tests/verify_docs.py
 
 # When UI source changes:
-cd crates/lifecontext-console/ui && npm run check && npm run build
+cd crates/myctx-console/ui && npm run check && npm run build
 
 # SQL suites (requires local PostgreSQL 18):
 for f in tests/*.sql; do psql -U postgres -d context -v ON_ERROR_STOP=1 < "$f"; done

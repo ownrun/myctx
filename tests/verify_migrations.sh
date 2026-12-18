@@ -13,7 +13,7 @@ PGPASSWORD="${PGPASSWORD:-postgres}"
 PGDATABASE="${PGDATABASE:-context}"
 OWNER_USER="${OWNER_USER:-context}"
 OWNER_PASSWORD="${OWNER_PASSWORD:-context}"
-LIFECONTEXT_BIN="${LIFECONTEXT_BIN:-./target/debug/lifecontext}"
+MYCTX_BIN="${MYCTX_BIN:-./target/debug/myctx}"
 DATABASE_URL="${DATABASE_URL:-postgresql://${OWNER_USER}:${OWNER_PASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}}"
 SCRATCH_DB="${SCRATCH_DB:-context_down_test}"
 
@@ -30,9 +30,9 @@ psql_owner() {
 }
 
 # 1. Verify CLI revert guardrails against the main database.
-"$LIFECONTEXT_BIN" revert --dry-run
-if "$LIFECONTEXT_BIN" revert --steps 1 >/dev/null 2>&1; then
-  echo "FAIL: lifecontext revert without --yes must fail closed" >&2
+"$MYCTX_BIN" revert --dry-run
+if "$MYCTX_BIN" revert --steps 1 >/dev/null 2>&1; then
+  echo "FAIL: myctx revert without --yes must fail closed" >&2
   exit 1
 fi
 
@@ -69,18 +69,18 @@ for stem in "${STEMS[@]}"; do
   fi
 done
 
-# 3. On the main database, automatically test lifecontext revert -> migrate -> check
+# 3. On the main database, automatically test myctx revert -> migrate -> check
 #    for any migrations above the latest irreversible barrier.
 if [[ -n "$LAST_BARRIER_VER" && "$LATEST_VER" > "$LAST_BARRIER_VER" ]]; then
   echo "=== Testing CLI up -> down -> up on ${PGDATABASE} for migrations > ${LAST_BARRIER_VER} ==="
-  "$LIFECONTEXT_BIN" revert --to "$LAST_BARRIER_VER" --yes
-  "$LIFECONTEXT_BIN" migrate
-  "$LIFECONTEXT_BIN" check
+  "$MYCTX_BIN" revert --to "$LAST_BARRIER_VER" --yes
+  "$MYCTX_BIN" migrate
+  "$MYCTX_BIN" check
 elif [[ -z "$LAST_BARRIER_VER" ]]; then
   echo "=== Testing CLI up -> down -> up on ${PGDATABASE} (no irreversible barriers) ==="
-  "$LIFECONTEXT_BIN" revert --to 0 --yes
-  "$LIFECONTEXT_BIN" migrate
-  "$LIFECONTEXT_BIN" check
+  "$MYCTX_BIN" revert --to 0 --yes
+  "$MYCTX_BIN" migrate
+  "$MYCTX_BIN" check
 fi
 
 # 4. On a fresh scratch database, partition migrations into contiguous reversible

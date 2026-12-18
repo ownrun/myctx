@@ -3,7 +3,7 @@ set -euo pipefail
 
 psql -v ON_ERROR_STOP=1 \
   -v owner_pw="$CONTEXT_OWNER_PASSWORD" \
-  -v mcp_pw="$LIFECONTEXT_MCP_PASSWORD" \
+  -v mcp_pw="$MYCTX_MCP_PASSWORD" \
   --username "$POSTGRES_USER" \
   --dbname "$POSTGRES_DB" <<'SQL'
 CREATE EXTENSION IF NOT EXISTS pg_trgm;

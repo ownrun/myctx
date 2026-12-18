@@ -1,4 +1,4 @@
-# Connect an AI assistant to lifecontext
+# Connect an AI assistant to myctx
 
 [Documentation map](README.md) | [User guide](using.md) | [Sharing and access](sharing.md)
 
@@ -27,7 +27,7 @@ Review [client permissions](#client-permissions) before connecting. The client m
 
 ## 1. Server URL
 
-Use the address of your lifecontext server with `/mcp` appended. If you received an invitation, open it first to link your account.
+Use the address of your myctx server with `/mcp` appended. If you received an invitation, open it first to link your account.
 
 <a name="connect-one-client"></a>
 
@@ -46,28 +46,28 @@ In connector settings, add a remote MCP server with the `/mcp` URL and sign in. 
 ### 2.2 Codex CLI
 
 ```sh
-codex mcp add lifecontext --url https://ctx.example.com/mcp
+codex mcp add myctx --url https://ctx.example.com/mcp
 ```
 
-If sign-in does not start: `codex mcp login lifecontext`.
+If sign-in does not start: `codex mcp login myctx`.
 
 <a name="claude-code"></a>
 
 ### 2.3 Claude Code
 
 ```sh
-claude mcp add --transport http lifecontext https://ctx.example.com/mcp
+claude mcp add --transport http myctx https://ctx.example.com/mcp
 ```
 
-Then run `/mcp` and select `lifecontext` to sign in.
+Then run `/mcp` and select `myctx` to sign in.
 
 <a name="pi-cli"></a>
 
 ### 2.4 `pi` CLI
 
 ```sh
-pi mcp add lifecontext --url https://ctx.example.com/mcp
-pi mcp login lifecontext
+pi mcp add myctx --url https://ctx.example.com/mcp
+pi mcp login myctx
 ```
 
 <a name="check-the-connection"></a>
@@ -76,7 +76,7 @@ pi mcp login lifecontext
 
 The connection check can return record titles and tags to the client even when the assistant displays only part of the result.
 
-> Run `orient` in lifecontext. Show my username, spaces, circles, and `effective_scopes`.
+> Run `orient` in myctx. Show my username, spaces, circles, and `effective_scopes`.
 
 Wrong username or circles? [Disconnect](#disconnect-a-client) and sign in again. The [config template](../examples/config/config.toml) requests only `context:read` by default.
 
@@ -90,7 +90,7 @@ To [share the note](../README.md#one-record-many-clients), the owner's assistant
 
 <a name="studio-vault"></a>
 
-**Optional studio door code.** The [local MCP sandbox](../examples/integrations/rauthy-external-as/lifecontext.toml) starts with secret tools disabled. For the vault example, use an isolated test server with `server.allow_secrets = true` and two eligible accounts. Check the [scope requirements](sharing.md#two-locks) for each client. The owner needs vault read and write access to store the code. The recipient can compare a notes-only client with one that also has `vault:read`.
+**Optional studio door code.** The [local MCP sandbox](../examples/integrations/rauthy-external-as/myctx.toml) starts with secret tools disabled. For the vault example, use an isolated test server with `server.allow_secrets = true` and two eligible accounts. Check the [scope requirements](sharing.md#two-locks) for each client. The owner needs vault read and write access to store the code. The recipient can compare a notes-only client with one that also has `vault:read`.
 
 Sharing a record with a secret requires explicit confirmation before the agent sends `confirm_share_secret: true`. A recipient with the right permissions can request the secret immediately after sharing. The read returns the entire secret object. Keep the code on a separate record if fewer people need it than need directions. Archive the test notes when done.
 
@@ -98,7 +98,7 @@ Sharing a record with a secret requires explicit confirmation before the agent s
 
 **Try a read-only search.** Use the [private sample PDF](using.md#first-document) from setup. If you already uploaded it, skip straight to this prompt.
 
-> Use `search_items` in lifecontext to find "home-policy.pdf". Give me the matching document title and space. Do not open the attachment.
+> Use `search_items` in myctx to find "home-policy.pdf". Give me the matching document title and space. Do not open the attachment.
 
 Check that the title matches the filename and the document is in your personal space. Title search works without file access.
 
@@ -109,7 +109,7 @@ Check that the title matches the filename and the document is in your personal s
 - **Read (`vault:read`):** `search_files`, `get_file`.
 - **Write (`vault:read` + `vault:write`):** `upload_file` for small files, `create_upload_link` for larger ones (always needs `vault:write`).
 
-> Find `home-policy.pdf` in lifecontext; report its size and parent record without a download link.
+> Find `home-policy.pdf` in myctx; report its size and parent record without a download link.
 
 With [PDF text extraction and OCR](operations/search.md#index-pdf-text-and-scans), phrases inside PDFs are searchable. Links work for anyone holding them until expiry: [Vault access and attachments](sharing.md#vault-access-and-attachments).
 

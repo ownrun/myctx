@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="534" viewBox="0 0 1120 534" role="img" aria-labelledby="title desc">
-  <title id="title">How lifecontext fits together</title>
+  <title id="title">How myctx fits together</title>
   <desc id="desc">AI agents use MCP. People use the web console. Both use one server and sign in through an identity provider. PostgreSQL enforces record access and handles search. Files live on disk or in encrypted S3. Optional services import documents, extract PDF text or encode notes and queries for semantic search.</desc>
   <defs>
     <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">
@@ -89,7 +89,7 @@
   <g text-anchor="middle">
     <text class="title" x="556" y="94">Identity provider</text>
     <text x="556" y="120">Sign-in for both clients</text>
-    <text class="title" x="614" y="219">lifecontext</text>
+    <text class="title" x="614" y="219">myctx</text>
     <text x="614" y="249">One server</text>
     <text x="556" y="294">MCP and web console</text>
     <text x="556" y="322">File uploads and downloads</text>

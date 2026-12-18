@@ -13,7 +13,7 @@ updates:
           - "patch"
 
   - package-ecosystem: "npm"
-    directory: "/crates/lifecontext-console/ui"
+    directory: "/crates/myctx-console/ui"
     schedule:
       interval: "weekly"
       day: "monday"

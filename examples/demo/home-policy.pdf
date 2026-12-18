@@ -87,7 +87,7 @@ BT 1 0 0 1 278 137 Tm (DEMO-1042) Tj T* ET
 n 36 76 448 1 re f*
 .082353 .203922 .270588 rg
 BT /F2 12 Tf 14.4 TL ET
-BT 1 0 0 1 36 48 Tm (Fictional sample for the lifecontext demo.) Tj T* ET
+BT 1 0 0 1 36 48 Tm (Fictional sample for the myctx demo.      ) Tj T* ET
 .082353 .203922 .270588 rg
 BT /F1 11 Tf 13.2 TL ET
 BT 1 0 0 1 36 28 Tm (This document provides no insurance coverage.) Tj T* ET

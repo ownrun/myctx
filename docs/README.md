@@ -4,15 +4,15 @@
 **Contents** &nbsp; [1. Guides](#1-guides)
 <!-- /contents -->
 
-![Agents and browsers sign in through an identity provider and use one lifecontext server. PostgreSQL handles permissions and search. Files live on disk or in encrypted S3. Imports, PDF text extraction and embeddings are optional.](assets/overview.svg)
+![Agents and browsers sign in through an identity provider and use one myctx server. PostgreSQL handles permissions and search. Files live on disk or in encrypted S3. Imports, PDF text extraction and embeddings are optional.](assets/overview.svg)
 
 <a name="evaluate-and-try"></a>
 <a name="1-evaluate-and-try"></a>
 <a name="try-it-first"></a>
 <a name="1-try-it-first"></a>
-<a name="use-lifecontext"></a>
-<a name="2-use-lifecontext"></a>
-<a name="using-lifecontext"></a>
+<a name="use-myctx"></a>
+<a name="2-use-myctx"></a>
+<a name="using-myctx"></a>
 <a name="use-your-own-data"></a>
 <a name="2-use-your-own-data"></a>
 <a name="self-host-and-operate"></a>
@@ -30,7 +30,7 @@
 | --- | --- |
 | Get the overview and quick start | [README](../README.md#try-it) |
 | Try a demo | [Read-only preview](../examples/demo/README.md#read-only-preview), [browser demo](../examples/demo/README.md#browser-demo), [MCP agent demo](../examples/integrations/rauthy-external-as/README.md), [all examples](../examples/README.md) |
-| Learn records and workflows | [Using lifecontext](using.md) |
+| Learn records and workflows | [Using myctx](using.md) |
 | Control who sees what | [Sharing and access](sharing.md) |
 | Connect an AI assistant | [Agent setup](agent-setup.md) |
 | Import from a cloud drive | [Move one document](using.md#move-one-document-from-a-drive) |

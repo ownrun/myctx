@@ -74,7 +74,7 @@ jobs:
             [[ -z "$f" ]] && continue
             case "$f" in
               *.md|*.svg|LICENSE) ;;
-              crates/lifecontext-console/ui/*)
+              crates/myctx-console/ui/*)
                 BUILD_NEEDED=true
                 UI_CHANGED=true
                 ;;
@@ -167,7 +167,7 @@ jobs:
 
           SKIP_EXT = (".png", ".ico", ".lock")
           SKIP_EXACT = {
-              "crates/lifecontext-console/ui/package-lock.json",
+              "crates/myctx-console/ui/package-lock.json",
               # Immutable applied sqlx migrations (editing breaks checksums on existing DBs).
               "migrations/20261213000001_init.up.sql",
               "migrations/20261214000001_email_triage.up.sql",
@@ -228,7 +228,7 @@ jobs:
           import json, re, sys
 
           DENY = re.compile(r"\b(A?GPL|LGPL|SSPL|CPAL|EUPL|OSL)\b", re.IGNORECASE)
-          lock = json.load(open("crates/lifecontext-console/ui/package-lock.json", encoding="utf-8"))
+          lock = json.load(open("crates/myctx-console/ui/package-lock.json", encoding="utf-8"))
           bad = []
           for path, info in lock.get("packages", {}).items():
               if not path:
@@ -257,9 +257,9 @@ jobs:
               exit 1
             fi
           }
-          check_forbidden lifecontext-types '(^| )(axum|sqlx|tokio|toml|serde_json)(-| )'
-          check_forbidden lifecontext-config '(^| )(axum|sqlx|tokio)(-| )'
-          check_forbidden lifecontext-blobs '(^| )(axum|sqlx)(-| )'
+          check_forbidden myctx-types '(^| )(axum|sqlx|tokio|toml|serde_json)(-| )'
+          check_forbidden myctx-config '(^| )(axum|sqlx|tokio)(-| )'
+          check_forbidden myctx-blobs '(^| )(axum|sqlx)(-| )'
           echo "Forbidden transitive dependency checks passed."
 
       - name: Install cargo-machete and cargo-deny
@@ -293,10 +293,10 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: crates/lifecontext-console/ui/package-lock.json
+          cache-dependency-path: crates/myctx-console/ui/package-lock.json
 
       - name: Check, test, and build Console UI
-        working-directory: crates/lifecontext-console/ui
+        working-directory: crates/myctx-console/ui
         run: |
           set -euo pipefail
           npm ci
@@ -307,8 +307,8 @@ jobs:
       - name: Verify committed UI dist matches build output
         run: |
           set -euo pipefail
-          if ! git diff --exit-code crates/lifecontext-console/ui/dist; then
-            echo "::error::crates/lifecontext-console/ui/dist is out of date; run 'npm run build' in crates/lifecontext-console/ui and commit the result."
+          if ! git diff --exit-code crates/myctx-console/ui/dist; then
+            echo "::error::crates/myctx-console/ui/dist is out of date; run 'npm run build' in crates/myctx-console/ui and commit the result."
             exit 1
           fi
 
@@ -372,10 +372,10 @@ jobs:
         run: |
           set -euo pipefail
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy -p lifecontext-types --no-default-features --all-targets --locked -- -D warnings
-          cargo clippy -p lifecontext-config --all-targets --locked -- -D warnings
-          cargo clippy -p lifecontext-blobs --all-targets --locked -- -D warnings
-          cargo build --locked -p lifecontext --bin lifecontext
+          cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-config --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
+          cargo build --locked -p myctx --bin myctx
           cargo test --workspace --no-run --locked
 
       - name: Apply sqlx migrations and verify roles-sql
@@ -384,20 +384,20 @@ jobs:
           DATABASE_URL: postgresql://context:context@127.0.0.1:5432/context
         run: |
           set -euo pipefail
-          ./target/debug/lifecontext migrate
-          STATUS_OUT=$(./target/debug/lifecontext status)
+          ./target/debug/myctx migrate
+          STATUS_OUT=$(./target/debug/myctx status)
           echo "$STATUS_OUT"
           UP_COUNT=$(ls migrations/*.up.sql | wc -l | tr -d ' ')
           APPLIED_COUNT=$(printf '%s\n' "$STATUS_OUT" | grep -c '^applied ')
           test "$APPLIED_COUNT" -eq "$UP_COUNT"
-          ./target/debug/lifecontext check
+          ./target/debug/myctx check
           {
             echo "BEGIN;"
-            ./target/debug/lifecontext roles-sql
+            ./target/debug/myctx roles-sql
             echo "ROLLBACK;"
           } | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
-          ./target/debug/lifecontext roles-sql | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
-          ./target/debug/lifecontext roles-sql | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
+          ./target/debug/myctx roles-sql | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
+          ./target/debug/myctx roles-sql | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
 
       - name: Verify revert guardrails and up -> down -> up reversibility
         env:
@@ -421,13 +421,13 @@ jobs:
 
       - name: Run Rust workspace unit, no-default-features, and PG18 E2E tests
         env:
-          LIFECONTEXT_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/context
+          MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/context
         run: |
           set -euo pipefail
-          cargo test --workspace --exclude lifecontext-e2e --locked -- --nocapture
-          cargo test -p lifecontext-types --no-default-features --locked
-          test -n "${LIFECONTEXT_TEST_ADMIN_URL}"
-          cargo test -p lifecontext-e2e --test e2e_pg18 --locked -- --nocapture
+          cargo test --workspace --exclude myctx-e2e --locked -- --nocapture
+          cargo test -p myctx-types --no-default-features --locked
+          test -n "${MYCTX_TEST_ADMIN_URL}"
+          cargo test -p myctx-e2e --test e2e_pg18 --locked -- --nocapture
 
   release-binary:
     needs: [lint]
@@ -438,11 +438,11 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            asset: lifecontext-linux-x86_64
+            asset: myctx-linux-x86_64
             rust_target: x86_64-unknown-linux-gnu
             zig_target: x86_64-unknown-linux-gnu.2.36
           - arch: arm64
-            asset: lifecontext-linux-arm64
+            asset: myctx-linux-arm64
             rust_target: aarch64-unknown-linux-gnu
             zig_target: aarch64-unknown-linux-gnu.2.36
 
@@ -465,7 +465,7 @@ jobs:
       - name: Upload release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lifecontext-linux-${{ matrix.arch }}
+          name: myctx-linux-${{ matrix.arch }}
           path: dist/*
           retention-days: 30
 
@@ -484,23 +484,23 @@ jobs:
       - name: Download amd64 binary
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: lifecontext-linux-amd64
+          name: myctx-linux-amd64
           path: dist/amd64
 
       - name: Download arm64 binary
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: lifecontext-linux-arm64
+          name: myctx-linux-arm64
           path: dist/arm64
 
       - name: Stage and verify binaries
         run: |
           set -euo pipefail
-          mv dist/amd64/lifecontext-linux-x86_64 dist/amd64/lifecontext
-          mv dist/arm64/lifecontext-linux-arm64 dist/arm64/lifecontext
-          chmod 0755 dist/amd64/lifecontext dist/arm64/lifecontext
-          file dist/amd64/lifecontext | grep -q "x86-64"
-          file dist/arm64/lifecontext | grep -q "ARM aarch64"
+          mv dist/amd64/myctx-linux-x86_64 dist/amd64/myctx
+          mv dist/arm64/myctx-linux-arm64 dist/arm64/myctx
+          chmod 0755 dist/amd64/myctx dist/arm64/myctx
+          file dist/amd64/myctx | grep -q "x86-64"
+          file dist/arm64/myctx | grep -q "ARM aarch64"
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

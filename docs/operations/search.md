@@ -22,8 +22,8 @@
 Stemming uses the instance's PostgreSQL text search configurations. List or replace them (custom synonym dictionaries included) as the [database owner](../operations.md#run-administration-commands):
 
 ```sh
-lifecontext search-languages
-lifecontext search-languages --set english,german
+myctx search-languages
+myctx search-languages --set english,german
 ```
 
 `--set` reindexes every record in one transaction.
@@ -44,7 +44,7 @@ Agents pass `search_aliases` to `save_item` ([workflow](../using.md#find-a-sourc
 
 ## 3. Index PDF text and scans
 
-Off by default. The [PDF worker](../../crates/lifecontext/src/pdf.rs) sends every stored PDF to an isolated local [extractor](../../examples/integrations/pdf/extract.py) (embedded text plus Tesseract OCR; no ports, database credentials, or blob access).
+Off by default. The [PDF worker](../../crates/myctx/src/pdf.rs) sends every stored PDF to an isolated local [extractor](../../examples/integrations/pdf/extract.py) (embedded text plus Tesseract OCR; no ports, database credentials, or blob access).
 
 Extracted text is plaintext in `vault.file_pages`, even with encrypted blobs ([trust boundary](../architecture.md#trust-boundaries)).
 
@@ -53,14 +53,14 @@ Add `compose.pdf.yaml` to `COMPOSE_FILE` in `examples/integrations/docker/.env` 
 ```sh
 cd examples/integrations/docker
 docker compose build pdf
-docker compose up -d pdf lifecontext
+docker compose up -d pdf myctx
 ```
 
-OCR languages: rebuild with the `OCR_PACKAGES` build argument (`tesseract-ocr-eng tesseract-ocr-deu`) and `OCR_LANGUAGES` (`eng+deu`). On systemd, bind the extractor to loopback and set `LIFECONTEXT_PDF_EXTRACTOR_URL=http://127.0.0.1:8092/extract`.
+OCR languages: rebuild with the `OCR_PACKAGES` build argument (`tesseract-ocr-eng tesseract-ocr-deu`) and `OCR_LANGUAGES` (`eng+deu`). On systemd, bind the extractor to loopback and set `MYCTX_PDF_EXTRACTOR_URL=http://127.0.0.1:8092/extract`.
 
 **Verify.** Upload [`examples/demo/home-policy.pdf`](../../examples/demo/home-policy.pdf) and search **Files** for `DEMO-1042`. Encrypted, damaged, oversized, or slow PDFs may yield no text.
 
-**Purge.** Remove the overlay, recreate `lifecontext`, stop `pdf`, then `TRUNCATE vault.file_pages;` as the database owner.
+**Purge.** Remove the overlay, recreate `myctx`, stop `pdf`, then `TRUNCATE vault.file_pages;` as the database owner.
 
 <a name="optional-semantic-search"></a>
 
@@ -80,20 +80,20 @@ Set one provider for the service and `doctor`. Token files must be `0400`/`0600`
 Self-hosted OpenAI-compatible (HTTPS except loopback; batch input, indexed float vectors):
 
 ```sh
-LIFECONTEXT_EMBEDDING_URL=https://encoder.example.com/v1/embeddings
-LIFECONTEXT_EMBEDDING_MODEL=local-multilingual-v1
-LIFECONTEXT_EMBEDDING_DIMENSIONS=384
-# LIFECONTEXT_EMBEDDING_TOKEN_FILE=/run/secrets/local-encoder
+MYCTX_EMBEDDING_URL=https://encoder.example.com/v1/embeddings
+MYCTX_EMBEDDING_MODEL=local-multilingual-v1
+MYCTX_EMBEDDING_DIMENSIONS=384
+# MYCTX_EMBEDDING_TOKEN_FILE=/run/secrets/local-encoder
 ```
 
 Cloudflare Workers AI (account-scoped token; [data usage](https://developers.cloudflare.com/workers-ai/platform/data-usage/)):
 
 ```sh
-LIFECONTEXT_CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef
-LIFECONTEXT_WORKERS_AI_TOKEN_FILE=/run/secrets/lifecontext-workers-ai
+MYCTX_CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef
+MYCTX_WORKERS_AI_TOKEN_FILE=/run/secrets/myctx-workers-ai
 ```
 
-Restart after changes. Switching providers reindexes enrolled content at the new destination. Change `LIFECONTEXT_EMBEDDING_MODEL` when weights or preprocessing change.
+Restart after changes. Switching providers reindexes enrolled content at the new destination. Change `MYCTX_EMBEDDING_MODEL` when weights or preprocessing change.
 
 <a name="compose-with-semantic-search"></a>
 
@@ -103,7 +103,7 @@ Restart after changes. Switching providers reindexes enrolled content at the new
 
 **Compose, existing database.** [Back up](backup-and-restore.md#back-up-the-instance), test a `pgvector` image on a restored copy, then run `enable-vector.sql` as `postgres`.
 
-**systemd.** Install `pgvector`, add the provider variables to `/etc/lifecontext/env`, and run:
+**systemd.** Install `pgvector`, add the provider variables to `/etc/myctx/env`, and run:
 
 ```sh
 sudo -u postgres psql -d context -v ON_ERROR_STOP=1 < examples/integrations/docker/enable-vector.sql
@@ -118,11 +118,11 @@ Nobody is enrolled by default. To cap the initial indexing work and subsequent q
 The database owner can enroll users and circles without restarting the service.
 
 ```sh
-lifecontext embeddings
-lifecontext embeddings enable --user alice
-lifecontext embeddings enable --circle family
+myctx embeddings
+myctx embeddings enable --user alice
+myctx embeddings enable --circle family
 # Withdraw later:
-# lifecontext embeddings disable --user alice
+# myctx embeddings disable --user alice
 ```
 
 `--all` covers current users and active circles only.

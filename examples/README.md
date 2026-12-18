@@ -25,7 +25,7 @@ Start with the [installation guide](../docs/setup.md). Use templates from your r
 
 - [Docker Compose](../docs/setup.md#generate-the-local-files) (recommended): [prepare.py](integrations/docker/prepare.py), [docker-compose.yml](integrations/docker/docker-compose.yml), [init-db.sh](integrations/docker/init-db.sh), [Dockerfile](integrations/docker/Dockerfile)
 - [NixOS with Compose](../docs/setup.md#nixos-host): [host.nix](integrations/nixos/host.nix)
-- [Linux with systemd](../docs/setup.md#linux-with-systemd): [config.toml](config/config.toml), [lifecontext.service](integrations/systemd/lifecontext.service)
+- [Linux with systemd](../docs/setup.md#linux-with-systemd): [config.toml](config/config.toml), [myctx.service](integrations/systemd/myctx.service)
 
 <a name="connect-the-surrounding-services"></a>
 

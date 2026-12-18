@@ -11,7 +11,7 @@
       "user"
     ],
     "groups": [
-      "lifecontext"
+      "myctx"
     ],
     "enabled": true,
     "email_verified": true

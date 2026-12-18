@@ -1,12 +1,12 @@
 name: Build release binary
-description: Cross-compile and strip the lifecontext Linux binary for a target architecture with cargo-zigbuild.
+description: Cross-compile and strip the myctx Linux binary for a target architecture with cargo-zigbuild.
 
 inputs:
   arch:
     description: Short architecture key for cache and checksum naming (amd64 or arm64)
     required: true
   asset:
-    description: Output asset filename inside dist/ (e.g. lifecontext-linux-x86_64)
+    description: Output asset filename inside dist/ (e.g. myctx-linux-x86_64)
     required: true
   rust_target:
     description: Rust target triple (e.g. x86_64-unknown-linux-gnu)
@@ -57,9 +57,9 @@ runs:
         INPUT_WRITE_CHECKSUM: ${{ inputs.write_checksum }}
       run: |
         set -euo pipefail
-        cargo zigbuild --release --locked -p lifecontext --bin lifecontext --target "${INPUT_ZIG_TARGET}"
+        cargo zigbuild --release --locked -p myctx --bin myctx --target "${INPUT_ZIG_TARGET}"
         mkdir -p dist
-        cp "target/${INPUT_RUST_TARGET}/release/lifecontext" "dist/${INPUT_ASSET}"
+        cp "target/${INPUT_RUST_TARGET}/release/myctx" "dist/${INPUT_ASSET}"
         chmod 0755 "dist/${INPUT_ASSET}"
         file "dist/${INPUT_ASSET}"
         if [[ "${INPUT_WRITE_CHECKSUM}" == "true" ]]; then

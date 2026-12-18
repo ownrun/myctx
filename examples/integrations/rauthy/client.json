@@ -1,6 +1,6 @@
 {
-  "id": "lifecontext-console",
-  "name": "lifecontext Web Console",
+  "id": "myctx-console",
+  "name": "myctx Web Console",
   "redirect_uris": [
     "https://ctx.example.com/oauth/callback"
   ],

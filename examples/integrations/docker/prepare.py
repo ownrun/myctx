@@ -37,7 +37,7 @@ def main():
     if not args.client_id.strip():
         parser.error("provide the client ID from the OIDC registration")
 
-    for name in ("POSTGRES_PASSWORD", "CONTEXT_OWNER_PASSWORD", "LIFECONTEXT_MCP_PASSWORD"):
+    for name in ("POSTGRES_PASSWORD", "CONTEXT_OWNER_PASSWORD", "MYCTX_MCP_PASSWORD"):
         if name in os.environ:
             parser.error(f"unset {name} so Compose uses the generated .env value")
 
@@ -70,7 +70,7 @@ def main():
     write_new(Path(".env"), (
         f"POSTGRES_PASSWORD={admin}\n"
         f"CONTEXT_OWNER_PASSWORD={owner}\n"
-        f"LIFECONTEXT_MCP_PASSWORD={runtime}\n"
+        f"MYCTX_MCP_PASSWORD={runtime}\n"
     ), 0o600)
     write_new(Path("config.toml"), config, 0o644)
     write_new(Path("Caddyfile"), proxy.replace("ctx.example.com", args.host), 0o644)

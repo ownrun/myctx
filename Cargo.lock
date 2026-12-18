@@ -2115,7 +2115,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext"
+name = "myctx"
 version = "0.1.0"
 dependencies = [
  "age",
@@ -2128,14 +2128,14 @@ dependencies = [
  "futures-util",
  "http",
  "jsonwebtoken",
- "lifecontext-blobs",
- "lifecontext-console",
- "lifecontext-core",
- "lifecontext-files",
- "lifecontext-mcp",
- "lifecontext-oauth",
- "lifecontext-sources",
- "lifecontext-store",
+ "myctx-blobs",
+ "myctx-console",
+ "myctx-core",
+ "myctx-files",
+ "myctx-mcp",
+ "myctx-oauth",
+ "myctx-sources",
+ "myctx-store",
  "rand",
  "reqwest",
  "rstest",
@@ -2155,7 +2155,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext-blobs"
+name = "myctx-blobs"
 version = "0.1.0"
 dependencies = [
  "age",
@@ -2173,8 +2173,8 @@ dependencies = [
  "http",
  "http-range-header",
  "httpdate",
- "lifecontext-config",
- "lifecontext-types",
+ "myctx-config",
+ "myctx-types",
  "md-5",
  "percent-encoding",
  "quick-xml",
@@ -2199,13 +2199,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext-config"
+name = "myctx-config"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base16ct",
  "base64 0.23.1",
- "lifecontext-types",
+ "myctx-types",
  "rstest",
  "secrecy",
  "serde",
@@ -2219,18 +2219,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext-console"
+name = "myctx-console"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
  "chrono",
- "lifecontext-blobs",
- "lifecontext-core",
- "lifecontext-files",
- "lifecontext-oauth",
- "lifecontext-sources",
- "lifecontext-store",
+ "myctx-blobs",
+ "myctx-core",
+ "myctx-files",
+ "myctx-oauth",
+ "myctx-sources",
+ "myctx-store",
  "rstest",
  "secrecy",
  "serde",
@@ -2247,7 +2247,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext-core"
+name = "myctx-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -2256,8 +2256,8 @@ dependencies = [
  "chrono",
  "cookie",
  "html-escape",
- "lifecontext-config",
- "lifecontext-types",
+ "myctx-config",
+ "myctx-types",
  "rand",
  "secrecy",
  "serde",
@@ -2270,7 +2270,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext-e2e"
+name = "myctx-e2e"
 version = "0.1.0"
 dependencies = [
  "age",
@@ -2282,8 +2282,8 @@ dependencies = [
  "futures-util",
  "http",
  "jsonwebtoken",
- "lifecontext",
- "lifecontext-blobs",
+ "myctx",
+ "myctx-blobs",
  "reqwest",
  "rustls",
  "secrecy",
@@ -2297,7 +2297,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext-files"
+name = "myctx-files"
 version = "0.1.0"
 dependencies = [
  "age",
@@ -2309,9 +2309,9 @@ dependencies = [
  "cookie",
  "futures-util",
  "http-range-header",
- "lifecontext-blobs",
- "lifecontext-core",
- "lifecontext-types",
+ "myctx-blobs",
+ "myctx-core",
+ "myctx-types",
  "percent-encoding",
  "rand",
  "reqwest",
@@ -2332,18 +2332,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext-mcp"
+name = "myctx-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
  "chrono",
  "http",
- "lifecontext-blobs",
- "lifecontext-core",
- "lifecontext-files",
- "lifecontext-sources",
- "lifecontext-store",
+ "myctx-blobs",
+ "myctx-core",
+ "myctx-files",
+ "myctx-sources",
+ "myctx-store",
  "rmcp",
  "rstest",
  "rustls",
@@ -2359,7 +2359,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext-oauth"
+name = "myctx-oauth"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -2370,7 +2370,7 @@ dependencies = [
  "hex",
  "ipnet",
  "jsonwebtoken",
- "lifecontext-core",
+ "myctx-core",
  "rand",
  "reqwest",
  "rustls",
@@ -2389,7 +2389,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext-sources"
+name = "myctx-sources"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
@@ -2400,9 +2400,9 @@ dependencies = [
  "hex",
  "html-escape",
  "ipnet",
- "lifecontext-blobs",
- "lifecontext-core",
- "lifecontext-types",
+ "myctx-blobs",
+ "myctx-core",
+ "myctx-types",
  "mail-parser",
  "rand",
  "reqwest",
@@ -2422,13 +2422,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext-store"
+name = "myctx-store"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
  "hex",
- "lifecontext-core",
+ "myctx-core",
  "reqwest",
  "serde",
  "serde_json",
@@ -2440,7 +2440,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lifecontext-types"
+name = "myctx-types"
 version = "0.1.0"
 dependencies = [
  "anyhow",

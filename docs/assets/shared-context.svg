@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="470" viewBox="0 0 1120 470" role="img" aria-labelledby="title desc">
-  <title id="title">Many agents and people sharing one lifecontext server</title>
-  <desc id="desc">Coding agents via MCP, chat apps, and the web console all connect to one lifecontext server. Two locks protect access: who you are via PostgreSQL RLS and client scopes via OAuth 2.1. Authorized clients share one store of records and history plus separate opt-in files and vault.</desc>
+  <title id="title">Many agents and people sharing one myctx server</title>
+  <desc id="desc">Coding agents via MCP, chat apps, and the web console all connect to one myctx server. Two locks protect access: who you are via PostgreSQL RLS and client scopes via OAuth 2.1. Authorized clients share one store of records and history plus separate opt-in files and vault.</desc>
   <defs>
     <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">
       <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#193563" stroke-width="1.5"/>
@@ -160,7 +160,7 @@
 
   <!-- Center labels -->
   <g text-anchor="middle">
-    <text class="big" x="624" y="124">lifecontext</text>
+    <text class="big" x="624" y="124">myctx</text>
     <text x="624" y="155" style="font-size:20px">One server</text>
 
     <text class="sub-title" x="468" y="366">Who you are</text>

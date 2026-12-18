@@ -23,7 +23,7 @@ Server-side `LCB2` file encryption for local and S3-compatible stores. To limit 
 
 - Generate separate server and offline recovery identities (`age-keygen -pq -o blobs-pq.key`); put both public recipients in `config.toml`. Never keep private keys in `blob_dir` or beside encrypted backups.
 - Deliver identities and S3 credentials as owner-only (`0400`/`0600`) `*_FILE` paths; keep `config.toml` read-only.
-- Set `default_store` to an encrypted store and leave `files.inline_threshold_bytes` unset or `0` so small uploads stay encrypted; check with `lifecontext doctor`.
+- Set `default_store` to an encrypted store and leave `files.inline_threshold_bytes` unset or `0` so small uploads stay encrypted; check with `myctx doctor`.
 - `default_store` only directs new uploads; keep old stores configured until you [migrate and verify](#migrate-verify-and-collect-blobs).
 
 <a name="operate-encrypted-local-blob-stores"></a>
@@ -31,22 +31,22 @@ Server-side `LCB2` file encryption for local and S3-compatible stores. To limit 
 
 ## 2. Local stores
 
-Give each store its own absolute directory on a persistent local filesystem, never a network share, FUSE mount, or the plaintext directory (`/var/lib/lifecontext/blobs/sha256` in the [container image](../../examples/integrations/docker/Dockerfile)).
+Give each store its own absolute directory on a persistent local filesystem, never a network share, FUSE mount, or the plaintext directory (`/var/lib/myctx/blobs/sha256` in the [container image](../../examples/integrations/docker/Dockerfile)).
 
 Uncomment `local_enc` in [`examples/config/config.toml`](../../examples/config/config.toml), set its directory and both public recipients, then:
 
 ```sh
-lifecontext local-qualify --store local_enc
-lifecontext keys --store local_enc init
+myctx local-qualify --store local_enc
+myctx keys --store local_enc init
 ```
 
-Replace the bootstrap `[files.stores.local_enc.encryption]` block with the printed snippet, archive a copy with your recovery material, run `lifecontext doctor`, and start the service.
+Replace the bootstrap `[files.stores.local_enc.encryption]` block with the printed snippet, archive a copy with your recovery material, run `myctx doctor`, and start the service.
 
 After an interrupted `init` or a lost snippet:
 
 - **No `keys/gen-1.age`:** re-run `init`.
-- **`keys/gen-1.age` without `.lifecontext-store`:** run `lifecontext keys --store local_enc init --recover-existing --identity /path/to/identity.key`.
-- **Both:** run `lifecontext keys --store local_enc inspect --gen 1 --identity /path/to/identity.key` to reprint the snippet. Never overwrite pinned commitments.
+- **`keys/gen-1.age` without `.lifecontext-store`:** run `myctx keys --store local_enc init --recover-existing --identity /path/to/identity.key`.
+- **Both:** run `myctx keys --store local_enc inspect --gen 1 --identity /path/to/identity.key` to reprint the snippet. Never overwrite pinned commitments.
 
 <a name="operate-encrypted-s3-blob-stores"></a>
 <a name="qualify-a-bucket-and-initialize-keys"></a>
@@ -55,18 +55,18 @@ After an interrupted `init` or a lost snippet:
 
 1. Uncomment `myb2` in [`examples/config/config.toml`](../../examples/config/config.toml); set `default_store = "myb2"`, the connection fields, a dedicated prefix, and both public recipients. Leave generated key metadata commented.
 2. **Docker Compose:** add [`compose.s3.yaml`](../../examples/integrations/docker/compose.s3.yaml) to `COMPOSE_FILE` in `examples/integrations/docker/.env`. Keep `secrets/s3_access_key_id`, `secrets/s3_secret_access_key`, and `secrets/blobs-pq.key` readable only by UID `65532`, checked on the actual mounts (Compose secrets can retain host permissions).
-3. **systemd:** set the three `LIFECONTEXT_STORE_MYB2_*_FILE` paths in `/etc/lifecontext/env`, including for offline commands.
+3. **systemd:** set the three `MYCTX_STORE_MYB2_*_FILE` paths in `/etc/myctx/env`, including for offline commands.
 4. Before first start (stop if qualification fails):
 
    ```sh
-   lifecontext s3-qualify --store myb2
-   lifecontext keys --store myb2 init
+   myctx s3-qualify --store myb2
+   myctx keys --store myb2 init
    ```
 
    Docker Compose (from `examples/integrations/docker/`): run `docker compose config -q`, then prefix both with `docker compose run --rm --no-deps`.
 5. Replace the bootstrap encryption block with the printed snippet; archive a copy.
 6. Apply [`lifecycle-versioned.json`](../../examples/integrations/s3/lifecycle-versioned.json) (versioned buckets) or [`lifecycle-r2.json`](../../examples/integrations/s3/lifecycle-r2.json) (unversioned). Match `Prefix` to your store and keep `DaysAfterInitiation` strictly longer than `files.multipart_session_ttl_secs`.
-7. Run `lifecontext doctor`, start the service, and test an upload and offline recovery before storing irreplaceable files.
+7. Run `myctx doctor`, start the service, and test an upload and offline recovery before storing irreplaceable files.
 
 <a name="maintain-encrypted-stores"></a>
 
@@ -83,11 +83,11 @@ Routine rotation, no suspected leak:
 1. Add the new public recipient to `config.toml`, keep the old identity mounted, and run:
 
    ```sh
-   lifecontext keys --store STORE rewrap --all --verify-identity /path/to/new-server.key
+   myctx keys --store STORE rewrap --all --verify-identity /path/to/new-server.key
    ```
 
    `--verify-identity` must hold only the new identity. If interrupted, retry with the original.
-2. Switch the service to the new identity alone, run `lifecontext doctor`, restart, and download an attachment.
+2. Switch the service to the new identity alone, run `myctx doctor`, restart, and download an attachment.
 3. Remove the retired recipient, re-run `rewrap` and `doctor`, restart. Keep recovery access for older backups.
 
 <a name="respond-to-a-key-compromise"></a>
@@ -97,14 +97,14 @@ Routine rotation, no suspected leak:
 Rewrapping cannot revoke a copied key. In every affected store:
 
 1. Identify affected generations (a leaked identity exposes all it could decrypt). On a trusted host, replace the compromised recipient, keeping old keys readable and a working recovery recipient.
-2. Run `lifecontext keys --store STORE rotate-gen --init-only`. Add the new generation and commitment to `config.toml` as `active_gen`, advance `min_next_gen` past it, and record that high-water mark outside the backup. Keep prior generations for reads. Run `doctor`; restart every writer.
+2. Run `myctx keys --store STORE rotate-gen --init-only`. Add the new generation and commitment to `config.toml` as `active_gen`, advance `min_next_gen` past it, and record that high-water mark outside the backup. Keep prior generations for reads. Run `doctor`; restart every writer.
 3. For each affected `OLD` (`NEW` is active), as the [database owner](../operations.md#run-administration-commands), stopping on any error (local stores skip both `drain-uploads`):
 
    ```sh
-   lifecontext keys --store STORE drain-uploads --gen OLD
-   lifecontext keys --store STORE rotate-gen --from OLD --to NEW
-   lifecontext verify-blobs --store STORE --headers-only --forbid-gen OLD
-   lifecontext keys --store STORE drain-uploads --gen OLD
+   myctx keys --store STORE drain-uploads --gen OLD
+   myctx keys --store STORE rotate-gen --from OLD --to NEW
+   myctx verify-blobs --store STORE --headers-only --forbid-gen OLD
+   myctx keys --store STORE drain-uploads --gen OLD
    ```
 
 4. If interrupted, resume until nothing live or archived references `OLD` and no unfinished uploads remain. Then remove those generations from `config.toml`, and the compromised identity once every store is done. Run `doctor`, restart, verify reads.
@@ -120,10 +120,10 @@ Lost, with no evidence of disclosure:
 2. Temporarily mount the offline recovery identity and rewrap:
 
    ```sh
-   lifecontext keys --store STORE rewrap --all --identity /path/to/recovery.key --verify-identity /path/to/new-server.key
+   myctx keys --store STORE rewrap --all --identity /path/to/recovery.key --verify-identity /path/to/new-server.key
    ```
 
-3. Unmount it immediately, switch the service to the new identity, run `lifecontext doctor`, and start it.
+3. Unmount it immediately, switch the service to the new identity, run `myctx doctor`, and start it.
 
 <a name="migrate-verify-and-collect-blobs"></a>
 
@@ -131,7 +131,7 @@ Lost, with no evidence of disclosure:
 
 As the [database owner](../operations.md#run-administration-commands), outside backup and key-maintenance windows:
 
-- `lifecontext migrate-blobs` repoints database references; sources stay until garbage collection, so keep both stores configured. `--verify` reads back destinations. Roll back by migrating in reverse before collecting.
-- `lifecontext verify-blobs --all-stores` checks blobs against PostgreSQL references.
-- `lifecontext recover-blob --help`: decrypt one blob without PostgreSQL.
-- `lifecontext gc-blobs` deletes unreferenced objects. Keep the grace period while uploads may be active.
+- `myctx migrate-blobs` repoints database references; sources stay until garbage collection, so keep both stores configured. `--verify` reads back destinations. Roll back by migrating in reverse before collecting.
+- `myctx verify-blobs --all-stores` checks blobs against PostgreSQL references.
+- `myctx recover-blob --help`: decrypt one blob without PostgreSQL.
+- `myctx gc-blobs` deletes unreferenced objects. Keep the grace period while uploads may be active.

@@ -1,4 +1,4 @@
-# Using lifecontext
+# Using myctx
 
 [Documentation map](README.md) | [Sharing and access](sharing.md) | [Connect an agent](agent-setup.md) | [Try a demo](../examples/README.md#choose-a-local-experiment)
 

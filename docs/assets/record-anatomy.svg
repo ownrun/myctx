@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="470" viewBox="0 0 1100 470" role="img" aria-labelledby="title desc">
-  <title id="title">Anatomy of a lifecontext record</title>
+  <title id="title">Anatomy of a myctx record</title>
   <desc id="desc">A Home insurance 2026 dossier sheet separates ordinary context (notes, Oct 2026 to Oct 2027 dates, plain tags, and v1 to v3 history) from an opt-in vault pocket holding home-policy.pdf and policy_number. It is shared with the Household circle where Mom and Dad can edit while Lee cannot see it, and has a supersedes link only to Home insurance 2025.</desc>
   <defs>
     <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">

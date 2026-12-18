@@ -8,8 +8,8 @@ web:
 oauth2:
   skipApprovalScreen: true
 staticClients:
-  - id: lifecontext-demo
-    name: lifecontext demo
+  - id: myctx-demo
+    name: myctx demo
     public: true
     redirectURIs:
       - http://127.0.0.1:8091/oauth/callback

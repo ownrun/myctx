@@ -1,4 +1,4 @@
-# Rauthy v0.38.2 configuration for local external-AS MCP OAuth 2.1 testing with lifecontext + pi.
+# Rauthy v0.38.2 configuration for local external-AS MCP OAuth 2.1 testing with myctx + pi.
 # LOCAL DEVELOPMENT ONLY: plain HTTP on localhost with `cookie_mode = 'danger-insecure'`.
 
 [server]
@@ -87,7 +87,7 @@ allowed_resources = ['http://localhost:8090/mcp']
 rate_limit_reg = '5s'
 
 [http_client]
-# Local-dev only: allow plain HTTP for internal back-channel logout to http://lifecontext:8090.
+# Local-dev only: allow plain HTTP for internal back-channel logout to http://myctx:8090.
 danger_unencrypted = true
 
 [logging]

@@ -1,10 +1,10 @@
-# lifecontext
+# myctx
 
-**Shared context for your AI agents and the people you choose.**
+**Your context. Any agent. Share what you choose.**
 
 Save a note with one assistant. Update it with another. Share it once and someone else can ask their own agent for the latest version.
 
-Lifecontext is a self-hosted [Model Context Protocol (MCP) server](docs/architecture.md) for notes and files. You choose what your agent saves and who can read it.
+myctx is a self-hosted [Model Context Protocol (MCP) server](docs/architecture.md) for sharing notes and files across agents. You decide who can read them.
 
 [Connect an assistant](docs/agent-setup.md) | [Try MCP locally](examples/integrations/rauthy-external-as/README.md) | [Install your own server](docs/setup.md)
 
@@ -14,7 +14,7 @@ Lifecontext is a self-hosted [Model Context Protocol (MCP) server](docs/architec
 
 ![Alex asks where to enter at 7 pm. After you update the shared note, the same question gets a new answer, from the courtyard to the side entrance.](docs/assets/dist/studio-share.gif)
 
-*Replay of two agent sessions using a demo MCP client and fictional accounts. Timing shortened.*
+*Replay of two agent sessions using a demo MCP client and fictional accounts. Timing shortened and branding updated.*
 
 <a name="try-it"></a>
 <a name="try-it-in-two-chats"></a>
@@ -24,7 +24,7 @@ Lifecontext is a self-hosted [Model Context Protocol (MCP) server](docs/architec
 [Connect an assistant](docs/agent-setup.md#check-the-connection) with permission to read and write notes. You can try this on your own in the [local sandbox](examples/integrations/rauthy-external-as/README.md).
 
 ```text
-Save a private note in lifecontext called "Studio access".
+Save a private note in myctx called "Studio access".
 After 6 pm, use the courtyard entrance.
 ```
 
@@ -32,7 +32,7 @@ Switch assistants or open a fresh chat on the same account.
 
 ```text
 I'm arriving at the studio at 7 pm. Which entrance should I use?
-Check lifecontext and cite the note.
+Check myctx and cite the note.
 ```
 
 The answer should point you to the **courtyard entrance** and cite **Studio access**.
@@ -48,7 +48,7 @@ The answer should point you to the **courtyard entrance** and cite **Studio acce
 To try this with someone else, [check sharing permissions](docs/agent-setup.md#try-it-in-two-chats) and replace `alex` with their username on your server.
 
 ```text
-Give alex read-only access to "Studio access" in lifecontext.
+Give alex read-only access to "Studio access" in myctx.
 ```
 
 Alex can now ask the same 7 pm question from their own account. Their agent should find the courtyard entrance too.
@@ -57,7 +57,7 @@ Alex can now ask the same 7 pm question from their own account. Their agent shou
 
 ```text
 The courtyard is closed for repairs. Update "Studio access" in
-lifecontext to use the side entrance after 6 pm.
+myctx to use the side entrance after 6 pm.
 ```
 
 Ask the 7 pm question again in a fresh chat. Your agent should now say **side entrance**. If you shared the note, Alex can get the new directions without you sending another message.
@@ -72,7 +72,7 @@ Everyone visiting the studio needs directions. If only a few people need the doo
 Use an [isolated test server with secret tools enabled](docs/agent-setup.md#studio-vault). **Never paste a real code into this demo.** Your chat provider may retain what you enter or retrieve.
 
 ```text
-Create a separate private note called "Studio key" in lifecontext.
+Create a separate private note called "Studio key" in myctx.
 Use set_secret to store the fictional door_code DEMO-4826 on it.
 Keep the code out of the note body and search terms.
 ```
@@ -80,17 +80,17 @@ Keep the code out of the note body and search terms.
 [Anyone who can read this record](docs/sharing.md#vault-access-and-attachments) and has vault access can retrieve the entire secret as soon as you share it. There is no time or location check.
 
 ```text
-Give alex read-only access to "Studio key" in lifecontext.
+Give alex read-only access to "Studio key" in myctx.
 Ask me to confirm before sharing the attached secret.
 ```
 
 After you confirm, Alex can ask a trusted assistant to retrieve the code.
 
 ```text
-Use get_secret on "Studio key" in lifecontext to show me the fictional door code.
+Use get_secret on "Studio key" in myctx to show me the fictional door code.
 ```
 
-An ordinary note read shows that a secret exists. A notes-only client gets `INSUFFICIENT_SCOPE` when it requests the secret. A client with `vault:read` gets **DEMO-4826**. Lifecontext audits the successful read.
+An ordinary note read shows that a secret exists. A notes-only client gets `INSUFFICIENT_SCOPE` when it requests the secret. A client with `vault:read` gets **DEMO-4826**. myctx audits the successful read.
 
 The two shells below use demo helpers to summarize real MCP responses. Both use Alex's account.
 
@@ -111,7 +111,7 @@ Use the web console to [review access](docs/sharing.md#record-roles-and-circle-r
 
 <a name="run-the-demo"></a>
 
-To explore permissions without an AI account, [download the offline preview](https://github.com/ykhrustalev/lifecontext/releases/latest/download/lifecontext-demo.html) or [run the browser demo](examples/demo/README.md#browser-demo).
+To explore permissions without an AI account, [try the offline preview](examples/demo/README.md#read-only-preview) or [run the browser demo](examples/demo/README.md#browser-demo).
 
 <a name="documentation"></a>
 

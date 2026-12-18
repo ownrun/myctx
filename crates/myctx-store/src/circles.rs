@@ -1,0 +1,1613 @@
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use myctx_core::db::{DbPools, TxContext};
+use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::validated::UserId;
+use serde_json::{Value, json};
+use sqlx::{Postgres, Row, Transaction};
+use uuid::Uuid;
+
+use crate::{
+    ItemCircleRow, ItemMemberRow, MemberOrder, VersionConflictDetails, VersionedMutationError,
+    check_item_has_secret, check_item_has_secret_strict, load_item_acl_rows,
+    resolve_enabled_user_id, role_rank,
+};
+
+#[derive(Debug, Clone)]
+pub struct CircleMemberRow {
+    pub member: String,
+    pub role: String,
+    pub joined_at: DateTime<Utc>,
+}
+
+/// Projection options for `load_circle_detail`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CircleDetailOptions {
+    pub member_order: MemberOrder,
+    /// When false (MCP mutations), skip counting linked active items while holding mutation locks.
+    pub include_item_count: bool,
+}
+
+impl CircleDetailOptions {
+    pub const fn new(member_order: MemberOrder, include_item_count: bool) -> Self {
+        Self {
+            member_order,
+            include_item_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CircleDetail {
+    pub name: String,
+    pub description: String,
+    pub auto_co_own: bool,
+    pub my_role: Option<String>,
+    pub member_count: i64,
+    pub item_count: Option<i64>,
+    pub members: Vec<CircleMemberRow>,
+    pub created_at: DateTime<Utc>,
+    pub archived_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoveCircleMemberResult {
+    pub circle: CircleDetail,
+    pub detached_item_count: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct LeaveCircleResult {
+    pub name: String,
+    pub description: String,
+    pub auto_co_own: bool,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub detached_item_count: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ItemAclResult {
+    pub item_id: Uuid,
+    pub my_access: Option<String>,
+    pub members: Vec<ItemMemberRow>,
+    pub circles: Vec<ItemCircleRow>,
+    /// `Some(bool)` when caller had vault privilege during the tx, `None` otherwise.
+    pub has_attached_secret: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AddItemMemberParams {
+    pub item_id: Uuid,
+    pub member: String,
+    pub role: &'static str,
+    pub confirm_share_secret: bool,
+    pub confirm_action: Option<&'static str>,
+    pub member_order: MemberOrder,
+}
+
+#[derive(Debug, Clone)]
+pub struct LinkItemCircleParams {
+    pub item_id: Uuid,
+    pub circle: String,
+    pub access: &'static str,
+    pub confirm_share_secret: bool,
+    pub confirm_action: Option<&'static str>,
+    pub archived_circle_code: McpErrorCode,
+    pub member_order: MemberOrder,
+}
+
+#[derive(Debug, Clone)]
+pub struct MoveItemSpaceParams {
+    pub item_id: Uuid,
+    pub target_space: String,
+    pub expected_version: Option<i32>,
+    pub confirm_share_secret: bool,
+    /// When set (Console), moving to this personal space bypasses secret-share confirmation.
+    pub skip_secret_confirm_space: Option<String>,
+    /// When true (Console), reload full item ACL after move.
+    pub include_acl: bool,
+    /// When true (MCP), compute `attached_file_count` and `audit_redaction` on an actual move.
+    pub include_move_summary: bool,
+    pub member_order: MemberOrder,
+}
+
+#[derive(Debug, Clone)]
+pub struct MoveItemSpaceResult {
+    pub item_id: Uuid,
+    pub title: String,
+    pub from_space: String,
+    pub to_space: String,
+    pub version: i32,
+    pub changed: bool,
+    pub audit_redaction: Option<&'static str>,
+    pub attached_file_count: Option<i32>,
+    pub has_attached_secret: Option<bool>,
+    pub updated_at: DateTime<Utc>,
+    pub my_access: Option<String>,
+    pub members: Vec<ItemMemberRow>,
+    pub circles: Vec<ItemCircleRow>,
+}
+
+#[derive(Clone, Copy)]
+enum MemberScope<'a> {
+    Circle(&'a str),
+    Item(Uuid),
+}
+
+impl MemberScope<'_> {
+    fn not_found_msg(self) -> &'static str {
+        match self {
+            Self::Circle(_) => "Member not found in circle.",
+            Self::Item(_) => "Member does not have direct access to this item.",
+        }
+    }
+}
+
+/// Sorted, deduplicated list of enabled usernames from `mcp.users_ro` (deterministic Rust ordering).
+pub async fn list_known_users(pools: &DbPools) -> Result<Vec<String>, AppError> {
+    let mut users: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT username FROM mcp.users_ro WHERE enabled = TRUE ORDER BY username ASC",
+    )
+    .fetch_all(pools.main_pool())
+    .await
+    .map_err(AppError::from_sqlx)?;
+    users.sort();
+    users.dedup();
+    Ok(users)
+}
+
+/// Load circle members grouped by circle name inside an active RLS transaction.
+pub async fn load_members_by_circle(
+    tx: &mut Transaction<'_, Postgres>,
+    circle_names: Option<&[String]>,
+    caller_user_id: Option<UserId>,
+    order: MemberOrder,
+) -> Result<
+    (
+        HashMap<String, Vec<CircleMemberRow>>,
+        HashMap<String, String>,
+    ),
+    AppError,
+> {
+    let rows = sqlx::query(
+        "SELECT cm.circle, cm.user_id, u.username AS member, cm.role, cm.joined_at
+         FROM context.circle_members cm
+         JOIN context.user_directory u ON u.id = cm.user_id
+         WHERE ($1::text[] IS NULL OR cm.circle = ANY($1::text[]))
+         ORDER BY cm.circle ASC, u.username ASC",
+    )
+    .bind(circle_names)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    let mut members_by_circle: HashMap<String, Vec<CircleMemberRow>> = HashMap::new();
+    let mut my_roles: HashMap<String, String> = HashMap::new();
+    for mr in rows {
+        let circle_name: String = mr.get("circle");
+        let role: String = mr.get("role");
+        if caller_user_id.is_some_and(|cid| mr.get::<Uuid, _>("user_id") == cid.as_uuid()) {
+            my_roles.insert(circle_name.clone(), role.clone());
+        }
+        members_by_circle
+            .entry(circle_name)
+            .or_default()
+            .push(CircleMemberRow {
+                member: mr.get("member"),
+                role,
+                joined_at: mr.get("joined_at"),
+            });
+    }
+
+    match order {
+        MemberOrder::RoleThenUsername => {
+            for list in members_by_circle.values_mut() {
+                list.sort_by(|a, b| {
+                    role_rank(&a.role)
+                        .cmp(&role_rank(&b.role))
+                        .then_with(|| a.member.cmp(&b.member))
+                });
+            }
+        }
+        MemberOrder::RoleAlphaThenUsername => {
+            for list in members_by_circle.values_mut() {
+                list.sort_by(|a, b| a.role.cmp(&b.role).then_with(|| a.member.cmp(&b.member)));
+            }
+        }
+        MemberOrder::UsernameAsc => {}
+    }
+
+    Ok((members_by_circle, my_roles))
+}
+
+/// Load a single circle's detail inside an active RLS transaction.
+pub async fn load_circle_detail(
+    tx: &mut Transaction<'_, Postgres>,
+    circle: &str,
+    caller_user_id: UserId,
+    options: CircleDetailOptions,
+) -> Result<CircleDetail, AppError> {
+    let row = sqlx::query(
+        "SELECT name, description, auto_co_own, created_at, archived_at
+         FROM context.circles WHERE name = $1",
+    )
+    .bind(circle)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Circle not found."))?;
+
+    let names = [circle.to_string()];
+    let (mut by_circle, mut my_roles) =
+        load_members_by_circle(tx, Some(&names), Some(caller_user_id), options.member_order)
+            .await?;
+    let members = by_circle.remove(circle).unwrap_or_default();
+
+    let item_count = if options.include_item_count {
+        Some(
+            sqlx::query_scalar(
+                "SELECT COUNT(*)::bigint
+                 FROM context.item_circles ic
+                 JOIN context.items i ON i.id = ic.item_id
+                 WHERE ic.circle = $1 AND i.archived_at IS NULL",
+            )
+            .bind(circle)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?,
+        )
+    } else {
+        None
+    };
+
+    Ok(CircleDetail {
+        name: row.get("name"),
+        description: row.get("description"),
+        auto_co_own: row.get("auto_co_own"),
+        my_role: my_roles.remove(circle),
+        member_count: members.len() as i64,
+        item_count,
+        members,
+        created_at: row.get("created_at"),
+        archived_at: row.get("archived_at"),
+    })
+}
+
+async fn count_detached_items_for_departure(
+    tx: &mut Transaction<'_, Postgres>,
+    circle: &str,
+    departing_user_id: Uuid,
+) -> Result<i64, AppError> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint
+         FROM context.item_circles ic
+         WHERE ic.circle = $1
+           AND NOT EXISTS (
+             SELECT 1 FROM context.item_members im
+             JOIN context.circle_members cm ON cm.circle = $1 AND cm.user_id = im.user_id
+             WHERE im.item_id = ic.item_id AND im.role = 'owner' AND im.user_id <> $2
+           )",
+    )
+    .bind(circle)
+    .bind(departing_user_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)
+}
+
+async fn require_circle_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    circle: &str,
+    owner_err_msg: &'static str,
+) -> Result<Option<DateTime<Utc>>, AppError> {
+    let row = sqlx::query(
+        "SELECT archived_at, context.my_circle_access_any(name) AS my_access
+         FROM context.circles WHERE name = $1",
+    )
+    .bind(circle)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Circle not found."))?;
+    if row.get::<i16, _>("my_access") < 3 {
+        return Err(AppError::tool(
+            McpErrorCode::OwnerAccessRequired,
+            owner_err_msg,
+        ));
+    }
+    Ok(row.get("archived_at"))
+}
+
+/// Plain SELECT owner pre-check + canonical `FOR UPDATE` lock on parent circle.
+async fn lock_active_circle_as_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    circle: &str,
+    owner_err_msg: &'static str,
+    archived_err_code: McpErrorCode,
+    archived_err_msg: &'static str,
+) -> Result<(), AppError> {
+    require_circle_owner(tx, circle, owner_err_msg).await?;
+    let archived_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT archived_at FROM context.circles WHERE name = $1 FOR UPDATE")
+            .bind(circle)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?
+            .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Circle not found."))?;
+    if archived_at.is_some() {
+        return Err(AppError::tool(archived_err_code, archived_err_msg));
+    }
+    Ok(())
+}
+
+async fn load_scoped_member(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: MemberScope<'_>,
+    member: &str,
+) -> Result<(Uuid, String), AppError> {
+    let row = match scope {
+        MemberScope::Circle(circle) => sqlx::query(
+            "SELECT cm.user_id, cm.role FROM context.circle_members cm
+             JOIN context.user_directory u ON u.id = cm.user_id
+             WHERE cm.circle = $1 AND u.username = $2",
+        )
+        .bind(circle)
+        .bind(member)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?,
+        MemberScope::Item(item_id) => sqlx::query(
+            "SELECT im.user_id, im.role FROM context.item_members im
+             JOIN context.user_directory u ON u.id = im.user_id
+             WHERE im.item_id = $1::uuid AND u.username = $2",
+        )
+        .bind(item_id)
+        .bind(member)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?,
+    }
+    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, scope.not_found_msg()))?;
+    Ok((row.get("user_id"), row.get("role")))
+}
+
+async fn scoped_member_recheck_err(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: MemberScope<'_>,
+    target_user_id: Uuid,
+    allow_self_owner: Option<Uuid>,
+    co_owner_msg: &'static str,
+    owner_msg: &'static str,
+) -> AppError {
+    let recheck: Result<Option<String>, _> = match scope {
+        MemberScope::Circle(circle) => sqlx::query_scalar(
+            "SELECT role FROM context.circle_members WHERE circle = $1 AND user_id = $2",
+        )
+        .bind(circle)
+        .bind(target_user_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx),
+        MemberScope::Item(item_id) => sqlx::query_scalar(
+            "SELECT role FROM context.item_members WHERE item_id = $1::uuid AND user_id = $2",
+        )
+        .bind(item_id)
+        .bind(target_user_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx),
+    };
+
+    match recheck {
+        Err(e) => e,
+        Ok(None) => AppError::tool(McpErrorCode::NotFound, scope.not_found_msg()),
+        Ok(Some(r)) if r == "owner" && allow_self_owner != Some(target_user_id) => {
+            AppError::tool(McpErrorCode::CannotModifyCoOwner, co_owner_msg)
+        }
+        Ok(Some(_)) => AppError::tool(McpErrorCode::OwnerAccessRequired, owner_msg),
+    }
+}
+
+async fn mutate_scoped_member_role(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: MemberScope<'_>,
+    caller_user_id: UserId,
+    member: &str,
+    new_role: &'static str,
+    co_owner_msg: &'static str,
+    owner_msg: &'static str,
+) -> Result<(), AppError> {
+    let (target_user_id, current_role) = load_scoped_member(tx, scope, member).await?;
+    if current_role == "owner" && target_user_id != caller_user_id.as_uuid() && new_role != "owner"
+    {
+        return Err(AppError::tool(
+            McpErrorCode::CannotModifyCoOwner,
+            co_owner_msg,
+        ));
+    }
+    if current_role != new_role {
+        let upd = match scope {
+            MemberScope::Circle(circle) => sqlx::query(
+                "UPDATE context.circle_members SET role = $3 WHERE circle = $1 AND user_id = $2",
+            )
+            .bind(circle)
+            .bind(target_user_id)
+            .bind(new_role)
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?,
+            MemberScope::Item(item_id) => sqlx::query(
+                "UPDATE context.item_members SET role = $3 WHERE item_id = $1::uuid AND user_id = $2",
+            )
+            .bind(item_id)
+            .bind(target_user_id)
+            .bind(new_role)
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?,
+        };
+        if upd.rows_affected() == 0 {
+            return Err(scoped_member_recheck_err(
+                tx,
+                scope,
+                target_user_id,
+                Some(caller_user_id.as_uuid()),
+                co_owner_msg,
+                owner_msg,
+            )
+            .await);
+        }
+    }
+    Ok(())
+}
+
+/// List circles visible to the caller, with member rosters and active item counts.
+pub async fn list_circles(
+    pools: &DbPools,
+    ctx: &TxContext,
+    caller_user_id: UserId,
+    include_archived: bool,
+    only_owner_archived: bool,
+    order: MemberOrder,
+) -> Result<Vec<CircleDetail>, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                let circle_sql = if only_owner_archived {
+                    "SELECT c.name, c.description, c.auto_co_own, c.created_at, c.archived_at
+                     FROM context.circles c
+                     WHERE c.archived_at IS NULL
+                        OR ($1::boolean AND context.my_circle_access_any(c.name) = 3)
+                     ORDER BY (c.archived_at IS NOT NULL) ASC, c.name ASC"
+                } else {
+                    "SELECT c.name, c.description, c.auto_co_own, c.created_at, c.archived_at
+                     FROM context.circles c
+                     JOIN context.circle_members cm
+                       ON cm.circle = c.name AND cm.user_id = context.acting_user_id()
+                     WHERE ($1::boolean OR c.archived_at IS NULL)
+                     ORDER BY (c.archived_at IS NOT NULL) ASC, c.name ASC"
+                };
+
+                let circle_rows = sqlx::query(circle_sql)
+                    .bind(include_archived)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                if circle_rows.is_empty() {
+                    return Ok(Vec::new());
+                }
+
+                let names: Vec<String> = circle_rows.iter().map(|r| r.get("name")).collect();
+                let (mut members_by_circle, mut my_roles) =
+                    load_members_by_circle(tx, Some(&names), Some(caller_user_id), order).await?;
+                let counts: HashMap<String, i64> = sqlx::query(
+                    "SELECT ic.circle, COUNT(*)::bigint AS cnt
+                     FROM context.item_circles ic
+                     JOIN context.items i ON i.id = ic.item_id
+                     WHERE ic.circle = ANY($1::text[]) AND i.archived_at IS NULL
+                     GROUP BY ic.circle",
+                )
+                .bind(&names)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?
+                .into_iter()
+                .map(|cr| (cr.get("circle"), cr.get("cnt")))
+                .collect();
+
+                Ok(circle_rows
+                    .into_iter()
+                    .filter_map(|r| {
+                        let name: String = r.get("name");
+                        // Omit circles whose caller membership vanished under READ COMMITTED
+                        // between the circle query and roster query (never emit an empty role).
+                        let my_role = my_roles.remove(&name)?;
+                        let members = members_by_circle.remove(&name).unwrap_or_default();
+                        Some(CircleDetail {
+                            my_role: Some(my_role),
+                            member_count: members.len() as i64,
+                            item_count: Some(counts.get(&name).copied().unwrap_or(0)),
+                            name,
+                            description: r.get("description"),
+                            auto_co_own: r.get("auto_co_own"),
+                            members,
+                            created_at: r.get("created_at"),
+                            archived_at: r.get("archived_at"),
+                        })
+                    })
+                    .collect())
+            })
+        })
+        .await
+}
+
+pub async fn create_circle(
+    pools: &DbPools,
+    ctx: &TxContext,
+    caller_user_id: UserId,
+    name: String,
+    description: String,
+    auto_co_own: bool,
+    detail_options: CircleDetailOptions,
+) -> Result<CircleDetail, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query(
+                    "INSERT INTO context.circles (name, description, auto_co_own) VALUES ($1, $2, $3)",
+                )
+                .bind(&name)
+                .bind(&description)
+                .bind(auto_co_own)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                load_circle_detail(tx, &name, caller_user_id, detail_options).await
+            })
+        })
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_circle(
+    pools: &DbPools,
+    ctx: &TxContext,
+    caller_user_id: UserId,
+    name: String,
+    description: Option<String>,
+    auto_co_own: Option<bool>,
+    archived_err_code: McpErrorCode,
+    detail_options: CircleDetailOptions,
+) -> Result<CircleDetail, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                let archived_at = require_circle_owner(
+                    tx,
+                    &name,
+                    "Only a circle owner can update circle settings.",
+                )
+                .await?;
+                if archived_at.is_some() {
+                    return Err(AppError::tool(
+                        archived_err_code,
+                        "Circle is archived; restore it before updating settings.",
+                    ));
+                }
+
+                let upd = sqlx::query(
+                    "UPDATE context.circles
+                     SET description = COALESCE($2::text, description),
+                         auto_co_own = COALESCE($3::boolean, auto_co_own)
+                     WHERE name = $1 AND archived_at IS NULL",
+                )
+                .bind(&name)
+                .bind(description.as_deref())
+                .bind(auto_co_own)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+
+                if upd.rows_affected() == 0 {
+                    require_circle_owner(
+                        tx,
+                        &name,
+                        "Only a circle owner can update circle settings.",
+                    )
+                    .await?;
+                    return Err(AppError::tool(
+                        archived_err_code,
+                        "Circle is archived; restore it before updating settings.",
+                    ));
+                }
+
+                load_circle_detail(tx, &name, caller_user_id, detail_options).await
+            })
+        })
+        .await
+}
+
+pub async fn set_circle_archived(
+    pools: &DbPools,
+    ctx: &TxContext,
+    caller_user_id: UserId,
+    name: String,
+    archive: bool,
+    detail_options: CircleDetailOptions,
+) -> Result<CircleDetail, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                require_circle_owner(
+                    tx,
+                    &name,
+                    if archive {
+                        "Only a circle owner can archive a circle."
+                    } else {
+                        "Only a circle owner can restore a circle."
+                    },
+                )
+                .await?;
+
+                let sql = if archive {
+                    "UPDATE context.circles SET archived_at = COALESCE(archived_at, now()) WHERE name = $1"
+                } else {
+                    "UPDATE context.circles SET archived_at = NULL WHERE name = $1"
+                };
+                let upd = sqlx::query(sql)
+                    .bind(&name)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                if upd.rows_affected() == 0 {
+                    return Err(AppError::tool(
+                        McpErrorCode::OwnerAccessRequired,
+                        "Only a circle owner can modify this circle.",
+                    ));
+                }
+
+                load_circle_detail(tx, &name, caller_user_id, detail_options).await
+            })
+        })
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn invite_circle_member(
+    pools: &DbPools,
+    ctx: &TxContext,
+    caller_user_id: UserId,
+    circle: String,
+    member: String,
+    role: &'static str,
+    archived_err_code: McpErrorCode,
+    detail_options: CircleDetailOptions,
+) -> Result<CircleDetail, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                lock_active_circle_as_owner(
+                    tx,
+                    &circle,
+                    "Only a circle owner can invite members.",
+                    archived_err_code,
+                    "Cannot invite members to an archived circle; restore it first.",
+                )
+                .await?;
+
+                let target_user_id = resolve_enabled_user_id(
+                    tx,
+                    &member,
+                    "Target member does not exist or is disabled.",
+                )
+                .await?;
+
+                sqlx::query(
+                    "INSERT INTO context.circle_members (circle, user_id, role) VALUES ($1, $2, $3)",
+                )
+                .bind(&circle)
+                .bind(target_user_id)
+                .bind(role)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+
+                load_circle_detail(tx, &circle, caller_user_id, detail_options).await
+            })
+        })
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn set_circle_member_role(
+    pools: &DbPools,
+    ctx: &TxContext,
+    caller_user_id: UserId,
+    circle: String,
+    member: String,
+    new_role: &'static str,
+    archived_err_code: McpErrorCode,
+    detail_options: CircleDetailOptions,
+) -> Result<CircleDetail, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                lock_active_circle_as_owner(
+                    tx,
+                    &circle,
+                    "Only a circle owner can change member roles.",
+                    archived_err_code,
+                    "Cannot change roles in an archived circle; restore it first.",
+                )
+                .await?;
+                mutate_scoped_member_role(
+                    tx,
+                    MemberScope::Circle(&circle),
+                    caller_user_id,
+                    &member,
+                    new_role,
+                    "Cannot demote another circle owner; owners can only self-demote.",
+                    "Only an owner of an active circle can change member roles.",
+                )
+                .await?;
+                load_circle_detail(tx, &circle, caller_user_id, detail_options).await
+            })
+        })
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn remove_circle_member(
+    pools: &DbPools,
+    ctx: &TxContext,
+    caller_user_id: UserId,
+    circle: String,
+    member: String,
+    archived_err_code: McpErrorCode,
+    detail_options: CircleDetailOptions,
+) -> Result<RemoveCircleMemberResult, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                lock_active_circle_as_owner(
+                    tx,
+                    &circle,
+                    "Only a circle owner can remove members.",
+                    archived_err_code,
+                    "Cannot remove members from an archived circle; restore it first.",
+                )
+                .await?;
+
+                let scope = MemberScope::Circle(&circle);
+                let (target_user_id, current_role) = load_scoped_member(tx, scope, &member).await?;
+                if current_role == "owner" {
+                    return Err(AppError::tool(
+                        McpErrorCode::CannotModifyCoOwner,
+                        "Cannot remove another circle owner; owners can only leave voluntarily.",
+                    ));
+                }
+
+                let detached_item_count =
+                    count_detached_items_for_departure(tx, &circle, target_user_id).await?;
+                let del = sqlx::query(
+                    "DELETE FROM context.circle_members WHERE circle = $1 AND user_id = $2",
+                )
+                .bind(&circle)
+                .bind(target_user_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                if del.rows_affected() == 0 {
+                    return Err(scoped_member_recheck_err(
+                        tx,
+                        scope,
+                        target_user_id,
+                        None,
+                        "Cannot remove another circle owner; owners can only leave voluntarily.",
+                        "Only an owner of an active circle can remove members.",
+                    )
+                    .await);
+                }
+
+                let detail =
+                    load_circle_detail(tx, &circle, caller_user_id, detail_options).await?;
+                Ok(RemoveCircleMemberResult {
+                    circle: detail,
+                    detached_item_count,
+                })
+            })
+        })
+        .await
+}
+
+pub async fn leave_circle(
+    pools: &DbPools,
+    ctx: &TxContext,
+    caller_user_id: UserId,
+    circle: String,
+) -> Result<LeaveCircleResult, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                let circle_row = sqlx::query(
+                    "SELECT description, auto_co_own, archived_at,
+                            context.my_circle_access_any(name) AS my_access
+                     FROM context.circles WHERE name = $1",
+                )
+                .bind(&circle)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?
+                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Circle not found."))?;
+
+                if circle_row.get::<i16, _>("my_access") >= 3 {
+                    let _ =
+                        sqlx::query("SELECT name FROM context.circles WHERE name = $1 FOR UPDATE")
+                            .bind(&circle)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?
+                            .ok_or_else(|| {
+                                AppError::tool(McpErrorCode::NotFound, "Circle not found.")
+                            })?;
+                }
+
+                let detached_item_count =
+                    count_detached_items_for_departure(tx, &circle, caller_user_id.as_uuid())
+                        .await?;
+                let del = sqlx::query(
+                    "DELETE FROM context.circle_members
+                     WHERE circle = $1 AND user_id = context.acting_user_id()",
+                )
+                .bind(&circle)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                if del.rows_affected() == 0 {
+                    return Err(AppError::tool(
+                        McpErrorCode::NotFound,
+                        "You are not a member of this circle.",
+                    ));
+                }
+
+                Ok(LeaveCircleResult {
+                    name: circle,
+                    description: circle_row.get("description"),
+                    auto_co_own: circle_row.get("auto_co_own"),
+                    archived_at: circle_row.get("archived_at"),
+                    detached_item_count,
+                })
+            })
+        })
+        .await
+}
+
+// ============================================================================
+// Item Access (item_members & item_circles)
+// ============================================================================
+
+async fn fetch_item_access_meta(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+) -> Result<(Option<DateTime<Utc>>, i16, bool), AppError> {
+    let row = sqlx::query(
+        "SELECT archived_at,
+                context.my_item_access(id) AS my_access,
+                (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
+                 AND context.has_scope('vault:read')) AS can_access_vault
+         FROM context.items WHERE id = $1::uuid",
+    )
+    .bind(item_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
+    Ok((
+        row.get("archived_at"),
+        row.get("my_access"),
+        row.get("can_access_vault"),
+    ))
+}
+
+async fn require_item_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    owner_msg: &'static str,
+    archived_msg: Option<&'static str>,
+) -> Result<(), AppError> {
+    let (archived_at, my_access, _) = fetch_item_access_meta(tx, item_id).await?;
+    if my_access < 3 {
+        return Err(AppError::tool(McpErrorCode::OwnerAccessRequired, owner_msg));
+    }
+    if let Some(msg) = archived_msg
+        && archived_at.is_some()
+    {
+        return Err(AppError::tool(McpErrorCode::ItemArchived, msg));
+    }
+    Ok(())
+}
+
+async fn finish_item_acl(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    order: MemberOrder,
+    has_attached_secret: Option<bool>,
+) -> Result<ItemAclResult, AppError> {
+    let my_access: Option<String> =
+        sqlx::query_scalar("SELECT context.my_item_access_name($1::uuid)")
+            .bind(item_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+    if my_access.is_none() {
+        return Ok(ItemAclResult {
+            item_id,
+            my_access: None,
+            members: Vec::new(),
+            circles: Vec::new(),
+            has_attached_secret,
+        });
+    }
+    let (members, circles) = load_item_acl_rows(tx, item_id, order).await?;
+    Ok(ItemAclResult {
+        item_id,
+        my_access,
+        members,
+        circles,
+        has_attached_secret,
+    })
+}
+
+async fn item_circle_exists(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    circle: &str,
+) -> Result<bool, AppError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM context.item_circles WHERE item_id = $1::uuid AND circle = $2)",
+    )
+    .bind(item_id)
+    .bind(circle)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)
+}
+
+fn secret_confirm_err(msg: String, mut details: Value, action: Option<&'static str>) -> AppError {
+    if let Some(act) = action
+        && let Some(obj) = details.as_object_mut()
+    {
+        obj.insert("action".to_string(), json!(act));
+    }
+    AppError::tool_with_details(McpErrorCode::SecretShareConfirmationRequired, msg, details)
+}
+
+pub async fn add_item_member(
+    pools: &DbPools,
+    ctx: &TxContext,
+    params: AddItemMemberParams,
+) -> Result<ItemAclResult, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                require_item_owner(
+                    tx,
+                    params.item_id,
+                    "Only a document owner can share an item with another user.",
+                    Some("Archived items cannot be shared; restore the item first."),
+                )
+                .await?;
+                let has_secret =
+                    check_item_has_secret_strict(tx, params.item_id).await?;
+                let target_user_id = resolve_enabled_user_id(
+                    tx,
+                    &params.member,
+                    "Target member does not exist or is disabled.",
+                )
+                .await?;
+
+                if has_secret == Some(true) && !params.confirm_share_secret {
+                    return Err(secret_confirm_err(
+                        format!(
+                            "This item has an attached vault secret. Granting `{}` `{}` access will expose its secret (subject to their vault privilege). Confirm with the user and retry with `confirm_share_secret: true`.",
+                            params.member, params.role
+                        ),
+                        json!({
+                            "item_id": params.item_id,
+                            "member": params.member,
+                            "role": params.role,
+                            "has_secret": true,
+                        }),
+                        params.confirm_action,
+                    ));
+                }
+
+                sqlx::query(
+                    "INSERT INTO context.item_members (item_id, user_id, role) VALUES ($1::uuid, $2, $3)",
+                )
+                .bind(params.item_id)
+                .bind(target_user_id)
+                .bind(params.role)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+
+                finish_item_acl(tx, params.item_id, params.member_order, has_secret).await
+            })
+        })
+        .await
+}
+
+pub async fn set_item_member_role(
+    pools: &DbPools,
+    ctx: &TxContext,
+    caller_user_id: UserId,
+    item_id: Uuid,
+    member: String,
+    new_role: &'static str,
+    order: MemberOrder,
+) -> Result<ItemAclResult, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                require_item_owner(
+                    tx,
+                    item_id,
+                    "Only a document owner can change item member roles.",
+                    None,
+                )
+                .await?;
+                mutate_scoped_member_role(
+                    tx,
+                    MemberScope::Item(item_id),
+                    caller_user_id,
+                    &member,
+                    new_role,
+                    "Cannot demote another document owner; owners can only self-demote.",
+                    "Only a document owner can change item member roles.",
+                )
+                .await?;
+                let has_secret = check_item_has_secret(tx, item_id).await?;
+                finish_item_acl(tx, item_id, order, has_secret).await
+            })
+        })
+        .await
+}
+
+pub async fn remove_item_member(
+    pools: &DbPools,
+    ctx: &TxContext,
+    item_id: Uuid,
+    member: String,
+    order: MemberOrder,
+) -> Result<ItemAclResult, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                require_item_owner(
+                    tx,
+                    item_id,
+                    "Only a document owner can remove item members.",
+                    None,
+                )
+                .await?;
+                let has_secret = check_item_has_secret(tx, item_id).await?;
+
+                let scope = MemberScope::Item(item_id);
+                let (target_user_id, current_role) = load_scoped_member(tx, scope, &member).await?;
+                if current_role == "owner" {
+                    return Err(AppError::tool(
+                        McpErrorCode::CannotModifyCoOwner,
+                        "Cannot remove another document owner; owners can only leave voluntarily.",
+                    ));
+                }
+
+                let del = sqlx::query(
+                    "DELETE FROM context.item_members WHERE item_id = $1::uuid AND user_id = $2",
+                )
+                .bind(item_id)
+                .bind(target_user_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                if del.rows_affected() == 0 {
+                    return Err(scoped_member_recheck_err(
+                        tx,
+                        scope,
+                        target_user_id,
+                        None,
+                        "Cannot remove another document owner; owners can only leave voluntarily.",
+                        "Only a document owner can remove item members.",
+                    )
+                    .await);
+                }
+
+                finish_item_acl(tx, item_id, order, has_secret).await
+            })
+        })
+        .await
+}
+
+pub async fn leave_item(
+    pools: &DbPools,
+    ctx: &TxContext,
+    item_id: Uuid,
+    order: MemberOrder,
+) -> Result<ItemAclResult, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                let (_, _, _) = fetch_item_access_meta(tx, item_id).await?;
+                let has_secret = check_item_has_secret(tx, item_id).await?;
+
+                let del = sqlx::query(
+                    "DELETE FROM context.item_members
+                     WHERE item_id = $1::uuid AND user_id = context.acting_user_id()",
+                )
+                .bind(item_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                if del.rows_affected() == 0 {
+                    return Err(AppError::tool(
+                        McpErrorCode::NotFound,
+                        "You do not have a direct membership row on this item.",
+                    ));
+                }
+
+                finish_item_acl(tx, item_id, order, has_secret).await
+            })
+        })
+        .await
+}
+
+pub async fn link_item_circle(
+    pools: &DbPools,
+    ctx: &TxContext,
+    params: LinkItemCircleParams,
+) -> Result<ItemAclResult, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                require_item_owner(
+                    tx,
+                    params.item_id,
+                    "Only a document owner can link an item to a circle.",
+                    Some("Archived items cannot be linked to circles; restore the item first."),
+                )
+                .await?;
+
+                let circle_row = sqlx::query(
+                    "SELECT archived_at, context.my_circle_access(name) AS circle_access
+                     FROM context.circles WHERE name = $1",
+                )
+                .bind(&params.circle)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?
+                .ok_or_else(|| {
+                    AppError::tool(
+                        McpErrorCode::SpaceAccessDenied,
+                        format!(
+                            "Circle `{}` was not found or you are not a member of it.",
+                            params.circle
+                        ),
+                    )
+                })?;
+
+                if circle_row.get::<Option<DateTime<Utc>>, _>("archived_at").is_some() {
+                    return Err(AppError::tool(
+                        params.archived_circle_code,
+                        format!("Cannot link item to archived circle `{}`.", params.circle),
+                    ));
+                }
+                if circle_row.get::<i16, _>("circle_access") < 2 {
+                    return Err(AppError::tool(
+                        McpErrorCode::WriteAccessDenied,
+                        format!(
+                            "You need write or owner access in circle `{}` to link items to it.",
+                            params.circle
+                        ),
+                    ));
+                }
+
+                let has_secret =
+                    check_item_has_secret_strict(tx, params.item_id).await?;
+                if has_secret == Some(true) && !params.confirm_share_secret {
+                    return Err(secret_confirm_err(
+                        format!(
+                            "This item has an attached vault secret. Linking it to circle `{}` (`{}`) will expose its secret to vault-enabled members of `{}`. Confirm with the user and retry with `confirm_share_secret: true`.",
+                            params.circle, params.access, params.circle
+                        ),
+                        json!({
+                            "item_id": params.item_id,
+                            "circle": params.circle,
+                            "access": params.access,
+                            "has_secret": true,
+                        }),
+                        params.confirm_action,
+                    ));
+                }
+
+                sqlx::query(
+                    "INSERT INTO context.item_circles (item_id, circle, access) VALUES ($1::uuid, $2, $3)",
+                )
+                .bind(params.item_id)
+                .bind(&params.circle)
+                .bind(params.access)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+
+                finish_item_acl(tx, params.item_id, params.member_order, has_secret).await
+            })
+        })
+        .await
+}
+
+pub async fn set_item_circle_access(
+    pools: &DbPools,
+    ctx: &TxContext,
+    item_id: Uuid,
+    circle: String,
+    access: &'static str,
+    order: MemberOrder,
+) -> Result<ItemAclResult, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                require_item_owner(
+                    tx,
+                    item_id,
+                    "Only a document owner can update a circle link's access level.",
+                    None,
+                )
+                .await?;
+
+                let upd = sqlx::query(
+                    "UPDATE context.item_circles SET access = $3 WHERE item_id = $1::uuid AND circle = $2",
+                )
+                .bind(item_id)
+                .bind(&circle)
+                .bind(access)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+
+                if upd.rows_affected() == 0 {
+                    return if item_circle_exists(tx, item_id, &circle).await? {
+                        Err(AppError::tool(
+                            McpErrorCode::OwnerAccessRequired,
+                            "Only a document owner can update a circle link's access level.",
+                        ))
+                    } else {
+                        Err(AppError::tool(
+                            McpErrorCode::NotFound,
+                            format!("Item is not linked to circle `{circle}`."),
+                        ))
+                    };
+                }
+
+                let has_secret = check_item_has_secret(tx, item_id).await?;
+                finish_item_acl(tx, item_id, order, has_secret).await
+            })
+        })
+        .await
+}
+
+pub async fn unlink_item_circle(
+    pools: &DbPools,
+    ctx: &TxContext,
+    item_id: Uuid,
+    circle: String,
+    order: MemberOrder,
+) -> Result<ItemAclResult, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                let (_, my_access, _) = fetch_item_access_meta(tx, item_id).await?;
+                let has_secret = check_item_has_secret(tx, item_id).await?;
+
+                if !item_circle_exists(tx, item_id, &circle).await? {
+                    return Err(AppError::tool(
+                        McpErrorCode::NotFound,
+                        format!("Item is not linked to circle `{circle}`."),
+                    ));
+                }
+
+                let circle_access: i16 =
+                    sqlx::query_scalar("SELECT context.my_circle_access($1)")
+                        .bind(&circle)
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                let owner_err = || {
+                    AppError::tool(
+                        McpErrorCode::OwnerAccessRequired,
+                        format!(
+                            "Only a document owner or an owner of circle `{circle}` can unlink this item from `{circle}`."
+                        ),
+                    )
+                };
+                if my_access < 3 && circle_access < 3 {
+                    return Err(owner_err());
+                }
+
+                let del = sqlx::query(
+                    "DELETE FROM context.item_circles WHERE item_id = $1::uuid AND circle = $2",
+                )
+                .bind(item_id)
+                .bind(&circle)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                if del.rows_affected() == 0 {
+                    return if item_circle_exists(tx, item_id, &circle).await? {
+                        Err(owner_err())
+                    } else {
+                        Err(AppError::tool(
+                            McpErrorCode::NotFound,
+                            format!("Item is not linked to circle `{circle}`."),
+                        ))
+                    };
+                }
+
+                finish_item_acl(tx, item_id, order, has_secret).await
+            })
+        })
+        .await
+}
+
+// ============================================================================
+// Move Item Space
+// ============================================================================
+
+pub async fn move_item_space(
+    pools: &DbPools,
+    ctx: &TxContext,
+    params: MoveItemSpaceParams,
+) -> Result<MoveItemSpaceResult, VersionedMutationError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                // Plain SELECT first so read-only / non-owner members get 403 instead of 404,
+                // and no-op moves (`target_space == current_space`) skip acquiring any locks.
+                let preflight = sqlx::query(
+                    "SELECT space, title, version, archived_at, updated_at, updated_by,
+                            context.my_item_access(id) AS my_access,
+                            (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
+                             AND context.has_scope('vault:read')) AS can_access_vault
+                     FROM context.items WHERE id = $1::uuid",
+                )
+                .bind(params.item_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?
+                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
+
+                if preflight.get::<i16, _>("my_access") < 3 {
+                    return Err(AppError::tool(
+                        McpErrorCode::OwnerAccessRequired,
+                        "Only a document owner can move an item to another space.",
+                    ));
+                }
+                if preflight
+                    .get::<Option<DateTime<Utc>>, _>("archived_at")
+                    .is_some()
+                {
+                    return Err(AppError::tool(
+                        McpErrorCode::ItemArchived,
+                        "Archived items cannot be moved; restore the item first.",
+                    ));
+                }
+
+                let can_access_vault: bool = preflight.get("can_access_vault");
+                let mut from_space: String = preflight.get("space");
+                let mut title: String = preflight.get("title");
+                let mut current_version: i32 = preflight.get("version");
+                let mut current_updated_at: DateTime<Utc> = preflight.get("updated_at");
+                let mut updated_by: String = preflight.get("updated_by");
+
+                if let Some(expected) = params.expected_version
+                    && current_version != expected
+                {
+                    return Err(VersionConflictDetails {
+                        expected_version: expected,
+                        current_version,
+                        updated_by,
+                        updated_at: current_updated_at,
+                    }
+                    .into_app_error(None));
+                }
+
+                let mut is_move = params.target_space != from_space;
+                if is_move {
+                    // Canonical lock order: lock target circle FOR SHARE before locking item FOR UPDATE.
+                    let _ = sqlx::query("SELECT 1 FROM context.circles WHERE name = $1 FOR SHARE")
+                        .bind(&params.target_space)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+
+                    let row = sqlx::query(
+                        "SELECT space, title, version, archived_at, updated_at, updated_by
+                         FROM context.items WHERE id = $1::uuid FOR UPDATE",
+                    )
+                    .bind(params.item_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?
+                    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
+
+                    if row.get::<Option<DateTime<Utc>>, _>("archived_at").is_some() {
+                        return Err(AppError::tool(
+                            McpErrorCode::ItemArchived,
+                            "Archived items cannot be moved; restore the item first.",
+                        ));
+                    }
+
+                    from_space = row.get("space");
+                    title = row.get("title");
+                    current_version = row.get("version");
+                    current_updated_at = row.get("updated_at");
+                    updated_by = row.get("updated_by");
+
+                    if let Some(expected) = params.expected_version
+                        && current_version != expected
+                    {
+                        return Err(VersionConflictDetails {
+                            expected_version: expected,
+                            current_version,
+                            updated_by,
+                            updated_at: current_updated_at,
+                        }
+                        .into_app_error(None));
+                    }
+
+                    is_move = params.target_space != from_space;
+                }
+
+                let has_secret = if is_move {
+                    check_item_has_secret_strict(tx, params.item_id).await?
+                } else if params.include_acl {
+                    check_item_has_secret(tx, params.item_id).await?
+                } else {
+                    None
+                };
+
+                let (to_space, title, version, updated_at, audit_redaction, attached_file_count) =
+                    if is_move {
+                        let skip_confirm = params
+                            .skip_secret_confirm_space
+                            .as_deref()
+                            .is_some_and(|sp| sp == params.target_space);
+                        if has_secret == Some(true) && !skip_confirm && !params.confirm_share_secret
+                        {
+                            // Plain SELECT (not FOR SHARE) so write-only circle members still see active circles via rls_circles_select.
+                            let target_is_active_circle: bool = sqlx::query_scalar(
+                                "SELECT EXISTS (SELECT 1 FROM context.circles WHERE name = $1 AND archived_at IS NULL)",
+                            )
+                            .bind(&params.target_space)
+                            .fetch_one(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?;
+                            let msg = if target_is_active_circle {
+                                format!(
+                                    "This item has an attached vault secret. Moving it from `{from_space}` to circle `{}` will expose its secret to vault-enabled members of `{}`. Confirm with the user and retry with `confirm_share_secret: true`.",
+                                    params.target_space, params.target_space
+                                )
+                            } else {
+                                format!(
+                                    "This item has an attached vault secret. Moving it from `{from_space}` to `{}` will change visibility of its secret. Confirm with the user and retry with `confirm_share_secret: true`.",
+                                    params.target_space
+                                )
+                            };
+                            return Err(secret_confirm_err(
+                                msg,
+                                json!({
+                                    "id": params.item_id,
+                                    "item_id": params.item_id,
+                                    "from_space": from_space,
+                                    "to_space": params.target_space,
+                                    "space": params.target_space,
+                                    "has_secret": true,
+                                }),
+                                None,
+                            ));
+                        }
+
+                        let file_cnt = if params.include_move_summary && can_access_vault {
+                            Some(
+                                sqlx::query_scalar::<_, i32>(
+                                    "SELECT COUNT(*)::integer FROM vault.active_files WHERE item_id = $1::uuid",
+                                )
+                                .bind(params.item_id)
+                                .fetch_one(&mut **tx)
+                                .await
+                                .map_err(AppError::from_sqlx)?,
+                            )
+                        } else {
+                            None
+                        };
+
+                        let moved = sqlx::query(
+                            "UPDATE context.items SET space = $2
+                             WHERE id = $1::uuid
+                               AND ($3::integer IS NULL OR version = $3::integer)
+                               AND archived_at IS NULL
+                             RETURNING space, title, version, updated_at",
+                        )
+                        .bind(params.item_id)
+                        .bind(&params.target_space)
+                        .bind(params.expected_version)
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+
+                        let to_space: String = moved.get("space");
+                        let redaction = if params.include_move_summary {
+                            let to_is_circle: bool = sqlx::query_scalar(
+                                "SELECT EXISTS (SELECT 1 FROM context.circles WHERE name = $1)",
+                            )
+                            .bind(&to_space)
+                            .fetch_one(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?;
+                            Some(if to_is_circle {
+                                "old_data_redacted"
+                            } else {
+                                "new_data_redacted"
+                            })
+                        } else {
+                            None
+                        };
+
+                        (
+                            to_space,
+                            moved.get("title"),
+                            moved.get("version"),
+                            moved.get("updated_at"),
+                            redaction,
+                            file_cnt,
+                        )
+                    } else {
+                        (
+                            from_space.clone(),
+                            title,
+                            current_version,
+                            current_updated_at,
+                            params.include_move_summary.then_some("none"),
+                            None,
+                        )
+                    };
+
+                let (my_access, members, circles) = if params.include_acl {
+                    let acl =
+                        finish_item_acl(tx, params.item_id, params.member_order, has_secret)
+                            .await?;
+                    (acl.my_access, acl.members, acl.circles)
+                } else {
+                    (None, Vec::new(), Vec::new())
+                };
+
+                Ok(MoveItemSpaceResult {
+                    item_id: params.item_id,
+                    title,
+                    from_space,
+                    to_space,
+                    version,
+                    changed: is_move,
+                    audit_redaction,
+                    attached_file_count,
+                    has_attached_secret: has_secret,
+                    updated_at,
+                    my_access,
+                    members,
+                    circles,
+                })
+            })
+        })
+        .await
+        .map_err(VersionedMutationError::from_tx_error)
+}

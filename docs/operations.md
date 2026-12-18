@@ -1,4 +1,4 @@
-# Operating lifecontext
+# Operating myctx
 
 [Component map](README.md) | [Installation](setup.md) | [User guide](using.md)
 
@@ -27,17 +27,17 @@
 Docker Compose (from `examples/integrations/docker/`):
 
 ```sh
-docker compose exec lifecontext lifecontext healthcheck
-docker compose exec lifecontext lifecontext doctor
+docker compose exec myctx myctx healthcheck
+docker compose exec myctx myctx doctor
 ```
 
-Host ([systemd unit](../examples/integrations/systemd/lifecontext.service)):
+Host ([systemd unit](../examples/integrations/systemd/myctx.service)):
 
 ```sh
-sudo systemctl status lifecontext
-sudo -u lifecontext_mcp /usr/local/bin/lifecontext healthcheck
-sudo -u lifecontext_mcp env LIFECONTEXT_CONFIG=/etc/lifecontext/config.toml \
-  LIFECONTEXT_DB_URL='postgresql:///context?host=/run/postgresql' /usr/local/bin/lifecontext doctor
+sudo systemctl status myctx
+sudo -u lifecontext_mcp /usr/local/bin/myctx healthcheck
+sudo -u lifecontext_mcp env MYCTX_CONFIG=/etc/myctx/config.toml \
+  MYCTX_DB_URL='postgresql:///context?host=/run/postgresql' /usr/local/bin/myctx doctor
 ```
 
 Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](agent-setup.md#check-the-connection).
@@ -46,7 +46,7 @@ Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](agent-setup
 
 ### 1.2 Run administration commands
 
-Runs as database owner (`context`); see `lifecontext --help`.
+Runs as database owner (`context`); see `myctx --help`.
 
 Docker Compose: `docker compose run --rm admin <command>`, or for commands needing `config.toml` or store secrets:
 
@@ -54,14 +54,14 @@ Docker Compose: `docker compose run --rm admin <command>`, or for commands needi
 docker compose run --rm \
   -v "$PWD/secrets/owner_url:/run/secrets/owner_url:ro" \
   -e DATABASE_URL_FILE=/run/secrets/owner_url \
-  lifecontext <command>
+  myctx <command>
 ```
 
 Host:
 
 ```sh
 sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' \
-  /usr/local/bin/lifecontext users list
+  /usr/local/bin/myctx users list
 ```
 
 <a name="manage-people-and-sessions"></a>
@@ -71,23 +71,23 @@ sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' \
 Your IdP owns passwords, MFA, and groups ([Decision 0002](decisions/0002-external-authorization.md)). For `registration = "invite_only"`:
 
 ```sh
-lifecontext users add bob --display-name "Bob"
-lifecontext users invite bob --public-base-url https://ctx.example.com
+myctx users add bob --display-name "Bob"
+myctx users invite bob --public-base-url https://ctx.example.com
 ```
 
-More: `lifecontext users --help`, `lifecontext ownership --help`, [`config.toml`](../examples/config/config.toml) (JIT provisioning).
+More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../examples/config/config.toml) (JIT provisioning).
 
 - In **Settings > Account > Sessions**, use **Sign out** for one browser. With multiple sessions, select **Sign out all** and confirm **Sign out all browsers** to invalidate issued tokens too. If the option is hidden, use the account-wide command below.
 - AI client: revoke at the Authorization Server; issued tokens last until expiry.
-- Everywhere: `lifecontext users revoke-sessions bob`.
-- Suspend: `lifecontext users disable bob` (undo: `lifecontext users enable bob`), plus removal from IdP `allowed_groups`.
+- Everywhere: `myctx users revoke-sessions bob`.
+- Suspend: `myctx users disable bob` (undo: `myctx users enable bob`), plus removal from IdP `allowed_groups`.
 
 <a name="enable-imap-or-paperless-ngx"></a>
 
 ### 1.4 Enable IMAP or Paperless-ngx
 
 1. Set `enabled = true` under `[sources]` in `config.toml`.
-2. Set `LIFECONTEXT_SOURCES_KEY_FILE` to a `0600` file holding a random 32-byte key (hex or base64), backed up separately.
+2. Set `MYCTX_SOURCES_KEY_FILE` to a `0600` file holding a random 32-byte key (hex or base64), backed up separately.
 3. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
 
 <a name="runbooks"></a>
@@ -105,22 +105,22 @@ More: `lifecontext users --help`, `lifecontext ownership --help`, [`config.toml`
 
 ## 3. Upgrade
 
-Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ykhrustalev/lifecontext/releases) for migration notes first.
+Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ykhrustalev/myctx/releases) for migration notes first.
 
 1. [Back up](operations/backup-and-restore.md#back-up-the-instance); record the current tag and checksum or image digest.
-2. Stop `lifecontext` (not PostgreSQL); install the [verified binary](../SECURITY.md#verify-a-linux-binary) or update `LIFECONTEXT_IMAGE` in `.env`.
+2. Stop `myctx` (not PostgreSQL); install the [verified binary](../SECURITY.md#verify-a-linux-binary) or update `MYCTX_IMAGE` in `.env`.
 3. Re-apply roles as PostgreSQL superuser:
 
    ```sh
    # Docker Compose:
-   docker compose run --rm -T lifecontext roles-sql | \
+   docker compose run --rm -T myctx roles-sql | \
      docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1
 
    # Host:
-   /usr/local/bin/lifecontext roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
+   /usr/local/bin/myctx roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
    ```
 
-4. As [database owner](#run-administration-commands), run `lifecontext status`, `lifecontext migrate`, `lifecontext check`.
-5. Start `lifecontext`; repeat the [checks](#check-the-service).
+4. As [database owner](#run-administration-commands), run `myctx status`, `myctx migrate`, `myctx check`.
+5. Start `myctx`; repeat the [checks](#check-the-service).
 
-On failure, keep writes paused and run `lifecontext revert --dry-run`; if irreversible, restore the backup with its matching release.
+On failure, keep writes paused and run `myctx revert --dry-run`; if irreversible, restore the backup with its matching release.

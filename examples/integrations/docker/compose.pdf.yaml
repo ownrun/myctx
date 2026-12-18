@@ -1,8 +1,8 @@
 # Opt in to local PDF text extraction and OCR. See docs/operations.md.
 services:
-  lifecontext:
+  myctx:
     environment:
-      LIFECONTEXT_PDF_EXTRACTOR_URL: http://pdf:8092/extract
+      MYCTX_PDF_EXTRACTOR_URL: http://pdf:8092/extract
     networks:
       - internal
       - pdf

@@ -24,7 +24,7 @@ Web Console, sharing, PDFs, history, and semantic search as **Mom**, **Dad**, **
 
 ## 1. Static preview
 
-Download [lifecontext-demo.html](https://github.com/ykhrustalev/lifecontext/releases/latest/download/lifecontext-demo.html) and open it in your browser. Once downloaded, it works offline without a lifecontext account.
+Download the HTML demo from the [latest release](https://github.com/ykhrustalev/myctx/releases/latest) and open it in your browser. Once downloaded, it works offline without a myctx account.
 
 1. In **Shared policy**, preview the PDF as **Dad** and find the renewal date. Switch to **Lee**. The same filter now returns no results.
 2. In **One new reader**, compare **Mom**, **Dad** and **Dad after sharing**. Dad can find the note only after Mom shares it.
@@ -44,8 +44,8 @@ bash examples/demo/preview/render.sh > demo.html
 You need Git and Docker Compose. Start from a fresh checkout, or run just the Compose command from the repository root. Stopping the database erases its records.
 
 ```sh
-git clone https://github.com/ykhrustalev/lifecontext.git
-cd lifecontext
+git clone https://github.com/ykhrustalev/myctx.git
+cd myctx
 docker compose -f examples/demo/compose.yaml up --build --wait
 ```
 

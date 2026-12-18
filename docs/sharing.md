@@ -1,6 +1,6 @@
 # Sharing and access
 
-[Documentation map](README.md) | [Using lifecontext](using.md) | [Architecture](architecture.md#from-sign-in-to-a-database-transaction)
+[Documentation map](README.md) | [Using myctx](using.md) | [Architecture](architecture.md#from-sign-in-to-a-database-transaction)
 
 Enforced by PostgreSQL row-level security on every request ([internals](architecture.md#from-sign-in-to-a-database-transaction)). Examples use demo accounts **Mom**, **Dad**, **Lee**, and **Harvey**.
 

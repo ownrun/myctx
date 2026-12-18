@@ -1,0 +1,678 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use myctx_core::db::TxContext;
+use myctx_core::error::AppError;
+use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
+use sqlx::Row;
+use tokio::sync::watch;
+use uuid::Uuid;
+
+use super::SourceSyncEngine;
+use super::import::{
+    StagedAttachment, check_vault_files_insert_privilege_in_tx, insert_staged_attachments_in_tx,
+    stage_attachments_for_import,
+};
+use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
+use super::types::{SyncAuditContext, SyncOutcome};
+use crate::email::{PreparedEmailItem, parse_rfc5322, prepare_email_item};
+use crate::store::{
+    SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord, get_enabled_source_for_sync,
+    get_imap_cursor, list_all_enabled_sources, list_due_sources, record_sync_error,
+    record_sync_success, upsert_imap_cursor,
+};
+
+/// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
+/// reads/writes context items, attaches vault files, and tracks source state
+/// (never `sharing:write` or `console:full`).
+fn background_sync_scopes() -> EffectiveScopes {
+    EffectiveScopes::from_scopes([
+        AuthScope::ContextRead,
+        AuthScope::ContextWrite,
+        AuthScope::VaultRead,
+        AuthScope::VaultWrite,
+        AuthScope::SourcesRead,
+        AuthScope::SourcesWrite,
+    ])
+    .unwrap_or_else(|_| EffectiveScopes::console_full())
+}
+
+enum EmailPreflight {
+    AlreadyExists,
+    ReadyToInsert { can_access_vault: bool },
+}
+
+struct UpsertEmailResult {
+    inserted: bool,
+    attached_files: u32,
+}
+
+impl SourceSyncEngine {
+    /// Background polling loop spawned by `myctx serve` when `sources.enabled = true`.
+    pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+        let tick = Duration::from_secs(self.config.sources.poll_tick_secs);
+        tracing::info!(
+            poll_tick_secs = self.config.sources.poll_tick_secs,
+            "email sources background sync loop started"
+        );
+
+        loop {
+            if *shutdown.borrow() {
+                break;
+            }
+
+            if let Err(err) = self.sync_due_sources_with_shutdown(Some(&shutdown)).await {
+                tracing::warn!(error = %err, "background email sources sweep encountered an error");
+            }
+
+            if *shutdown.borrow() {
+                break;
+            }
+
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                () = self.wake.notified() => {}
+                () = tokio::time::sleep(tick) => {}
+            }
+        }
+
+        tracing::info!("email sources background sync loop stopped");
+    }
+
+    /// Sync all enabled sources whose `poll_interval_secs` has elapsed.
+    pub async fn sync_due_sources(&self) -> Result<Vec<SyncOutcome>> {
+        self.sync_due_sources_with_shutdown(None).await
+    }
+
+    async fn sync_due_sources_with_shutdown(
+        &self,
+        shutdown: Option<&watch::Receiver<bool>>,
+    ) -> Result<Vec<SyncOutcome>> {
+        let due = list_due_sources(self.pools.main_pool())
+            .await
+            .map_err(|e| anyhow!("failed listing due email sources: {e}"))?;
+
+        // Run due source syncs with bounded concurrency and a per-source wall-clock deadline
+        // so one slow/tarpit IMAP server cannot starve other users.
+        use futures_util::StreamExt as _;
+        const PER_SOURCE_DEADLINE: Duration = Duration::from_secs(180);
+        const MAX_CONCURRENT_SCHEDULED_SYNCS: usize = 4;
+
+        let results: Vec<Option<SyncOutcome>> = futures_util::stream::iter(due)
+            .map(|source| async move {
+                if shutdown.is_some_and(|s| *s.borrow()) {
+                    return None;
+                }
+                let res = tokio::time::timeout(
+                    PER_SOURCE_DEADLINE,
+                    self.sync_source_record_with_shutdown(
+                        &source,
+                        shutdown,
+                        SyncAuditContext {
+                            actor: SourceAuditActor::Scheduler,
+                            auth_key_id: None,
+                            session_jti: None,
+                        },
+                    ),
+                )
+                .await;
+                match res {
+                    Ok(Ok(outcome)) => Some(outcome),
+                    Ok(Err(err)) => {
+                        tracing::warn!(
+                            source_id = %source.id,
+                            owner_user_id = %source.owner_user_id,
+                            error = %format!("{err:#}"),
+                            "scheduled email source sync failed"
+                        );
+                        None
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            source_id = %source.id,
+                            owner_user_id = %source.owner_user_id,
+                            deadline_secs = PER_SOURCE_DEADLINE.as_secs(),
+                            "scheduled email source sync timed out"
+                        );
+                        None
+                    }
+                }
+            })
+            .buffer_unordered(MAX_CONCURRENT_SCHEDULED_SYNCS)
+            .collect()
+            .await;
+
+        let outcomes = results.into_iter().flatten().collect();
+        Ok(outcomes)
+    }
+
+    /// Sync all enabled sources (used by `myctx sync-sources`).
+    pub async fn sync_all_enabled(
+        &self,
+        owner_filter: Option<UserId>,
+    ) -> Result<Vec<(SourceRecord, Result<SyncOutcome>)>> {
+        let sources = list_all_enabled_sources(self.pools.main_pool(), owner_filter)
+            .await
+            .map_err(|e| anyhow!("failed listing enabled email sources: {e}"))?;
+
+        let mut results = Vec::with_capacity(sources.len());
+        for source in sources {
+            let outcome = self.sync_source_record(&source).await;
+            results.push((source, outcome));
+        }
+        Ok(results)
+    }
+
+    /// Sync a specific source by ID (must belong to an enabled `mcp.users` entry).
+    pub async fn sync_source_by_id(&self, source_id: Uuid) -> Result<SyncOutcome> {
+        let source = get_enabled_source_for_sync(self.pools.main_pool(), source_id)
+            .await
+            .map_err(|e| anyhow!("failed loading source {source_id}: {e}"))?
+            .ok_or_else(|| anyhow!("source {source_id} not found or owner is disabled"))?;
+        self.sync_source_record(&source).await
+    }
+
+    /// Execute an incremental sync for one `SourceRecord` with in-process & cross-process single-flight protection.
+    pub async fn sync_source_record(&self, source: &SourceRecord) -> Result<SyncOutcome> {
+        self.sync_source_record_with_audit(
+            source,
+            SyncAuditContext {
+                actor: SourceAuditActor::Cli,
+                auth_key_id: None,
+                session_jti: None,
+            },
+        )
+        .await
+    }
+
+    /// Execute an incremental sync with explicit caller attribution for `ingest.audit_log`.
+    pub async fn sync_source_record_with_audit(
+        &self,
+        source: &SourceRecord,
+        audit: SyncAuditContext<'_>,
+    ) -> Result<SyncOutcome> {
+        self.sync_source_record_with_shutdown(source, None, audit)
+            .await
+    }
+
+    async fn sync_source_record_with_shutdown(
+        &self,
+        source: &SourceRecord,
+        shutdown: Option<&watch::Receiver<bool>>,
+        audit: SyncAuditContext<'_>,
+    ) -> Result<SyncOutcome> {
+        let _in_flight_guard = InFlightGuard::try_acquire(&self.in_flight, source.id)
+            .ok_or_else(|| anyhow!("sync is already in progress for source {:?}", source.name))?;
+
+        let pg_lock = PgAdvisoryLockGuard::try_acquire(self.pools.main_pool(), source.id)
+            .await?
+            .ok_or_else(|| {
+                anyhow!(
+                    "sync is already in progress for source {:?} in another process",
+                    source.name
+                )
+            })?;
+
+        let owner_user = self
+            .pools
+            .lookup_user_by_id(source.owner_user_id)
+            .await
+            .map_err(|e| {
+                anyhow!(
+                    "failed looking up source owner {}: {e}",
+                    source.owner_user_id
+                )
+            })?;
+        let owner_username = owner_user
+            .as_ref()
+            .map(|u| u.username.as_str().to_string())
+            .unwrap_or_else(|| source.owner_user_id.to_string());
+
+        let res = match owner_user {
+            Some(ref u) => {
+                self.sync_source_inner(source, u.username.as_str(), shutdown)
+                    .await
+            }
+            None => Err(anyhow!(
+                "source {:?} owner {} is disabled or not registered",
+                source.name,
+                source.owner_user_id
+            )),
+        };
+
+        let out = match res {
+            Ok((outcome, completed)) => {
+                if completed {
+                    let _ = record_sync_success(
+                        self.pools.main_pool(),
+                        source.id,
+                        outcome.imported_items,
+                        source.config.poll_interval_secs(),
+                    )
+                    .await;
+                }
+                self.record_audit(
+                    source.owner_user_id,
+                    owner_username.as_str(),
+                    source.id,
+                    SourceAuditAction::SourceSynced,
+                    audit,
+                    serde_json::json!({
+                        "fetched_messages": outcome.fetched_messages,
+                        "imported_items": outcome.imported_items,
+                        "attached_files": outcome.attached_files,
+                        "skipped_filtered": outcome.skipped_filtered,
+                        "skipped_oversized": outcome.skipped_oversized,
+                        "completed": completed,
+                    }),
+                )
+                .await;
+                self.invalidate_feed_cache(source.owner_user_id);
+                Ok(outcome)
+            }
+            Err(err) => {
+                let full_err = format!("{err:#}");
+                let _ = record_sync_error(
+                    self.pools.main_pool(),
+                    source.id,
+                    source.config.poll_interval_secs(),
+                    source.consecutive_errors,
+                    &full_err,
+                )
+                .await;
+                let bounded_err: String = full_err.chars().take(200).collect();
+                self.record_audit(
+                    source.owner_user_id,
+                    owner_username.as_str(),
+                    source.id,
+                    SourceAuditAction::SourceSyncFailed,
+                    audit,
+                    serde_json::json!({ "error": bounded_err }),
+                )
+                .await;
+                Err(err)
+            }
+        };
+
+        pg_lock.release().await;
+        out
+    }
+
+    async fn sync_source_inner(
+        &self,
+        source: &SourceRecord,
+        owner_username: &str,
+        shutdown: Option<&watch::Receiver<bool>>,
+    ) -> Result<(SyncOutcome, bool)> {
+        let SourceConfig::Imap(imap_cfg) = &source.config else {
+            return Err(anyhow!(
+                "source {:?} ({}) operates on-demand and does not support background IMAP sync",
+                source.name,
+                source.kind.as_str()
+            ));
+        };
+
+        let binding = source
+            .endpoint_binding()
+            .ok_or_else(|| anyhow!("missing IMAP endpoint binding for source {:?}", source.name))?;
+        let creds = self.cipher.decrypt_for_endpoint(
+            &binding,
+            source.key_version,
+            &source.credentials_enc,
+            &source.credentials_nonce,
+        )?;
+
+        let mut outcome = SyncOutcome {
+            source_id: source.id,
+            source_name: source.name.clone(),
+            owner_user_id: source.owner_user_id,
+            owner_role: owner_username.to_string(),
+            fetched_messages: 0,
+            imported_items: 0,
+            attached_files: 0,
+            skipped_filtered: 0,
+            skipped_oversized: 0,
+        };
+
+        let max_attachment_bytes = self.max_attachment_bytes();
+
+        let mut interrupted = false;
+        for folder in &imap_cfg.folders {
+            if shutdown.is_some_and(|s| *s.borrow()) {
+                tracing::info!(
+                    source_id = %source.id,
+                    folder = %folder,
+                    "stopping email source sync early between folders due to shutdown"
+                );
+                interrupted = true;
+                break;
+            }
+
+            let cursor = get_imap_cursor(self.pools.main_pool(), source.id, folder)
+                .await
+                .map_err(|e| anyhow!("failed reading cursor for folder {folder:?}: {e}"))?;
+
+            let fetched = self
+                .transport
+                .fetch_folder(
+                    imap_cfg,
+                    &creds,
+                    folder,
+                    cursor.as_ref(),
+                    self.config.sources.max_message_bytes,
+                    &self.config.sources.allowed_private_hosts,
+                )
+                .await
+                .with_context(|| format!("IMAP fetch failed for folder {folder:?}"))?;
+
+            outcome.skipped_oversized = outcome
+                .skipped_oversized
+                .saturating_add(fetched.skipped_oversized);
+
+            let mut last_committed_uid = cursor
+                .as_ref()
+                .filter(|c| c.uidvalidity == fetched.uidvalidity && fetched.uidvalidity > 0)
+                .map(|c| c.last_uid)
+                .unwrap_or(0);
+
+            for msg in fetched.messages {
+                if shutdown.is_some_and(|s| *s.borrow()) {
+                    tracing::info!(
+                        source_id = %source.id,
+                        folder = %folder,
+                        uid = msg.uid,
+                        "stopping email source sync early mid-folder due to shutdown"
+                    );
+                    interrupted = true;
+                    break;
+                }
+
+                outcome.fetched_messages = outcome.fetched_messages.saturating_add(1);
+
+                let raw_bytes = msg.raw_rfc822;
+                let raw_len = raw_bytes.len();
+                let save_attachments = imap_cfg.save_attachments;
+                let parsed = tokio::task::spawn_blocking(move || {
+                    parse_rfc5322(&raw_bytes, save_attachments, max_attachment_bytes)
+                })
+                .await
+                .context("email parser task failed")?;
+
+                if let Some(parsed) = parsed {
+                    if let Some(prepared) = prepare_email_item(
+                        source.id,
+                        &source.name,
+                        &creds.username,
+                        folder,
+                        imap_cfg,
+                        parsed,
+                    ) {
+                        let upsert = self
+                            .upsert_email_item(source, owner_username, folder, prepared)
+                            .await
+                            .with_context(|| {
+                                format!(
+                                    "failed saving email UID {} from folder {folder:?}",
+                                    msg.uid
+                                )
+                            })?;
+                        if upsert.inserted {
+                            outcome.imported_items = outcome.imported_items.saturating_add(1);
+                        }
+                        outcome.attached_files =
+                            outcome.attached_files.saturating_add(upsert.attached_files);
+                    } else {
+                        outcome.skipped_filtered = outcome.skipped_filtered.saturating_add(1);
+                    }
+                } else {
+                    tracing::warn!(
+                        source_id = %source.id,
+                        owner_user_id = %source.owner_user_id,
+                        folder = %folder,
+                        uid = msg.uid,
+                        bytes = raw_len,
+                        "skipping unparseable RFC 5322 email message"
+                    );
+                }
+
+                last_committed_uid = last_committed_uid.max(msg.uid);
+                upsert_imap_cursor(
+                    self.pools.main_pool(),
+                    source.id,
+                    folder,
+                    fetched.uidvalidity,
+                    last_committed_uid,
+                )
+                .await
+                .map_err(|e| anyhow!("failed updating IMAP cursor: {e}"))?;
+            }
+
+            if interrupted {
+                break;
+            }
+
+            let validity_changed = cursor
+                .as_ref()
+                .is_none_or(|c| c.uidvalidity != fetched.uidvalidity);
+            if fetched.highest_seen_uid > last_committed_uid || validity_changed {
+                upsert_imap_cursor(
+                    self.pools.main_pool(),
+                    source.id,
+                    folder,
+                    fetched.uidvalidity,
+                    fetched.highest_seen_uid.max(last_committed_uid),
+                )
+                .await
+                .map_err(|e| anyhow!("failed updating IMAP cursor: {e}"))?;
+            }
+        }
+
+        tracing::info!(
+            source_id = %outcome.source_id,
+            owner_role = %outcome.owner_role,
+            fetched = outcome.fetched_messages,
+            imported = outcome.imported_items,
+            attached_files = outcome.attached_files,
+            skipped_filtered = outcome.skipped_filtered,
+            skipped_oversized = outcome.skipped_oversized,
+            interrupted,
+            "completed email source sync"
+        );
+
+        Ok((outcome, !interrupted))
+    }
+
+    /// Idempotently insert one prepared email AND its safe attachments into the owner's userspace
+    /// (`space = owner_username`) under `lifecontext.user_id = source.owner_user_id` in a single atomic DB transaction.
+    ///
+    /// - Read-only preflight checks whether `(space, external_key)` already exists (active or
+    ///   soft-archived) and verifies `vault` schema privilege BEFORE writing any blobs to `blob_dir`.
+    /// - Blobs are fsynced to `blob_dir` before opening the write transaction.
+    /// - `context.items` + all `vault.files` rows commit together in ONE transaction (closing both
+    ///   spoofed `Message-ID` attachment poisoning AND mid-sync crash attachment loss).
+    async fn upsert_email_item(
+        &self,
+        source: &SourceRecord,
+        owner_username: &str,
+        folder: &str,
+        mut item: PreparedEmailItem,
+    ) -> Result<UpsertEmailResult> {
+        let target_space = owner_username.to_string();
+        let reason = format!("Synced email from {} ({folder})", source.name);
+        let has_attachments = !item.attachments.is_empty();
+
+        let sync_scopes = background_sync_scopes();
+        let preflight_ctx = TxContext::read_only(
+            source.owner_user_id,
+            sync_scopes.clone(),
+            "email-sync".to_string(),
+            self.pools.default_statement_timeout_ms(),
+        );
+        let preflight_space = target_space.clone();
+        let preflight_key = item.external_key.clone();
+        let preflight = self
+            .pools
+            .with_user_tx(&preflight_ctx, move |tx| {
+                Box::pin(async move {
+                    let exists: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (
+                           SELECT 1
+                           FROM context.items
+                           WHERE space = $1 AND external_key = $2
+                         )",
+                    )
+                    .bind(&preflight_space)
+                    .bind(&preflight_key)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+
+                    if exists {
+                        return Ok(EmailPreflight::AlreadyExists);
+                    }
+
+                    let can_access_vault = if has_attachments {
+                        check_vault_files_insert_privilege_in_tx(tx).await?
+                    } else {
+                        false
+                    };
+
+                    Ok(EmailPreflight::ReadyToInsert { can_access_vault })
+                })
+            })
+            .await
+            .map_err(|e| anyhow!("database email preflight failed: {e}"))?;
+
+        let can_access_vault = match preflight {
+            EmailPreflight::AlreadyExists => {
+                return Ok(UpsertEmailResult {
+                    inserted: false,
+                    attached_files: 0,
+                });
+            }
+            EmailPreflight::ReadyToInsert { can_access_vault } => can_access_vault,
+        };
+
+        // Stage attachments only AFTER verifying `can_access_vault == true` and confirming
+        // the email is new so restricted roles (e.g. `kid1`) and duplicate messages never create
+        // orphan blobs in `blob_dir`.
+        let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
+            self,
+            &preflight_ctx,
+            &mut item,
+            myctx_core::db::UploadTarget::NewDocument,
+            can_access_vault,
+        )
+        .await
+        .map_err(|e| anyhow!("failed writing attachment blob: {e}"))?;
+
+        let triage_clear_key = item.external_key.clone();
+        let payload = AtomicEmailInsert {
+            target_space,
+            title: item.title,
+            body: item.body,
+            tags: item.tags,
+            starts_on: item.starts_on,
+            external_key: item.external_key,
+            attachments: staged,
+        };
+
+        let outcome = self
+            .run_write_tx(
+                source.owner_user_id,
+                sync_scopes,
+                "email-sync".to_string(),
+                None,
+                reason,
+                has_inline_bytea,
+                move |tx| Box::pin(insert_email_and_attachments_in_tx(tx, payload)),
+            )
+            .await
+            .map_err(|e| anyhow!("database atomic email upsert failed: {e}"))?;
+        drop(write_lock);
+
+        if outcome.inserted {
+            self.clear_dismissed_triage_keys(
+                source.owner_user_id,
+                source.id,
+                std::slice::from_ref(&triage_clear_key),
+                "failed auto-clearing dismissed triage row after background email sync",
+            )
+            .await;
+        }
+        Ok(outcome)
+    }
+}
+
+struct AtomicEmailInsert {
+    target_space: String,
+    title: String,
+    body: String,
+    tags: Vec<String>,
+    starts_on: Option<chrono::DateTime<chrono::Utc>>,
+    external_key: String,
+    attachments: Vec<StagedAttachment>,
+}
+
+async fn insert_email_and_attachments_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    payload: AtomicEmailInsert,
+) -> Result<UpsertEmailResult, AppError> {
+    // Re-check archived rows inside the write tx in case an item was archived concurrently.
+    let archived_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+           SELECT 1
+           FROM context.items
+           WHERE space = $1 AND external_key = $2 AND archived_at IS NOT NULL
+         )",
+    )
+    .bind(&payload.target_space)
+    .bind(&payload.external_key)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    if archived_exists {
+        return Ok(UpsertEmailResult {
+            inserted: false,
+            attached_files: 0,
+        });
+    }
+
+    let inserted_row = sqlx::query(
+        "INSERT INTO context.items (space, title, body, tags, starts_on, external_key)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (space, external_key)
+           WHERE external_key IS NOT NULL AND archived_at IS NULL
+         DO NOTHING
+         RETURNING id",
+    )
+    .bind(&payload.target_space)
+    .bind(&payload.title)
+    .bind(&payload.body)
+    .bind(&payload.tags)
+    .bind(payload.starts_on)
+    .bind(&payload.external_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    let Some(row) = inserted_row else {
+        // Concurrent sync already inserted this `(space, external_key)`; skip attachments.
+        return Ok(UpsertEmailResult {
+            inserted: false,
+            attached_files: 0,
+        });
+    };
+    let item_id: Uuid = row.get("id");
+    let attached_files = insert_staged_attachments_in_tx(tx, item_id, payload.attachments).await?;
+
+    Ok(UpsertEmailResult {
+        inserted: true,
+        attached_files,
+    })
+}

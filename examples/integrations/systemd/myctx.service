@@ -1,0 +1,50 @@
+[Unit]
+Description=myctx Server (Web Console, Remote MCP & File Gateway)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Runs as `lifecontext_mcp` for passwordless Unix-socket `peer` auth.
+User=lifecontext_mcp
+Group=lifecontext_mcp
+StateDirectory=myctx
+StateDirectoryMode=0700
+ConfigurationDirectory=myctx
+# Copy examples/config/config.toml -> /etc/myctx/config.toml.
+# Passwordless Unix-socket `peer` auth works out of the box with 1 file (/etc/myctx/config.toml).
+Environment="MYCTX_CONFIG=/etc/myctx/config.toml"
+Environment="MYCTX_DB_URL=postgresql:///context?host=/run/postgresql"
+Environment="RUST_LOG=info,myctx=info,sqlx=warn"
+# Optional: uncomment for confidential provider secrets (client_secret_env / introspection_client_secret_env),
+# MYCTX_SOURCES_KEY_FILE, TCP DB URL, or one embedding provider.
+# See docs/operations.md#choose-one-provider.
+# EnvironmentFile=-/etc/myctx/env
+ExecStart=/usr/local/bin/myctx serve
+Restart=on-failure
+RestartSec=3s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/myctx /run/postgresql
+MemoryMax=512M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

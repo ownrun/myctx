@@ -1,0 +1,1464 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use anyhow::Context as _;
+use chrono::{DateTime, NaiveDate, Utc};
+use myctx_core::error::AppError;
+use myctx_core::validated::UserId;
+use uuid::Uuid;
+
+use super::cache::{
+    CachedFeedPayload, ExistingItemInfo, FeedCacheKey, FeedHeaderCache, RawFeedHit,
+    RawFeedHitPayload, RawImapMember,
+};
+use super::feed::{
+    annotate_feed_payload, classify_email_status, compute_feed_pagination, group_email_threads,
+    group_source_imap_members, merge_feed_hits_with_fair_quota, merge_matched_and_context_members,
+    resolve_search_folder, sanitize_feed_source_error, truncate_preview_body,
+};
+use super::import::{
+    normalize_attachment_indices, normalize_target_space, normalize_thread_import_refs,
+    parse_email_for_import, validate_link_relation,
+};
+use super::locks::{InFlightGuard, advisory_lock_key};
+use super::*;
+use crate::email::compute_external_key_from_message_id;
+use crate::imap::ImapSearchHit;
+use crate::paperless::PaperlessDocumentSummary;
+use crate::store::{SourceKind, format_paperless_external_key};
+
+#[test]
+fn in_flight_guard_enforces_single_flight_and_releases_on_error_and_panic() -> anyhow::Result<()> {
+    let set = Mutex::new(HashSet::new());
+    let id = Uuid::now_v7();
+
+    // 1. Acquire blocks concurrent re-entry, drop releases cleanly
+    {
+        let _guard = InFlightGuard::try_acquire(&set, id).context("initial acquire succeeds")?;
+        assert!(
+            InFlightGuard::try_acquire(&set, id).is_none(),
+            "second acquire while held must fail"
+        );
+    }
+    assert!(
+        InFlightGuard::try_acquire(&set, id).is_some(),
+        "acquire after drop must succeed"
+    );
+
+    // 2. Early error return drops guard
+    let err_run = || -> Result<()> {
+        let _guard =
+            InFlightGuard::try_acquire(&set, id).ok_or_else(|| anyhow!("already in flight"))?;
+        Err(anyhow!("simulated sync error"))
+    };
+    assert!(err_run().is_err());
+    assert!(
+        InFlightGuard::try_acquire(&set, id).is_some(),
+        "acquire after error return must succeed"
+    );
+
+    // 3. Panic while holding guard still releases ID without wedging mutex
+    let guard = InFlightGuard::try_acquire(&set, id).context("acquire before panic")?;
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _guard = guard;
+        panic!("simulated sync panic");
+    }));
+    assert!(panicked.is_err());
+    assert!(
+        InFlightGuard::try_acquire(&set, id).is_some(),
+        "acquire after panic must succeed"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn in_flight_guard_releases_on_async_cancellation_and_timeout() -> anyhow::Result<()> {
+    let set = Arc::new(Mutex::new(HashSet::new()));
+    let id = Uuid::now_v7();
+
+    let set_clone = set.clone();
+    let timed_out = tokio::time::timeout(Duration::from_millis(20), async move {
+        let _guard = InFlightGuard::try_acquire(&set_clone, id)
+            .context("acquire inside cancellable future")?;
+        assert!(InFlightGuard::try_acquire(&set_clone, id).is_none());
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await;
+    if let Ok(inner) = timed_out {
+        inner?;
+        anyhow::bail!("future should time out and be dropped");
+    }
+
+    // Guard must have been dropped synchronously on cancellation.
+    assert!(
+        InFlightGuard::try_acquire(&set, id).is_some(),
+        "source must not remain wedged after timeout/cancellation"
+    );
+    Ok(())
+}
+
+#[test]
+fn advisory_lock_key_is_deterministic_and_distinct_for_close_uuidv7s() {
+    let a = Uuid::now_v7();
+    let b = Uuid::now_v7();
+    assert_eq!(advisory_lock_key(a), advisory_lock_key(a));
+    assert_ne!(advisory_lock_key(a), advisory_lock_key(b));
+}
+
+#[test]
+fn preview_body_truncation_and_link_relation_validation_work() -> anyhow::Result<()> {
+    let (body, total, trunc) = truncate_preview_body("  hello world  ", 20);
+    assert_eq!(body, "hello world");
+    assert_eq!(total, 11);
+    assert!(!trunc);
+
+    let (body_ru, total_ru, trunc_ru) = truncate_preview_body("Привет мир", 6);
+    assert_eq!(body_ru, "Привет");
+    assert_eq!(total_ru, 10);
+    assert!(trunc_ru);
+
+    assert_eq!(validate_link_relation("Evidence_For")?, "evidence_for");
+    assert!(validate_link_relation("bad-dash").is_err());
+    assert!(validate_link_relation("1invalid").is_err());
+    assert_eq!(normalize_target_space("  Home ")?, "home");
+    assert!(normalize_target_space("bad space").is_err());
+
+    // resolve_search_folder honors explicit folder, else first configured folder, else INBOX
+    let configured = vec!["[Gmail]/All Mail".to_string(), "INBOX".to_string()];
+    assert_eq!(resolve_search_folder("", &configured), "[Gmail]/All Mail");
+    assert_eq!(
+        resolve_search_folder("   ", &configured),
+        "[Gmail]/All Mail"
+    );
+    assert_eq!(resolve_search_folder("Receipts", &configured), "Receipts");
+    assert_eq!(resolve_search_folder("", &[]), "INBOX");
+
+    // 100-char lower bound matches MCP get_email(max_body_chars: 100)
+    let long_body = "x".repeat(250);
+    let (short, total_long, trunc_long) =
+        truncate_preview_body(&long_body, 100usize.clamp(100, 40_000));
+    assert_eq!(short.len(), 100);
+    assert_eq!(total_long, 250);
+    assert!(trunc_long);
+    Ok(())
+}
+
+fn dummy_cached_payload(tag: &str) -> CachedFeedPayload {
+    CachedFeedPayload {
+        sources: vec![EmailFeedSourceStatus::ok(
+            Uuid::now_v7(),
+            tag.to_string(),
+            SourceKind::Imap,
+            "INBOX".to_string(),
+            1,
+            0,
+        )],
+        hits: Vec::new(),
+        any_source_has_more: false,
+        truncated_by_limit: false,
+    }
+}
+
+fn test_owner_id(tag: u128) -> UserId {
+    UserId::from_non_nil(Uuid::from_u128(
+        0x0190_0000_0000_7000_8000_0000_0000_0000 | tag,
+    ))
+    .unwrap_or_else(|_| unreachable!())
+}
+
+fn feed_key(owner: UserId, query: Option<&str>, limit: usize) -> FeedCacheKey {
+    FeedCacheKey {
+        owner_user_id: owner,
+        source_id: None,
+        kind: None,
+        folder: None,
+        query: query.map(str::to_string),
+        from: None,
+        subject: None,
+        since: None,
+        before: None,
+        unseen_only: false,
+        limit,
+    }
+}
+
+#[test]
+fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Result<()> {
+    let ttl = Duration::from_secs(45);
+    let mut cache = FeedHeaderCache::new(ttl, 64, 16);
+    let t0 = Instant::now();
+    let alice = test_owner_id(1);
+    let bob = test_owner_id(2);
+    let u1 = test_owner_id(11);
+    let u2 = test_owner_id(12);
+    let u3 = test_owner_id(13);
+    let u4 = test_owner_id(14);
+    let u5 = test_owner_id(15);
+
+    // 1. Tenant isolation: identical query for alice vs bob never collides
+    let alice_k = feed_key(alice, Some("invoice"), 30);
+    let bob_k = feed_key(bob, Some("invoice"), 30);
+    cache.insert(alice_k.clone(), dummy_cached_payload("alice-src"), t0);
+    cache.insert(bob_k.clone(), dummy_cached_payload("bob-src"), t0);
+
+    let alice_cached = cache
+        .get(&alice_k, t0 + Duration::from_secs(10))
+        .ok_or_else(|| anyhow!("missing alice cache entry"))?;
+    assert_eq!(alice_cached.sources[0].source_name, "alice-src");
+    let bob_cached = cache
+        .get(&bob_k, t0 + Duration::from_secs(10))
+        .ok_or_else(|| anyhow!("missing bob cache entry"))?;
+    assert_eq!(bob_cached.sources[0].source_name, "bob-src");
+
+    // 2. TTL expiry: returns None at/after 45s and removes stale entry
+    assert!(cache.get(&alice_k, t0 + Duration::from_secs(45)).is_none());
+    assert!(cache.get(&bob_k, t0 + Duration::from_secs(46)).is_none());
+
+    // 3. Per-owner cap (<= 16): filling alice's 17th entry evicts alice's LRU ONLY, never bob's!
+    let t1 = t0 + Duration::from_secs(50);
+    let bob_keep = feed_key(bob, Some("keep"), 30);
+    cache.insert(bob_keep.clone(), dummy_cached_payload("bob-keep"), t1);
+    for i in 0..16 {
+        let k = feed_key(alice, Some(&format!("q{i}")), 30);
+        cache.insert(k, dummy_cached_payload(&format!("a{i}")), t1);
+    }
+    // Touch q0 so q1 becomes Alice's LRU
+    assert!(cache.get(&feed_key(alice, Some("q0"), 30), t1).is_some());
+    cache.insert(
+        feed_key(alice, Some("q16"), 30),
+        dummy_cached_payload("a16"),
+        t1,
+    );
+
+    assert!(
+        cache.get(&bob_keep, t1).is_some(),
+        "per-owner eviction for alice must never evict bob's entry"
+    );
+    assert!(
+        cache.get(&feed_key(alice, Some("q0"), 30), t1).is_some(),
+        "recently accessed q0 must survive per-owner LRU eviction"
+    );
+    assert!(
+        cache.get(&feed_key(alice, Some("q1"), 30), t1).is_none(),
+        "least recently used q1 must be evicted when alice exceeds 16 entries"
+    );
+    assert!(cache.get(&feed_key(alice, Some("q16"), 30), t1).is_some());
+
+    // 4. invalidate_owner clears only target owner
+    cache.invalidate_owner(alice);
+    assert!(cache.get(&feed_key(alice, Some("q0"), 30), t1).is_none());
+    assert!(cache.get(&bob_keep, t1).is_some());
+
+    // 5. Global cap (<= 64): evicts expired entries first, then global LRU
+    let mut small = FeedHeaderCache::new(ttl, 3, 2);
+    let k_exp = feed_key(u1, Some("old"), 30);
+    small.insert(k_exp.clone(), dummy_cached_payload("old"), t0);
+    let k_u2 = feed_key(u2, Some("a"), 30);
+    let k_u3 = feed_key(u3, Some("a"), 30);
+    let t_fresh = t0 + Duration::from_secs(40);
+    small.insert(k_u2.clone(), dummy_cached_payload("u2"), t_fresh);
+    small.insert(k_u3.clone(), dummy_cached_payload("u3"), t_fresh);
+    // At t0 + 46s, k_exp is expired; inserting k_u4 must purge k_exp and keep k_u2 & k_u3!
+    let k_u4 = feed_key(u4, Some("a"), 30);
+    let t_after_exp = t0 + Duration::from_secs(46);
+    small.insert(k_u4.clone(), dummy_cached_payload("u4"), t_after_exp);
+    assert!(small.get(&k_exp, t_after_exp).is_none());
+    assert!(small.get(&k_u2, t_after_exp).is_some());
+    assert!(small.get(&k_u3, t_after_exp).is_some());
+    assert!(small.get(&k_u4, t_after_exp).is_some());
+    // Inserting k_u5 with all 3 fresh evicts global LRU (k_u2 was touched above before k_u3/k_u4)
+    let k_u5 = feed_key(u5, Some("a"), 30);
+    small.insert(k_u5.clone(), dummy_cached_payload("u5"), t_after_exp);
+    assert_eq!(small.len(), 3);
+    assert!(small.get(&k_u2, t_after_exp).is_none());
+    assert!(small.get(&k_u5, t_after_exp).is_some());
+    Ok(())
+}
+
+#[test]
+fn compute_feed_pagination_advances_strictly_and_prevents_loops() -> Result<()> {
+    let d_dec12 = DateTime::parse_from_rfc3339("2026-12-12T10:00:00Z")?.with_timezone(&Utc);
+    let d_dec10 = DateTime::parse_from_rfc3339("2026-12-10T08:00:00Z")?.with_timezone(&Utc);
+
+    // No more available -> None, false
+    assert_eq!(
+        compute_feed_pagination([Some(d_dec12), Some(d_dec10)], None, false),
+        (None, false)
+    );
+
+    // First page with more available -> oldest date
+    assert_eq!(
+        compute_feed_pagination([Some(d_dec12), Some(d_dec10)], None, true),
+        (NaiveDate::from_ymd_opt(2026, 12, 10), true)
+    );
+
+    // Subsequent page strictly earlier than requested_before -> advances
+    assert_eq!(
+        compute_feed_pagination([Some(d_dec10)], NaiveDate::from_ymd_opt(2026, 12, 12), true,),
+        (NaiveDate::from_ymd_opt(2026, 12, 10), true)
+    );
+
+    // Guard against loop: oldest_date >= requested_before -> (None, false)
+    assert_eq!(
+        compute_feed_pagination([Some(d_dec10)], NaiveDate::from_ymd_opt(2026, 12, 10), true,),
+        (None, false)
+    );
+
+    // Undated messages -> (None, false)
+    assert_eq!(
+        compute_feed_pagination([None, None], None, true),
+        (None, false)
+    );
+    Ok(())
+}
+
+#[test]
+fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() {
+    let item_id = Uuid::now_v7();
+    let mut existing = HashMap::new();
+    existing.insert(
+        "k_imp".to_string(),
+        ExistingItemInfo {
+            id: item_id,
+            space: "alice".to_string(),
+            archived: false,
+            covered_keys: HashSet::new(),
+        },
+    );
+    existing.insert(
+        "k_arch".to_string(),
+        ExistingItemInfo {
+            id: item_id,
+            space: "family".to_string(),
+            archived: true,
+            covered_keys: HashSet::new(),
+        },
+    );
+
+    let mut dismissed = HashSet::new();
+    dismissed.insert("k_imp".to_string());
+    dismissed.insert("k_arch".to_string());
+    dismissed.insert("k_dis".to_string());
+
+    // Imported overrides Dismissed
+    let (st, id, sp) = classify_email_status(Some("k_imp"), &existing, &dismissed);
+    assert_eq!(st, EmailImportStatus::Imported);
+    assert_eq!(id, Some(item_id));
+    assert_eq!(sp.as_deref(), Some("alice"));
+
+    // Archived overrides Dismissed
+    let (st, id, sp) = classify_email_status(Some("k_arch"), &existing, &dismissed);
+    assert_eq!(st, EmailImportStatus::Archived);
+    assert_eq!(id, Some(item_id));
+    assert_eq!(sp.as_deref(), Some("family"));
+
+    // Dismissed when not in context.items
+    let (st, id, sp) = classify_email_status(Some("k_dis"), &existing, &dismissed);
+    assert_eq!(st, EmailImportStatus::Dismissed);
+    assert!(id.is_none());
+    assert!(sp.is_none());
+
+    // Unknown or missing key -> New
+    assert_eq!(
+        classify_email_status(Some("k_new"), &existing, &dismissed).0,
+        EmailImportStatus::New
+    );
+    assert_eq!(
+        classify_email_status(None, &existing, &dismissed).0,
+        EmailImportStatus::New
+    );
+}
+
+#[test]
+fn sanitize_feed_source_error_never_leaks_secrets_ips_or_sql() {
+    let cases = [
+        AppError::ServiceUnavailable(
+            "IMAP connection failed: tcp connect to 10.0.0.42:993 timed out".into(),
+        ),
+        AppError::ServiceUnavailable(
+            "IMAP login failed for alice@gmail.com password=secret-pw".into(),
+        ),
+        AppError::ServiceUnavailable("IMAP TLS handshake failed: invalid cert".into()),
+        AppError::Internal(anyhow!(
+            "sqlx: relation ingest.sources password leak 192.168.1.5"
+        )),
+    ];
+    for err in cases {
+        let msg = sanitize_feed_source_error(&err);
+        assert!(!msg.contains("10.0.0.42"));
+        assert!(!msg.contains("192.168.1.5"));
+        assert!(!msg.contains("secret-pw"));
+        assert!(!msg.contains("sqlx"));
+        assert!(!msg.contains("alice@gmail.com"));
+    }
+}
+
+#[test]
+fn email_feed_request_debug_redacts_query_from_and_subject() {
+    let req = EmailFeedRequest {
+        source_id: None,
+        kind: None,
+        folder: Some("INBOX".to_string()),
+        query: Some("secret-passport-number".to_string()),
+        from: Some("doctor@clinic.example".to_string()),
+        subject: Some("Confidential lab results".to_string()),
+        since: NaiveDate::from_ymd_opt(2026, 1, 1),
+        before: NaiveDate::from_ymd_opt(2026, 12, 31),
+        unseen_only: true,
+        limit: 20,
+        refresh: false,
+    };
+    let dbg = format!("{req:?}");
+    assert!(!dbg.contains("secret-passport-number"));
+    assert!(!dbg.contains("doctor@clinic.example"));
+    assert!(!dbg.contains("Confidential lab results"));
+    assert!(dbg.contains("[REDACTED]"));
+    assert!(dbg.contains("INBOX"));
+    assert!(dbg.contains("unseen_only: true"));
+}
+
+fn make_raw_hit(
+    source_id: Uuid,
+    source_name: &str,
+    uid: u32,
+    day: u32,
+    ext_key: &str,
+) -> Result<RawFeedHit> {
+    let dt =
+        DateTime::parse_from_rfc3339(&format!("2026-12-{day:02}T12:00:00Z"))?.with_timezone(&Utc);
+    Ok(RawFeedHit {
+        source_id,
+        source_name: source_name.to_string(),
+        payload: RawFeedHitPayload::Imap {
+            folder: "INBOX".to_string(),
+            uidvalidity: 100,
+            hit: ImapSearchHit {
+                uid,
+                from: "sender@example.com".to_string(),
+                to: "alice@example.com".to_string(),
+                subject: format!("{source_name} msg {uid}"),
+                date: Some(dt),
+                message_id: Some(format!("<{ext_key}@example.com>")),
+                in_reply_to: None,
+                references: Vec::new(),
+                size_bytes: 512,
+                unseen: true,
+                has_attachments: false,
+            },
+        },
+        external_key: Some(ext_key.to_string()),
+    })
+}
+
+#[test]
+fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_counts() -> Result<()> {
+    let noisy_id = Uuid::now_v7();
+    let quiet_id = Uuid::now_v7();
+
+    // 20 newer hits in noisy source (Dec 11..Dec 30)
+    let noisy_hits: Vec<RawFeedHit> = (11u32..=30)
+        .map(|day| make_raw_hit(noisy_id, "Work", 100 + day, day, &format!("noisy-{day}")))
+        .collect::<Result<Vec<_>>>()?;
+
+    // 2 older hits in quiet source (Dec 1, Dec 2) - would be starved without fair quota!
+    let quiet_hits = vec![
+        make_raw_hit(quiet_id, "Family", 1, 1, "quiet-1")?,
+        make_raw_hit(quiet_id, "Family", 2, 2, "quiet-2")?,
+    ];
+
+    let (selected, truncated) =
+        merge_feed_hits_with_fair_quota(vec![noisy_hits, quiet_hits], 10, true);
+    assert!(truncated);
+    assert_eq!(selected.len(), 10);
+
+    // Quiet source's 2 older hits MUST both be preserved; noisy gets 8 newest (Dec 23..30)
+    let quiet_selected: Vec<u64> = selected
+        .iter()
+        .filter(|h| h.source_id == quiet_id)
+        .map(RawFeedHit::sort_id)
+        .collect();
+    let noisy_selected: Vec<u64> = selected
+        .iter()
+        .filter(|h| h.source_id == noisy_id)
+        .map(RawFeedHit::sort_id)
+        .collect();
+    assert_eq!(quiet_selected, vec![2, 1]);
+    assert_eq!(noisy_selected, vec![130, 129, 128, 127, 126, 125, 124, 123]);
+
+    // Final order must be strictly newest-first `(date DESC NULLS LAST, uid DESC)`
+    for pair in selected.windows(2) {
+        assert!(
+            pair[0].date() >= pair[1].date(),
+            "selected hits must be sorted newest-first"
+        );
+    }
+
+    // Annotate against live statuses: 1 noisy imported, 1 noisy dismissed -> noisy has 6 new, quiet has 2 new
+    let mut existing = HashMap::new();
+    existing.insert(
+        "noisy-30".to_string(),
+        ExistingItemInfo {
+            id: Uuid::now_v7(),
+            space: "alice".to_string(),
+            archived: false,
+            covered_keys: HashSet::new(),
+        },
+    );
+    let mut dismissed = HashSet::new();
+    dismissed.insert("noisy-29".to_string());
+
+    let initial_sources = vec![
+        EmailFeedSourceStatus::ok(
+            noisy_id,
+            "Work".to_string(),
+            SourceKind::Imap,
+            "INBOX".to_string(),
+            100,
+            20,
+        ),
+        EmailFeedSourceStatus::ok(
+            quiet_id,
+            "Family".to_string(),
+            SourceKind::Imap,
+            "INBOX".to_string(),
+            100,
+            2,
+        ),
+    ];
+
+    let (sources, counts, messages) =
+        annotate_feed_payload(initial_sources, selected, &existing, &dismissed);
+    assert_eq!(messages.len(), 10);
+    assert_eq!(counts.total, 10);
+    assert_eq!(counts.new, 8);
+    assert_eq!(counts.imported, 1);
+    assert_eq!(counts.dismissed, 1);
+    assert_eq!(counts.archived, 0);
+
+    let noisy_status = sources
+        .iter()
+        .find(|s| s.source_id == noisy_id)
+        .ok_or_else(|| anyhow!("missing noisy source status"))?;
+    assert_eq!(noisy_status.hit_count, 8);
+    assert_eq!(noisy_status.new_count, 6);
+
+    let quiet_status = sources
+        .iter()
+        .find(|s| s.source_id == quiet_id)
+        .ok_or_else(|| anyhow!("missing quiet source status"))?;
+    assert_eq!(quiet_status.hit_count, 2);
+    assert_eq!(quiet_status.new_count, 2);
+
+    // Edge case: N = 4 sources with limit = 10 (floor = 3, 4 * 3 = 12 > 10) must never exceed limit
+    let four_sources: Vec<Vec<RawFeedHit>> = (0..4)
+        .map(|idx| {
+            let sid = Uuid::now_v7();
+            (1u32..=6)
+                .map(|d| {
+                    make_raw_hit(
+                        sid,
+                        &format!("S{idx}"),
+                        d,
+                        d + idx * 5,
+                        &format!("s{idx}-{d}"),
+                    )
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (bounded, trunc4) = merge_feed_hits_with_fair_quota(four_sources, 10, true);
+    assert!(trunc4);
+    assert_eq!(bounded.len(), 10);
+    Ok(())
+}
+
+#[test]
+fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Result<()> {
+    // 1. Validation & deterministic deduplication
+    assert_eq!(normalize_attachment_indices(&[2, 0, 2, 1])?, vec![0, 1, 2]);
+    assert_eq!(normalize_attachment_indices(&[])?, Vec::<usize>::new());
+    assert_eq!(normalize_attachment_indices(&[0; 64])?, vec![0]);
+    let Err(over_err) = normalize_attachment_indices(&[0; 65]) else {
+        anyhow::bail!("expected 400 for > 64 attachment_indices");
+    };
+    assert_eq!(over_err.status_code().as_u16(), 400);
+
+    // 2. Email with: [0] tool.exe (non-importable), [1] logo.png (inline), [2] receipt.pdf (regular)
+    let raw_multi = concat!(
+        "From: Vendor <billing@vendor.example>\r\n",
+        "To: Alice <alice@example.com>\r\n",
+        "Subject: Order Receipt\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: multipart/mixed; boundary=\"B\"\r\n",
+        "\r\n",
+        "--B\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+        "Thanks for your order.\r\n",
+        "--B\r\n",
+        "Content-Type: application/octet-stream; name=\"tool.exe\"\r\n",
+        "Content-Disposition: attachment; filename=\"tool.exe\"\r\n",
+        "Content-Transfer-Encoding: base64\r\n\r\n",
+        "TVqQAAMAAAA=\r\n",
+        "--B\r\n",
+        "Content-Type: image/png; name=\"logo.png\"\r\n",
+        "Content-Disposition: inline; filename=\"logo.png\"\r\n",
+        "Content-Transfer-Encoding: base64\r\n\r\n",
+        "iVBORw0KGgo=\r\n",
+        "--B\r\n",
+        "Content-Type: application/pdf; name=\"receipt.pdf\"\r\n",
+        "Content-Disposition: attachment; filename=\"receipt.pdf\"\r\n",
+        "Content-Transfer-Encoding: base64\r\n\r\n",
+        "JVBERi0xLjQKJSB0ZXN0Cg==\r\n",
+        "--B--\r\n"
+    );
+
+    // Select only regular PDF at index 2 (skipping inline logo at index 1)
+    let parsed_pdf_only = parse_email_for_import(raw_multi.as_bytes(), None, Some(&[2]), 1024)?;
+    assert_eq!(parsed_pdf_only.attachments.len(), 1);
+    assert_eq!(parsed_pdf_only.attachments[0].filename, "receipt.pdf");
+    assert!(!parsed_pdf_only.attachments[0].is_inline);
+
+    // Duplicate & unordered indices deduplicate into deterministic MIME order
+    let parsed_dedup = parse_email_for_import(raw_multi.as_bytes(), None, Some(&[2, 1, 2]), 1024)?;
+    let names_dedup: Vec<&str> = parsed_dedup
+        .attachments
+        .iter()
+        .map(|a| a.filename.as_str())
+        .collect();
+    assert_eq!(names_dedup, vec!["logo.png", "receipt.pdf"]);
+
+    // Selecting disallowed .exe at index 0 still enforces magic-byte safety guard (0 saved)
+    let parsed_exe = parse_email_for_import(raw_multi.as_bytes(), None, Some(&[0]), 1024)?;
+    assert!(parsed_exe.attachments.is_empty());
+
+    // Some(vec![]) imports zero attachments even when save_attachments is None or Some(true)
+    let parsed_empty_none = parse_email_for_import(raw_multi.as_bytes(), None, Some(&[]), 1024)?;
+    assert!(parsed_empty_none.attachments.is_empty());
+    let parsed_empty_true =
+        parse_email_for_import(raw_multi.as_bytes(), Some(true), Some(&[]), 1024)?;
+    assert!(parsed_empty_true.attachments.is_empty());
+
+    // Out-of-range index returns 400 Bad Request with "Invalid attachment index"
+    let Err(oor_err) = parse_email_for_import(raw_multi.as_bytes(), None, Some(&[3]), 1024) else {
+        anyhow::bail!("expected 400 for out-of-range attachment index");
+    };
+    assert_eq!(oor_err.status_code().as_u16(), 400);
+    assert!(
+        oor_err.to_string().contains("Invalid attachment index"),
+        "unexpected error message: {oor_err}"
+    );
+
+    // Zero-attachment email: Some(&[]) succeeds; Some(&[0]) fails with 400
+    let raw_plain = "From: a@example.com\r\nSubject: Plain\r\n\r\nHello.\r\n";
+    assert!(
+        parse_email_for_import(raw_plain.as_bytes(), None, Some(&[]), 1024)?
+            .attachments
+            .is_empty()
+    );
+    let Err(plain_oor) = parse_email_for_import(raw_plain.as_bytes(), None, Some(&[0]), 1024)
+    else {
+        anyhow::bail!("expected 400 for index 0 on email without attachments");
+    };
+    assert_eq!(plain_oor.status_code().as_u16(), 400);
+    assert!(plain_oor.to_string().contains("Invalid attachment index"));
+
+    // Backward-compatible None preserves save_attachments (None/true -> all importable, false -> none)
+    let parsed_compat_default = parse_email_for_import(raw_multi.as_bytes(), None, None, 1024)?;
+    assert_eq!(parsed_compat_default.attachments.len(), 2);
+    let parsed_compat_true = parse_email_for_import(raw_multi.as_bytes(), Some(true), None, 1024)?;
+    assert_eq!(parsed_compat_true.attachments.len(), 2);
+    let parsed_compat_false =
+        parse_email_for_import(raw_multi.as_bytes(), Some(false), None, 1024)?;
+    assert!(parsed_compat_false.attachments.is_empty());
+
+    // EmailAttachmentInfo serializes is_inline
+    let info_json = serde_json::to_value(EmailAttachmentInfo {
+        filename: "logo.png".to_string(),
+        mime_type: "image/png".to_string(),
+        size_bytes: 8,
+        importable: true,
+        is_inline: true,
+    })?;
+    assert_eq!(info_json["is_inline"], true);
+    Ok(())
+}
+
+#[test]
+fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
+    let imap_id = Uuid::now_v7();
+    let pl_id = Uuid::now_v7();
+    let dt_pl = DateTime::parse_from_rfc3339("2026-12-20T09:00:00Z")?.with_timezone(&Utc);
+    let pl_key = format_paperless_external_key(pl_id, 418);
+
+    let imap_hit = make_raw_hit(imap_id, "Personal Gmail", 5, 18, "imap-key-5")?;
+    let pl_hit = RawFeedHit {
+        source_id: pl_id,
+        source_name: "Home Paperless".to_string(),
+        payload: RawFeedHitPayload::Paperless(PaperlessDocumentSummary {
+            doc_id: 418,
+            title: "2025 Federal Tax Return".to_string(),
+            correspondent: Some("IRS".to_string()),
+            document_type: Some("Tax Return".to_string()),
+            tags: vec!["Taxes".to_string()],
+            created: Some(dt_pl),
+            archive_serial_number: Some(1042),
+            original_file_name: Some("form_1040.pdf".to_string()),
+        }),
+        external_key: Some(pl_key.clone()),
+    };
+
+    let (merged, _) = merge_feed_hits_with_fair_quota(vec![vec![imap_hit], vec![pl_hit]], 10, true);
+    let sources = vec![
+        EmailFeedSourceStatus::ok(
+            imap_id,
+            "Personal Gmail".to_string(),
+            SourceKind::Imap,
+            "INBOX".to_string(),
+            100,
+            1,
+        ),
+        EmailFeedSourceStatus::ok(
+            pl_id,
+            "Home Paperless".to_string(),
+            SourceKind::Paperless,
+            String::new(),
+            0,
+            1,
+        ),
+    ];
+
+    let mut dismissed = HashSet::new();
+    dismissed.insert(pl_key);
+    let (out_sources, counts, messages) =
+        annotate_feed_payload(sources, merged, &HashMap::new(), &dismissed);
+
+    assert_eq!(out_sources.len(), 2);
+    assert_eq!(counts.total, 2);
+    assert_eq!(counts.new, 1);
+    assert_eq!(counts.dismissed, 1);
+    assert_eq!(messages[0].kind, SourceKind::Paperless);
+    assert_eq!(messages[0].doc_id, Some(418));
+    assert_eq!(messages[0].correspondent.as_deref(), Some("IRS"));
+    assert_eq!(
+        messages[0].external_uri.as_deref(),
+        Some("paperless:doc/418")
+    );
+    assert_eq!(messages[0].from, "IRS");
+    assert_eq!(messages[0].subject, "2025 Federal Tax Return");
+    assert!(messages[0].has_attachments);
+    assert_eq!(messages[0].import_status, EmailImportStatus::Dismissed);
+    assert_eq!(messages[1].kind, SourceKind::Imap);
+    assert_eq!(messages[1].import_status, EmailImportStatus::New);
+    assert_eq!(messages[0].thread_count, 1);
+    assert!(messages[0].thread_id.is_none());
+    assert!(messages[0].thread_messages.is_empty());
+    assert_eq!(messages[1].thread_count, 1);
+    assert!(messages[1].thread_id.is_none());
+    assert!(messages[1].thread_messages.is_empty());
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_threaded_raw_hit(
+    source_id: Uuid,
+    source_name: &str,
+    uid: u32,
+    date_rfc3339: &str,
+    from: &str,
+    subject: &str,
+    message_id: Option<&str>,
+    in_reply_to: Option<&str>,
+    references: &[&str],
+) -> Result<RawFeedHit> {
+    let dt = DateTime::parse_from_rfc3339(date_rfc3339)?.with_timezone(&Utc);
+    let external_key = message_id.and_then(|m| compute_external_key_from_message_id(source_id, m));
+    Ok(RawFeedHit {
+        source_id,
+        source_name: source_name.to_string(),
+        payload: RawFeedHitPayload::Imap {
+            folder: "INBOX".to_string(),
+            uidvalidity: 9001,
+            hit: ImapSearchHit {
+                uid,
+                from: from.to_string(),
+                to: "Alice <alice@example.com>".to_string(),
+                subject: subject.to_string(),
+                date: Some(dt),
+                message_id: message_id.map(str::to_string),
+                in_reply_to: in_reply_to.map(str::to_string),
+                references: references.iter().map(|s| (*s).to_string()).collect(),
+                size_bytes: 1024,
+                unseen: false,
+                has_attachments: false,
+            },
+        },
+        external_key,
+    })
+}
+
+#[test]
+fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only() -> Result<()> {
+    let src_a = Uuid::now_v7();
+    let src_b = Uuid::now_v7();
+    let pl_id = Uuid::now_v7();
+
+    // 1. Primary RFC 5322 3-message chain in src_a (supplied out-of-order!)
+    let m3 = make_threaded_raw_hit(
+        src_a,
+        "Gmail A",
+        30,
+        "2026-12-12T14:00:00Z",
+        "Dr. Elena Rossi <elena@clinic.example>",
+        "Re: Well-Visit Summary",
+        Some("reply-2@clinic.example"),
+        Some("reply-1@example.com"),
+        &["root@clinic.example", "reply-1@example.com"],
+    )?;
+    let m1 = make_threaded_raw_hit(
+        src_a,
+        "Gmail A",
+        10,
+        "2026-12-10T09:00:00Z",
+        "Dr. Elena Rossi <elena@clinic.example>",
+        "Well-Visit Summary",
+        Some("root@clinic.example"),
+        None,
+        &[],
+    )?;
+    let m2 = make_threaded_raw_hit(
+        src_a,
+        "Gmail A",
+        20,
+        "2026-12-11T11:30:00Z",
+        "Yuri <yuri@example.com>",
+        "Re: Well-Visit Summary",
+        Some("reply-1@example.com"),
+        Some("root@clinic.example"),
+        &["root@clinic.example"],
+    )?;
+
+    // 2. Same Message-IDs in DIFFERENT source src_b -> MUST NEVER merge with src_a!
+    let m_other_src = make_threaded_raw_hit(
+        src_b,
+        "Gmail B",
+        10,
+        "2026-12-10T09:00:00Z",
+        "Dr. Elena Rossi <elena@clinic.example>",
+        "Well-Visit Summary",
+        Some("root@clinic.example"),
+        None,
+        &[],
+    )?;
+
+    // 3. Fallback subject grouping (no In-Reply-To/References):
+    //    a) Same subject with Re: prefix (>30 days apart) -> merges!
+    let subj_a1 = make_threaded_raw_hit(
+        src_a,
+        "Gmail A",
+        40,
+        "2026-01-05T10:00:00Z",
+        "Alice <alice@example.com>",
+        "Lease Renewal Terms",
+        Some("lease-1@example.com"),
+        None,
+        &[],
+    )?;
+    let subj_a2 = make_threaded_raw_hit(
+        src_a,
+        "Gmail A",
+        41,
+        "2026-06-15T10:00:00Z",
+        "Landlord <owner@rentals.example>",
+        "Re: [Apt] Lease Renewal Terms",
+        Some("lease-2@rentals.example"),
+        None,
+        &[],
+    )?;
+    //    b) Same subject WITHOUT Re: prefix, 60 days apart -> MUST NOT merge!
+    let far_1 = make_threaded_raw_hit(
+        src_a,
+        "Gmail A",
+        50,
+        "2026-02-01T10:00:00Z",
+        "Bank <alerts@bank.example>",
+        "Monthly Statement Ready",
+        Some("stmt-feb@bank.example"),
+        None,
+        &[],
+    )?;
+    let far_2 = make_threaded_raw_hit(
+        src_a,
+        "Gmail A",
+        51,
+        "2026-04-05T10:00:00Z",
+        "Bank <alerts@bank.example>",
+        "Monthly Statement Ready",
+        Some("stmt-apr@bank.example"),
+        None,
+        &[],
+    )?;
+    //    c) Same subject WITHOUT Re: prefix, within 30 days -> merges!
+    let near_1 = make_threaded_raw_hit(
+        src_a,
+        "Gmail A",
+        60,
+        "2026-08-01T10:00:00Z",
+        "School <office@school.example>",
+        "Fall Soccer Registration",
+        Some("soc-1@school.example"),
+        None,
+        &[],
+    )?;
+    let near_2 = make_threaded_raw_hit(
+        src_a,
+        "Gmail A",
+        61,
+        "2026-08-18T10:00:00Z",
+        "Coach <coach@school.example>",
+        "Fall Soccer Registration",
+        Some("soc-2@school.example"),
+        None,
+        &[],
+    )?;
+    //    d) "(No subject)" and short (<4 chars) subjects -> MUST NOT merge!
+    let nosubj_1 = make_threaded_raw_hit(
+        src_a,
+        "Gmail A",
+        70,
+        "2026-09-01T10:00:00Z",
+        "Bob <bob@example.com>",
+        "(No subject)",
+        Some("ns-1@example.com"),
+        None,
+        &[],
+    )?;
+    let nosubj_2 = make_threaded_raw_hit(
+        src_a,
+        "Gmail A",
+        71,
+        "2026-09-02T10:00:00Z",
+        "Bob <bob@example.com>",
+        "(No subject)",
+        Some("ns-2@example.com"),
+        None,
+        &[],
+    )?;
+
+    // 4. Paperless item with matching title -> NEVER grouped!
+    let pl_hit = RawFeedHit {
+        source_id: pl_id,
+        source_name: "Paperless".to_string(),
+        payload: RawFeedHitPayload::Paperless(PaperlessDocumentSummary {
+            doc_id: 99,
+            title: "Well-Visit Summary".to_string(),
+            correspondent: Some("Clinic".to_string()),
+            document_type: None,
+            tags: vec![],
+            created: Some(
+                DateTime::parse_from_rfc3339("2026-12-12T15:00:00Z")?.with_timezone(&Utc),
+            ),
+            archive_serial_number: None,
+            original_file_name: Some("visit.pdf".to_string()),
+        }),
+        external_key: Some(format_paperless_external_key(pl_id, 99)),
+    };
+
+    let grouped = group_email_threads(
+        vec![
+            m3,
+            m1,
+            m2,
+            m_other_src,
+            subj_a1,
+            subj_a2,
+            far_1,
+            far_2,
+            near_1,
+            near_2,
+            nosubj_1,
+            nosubj_2,
+            pl_hit,
+        ],
+        None,
+    );
+
+    let sources = vec![
+        EmailFeedSourceStatus::ok(
+            src_a,
+            "Gmail A".to_string(),
+            SourceKind::Imap,
+            "INBOX".to_string(),
+            9001,
+            0,
+        ),
+        EmailFeedSourceStatus::ok(
+            src_b,
+            "Gmail B".to_string(),
+            SourceKind::Imap,
+            "INBOX".to_string(),
+            9001,
+            0,
+        ),
+        EmailFeedSourceStatus::ok(
+            pl_id,
+            "Paperless".to_string(),
+            SourceKind::Paperless,
+            String::new(),
+            0,
+            0,
+        ),
+    ];
+
+    let (_, _, annotated) =
+        annotate_feed_payload(sources, grouped, &HashMap::new(), &HashSet::new());
+
+    // Check primary 3-message chain in src_a
+    let well_visit = annotated
+        .iter()
+        .find(|h| h.source_id == src_a && h.subject.contains("Well-Visit"))
+        .ok_or_else(|| anyhow!("missing well-visit chain"))?;
+    assert_eq!(well_visit.thread_count, 3);
+    assert!(
+        well_visit
+            .thread_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with(&format!("thread:{}:", src_a.simple())))
+    );
+    assert_eq!(well_visit.uid, 30, "lead row must use latest message UID");
+    assert_eq!(
+        well_visit.thread_participants,
+        vec!["Dr. Elena Rossi", "Yuri"]
+    );
+    let member_uids: Vec<u32> = well_visit.thread_messages.iter().map(|m| m.uid).collect();
+    assert_eq!(
+        member_uids,
+        vec![10, 20, 30],
+        "members sorted oldest->newest"
+    );
+
+    // Cross-source isolation: src_b message stays standalone!
+    let src_b_hits: Vec<&EmailFeedHit> =
+        annotated.iter().filter(|h| h.source_id == src_b).collect();
+    assert_eq!(src_b_hits.len(), 1);
+    assert_eq!(src_b_hits[0].thread_count, 1);
+    assert!(src_b_hits[0].thread_messages.is_empty());
+
+    // Fallback Re: subject merge (lease)
+    let lease = annotated
+        .iter()
+        .find(|h| h.source_id == src_a && h.subject.contains("Lease Renewal"))
+        .ok_or_else(|| anyhow!("missing lease chain"))?;
+    assert_eq!(lease.thread_count, 2);
+    assert_eq!(
+        lease
+            .thread_messages
+            .iter()
+            .map(|m| m.uid)
+            .collect::<Vec<_>>(),
+        vec![40, 41]
+    );
+
+    // Fallback within 30 days merge (soccer)
+    let soccer = annotated
+        .iter()
+        .find(|h| h.source_id == src_a && h.subject.contains("Soccer"))
+        .ok_or_else(|| anyhow!("missing soccer chain"))?;
+    assert_eq!(soccer.thread_count, 2);
+
+    // > 30 days without Re: MUST stay 2 separate standalone hits
+    let statements: Vec<&EmailFeedHit> = annotated
+        .iter()
+        .filter(|h| h.source_id == src_a && h.subject == "Monthly Statement Ready")
+        .collect();
+    assert_eq!(statements.len(), 2);
+    assert!(statements.iter().all(|h| h.thread_count == 1));
+
+    // "(No subject)" MUST stay 2 separate standalone hits
+    let no_subjs: Vec<&EmailFeedHit> = annotated
+        .iter()
+        .filter(|h| h.source_id == src_a && h.subject == "(No subject)")
+        .collect();
+    assert_eq!(no_subjs.len(), 2);
+    assert!(no_subjs.iter().all(|h| h.thread_count == 1));
+
+    // Paperless stays standalone
+    let pl_rows: Vec<&EmailFeedHit> = annotated
+        .iter()
+        .filter(|h| h.kind == SourceKind::Paperless)
+        .collect();
+    assert_eq!(pl_rows.len(), 1);
+    assert_eq!(pl_rows[0].thread_count, 1);
+    assert!(pl_rows[0].thread_id.is_none());
+    Ok(())
+}
+
+#[test]
+fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
+    let src_id = Uuid::now_v7();
+
+    // Thread 1: only message #2 mentions "allergy" (in its subject); #1 and #3 are siblings.
+    let t1_m1 = make_threaded_raw_hit(
+        src_id,
+        "Gmail",
+        1,
+        "2026-12-10T09:00:00Z",
+        "Dr. Elena Rossi <elena@clinic.example>",
+        "Annual Pediatric Well-Visit",
+        Some("visit-1@clinic.example"),
+        None,
+        &[],
+    )?;
+    let t1_m2 = make_threaded_raw_hit(
+        src_id,
+        "Gmail",
+        2,
+        "2026-12-11T10:00:00Z",
+        "Yuri <yuri@example.com>",
+        "Re: Annual Pediatric Well-Visit (allergy question)",
+        Some("visit-2@example.com"),
+        Some("visit-1@clinic.example"),
+        &["visit-1@clinic.example"],
+    )?;
+    let t1_m3 = make_threaded_raw_hit(
+        src_id,
+        "Gmail",
+        3,
+        "2026-12-12T11:00:00Z",
+        "Dr. Elena Rossi <elena@clinic.example>",
+        "Re: Annual Pediatric Well-Visit",
+        Some("visit-3@clinic.example"),
+        Some("visit-2@example.com"),
+        &["visit-1@clinic.example", "visit-2@example.com"],
+    )?;
+
+    // Thread 2: unrelated thread that does NOT match "allergy"
+    let t2_m1 = make_threaded_raw_hit(
+        src_id,
+        "Gmail",
+        10,
+        "2026-12-12T12:00:00Z",
+        "Airline <news@airline.example>",
+        "Boarding Pass Ready",
+        Some("flight-1@airline.example"),
+        None,
+        &[],
+    )?;
+
+    // 1. Header-batch search-as-chains
+    let filtered = group_email_threads(vec![t1_m1, t1_m2, t1_m3, t2_m1], Some("allergy"));
+    assert_eq!(filtered.len(), 1, "only matching thread should remain");
+    let (_, _, hits) = annotate_feed_payload(vec![], filtered, &HashMap::new(), &HashSet::new());
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].thread_count, 3);
+    let match_flags: Vec<(u32, bool)> = hits[0]
+        .thread_messages
+        .iter()
+        .map(|m| (m.uid, m.matched))
+        .collect();
+    assert_eq!(match_flags, vec![(1, false), (2, true), (3, false)]);
+
+    // 2. Live IMAP body-match merged with cached recent siblings:
+    //    IMAP returns ONLY uid=2 (`matched = true`), cached context supplies uid=1 and uid=3.
+    let body_matched = vec![RawImapMember {
+        folder: "INBOX".to_string(),
+        uidvalidity: 9001,
+        hit: ImapSearchHit {
+            uid: 2,
+            from: "Yuri <yuri@example.com>".to_string(),
+            to: "elena@clinic.example".to_string(),
+            subject: "Re: Annual Pediatric Well-Visit".to_string(),
+            date: Some(DateTime::parse_from_rfc3339("2026-12-11T10:00:00Z")?.with_timezone(&Utc)),
+            message_id: Some("visit-2@example.com".to_string()),
+            in_reply_to: Some("visit-1@clinic.example".to_string()),
+            references: vec!["visit-1@clinic.example".to_string()],
+            size_bytes: 512,
+            unseen: false,
+            has_attachments: false,
+        },
+        external_key: compute_external_key_from_message_id(src_id, "visit-2@example.com"),
+        matched: true,
+    }];
+    let cached_siblings = vec![
+        RawImapMember {
+            folder: "INBOX".to_string(),
+            uidvalidity: 9001,
+            hit: ImapSearchHit {
+                uid: 1,
+                from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
+                to: "yuri@example.com".to_string(),
+                subject: "Annual Pediatric Well-Visit".to_string(),
+                date: Some(
+                    DateTime::parse_from_rfc3339("2026-12-10T09:00:00Z")?.with_timezone(&Utc),
+                ),
+                message_id: Some("visit-1@clinic.example".to_string()),
+                in_reply_to: None,
+                references: vec![],
+                size_bytes: 512,
+                unseen: false,
+                has_attachments: false,
+            },
+            external_key: compute_external_key_from_message_id(src_id, "visit-1@clinic.example"),
+            matched: false,
+        },
+        RawImapMember {
+            folder: "INBOX".to_string(),
+            uidvalidity: 9001,
+            hit: ImapSearchHit {
+                uid: 3,
+                from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
+                to: "yuri@example.com".to_string(),
+                subject: "Re: Annual Pediatric Well-Visit".to_string(),
+                date: Some(
+                    DateTime::parse_from_rfc3339("2026-12-12T11:00:00Z")?.with_timezone(&Utc),
+                ),
+                message_id: Some("visit-3@clinic.example".to_string()),
+                in_reply_to: Some("visit-2@example.com".to_string()),
+                references: vec![
+                    "visit-1@clinic.example".to_string(),
+                    "visit-2@example.com".to_string(),
+                ],
+                size_bytes: 512,
+                unseen: false,
+                has_attachments: false,
+            },
+            external_key: compute_external_key_from_message_id(src_id, "visit-3@clinic.example"),
+            matched: false,
+        },
+    ];
+
+    let merged_members = merge_matched_and_context_members(body_matched, Some(cached_siblings));
+    let body_grouped = group_source_imap_members(
+        src_id,
+        "Gmail",
+        merged_members,
+        Some("body-only-term"),
+        true,
+    );
+    let (_, _, body_hits) =
+        annotate_feed_payload(vec![], body_grouped, &HashMap::new(), &HashSet::new());
+    assert_eq!(body_hits.len(), 1);
+    assert_eq!(body_hits[0].thread_count, 3);
+    let body_flags: Vec<(u32, bool)> = body_hits[0]
+        .thread_messages
+        .iter()
+        .map(|m| (m.uid, m.matched))
+        .collect();
+    assert_eq!(body_flags, vec![(1, false), (2, true), (3, false)]);
+    Ok(())
+}
+
+#[test]
+fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() -> Result<()> {
+    let src_id = Uuid::now_v7();
+    let m1 = make_threaded_raw_hit(
+        src_id,
+        "Gmail",
+        1,
+        "2026-12-10T09:00:00Z",
+        "Alice <alice@example.com>",
+        "Tax Docs",
+        Some("tax-1@example.com"),
+        None,
+        &[],
+    )?;
+    let m2 = make_threaded_raw_hit(
+        src_id,
+        "Gmail",
+        2,
+        "2026-12-11T09:00:00Z",
+        "CPA <cpa@firm.example>",
+        "Re: Tax Docs",
+        Some("tax-2@firm.example"),
+        Some("tax-1@example.com"),
+        &["tax-1@example.com"],
+    )?;
+    let m3 = make_threaded_raw_hit(
+        src_id,
+        "Gmail",
+        3,
+        "2026-12-12T09:00:00Z",
+        "Alice <alice@example.com>",
+        "Re: Tax Docs",
+        Some("tax-3@example.com"),
+        Some("tax-2@firm.example"),
+        &["tax-1@example.com", "tax-2@firm.example"],
+    )?;
+
+    let k1 = compute_external_key_from_message_id(src_id, "tax-1@example.com")
+        .ok_or_else(|| anyhow!("missing k1"))?;
+    let k2 = compute_external_key_from_message_id(src_id, "tax-2@firm.example")
+        .ok_or_else(|| anyhow!("missing k2"))?;
+    let k3 = compute_external_key_from_message_id(src_id, "tax-3@example.com")
+        .ok_or_else(|| anyhow!("missing k3"))?;
+
+    let grouped_two = group_email_threads(vec![m1.clone(), m2.clone()], None);
+    let thread_id = match &grouped_two[0].payload {
+        RawFeedHitPayload::ImapThread { thread_id, .. } => thread_id.clone(),
+        _ => anyhow::bail!("expected grouped ImapThread"),
+    };
+    let item_id = Uuid::now_v7();
+
+    // 1. M1 individually imported, M2 is New -> thread bubbles back to New!
+    let mut existing = HashMap::new();
+    existing.insert(
+        k1.clone(),
+        ExistingItemInfo {
+            id: item_id,
+            space: "family".to_string(),
+            archived: false,
+            covered_keys: HashSet::new(),
+        },
+    );
+    let (_, _, res1) =
+        annotate_feed_payload(vec![], grouped_two.clone(), &existing, &HashSet::new());
+    assert_eq!(res1[0].import_status, EmailImportStatus::New);
+    assert_eq!(
+        res1[0].thread_messages[0].import_status,
+        EmailImportStatus::Imported
+    );
+    assert_eq!(
+        res1[0].thread_messages[1].import_status,
+        EmailImportStatus::New
+    );
+
+    // 2. M1 imported, M2 dismissed (no New members) -> thread status is Imported!
+    let mut dismissed = HashSet::new();
+    dismissed.insert(k2.clone());
+    let (_, _, res2) = annotate_feed_payload(vec![], grouped_two.clone(), &existing, &dismissed);
+    assert_eq!(res2[0].import_status, EmailImportStatus::Imported);
+    assert_eq!(res2[0].existing_item_id, Some(item_id));
+
+    // 3. Thread imported as ONE doc (`thread:<src32>:<hash24>`) covering {k1, k2}:
+    //    a) With [M1, M2] -> Imported!
+    let mut thread_existing = HashMap::new();
+    thread_existing.insert(
+        thread_id.clone(),
+        ExistingItemInfo {
+            id: item_id,
+            space: "family".to_string(),
+            archived: false,
+            covered_keys: [k1.clone(), k2.clone()].into_iter().collect(),
+        },
+    );
+    let (_, _, res3a) = annotate_feed_payload(
+        vec![],
+        grouped_two.clone(),
+        &thread_existing,
+        &HashSet::new(),
+    );
+    assert_eq!(res3a[0].import_status, EmailImportStatus::Imported);
+    assert_eq!(res3a[0].existing_item_id, Some(item_id));
+    assert!(
+        res3a[0]
+            .thread_messages
+            .iter()
+            .all(|m| m.import_status == EmailImportStatus::Imported)
+    );
+
+    //    b) New reply M3 arrives -> k3 not in covered_keys -> bubbles back to New!
+    let grouped_three = group_email_threads(vec![m1, m2, m3], None);
+    let (_, _, res3b) =
+        annotate_feed_payload(vec![], grouped_three, &thread_existing, &HashSet::new());
+    assert_eq!(res3b[0].import_status, EmailImportStatus::New);
+    assert_eq!(
+        res3b[0].thread_messages[0].import_status,
+        EmailImportStatus::Imported
+    );
+    assert_eq!(
+        res3b[0].thread_messages[1].import_status,
+        EmailImportStatus::Imported
+    );
+    assert_eq!(
+        res3b[0].thread_messages[2].import_status,
+        EmailImportStatus::New
+    );
+
+    // 4. All members dismissed -> Dismissed
+    let all_dismissed: HashSet<String> = [k1.clone(), k2.clone()].into_iter().collect();
+    let (_, _, res4) =
+        annotate_feed_payload(vec![], grouped_two.clone(), &HashMap::new(), &all_dismissed);
+    assert_eq!(res4[0].import_status, EmailImportStatus::Dismissed);
+
+    // 5. Archived thread (and no New/Imported members) -> Archived
+    let mut archived_map = HashMap::new();
+    archived_map.insert(
+        k1,
+        ExistingItemInfo {
+            id: item_id,
+            space: "family".to_string(),
+            archived: true,
+            covered_keys: HashSet::new(),
+        },
+    );
+    let (_, _, res5) = annotate_feed_payload(vec![], grouped_two, &archived_map, &dismissed);
+    assert_eq!(res5[0].import_status, EmailImportStatus::Archived);
+    assert_eq!(res5[0].existing_item_id, Some(item_id));
+    // Silence unused k3 warning
+    assert!(k3.starts_with("email:"));
+    Ok(())
+}
+
+#[test]
+fn normalize_thread_import_refs_validates_bounds_and_deduplicates() -> Result<()> {
+    // Empty rejected with 400
+    let Err(empty_err) = normalize_thread_import_refs(&[]) else {
+        anyhow::bail!("expected 400 for empty messages");
+    };
+    assert_eq!(empty_err.status_code().as_u16(), 400);
+
+    // > 25 rejected with 400
+    let over: Vec<ImportThreadMessageRef> = (1..=26)
+        .map(|uid| ImportThreadMessageRef {
+            folder: "INBOX".to_string(),
+            uid,
+            uidvalidity: 9001,
+        })
+        .collect();
+    let Err(over_err) = normalize_thread_import_refs(&over) else {
+        anyhow::bail!("expected 400 for > 25 messages");
+    };
+    assert_eq!(over_err.status_code().as_u16(), 400);
+
+    // Deduplicates exact duplicates and normalizes "inbox" -> "INBOX"
+    let deduped = normalize_thread_import_refs(&[
+        ImportThreadMessageRef {
+            folder: "inbox".to_string(),
+            uid: 10,
+            uidvalidity: 9001,
+        },
+        ImportThreadMessageRef {
+            folder: "INBOX".to_string(),
+            uid: 10,
+            uidvalidity: 9001,
+        },
+        ImportThreadMessageRef {
+            folder: "INBOX".to_string(),
+            uid: 11,
+            uidvalidity: 9001,
+        },
+    ])?;
+    assert_eq!(deduped.len(), 2);
+    assert_eq!(deduped[0].folder, "INBOX");
+    assert_eq!(deduped[0].uid, 10);
+    assert_eq!(deduped[1].uid, 11);
+
+    // Conflicting uidvalidity for same (folder, uid) rejected with 400
+    let Err(conflict_err) = normalize_thread_import_refs(&[
+        ImportThreadMessageRef {
+            folder: "INBOX".to_string(),
+            uid: 10,
+            uidvalidity: 9001,
+        },
+        ImportThreadMessageRef {
+            folder: "INBOX".to_string(),
+            uid: 10,
+            uidvalidity: 9002,
+        },
+    ]) else {
+        anyhow::bail!("expected 400 for conflicting uidvalidity");
+    };
+    assert_eq!(conflict_err.status_code().as_u16(), 400);
+    Ok(())
+}

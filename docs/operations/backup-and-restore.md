@@ -27,21 +27,21 @@ Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a b
    sudo -u postgres pg_dump -Fc -d context -f context.dump
    ```
 
-2. Snapshot `context.dump` and the paths `lifecontext backup-manifest` prints (`T1`), honoring its exclusions.
+2. Snapshot `context.dump` and the paths `myctx backup-manifest` prints (`T1`), honoring its exclusions.
 3. Mirror S3 prefixes append-only (never deletions) with dated `keys/` snapshots, or use a versioned repository.
-4. Store separately: private `age` identities (offline recovery key included), `LIFECONTEXT_SOURCES_KEY_FILE`, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
+4. Store separately: private `age` identities (offline recovery key included), `MYCTX_SOURCES_KEY_FILE`, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
 
 <a name="restore-a-backup"></a>
 
 ## 2. Restore
 
-Drill restores on an isolated same-release host with the offline recovery identity. Keep `lifecontext` stopped until the end.
+Drill restores on an isolated same-release host with the offline recovery identity. Keep `myctx` stopped until the end.
 
 <a name="restore-docker-compose"></a>
 
 ### 2.1 Docker Compose
 
-In a clean same-release checkout of `examples/integrations/docker/` without `pgdata` or `lifecontext_state` volumes, restore `config.toml`, `.env`, `secrets/*`, and `COMPOSE_FILE` overlays.
+In a clean same-release checkout of `examples/integrations/docker/` without `pgdata` or `myctx_state` volumes, restore `config.toml`, `.env`, `secrets/*`, and `COMPOSE_FILE` overlays.
 
 1. Start only PostgreSQL; do not migrate:
 
@@ -67,7 +67,7 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
    )
    ```
 
-3. Copy every backed-up local store into `lifecontext_state`, owner `65532:65532`, directories `0700`. Recreate empty `<blob_dir>/.tmp` (`0700`, every local store) and `<blob_dir>/.maintenance.lock` (`0600`, encrypted stores).
+3. Copy every backed-up local store into `myctx_state`, owner `65532:65532`, directories `0700`. Recreate empty `<blob_dir>/.tmp` (`0700`, every local store) and `<blob_dir>/.maintenance.lock` (`0600`, encrypted stores).
 4. Complete [post-restore checks](#post-restore-checks), then:
 
    ```sh
@@ -76,16 +76,16 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
    # docker compose run --rm \
    #   -v "$PWD/secrets/owner_url:/run/secrets/owner_url:ro" \
    #   -e DATABASE_URL_FILE=/run/secrets/owner_url \
-   #   lifecontext verify-blobs --all-stores
-   docker compose run --rm lifecontext doctor
-   docker compose up -d --wait lifecontext
+   #   myctx verify-blobs --all-stores
+   docker compose run --rm myctx doctor
+   docker compose up -d --wait myctx
    ```
 
 <a name="restore-host-postgresql"></a>
 
 ### 2.2 Host PostgreSQL
 
-1. Follow [Prepare PostgreSQL](../setup.md#prepare-postgresql) through `ALTER ROLE context SET search_path = public;` but skip `lifecontext migrate`. For semantic search, install `pgvector` and run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
+1. Follow [Prepare PostgreSQL](../setup.md#prepare-postgresql) through `ALTER ROLE context SET search_path = public;` but skip `myctx migrate`. For semantic search, install `pgvector` and run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
 2. Restore `context.dump`:
 
    ```bash
@@ -100,13 +100,13 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
    )
    ```
 
-3. Restore local stores, `/etc/lifecontext/config.toml`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` and `.maintenance.lock` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`.
-4. Complete [post-restore checks](#post-restore-checks), run `lifecontext check` (and `lifecontext verify-blobs --all-stores` for encrypted stores) as `context` and `lifecontext doctor` as `lifecontext_mcp`, then start `lifecontext.service`.
+3. Restore local stores, `/etc/myctx/config.toml`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` and `.maintenance.lock` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`.
+4. Complete [post-restore checks](#post-restore-checks), run `myctx check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `lifecontext_mcp`, then start `myctx.service`.
 
 <a name="post-restore-checks"></a>
 
 ### 2.3 Post-restore checks
 
-- **Keys and S3:** Restore matching S3 objects and dated `keys/` snapshots; verify envelopes against `config.toml` ([Storage operations](storage.md)). `min_next_gen` must exceed every generation ID ever issued, even ones retired after the snapshot; never lower it. Reconcile unfinished S3 uploads as database owner: `lifecontext keys --store STORE drain-uploads --all-gens`.
+- **Keys and S3:** Restore matching S3 objects and dated `keys/` snapshots; verify envelopes against `config.toml` ([Storage operations](storage.md)). `min_next_gen` must exceed every generation ID ever issued, even ones retired after the snapshot; never lower it. Reconcile unfinished S3 uploads as database owner: `myctx keys --store STORE drain-uploads --all-gens`.
 - **Embeddings:** Keep `[embeddings]` disabled during drills so nothing reaches an external encoder; review [enrollments](search.md#manage-enrollment) before re-enabling.
 - **Smoke test:** Sign in, download a known attachment, and check sharing.

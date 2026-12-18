@@ -1,8 +1,22 @@
 # Changelog
 
-Release-specific changes and upgrade notes. Downloads: [GitHub Releases](https://github.com/ykhrustalev/lifecontext/releases). Standard upgrade: [`docs/operations.md`](docs/operations.md#upgrade).
+Release-specific changes and upgrade notes. Downloads: [GitHub Releases](https://github.com/ykhrustalev/myctx/releases). Standard upgrade: [`docs/operations.md`](docs/operations.md#upgrade).
 
 ## Unreleased
+
+### Rename to myctx
+
+The executable, Rust crates, container image, systemd unit and release files now use `myctx`. Older releases keep their original filenames.
+
+Before upgrading from `lifecontext`, [back up the instance](docs/operations/backup-and-restore.md#back-up-the-instance) and stop the old service.
+
+- Replace the `LIFECONTEXT_` environment prefix with `MYCTX_`, including references in configuration and secret files. Update service commands and MCP client entries.
+- The defaults are now `/etc/myctx/config.toml` and `/var/lib/myctx/blobs`. Point `MYCTX_CONFIG` and `files.blob_dir` at your existing files or mount them at the new paths. Keep existing provider client IDs, groups and storage prefixes.
+- With Compose, retain the original project name and map `myctx_state` to the existing state volume using its actual Docker volume name. Confirm the database and file mounts before starting the service.
+
+PostgreSQL roles, session settings, encryption formats and the `.lifecontext-store` marker stay unchanged. Do not rename these or reinitialize storage.
+
+### Other changes
 
 - Added optional [server and per-user quotas](docs/operations/quotas.md) for records, files, and embedding input. The upgrade counts existing records and files with known sizes and uses the audit trail to resolve renamed accounts. [Check usage](docs/operations/quotas.md#inspect-usage) before setting limits.
 - Restructured docs: [`docs/operations/`](docs/operations/) runbooks, [`docs/sharing.md`](docs/sharing.md), [trust boundaries](docs/architecture.md#trust-boundaries), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), this changelog.

@@ -1,0 +1,43 @@
+[package]
+name = "myctx-files"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "HTTP file gateway, capability links, streaming multipart upload/download, blob GC, and store migration for myctx"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+cookie = { workspace = true }
+futures-util = { workspace = true }
+http-range-header = { workspace = true }
+myctx-blobs = { workspace = true }
+myctx-core = { workspace = true }
+myctx-types = { workspace = true }
+percent-encoding = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }
+subtle = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "sync", "time"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+age = { workspace = true }
+myctx-blobs = { workspace = true, features = ["test-util"] }
+rstest = { workspace = true }
+secrecy = { workspace = true }
+tower = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,7 +1,7 @@
 {
   "Rules": [
     {
-      "ID": "lifecontext-abort-incomplete-multipart",
+      "ID": "myctx-abort-incomplete-multipart",
       "Status": "Enabled",
       "Filter": { "Prefix": "prod/blobs/" },
       "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 2 }

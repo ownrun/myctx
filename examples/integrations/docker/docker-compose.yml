@@ -1,5 +1,5 @@
 # See docs/setup.md for DNS, sign-in, prepare.py and first startup.
-x-image: &image ${LIFECONTEXT_IMAGE:-ghcr.io/ykhrustalev/lifecontext:latest}
+x-image: &image ${MYCTX_IMAGE:-ghcr.io/ykhrustalev/myctx:latest}
 
 services:
   postgres:
@@ -10,10 +10,10 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       CONTEXT_OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:?set CONTEXT_OWNER_PASSWORD in .env}
-      LIFECONTEXT_MCP_PASSWORD: ${LIFECONTEXT_MCP_PASSWORD:?set LIFECONTEXT_MCP_PASSWORD in .env}
+      MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:?set MYCTX_MCP_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql
-      - ../../../crates/lifecontext/sql/roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+      - ../../../crates/myctx/sql/roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
       - ./init-db.sh:/docker-entrypoint-initdb.d/02-init-db.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d context"]
@@ -34,7 +34,7 @@ services:
     networks:
       - internal
 
-  lifecontext:
+  myctx:
     image: *image
     restart: unless-stopped
     depends_on:
@@ -43,20 +43,20 @@ services:
     ports:
       - "127.0.0.1:8090:8090"
     environment:
-      LIFECONTEXT_CONFIG: /etc/lifecontext/config.toml
-      LIFECONTEXT_DB_URL_FILE: /etc/lifecontext/db_url
+      MYCTX_CONFIG: /etc/myctx/config.toml
+      MYCTX_DB_URL_FILE: /etc/myctx/db_url
       # Set provider client_secret_env / introspection_client_secret_env vars as needed.
-      # LIFECONTEXT_SOURCES_KEY_FILE: /etc/lifecontext/sources_key
-      RUST_LOG: info,lifecontext=info,sqlx=warn
+      # MYCTX_SOURCES_KEY_FILE: /etc/myctx/sources_key
+      RUST_LOG: info,myctx=info,sqlx=warn
     volumes:
-      - ./config.toml:/etc/lifecontext/config.toml:ro
-      - lifecontext_state:/var/lib/lifecontext
+      - ./config.toml:/etc/myctx/config.toml:ro
+      - myctx_state:/var/lib/myctx
     secrets:
       # Use an explicit target outside Podman's /run/secrets on a read-only root.
       - source: db_url
-        target: /etc/lifecontext/db_url
+        target: /etc/myctx/db_url
       # - source: sources_key
-      #   target: /etc/lifecontext/sources_key
+      #   target: /etc/myctx/sources_key
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid
@@ -69,7 +69,7 @@ services:
 
 volumes:
   pgdata:
-  lifecontext_state:
+  myctx_state:
 
 secrets:
   owner_url:

@@ -21,13 +21,13 @@
 
 ## 1. System topology and components
 
-![Agents and browsers sign in through an identity provider and use one lifecontext server. PostgreSQL handles permissions and search. Files live on disk or in encrypted S3. Imports, PDF text extraction and embeddings are optional.](assets/overview.svg)
+![Agents and browsers sign in through an identity provider and use one myctx server. PostgreSQL handles permissions and search. Files live on disk or in encrypted S3. Imports, PDF text extraction and embeddings are optional.](assets/overview.svg)
 
 One Rust binary serves:
 
-- **Web console** ([`crates/lifecontext-console/`](../crates/lifecontext-console/)): embedded Svelte UI.
-- **MCP endpoint** ([`crates/lifecontext-mcp/`](../crates/lifecontext-mcp/)): stateless Streamable HTTP `/mcp` tools.
-- **File gateway** ([`crates/lifecontext-files/`](../crates/lifecontext-files/)): streaming uploads, downloads, and short-lived capability links.
+- **Web console** ([`crates/myctx-console/`](../crates/myctx-console/)): embedded Svelte UI.
+- **MCP endpoint** ([`crates/myctx-mcp/`](../crates/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
+- **File gateway** ([`crates/myctx-files/`](../crates/myctx-files/)): streaming uploads, downloads, and short-lived capability links.
 
 PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the server:
 
@@ -42,11 +42,11 @@ PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the s
 
 Two locks guard every request, both enforced by PostgreSQL row-level security (RLS): the person's grants and the client's OAuth scopes.
 
-1. **Authenticate.** The console uses OpenID Connect; [`crates/lifecontext-oauth/`](../crates/lifecontext-oauth/) validates MCP bearer tokens and maps them to a linked local user.
-2. **Bind.** [`with_user_tx`](../crates/lifecontext-core/src/db.rs) sets the transaction-local user ID, scopes, and `actor_app` (OAuth client ID, `web-console`, or `lifecontext-cli`).
+1. **Authenticate.** The console uses OpenID Connect; [`crates/myctx-oauth/`](../crates/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user.
+2. **Bind.** [`with_user_tx`](../crates/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, and `actor_app` (OAuth client ID, `web-console`, or `myctx-cli`).
 3. **Enforce.** The pool connects as `lifecontext_mcp`, which has no `USAGE` on the record or vault schemas. `with_user_tx` switches to `lifecontext_user` or `lifecontext_vault`; role and session state reset before reuse. No identity or no scopes means no access.
 
-Roles: [`crates/lifecontext/sql/roles.sql`](../crates/lifecontext/sql/roles.sql). Policies: [`migrations/`](../migrations/).
+Roles: [`crates/myctx/sql/roles.sql`](../crates/myctx/sql/roles.sql). Policies: [`migrations/`](../migrations/).
 
 <a name="oauth-scopes"></a>
 
@@ -54,7 +54,7 @@ Roles: [`crates/lifecontext/sql/roles.sql`](../crates/lifecontext/sql/roles.sql)
 
 Context (`context:read`, `context:write`), vault (`vault:read`, `vault:write`), and sharing (`sharing:write`) scopes are separate, so a client can search notes without reading files or secrets. Write requires read in the same domain; sharing requires context read. `orient` reports `effective_scopes`.
 
-See the [scope rules](../crates/lifecontext-types/src/validated/auth.rs) and [advertised scopes](../crates/lifecontext-config/src/auth.rs).
+See the [scope rules](../crates/myctx-types/src/validated/auth.rs) and [advertised scopes](../crates/myctx-config/src/auth.rs).
 
 <a name="how-access-works"></a>
 <a name="vault-access-and-attachments"></a>
@@ -78,12 +78,12 @@ The MCP server is stateless, so every client sees a committed update on its next
 ```mermaid
 sequenceDiagram
     participant A as Harvey's terminal agent (codex-cli)
-    participant L as lifecontext
-    participant B as Lee's chat assistant (claude-lifecontext)
+    participant L as myctx
+    participant B as Lee's chat assistant (claude-myctx)
     L-->>A: EXP-42 v1
     L-->>B: EXP-42 v1
     B->>L: save_item(expected_version=1, importer dependency)
-    L-->>B: Saved v2 (actor_app=claude-lifecontext)
+    L-->>B: Saved v2 (actor_app=claude-myctx)
     A->>L: save_item(expected_version=1, export decision)
     L-->>A: Conflict (current version is v2)
     A->>L: get_item(EXP-42)
@@ -106,7 +106,7 @@ Rationale: [Decision 0004](decisions/0004-search-architecture.md). Benchmarks: [
 
 ### 5.1 Semantic search
 
-Optional [pgvector search](operations/search.md#optional-semantic-search) adds to keyword results. After commit, the [embedding worker](../crates/lifecontext-store/src/embeddings/index.rs) encodes passages of enrolled records, rechecking access and version before storing vectors. The [search coordinator](../crates/lifecontext-store/src/embeddings/mod.rs) encodes plain relevance queries outside the transaction, and PostgreSQL computes cosine distance under RLS. `fallback` mode calls the encoder only when keyword search finds nothing; `hybrid` always does and merges ranks by reciprocal rank fusion. Encoder failures fall back to keyword search.
+Optional [pgvector search](operations/search.md#optional-semantic-search) adds to keyword results. After commit, the [embedding worker](../crates/myctx-store/src/embeddings/index.rs) encodes passages of enrolled records, rechecking access and version before storing vectors. The [search coordinator](../crates/myctx-store/src/embeddings/mod.rs) encodes plain relevance queries outside the transaction, and PostgreSQL computes cosine distance under RLS. `fallback` mode calls the encoder only when keyword search finds nothing; `hybrid` always does and merges ranks by reciprocal rank fusion. Encoder failures fall back to keyword search.
 
 <a name="where-data-lives"></a>
 
@@ -126,7 +126,7 @@ Uploads publish the blob first and commit the PostgreSQL reference second, so yo
 
 ### 5.3 Blob encryption
 
-The standalone [blob engine](../crates/lifecontext-blobs/src/) encrypts local and S3 payloads in one authenticated streaming format (`LCB2`), with per-blob data keys wrapped by generation keys held in hybrid post-quantum `age` envelopes. See [Decision 0003](decisions/0003-blob-encryption.md) and [Storage operations](operations/storage.md).
+The standalone [blob engine](../crates/myctx-blobs/src/) encrypts local and S3 payloads in one authenticated streaming format (`LCB2`), with per-blob data keys wrapped by generation keys held in hybrid post-quantum `age` envelopes. See [Decision 0003](decisions/0003-blob-encryption.md) and [Storage operations](operations/storage.md).
 
 <a name="trust-boundaries"></a>
 

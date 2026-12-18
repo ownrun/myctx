@@ -10,7 +10,7 @@ PGUSER="${PGUSER:-postgres}"
 PGPASSWORD="${PGPASSWORD:-postgres}"
 OWNER_USER="${OWNER_USER:-context}"
 OWNER_PASSWORD="${OWNER_PASSWORD:-context}"
-LIFECONTEXT_BIN="${LIFECONTEXT_BIN:-./target/debug/lifecontext}"
+MYCTX_BIN="${MYCTX_BIN:-./target/debug/myctx}"
 UPGRADE_DB="${UPGRADE_DB:-context_upgrade_test}"
 
 export PGPASSWORD
@@ -64,7 +64,7 @@ INSERT INTO mcp.users (rauthy_sub, db_role, enabled) VALUES
   ('legacy-sub-alice', 'legacy_alice', TRUE),
   ('legacy-sub-bob',   'legacy_bob',   TRUE);
 INSERT INTO mcp.refresh_tokens (token_hash, family_id, rauthy_sub, db_role, client_id, scope, expires_at) VALUES
-  (sha256('legacy-rt-1'::bytea), uuidv7(), 'legacy-sub-alice', 'legacy_alice', 'cli', 'lifecontext', now() + interval '7 days');
+  (sha256('legacy-rt-1'::bytea), uuidv7(), 'legacy-sub-alice', 'legacy_alice', 'cli', 'myctx', now() + interval '7 days');
 
 -- Seed legacy IMAP + Paperless sources, email/paperless triage, and ingest.audit_log
 DO $$
@@ -114,9 +114,9 @@ SQL
 PRE_ACL_AUDIT=$(psql_admin -d "$UPGRADE_DB" -tAc \
   "SELECT count(*) FROM context.audit_log WHERE table_name IN ('context.circle_members', 'context.item_members')")
 
-"$LIFECONTEXT_BIN" roles-sql | psql_admin -d "$UPGRADE_DB" >/dev/null
+"$MYCTX_BIN" roles-sql | psql_admin -d "$UPGRADE_DB" >/dev/null
 psql_owner -d "$UPGRADE_DB" -f migrations/20261214000003_sql_users_and_admin.up.sql >/dev/null
-"$LIFECONTEXT_BIN" roles-sql | psql_admin -d "$UPGRADE_DB" >/dev/null
+"$MYCTX_BIN" roles-sql | psql_admin -d "$UPGRADE_DB" >/dev/null
 
 psql_admin -d "$UPGRADE_DB" -v pre_acl_audit="$PRE_ACL_AUDIT" <<'SQL'
 SELECT pg_catalog.set_config('my.pre_acl_audit', :'pre_acl_audit', false);

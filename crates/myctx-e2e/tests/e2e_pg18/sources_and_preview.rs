@@ -1,0 +1,2499 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use axum::body::{Body, to_bytes};
+use http::{StatusCode, header};
+use myctx::files::{FilesState, InMemoryCapabilityStore};
+use myctx::server::{ServerComponents, build_app};
+use myctx::types::CapabilityStore;
+use myctx_blobs::{BlobStore, LocalFsBlobStore};
+use reqwest::Method;
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+use url::Url;
+use uuid::Uuid;
+
+use super::harness::{
+    E2eEnv, WebClient, assert_no_store_headers, build_multipart_body, extract_location_url,
+    extract_query_params, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
+};
+
+fn imap_source_payload(name: &str, host: &str, password: &str) -> Value {
+    json!({
+        "name": name,
+        "host": host,
+        "port": 993,
+        "tls_mode": "implicit",
+        "username": "alice@gmail.com",
+        "password": password,
+        "folders": ["INBOX"],
+        "default_tags": ["email", "personal"],
+        "sender_rules_text": "school-portal.example=school",
+        "only_matching_rules": false,
+        "save_attachments": true,
+        "max_initial_messages": 50,
+        "poll_interval_secs": 300,
+        "enabled": true
+    })
+}
+
+/// Flow 9: Per-User Self-Service IMAP Email Sources (Embedded Svelte UI + JSON API + Sync)
+/// plus the DB Content Preview API suite. Returns a freshly minted Alice JWT after `revoke-all`.
+pub async fn run_flow_9_sources_ui_and_sync(
+    env: &E2eEnv,
+    mut alice_jwt: String,
+    bob_jwt: &str,
+) -> Result<String> {
+    env.pools
+        .verify_ingest_schema()
+        .await
+        .context("Flow 9: verify_ingest_schema failed")?;
+
+    // Embedded Svelte UI shell at root `/` + strict CSP (zero unsafe-inline) + static JS/CSS assets
+    let index_resp = env.get("/").await?;
+    assert_eq!(index_resp.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&index_resp, &header::CONTENT_TYPE)?,
+        "text/html; charset=utf-8"
+    );
+    assert_no_store_headers(&index_resp)?;
+    let csp = header_str(&index_resp, &header::CONTENT_SECURITY_POLICY)?;
+    assert!(csp.contains("default-src 'none'"), "unexpected CSP: {csp}");
+    assert!(csp.contains("script-src 'self'"), "unexpected CSP: {csp}");
+    assert!(csp.contains("style-src 'self'"), "unexpected CSP: {csp}");
+    assert!(
+        !csp.contains("unsafe-inline"),
+        "CSP must not allow unsafe-inline: {csp}"
+    );
+    let index_html = index_resp.text().await?;
+    assert!(index_html.contains("/assets/app.js"));
+    assert!(index_html.contains("/assets/app.css"));
+
+    // Legacy `/sources` redirects cleanly to `/?tab=sources` (and preserves `?draft=...`)
+    for (path, expected_loc) in [
+        ("/sources", "/?tab=sources"),
+        ("/sources?draft=legacy-tok", "/?draft=legacy-tok"),
+    ] {
+        let redir = env.get(path).await?;
+        assert_eq!(redir.status(), StatusCode::SEE_OTHER);
+        assert_eq!(header_str(&redir, &header::LOCATION)?, expected_loc);
+    }
+
+    for (path, expected_ct) in [
+        ("/assets/app.js", "text/javascript; charset=utf-8"),
+        ("/assets/app.css", "text/css; charset=utf-8"),
+    ] {
+        let resp = env.get(path).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(header_str(&resp, &header::CONTENT_TYPE)?, expected_ct);
+        assert_eq!(
+            header_str(&resp, &header::X_CONTENT_TYPE_OPTIONS)?,
+            "nosniff"
+        );
+        assert_eq!(header_str(&resp, &header::CACHE_CONTROL)?, "no-cache");
+        assert!(!resp.text().await?.is_empty());
+    }
+
+    // Unauthenticated GET /api/me
+    let anon_me_resp = env.get("/api/me").await?;
+    assert_eq!(anon_me_resp.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&anon_me_resp, &header::CACHE_CONTROL)?,
+        "no-store"
+    );
+    assert_eq!(
+        header_str(&anon_me_resp, &header::X_CONTENT_TYPE_OPTIONS)?,
+        "nosniff"
+    );
+    let anon_me: Value = anon_me_resp.json().await?;
+    assert_eq!(anon_me["authenticated"], false);
+    assert_eq!(anon_me["sources_enabled"], true);
+
+    // Unauthenticated POST /api/sources -> 401
+    let unauth_create = env
+        .sources_api(Method::POST, "/api/sources", None, None, Some(json!({})))
+        .await?;
+    assert_eq!(unauth_create.status(), StatusCode::UNAUTHORIZED);
+
+    // Login CSRF defense: /oauth/callback WITHOUT lc_tx is rejected
+    let login_no_cookie = env.get("/login").await?;
+    assert_eq!(login_no_cookie.status(), StatusCode::FOUND);
+    let blocked_qp = extract_query_params(&extract_location_url(&login_no_cookie)?);
+    *env.rauthy.captured_nonce.lock().await = blocked_qp["nonce"].clone();
+    let rejected_cb = env
+        .get(&format!(
+            "/oauth/callback?code=rauthy-code-alice-csrf&state={}",
+            blocked_qp["state"]
+        ))
+        .await?;
+    assert_eq!(
+        rejected_cb.status(),
+        StatusCode::BAD_REQUEST,
+        "callback without lc_tx cookie MUST be rejected with 400"
+    );
+    for sc in rejected_cb.headers().get_all(header::SET_COOKIE) {
+        assert!(
+            !sc.to_str()?.starts_with("lc_session="),
+            "rejected callback must never issue lc_session"
+        );
+    }
+
+    // Agent-assisted setup: Alice creates single-use, owner-bound /?draft=<tok> link via MCP
+    let draft_out = env
+        .tool_ok(
+            &alice_jwt,
+            "manage_source",
+            json!({
+                "action": "setup_link",
+                "kind": "imap",
+                "name": "Alice Private Inbox",
+                "host_or_url": "imap.gmail.com",
+                "username": "alice@gmail.com"
+            }),
+        )
+        .await?;
+    assert_eq!(draft_out["action"], "setup_link");
+    assert_eq!(draft_out["mode"], "create");
+    let draft_url = Url::parse(json_str(&draft_out, "url")?)?;
+    assert_eq!(draft_url.path(), "/");
+    let draft_tok = draft_url
+        .query_pairs()
+        .find(|(k, _)| k == "draft")
+        .map(|(_, v)| v.into_owned())
+        .context("draft link must contain ?draft=<tok>")?;
+    assert_eq!(draft_tok.len(), 43);
+
+    // Proper Rauthy browser login with ?return_to=/?draft=<tok> -> /oauth/callback preserves return_to
+    let return_to_path = format!("/?draft={draft_tok}");
+    let return_to_encoded: String =
+        url::form_urlencoded::byte_serialize(return_to_path.as_bytes()).collect();
+    let login_resp = env
+        .get(&format!("/login?return_to={return_to_encoded}"))
+        .await?;
+    assert_eq!(login_resp.status(), StatusCode::FOUND);
+    let login_set_cookie = header_str(&login_resp, &header::SET_COOKIE)?;
+    assert!(login_set_cookie.starts_with("lc_tx="));
+    assert!(login_set_cookie.contains("HttpOnly"));
+    assert!(login_set_cookie.contains("SameSite=Lax"));
+    assert!(login_set_cookie.contains("Path=/;"));
+    let web_login_cookie_pair = extract_set_cookie_pair(&login_resp, "lc_tx")?;
+
+    let web_qp = extract_query_params(&extract_location_url(&login_resp)?);
+    *env.rauthy.captured_nonce.lock().await = web_qp["nonce"].clone();
+    let web_cb = env
+        .http
+        .get(env.url(&format!(
+            "/oauth/callback?code=rauthy-code-alice-web&state={}",
+            web_qp["state"]
+        )))
+        .header(header::COOKIE, &web_login_cookie_pair)
+        .send()
+        .await?;
+    assert_eq!(web_cb.status(), StatusCode::SEE_OTHER);
+    assert_eq!(header_str(&web_cb, &header::LOCATION)?, return_to_path);
+    let cb_set_cookies: Vec<String> = web_cb
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| {
+            v.to_str()
+                .map(str::to_string)
+                .context("non-ASCII Set-Cookie header on web callback")
+        })
+        .collect::<Result<_>>()?;
+    assert!(
+        cb_set_cookies
+            .iter()
+            .any(|c| c.starts_with("lc_tx=;") && c.contains("Max-Age=0")),
+        "callback must clear lc_tx cookie, got {cb_set_cookies:?}"
+    );
+    let alice_session_cookie = extract_set_cookie_pair(&web_cb, "lc_session")?;
+    let alice_session_jwt = alice_session_cookie
+        .strip_prefix("lc_session=")
+        .context("missing lc_session= prefix")?
+        .to_string();
+
+    // Verify web session JWT is REJECTED by /mcp Bearer auth
+    let web_on_mcp = env
+        .mcp_raw(
+            &alice_session_jwt,
+            "tools/call",
+            json!({ "name": "orient", "arguments": {} }),
+        )
+        .await?;
+    assert_eq!(web_on_mcp.status(), StatusCode::UNAUTHORIZED);
+
+    // Load authenticated session & CSRF token via GET /api/me
+    let me_resp = env
+        .http
+        .get(env.url("/api/me"))
+        .header(header::COOKIE, &alice_session_cookie)
+        .send()
+        .await?;
+    assert_eq!(me_resp.status(), StatusCode::OK);
+    let alice_me: Value = me_resp.json().await?;
+    assert_eq!(alice_me["authenticated"], true);
+    assert_eq!(alice_me["user"], env.alice_role);
+    assert_eq!(alice_me["target_space"], env.alice_role);
+    assert_eq!(json_arr(&alice_me, "sources")?.len(), 0);
+    let alice_csrf = json_str(&alice_me, "csrf_token")?.to_string();
+    assert!(!alice_csrf.is_empty());
+    let mut alice_web = env.web_client(alice_session_cookie, alice_csrf);
+
+    // Invalid X-CSRF-Token on POST /api/sources MUST be rejected with 403
+    let bad_csrf_resp = env
+        .sources_api(
+            Method::POST,
+            "/api/sources",
+            Some(&alice_web.cookie),
+            Some("forged-csrf-token"),
+            Some(imap_source_payload(
+                "Should Never Exist",
+                "imap.gmail.com",
+                "super-secret-app-pw",
+            )),
+        )
+        .await?;
+    assert_eq!(bad_csrf_resp.status(), StatusCode::FORBIDDEN);
+    let bad_csrf_body: Value = bad_csrf_resp.json().await?;
+    assert!(
+        json_str(&bad_csrf_body["error"], "message")?.contains("Session security token"),
+        "expected CSRF rejection error, got {bad_csrf_body}"
+    );
+
+    // Alice connects a new IMAP email source via POST /api/sources
+    let create_resp = alice_web
+        .post_status(
+            "/api/sources",
+            imap_source_payload(
+                "Alice Private Inbox",
+                "imap.gmail.com",
+                "super-secret-app-pw",
+            ),
+            StatusCode::CREATED,
+        )
+        .await?;
+    assert_eq!(
+        header_str(&create_resp, &header::CACHE_CONTROL)?,
+        "no-store"
+    );
+    let created_body: Value = create_resp.json().await?;
+    assert_eq!(created_body["source"]["name"], "Alice Private Inbox");
+    assert_eq!(created_body["source"]["username"], "alice@gmail.com");
+    assert!(created_body["source"].get("password").is_none());
+    let source_id = json_uuid(&created_body["source"], "id")?;
+
+    // GET /api/me shows username & source name but NEVER echoes the password
+    let me2_text = alice_web.get("/api/me").await?.text().await?;
+    assert!(me2_text.contains("Alice Private Inbox"));
+    assert!(me2_text.contains("alice@gmail.com"));
+    assert!(!me2_text.contains("super-secret-app-pw"));
+
+    // Bob logs in and CANNOT see or delete Alice's source
+    let (bob_web, bob_me) = env.web_session(env.bob_id, "rauthy-sub-bob").await?;
+    assert_eq!(json_arr(&bob_me, "sources")?.len(), 0);
+    let bob_del_body = bob_web
+        .delete_json(
+            &format!("/api/sources/{source_id}"),
+            None,
+            StatusCode::NOT_FOUND,
+        )
+        .await?;
+    assert_eq!(bob_del_body["error"]["message"], "Source not found.");
+
+    // Alice tests connection & lists folders via MockImapTransport
+    let test_body = alice_web
+        .post_json(
+            &format!("/api/sources/{source_id}/test"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(test_body["folders"], json!(["INBOX", "School"]));
+
+    // Alice triggers Sync Now -> imports school email + PDF attachment into alice's userspace
+    let sync_body = alice_web
+        .post_json(
+            &format!("/api/sources/{source_id}/sync"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(sync_body["outcome"]["fetched_messages"], 1);
+    assert_eq!(sync_body["outcome"]["imported_items"], 1);
+    assert_eq!(sync_body["outcome"]["attached_files"], 1);
+    assert_eq!(sync_body["source"]["last_sync_count"], 1);
+    assert!(sync_body["source"]["last_sync_at"].is_string());
+    assert!(sync_body["source"]["last_success_at"].is_string());
+    assert!(sync_body["source"]["next_sync_at"].is_string());
+    assert_eq!(sync_body["source"]["consecutive_errors"], 0);
+
+    // Verify synced email landed in Alice's private userspace with school tag + PDF file
+    let search_school = env
+        .tool_ok(
+            &alice_jwt,
+            "search_items",
+            json!({ "query": "Field Trip Permission", "space": env.alice_role, "tags": ["school"] }),
+        )
+        .await?;
+    let hits = json_arr(&search_school, "items")?;
+    assert_eq!(
+        hits.len(),
+        1,
+        "expected 1 synced school email in alice userspace"
+    );
+    let synced_item_id = json_str(&hits[0], "id")?.to_string();
+
+    let synced_item = env
+        .tool_ok(&alice_jwt, "get_item", json!({ "id": synced_item_id }))
+        .await?;
+    assert_eq!(synced_item["space"], env.alice_role);
+    let synced_files = json_arr(&synced_item, "files")?;
+    assert_eq!(
+        synced_files.len(),
+        1,
+        "expected PDF attachment in vault.files"
+    );
+    assert_eq!(synced_files[0]["filename"], "permission.pdf");
+    assert_eq!(synced_files[0]["mime_type"], "application/pdf");
+
+    // Bob CANNOT see Alice's synced email
+    let bob_search_school = env
+        .tool_ok(
+            bob_jwt,
+            "search_items",
+            json!({ "query": "Field Trip Permission" }),
+        )
+        .await?;
+    assert_eq!(json_arr(&bob_search_school, "items")?.len(), 0);
+
+    // Re-sync is incremental & idempotent
+    let sync_again_body = alice_web
+        .post_json(
+            &format!("/api/sources/{source_id}/sync"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(sync_again_body["outcome"]["imported_items"], 0);
+    assert_eq!(sync_again_body["outcome"]["fetched_messages"], 0);
+
+    // PUT leaving password blank MUST FAIL if host changes
+    let host_swap_body = alice_web
+        .put_json(
+            &format!("/api/sources/{source_id}"),
+            imap_source_payload("Alice Private Inbox", "attacker.example.com", ""),
+            StatusCode::BAD_REQUEST,
+        )
+        .await?;
+    assert!(
+        json_str(&host_swap_body["error"], "message")?.contains("Password must be re-entered"),
+        "expected password re-entry requirement on host swap, got {host_swap_body}"
+    );
+
+    // PUT leaving password blank SUCCEEDS when host/port/tls_mode stay unchanged
+    let edit_body = alice_web
+        .put_json(
+            &format!("/api/sources/{source_id}"),
+            imap_source_payload("Alice Private Inbox Updated", "imap.gmail.com", ""),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(edit_body["source"]["name"], "Alice Private Inbox Updated");
+    assert_eq!(edit_body["source"]["consecutive_errors"], 0);
+    assert!(edit_body["source"]["next_sync_at"].is_null());
+
+    // Run /test immediately after blank-password edit to prove encrypted password was preserved
+    let test_after_body = alice_web
+        .post_json(
+            &format!("/api/sources/{source_id}/test"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(test_after_body["folders"], json!(["INBOX", "School"]));
+
+    // Toggle source enabled -> paused -> enabled
+    assert_eq!(
+        alice_web
+            .post_json(
+                &format!("/api/sources/{source_id}/toggle"),
+                json!({}),
+                StatusCode::OK
+            )
+            .await?["enabled"],
+        false
+    );
+    assert_eq!(
+        alice_web
+            .post_json(
+                &format!("/api/sources/{source_id}/toggle"),
+                json!({}),
+                StatusCode::OK
+            )
+            .await?["enabled"],
+        true
+    );
+
+    // Verify draft token is owner-bound (Bob 404 without burning Alice's token) & single-use
+    bob_web
+        .get_status(&format!("/api/draft/{draft_tok}"), StatusCode::NOT_FOUND)
+        .await?;
+    let alice_draft_body = alice_web
+        .get_json(&format!("/api/draft/{draft_tok}"))
+        .await?;
+    assert_eq!(alice_draft_body["draft"]["name"], "Alice Private Inbox");
+    assert_eq!(alice_draft_body["draft"]["host"], "imap.gmail.com");
+    assert_eq!(alice_draft_body["draft"]["username"], "alice@gmail.com");
+    alice_web
+        .get_status(&format!("/api/draft/{draft_tok}"), StatusCode::NOT_FOUND)
+        .await?;
+
+    // Verify `orient` folded sources + `manage_source(sync/update)` (per-user isolated)
+    let alice_orient_src = env.tool_ok(&alice_jwt, "orient", json!({})).await?;
+    assert_eq!(
+        alice_orient_src["sources_console_url"],
+        format!("{}/?tab=sources", env.base_url)
+    );
+    assert_eq!(json_arr(&alice_orient_src, "sources")?.len(), 1);
+    assert_eq!(alice_orient_src["sources"][0]["kind"], "imap");
+    assert!(alice_orient_src["sources"][0].get("password").is_none());
+
+    let bob_orient_src = env.tool_ok(bob_jwt, "orient", json!({})).await?;
+    assert_eq!(json_arr(&bob_orient_src, "sources")?.len(), 0);
+
+    env.tool_err(
+        bob_jwt,
+        "manage_source",
+        json!({ "action": "sync", "source_id": source_id.to_string() }),
+        "NOT_FOUND",
+    )
+    .await?;
+
+    // Edit setup_link anti-phishing guard: cannot swap `host_or_url` on existing source
+    env.tool_err(
+        &alice_jwt,
+        "manage_source",
+        json!({
+            "action": "setup_link",
+            "source_id": source_id.to_string(),
+            "host_or_url": "evil.example.com"
+        }),
+        "INVALID_INPUT",
+    )
+    .await?;
+
+    // MCP `manage_source(sync)` refuses `manual` (on-demand) sources with clear guidance
+    let manual_sync_refused = env
+        .tool_err(
+            &alice_jwt,
+            "manage_source",
+            json!({ "action": "sync", "source_id": source_id.to_string() }),
+            "INVALID_INPUT",
+        )
+        .await?;
+    let refused_msg = manual_sync_refused["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        refused_msg.contains("configured for on-demand (manual) mode")
+            && refused_msg.contains("search_sources"),
+        "expected clear manual-mode refusal message, got: {refused_msg}"
+    );
+
+    // Switch source to `auto` mode directly via MCP `manage_source(action: "update")`!
+    let upd_auto = env
+        .tool_ok(
+            &alice_jwt,
+            "manage_source",
+            json!({
+                "action": "update",
+                "source_id": source_id.to_string(),
+                "name": "Alice Private Inbox Updated",
+                "sync_mode": "auto",
+                "enabled": true
+            }),
+        )
+        .await?;
+    assert_eq!(upd_auto["action"], "update");
+    assert_eq!(upd_auto["name"], "Alice Private Inbox Updated");
+    assert_eq!(upd_auto["sync_mode"], "auto");
+    assert_eq!(upd_auto["enabled"], true);
+
+    let alice_sync_mcp = env
+        .tool_ok(
+            &alice_jwt,
+            "manage_source",
+            json!({ "action": "sync", "source_id": source_id.to_string() }),
+        )
+        .await?;
+    assert_eq!(alice_sync_mcp["action"], "sync");
+    assert_eq!(alice_sync_mcp["source_id"], source_id.to_string());
+
+    // Scoped MCP enforcement for sources:read / sources:write tools
+    let alice_ctx_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
+    for (tool_name, args) in [
+        ("search_sources", json!({ "query": "school" })),
+        (
+            "get_source_item",
+            json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1 }),
+        ),
+        (
+            "manage_source",
+            json!({ "action": "sync", "source_id": source_id.to_string() }),
+        ),
+    ] {
+        env.tool_err(&alice_ctx_only, tool_name, args, "INSUFFICIENT_SCOPE")
+            .await?;
+    }
+    // Token lacking baseline `required_scopes` (`context:read`) is rejected at /mcp middleware with 403.
+    let alice_no_baseline = env.mint_jwt_with_scopes("rauthy-sub-alice", "sources:read")?;
+    let no_baseline_resp = env
+        .mcp_raw(
+            &alice_no_baseline,
+            "tools/call",
+            json!({ "name": "search_sources", "arguments": { "query": "school" } }),
+        )
+        .await?;
+    assert_eq!(no_baseline_resp.status(), StatusCode::FORBIDDEN);
+
+    let alice_src_read =
+        env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read sources:read")?;
+    let src_read_search = env
+        .tool_ok(
+            &alice_src_read,
+            "search_sources",
+            json!({ "query": "school" }),
+        )
+        .await?;
+    assert!(src_read_search["items"].is_array());
+    env.tool_err(
+        &alice_src_read,
+        "manage_source",
+        json!({ "action": "sync", "source_id": source_id.to_string() }),
+        "INSUFFICIENT_SCOPE",
+    )
+    .await?;
+    env.tool_err(
+        &alice_src_read,
+        "import_source_item",
+        json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
+        "INSUFFICIENT_SCOPE",
+    )
+    .await?;
+    let alice_src_rw = env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read sources:read sources:write",
+    )?;
+    let src_rw_sync = env
+        .tool_ok(
+            &alice_src_rw,
+            "manage_source",
+            json!({ "action": "sync", "source_id": source_id.to_string() }),
+        )
+        .await?;
+    assert_eq!(src_rw_sync["action"], "sync");
+    env.tool_err(
+        &alice_src_rw,
+        "import_source_item",
+        json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
+        "INSUFFICIENT_SCOPE",
+    )
+    .await?;
+
+    // Console Auth tab: GET /api/auth + per-session & logout-all revocation
+    let extra_alice_cookie = env.web_cookie(env.alice_id, "rauthy-sub-alice").await?;
+    assert!(extra_alice_cookie.starts_with("lc_session="));
+
+    let auth_body = alice_web.get_json("/api/auth").await?;
+    assert_eq!(auth_body["user"], env.alice_role);
+    assert_eq!(auth_body["external_as_issuer"], env.rauthy.issuer_url());
+    let current_sid = json_str(&auth_body, "current_session_id")?.to_string();
+    let sessions_arr = json_arr(&auth_body, "sessions")?;
+    assert!(sessions_arr.len() >= 2);
+    assert!(!json_arr(&auth_body, "identities")?.is_empty());
+    assert!(!json_arr(&auth_body, "audit_log")?.is_empty());
+
+    let other_sid = sessions_arr
+        .iter()
+        .find_map(|s| {
+            let sid = s["id"].as_str()?;
+            (sid != current_sid).then(|| sid.to_string())
+        })
+        .context("expected second Alice web session to revoke")?;
+
+    // Bob CANNOT revoke Alice's browser session
+    bob_web
+        .delete_json(
+            &format!("/api/auth/sessions/{other_sid}"),
+            None,
+            StatusCode::NOT_FOUND,
+        )
+        .await?;
+
+    // Alice revokes the second session, then signs out everywhere via POST /api/auth/logout-all
+    let rev_one = alice_web
+        .delete_json(
+            &format!("/api/auth/sessions/{other_sid}"),
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(rev_one["ok"], true);
+
+    let logout_all_resp = alice_web
+        .post_status("/api/auth/logout-all", json!({}), StatusCode::OK)
+        .await?;
+    assert_eq!(
+        header_str(
+            &logout_all_resp,
+            &header::HeaderName::from_static("clear-site-data")
+        )?,
+        "\"cache\""
+    );
+    let logout_all_json: Value = logout_all_resp.json().await?;
+    assert_eq!(logout_all_json["ok"], true);
+    assert!(
+        logout_all_json["revoked_count"]
+            .as_u64()
+            .context("missing revoked_count in logout-all response")?
+            >= 1
+    );
+
+    // Persistent `tokens_valid_after` cutoff MUST immediately invalidate old web session & MCP JWT
+    let stale_me = alice_web.get_json("/api/me").await?;
+    assert_eq!(
+        stale_me["authenticated"], false,
+        "POST /api/auth/logout-all must immediately invalidate active web session"
+    );
+    let stale_mcp_resp = env
+        .mcp_raw(
+            &alice_jwt,
+            "tools/call",
+            json!({ "name": "orient", "arguments": {} }),
+        )
+        .await?;
+    assert_eq!(
+        stale_mcp_resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "POST /api/auth/logout-all must immediately invalidate active MCP access JWT"
+    );
+
+    // Wait >1s past second-truncated `tokens_valid_after`, then re-mint Alice's session & JWT
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    alice_jwt = env.alice_jwt()?;
+    alice_web = env.alice_web().await?;
+
+    // Deleting source removes it cleanly without deleting already-imported items
+    let del_json = alice_web
+        .delete_json(&format!("/api/sources/{source_id}"), None, StatusCode::OK)
+        .await?;
+    assert_eq!(del_json["deleted"], true);
+    let still_there = env
+        .tool_ok(&alice_jwt, "get_item", json!({ "id": synced_item_id }))
+        .await?;
+    assert_eq!(still_there["title"], "Field Trip Permission Slip");
+
+    // DB Content Preview API (/api/content/*)
+    Box::pin(verify_content_preview_api(
+        env,
+        &alice_web,
+        &bob_web,
+        &alice_jwt,
+        &synced_item_id,
+    ))
+    .await?;
+
+    // Logout revokes the opaque BFF web session immediately and emits Clear-Site-Data
+    let logout_resp = alice_web
+        .post_status("/api/logout", json!({}), StatusCode::OK)
+        .await?;
+    assert_eq!(
+        header_str(
+            &logout_resp,
+            &header::HeaderName::from_static("clear-site-data")
+        )?,
+        "\"cache\""
+    );
+    let logout_cookies: Vec<&str> = logout_resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().context("non-ASCII Set-Cookie header on logout"))
+        .collect::<Result<_>>()?;
+    assert!(
+        logout_cookies
+            .iter()
+            .any(|c| c.contains("Path=/;") && c.contains("Max-Age=0")),
+        "logout must clear Path=/ cookie, got {logout_cookies:?}"
+    );
+    assert_eq!(logout_resp.json::<Value>().await?["ok"], true);
+
+    let replay_after_logout = alice_web.get_json("/api/me").await?;
+    assert_eq!(
+        replay_after_logout["authenticated"], false,
+        "replaying a logged-out lc_session cookie must be rejected immediately"
+    );
+
+    // Verify append-only ingest.audit_log recorded every source action with zero leaked secrets
+    let audit_rows = sqlx::query(
+        "SELECT action, actor, source_id, auth_key_id, session_jti, enc_key_id, details::text AS details_text
+         FROM ingest.audit_log
+         WHERE owner_role = $1
+         ORDER BY id ASC",
+    )
+    .bind(&env.alice_role)
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+
+    let actions: Vec<String> = audit_rows
+        .iter()
+        .map(|r| sqlx::Row::get::<String, _>(r, "action"))
+        .collect();
+    for expected_action in [
+        "source.draft_created",
+        "source.created",
+        "source.tested",
+        "source.synced",
+        "source.updated",
+        "source.toggled",
+        "source.deleted",
+    ] {
+        assert!(
+            actions.iter().any(|a| a == expected_action),
+            "expected {expected_action:?} in ingest.audit_log, got {actions:?}"
+        );
+    }
+
+    for row in &audit_rows {
+        let action: String = sqlx::Row::get(row, "action");
+        let actor: String = sqlx::Row::get(row, "actor");
+        let auth_key_id: Option<String> = sqlx::Row::get(row, "auth_key_id");
+        let session_jti: Option<String> = sqlx::Row::get(row, "session_jti");
+        let enc_key_id: Option<String> = sqlx::Row::get(row, "enc_key_id");
+        let details_text: String = sqlx::Row::get(row, "details_text");
+
+        if actor == "sources-ui" {
+            assert!(
+                session_jti.as_deref().is_some_and(|s| !s.is_empty()),
+                "expected non-empty session_jti on sources-ui action {action}"
+            );
+        } else {
+            assert!(
+                auth_key_id.as_deref().is_some_and(|s| !s.is_empty()),
+                "expected non-empty auth_key_id on MCP action {action}"
+            );
+            assert!(session_jti.is_none());
+        }
+        if matches!(
+            action.as_str(),
+            "source.created" | "source.tested" | "source.synced" | "source.updated"
+        ) {
+            assert!(
+                enc_key_id.as_deref().is_some_and(|s| s.starts_with("v1:")),
+                "expected v1:* enc_key_id on {action}, got {enc_key_id:?}"
+            );
+        }
+        assert!(
+            !details_text.contains("super-secret-app-pw"),
+            "password must NEVER appear in ingest.audit_log details ({action})"
+        );
+        assert!(
+            !details_text.contains(&alice_session_jwt),
+            "session token must NEVER appear in ingest.audit_log details ({action})"
+        );
+    }
+
+    // Verify auth lifecycle events were recorded in mcp.auth_audit_log
+    let auth_audit_actions: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM mcp.auth_audit_log WHERE user_id = $1 ORDER BY id ASC",
+    )
+    .bind(env.alice_id.as_uuid())
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    for expected_auth_action in [
+        "session.login",
+        "session.revoked",
+        "session.revoked_all",
+        "session.logout",
+    ] {
+        assert!(
+            auth_audit_actions.iter().any(|a| a == expected_auth_action),
+            "expected {expected_auth_action:?} in mcp.auth_audit_log, got {auth_audit_actions:?}"
+        );
+    }
+
+    Ok(alice_jwt)
+}
+
+struct PreviewFixtures {
+    fam_item_id: Uuid,
+    archived_item_id: Uuid,
+    inline_file_id: Uuid,
+    paperless_file_id: Uuid,
+    inline_pdf_bytes: &'static [u8],
+    secret_key_name: &'static str,
+    secret_value: &'static str,
+    long_body: String,
+    total_expected_chars: i64,
+}
+
+async fn verify_content_preview_api(
+    env: &E2eEnv,
+    alice: &WebClient<'_>,
+    bob: &WebClient<'_>,
+    alice_jwt: &str,
+    alice_private_email_id: &str,
+) -> Result<()> {
+    // 1. Unauthenticated requests to all content endpoints must return 401 + no-store
+    let random_file_id = Uuid::now_v7();
+    for path in [
+        "/api/content/overview",
+        "/api/content/files",
+        "/api/content/items",
+        &format!("/api/content/items/{alice_private_email_id}"),
+        &format!("/api/content/items/{alice_private_email_id}/versions"),
+        &format!("/api/content/items/{alice_private_email_id}/versions/1"),
+        &format!("/api/content/items/{alice_private_email_id}/relations"),
+        &format!("/api/content/files/{random_file_id}"),
+        &format!("/api/content/files/{random_file_id}/text"),
+    ] {
+        let resp = env.get(path).await?;
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "expected 401 for {path}"
+        );
+        assert_no_store_headers(&resp)?;
+    }
+
+    let fx = seed_preview_fixtures(env, alice_jwt).await?;
+    let kid = env.web_client(env.web_cookie(env.kid_id, "rauthy-sub-kid").await?, "");
+
+    // A vault-only grant can discover the file but not the title, even as a search oracle.
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query("SELECT set_config('lifecontext.scopes','vault:read',true)")
+        .execute(&mut *tx)
+        .await?;
+    let filter = |q: &str| {
+        myctx::store::FileSearch::new(Some(q.into()), None, None, None, 10)
+            .map_err(anyhow::Error::msg)
+    };
+    let visible = myctx::store::browse_files(&mut tx, filter("family-dossier.pdf")?).await?;
+    assert_eq!(visible.files.len(), 1);
+    assert!(visible.files[0].title.is_none());
+    let hidden = myctx::store::browse_files(&mut tx, filter("Expiring Dossier")?).await?;
+    assert!(hidden.files.is_empty());
+    tx.rollback().await?;
+
+    // 2. Overview + 3. Items browse/search/expiring/pagination + 4. Item detail
+    let (alice_blob_file_id, blob_size) = verify_preview_overview_items_and_detail(
+        env,
+        alice,
+        bob,
+        &kid,
+        &fx,
+        alice_private_email_id,
+    )
+    .await?;
+
+    // 5. Files download, Range, legacy BYTEA, ?inline=1 magic-byte defense, /text preview
+    verify_preview_files_and_inline(env, alice, bob, &kid, &fx, &alice_blob_file_id, blob_size)
+        .await?;
+
+    // 5c. Facets, 5d. Versions, 5e. Relations + sorting
+    let (ver_item_id, shared_tag_item_id) = verify_preview_facets_versions_and_relations(
+        env,
+        alice,
+        bob,
+        alice_jwt,
+        &fx,
+        alice_private_email_id,
+    )
+    .await?;
+
+    verify_preview_sorting(alice, fx.fam_item_id, ver_item_id, shared_tag_item_id).await?;
+
+    // 6. Verify root Console `/` + `/api/content/*` + `/api/auth` work when `[sources] enabled = false`
+    verify_preview_disabled_sources_and_triage_check(env, &alice.cookie).await?;
+
+    let upload = |data: &[u8]| {
+        env.http
+            .post(env.url("/api/content/files"))
+            .header(header::COOKIE, &alice.cookie)
+            .header(header::ORIGIN, &env.base_url)
+            .header("x-csrf-token", &alice.csrf)
+            .header(
+                header::CONTENT_TYPE,
+                "multipart/form-data; boundary=testUpload",
+            )
+            .body(build_multipart_body(
+                "testUpload",
+                &[],
+                Some(("file", "solo-proof.pdf", "application/pdf", data)),
+            ))
+    };
+    assert!(upload(b"").send().await?.status().is_client_error());
+    let missing = alice.get_json("/api/content/items?q=solo-proof").await?;
+    assert!(json_arr(&missing, "items")?.is_empty());
+    let res = upload(fx.inline_pdf_bytes).send().await?;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let uploaded: Value = res.json().await?;
+    let file_id = json_uuid(&uploaded, "file_id")?;
+    let doc = alice
+        .get_json(&format!(
+            "/api/content/items/{}",
+            json_uuid(&uploaded, "item_id")?
+        ))
+        .await?;
+    assert_eq!(doc["title"], "solo-proof.pdf");
+    assert_eq!(doc["space"], env.alice_space);
+    assert_eq!(doc["my_access"], "owner");
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
+                 SELECT id, checksum, $2, 2, 'A rare verificationphrase here' FROM vault.active_files WHERE id = $1")
+        .bind(file_id).bind(myctx::store::PDF_EXTRACTOR_VERSION).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let url = "/api/content/files?q=verificationphrase";
+    let hits = alice.get_json(url).await?;
+    assert_eq!(hits["files"][0]["page"], 2);
+    assert_eq!(hits["files"][0]["id"], file_id.to_string());
+    for viewer in [bob, &kid] {
+        assert!(json_arr(&viewer.get_json(url).await?, "files")?.is_empty());
+    }
+    let mcp = env
+        .tool_ok(
+            alice_jwt,
+            "search_files",
+            json!({"query":"verificationphrase", "kind":"pdf"}),
+        )
+        .await?;
+    assert_eq!(mcp["files"][0]["page"], 2);
+    assert_eq!(mcp["files"][0]["file_id"], file_id.to_string());
+    assert!(mcp["files"][0].get("external_uri").is_none());
+    assert!(mcp["files"][0].get("download_url").is_none());
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query("UPDATE vault.files SET archived_at = now() WHERE id = $1")
+        .bind(file_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    assert!(json_arr(&alice.get_json(url).await?, "files")?.is_empty());
+    Ok(())
+}
+
+async fn seed_preview_fixtures(env: &E2eEnv, alice_jwt: &str) -> Result<PreviewFixtures> {
+    let secret_key_name = "super_sensitive_passport_field_key";
+    let secret_value = "TOP-SECRET-PASSPORT-99887766";
+    let long_body_lead =
+        "Family passport renewal dossier with **important** checklist and bilingual заметка.\n\n";
+    let long_body_filler = "Section line for paginated markdown preview testing. ".repeat(60);
+    let long_body = format!("{long_body_lead}{long_body_filler}END_MARKER_PAGINATION");
+    let total_expected_chars = long_body.chars().count() as i64;
+    let expiry_date = (chrono::Utc::now() + chrono::Duration::days(20))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    let fam_saved = env
+        .tool_ok(
+            alice_jwt,
+            "save_item",
+            json!({
+                "space": "family",
+                "title": "Content Preview Expiring Dossier",
+                "body": long_body,
+                "tags": ["preview-test", "passport-renewal"],
+                "ends_on": expiry_date,
+                "external_key": "content-preview-family-dossier",
+                "reason": "Seed content preview E2E fixture"
+            }),
+        )
+        .await?;
+    let fam_item_id = json_uuid(&fam_saved, "id")?;
+
+    env.tool_ok(
+        alice_jwt,
+        "set_secret",
+        json!({
+            "id": fam_item_id.to_string(),
+            "secret": { secret_key_name: secret_value },
+            "reason": "Seed secret for non-leakage E2E check"
+        }),
+    )
+    .await?;
+
+    let inline_pdf_bytes: &'static [u8] = b"%PDF-1.4\n%Legacy inline preview bytes\n%%EOF\n";
+    let (inline_file_id, paperless_file_id) = {
+        let mut tx = env.begin_vault_tx(env.alice_id).await?;
+        let inline_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
+             VALUES ($1, 'family-dossier.pdf', 'Legacy inline scan', 'application/pdf', $2)
+             RETURNING id",
+        )
+        .bind(fam_item_id)
+        .bind(inline_pdf_bytes)
+        .fetch_one(&mut *tx)
+        .await?;
+        let paperless_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, checksum)
+             VALUES ($1, 'paperless-archive.pdf', 'External Paperless ref', 'application/pdf', 'paperless:doc/999', 'd41d8cd98f00b204e9800998ecf8427e')
+             RETURNING id",
+        )
+        .bind(fam_item_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        (inline_id, paperless_id)
+    };
+
+    let arch_saved = env
+        .tool_ok(
+            alice_jwt,
+            "save_item",
+            json!({
+                "space": env.alice_space,
+                "title": "Archived Preview Fixture",
+                "body": "Hidden unless archived filter is enabled.",
+                "tags": ["preview-archived"],
+                "reason": "Seed archived fixture"
+            }),
+        )
+        .await?;
+    let archived_item_id = json_uuid(&arch_saved, "id")?;
+    env.tool_ok(
+        alice_jwt,
+        "manage_item",
+        json!({
+            "action": "archive",
+            "id": archived_item_id.to_string(),
+            "expected_version": 1,
+            "reason": "Archive for preview test"
+        }),
+    )
+    .await?;
+
+    Ok(PreviewFixtures {
+        fam_item_id,
+        archived_item_id,
+        inline_file_id,
+        paperless_file_id,
+        inline_pdf_bytes,
+        secret_key_name,
+        secret_value,
+        long_body,
+        total_expected_chars,
+    })
+}
+
+async fn verify_preview_overview_items_and_detail(
+    env: &E2eEnv,
+    alice: &WebClient<'_>,
+    bob: &WebClient<'_>,
+    kid: &WebClient<'_>,
+    fx: &PreviewFixtures,
+    alice_private_email_id: &str,
+) -> Result<(String, u64)> {
+    // 2. GET /api/content/overview
+    let alice_ov_resp = alice
+        .get_status("/api/content/overview", StatusCode::OK)
+        .await?;
+    assert_eq!(
+        header_str(&alice_ov_resp, &header::CACHE_CONTROL)?,
+        "no-store"
+    );
+    let alice_ov: Value = alice_ov_resp.json().await?;
+    assert_eq!(alice_ov["can_access_vault"], true);
+    let alice_spaces: Vec<&str> = json_arr(&alice_ov, "allowed_spaces")?
+        .iter()
+        .map(|v| v.as_str().context("non-string in alice_ov allowed_spaces"))
+        .collect::<Result<_>>()?;
+    assert!(alice_spaces.contains(&"family"));
+    assert!(alice_spaces.contains(&env.alice_space.as_str()));
+    assert!(!alice_spaces.contains(&env.bob_role.as_str()));
+    assert!(alice_ov["total_items"].as_i64().context("total_items")? >= 2);
+    assert!(alice_ov["email_count"].as_i64().context("email_count")? >= 1);
+    assert!(
+        alice_ov["archived_count"]
+            .as_i64()
+            .context("archived_count")?
+            >= 1
+    );
+    assert!(
+        alice_ov["expiring_soon_count"]
+            .as_i64()
+            .context("expiring_soon_count")?
+            >= 1
+    );
+    let fam_circle = json_arr(&alice_ov, "circles")?
+        .iter()
+        .find(|c| c["circle"] == "family")
+        .context("expected family circle in overview.circles")?;
+    assert!(
+        fam_circle["member_count"]
+            .as_i64()
+            .context("member_count")?
+            >= 2
+    );
+    assert!(fam_circle["item_count"].as_i64().context("item_count")? >= 1);
+    let alice_tags = json_arr(&alice_ov, "tags")?;
+    assert!(alice_tags.iter().any(|t| t["tag"] == "passport-renewal"));
+    assert!(
+        !alice_tags.iter().any(|t| t["tag"] == "(untagged)"),
+        "overview tags must omit synthetic '(untagged)' bucket"
+    );
+
+    let alice_ov_private = alice
+        .get_json(&format!("/api/content/overview?space={}", env.alice_space))
+        .await?;
+    assert_eq!(
+        json_arr(&alice_ov_private, "spaces")?.len(),
+        alice_spaces.len()
+    );
+    assert!(
+        !json_arr(&alice_ov_private, "tags")?
+            .iter()
+            .any(|t| t["tag"] == "passport-renewal"),
+        "family-only tag must not appear when overview is filtered to alice's private space"
+    );
+
+    let kid_ov = kid.get_json("/api/content/overview").await?;
+    assert_eq!(kid_ov["can_access_vault"], true);
+    let kid_spaces: Vec<&str> = json_arr(&kid_ov, "allowed_spaces")?
+        .iter()
+        .map(|v| v.as_str().context("non-string in kid_ov allowed_spaces"))
+        .collect::<Result<_>>()?;
+    assert!(kid_spaces.contains(&"family"));
+    assert!(kid_spaces.contains(&env.kid_role.as_str()));
+    assert!(!kid_spaces.contains(&env.alice_space.as_str()));
+    assert!(!kid_spaces.contains(&env.bob_role.as_str()));
+    assert!(kid_ov["total_items"].as_i64().context("kid total_items")? >= 1);
+
+    // 3. GET /api/content/items
+    let alice_browse_text = alice
+        .get_status(
+            "/api/content/items?q=&space=&tag=preview-test&expiring_days=&include_archived=false&limit=30&offset=0",
+            StatusCode::OK,
+        )
+        .await?
+        .text()
+        .await?;
+    assert!(
+        !alice_browse_text.contains(fx.secret_value)
+            && !alice_browse_text.contains(fx.secret_key_name),
+        "items list MUST NEVER leak vault.secrets values or key names"
+    );
+    let alice_browse: Value = serde_json::from_str(&alice_browse_text)?;
+    assert_eq!(alice_browse["mode"], "browse");
+    assert_eq!(alice_browse["sort"], "updated");
+    assert_eq!(alice_browse["has_more"], false);
+    assert!(alice_browse["next_offset"].is_null());
+    let browse_items = json_arr(&alice_browse, "items")?;
+    assert_eq!(browse_items.len(), 1);
+    assert_eq!(browse_items[0]["id"], fx.fam_item_id.to_string());
+    assert_eq!(browse_items[0]["has_secret"], true);
+    assert_eq!(browse_items[0]["file_count"], 2);
+    assert!(browse_items[0]["days_left"].as_i64().context("days_left")? <= 21);
+    assert!(browse_items[0]["snippet_segments"].is_null());
+
+    // Search mode returns snippet_segments with highlight: true and strips `**`
+    let search_body = alice
+        .get_json("/api/content/items?q=dossier+checklist&space=family")
+        .await?;
+    assert_eq!(search_body["mode"], "search");
+    assert_eq!(search_body["sort"], "relevance");
+    let dossier_hit = json_arr(&search_body, "items")?
+        .iter()
+        .find(|i| i["id"] == fx.fam_item_id.to_string())
+        .context("expected family dossier in search results")?;
+    assert!(dossier_hit["score"].as_f64().is_some());
+    assert!(dossier_hit["match_type"].as_str().is_some());
+    assert!(
+        !json_str(dossier_hit, "snippet")?.contains("**"),
+        "plain snippet must strip ts_headline `**` markers"
+    );
+    let segments = json_arr(dossier_hit, "snippet_segments")?;
+    assert!(
+        segments.iter().any(|s| s["highlight"] == true),
+        "expected at least one highlighted snippet segment, got {segments:?}"
+    );
+
+    // Oversized search query (>500 chars) -> 400
+    let long_q = "x".repeat(501);
+    alice
+        .get_status(
+            &format!("/api/content/items?q={long_q}"),
+            StatusCode::BAD_REQUEST,
+        )
+        .await?;
+
+    // Expiring mode
+    let exp_resp = alice
+        .get_json("/api/content/items?expiring_days=45&tag=preview-test")
+        .await?;
+    assert_eq!(exp_resp["mode"], "expiring");
+    assert_eq!(exp_resp["sort"], "expiring");
+    let exp_items = json_arr(&exp_resp, "items")?;
+    assert_eq!(exp_items.len(), 1);
+    assert_eq!(exp_items[0]["id"], fx.fam_item_id.to_string());
+    assert_eq!(exp_items[0]["has_secret"], true);
+
+    // Pagination
+    let page1 = alice
+        .get_json("/api/content/items?limit=1&offset=0")
+        .await?;
+    assert_eq!(json_arr(&page1, "items")?.len(), 1);
+    assert_eq!(page1["has_more"], true);
+    assert_eq!(page1["next_offset"], 1);
+    let page2 = alice
+        .get_json("/api/content/items?limit=1&offset=1")
+        .await?;
+    assert_eq!(json_arr(&page2, "items")?.len(), 1);
+    assert_ne!(page1["items"][0]["id"], page2["items"][0]["id"]);
+
+    // RLS isolation: Bob never sees Alice's private space or synced email
+    let bob_alice_space = bob
+        .get_json(&format!("/api/content/items?space={}", env.alice_space))
+        .await?;
+    assert_eq!(json_arr(&bob_alice_space, "items")?.len(), 0);
+    let bob_search_private = bob
+        .get_json("/api/content/items?q=Field+Trip+Permission")
+        .await?;
+    assert_eq!(json_arr(&bob_search_private, "items")?.len(), 0);
+
+    // Flat-peer `kid` lists family items in Console (with vault metadata, never secret values)
+    let kid_items = kid.get_json("/api/content/items?tag=preview-test").await?;
+    assert_eq!(json_arr(&kid_items, "items")?.len(), 1);
+    assert_eq!(kid_items["items"][0]["file_count"], 2);
+    assert_eq!(kid_items["items"][0]["has_secret"], true);
+
+    // 4. GET /api/content/items/{id}
+    alice
+        .get_status("/api/content/items/not-a-uuid", StatusCode::BAD_REQUEST)
+        .await?;
+
+    let chunk1_text = alice
+        .get_status(
+            &format!(
+                "/api/content/items/{}?body_offset=0&max_body_chars=1000",
+                fx.fam_item_id
+            ),
+            StatusCode::OK,
+        )
+        .await?
+        .text()
+        .await?;
+    assert!(
+        !chunk1_text.contains(fx.secret_value) && !chunk1_text.contains(fx.secret_key_name),
+        "item detail MUST NEVER leak vault.secrets values or key names"
+    );
+    let chunk1: Value = serde_json::from_str(&chunk1_text)?;
+    assert_eq!(chunk1["id"], fx.fam_item_id.to_string());
+    assert_eq!(chunk1["has_secret"], true);
+    assert_eq!(chunk1["body_offset"], 0);
+    assert_eq!(chunk1["body_total_chars"], fx.total_expected_chars);
+    assert_eq!(chunk1["body_truncated"], true);
+    assert_eq!(chunk1["next_body_offset"], 1000);
+    assert_eq!(json_str(&chunk1, "body")?.chars().count(), 1000);
+
+    let files = json_arr(&chunk1, "files")?;
+    assert_eq!(files.len(), 2);
+    let inline_f = files
+        .iter()
+        .find(|f| f["id"] == fx.inline_file_id.to_string())
+        .context("expected inline file in item detail")?;
+    assert_eq!(inline_f["downloadable"], true);
+    assert_eq!(inline_f["preview_kind"], "pdf");
+    assert!(inline_f["external_uri"].is_null());
+    assert_eq!(inline_f["size_bytes"], fx.inline_pdf_bytes.len() as u64);
+
+    let paperless_f = files
+        .iter()
+        .find(|f| f["id"] == fx.paperless_file_id.to_string())
+        .context("expected paperless ref in item detail")?;
+    assert_eq!(paperless_f["downloadable"], false);
+    assert!(paperless_f["preview_kind"].is_null());
+    assert_eq!(paperless_f["external_uri"], "paperless:doc/999");
+
+    let chunk2 = alice
+        .get_json(&format!(
+            "/api/content/items/{}?body_offset=1000&max_body_chars=10000",
+            fx.fam_item_id
+        ))
+        .await?;
+    assert_eq!(chunk2["body_offset"], 1000);
+    assert_eq!(chunk2["body_truncated"], false);
+    assert!(chunk2["next_body_offset"].is_null());
+    assert_eq!(
+        format!(
+            "{}{}",
+            json_str(&chunk1, "body")?,
+            json_str(&chunk2, "body")?
+        ),
+        fx.long_body
+    );
+
+    let alice_email_detail = alice
+        .get_json(&format!("/api/content/items/{alice_private_email_id}"))
+        .await?;
+    let blob_files = json_arr(&alice_email_detail, "files")?;
+    assert_eq!(blob_files.len(), 1);
+    assert_eq!(blob_files[0]["filename"], "permission.pdf");
+    assert_eq!(blob_files[0]["downloadable"], true);
+    assert!(
+        blob_files[0]["external_uri"].is_null(),
+        "blob:sha256/* URI must be hidden from JSON external_uri"
+    );
+    let blob_size = blob_files[0]["size_bytes"]
+        .as_u64()
+        .context("blob size_bytes must be resolved via BlobStore::stat")?;
+    assert!(blob_size > 0);
+    let alice_blob_file_id = json_str(&blob_files[0], "id")?.to_string();
+
+    let kid_detail = kid
+        .get_json(&format!("/api/content/items/{}", fx.fam_item_id))
+        .await?;
+    assert_eq!(kid_detail["has_secret"], true);
+    assert_eq!(json_arr(&kid_detail, "files")?.len(), 2);
+
+    // List through the same RLS boundary as item detail. Both PDFs have the
+    // same created_at, so paginating by timestamp alone would skip a row.
+    let filter = "/api/content/files?space=family&kind=pdf&q=Expiring%20DOSSIER&limit=1";
+    let first = kid.get_json(filter).await?;
+    let cursor = json_str(&first, "next_cursor")?;
+    let encoded: String = url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect();
+    let second = kid.get_json(&format!("{filter}&before={encoded}")).await?;
+    assert!(second["next_cursor"].is_null());
+    let mut ids = Vec::new();
+    for page in [&first, &second] {
+        let entries = json_arr(page, "files")?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["item_id"], fx.fam_item_id.to_string());
+        ids.push(json_uuid(&entries[0], "id")?);
+    }
+    assert!(ids.contains(&fx.inline_file_id) && ids.contains(&fx.paperless_file_id));
+    let private = "/api/content/files?q=PERMISSION.pdf";
+    let visible = alice.get_json(private).await?;
+    let entry = json_arr(&visible, "files")?
+        .iter()
+        .find(|f| f["id"] == alice_blob_file_id)
+        .context("missing private attachment")?;
+    assert_eq!(entry["downloadable"], true);
+    assert!(entry["external_uri"].is_null());
+    for viewer in [kid, bob] {
+        let page = viewer.get_json(private).await?;
+        assert!(
+            json_arr(&page, "files")?
+                .iter()
+                .all(|f| f["id"] != alice_blob_file_id)
+        );
+    }
+    for invalid in ["before=bad", "kind=unknown", "limit=0"] {
+        alice
+            .get_status(
+                &format!("/api/content/files?{invalid}"),
+                StatusCode::BAD_REQUEST,
+            )
+            .await?;
+    }
+
+    // Uniform 404 across nonexistent UUID, Bob reading Alice's private item, and archived item
+    let nonexistent_body: Value = alice
+        .get_status(
+            &format!("/api/content/items/{}", Uuid::now_v7()),
+            StatusCode::NOT_FOUND,
+        )
+        .await?
+        .json()
+        .await?;
+    let bob_private_body: Value = bob
+        .get_status(
+            &format!("/api/content/items/{alice_private_email_id}"),
+            StatusCode::NOT_FOUND,
+        )
+        .await?
+        .json()
+        .await?;
+    assert_eq!(bob_private_body, nonexistent_body);
+    let archived_default_body: Value = alice
+        .get_status(
+            &format!("/api/content/items/{}", fx.archived_item_id),
+            StatusCode::NOT_FOUND,
+        )
+        .await?
+        .json()
+        .await?;
+    assert_eq!(archived_default_body, nonexistent_body);
+
+    Ok((alice_blob_file_id, blob_size))
+}
+
+async fn verify_preview_files_and_inline(
+    env: &E2eEnv,
+    alice: &WebClient<'_>,
+    bob: &WebClient<'_>,
+    kid: &WebClient<'_>,
+    fx: &PreviewFixtures,
+    alice_blob_file_id: &str,
+    blob_size: u64,
+) -> Result<()> {
+    let sandbox_csp = "default-src 'none'; sandbox; frame-ancestors 'none'";
+
+    // 5. GET /api/content/files/{id} - blob download
+    let blob_dl = alice
+        .get_status(
+            &format!("/api/content/files/{alice_blob_file_id}"),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(
+        header_str(&blob_dl, &header::CONTENT_TYPE)?,
+        "application/pdf"
+    );
+    assert!(
+        header_str(&blob_dl, &header::CONTENT_DISPOSITION)?.starts_with("attachment; "),
+        "content file download must force Content-Disposition: attachment"
+    );
+    assert_eq!(
+        header_str(&blob_dl, &header::X_CONTENT_TYPE_OPTIONS)?,
+        "nosniff"
+    );
+    assert_eq!(
+        header_str(&blob_dl, &header::CONTENT_SECURITY_POLICY)?,
+        sandbox_csp
+    );
+    assert_eq!(
+        header_str(&blob_dl, &header::CACHE_CONTROL)?,
+        "private, no-cache"
+    );
+    assert_eq!(header_str(&blob_dl, &header::VARY)?, "Cookie");
+    let blob_etag = header_str(&blob_dl, &header::ETAG)?.to_string();
+    assert!(
+        blob_etag.starts_with("\"sha256:") && blob_etag.ends_with("-dl\""),
+        "unexpected blob ETag: {blob_etag}"
+    );
+    assert_eq!(
+        header_str(&blob_dl, &header::REFERRER_POLICY)?,
+        "no-referrer"
+    );
+    assert_eq!(header_str(&blob_dl, &header::X_FRAME_OPTIONS)?, "DENY");
+    assert_eq!(
+        blob_dl
+            .headers()
+            .get("cross-origin-resource-policy")
+            .context("missing Cross-Origin-Resource-Policy on blob_dl")?,
+        "same-origin"
+    );
+    assert_eq!(header_str(&blob_dl, &header::ACCEPT_RANGES)?, "bytes");
+    let blob_bytes = blob_dl.bytes().await?;
+    assert_eq!(blob_bytes.len() as u64, blob_size);
+    assert!(blob_bytes.starts_with(b"%PDF-"));
+
+    // Byte range download on blob file
+    let range_dl = env
+        .http
+        .get(env.url(&format!("/api/content/files/{alice_blob_file_id}")))
+        .header(header::COOKIE, &alice.cookie)
+        .header(header::RANGE, "bytes=0-4")
+        .send()
+        .await?;
+    assert_eq!(range_dl.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        header_str(&range_dl, &header::CONTENT_RANGE)?,
+        format!("bytes 0-4/{blob_size}")
+    );
+    assert_eq!(range_dl.bytes().await?.as_ref(), b"%PDF-");
+
+    // Legacy inline BYTEA download (omits Accept-Ranges)
+    let inline_dl = alice
+        .get_status(
+            &format!("/api/content/files/{}", fx.inline_file_id),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(
+        header_str(&inline_dl, &header::CONTENT_TYPE)?,
+        "application/pdf"
+    );
+    assert!(header_str(&inline_dl, &header::CONTENT_DISPOSITION)?.starts_with("attachment; "));
+    assert_eq!(
+        header_str(&inline_dl, &header::CONTENT_SECURITY_POLICY)?,
+        sandbox_csp
+    );
+    assert!(
+        inline_dl.headers().get(header::ACCEPT_RANGES).is_none(),
+        "legacy inline BYTEA downloads must omit Accept-Ranges"
+    );
+    assert_eq!(inline_dl.bytes().await?.as_ref(), fx.inline_pdf_bytes);
+
+    // Uniform 404: external Paperless ref, Bob on Alice's file, non-vault kid on family file
+    let ext_dl_body: Value = alice
+        .get_status(
+            &format!("/api/content/files/{}", fx.paperless_file_id),
+            StatusCode::NOT_FOUND,
+        )
+        .await?
+        .json()
+        .await?;
+    assert_eq!(
+        bob.get_status(
+            &format!("/api/content/files/{alice_blob_file_id}"),
+            StatusCode::NOT_FOUND,
+        )
+        .await?
+        .json::<Value>()
+        .await?,
+        ext_dl_body
+    );
+    assert_eq!(
+        kid.get_status(
+            &format!("/api/content/files/{alice_blob_file_id}"),
+            StatusCode::NOT_FOUND,
+        )
+        .await?
+        .json::<Value>()
+        .await?,
+        ext_dl_body
+    );
+
+    // 5b. Inline attachment previews (?inline=1 magic-byte defense-in-depth + /text preview)
+    for pdf_id in [
+        alice_blob_file_id.to_string(),
+        fx.inline_file_id.to_string(),
+    ] {
+        let pdf_inline = alice
+            .get_status(
+                &format!("/api/content/files/{pdf_id}?inline=1"),
+                StatusCode::OK,
+            )
+            .await?;
+        assert_eq!(
+            header_str(&pdf_inline, &header::CONTENT_TYPE)?,
+            "application/pdf"
+        );
+        assert!(
+            header_str(&pdf_inline, &header::CONTENT_DISPOSITION)?.starts_with("inline; "),
+            "verified PDF ?inline=1 must serve inline"
+        );
+        assert_eq!(
+            header_str(&pdf_inline, &header::CONTENT_SECURITY_POLICY)?,
+            "default-src 'none'; script-src 'none'; object-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+        );
+        assert_eq!(
+            header_str(&pdf_inline, &header::X_FRAME_OPTIONS)?,
+            "SAMEORIGIN"
+        );
+        assert_eq!(
+            pdf_inline
+                .headers()
+                .get("cross-origin-resource-policy")
+                .context("missing Cross-Origin-Resource-Policy on pdf_inline")?,
+            "same-origin"
+        );
+    }
+
+    // Seed spoofed HTML-as-PDF, valid PNG, oversized text (>64 KiB), and binary-NUL text file
+    let png_bytes: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01";
+    let big_text_bytes: Vec<u8> = b"Line of preview text.\n".repeat(3_200);
+    let mut seeded = Vec::with_capacity(4);
+    {
+        let mut tx = env.begin_vault_tx(env.alice_id).await?;
+        for (fname, desc, mime, data) in [
+            (
+                "spoof.pdf",
+                "HTML disguised as PDF",
+                "application/pdf",
+                b"<!DOCTYPE html><html><script>alert(1)</script></html>".as_slice(),
+            ),
+            ("photo.png", "Valid PNG scan", "image/png", png_bytes),
+            (
+                "notes.txt",
+                "Oversized text log",
+                "text/plain",
+                big_text_bytes.as_slice(),
+            ),
+            (
+                "binary.txt",
+                "Binary NUL guard",
+                "text/plain",
+                b"hello\x00world".as_slice(),
+            ),
+        ] {
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
+                 VALUES ($1, $2, $3, $4, $5) RETURNING id",
+            )
+            .bind(fx.fam_item_id)
+            .bind(fname)
+            .bind(desc)
+            .bind(mime)
+            .bind(data)
+            .fetch_one(&mut *tx)
+            .await?;
+            seeded.push(id);
+        }
+        tx.commit().await?;
+    }
+    let (spoof_html_pdf_id, valid_png_id, big_text_id, nul_text_id) =
+        (seeded[0], seeded[1], seeded[2], seeded[3]);
+
+    // HTML disguised as application/pdf with ?inline=1 MUST fail closed
+    let spoof_resp = alice
+        .get_status(
+            &format!("/api/content/files/{spoof_html_pdf_id}?inline=1"),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(
+        header_str(&spoof_resp, &header::CONTENT_TYPE)?,
+        "application/octet-stream"
+    );
+    assert!(
+        header_str(&spoof_resp, &header::CONTENT_DISPOSITION)?.starts_with("attachment; "),
+        "spoofed HTML-as-PDF MUST fail closed to attachment"
+    );
+    assert_eq!(
+        header_str(&spoof_resp, &header::CONTENT_SECURITY_POLICY)?,
+        sandbox_csp
+    );
+    assert_eq!(header_str(&spoof_resp, &header::X_FRAME_OPTIONS)?, "DENY");
+    assert_eq!(
+        spoof_resp
+            .headers()
+            .get("cross-origin-resource-policy")
+            .context("missing Cross-Origin-Resource-Policy on spoof_resp")?,
+        "same-origin"
+    );
+
+    // Valid PNG ?inline=1 -> inline + image/png + sandbox CSP + DENY
+    let png_resp = alice
+        .get_status(
+            &format!("/api/content/files/{valid_png_id}?inline=1"),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(header_str(&png_resp, &header::CONTENT_TYPE)?, "image/png");
+    assert!(header_str(&png_resp, &header::CONTENT_DISPOSITION)?.starts_with("inline; "));
+    assert_eq!(
+        header_str(&png_resp, &header::CONTENT_SECURITY_POLICY)?,
+        sandbox_csp
+    );
+    assert_eq!(header_str(&png_resp, &header::X_FRAME_OPTIONS)?, "DENY");
+
+    // GET /api/content/files/{id}/text: 64 KiB cap + NUL binary guard + 415 on PDF + 404 for kid
+    let big_txt = alice
+        .get_json(&format!("/api/content/files/{big_text_id}/text"))
+        .await?;
+    assert_eq!(big_txt["id"], big_text_id.to_string());
+    assert_eq!(big_txt["filename"], "notes.txt");
+    assert_eq!(big_txt["mime_type"], "text/plain");
+    assert_eq!(big_txt["truncated"], true);
+    assert_eq!(big_txt["total_bytes"], big_text_bytes.len() as u64);
+    assert_eq!(json_str(&big_txt, "text")?.len(), 65_536);
+
+    alice
+        .get_status(
+            &format!("/api/content/files/{nul_text_id}/text"),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        )
+        .await?;
+    alice
+        .get_status(
+            &format!("/api/content/files/{}/text", fx.inline_file_id),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        )
+        .await?;
+    kid.get_status(
+        &format!("/api/content/files/{alice_blob_file_id}/text"),
+        StatusCode::NOT_FOUND,
+    )
+    .await?;
+
+    Ok(())
+}
+
+async fn verify_preview_facets_versions_and_relations(
+    env: &E2eEnv,
+    alice: &WebClient<'_>,
+    bob: &WebClient<'_>,
+    alice_jwt: &str,
+    fx: &PreviewFixtures,
+    alice_private_email_id: &str,
+) -> Result<(Uuid, Uuid)> {
+    // 5c. Hierarchy: multi-tag facets, related_tags, origin=email|note, source_prefix
+    let facet_resp = alice
+        .get_json("/api/content/items?tags=preview-test")
+        .await?;
+    let related_tags = json_arr(&facet_resp, "related_tags")?;
+    assert!(
+        related_tags
+            .iter()
+            .any(|t| t["tag"] == "passport-renewal" && t["item_count"] == 1),
+        "expected co-occurring passport-renewal tag in related_tags: {related_tags:?}"
+    );
+    assert!(
+        !related_tags.iter().any(|t| t["tag"] == "preview-test"),
+        "selected tag must be excluded from related_tags"
+    );
+
+    let origin_email = alice.get_json("/api/content/items?origin=email").await?;
+    let email_items = json_arr(&origin_email, "items")?;
+    assert!(!email_items.is_empty());
+    assert!(
+        email_items.iter().all(|i| {
+            i["external_key"]
+                .as_str()
+                .is_some_and(|k| k.starts_with("email:"))
+        }),
+        "origin=email must return only email:* items"
+    );
+
+    alice
+        .get_status("/api/content/items?origin=invalid", StatusCode::BAD_REQUEST)
+        .await?;
+    alice
+        .get_status(
+            "/api/content/items?source_prefix=not-hex",
+            StatusCode::BAD_REQUEST,
+        )
+        .await?;
+
+    // 5d. Versioning (/versions + /versions/{ver}) with `from_version` pre-share redaction
+    let pre_share_secret_draft = "PRIVATE_PRE_SHARE_V1_DRAFT_DO_NOT_LEAK";
+    let ver_saved = env
+        .tool_ok(
+            alice_jwt,
+            "save_item",
+            json!({
+                "space": env.alice_space,
+                "title": "Shared Roadmap Draft",
+                "body": format!("Version 1 private draft: {pre_share_secret_draft}"),
+                "tags": ["roadmap", "rel-test"],
+                "external_key": "shared-roadmap-key",
+                "reason": "Initial private draft"
+            }),
+        )
+        .await?;
+    let ver_item_id = json_uuid(&ver_saved, "id")?;
+
+    env.tool_ok(
+        alice_jwt,
+        "save_item",
+        json!({
+            "id": ver_item_id.to_string(),
+            "expected_version": 1,
+            "title": "Shared Roadmap v2",
+            "body": "Version 2 cleaned up for sharing with Bob.",
+            "tags": ["roadmap", "rel-test"],
+            "reason": "Cleaned for sharing"
+        }),
+    )
+    .await?;
+
+    {
+        let mut tx = env.begin_vault_tx(env.alice_id).await?;
+        sqlx::query(
+            "INSERT INTO context.item_members (item_id, user_id, role, from_version)
+             VALUES ($1, $2, 'read', 2)",
+        )
+        .bind(ver_item_id)
+        .bind(env.bob_id.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO context.item_circles (item_id, circle, access, from_version)
+             VALUES ($1, 'family', 'read', 2)",
+        )
+        .bind(ver_item_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
+
+    // Circle-aware space filter
+    let fam_circle_items = bob
+        .get_json("/api/content/items?space=family&tags=roadmap,rel-test")
+        .await?;
+    assert!(
+        json_arr(&fam_circle_items, "items")?
+            .iter()
+            .any(|i| i["id"] == ver_item_id.to_string()),
+        "circle-linked item must appear under ?space=family for circle members"
+    );
+
+    // Edit to v3 (referencing fam_item_id in body)
+    env.tool_ok(
+        alice_jwt,
+        "save_item",
+        json!({
+            "id": ver_item_id.to_string(),
+            "expected_version": 2,
+            "title": "Shared Roadmap v3",
+            "body": format!("Version 3 post-share revision. See related dossier {}.", fx.fam_item_id),
+            "tags": ["roadmap", "rel-test"],
+            "reason": "Post-share update"
+        }),
+    )
+    .await?;
+
+    let alice_vers_txt = alice
+        .get_status(
+            &format!("/api/content/items/{ver_item_id}/versions"),
+            StatusCode::OK,
+        )
+        .await?
+        .text()
+        .await?;
+    assert!(!alice_vers_txt.contains("changed_from"));
+    let alice_vers: Value = serde_json::from_str(&alice_vers_txt)?;
+    assert_eq!(alice_vers["current_version"], 3);
+    assert_eq!(alice_vers["hidden_earlier_versions"], false);
+    assert_eq!(json_arr(&alice_vers, "versions")?.len(), 3);
+    assert!(alice_vers["versions"][0].get("body").is_none());
+    assert!(
+        alice_vers["versions"][0]["body_chars"]
+            .as_i64()
+            .context("body_chars")?
+            > 0
+    );
+
+    // Bob (shared at v2) gets hidden_earlier_versions=true and uniform 404 on v1
+    let bob_vers_txt = bob
+        .get_status(
+            &format!("/api/content/items/{ver_item_id}/versions"),
+            StatusCode::OK,
+        )
+        .await?
+        .text()
+        .await?;
+    assert!(
+        !bob_vers_txt.contains(pre_share_secret_draft),
+        "pre-share draft text MUST NEVER leak to Bob"
+    );
+    let bob_vers: Value = serde_json::from_str(&bob_vers_txt)?;
+    assert_eq!(bob_vers["current_version"], 3);
+    assert_eq!(bob_vers["hidden_earlier_versions"], true);
+    assert!(
+        !json_arr(&bob_vers, "versions")?
+            .iter()
+            .any(|v| v["version"] == 1),
+        "v1 must be hidden from Bob by from_version=2"
+    );
+
+    let bob_v1_body: Value = bob
+        .get_status(
+            &format!("/api/content/items/{ver_item_id}/versions/1"),
+            StatusCode::NOT_FOUND,
+        )
+        .await?
+        .json()
+        .await?;
+    let bob_missing_ver_body: Value = bob
+        .get_status(
+            &format!("/api/content/items/{}/versions/1", Uuid::now_v7()),
+            StatusCode::NOT_FOUND,
+        )
+        .await?
+        .json()
+        .await?;
+    assert_eq!(
+        bob_v1_body, bob_missing_ver_body,
+        "hidden pre-share version 404 must be uniform with missing item 404"
+    );
+
+    let bob_v3_txt = bob
+        .get_status(
+            &format!(
+                "/api/content/items/{ver_item_id}/versions/3?body_offset=0&max_body_chars=1000"
+            ),
+            StatusCode::OK,
+        )
+        .await?
+        .text()
+        .await?;
+    assert!(!bob_v3_txt.contains("changed_from"));
+    let bob_v3: Value = serde_json::from_str(&bob_v3_txt)?;
+    assert_eq!(bob_v3["version"], 3);
+    assert!(json_str(&bob_v3, "body")?.contains("Version 3 post-share revision"));
+
+    // 5e. Relations (/relations)
+    let pred_saved = env
+        .tool_ok(
+            alice_jwt,
+            "save_item",
+            json!({
+                "space": "family",
+                "title": "Old Roadmap Predecessor",
+                "body": "Superseded roadmap doc.",
+                "tags": ["roadmap"],
+                "external_key": "shared-roadmap-key",
+                "reason": "Seed predecessor"
+            }),
+        )
+        .await?;
+    let pred_item_id = json_uuid(&pred_saved, "id")?;
+    env.tool_ok(
+        alice_jwt,
+        "manage_item",
+        json!({
+            "action": "archive",
+            "id": pred_item_id.to_string(),
+            "expected_version": 1,
+            "reason": "Archive predecessor"
+        }),
+    )
+    .await?;
+
+    let incoming_saved = env
+        .tool_ok(
+            alice_jwt,
+            "save_item",
+            json!({
+                "space": "family",
+                "title": "Meeting Notes Mentioning Roadmap",
+                "body": format!("Follow up on roadmap {ver_item_id} next Tuesday."),
+                "tags": ["notes"],
+                "reason": "Seed incoming reference"
+            }),
+        )
+        .await?;
+    let incoming_item_id = json_uuid(&incoming_saved, "id")?;
+
+    let shared_tag_saved = env
+        .tool_ok(
+            alice_jwt,
+            "save_item",
+            json!({
+                "space": "family",
+                "title": "Related Roadmap Checklist",
+                "body": "Independent checklist sharing tags.",
+                "tags": ["roadmap", "rel-test"],
+                "reason": "Seed shared tag item"
+            }),
+        )
+        .await?;
+    let shared_tag_item_id = json_uuid(&shared_tag_saved, "id")?;
+
+    for (from_id, to_id, relation, note) in [
+        (
+            ver_item_id.to_string(),
+            pred_item_id.to_string(),
+            "supersedes",
+            Some("Replaced v1 roadmap"),
+        ),
+        (
+            ver_item_id.to_string(),
+            fx.fam_item_id.to_string(),
+            "part_of",
+            Some("Family passport roadmap track"),
+        ),
+        (
+            incoming_item_id.to_string(),
+            ver_item_id.to_string(),
+            "evidence_for",
+            Some("Meeting notes exhibit"),
+        ),
+        (
+            shared_tag_item_id.to_string(),
+            ver_item_id.to_string(),
+            "related_to",
+            None,
+        ),
+        (
+            fx.fam_item_id.to_string(),
+            alice_private_email_id.to_string(),
+            "evidence_for",
+            Some("PRIVATE-ONLY-ALICE-LINK-NOTE"),
+        ),
+        (
+            alice_private_email_id.to_string(),
+            fx.fam_item_id.to_string(),
+            "part_of",
+            Some("PRIVATE-INCOMING-ALICE-NOTE"),
+        ),
+    ] {
+        let mut args = json!({
+            "action": "link",
+            "from_id": from_id,
+            "to_id": to_id,
+            "relation": relation,
+            "reason": "Seed explicit item_links for /relations E2E"
+        });
+        if let Some(n) = note {
+            args["note"] = json!(n);
+        }
+        env.tool_ok(alice_jwt, "manage_item_links", args).await?;
+    }
+
+    let rel_txt = bob
+        .get_status(
+            &format!("/api/content/items/{ver_item_id}/relations"),
+            StatusCode::OK,
+        )
+        .await?
+        .text()
+        .await?;
+    assert!(
+        !rel_txt.contains("from_secret_version"),
+        "/relations MUST NEVER expose from_secret_version"
+    );
+    let rel: Value = serde_json::from_str(&rel_txt)?;
+    assert_eq!(rel["item_id"], ver_item_id.to_string());
+    assert!(
+        json_arr(&rel["access"], "members")?
+            .iter()
+            .any(|m| m["member"] == env.bob_role && m["role"] == "read" && m["from_version"] == 2)
+    );
+    assert!(
+        json_arr(&rel["access"], "circles")?
+            .iter()
+            .any(|c| c["circle"] == "family" && c["access"] == "read" && c["from_version"] == 2)
+    );
+
+    let links = json_arr(&rel, "links")?;
+    assert_eq!(
+        links.len(),
+        4,
+        "expected 2 outgoing + 2 incoming explicit links on ver_item_id: {links:?}"
+    );
+    let supersedes_link = links
+        .iter()
+        .find(|l| {
+            l["direction"] == "outgoing"
+                && l["relation"] == "supersedes"
+                && l["item"]["id"] == pred_item_id.to_string()
+        })
+        .context("expected outgoing supersedes link to archived pred_item_id")?;
+    assert_eq!(supersedes_link["note"], "Replaced v1 roadmap");
+    assert_eq!(supersedes_link["created_by"], env.alice_role);
+    assert!(
+        supersedes_link["created_at"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert_eq!(supersedes_link["item"]["space"], "family");
+    assert_eq!(supersedes_link["item"]["title"], "Old Roadmap Predecessor");
+    assert_eq!(
+        supersedes_link["item"]["external_key"],
+        "shared-roadmap-key"
+    );
+    assert!(
+        supersedes_link["item"]["version"]
+            .as_i64()
+            .context("supersedes version")?
+            >= 1
+    );
+    assert!(
+        supersedes_link["item"]["updated_at"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        supersedes_link["item"]["archived_at"].is_string(),
+        "archived target must expose non-null archived_at"
+    );
+
+    let part_of_link = links
+        .iter()
+        .find(|l| {
+            l["direction"] == "outgoing"
+                && l["relation"] == "part_of"
+                && l["item"]["id"] == fx.fam_item_id.to_string()
+        })
+        .context("expected outgoing part_of link to fam_item_id")?;
+    assert_eq!(part_of_link["note"], "Family passport roadmap track");
+    assert_eq!(part_of_link["created_by"], env.alice_role);
+    assert_eq!(part_of_link["item"]["space"], "family");
+    assert!(part_of_link["item"]["archived_at"].is_null());
+
+    let evidence_link = links
+        .iter()
+        .find(|l| {
+            l["direction"] == "incoming"
+                && l["relation"] == "evidence_for"
+                && l["item"]["id"] == incoming_item_id.to_string()
+        })
+        .context("expected incoming evidence_for link from incoming_item_id")?;
+    assert_eq!(evidence_link["note"], "Meeting notes exhibit");
+    assert_eq!(evidence_link["created_by"], env.alice_role);
+    assert_eq!(
+        evidence_link["item"]["title"],
+        "Meeting Notes Mentioning Roadmap"
+    );
+    assert!(evidence_link["item"]["archived_at"].is_null());
+
+    let empty_note_link = links
+        .iter()
+        .find(|l| {
+            l["direction"] == "incoming"
+                && l["relation"] == "related_to"
+                && l["item"]["id"] == shared_tag_item_id.to_string()
+        })
+        .context("expected incoming related_to link from shared_tag_item_id")?;
+    assert_eq!(
+        empty_note_link["note"], "",
+        "omitted note must serialize as empty string matching NOT NULL DEFAULT ''"
+    );
+
+    // Two-sided privacy-safe RLS on `context.item_links`
+    let alice_fam_rel = alice
+        .get_json(&format!("/api/content/items/{}/relations", fx.fam_item_id))
+        .await?;
+    let alice_fam_links = json_arr(&alice_fam_rel, "links")?;
+    assert!(
+        alice_fam_links.iter().any(|l| {
+            l["direction"] == "outgoing"
+                && l["relation"] == "evidence_for"
+                && l["note"] == "PRIVATE-ONLY-ALICE-LINK-NOTE"
+                && l["item"]["id"] == alice_private_email_id
+                && l["item"]["space"] == env.alice_space
+        }),
+        "Alice must see outgoing link from family item to her private item: {alice_fam_links:?}"
+    );
+    assert!(
+        alice_fam_links.iter().any(|l| {
+            l["direction"] == "incoming"
+                && l["relation"] == "part_of"
+                && l["note"] == "PRIVATE-INCOMING-ALICE-NOTE"
+                && l["item"]["id"] == alice_private_email_id
+                && l["item"]["space"] == env.alice_space
+        }),
+        "Alice must see incoming link from her private item to family item: {alice_fam_links:?}"
+    );
+
+    let bob_fam_rel_txt = bob
+        .get_status(
+            &format!("/api/content/items/{}/relations", fx.fam_item_id),
+            StatusCode::OK,
+        )
+        .await?
+        .text()
+        .await?;
+    assert!(
+        !bob_fam_rel_txt.contains(alice_private_email_id),
+        "Bob MUST NOT see Alice's private item ID in /relations"
+    );
+    assert!(
+        !bob_fam_rel_txt.contains("PRIVATE-ONLY-ALICE-LINK-NOTE")
+            && !bob_fam_rel_txt.contains("PRIVATE-INCOMING-ALICE-NOTE"),
+        "Bob MUST NOT see link notes pointing to/from Alice's private item"
+    );
+    let bob_fam_rel: Value = serde_json::from_str(&bob_fam_rel_txt)?;
+    let bob_fam_links = json_arr(&bob_fam_rel, "links")?;
+    assert_eq!(
+        bob_fam_links.len(),
+        1,
+        "Bob should only see the shared incoming part_of link on fam_item_id: {bob_fam_links:?}"
+    );
+    assert_eq!(bob_fam_links[0]["direction"], "incoming");
+    assert_eq!(bob_fam_links[0]["relation"], "part_of");
+    assert_eq!(bob_fam_links[0]["item"]["id"], ver_item_id.to_string());
+
+    let related = json_arr(&rel, "related")?;
+    assert!(
+        related
+            .iter()
+            .any(|r| r["id"] == pred_item_id.to_string() && r["relation_kind"] == "predecessor"),
+        "expected archived predecessor in related: {related:?}"
+    );
+    assert!(
+        related.iter().any(|r| {
+            r["id"] == fx.fam_item_id.to_string()
+                && r["relation_kind"] == "reference"
+                && r["direction"] == "outgoing"
+        }),
+        "expected outgoing UUID reference in related: {related:?}"
+    );
+    assert!(
+        related.iter().any(|r| {
+            r["id"] == incoming_item_id.to_string()
+                && r["relation_kind"] == "reference"
+                && r["direction"] == "incoming"
+        }),
+        "expected incoming UUID reference in related: {related:?}"
+    );
+    let shared_hit = related
+        .iter()
+        .find(|r| r["id"] == shared_tag_item_id.to_string() && r["relation_kind"] == "shared_tags")
+        .context("expected shared_tags relation")?;
+    let overlap: Vec<&str> = json_arr(shared_hit, "shared_tags")?
+        .iter()
+        .map(|v| v.as_str().context("non-string in shared_tags"))
+        .collect::<Result<_>>()?;
+    assert_eq!(overlap, vec!["rel-test", "roadmap"]);
+
+    let bob_ov_after = bob.get_json("/api/content/overview").await?;
+    assert!(
+        json_arr(&bob_ov_after, "spaces")?
+            .iter()
+            .any(|s| s["space"] == env.alice_space),
+        "overview.spaces must include extra space from directly shared active item"
+    );
+
+    Ok((ver_item_id, shared_tag_item_id))
+}
+
+async fn verify_preview_sorting(
+    alice: &WebClient<'_>,
+    fam_item_id: Uuid,
+    ver_item_id: Uuid,
+    shared_tag_item_id: Uuid,
+) -> Result<()> {
+    let sort_title = alice.get_json("/api/content/items?sort=title").await?;
+    assert_eq!(sort_title["mode"], "browse");
+    assert_eq!(sort_title["sort"], "title");
+    let title_items = json_arr(&sort_title, "items")?;
+    assert!(title_items.len() >= 3);
+    let titles_lower: Vec<String> = title_items
+        .iter()
+        .map(|i| Ok(json_str(i, "title")?.to_lowercase()))
+        .collect::<Result<_>>()?;
+    let mut expected_titles = titles_lower.clone();
+    expected_titles.sort();
+    assert_eq!(
+        titles_lower, expected_titles,
+        "?sort=title must order items by lower(title) ASC"
+    );
+
+    let sort_version = alice.get_json("/api/content/items?sort=version").await?;
+    assert_eq!(sort_version["mode"], "browse");
+    assert_eq!(sort_version["sort"], "version");
+    let version_items = json_arr(&sort_version, "items")?;
+    assert!(version_items.len() >= 3);
+    assert!(version_items[0]["version"].as_i64().context("v0")? >= 3);
+    for pair in version_items.windows(2) {
+        assert!(
+            pair[0]["version"].as_i64().context("pair[0]")?
+                >= pair[1]["version"].as_i64().context("pair[1]")?,
+            "?sort=version must return versions in non-increasing order"
+        );
+    }
+
+    let sort_version_scoped = alice
+        .get_json("/api/content/items?tags=rel-test&sort=version")
+        .await?;
+    assert_eq!(sort_version_scoped["sort"], "version");
+    let scoped_ver_items = json_arr(&sort_version_scoped, "items")?;
+    assert_eq!(scoped_ver_items.len(), 2);
+    assert_eq!(scoped_ver_items[0]["id"], ver_item_id.to_string());
+    assert_eq!(scoped_ver_items[0]["version"], 3);
+    assert_eq!(scoped_ver_items[1]["id"], shared_tag_item_id.to_string());
+    assert_eq!(scoped_ver_items[1]["version"], 1);
+
+    let sort_expiring = alice.get_json("/api/content/items?sort=expiring").await?;
+    assert_eq!(sort_expiring["mode"], "browse");
+    assert_eq!(sort_expiring["sort"], "expiring");
+    let expiring_items = json_arr(&sort_expiring, "items")?;
+    assert!(expiring_items.len() >= 3);
+    assert!(
+        expiring_items
+            .iter()
+            .take_while(|i| !i["ends_on"].is_null())
+            .any(|i| i["id"] == fam_item_id.to_string()),
+        "?sort=expiring must place fam_item_id among non-null ends_on items before NULLs"
+    );
+    let mut prev_ends: Option<&str> = None;
+    let mut seen_null_ends = false;
+    for item in expiring_items {
+        if let Some(ends) = item["ends_on"].as_str() {
+            assert!(
+                !seen_null_ends,
+                "?sort=expiring must order ends_on NULLS LAST"
+            );
+            if let Some(prev) = prev_ends {
+                assert!(
+                    prev <= ends,
+                    "?sort=expiring must order non-null ends_on ascending ({prev} <= {ends})"
+                );
+            }
+            prev_ends = Some(ends);
+        } else {
+            seen_null_ends = true;
+        }
+    }
+    assert!(
+        seen_null_ends,
+        "expected at least one NULL ends_on item to exercise NULLS LAST"
+    );
+
+    let sort_created = alice.get_json("/api/content/items?sort=created").await?;
+    assert_eq!(sort_created["sort"], "created");
+    assert!(!json_arr(&sort_created, "items")?.is_empty());
+
+    let sort_relevance_browse = alice.get_json("/api/content/items?sort=relevance").await?;
+    assert_eq!(sort_relevance_browse["mode"], "browse");
+    assert_eq!(sort_relevance_browse["sort"], "updated");
+
+    let sort_search_title = alice
+        .get_json("/api/content/items?q=roadmap&sort=title")
+        .await?;
+    assert_eq!(sort_search_title["mode"], "search");
+    assert_eq!(sort_search_title["sort"], "title");
+    let search_titles: Vec<String> = json_arr(&sort_search_title, "items")?
+        .iter()
+        .map(|i| Ok(json_str(i, "title")?.to_lowercase()))
+        .collect::<Result<_>>()?;
+    let mut expected_search_titles = search_titles.clone();
+    expected_search_titles.sort();
+    assert_eq!(search_titles, expected_search_titles);
+
+    let sort_expiring_mode_title = alice
+        .get_json("/api/content/items?expiring_days=45&sort=title")
+        .await?;
+    assert_eq!(sort_expiring_mode_title["mode"], "expiring");
+    assert_eq!(sort_expiring_mode_title["sort"], "title");
+
+    let bad_sort_body: Value = alice
+        .get_status(
+            "/api/content/items?sort=drop_table",
+            StatusCode::BAD_REQUEST,
+        )
+        .await?
+        .json()
+        .await?;
+    assert_eq!(bad_sort_body["error"]["message"], "Invalid sort parameter.");
+
+    Ok(())
+}
+
+async fn verify_preview_disabled_sources_and_triage_check(
+    env: &E2eEnv,
+    alice_cookie: &str,
+) -> Result<()> {
+    let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
+    let caps: Arc<dyn CapabilityStore> =
+        Arc::new(InMemoryCapabilityStore::from_config(&env.config.files));
+    let files = Arc::new(FilesState::new(
+        env.config.clone(),
+        env.pools.clone(),
+        caps.clone(),
+        blobs.clone(),
+    ));
+    let disabled_app = build_app(ServerComponents {
+        config: env.config.clone(),
+        pools: env.pools.clone(),
+        oauth: env.oauth.clone(),
+        files,
+        caps,
+        blobs,
+        sources: None,
+    })?;
+
+    let oneshot_get = |uri: String, with_cookie: bool| {
+        let app = disabled_app.clone();
+        let cookie = alice_cookie.to_string();
+        async move {
+            let mut b = axum::http::Request::builder().uri(uri);
+            if with_cookie {
+                b = b.header(header::COOKIE, cookie);
+            }
+            let req = b.body(Body::empty())?;
+            Ok::<_, anyhow::Error>(app.oneshot(req).await?)
+        }
+    };
+
+    assert_eq!(
+        oneshot_get("/".to_string(), false).await?.status(),
+        StatusCode::OK
+    );
+
+    let me_resp = oneshot_get("/api/me".to_string(), true).await?;
+    assert_eq!(me_resp.status(), StatusCode::OK);
+    let me_json: Value = serde_json::from_slice(&to_bytes(me_resp.into_body(), 16384).await?)?;
+    assert_eq!(me_json["authenticated"], true);
+    assert_eq!(me_json["sources_enabled"], false);
+    assert!(me_json["defaults"].is_null());
+    assert_eq!(json_arr(&me_json, "sources")?.len(), 0);
+
+    let auth_resp = oneshot_get("/api/auth".to_string(), true).await?;
+    assert_eq!(auth_resp.status(), StatusCode::OK);
+    let auth_json: Value = serde_json::from_slice(&to_bytes(auth_resp.into_body(), 16384).await?)?;
+    assert_eq!(auth_json["external_as_issuer"], env.rauthy.issuer_url());
+    assert!(!json_arr(&auth_json, "sessions")?.is_empty());
+    assert!(!json_arr(&auth_json, "identities")?.is_empty());
+
+    let ov_resp = oneshot_get("/api/content/overview".to_string(), true).await?;
+    assert_eq!(ov_resp.status(), StatusCode::OK);
+    let ov_json: Value = serde_json::from_slice(&to_bytes(ov_resp.into_body(), 16384).await?)?;
+    assert!(ov_json["total_items"].as_i64().context("ov total_items")? >= 2);
+
+    let dummy_source_id = Uuid::now_v7();
+    let mut disabled_post_paths = vec!["/api/sources".to_string(), "/api/sources/feed".to_string()];
+    for sub in ["search", "preview", "import", "dismiss", "undismiss"] {
+        disabled_post_paths.push(format!("/api/sources/{dummy_source_id}/emails/{sub}"));
+    }
+    for sub in ["preview", "import", "dismiss", "undismiss"] {
+        disabled_post_paths.push(format!("/api/sources/{dummy_source_id}/paperless/{sub}"));
+    }
+    for uri in disabled_post_paths {
+        let resp = disabled_app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri(&uri)
+                    .header(header::COOKIE, alice_cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))?,
+            )
+            .await?;
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "disabled sources must return 404 for {uri}"
+        );
+    }
+
+    // Verify Paperless triage CHECK constraint (MIGRATION_11)
+    let pl_source_id = Uuid::now_v7();
+    let other_source_id = Uuid::now_v7();
+    let valid_pl_key = format!("paperless:{}:418", pl_source_id.simple());
+    let cross_pl_key = format!("paperless:{}:418", other_source_id.simple());
+    let bad_pl_key = format!("paperless:{}:notanumber", pl_source_id.simple());
+    sqlx::query(
+        "INSERT INTO ingest.sources (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce, key_version)
+         VALUES ($1, $2, $3, 'E2E Paperless Triage Check', 'paperless', '{\"base_url\":\"https://paperless.example.com\"}'::jsonb, $4, $5, 2)",
+    )
+    .bind(pl_source_id)
+    .bind(env.alice_id.as_uuid())
+    .bind(env.alice_id.to_string())
+    .bind(b"cipher".as_slice())
+    .bind([1u8; 12].as_slice())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(env.alice_id.as_uuid())
+    .bind(pl_source_id)
+    .bind(&valid_pl_key)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    for (key, label) in [
+        (&cross_pl_key, "cross-source paperless key"),
+        (&bad_pl_key, "malformed paperless key"),
+    ] {
+        assert!(
+            sqlx::query(
+                "INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(env.alice_id.as_uuid())
+            .bind(pl_source_id)
+            .bind(key)
+            .execute(&env.ephemeral_admin_pool)
+            .await
+            .is_err(),
+            "{label} must be rejected by chk_ingest_triage_external_key"
+        );
+    }
+    sqlx::query("DELETE FROM ingest.sources WHERE id = $1")
+        .bind(pl_source_id)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+
+    Ok(())
+}

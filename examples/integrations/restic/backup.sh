@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Fail-closed nightly backup for lifecontext (PostgreSQL 18 + all configured local blob stores
+# Fail-closed nightly backup for myctx (PostgreSQL 18 + all configured local blob stores
 # and optional encrypted S3 store staging).
 #
 # See docs/operations.md#back-up-the-instance for ordering and recovery.
 #
 # IMPORTANT:
-#   - NEVER run this script concurrently with `lifecontext gc-blobs`, `lifecontext keys ...`
+#   - NEVER run this script concurrently with `myctx gc-blobs`, `myctx keys ...`
 #     maintenance, or edits to `config.toml`. This script acquires an exclusive flock on
 #     `BACKUP_LOCK_FILE` from BEFORE `pg_dump` (T0) through `restic backup` completion (T1 >= T0).
 #     Wrap `gc-blobs`, `keys` maintenance, and config edits with the same lock file, e.g.:
-#       flock -n "${BACKUP_LOCK_FILE}" lifecontext gc-blobs --all-stores
-#       flock -n "${BACKUP_LOCK_FILE}" lifecontext keys --store local_enc rewrap --all
+#       flock -n "${BACKUP_LOCK_FILE}" myctx gc-blobs --all-stores
+#       flock -n "${BACKUP_LOCK_FILE}" myctx keys --store local_enc rewrap --all
 #   - CRITICAL: NEVER store private `age` identities inside `blob_dir` or back them up in the same
 #     restic snapshot as encrypted blobs. Keep private `age` identities (including your offline
-#     break-glass recovery key) and `/etc/lifecontext/sources_key` in a separate secret store
+#     break-glass recovery key) and `/etc/myctx/sources_key` in a separate secret store
 #     outside Postgres, local blob dirs, and S3.
 #     Note: `keys/gen-<N>.age` contains only public-key-encrypted KEK envelopes and MUST be
 #     backed up alongside `blobs/` and `config.toml`.
@@ -26,12 +26,12 @@
 #                           (or RESTIC_PASSWORD / RESTIC_PASSWORD_COMMAND)
 # Optional env vars:
 #   PGDATABASE              Default: context (must match the database for the active config)
-#   BACKUP_STAGING_DIR      Default: /var/backups/lifecontext
-#   LIFECONTEXT_CONFIG      Config file honored directly by `lifecontext backup-manifest`
-#                           when `CONFIG_FILE` is unset (matches `lifecontext serve`)
+#   BACKUP_STAGING_DIR      Default: /var/backups/myctx
+#   MYCTX_CONFIG      Config file honored directly by `myctx backup-manifest`
+#                           when `CONFIG_FILE` is unset (matches `myctx serve`)
 #   CONFIG_FILE             Optional explicit `--config` override (deprecated alias: MCP_CONFIG_FILE);
-#                           when unset, `lifecontext` resolves LIFECONTEXT_CONFIG / standard search path
-#   LIFECONTEXT_BIN         Default: lifecontext
+#                           when unset, `myctx` resolves MYCTX_CONFIG / standard search path
+#   MYCTX_BIN         Default: myctx
 #   BACKUP_LOCK_FILE        Default: ${MAINT_LOCK_FILE:-${BACKUP_STAGING_DIR}/.backup-maintenance.lock}
 #                           Shared flock file coordinating against gc-blobs, keys, and config edits.
 #   LOCK_WAIT_SECS          Default: 0 (non-blocking fail-closed; set >0 to wait up to N seconds)
@@ -42,7 +42,7 @@
 # e.g. RCLONE_CONFIG_S3BLOBS_TYPE=s3, _PROVIDER=Other, _ENDPOINT=..., _REGION=...,
 # _ACCESS_KEY_ID=..., _SECRET_ACCESS_KEY=...):
 #   S3_BACKUP_REMOTE        rclone remote + bucket/prefix (e.g. s3blobs:my-bucket/prod)
-#   S3_STAGE_DIR            Default: /var/backups/lifecontext/s3-stage
+#   S3_STAGE_DIR            Default: /var/backups/myctx/s3-stage
 #   S3_MAX_DELETE           Circuit breaker for `rclone sync` (default: 100)
 
 set -euo pipefail
@@ -51,9 +51,9 @@ umask 0077
 : "${RESTIC_REPOSITORY:?RESTIC_REPOSITORY must be set}"
 
 PGDATABASE="${PGDATABASE:-context}"
-BACKUP_STAGING_DIR="${BACKUP_STAGING_DIR:-/var/backups/lifecontext}"
+BACKUP_STAGING_DIR="${BACKUP_STAGING_DIR:-/var/backups/myctx}"
 EXPLICIT_CONFIG_FILE="${CONFIG_FILE:-${MCP_CONFIG_FILE:-}}"
-LIFECONTEXT_BIN="${LIFECONTEXT_BIN:-lifecontext}"
+MYCTX_BIN="${MYCTX_BIN:-myctx}"
 BACKUP_LOCK_FILE="${BACKUP_LOCK_FILE:-${MAINT_LOCK_FILE:-${BACKUP_STAGING_DIR}/.backup-maintenance.lock}}"
 LOCK_WAIT_SECS="${LOCK_WAIT_SECS:-0}"
 ALLOW_UNLOCKED_BACKUP="${ALLOW_UNLOCKED_BACKUP:-0}"
@@ -75,8 +75,8 @@ if [[ ! "${S3_MAX_DELETE}" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
-if ! command -v "${LIFECONTEXT_BIN}" >/dev/null 2>&1; then
-  echo "ERROR: lifecontext binary not found: ${LIFECONTEXT_BIN}" >&2
+if ! command -v "${MYCTX_BIN}" >/dev/null 2>&1; then
+  echo "ERROR: myctx binary not found: ${MYCTX_BIN}" >&2
   exit 1
 fi
 
@@ -122,9 +122,9 @@ run_backup_manifest() {
   local mode_flag="$1"
   local out_file="$2"
   if [[ -n "${EXPLICIT_CONFIG_FILE}" ]]; then
-    "${LIFECONTEXT_BIN}" backup-manifest --config "${EXPLICIT_CONFIG_FILE}" "${mode_flag}" > "${out_file}"
+    "${MYCTX_BIN}" backup-manifest --config "${EXPLICIT_CONFIG_FILE}" "${mode_flag}" > "${out_file}"
   else
-    "${LIFECONTEXT_BIN}" backup-manifest "${mode_flag}" > "${out_file}"
+    "${MYCTX_BIN}" backup-manifest "${mode_flag}" > "${out_file}"
   fi
 }
 
@@ -135,7 +135,7 @@ load_and_validate_manifest() {
   : > "${EXCLUDES_FILE}"
 
   # Fail-closed validation of config.toml, local stores, pinned keys, identity containment,
-  # and restic glob-escaped exclude patterns happens inside `lifecontext backup-manifest`.
+  # and restic glob-escaped exclude patterns happens inside `myctx backup-manifest`.
   run_backup_manifest --null "${MANIFEST_FILE}"
   run_backup_manifest --restic-excludes-null "${EXCLUDES_FILE}"
 
@@ -161,7 +161,7 @@ load_and_validate_manifest() {
   done < "${MANIFEST_FILE}"
 
   if (( ${#MANIFEST_PATHS[@]} == 0 )); then
-    echo "ERROR: lifecontext backup-manifest returned an empty path list." >&2
+    echo "ERROR: myctx backup-manifest returned an empty path list." >&2
     exit 1
   fi
 
@@ -173,7 +173,7 @@ load_and_validate_manifest() {
   done < "${EXCLUDES_FILE}"
 
   if (( ${#RESTIC_EXCLUDES[@]} == 0 )); then
-    echo "ERROR: lifecontext backup-manifest --restic-excludes-null returned an empty exclude list." >&2
+    echo "ERROR: myctx backup-manifest --restic-excludes-null returned an empty exclude list." >&2
     exit 1
   fi
 }
@@ -253,7 +253,7 @@ fi
 
 restic backup "${BACKUP_PATHS[@]}" \
   "${RESTIC_EXCLUDES[@]}" \
-  --tag lifecontext \
+  --tag myctx \
   --tag automated
 
 # Release coordination lock now that T1 >= T0 snapshot capture has succeeded.
@@ -265,7 +265,7 @@ fi
 
 # 4. Retention pruning (operates only on remote restic repository)
 restic forget \
-  --tag lifecontext \
+  --tag myctx \
   --keep-daily 14 \
   --keep-weekly 8 \
   --keep-monthly 12 \

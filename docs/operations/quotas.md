@@ -14,7 +14,7 @@ Limit retained records and files or set a recurring budget for text sent to the 
 
 1. On an existing installation, [upgrade](../operations.md#upgrade) and [inspect current usage](#inspect-usage) before choosing limits.
 2. In your `config.toml`, enable the quota sections you need from the [configuration template](../../examples/config/config.toml) and adjust the example values.
-3. Restart every lifecontext process using this database with the same configuration.
+3. Restart every myctx process using this database with the same configuration.
 
 - `[quotas.server]` sets the total across the database, including shared records.
 - `[quotas.per_user]` sets an independent allowance for each account.

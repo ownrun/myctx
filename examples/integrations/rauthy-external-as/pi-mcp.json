@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "lifecontext-local": {
+    "myctx-local": {
       "url": "http://localhost:8090/mcp"
     }
   }

@@ -1,28 +1,28 @@
 # syntax=docker/dockerfile:1
-# Packages prebuilt x86_64 and arm64 lifecontext binaries into a minimal distroless image.
+# Packages prebuilt x86_64 and arm64 myctx binaries into a minimal distroless image.
 # Zero compilation inside Docker; prep stage runs natively on $BUILDPLATFORM (no QEMU).
 
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS prep
 ARG TARGETARCH
-COPY dist/${TARGETARCH}/lifecontext /usr/local/bin/lifecontext
-RUN chmod 0755 /usr/local/bin/lifecontext && \
-    ln -sf /usr/local/bin/lifecontext /usr/local/bin/lifecontext-mcp && \
-    mkdir -p /var/lib/lifecontext/blobs/sha256 /var/lib/lifecontext/blobs/.tmp && \
-    chmod 0700 /var/lib/lifecontext /var/lib/lifecontext/blobs /var/lib/lifecontext/blobs/sha256 /var/lib/lifecontext/blobs/.tmp && \
-    chown -R 65532:65532 /var/lib/lifecontext
+COPY dist/${TARGETARCH}/myctx /usr/local/bin/myctx
+RUN chmod 0755 /usr/local/bin/myctx && \
+    ln -sf /usr/local/bin/myctx /usr/local/bin/myctx-mcp && \
+    mkdir -p /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp && \
+    chmod 0700 /var/lib/myctx /var/lib/myctx/blobs /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp && \
+    chown -R 65532:65532 /var/lib/myctx
 
 FROM gcr.io/distroless/cc-debian12:nonroot
-COPY --from=prep /usr/local/bin/lifecontext /usr/local/bin/lifecontext
-COPY --from=prep /usr/local/bin/lifecontext-mcp /usr/local/bin/lifecontext-mcp
-COPY --from=prep --chown=65532:65532 /var/lib/lifecontext /var/lib/lifecontext
+COPY --from=prep /usr/local/bin/myctx /usr/local/bin/myctx
+COPY --from=prep /usr/local/bin/myctx-mcp /usr/local/bin/myctx-mcp
+COPY --from=prep --chown=65532:65532 /var/lib/myctx /var/lib/myctx
 
-ENV LIFECONTEXT_CONFIG=/etc/lifecontext/config.toml
-ENV RUST_LOG=info,lifecontext=info,sqlx=warn
+ENV MYCTX_CONFIG=/etc/myctx/config.toml
+ENV RUST_LOG=info,myctx=info,sqlx=warn
 
 EXPOSE 8090
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD ["/usr/local/bin/lifecontext", "healthcheck"]
+  CMD ["/usr/local/bin/myctx", "healthcheck"]
 
-ENTRYPOINT ["/usr/local/bin/lifecontext"]
+ENTRYPOINT ["/usr/local/bin/myctx"]
 CMD ["serve"]

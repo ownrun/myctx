@@ -1,8 +1,8 @@
-# Install lifecontext
+# Install myctx
 
 [Component map](README.md) | [Deployment examples](../examples/README.md#choose-a-deployment) | [Operations](operations.md)
 
-Recommended: **Docker Compose** (`lifecontext` and PostgreSQL 18) behind host **Caddy**, plus a domain name and an OpenID Connect (OIDC) provider.
+Recommended: **Docker Compose** (`myctx` and PostgreSQL 18) behind host **Caddy**, plus a domain name and an OpenID Connect (OIDC) provider.
 
 <!-- contents -->
 **Contents**
@@ -14,7 +14,7 @@ Recommended: **Docker Compose** (`lifecontext` and PostgreSQL 18) behind host **
   - [3.1 Generate the local files](#31-generate-the-local-files)
   - [3.2 Choose an image](#32-choose-an-image)
   - [3.3 Choose optional Compose overlays](#33-choose-optional-compose-overlays)
-  - [3.4 Start PostgreSQL and lifecontext](#34-start-postgresql-and-lifecontext)
+  - [3.4 Start PostgreSQL and myctx](#34-start-postgresql-and-myctx)
 - [4. Enable HTTPS](#4-enable-https)
 - [5. First sign-in](#5-first-sign-in)
 - [6. Linux with systemd](#6-linux-with-systemd)
@@ -23,7 +23,7 @@ Recommended: **Docker Compose** (`lifecontext` and PostgreSQL 18) behind host **
 - [7. Optional features](#7-optional-features)
 <!-- /contents -->
 
-![DNS points to Caddy, which proxies HTTPS to lifecontext, backed by the identity provider and private PostgreSQL.](assets/setup.svg)
+![DNS points to Caddy, which proxies HTTPS to myctx, backed by the identity provider and private PostgreSQL.](assets/setup.svg)
 
 <a name="prepare-the-host-and-dns"></a>
 
@@ -53,7 +53,7 @@ MCP clients also need RFC 8707 resource/audience binding and client registration
 Scopes in `[auth.external_as]` ([`examples/config/config.toml`](../examples/config/config.toml)):
 
 - **Custom scopes (recommended):** define `context:read`, `context:write`, `vault:read`, `vault:write`, and `sharing:write` at the provider for per-client grants.
-- **Stock OIDC provider:** set `scopes_supported` and `required_scopes` to standard scopes (such as `["openid", "email", "groups"]`) and `default_scopes` to the canonical scopes to grant. `default_scopes` [applies only](../crates/lifecontext-oauth/src/broker/oidc.rs) to tokens without canonical scopes, so it never escalates a restricted client.
+- **Stock OIDC provider:** set `scopes_supported` and `required_scopes` to standard scopes (such as `["openid", "email", "groups"]`) and `default_scopes` to the canonical scopes to grant. `default_scopes` [applies only](../crates/myctx-oauth/src/broker/oidc.rs) to tokens without canonical scopes, so it never escalates a restricted client.
 
 <a name="docker-compose"></a>
 
@@ -68,7 +68,7 @@ On a **fresh install** (check `docker volume ls`), from the repository root, wit
 ```sh
 cd examples/integrations/docker
 docker compose version
-python3 prepare.py ctx.example.com https://id.example.com lifecontext-console
+python3 prepare.py ctx.example.com https://id.example.com myctx-console
 docker compose config -q
 ```
 
@@ -78,25 +78,25 @@ docker compose config -q
 
 ### 3.2 Choose an image
 
-The [Compose stack](../examples/integrations/docker/docker-compose.yml) pulls the latest public GHCR image. To pin, set one `LIFECONTEXT_IMAGE=ghcr.io/ykhrustalev/lifecontext:<release-tag>` line in `.env`.
+The [Compose stack](../examples/integrations/docker/docker-compose.yml) uses the latest GHCR image by default. If no myctx image is available, build from source below. To pin, set one `MYCTX_IMAGE=ghcr.io/ykhrustalev/myctx:<release-tag>` line in `.env`.
 
 Without GHCR, load a [verified](../SECURITY.md#verify-a-linux-binary) release archive (`amd64` or `arm64`) from a tagged checkout:
 
 ```sh
 tag=$(git describe --tags --exact-match)
 arch=amd64
-archive="lifecontext-image-linux-$arch.tar.gz"
-curl -fLO "https://github.com/ykhrustalev/lifecontext/releases/download/$tag/$archive" &&
-  gh attestation verify "$archive" --repo ykhrustalev/lifecontext &&
+archive="myctx-image-linux-$arch.tar.gz"
+curl -fLO "https://github.com/ykhrustalev/myctx/releases/download/$tag/$archive" &&
+  gh attestation verify "$archive" --repo ykhrustalev/myctx &&
   docker load --input "$archive" &&
-  echo "LIFECONTEXT_IMAGE=lifecontext:$tag" >> .env
+  echo "MYCTX_IMAGE=myctx:$tag" >> .env
 ```
 
 If the release lacks attestations, build locally from a reviewed checkout.
 
 ```sh
-docker build -f Dockerfile -t lifecontext:local ../../.. &&
-  echo 'LIFECONTEXT_IMAGE=lifecontext:local' >> .env
+docker build -f Dockerfile -t myctx:local ../../.. &&
+  echo 'MYCTX_IMAGE=myctx:local' >> .env
 ```
 
 <a name="compose-overlays"></a>
@@ -111,17 +111,17 @@ COMPOSE_FILE=docker-compose.yml:compose.embeddings.yaml:compose.s3.yaml
 
 Keep it across upgrades and run `docker compose config -q` after edits.
 
-<a name="start-postgresql-and-lifecontext"></a>
+<a name="start-postgresql-and-myctx"></a>
 
-### 3.4 Start PostgreSQL and lifecontext
+### 3.4 Start PostgreSQL and myctx
 
-With encrypted S3, complete [qualification and key initialization](operations/storage.md#operate-encrypted-s3-blob-stores) before starting `lifecontext`. Run in order:
+With encrypted S3, complete [qualification and key initialization](operations/storage.md#operate-encrypted-s3-blob-stores) before starting `myctx`. Run in order:
 
 ```sh
 docker compose up -d --wait postgres
 docker compose run --rm admin migrate
 docker compose run --rm admin check
-docker compose up -d --wait lifecontext
+docker compose up -d --wait myctx
 curl -fsS http://127.0.0.1:8090/readyz
 ```
 
@@ -149,7 +149,7 @@ Keep invite, file, and OAuth callback URLs out of access logs.
 
 ## 5. First sign-in
 
-With `registration = "group"` or `"anyone"`, signing in at `https://ctx.example.com` creates your account. With `"invite_only"`, the database owner first runs `lifecontext users add` and `lifecontext users invite` (see `lifecontext users --help`); open the `/invite/` link.
+With `registration = "group"` or `"anyone"`, signing in at `https://ctx.example.com` creates your account. With `"invite_only"`, the database owner first runs `myctx users add` and `myctx users invite` (see `myctx users --help`); open the `/invite/` link.
 
 Confirm your identity in **Settings > Account** and [check the service](operations.md#check-the-service). Then [upload and find a fictional document](using.md#first-document) or [connect an assistant](agent-setup.md). Before moving real files, [back up and test a restore](operations/backup-and-restore.md#back-up-the-instance).
 
@@ -157,7 +157,7 @@ Confirm your identity in **Settings > Account** and [check the service](operatio
 
 ## 6. Linux with systemd
 
-Install the [verified release binary](../SECURITY.md#verify-a-linux-binary) at `/usr/local/bin/lifecontext` (`0755`) and PostgreSQL 18 with `pg_trgm` and `unaccent`, using peer authentication on `/run/postgresql`:
+Install the [verified release binary](../SECURITY.md#verify-a-linux-binary) at `/usr/local/bin/myctx` (`0755`) and PostgreSQL 18 with `pg_trgm` and `unaccent`, using peer authentication on `/run/postgresql`:
 
 ```sh
 sudo useradd --system --user-group --no-create-home context
@@ -168,7 +168,7 @@ sudo useradd --system --user-group --no-create-home lifecontext_mcp
 
 ### 6.1 Prepare PostgreSQL
 
-On a fresh cluster ([roles](../crates/lifecontext/sql/roles.sql)):
+On a fresh cluster ([roles](../crates/myctx/sql/roles.sql)):
 
 ```sh
 sudo -u postgres createdb context
@@ -176,7 +176,7 @@ sudo -u postgres psql -d context -v ON_ERROR_STOP=1 <<'SQL'
 CREATE EXTENSION pg_trgm;
 CREATE EXTENSION unaccent;
 SQL
-lifecontext roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
+myctx roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
 sudo -u postgres psql -d context -v ON_ERROR_STOP=1 <<'SQL'
 ALTER DATABASE context OWNER TO context;
 ALTER ROLE context SET search_path = public;
@@ -187,24 +187,24 @@ SQL
 
 ```sh
 owner_url='postgresql:///context?host=/run/postgresql'
-sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/lifecontext migrate
-sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/lifecontext check
+sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx migrate
+sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx check
 ```
 
 <a name="start-the-service"></a>
 
 ### 6.2 Start the service
 
-Install [`examples/config/config.toml`](../examples/config/config.toml) and the [systemd unit](../examples/integrations/systemd/lifecontext.service). Set `server.public_base_url`, `[auth.provider]` (or `[[auth.providers]]`), and `[auth.external_as]`; confidential clients add `client_auth` and `client_secret_env`.
+Install [`examples/config/config.toml`](../examples/config/config.toml) and the [systemd unit](../examples/integrations/systemd/myctx.service). Set `server.public_base_url`, `[auth.provider]` (or `[[auth.providers]]`), and `[auth.external_as]`; confidential clients add `client_auth` and `client_secret_env`.
 
-Put secrets in `/etc/lifecontext/env` (mode `0600`, never in TOML) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/lifecontext/env` in the unit.
+Put secrets in `/etc/myctx/env` (mode `0600`, never in TOML) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/myctx/env` in the unit.
 
 ```sh
-sudo install -D -m 0644 examples/config/config.toml /etc/lifecontext/config.toml
-sudoedit /etc/lifecontext/config.toml
-sudo install -m 0644 examples/integrations/systemd/lifecontext.service /etc/systemd/system/
+sudo install -D -m 0644 examples/config/config.toml /etc/myctx/config.toml
+sudoedit /etc/myctx/config.toml
+sudo install -m 0644 examples/integrations/systemd/myctx.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now lifecontext.service
+sudo systemctl enable --now myctx.service
 ```
 
 Then [enable HTTPS](#enable-https) and [sign in](#first-sign-in).

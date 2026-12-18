@@ -5,21 +5,21 @@
 Web Console sign-in. MCP OAuth rules: [Register the OIDC client](../../../docs/setup.md#register-the-oidc-client).
 
 <!-- contents -->
-**Contents** &nbsp; [1. Register the browser client](#1-register-the-browser-client) | [2. Configure lifecontext](#2-configure-lifecontext) | [3. Verify access](#3-verify-access)
+**Contents** &nbsp; [1. Register the browser client](#1-register-the-browser-client) | [2. Configure myctx](#2-configure-myctx) | [3. Verify access](#3-verify-access)
 <!-- /contents -->
 
 <a name="register-the-browser-client"></a>
 
 ## 1. Register the browser client
 
-Public client `lifecontext`, PKCE `S256`:
+Public client `myctx`, PKCE `S256`:
 
 - **Callback URL:** `https://ctx.example.com/oauth/callback`
 - **Logout Callback URL:** `https://ctx.example.com/`
 
-<a name="configure-lifecontext"></a>
+<a name="configure-myctx"></a>
 
-## 2. Configure lifecontext
+## 2. Configure myctx
 
 In `config.toml`, replace issuer, client ID, and group. Multiple providers: `[[auth.providers]]`.
 
@@ -32,7 +32,7 @@ client_id = "<generated-client-id>"
 client_auth = "none"
 scopes = ["openid", "profile", "email", "groups"]
 registration = "group"
-allowed_groups = ["lifecontext"]
+allowed_groups = ["myctx"]
 
 [auth.external_as]
 provider = "pocket-id"

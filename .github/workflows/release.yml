@@ -79,11 +79,11 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            asset: lifecontext-linux-x86_64
+            asset: myctx-linux-x86_64
             rust_target: x86_64-unknown-linux-gnu
             zig_target: x86_64-unknown-linux-gnu.2.36
           - arch: arm64
-            asset: lifecontext-linux-arm64
+            asset: myctx-linux-arm64
             rust_target: aarch64-unknown-linux-gnu
             zig_target: aarch64-unknown-linux-gnu.2.36
 
@@ -144,12 +144,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/amd64 dist/arm64
-          cp dist/lifecontext-linux-x86_64 dist/amd64/lifecontext
-          cp dist/lifecontext-linux-arm64 dist/arm64/lifecontext
-          chmod 0755 dist/lifecontext-linux-* dist/*/lifecontext
+          cp dist/myctx-linux-x86_64 dist/amd64/myctx
+          cp dist/myctx-linux-arm64 dist/arm64/myctx
+          chmod 0755 dist/myctx-linux-* dist/*/myctx
           bash .github/docker/package.sh "$TAG"
-          bash examples/demo/preview/render.sh > dist/lifecontext-demo.html
-          (cd dist && sha256sum lifecontext-linux-* lifecontext-image-*.tar.gz lifecontext-demo.html > SHA256SUMS)
+          bash examples/demo/preview/render.sh > dist/myctx-demo.html
+          (cd dist && sha256sum myctx-linux-* myctx-image-*.tar.gz myctx-demo.html > SHA256SUMS)
           cat dist/SHA256SUMS
 
       - name: Attest release asset provenance
@@ -157,11 +157,11 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/lifecontext-linux-x86_64
-            dist/lifecontext-linux-arm64
-            dist/lifecontext-image-linux-amd64.tar.gz
-            dist/lifecontext-image-linux-arm64.tar.gz
-            dist/lifecontext-demo.html
+            dist/myctx-linux-x86_64
+            dist/myctx-linux-arm64
+            dist/myctx-image-linux-amd64.tar.gz
+            dist/myctx-image-linux-arm64.tar.gz
+            dist/myctx-demo.html
 
       - name: Publish GitHub Release
         env:
@@ -173,17 +173,17 @@ jobs:
           set -euo pipefail
 
           RELEASE_URL_BASE="https://github.com/$GITHUB_REPOSITORY"
-          INTRO="See how sharing works. [Download the offline demo]($RELEASE_URL_BASE/releases/download/$TAG/lifecontext-demo.html), open it in your browser and switch from Dad to Lee. The insurance policy disappears.
+          INTRO="See how sharing works. [Download the offline demo]($RELEASE_URL_BASE/releases/download/$TAG/myctx-demo.html), open it in your browser and switch from Dad to Lee. The insurance policy disappears.
 
           To save and retrieve a note with an AI assistant, [try it in two chats]($RELEASE_URL_BASE/tree/$TAG#try-it-in-two-chats)."
 
           ARGS=(
             "$TAG"
-            dist/lifecontext-linux-x86_64
-            dist/lifecontext-linux-arm64
-            dist/lifecontext-image-linux-amd64.tar.gz
-            dist/lifecontext-image-linux-arm64.tar.gz
-            dist/lifecontext-demo.html
+            dist/myctx-linux-x86_64
+            dist/myctx-linux-arm64
+            dist/myctx-image-linux-amd64.tar.gz
+            dist/myctx-image-linux-arm64.tar.gz
+            dist/myctx-demo.html
             dist/SHA256SUMS
             --repo "$GITHUB_REPOSITORY"
             --target "$GITHUB_SHA"
@@ -245,9 +245,9 @@ jobs:
       - name: Stage binaries for Docker COPY
         run: |
           set -euo pipefail
-          mv dist/amd64/lifecontext-linux-x86_64 dist/amd64/lifecontext
-          mv dist/arm64/lifecontext-linux-arm64 dist/arm64/lifecontext
-          chmod 0755 dist/amd64/lifecontext dist/arm64/lifecontext
+          mv dist/amd64/myctx-linux-x86_64 dist/amd64/myctx
+          mv dist/arm64/myctx-linux-arm64 dist/arm64/myctx
+          chmod 0755 dist/amd64/myctx dist/arm64/myctx
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -259,10 +259,10 @@ jobs:
             --platform linux/amd64 \
             --file .github/docker/Dockerfile.release \
             --load \
-            -t lifecontext:smoke \
+            -t myctx:smoke \
             .
-          docker run --rm lifecontext:smoke --help >/dev/null
-          docker run --rm lifecontext:smoke roles-sql | grep -q "lifecontext_mcp"
+          docker run --rm myctx:smoke --help >/dev/null
+          docker run --rm myctx:smoke roles-sql | grep -q "lifecontext_mcp"
 
       - name: Resolve GHCR tags
         id: docker-meta

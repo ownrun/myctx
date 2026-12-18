@@ -16,7 +16,7 @@ An in-app OAuth server adds client registration, consent, and token lifecycles t
 
 ## 2. Decision
 
-An external OAuth 2.1/OIDC server issues tokens; `lifecontext` [validates the audience](../architecture.md) and maps provider identities to local accounts. Record authorization stays in [PostgreSQL](0001-access-model.md); the database owner handles recovery outside the web application.
+An external OAuth 2.1/OIDC server issues tokens; `myctx` [validates the audience](../architecture.md) and maps provider identities to local accounts. Record authorization stays in [PostgreSQL](0001-access-model.md); the database owner handles recovery outside the web application.
 
 <a name="alternatives-considered"></a>
 
