@@ -1,6 +1,8 @@
 # Install myctx
 
-For a first installation, use Docker Compose. You need a domain name, an HTTPS reverse proxy and an OpenID Connect (OIDC) provider that supports MCP. To try myctx without setting these up, run the [local demo](../README.md#quick-docker-compose-demo).
+For a trial on the same computer as your agent, use the [local demo](../README.md#quick-docker-compose-demo). It needs no DNS. Never publish the demo or store real data in it.
+
+For remote agents, use Docker Compose on a Linux server. You need a stable HTTPS address and an [OpenID Connect (OIDC) provider that supports MCP](#register-the-oidc-client). Check this before renting a VM. Compose starts myctx and PostgreSQL only.
 
 <!-- contents -->
 **Contents** &nbsp; [1. Prepare the host and DNS](#1-prepare-the-host-and-dns) | [2. Register the OIDC client](#2-register-the-oidc-client) | [3. Docker Compose](#3-docker-compose) | [4. Enable HTTPS](#4-enable-https) | [5. First sign-in](#5-first-sign-in) | [6. Linux with systemd](#6-linux-with-systemd) | [7. Optional features](#7-optional-features)
@@ -12,10 +14,19 @@ For a first installation, use Docker Compose. You need a domain name, an HTTPS r
 
 ## 1. Prepare the host and DNS
 
-Choose a [release](https://github.com/ykhrustalev/myctx/releases) with `myctx` assets and check out its Git tag, including the `v` prefix. Use your hostname in place of `ctx.example.com`. For Compose, install Git, [Docker Engine with Compose](https://docs.docker.com/engine/install/), Python 3 and curl on the server.
+If you're installing for someone, confirm the SSH target and sign-in provider first. Keep credentials out of chat and let the user complete browser sign-in.
 
-- Point the hostname at the proxy. Publish an **AAAA** record only if the proxy accepts IPv6. Check the addresses with `getent ahosts ctx.example.com`.
-- Allow inbound TCP **443** at the proxy. Open **80** only if needed for certificate issuance or HTTP redirects. Keep myctx and PostgreSQL private.
+Choose a hostname and use it everywhere this guide says `ctx.example.com`, including the sign-in callback.
+
+| What you have | What to do |
+| --- | --- |
+| Public IP, no domain | Claim a free hostname such as `my-notes.duckdns.org` at [DuckDNS](https://www.duckdns.org/). Point it at the server's public IP and [update it](https://www.duckdns.org/spec.jsp) if the IP changes. |
+| Public IP and your own domain | Point an A record at the server. Add an AAAA record only if the proxy accepts IPv6. |
+| Domain on Cloudflare, no inbound web ports | Use a [Cloudflare Tunnel](#cloudflare-tunnel) in step 4. Skip direct DNS and port setup. |
+
+For direct HTTPS, check the addresses with `getent ahosts ctx.example.com`. Allow inbound TCP **443** at the proxy and **80** for HTTP redirects or certificate issuance. [Caddy](https://caddyserver.com/docs/automatic-https) handles certificates automatically. Keep myctx and PostgreSQL private in every setup.
+
+Choose a [release](https://github.com/ykhrustalev/myctx/releases) with `myctx` assets and check out its Git tag, including the `v` prefix. For Compose, install Git, [Docker Engine with Compose](https://docs.docker.com/engine/install/), Python 3 and curl on the server.
 
 <a name="11-nixos-host"></a>
 <a name="nixos-host"></a>
@@ -32,6 +43,8 @@ Import `./nixos/host.nix` and run `sudo nixos-rebuild switch`. Keep the checkout
 <a name="register-the-oidc-client"></a>
 
 ## 2. Register the OIDC client
+
+If you already have a compatible provider, keep its existing issuer URL. If you host your own provider such as Rauthy on the same VM, give it a separate hostname (for example, `my-login.duckdns.org`) and configure HTTPS for it too. The [demo provider](../examples/integrations/rauthy-external-as/README.md) uses public passwords and insecure HTTP settings.
 
 Register a public client for the web console. Keep the issuer URL and client ID for the next step.
 
@@ -166,7 +179,7 @@ Use any HTTPS reverse proxy that supports streaming, such as nginx, Traefik, HAP
 <a name="42-optional-caddy-example"></a>
 
 <details>
-<summary>Caddy example</summary>
+<summary>Direct HTTPS with Caddy</summary>
 
 If you chose [Caddy](https://caddyserver.com/docs/install), use the generated `Caddyfile` or edit the [template](../examples/integrations/caddy/Caddyfile) with your hostname. With the NixOS example, skip to verification. On a shared host, merge the site block into the existing configuration. Run the following only on a dedicated host, from the directory containing the file.
 
@@ -176,6 +189,25 @@ sudo install -m 0644 Caddyfile /etc/caddy/Caddyfile
 sudo systemctl enable --now caddy
 sudo systemctl reload caddy
 ```
+
+</details>
+
+<a name="cloudflare-tunnel"></a>
+
+<details>
+<summary>Cloudflare Tunnel with Caddy on the same VM</summary>
+
+Cloudflare terminates HTTPS. Keep `server.public_base_url` set to the public HTTPS URL. Use a [named tunnel](https://developers.cloudflare.com/tunnel/get-started/) so the sign-in callback stays valid across restarts.
+
+1. In the generated `Caddyfile`, replace the opening `ctx.example.com {` line with the following lines, substituting your hostname. Keep the existing proxy rules and closing brace.
+
+   ```caddyfile
+   http://ctx.example.com:8088 {
+       bind 127.0.0.1
+   ```
+
+2. Validate and install the Caddyfile as in the direct HTTPS example. Require HTTPS at Cloudflare and bypass caching for this hostname.
+3. Run `cloudflared` on the host and route the public hostname to `http://127.0.0.1:8088`. Preserve the public Host header. Keep the tunnel token private. Leave discovery and the MCP authentication challenge accessible without a separate Cloudflare Access login.
 
 </details>
 
@@ -202,7 +234,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://ctx.example.com/readyz
 
 With `registration = "group"` or `"anyone"`, signing in at `https://ctx.example.com` creates your account. With `"invite_only"`, the database owner first runs `myctx users add` and `myctx users invite` (see `myctx users --help`); open the `/invite/` link.
 
-Confirm your identity in **Settings > Account**. [Connect an agent](agent-setup.md) and check which permissions it received. The template starts with read access and secret tools disabled. To try a read-only search, [upload a fictional file](using.md#first-document) first.
+Confirm your identity in **Settings > Account**. [Connect an agent](agent-setup.md) and run `orient`. Check that the username matches and review the granted permissions. The template starts with read access and secret tools disabled. To try a read-only search, [upload a fictional file](using.md#first-document) first.
 
 If you configured embeddings, [enroll your account](#enroll-and-verify). Before storing real data, [check the service](operations.md#check-the-service) and [test backup and restore](operations/backup-and-restore.md#back-up-the-instance).
 

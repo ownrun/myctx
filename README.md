@@ -42,4 +42,14 @@ docker compose up -d --build --wait
 
 ## Self-hosting
 
-[Installation](docs/setup.md) | [Documentation](docs/README.md)
+You can use a free hostname. You'll need a server and a compatible sign-in provider.
+
+Paste this into a coding agent with access to your server.
+
+```text
+Install myctx using https://github.com/ykhrustalev/myctx/blob/main/docs/setup.md
+Help me choose a hostname and set up sign-in. Ask before spending money
+or exposing the server. Connect my agent and verify my permissions.
+```
+
+[Installation guide](docs/setup.md) | [Documentation](docs/README.md)
