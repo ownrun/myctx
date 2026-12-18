@@ -51,6 +51,10 @@ def render(path, source):
             rows[-1].append(link)
     if not rows or fenced:
         raise ValueError(f"{path}: missing sections or unclosed code fence")
+    # The project landing page uses plain headings without a contents menu.
+    # Still check its structure above and its links and anchors in main().
+    if path == ROOT / "README.md":
+        return text
     if all(len(row) == 1 for row in rows):
         contents = "**Contents** &nbsp; " + " | ".join(row[0] for row in rows)
     elif sum(len(row) > 1 for row in rows) < len(rows) / 2:

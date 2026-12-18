@@ -20,6 +20,8 @@ A **space** is a record's home: your private personal space or a **circle**, a s
 
 ## 2. Two independent locks
 
+![Different assistants connect to one server. PostgreSQL checks each person's access and the permissions granted to their assistant.](assets/shared-context.svg)
+
 Every request must pass both locks: the **person** holds a role on the record, and the OAuth 2.1 **client** holds the scope.
 
 | Operation | Person | Client scope |

@@ -28,7 +28,7 @@
 
 | Goal | Guide |
 | --- | --- |
-| Get the overview and quick start | [README](../README.md#try-it) |
+| Install and try myctx | [Installation](../README.md#installation), [first note](../README.md#try-it) |
 | Try a demo | [Read-only preview](../examples/demo/README.md#read-only-preview), [browser demo](../examples/demo/README.md#browser-demo), [MCP agent demo](../examples/integrations/rauthy-external-as/README.md), [all examples](../examples/README.md) |
 | Learn records and workflows | [Using myctx](using.md) |
 | Control who sees what | [Sharing and access](sharing.md) |

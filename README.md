@@ -1,120 +1,104 @@
 # myctx
 
-**Your context. Any agent. Share what you choose.**
+myctx is a self-hosted MCP server where your AI agents can store notes, files and secrets across chats and share them with people you choose.
 
-Save a note with one assistant. Update it with another. Share it once and someone else can ask their own agent for the latest version.
+![Me, every Monday. The favorite AI assistant changes, but the same folder of notes, drafts and receipts stays in the middle.](docs/assets/models.svg)
 
-myctx is a self-hosted [Model Context Protocol (MCP) server](docs/architecture.md) for sharing notes and files across agents. You decide who can read them.
+<a name="run-the-demo"></a>
+<a name="three-interfaces-one-server"></a>
+<a name="how-it-works"></a>
 
-[Connect an assistant](docs/agent-setup.md) | [Try MCP locally](examples/integrations/rauthy-external-as/README.md) | [Install your own server](docs/setup.md)
-
-<!-- contents -->
-**Contents** &nbsp; [1. Save a note and switch agents](#1-save-a-note-and-switch-agents) | [2. Share once and update the directions](#2-share-once-and-update-the-directions) | [3. Optional vault demo](#3-optional-vault-demo) | [4. How access works](#4-how-access-works) | [5. Documentation](#5-documentation)
-<!-- /contents -->
+When you update a shared note, Alex's agent can look up the new directions.
 
 ![Alex asks where to enter at 7 pm. After you update the shared note, the same question gets a new answer, from the courtyard to the side entrance.](docs/assets/dist/studio-share.gif)
 
-*Replay of two agent sessions using a demo MCP client and fictional accounts. Timing shortened and branding updated.*
+*Replay of two agent sessions using fictional accounts. Timing and branding edited.*
+
+## Installation
+
+This setup uses a fresh Linux host with Git, Docker Compose, Python 3 and Caddy. Compose starts PostgreSQL for you.
+
+Point your domain at the host, open ports 80 and 443 for Caddy and replace the example domains below.
+
+**Configure sign-in first.** Your OpenID Connect provider must support MCP client registration (CIMD or DCR) and resource indicators (RFC 8707).
+
+- Register a public client named `myctx-console` with authorization code flow, PKCE S256 and redirect URI `https://ctx.example.com/oauth/callback`.
+- Add your account to the `myctx` group. Include the group in access tokens and allow `openid profile email groups` for console sign-in.
+- Issue agent tokens for the exact audience `https://ctx.example.com/mcp`. Enable `context:read` and `context:write` for notes and `sharing:write` for sharing.
+
+**Build and start myctx.** Pass your hostname, exact issuer URL and public client ID to `prepare.py`.
+
+```sh
+git clone https://github.com/ykhrustalev/myctx.git
+cd myctx/examples/integrations/docker
+python3 prepare.py ctx.example.com https://id.example.com myctx-console
+docker build -f Dockerfile -t myctx:local ../../.. &&
+  echo 'MYCTX_IMAGE=myctx:local' >> .env
+docker compose config -q
+docker compose up -d --wait postgres
+docker compose run --rm admin migrate
+docker compose run --rm admin check
+docker compose up -d --wait myctx
+```
+
+Add the generated `Caddyfile` site block to your Caddy configuration, reload Caddy and sign in at `https://ctx.example.com`.
+
+## Connect your agent
+
+Choose one client. For a solo test, omit `sharing:write`.
+
+**Codex CLI** opens your browser to sign in.
+
+```sh
+codex mcp add myctx --url https://ctx.example.com/mcp
+codex mcp login myctx --scopes context:read,context:write,sharing:write
+```
+
+In **Claude Code**, add the server and sign in through `/mcp`.
+
+```sh
+claude mcp add --transport http myctx https://ctx.example.com/mcp
+```
+
+Ask your agent to run `orient` in myctx and check your username and granted permissions.
 
 <a name="try-it"></a>
 <a name="try-it-in-two-chats"></a>
 
-## 1. Save a note and switch agents
+## Usage
 
-[Connect an assistant](docs/agent-setup.md#check-the-connection) with permission to read and write notes. You can try this on your own in the [local sandbox](examples/integrations/rauthy-external-as/README.md).
+Ask your agent to save a private note.
 
 ```text
-Save a private note in myctx called "Studio access".
-After 6 pm, use the courtyard entrance.
+Save "Studio access" privately in myctx. After 6 pm, use the courtyard entrance.
 ```
 
-Switch assistants or open a fresh chat on the same account.
+Switch agents or open a fresh chat on the same account.
 
 ```text
 I'm arriving at the studio at 7 pm. Which entrance should I use?
 Check myctx and cite the note.
 ```
 
-The answer should point you to the **courtyard entrance** and cite **Studio access**.
-
-![Me, every Monday. The favorite AI assistant changes, but the same folder of notes, drafts and receipts stays in the middle.](docs/assets/models.svg)
+You should get **courtyard entrance**, citing **Studio access**.
 
 <a name="one-record-many-clients"></a>
 
-## 2. Share once and update the directions
-
-**Trying it solo?** Skip to the update below.
-
-To try this with someone else, [check sharing permissions](docs/agent-setup.md#try-it-in-two-chats) and replace `alex` with their username on your server.
+To share the note, replace `alex` with the other person's myctx username. Skip this step for a solo test.
 
 ```text
 Give alex read-only access to "Studio access" in myctx.
 ```
 
-Alex can now ask the same 7 pm question from their own account. Their agent should find the courtyard entrance too.
-
-**Update the original note.** Ask an assistant with write access on your account to make the change.
+Now change the directions.
 
 ```text
-The courtyard is closed for repairs. Update "Studio access" in
-myctx to use the side entrance after 6 pm.
+The courtyard is closed for repairs. Update "Studio access" in myctx
+to use the side entrance after 6 pm.
 ```
 
-Ask the 7 pm question again in a fresh chat. Your agent should now say **side entrance**. If you shared the note, Alex can get the new directions without you sending another message.
-
-## 3. Optional vault demo
-
-Everyone visiting the studio needs directions. If only a few people need the door code, store it on a separate record and share that record with them.
-
-<details>
-<summary>Try a fictional door code and compare two clients on Alex's account</summary>
-
-Use an [isolated test server with secret tools enabled](docs/agent-setup.md#studio-vault). **Never paste a real code into this demo.** Your chat provider may retain what you enter or retrieve.
-
-```text
-Create a separate private note called "Studio key" in myctx.
-Use set_secret to store the fictional door_code DEMO-4826 on it.
-Keep the code out of the note body and search terms.
-```
-
-[Anyone who can read this record](docs/sharing.md#vault-access-and-attachments) and has vault access can retrieve the entire secret as soon as you share it. There is no time or location check.
-
-```text
-Give alex read-only access to "Studio key" in myctx.
-Ask me to confirm before sharing the attached secret.
-```
-
-After you confirm, Alex can ask a trusted assistant to retrieve the code.
-
-```text
-Use get_secret on "Studio key" in myctx to show me the fictional door code.
-```
-
-An ordinary note read shows that a secret exists. A notes-only client gets `INSUFFICIENT_SCOPE` when it requests the secret. A client with `vault:read` gets **DEMO-4826**. myctx audits the successful read.
-
-The two shells below use demo helpers to summarize real MCP responses. Both use Alex's account.
-
-![The first shell reads the note but cannot retrieve the code. The second has vault access and retrieves the fictional code.](docs/assets/dist/studio-reveal.gif)
-
-</details>
-
-<a name="three-interfaces-one-server"></a>
-<a name="how-it-works"></a>
-
-## 4. How access works
-
-![Different assistants connect to one server. PostgreSQL checks each person's access and the permissions granted to their assistant.](docs/assets/shared-context.svg)
-
-[Record permissions](docs/sharing.md) determine what each person can access. [Client permissions](docs/agent-setup.md#client-permissions) limit what their assistant can do on their behalf. A client may send retrieved information to its model provider. Removing access prevents future reads through that grant, but cannot recall copies already made.
-
-Use the web console to [review access](docs/sharing.md#record-roles-and-circle-roles), inspect revision history or check an original file. Operators use the [CLI](docs/operations.md#run-administration-commands) to manage the server.
-
-<a name="run-the-demo"></a>
-
-To explore permissions without an AI account, [try the offline preview](examples/demo/README.md#read-only-preview) or [run the browser demo](examples/demo/README.md#browser-demo).
+Ask again in a fresh chat. You should get **side entrance**. If you shared the note, Alex can get the same answer from their own agent.
 
 <a name="documentation"></a>
 
-## 5. Documentation
-
-[Connect an assistant](docs/agent-setup.md) | [User guide](docs/using.md) | [Sharing](docs/sharing.md) | [Setup](docs/setup.md) | [All guides](docs/README.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Apache 2.0](LICENSE)
+[Documentation](docs/README.md)

@@ -88,12 +88,6 @@ For the [two-chat example](../README.md#try-it-in-two-chats), the first assistan
 
 To [share the note](../README.md#one-record-many-clients), the owner's assistant also needs `sharing:write`. The recipient connects with their own account and needs `context:read` to look it up. Your server may require additional scopes to connect.
 
-<a name="studio-vault"></a>
-
-**Optional studio door code.** The [local MCP sandbox](../examples/integrations/rauthy-external-as/myctx.toml) starts with secret tools disabled. For the vault example, use an isolated test server with `server.allow_secrets = true` and two eligible accounts. Check the [scope requirements](sharing.md#two-locks) for each client. The owner needs vault read and write access to store the code. The recipient can compare a notes-only client with one that also has `vault:read`.
-
-Sharing a record with a secret requires explicit confirmation before the agent sends `confirm_share_secret: true`. A recipient with the right permissions can request the secret immediately after sharing. The read returns the entire secret object. Keep the code on a separate record if fewer people need it than need directions. Archive the test notes when done.
-
 <a name="read-only-search"></a>
 
 **Try a read-only search.** Use the [private sample PDF](using.md#first-document) from setup. If you already uploaded it, skip straight to this prompt.
@@ -101,6 +95,46 @@ Sharing a record with a secret requires explicit confirmation before the agent s
 > Use `search_items` in myctx to find "home-policy.pdf". Give me the matching document title and space. Do not open the attachment.
 
 Check that the title matches the filename and the document is in your personal space. Title search works without file access.
+
+<a name="studio-vault"></a>
+
+**Optional studio door code.** Everyone visiting the studio needs directions. If only a few people need the door code, store it on a separate record and share that record with them.
+
+<details>
+<summary>Try a fictional door code and compare two clients on Alex's account</summary>
+
+The [local MCP sandbox](../examples/integrations/rauthy-external-as/myctx.toml) starts with secret tools disabled. For the vault example, use an isolated test server with `server.allow_secrets = true` and two eligible accounts. Check the [scope requirements](sharing.md#two-locks) for each client. The owner needs vault read and write access to store the code. The recipient can compare a notes-only client with one that also has `vault:read`.
+
+**Never paste a real code into this demo.** Your chat provider may retain what you enter or retrieve.
+
+```text
+Create a separate private note called "Studio key" in myctx.
+Use set_secret to store the fictional door_code DEMO-4826 on it.
+Keep the code out of the note body and search terms.
+```
+
+[Anyone who can read this record](sharing.md#vault-access-and-attachments) and has vault access can retrieve the entire secret as soon as you share it. There is no time or location check.
+
+```text
+Give alex read-only access to "Studio key" in myctx.
+Ask me to confirm before sharing the attached secret.
+```
+
+After you confirm, the agent can send `confirm_share_secret: true`. Alex can then ask a trusted assistant to retrieve the code.
+
+```text
+Use get_secret on "Studio key" in myctx to show me the fictional door code.
+```
+
+An ordinary note read shows that a secret exists. A notes-only client gets `INSUFFICIENT_SCOPE` when it requests the secret. A client with `vault:read` gets **DEMO-4826**. myctx audits the successful read.
+
+The two shells below use demo helpers to summarize real MCP responses. Both use Alex's account.
+
+![The first shell reads the note but cannot retrieve the code. The second has vault access and retrieves the fictional code.](assets/dist/studio-reveal.gif)
+
+Archive the test notes when done.
+
+</details>
 
 <a name="work-with-an-attachment"></a>
 
