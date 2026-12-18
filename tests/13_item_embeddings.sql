@@ -1,7 +1,6 @@
 -- The normal schema and all lifecycle tests must work without pgvector.
 BEGIN;
-INSERT INTO context.users(username, display_name, enabled)
-VALUES ('embed_alice', 'Alice', true), ('embed_bob', 'Bob', true);
+INSERT INTO context.users (username) VALUES ('embed_alice'), ('embed_bob');
 INSERT INTO context.embedding_users SELECT id FROM context.users WHERE username IN ('embed_alice','embed_bob');
 DO $$
 DECLARE
@@ -68,8 +67,7 @@ ROLLBACK;
 -- A shared article has a single cache. Live membership and article ACLs
 -- govern access to it even when the article is archived.
 BEGIN;
-INSERT INTO context.users(username, display_name, enabled)
-VALUES ('embed_owner','Owner',true), ('embed_reader','Reader',true);
+INSERT INTO context.users (username) VALUES ('embed_owner'), ('embed_reader');
 INSERT INTO context.embedding_users SELECT id FROM context.users WHERE username='embed_owner';
 DO $$
 DECLARE

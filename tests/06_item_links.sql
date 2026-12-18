@@ -1,32 +1,9 @@
 -- SQL Test Suite 06: Typed Directional Item Links (`context.item_links`),
 -- Two-Sided Privacy-Safe RLS, Leak-Free Audit Log & Read-Only Enforcement.
--- Transactional: rolls back cleanly leaving zero rows or roles behind.
 
 BEGIN;
 
--- Ensure static roles & grants exist inside this rolled-back test transaction
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
-    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
-    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
-    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
-  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  PERFORM context.grant_static_roles();
-END $$;
-
-INSERT INTO context.users (username, display_name, enabled)
-VALUES
-  ('l_alice', 'Alice', TRUE),
-  ('l_bob',   'Bob',   TRUE),
-  ('l_carol', 'Carol', TRUE);
+INSERT INTO context.users (username) VALUES ('l_alice'), ('l_bob'), ('l_carol');
 
 DO $$
 DECLARE

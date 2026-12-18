@@ -1,40 +1,12 @@
 -- SQL Test Suite 02: Versioning, Google Docs Restore, Diff-Only Audit, Redaction & Vault Hygiene
--- Transactional: rolls back cleanly leaving zero rows or roles behind.
 
 BEGIN;
 
--- Ensure static roles & grants exist inside this rolled-back test transaction
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
-    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
-    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
-    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
-  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  PERFORM context.grant_static_roles();
-END $$;
+INSERT INTO context.users (username) VALUES ('v_alice'), ('v_bob');
 
-INSERT INTO context.users (username, display_name, enabled)
-VALUES
-  ('v_alice', 'Alice', TRUE),
-  ('v_bob',   'Bob',   TRUE);
-
-INSERT INTO context.circles (name, description, auto_co_own, created_by)
-VALUES ('v_family', 'Version test shared circle', FALSE, 'v_alice')
-ON CONFLICT (name) DO NOTHING;
-
+INSERT INTO context.circles (name, created_by) VALUES ('v_family', 'v_alice');
 INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-VALUES
-  ('v_family', context.resolve_user_id('v_alice'), 'owner', 'v_alice'),
-  ('v_family', context.resolve_user_id('v_bob'),   'write', 'v_alice')
-ON CONFLICT (circle, user_id) DO NOTHING;
+VALUES ('v_family', context.resolve_user_id('v_bob'), 'write', 'v_alice');
 
 DO $$
 DECLARE
@@ -116,6 +88,9 @@ BEGIN
   -- v4 archive, then v5 non-destructive Google Docs restore of v1 via plain UPDATE ... FROM item_versions
   UPDATE context.items SET archived_at = now() WHERE id = v_id RETURNING version INTO v_ver;
   IF v_ver <> 4 THEN RAISE EXCEPTION 'FAIL: expected v4 on archive, got %', v_ver; END IF;
+  IF EXISTS (SELECT FROM context.active_items WHERE id = v_id) THEN
+    RAISE EXCEPTION 'FAIL: archived item still in active_items';
+  END IF;
 
   PERFORM pg_catalog.set_config('lifecontext.reason', 'restore v1', true);
   UPDATE context.items i
@@ -252,11 +227,11 @@ BEGIN
   -- Vault files: explicit mime_type normalization + auto-sha256 checksum
   INSERT INTO vault.files (item_id, filename, description, mime_type, data)
   VALUES (v_id, 'scan.pdf', 'Front', ' Application/PDF ', convert_to('SUPER_BINARY_PAYLOAD', 'UTF8'))
-  RETURNING id, mime_type, checksum INTO v_file_id, v_mime, v_sha;
+  RETURNING mime_type, checksum INTO v_mime, v_sha;
   IF v_mime <> 'application/pdf' THEN
     RAISE EXCEPTION 'FAIL: vault.files mime_type not normalized (got %)', v_mime;
   END IF;
-  IF v_sha <> encode(sha256(convert_to('SUPER_BINARY_PAYLOAD', 'UTF8')), 'hex') THEN
+  IF v_sha IS DISTINCT FROM encode(sha256(convert_to('SUPER_BINARY_PAYLOAD', 'UTF8')), 'hex') THEN
     RAISE EXCEPTION 'FAIL: vault.files checksum sha256 mismatch';
   END IF;
 
@@ -266,6 +241,15 @@ BEGIN
   RETURNING mime_type INTO v_mime;
   IF v_mime <> 'image/jpeg' THEN
     RAISE EXCEPTION 'FAIL: expected auto-detected image/jpeg, got %', v_mime;
+  END IF;
+
+  INSERT INTO vault.files (item_id, filename, data)
+  VALUES (v_id, 'passport', convert_to('%PDF-1.4', 'UTF8'))
+  RETURNING id INTO v_file_id;
+  IF NOT EXISTS (
+    SELECT FROM vault.active_files WHERE id = v_file_id AND mime_type = 'application/pdf' AND has_data
+  ) THEN
+    RAISE EXCEPTION 'FAIL: vault.active_files missing auto-detected PDF';
   END IF;
 
   -- Invalid mime_type rejected
@@ -305,7 +289,7 @@ BEGIN
 
   -- vault.active_files exposes inline + external rows with has_data flag
   SELECT count(*) INTO v_cnt FROM vault.active_files WHERE item_id = v_id AND has_data = TRUE;
-  IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: expected 2 inline files in vault.active_files, got %', v_cnt; END IF;
+  IF v_cnt <> 3 THEN RAISE EXCEPTION 'FAIL: expected 3 inline files in vault.active_files, got %', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM vault.active_files WHERE item_id = v_id AND has_data = FALSE AND external_uri = 'paperless:doc/142';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: expected 1 external ref in vault.active_files, got %', v_cnt; END IF;
 

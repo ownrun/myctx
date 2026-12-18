@@ -4,8 +4,7 @@ BEGIN;
 -- The agent may provide translations even on an instance with no stemmers configured.
 SELECT context.search_set_languages('{}'::REGCONFIG[]);
 
-INSERT INTO context.users (username, display_name, enabled)
-VALUES ('alias_alice', 'Alice', TRUE), ('alias_bob', 'Bob', TRUE);
+INSERT INTO context.users (username) VALUES ('alias_alice'), ('alias_bob');
 
 DO $$
 DECLARE

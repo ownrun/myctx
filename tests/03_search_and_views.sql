@@ -1,40 +1,14 @@
 -- SQL Test Suite 03: Multilingual Search (EN + RU FTS, Title Boost, Fallback Fuzzy, Snippets),
--- Views (catalog, expiring_soon, active_items), and Idempotent ON CONFLICT Upserts
--- Transactional: rolls back cleanly leaving zero rows or roles behind.
+-- Views (catalog, expiring_soon), and Idempotent ON CONFLICT Upserts
 
 BEGIN;
-
--- Ensure static roles & grants exist inside this rolled-back test transaction
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
-    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
-    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
-    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
-  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  PERFORM context.grant_static_roles();
-END $$;
 
 -- This suite searches English and Russian text: configure both, whatever the database default is.
 SELECT context.search_set_languages(ARRAY['english', 'russian']::REGCONFIG[]);
 
-INSERT INTO context.users (username, display_name, enabled)
-VALUES ('s_alice', 'Alice', TRUE);
+INSERT INTO context.users (username) VALUES ('s_alice');
 
-INSERT INTO context.circles (name, description, auto_co_own, created_by)
-VALUES ('s_family', 'Search test circle', FALSE, 's_alice')
-ON CONFLICT (name) DO NOTHING;
-
-INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-VALUES ('s_family', context.resolve_user_id('s_alice'), 'owner', 's_alice')
-ON CONFLICT (circle, user_id) DO NOTHING;
+INSERT INTO context.circles (name, created_by) VALUES ('s_family', 's_alice');
 
 DO $$
 DECLARE
@@ -126,6 +100,9 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.search('Jose 4821', p_space => 's_family');
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: unaccented Jose + 4821 search expected 1 hit, got %', v_cnt; END IF;
 
+  SELECT count(*) INTO v_cnt FROM context.search('alice passport 4821', p_space => 's_family');
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: title, tags and body search expected 1 hit, got %', v_cnt; END IF;
+
   -- 3. Fuzzy typo matches 'pasport' -> passport, while unrelated query returns 0 rows (no false positives!)
   SELECT count(*) INTO v_cnt FROM context.search('pasport', p_space => 's_family');
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: fuzzy typo pasport expected 1 hit, got %', v_cnt; END IF;
@@ -145,6 +122,9 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: browse mode with tag filter expected 1, got %', v_cnt; END IF;
 
   -- 6. Catalog includes tag counts AND (untagged) bucket
+  SELECT count(*) INTO v_cnt FROM context.catalog WHERE space = 's_family' AND tag = 'passport' AND item_count = 1;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: catalog missing passport tag or wrong item count'; END IF;
+
   SELECT count(*) INTO v_cnt FROM context.catalog WHERE space = 's_family' AND tag = '(untagged)';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: catalog missing (untagged) bucket'; END IF;
 
@@ -158,23 +138,23 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.expiring_soon WHERE space = 's_family' AND title = 'Expired Car Insurance' AND days_left < 0;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: overdue insurance missing negative days_left'; END IF;
 
-  -- 8. Idempotent ON CONFLICT (space, external_key) upsert
+  -- 8. Reordering tags during an ON CONFLICT upsert is a no-op
   INSERT INTO context.items (space, tags, title, body, external_key)
-  VALUES ('s_family', ARRAY['google_doc'], 'Doc A', 'Body 1', 'google_doc:doc-a')
+  VALUES ('s_family', ARRAY['google_doc', 'travel'], 'Doc A', 'Body 1', 'google_doc:doc-a')
   RETURNING id INTO v_doc_id;
 
   SELECT count(*) INTO v_audit_before FROM context.audit_log WHERE item_id = v_doc_id;
   INSERT INTO context.items (space, tags, title, body, external_key)
-  VALUES ('s_family', ARRAY['google_doc'], 'Doc A', 'Body 1', 'google_doc:doc-a')
+  VALUES ('s_family', ARRAY['travel', 'google_doc'], 'Doc A', 'Body 1', 'google_doc:doc-a')
   ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL
   DO UPDATE SET tags = EXCLUDED.tags, title = EXCLUDED.title, body = EXCLUDED.body;
   SELECT count(*) INTO v_audit_after FROM context.audit_log WHERE item_id = v_doc_id;
   IF v_audit_after <> v_audit_before THEN
-    RAISE EXCEPTION 'FAIL: identical ON CONFLICT upsert wrote spurious audit row';
+    RAISE EXCEPTION 'FAIL: reordering tags during upsert wrote spurious audit row';
   END IF;
 
   INSERT INTO context.items (space, tags, title, body, external_key)
-  VALUES ('s_family', ARRAY['google_doc'], 'Doc A', 'Body 2', 'google_doc:doc-a')
+  VALUES ('s_family', ARRAY['google_doc', 'travel'], 'Doc A', 'Body 2', 'google_doc:doc-a')
   ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL
   DO UPDATE SET tags = EXCLUDED.tags, title = EXCLUDED.title, body = EXCLUDED.body;
   SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_doc_id AND version = 2 AND body = 'Body 2';

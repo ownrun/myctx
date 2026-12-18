@@ -1,45 +1,17 @@
 -- SQL Test Suite 04: lifecontext_mcp Fail-Closed Proxy Role, Static Capability Role Switch,
 -- context.acting_user_id()/acting_user() Attribution, mcp.* / ingest.* Mutual Isolation & Instant Kill-Switch
--- Transactional: rolls back cleanly leaving zero rows or roles behind.
 
 BEGIN;
 
--- Ensure static roles & grants exist inside this rolled-back test transaction
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
-    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
-    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
-    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
-  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  PERFORM context.grant_static_roles();
-END $$;
-
 -- Seed SQL-managed test users, identity & circle as owner/superuser before switching to proxy
-INSERT INTO context.users (username, display_name, enabled)
-VALUES
-  ('t_mcp_alice', 'MCP Alice', TRUE),
-  ('t_mcp_bob',   'MCP Bob',   TRUE);
+INSERT INTO context.users (username) VALUES ('t_mcp_alice'), ('t_mcp_bob');
 
 INSERT INTO mcp.user_identities (issuer, subject, user_id, email, email_verified)
 VALUES ('https://id.example.com', 'sub-t-mcp-alice', context.resolve_user_id('t_mcp_alice'), 'alice@example.com', TRUE);
 
-INSERT INTO context.circles (name, description, auto_co_own, created_by)
-VALUES ('t_mcp_family', 'MCP proxy test circle', FALSE, 't_mcp_alice')
-ON CONFLICT (name) DO NOTHING;
-
+INSERT INTO context.circles (name, created_by) VALUES ('t_mcp_family', 't_mcp_alice');
 INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-VALUES
-  ('t_mcp_family', context.resolve_user_id('t_mcp_alice'), 'owner', 't_mcp_alice'),
-  ('t_mcp_family', context.resolve_user_id('t_mcp_bob'),   'write', 't_mcp_alice')
-ON CONFLICT (circle, user_id) DO NOTHING;
+VALUES ('t_mcp_family', context.resolve_user_id('t_mcp_bob'), 'write', 't_mcp_alice');
 
 DO $$
 DECLARE

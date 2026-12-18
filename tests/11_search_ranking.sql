@@ -1,42 +1,15 @@
 -- SQL Test Suite 11: Search ranking rework (RFC 0009): configurable search languages, token
 -- splitting, typo and prefix expansion, phrase / exclusion syntax, coverage ranking, match types,
 -- vocabulary maintenance, and vocabulary isolation between users.
--- Transactional: rolls back cleanly leaving zero rows or roles behind.
 
 BEGIN;
-
--- Ensure static roles & grants exist inside this rolled-back test transaction
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
-    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
-    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
-    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
-  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  PERFORM context.grant_static_roles();
-END $$;
 
 -- A fixed language list, whatever this database's default text search configuration is.
 SELECT context.search_set_languages(ARRAY['english']::REGCONFIG[]);
 
-INSERT INTO context.users (username, display_name, enabled)
-VALUES ('r_alice', 'Alice', TRUE),
-       ('r_bob',   'Bob',   TRUE);
+INSERT INTO context.users (username) VALUES ('r_alice'), ('r_bob');
 
-INSERT INTO context.circles (name, description, auto_co_own, created_by)
-VALUES ('r_family', 'Ranking test circle', FALSE, 'r_alice')
-ON CONFLICT (name) DO NOTHING;
-
-INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-VALUES ('r_family', context.resolve_user_id('r_alice'), 'owner', 'r_alice')
-ON CONFLICT (circle, user_id) DO NOTHING;
+INSERT INTO context.circles (name, created_by) VALUES ('r_family', 'r_alice');
 
 DO $$
 DECLARE

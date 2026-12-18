@@ -2,32 +2,10 @@
 -- `mcp.check_file_published`, `context.assert_upload_publishable`, static role grants).
 -- Verifies CHECK constraints, state-machine lifecycles, partial unique cap-hash index,
 -- ON DELETE CASCADE, SECURITY DEFINER RPC semantics, and strict role privilege isolation.
--- Transactional: rolls back cleanly leaving zero rows or roles behind.
 
 BEGIN;
 
--- Ensure static roles & grants exist inside this rolled-back test transaction
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
-    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
-    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
-    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
-  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  PERFORM context.grant_static_roles();
-END $$;
-
-INSERT INTO context.users (username, display_name, enabled)
-VALUES
-  ('u_alice', 'Alice', TRUE),
-  ('u_bob',   'Bob',   TRUE);
+INSERT INTO context.users (username) VALUES ('u_alice'), ('u_bob');
 
 DO $$
 DECLARE

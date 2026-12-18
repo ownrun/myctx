@@ -2,33 +2,10 @@
 -- Write-Requires-Read Scope Lattice, Cross-Schema Scoped Bridges (`item_has_secret`,
 -- `vault_parent_item_meta`), Multi-Provider Identity Link/Unlink RPCs, Durable Console
 -- Session & Auth Tables, and Legacy Object Removal Verification (Migration 15).
--- Transactional: rolls back cleanly leaving zero rows or roles behind.
 
 BEGIN;
 
--- Ensure static roles & grants exist inside this rolled-back test transaction
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
-    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
-    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
-    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
-  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  PERFORM context.grant_static_roles();
-END $$;
-
-INSERT INTO context.users (username, display_name, enabled)
-VALUES
-  ('sc_alice', 'Scoped Alice', TRUE),
-  ('sc_bob',   'Scoped Bob',   TRUE),
-  ('sc_carol', 'Scoped Carol', TRUE);
+INSERT INTO context.users (username) VALUES ('sc_alice'), ('sc_bob'), ('sc_carol');
 
 DO $$
 DECLARE

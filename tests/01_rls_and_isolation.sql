@@ -1,32 +1,8 @@
 -- SQL Test Suite 01: RLS, Circle & Personal Isolation, Vault Capability Roles, and Zero-DDL Circles
--- Transactional: rolls back cleanly leaving zero rows or roles behind.
 
 BEGIN;
 
--- Ensure static roles & grants exist inside this rolled-back test transaction
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_user') THEN
-    CREATE ROLE lifecontext_user NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_vault') THEN
-    CREATE ROLE lifecontext_vault NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'lifecontext_mcp') THEN
-    CREATE ROLE lifecontext_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-  GRANT lifecontext_user  TO lifecontext_vault WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
-  GRANT lifecontext_user  TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  GRANT lifecontext_vault TO lifecontext_mcp   WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
-  PERFORM context.grant_static_roles();
-END $$;
-
--- Seed SQL-managed users
-INSERT INTO context.users (username, display_name, enabled)
-VALUES
-  ('t_alice',       'Alice', TRUE),
-  ('t_bob',         'Bob',   TRUE),
-  ('t_kid_novault', 'Kid',   TRUE);
+INSERT INTO context.users (username) VALUES ('t_alice'), ('t_bob'), ('t_kid_novault');
 
 DO $$
 DECLARE
@@ -34,6 +10,7 @@ DECLARE
   v_bob_uid    UUID := context.resolve_user_id('t_bob');
   v_kid_uid    UUID := context.resolve_user_id('t_kid_novault');
   v_alice_id   UUID;
+  v_bob_id     UUID;
   v_fam_id     UUID;
   v_parents_id UUID;
   v_who_uid    UUID;
@@ -140,6 +117,27 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: bob inserted into t_alice'; END IF;
+
+  UPDATE context.items SET body = 'Updated guest network' WHERE id = v_fam_id;
+  IF NOT EXISTS (
+    SELECT FROM context.recent_changes
+    WHERE item_id = v_fam_id AND table_name = 'context.items' AND action = 'UPDATE' AND changed_by = 't_bob'
+  ) THEN
+    RAISE EXCEPTION 'FAIL: shared edit was not attributed to bob';
+  END IF;
+  IF EXISTS (
+    SELECT FROM context.audit_log WHERE item_id = v_fam_id
+      AND (old_data::text LIKE '%family-secret%' OR new_data::text LIKE '%family-secret%')
+  ) THEN
+    RAISE EXCEPTION 'FAIL: shared audit history exposed the vault secret';
+  END IF;
+
+  INSERT INTO context.items (space, title) VALUES ('t_bob', 'Bob Private') RETURNING id INTO v_bob_id;
+  PERFORM pg_catalog.set_config('lifecontext.user_id', v_alice_uid::text, true);
+  IF EXISTS (SELECT FROM context.items WHERE id = v_bob_id)
+     OR EXISTS (SELECT FROM context.audit_log WHERE item_id = v_bob_id) THEN
+    RAISE EXCEPTION 'FAIL: alice saw bob personal item or its audit history';
+  END IF;
 
   -- 3. Kid without vault role/scopes (lifecontext_user + context:read,context:write) sees t_family + personal t_kid_novault ONLY
   RESET ROLE;

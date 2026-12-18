@@ -12,7 +12,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `crates/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `crates/myctx-{oauth,blobs,files,sources,store,console}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and embedded Svelte Web Console (`crates/myctx-console/ui/`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
-- `tests/` - transactional SQL RLS/smoke suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
+- `tests/` - transactional SQL suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
 - `examples/` - CI-validated `config/config.toml` and integration templates.
 
@@ -71,6 +71,6 @@ python3 tests/verify_docs.py
 # When UI source changes:
 cd crates/myctx-console/ui && npm run check && npm run build
 
-# SQL suites (requires local PostgreSQL 18):
+# SQL suites (PostgreSQL 18 with roles and migrations applied per CONTRIBUTING.md):
 for f in tests/*.sql; do psql -U postgres -d context -v ON_ERROR_STOP=1 < "$f"; done
 ```
