@@ -1,17 +1,25 @@
 # lifecontext
 
-**One shared context server for the AI assistants you and your people use.**
+**Switch AI assistants without starting over.**
 
-`lifecontext` keeps your records and original files on one self-hosted server instead of scattered across AI chats. Agents connect over MCP, people use the web console, and PostgreSQL 18 row-level security enforces who -- and which client -- can read or write each row.
+Save a part number in one chat. Ask another assistant to find it next month and cite the note.
+
+Lifecontext is a self-hosted web app and Model Context Protocol (MCP) server for notes and files. You choose what to save and share. PostgreSQL enforces [record permissions and client scopes](docs/sharing.md#two-locks) in every request.
+
+| I want to... | Start here |
+| --- | --- |
+| See who can read a document | [Download the offline preview](https://github.com/ykhrustalev/lifecontext/releases/latest/download/lifecontext-demo.html) or [read the walkthrough](examples/demo/README.md#read-only-preview). |
+| Try the web app | [Run the local browser demo](#run-the-demo) with Docker Compose and fictional accounts. |
+| Try an AI assistant | [Connect to an existing server](docs/agent-setup.md) or [try MCP locally](examples/integrations/rauthy-external-as/README.md). |
+| Keep my own files | [Install on Linux](docs/setup.md) with a domain and a sign-in provider, then [bring one document](docs/using.md#move-one-document-from-a-drive). |
 
 <!-- contents -->
 **Contents** &nbsp; [1. One record, many clients](#1-one-record-many-clients) | [2. Three interfaces, one server](#2-three-interfaces-one-server) | [3. Try it](#3-try-it) | [4. How it works](#4-how-it-works) | [5. Documentation](#5-documentation)
 <!-- /contents -->
 
-![Every Monday, a new favorite AI assistant. The same shared context of notes, files, and receipts stays in the middle.](docs/assets/models.svg)
+![Home insurance in the web console. The Access panel shows Mom and Dad as joint owners and the attached policy PDF.](docs/assets/console.svg)
 
 <a name="one-record-many-clients"></a>
-<a name="try-it-in-two-chats"></a>
 
 ## 1. One record, many clients
 
@@ -33,19 +41,28 @@ More: [record anatomy](docs/using.md#record-anatomy).
 | **`lifecontext` CLI** | Run the server, migrations, and diagnostics (operators only) |
 
 <a name="try-it"></a>
-<a name="run-the-demo"></a>
 
 ## 3. Try it
 
-1. **Read-only preview:** switch between **Mom** and **Dad** in the [hosted preview](https://ykhrustalev.github.io/lifecontext/).
-2. **Local demo** (Docker, web console only):
-   ```sh
-   git clone https://github.com/ykhrustalev/lifecontext.git
-   cd lifecontext
-   docker compose -f examples/demo/compose.yaml up --build --wait
-   ```
-   Open [http://127.0.0.1:8091](http://127.0.0.1:8091) and follow the [browser walkthrough](examples/demo/README.md#browser-demo).
-3. **Self-host:** [install](docs/setup.md), then [connect an assistant](docs/agent-setup.md), or try MCP locally in the [Rauthy sandbox](examples/integrations/rauthy-external-as/README.md).
+<a name="try-it-in-two-chats"></a>
+
+**Try it in two chats.** [Check your connection and permissions](docs/agent-setup.md#check-the-connection) first. Save a fictional note and retrieve it in a fresh chat using the [two-chat prompts](docs/agent-setup.md#try-it-in-two-chats). With read access only, [find a document by title](docs/agent-setup.md#read-only-search).
+
+<a name="run-the-demo"></a>
+
+**Try the web app.** You need Git and Docker Compose. The first run builds the app and downloads a local search model. No AI account required. **Use fictional data only.** Anyone who can reach the demo can choose any account. Stopping the database erases the records.
+
+```sh
+git clone https://github.com/ykhrustalev/lifecontext.git
+cd lifecontext
+docker compose -f examples/demo/compose.yaml up --build --wait
+```
+
+1. Open the [local demo](http://127.0.0.1:8091), select **Continue to Dex (demo)** and choose **Dad**.
+2. Press **Ctrl+K** or **Cmd+K**, search for `insurance` and open **Home insurance**. [Check the PDF](examples/demo/README.md#try-a-shared-pdf) for the October 1 renewal date.
+3. In a private window, sign in as **Lee**. Repeat the search. Lee should see no policy.
+
+Next, [search by meaning](examples/demo/README.md#try-semantic-search) or [share one private note](examples/demo/README.md#try-a-multilingual-search). [Stop and reset](examples/demo/README.md#stop-and-reset) when done.
 
 <a name="how-it-works"></a>
 

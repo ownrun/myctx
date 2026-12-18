@@ -77,7 +77,7 @@ lifecontext users invite bob --public-base-url https://ctx.example.com
 
 More: `lifecontext users --help`, `lifecontext ownership --help`, [`config.toml`](../examples/config/config.toml) (JIT provisioning).
 
-- Browsers: **Settings > Account**.
+- In **Settings > Account > Sessions**, use **Sign out** for one browser. With multiple sessions, select **Sign out all** and confirm **Sign out all browsers** to invalidate issued tokens too. If the option is hidden, use the account-wide command below.
 - AI client: revoke at the Authorization Server; issued tokens last until expiry.
 - Everywhere: `lifecontext users revoke-sessions bob`.
 - Suspend: `lifecontext users disable bob` (undo: `lifecontext users enable bob`), plus removal from IdP `allowed_groups`.

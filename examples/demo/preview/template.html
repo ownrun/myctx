@@ -62,7 +62,13 @@ footer{padding:22px 0 35px;line-height:1.6}
 <article id="detail" aria-live="polite"></article>
 </div>
 </main>
-<footer><span>Snapshots from the local PostgreSQL demo. Filters run in this browser.</span><a href="https://github.com/ykhrustalev/lifecontext#run-the-demo" rel="noreferrer">Run the full demo</a></footer>
+<footer>
+<span>Snapshots from the local PostgreSQL demo. Filters run in this browser.</span>
+<nav class="bar" aria-label="Try lifecontext">
+<a href="https://github.com/ykhrustalev/lifecontext#run-the-demo" rel="noreferrer">Run the web app locally</a>
+<a href="https://github.com/ykhrustalev/lifecontext#try-it-in-two-chats" rel="noreferrer">Try it in two chats</a>
+</nav>
+</footer>
 <script>
 const data = __SNAPSHOTS__;
 const pdf = URL.createObjectURL(new Blob([Uint8Array.from(atob('__SAMPLE_PDF__'), c => c.charCodeAt(0))], {type:'application/pdf'}));

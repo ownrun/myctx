@@ -4,6 +4,8 @@
 
 Requires an MCP client with remote HTTP transport and OAuth 2.1. No server? Run the [local Rauthy MCP demo](../examples/integrations/rauthy-external-as/README.md) or [install your own](setup.md).
 
+Review [client permissions](#client-permissions) before connecting. The client may send retrieved content to its model provider. Use fictional data for your first test.
+
 <!-- contents -->
 **Contents**
 
@@ -72,6 +74,8 @@ pi mcp login lifecontext
 
 ## 3. Verify
 
+The connection check can return record titles and tags to the client even when the assistant displays only part of the result.
+
 > Run `orient` in lifecontext. Show my username, spaces, circles, and `effective_scopes`.
 
 Wrong username or circles? [Disconnect](#disconnect-a-client) and sign in again. The [config template](../examples/config/config.toml) requests only `context:read` by default.
@@ -80,20 +84,28 @@ Wrong username or circles? [Disconnect](#disconnect-a-client) and sign in again.
 
 ## 4. Two-client test
 
-Client A (`context:write`):
+In the first chat, check that you have `context:read` and `context:write`. With read access only, [try a document search](#read-only-search).
 
 ```text
 Our kitchen sink uses a Blue Creek BC-42 cartridge.
 Save this privately in lifecontext as "Kitchen filter test" with search alias "滤芯".
 ```
 
-Client B, fresh chat on the same account (`context:read` is enough):
+Open a fresh chat or switch assistants using the same account. Reading the note requires `context:read`. Your server may require additional scopes to connect.
 
 ```text
 Which cartridge fits the kitchen sink? Search lifecontext and cite the source record.
 ```
 
 Expect **Blue Creek BC-42** citing **Kitchen filter test**; `滤芯` finds it too. Its Web Console **History** shows the saving client (`actor_app`). Archive it when done.
+
+<a name="read-only-search"></a>
+
+**Try a read-only search.** Use the [private sample PDF](using.md#first-document) from setup. If you already uploaded it, skip straight to this prompt.
+
+> Use `search_items` in lifecontext to find "home-policy.pdf". Give me the matching document title and space. Do not open the attachment.
+
+Check that the title matches the filename and the document is in your personal space. Title search works without file access.
 
 <a name="work-with-an-attachment"></a>
 
@@ -119,14 +131,14 @@ PostgreSQL enforces both [who you are and what the client may do](sharing.md#two
 | Problem | Check |
 | --- | --- |
 | Server unreachable | Hostname and `/mcp` path; operator [health check](operations.md#check-the-service). |
-| Callback or registration rejected | Send your operator the error: [OIDC client registration](setup.md#register-the-oidc-client). |
+| Callback or registration rejected | For the console, check the [OIDC redirect](setup.md#register-the-oidc-client). For an assistant, check its own redirect URI and registration with the provider. |
 | Account missing | Invitation link (request a new one if expired) or group membership. |
-| `INSUFFICIENT_SCOPE` | `effective_scopes` in `orient`. Saves need `context:write`; uploads need `vault:read` and `vault:write`. |
+| `INSUFFICIENT_SCOPE` | Compare `required_scopes` in the error with `effective_scopes` from `orient`. Authorize only the permissions needed for the task, reconnect and recheck. |
 
 <a name="disconnect-a-client"></a>
 
 ## 8. Disconnect
 
 1. Revoke the client's session or grant at your authorization server.
-2. To invalidate issued tokens immediately: **Settings > Account > Sign out all browsers**, or `lifecontext users revoke-sessions <username>`.
+2. To invalidate issued tokens for the whole account immediately, follow the [session guide](operations.md#manage-people-and-sessions).
 3. Remove the MCP server entry from the client; existing chat history stays with that provider.

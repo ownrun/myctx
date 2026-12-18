@@ -24,7 +24,12 @@ Web Console, sharing, PDFs, history, and semantic search as **Mom**, **Dad**, **
 
 ## 1. Static preview
 
-Open the [hosted preview](https://ykhrustalev.github.io/lifecontext/), or `lifecontext-demo.html` from a [release](https://github.com/ykhrustalev/lifecontext/releases). **One new reader** switches **Mom** to **Dad**; each view is a [query run under that account](preview/snapshot.sql).
+Download [lifecontext-demo.html](https://github.com/ykhrustalev/lifecontext/releases/latest/download/lifecontext-demo.html) and open it in your browser. Once downloaded, it works offline without a lifecontext account.
+
+1. In **Shared policy**, preview the PDF as **Dad** and find the renewal date. Switch to **Lee**. The same filter now returns no results.
+2. In **One new reader**, compare **Mom**, **Dad** and **Dad after sharing**. Dad can find the note only after Mom shares it.
+
+Each view comes from a [query run under that account](preview/snapshot.sql). The download contains all the fictional snapshots. Switching accounts and filtering run in your browser.
 
 Rebuild (Docker, Python 3); never publish the writable Compose demo:
 
@@ -52,7 +57,7 @@ First run downloads a ~25 MB model (`all-MiniLM-L6-v2`). Open [http://127.0.0.1:
 2. Quoted, the exact phrase skips semantic fallback and misses.
 3. **Lee** is outside **Household**, so PostgreSQL hides it.
 
-Indexing takes seconds after startup and skips attachments; see [Semantic search](../../docs/architecture.md#semantic-search).
+If the first search misses, try `insurance` as Dad and retry the question after indexing finishes. The demo includes a local model that skips attachments. On your own installation, [semantic search](../../docs/operations/search.md#optional-semantic-search) is optional.
 
 <a name="try-a-shared-pdf"></a>
 

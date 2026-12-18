@@ -69,7 +69,7 @@ Discovery `issuer` must match `authorization_servers` exactly, trailing slash in
 
 ## 2. Connect
 
-Sign in with [bootstrap/users.json](bootstrap/users.json) credentials; first sign-in provisions `lifecontext` group members. Initial scopes: `context:read`, `context:write`; `vault:*` and `sharing:write` are opt-in.
+Use `demo@localhost` and its [test password](bootstrap/users.json). First sign-in creates the group member's account. Save the outsider account for the access check. Initial scopes: `context:read`, `context:write`; `vault:*` and `sharing:write` are opt-in.
 
 ```bash
 # Auto: CIMD via https://pi.dev/oauth/client.json, then DCR
@@ -99,7 +99,7 @@ Claude Code or Codex: follow [Connect one client](../../../docs/agent-setup.md#c
 1. Open the [Rauthy Admin UI](http://localhost:8085/auth/v1/admin) with [.env.example](.env.example) credentials.
 2. **Sessions**: delete sessions (stops refresh, triggers back-channel logout).
 3. **Users > demo@localhost > Groups**: remove `lifecontext` to block new logins and tokens.
-4. Revoke issued tokens now: **Sign out all browsers** (Web Console, **Settings > Account**) or:
+4. To revoke issued tokens immediately, follow the [session guide](../../../docs/operations.md#manage-people-and-sessions) or run the following commands. Replace `<username>` with the name from the connection test.
    ```bash
    docker compose run --rm --no-deps lifecontext-migrate users list
    docker compose run --rm --no-deps \

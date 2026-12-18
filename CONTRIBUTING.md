@@ -2,6 +2,8 @@
 
 Open a focused pull request against `main`. Follow the [Code of Conduct](CODE_OF_CONDUCT.md); report vulnerabilities [privately](SECURITY.md).
 
+For a first contribution, try a [demo story](examples/demo/README.md) from a fresh checkout. If a step is unclear, open a small docs PR with the step, what you saw and the wording you tested. Use fictional data and omit credentials and private logs.
+
 <!-- contents -->
 **Contents**
 

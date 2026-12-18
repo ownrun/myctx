@@ -172,6 +172,11 @@ jobs:
         run: |
           set -euo pipefail
 
+          RELEASE_URL_BASE="https://github.com/$GITHUB_REPOSITORY"
+          INTRO="See how sharing works. [Download the offline demo]($RELEASE_URL_BASE/releases/download/$TAG/lifecontext-demo.html), open it in your browser and switch from Dad to Lee. The insurance policy disappears.
+
+          To save and retrieve a note with an AI assistant, [try it in two chats]($RELEASE_URL_BASE/tree/$TAG#try-it-in-two-chats)."
+
           ARGS=(
             "$TAG"
             dist/lifecontext-linux-x86_64
@@ -183,6 +188,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY"
             --target "$GITHUB_SHA"
             --title "$TAG"
+            --notes "$INTRO"
             --generate-notes
           )
           if [[ "${INPUT_PRERELEASE:-false}" == "true" ]]; then

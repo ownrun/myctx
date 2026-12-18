@@ -29,6 +29,18 @@ Core terms and everyday workflows, using the demo cast.
 
 ## 2. Document, structured context, and renewals
 
+<a name="first-document"></a>
+
+**Try your first document.** On your own installation, use the fictional [home-policy.pdf](../examples/demo/home-policy.pdf). No AI account or text indexing is needed.
+
+1. Open **Files > Upload file > New private document**. Choose the PDF, keep the filename and select **Save privately**.
+2. Search **Files** for `policy`. Preview the PDF and check the October 1 renewal date.
+3. Click the document title under the filename. Open the **...** menu and choose **Access**. Under **People with access**, look for **Private** and **Only you**.
+
+You can now [find the title in chat](agent-setup.md#read-only-search). Searching inside the PDF requires [optional indexing](operations/search.md#index-pdf-text-and-scans).
+
+**Share a policy and track renewals**
+
 1. **Upload.** As **Mom**, open **Files > Upload file** and choose **New private document** or an existing record such as **Home insurance 2026** in **Household**. Check **Document actions and views > Access** first: record readers with vault access can open its attachments.
 2. **Enrich.** An agent with `context:write` adds a summary (no raw policy numbers), `starts_on`/`ends_on` dates, lowercase tags, and `search_aliases` for synonyms or translations.
 3. **Query.** **Dad** asks another assistant what expires within 60 days: `orient` lists `expiring_soon` and `search_items` takes `expiring_within_days: 60`. With `vault:read`, `search_files` finds `home-policy.pdf` and `get_file` returns a short-lived download link.
@@ -77,7 +89,8 @@ To share one record without a circle, an owner reviews its note, attachments, an
 
 1. Export the file, open **Files > Upload file > New private document**, check the filename (it becomes the title), and choose **Save privately**.
 2. Download the stored copy and compare it with the original before sharing.
+3. If you share the document, verify the download from the recipient's account and check that an unrelated account cannot open it.
 
 If an upload returns `QUOTA_EXCEEDED`, ask your server operator to [check usage](operations/quotas.md#inspect-usage) before retrying.
 
-Folders, share links, and old versions stay on the drive. Keep the original until your operator has [tested backup recovery](operations/backup-and-restore.md#restore-a-backup).
+Keep your drive for desktop sync and live editing. Folders, permissions, share links and old versions stay on the drive. Keep the original until your operator has [tested backup recovery](operations/backup-and-restore.md#restore-a-backup).

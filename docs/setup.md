@@ -48,7 +48,7 @@ Background: [Decision 0002](decisions/0002-external-authorization.md). Examples:
 
 Register a Web Console client: redirect URI `https://ctx.example.com/oauth/callback`, authorization code with PKCE S256, scopes `openid profile email groups`. The provider needs OIDC discovery and EdDSA, ES256, or RS256 signing.
 
-MCP clients also need RFC 8707 resource/audience binding and client registration (CIMD or DCR), which browser login does not test. `registration = "group"` needs the group claim in access tokens.
+MCP clients also need RFC 8707 resource/audience binding and client registration (CIMD or DCR), which browser login does not test. The token audience must include the exact MCP URL, such as `https://ctx.example.com/mcp`. With `registration = "group"`, add your first user to the allowed group and check that the access token includes that group.
 
 Scopes in `[auth.external_as]` ([`examples/config/config.toml`](../examples/config/config.toml)):
 
@@ -92,7 +92,7 @@ curl -fLO "https://github.com/ykhrustalev/lifecontext/releases/download/$tag/$ar
   echo "LIFECONTEXT_IMAGE=lifecontext:$tag" >> .env
 ```
 
-Or build locally:
+If the release lacks attestations, build locally from a reviewed checkout.
 
 ```sh
 docker build -f Dockerfile -t lifecontext:local ../../.. &&
@@ -151,7 +151,7 @@ Keep invite, file, and OAuth callback URLs out of access logs.
 
 With `registration = "group"` or `"anyone"`, signing in at `https://ctx.example.com` creates your account. With `"invite_only"`, the database owner first runs `lifecontext users add` and `lifecontext users invite` (see `lifecontext users --help`); open the `/invite/` link.
 
-Next: [service checks](operations.md#check-the-service), [backups](operations/backup-and-restore.md#back-up-the-instance), [agent setup](agent-setup.md).
+Confirm your identity in **Settings > Account** and [check the service](operations.md#check-the-service). Then [upload and find a fictional document](using.md#first-document) or [connect an assistant](agent-setup.md). Before moving real files, [back up and test a restore](operations/backup-and-restore.md#back-up-the-instance).
 
 <a name="linux-with-systemd"></a>
 
