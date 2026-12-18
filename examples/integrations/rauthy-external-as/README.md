@@ -17,33 +17,17 @@ Connect `pi`, Claude Code, or Codex to a local `myctx` over OAuth 2.1. **Local d
 
 ## 1. Start
 
-From the **repository root**:
-
-```bash
-docker build \
-  -f examples/integrations/docker/Dockerfile \
-  -t localhost/myctx-local:dev .
-
-cd examples/integrations/rauthy-external-as
-docker compose up -d --build
-```
-
-Run later commands from `examples/integrations/rauthy-external-as`.
+Follow the [Quick Docker Compose demo](../../../README.md#quick-docker-compose-demo). Run later commands from this directory.
 
 <details>
 <summary>macOS Podman + Nix</summary>
 
-After `podman machine start`:
+After `podman machine start`, run from the repository root.
 
 ```bash
-podman build \
-  --ignorefile examples/integrations/docker/Dockerfile.dockerignore \
-  -f examples/integrations/docker/Dockerfile \
-  -t localhost/myctx-local:dev .
-
 cd examples/integrations/rauthy-external-as
 export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
-nix run nixpkgs#docker-compose -- up -d --build
+nix run nixpkgs#docker-compose -- up -d --build --wait
 ```
 
 Below, use `nix run nixpkgs#docker-compose --` for `docker compose`.
@@ -69,7 +53,7 @@ Discovery `issuer` must match `authorization_servers` exactly, trailing slash in
 
 ## 2. Connect
 
-Use `demo@localhost` and its [test password](bootstrap/users.json). First sign-in creates the group member's account. Save the outsider account for the access check. Initial scopes: `context:read`, `context:write`; `vault:*` and `sharing:write` are opt-in.
+Use the [demo accounts](bootstrap/users.json). Each account is created in myctx on first sign-in. Initial access includes reading and writing notes. To share, grant the owner's client `sharing:write` as well. The outsider account is deliberately blocked.
 
 ```bash
 # Auto: CIMD via https://pi.dev/oauth/client.json, then DCR
@@ -89,7 +73,7 @@ Claude Code or Codex: follow [Connect one client](../../../docs/agent-setup.md#c
 ### 2.1 Test
 
 1. Run the [`orient` check](../../../docs/agent-setup.md#check-the-connection); confirm username and `effective_scopes`.
-2. Follow the [two-chat example](../../../README.md#try-it-in-two-chats) with server `myctx-local`. Skip the share, update the note, then ask again in a fresh chat. You should get the side entrance. The sandbox blocks the outsider account and disables secret tools.
+2. Follow the [two-chat example](../../../README.md#try-it-in-two-chats) with server `myctx-local`. Try it alone or sign in as Alex in a separate client profile. The demo disables secret tools.
 3. The [Web Console](http://localhost:8090/) shows the record's `actor_app` revision history; the outsider account (private window) is blocked.
 
 <a name="inspect-and-revoke-access"></a>

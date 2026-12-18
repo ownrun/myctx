@@ -1,7 +1,4 @@
-FROM localhost/myctx-local:dev AS myctx-bin
-
 FROM postgres:18
-COPY --from=myctx-bin /usr/local/bin/myctx /tmp/myctx
-RUN /tmp/myctx roles-sql > /docker-entrypoint-initdb.d/01-roles.sql && rm -f /tmp/myctx
-COPY init-db.sh /docker-entrypoint-initdb.d/02-init-db.sh
+COPY crates/myctx/sql/roles.sql /docker-entrypoint-initdb.d/01-roles.sql
+COPY examples/integrations/rauthy-external-as/init-db.sh /docker-entrypoint-initdb.d/02-init-db.sh
 RUN chmod 0755 /docker-entrypoint-initdb.d/02-init-db.sh

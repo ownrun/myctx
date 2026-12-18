@@ -14,42 +14,27 @@ When you update a shared note, Alex's agent can look up the new directions.
 
 *Replay of two agent sessions using fictional accounts. Timing and branding edited.*
 
-## Installation
+<a name="installation"></a>
 
-This setup uses a fresh Linux host with Git, Docker Compose, Python 3 and Caddy. Compose starts PostgreSQL for you.
+## Quick Docker Compose demo
 
-Point your domain at the host, open ports 80 and 443 for Caddy and replace the example domains below.
-
-**Configure sign-in first.** Your OpenID Connect provider must support MCP client registration (CIMD or DCR) and resource indicators (RFC 8707).
-
-- Register a public client named `myctx-console` with authorization code flow, PKCE S256 and redirect URI `https://ctx.example.com/oauth/callback`.
-- Add your account to the `myctx` group. Include the group in access tokens and allow `openid profile email groups` for console sign-in.
-- Issue agent tokens for the exact audience `https://ctx.example.com/mcp`. Enable `context:read` and `context:write` for notes and `sharing:write` for sharing.
-
-**Build and start myctx.** Pass your hostname, exact issuer URL and public client ID to `prepare.py`.
+Run these commands on the same computer as your coding agent. Compose starts myctx, PostgreSQL and a local sign-in service. The first build can take several minutes.
 
 ```sh
 git clone https://github.com/ykhrustalev/myctx.git
-cd myctx/examples/integrations/docker
-python3 prepare.py ctx.example.com https://id.example.com myctx-console
-docker build -f Dockerfile -t myctx:local ../../.. &&
-  echo 'MYCTX_IMAGE=myctx:local' >> .env
-docker compose config -q
-docker compose up -d --wait postgres
-docker compose run --rm admin migrate
-docker compose run --rm admin check
-docker compose up -d --wait myctx
+cd myctx/examples/integrations/rauthy-external-as
+docker compose up -d --build --wait
 ```
 
-Add the generated `Caddyfile` site block to your Caddy configuration, reload Caddy and sign in at `https://ctx.example.com`.
+**Local use only.** The demo uses HTTP and public test passwords. Use fictional data.
 
 ## Connect your agent
 
-Replace the URL and paste this into your coding agent.
+Paste this into your coding agent and sign in as `demo@localhost` with `LocalDevUser123!`.
 
 ```text
-Connect to myctx at https://ctx.example.com/mcp. Request permission
-to read and save notes. Help me sign in, then run orient to verify access.
+Connect to myctx at http://localhost:8090/mcp and help me sign in.
+Run orient to check that I can read and save notes.
 If you can't add an MCP server here, walk me through it.
 ```
 
@@ -75,10 +60,11 @@ You should get **courtyard entrance**, citing **Studio access**.
 
 <a name="one-record-many-clients"></a>
 
-To share the note, authorize your agent to manage sharing and replace `alex` with the other person's myctx username. Skip this step if you're trying it alone.
+**Optional sharing test.** Sign in once as `alex@localhost` with the same demo password in a separate client profile. Return to your original session.
 
 ```text
-Give alex read-only access to "Studio access" in myctx.
+Request sharing permission if needed, then give alex read-only access
+to "Studio access" in myctx.
 ```
 
 Now change the directions.
@@ -88,8 +74,10 @@ The courtyard is closed for repairs. Update "Studio access" in myctx
 to use the side entrance after 6 pm.
 ```
 
-Ask again in a fresh chat. You should get **side entrance**. If you shared the note, Alex can get the same answer from their own agent.
+Ask the 7 pm question again. You should get **side entrance**. If you shared the note, Alex can ask too.
+
+Stop the demo from the same directory with `docker compose down`. This keeps the demo data.
 
 <a name="documentation"></a>
 
-[Documentation](docs/README.md)
+[Documentation](docs/README.md) covers production setup, architecture and OAuth requirements.

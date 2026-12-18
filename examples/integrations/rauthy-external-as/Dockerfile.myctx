@@ -1,2 +1,0 @@
-FROM localhost/myctx-local:dev
-COPY --chown=65532:65532 myctx.toml /etc/myctx/config.toml

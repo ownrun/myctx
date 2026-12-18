@@ -55,6 +55,7 @@ services:
     build:
       context: ../..
       dockerfile: examples/demo/Dockerfile
+      target: browser
     depends_on:
       encoder:
         condition: service_healthy

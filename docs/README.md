@@ -28,13 +28,13 @@
 
 | Goal | Guide |
 | --- | --- |
-| Install and try myctx | [Installation](../README.md#installation), [first note](../README.md#try-it) |
+| Try myctx locally | [Quick Docker Compose demo](../README.md#quick-docker-compose-demo), [first note](../README.md#try-it) |
 | Try a demo | [Read-only preview](../examples/demo/README.md#read-only-preview), [browser demo](../examples/demo/README.md#browser-demo), [MCP agent demo](../examples/integrations/rauthy-external-as/README.md), [all examples](../examples/README.md) |
 | Learn records and workflows | [Using myctx](using.md) |
 | Control who sees what | [Sharing and access](sharing.md) |
 | Connect an AI assistant | [Agent setup](agent-setup.md) |
 | Import from a cloud drive | [Move one document](using.md#move-one-document-from-a-drive) |
-| Install a server | [Setup](setup.md) |
+| Deploy a server | [Production setup](setup.md), [identity provider and OAuth requirements](setup.md#register-the-oidc-client) |
 | Operate and upgrade | [Operations hub](operations.md), [search](operations/search.md), [storage](operations/storage.md), [usage quotas](operations/quotas.md), [backup and restore](operations/backup-and-restore.md) |
 | Understand the design | [Architecture](architecture.md), [decisions](decisions/), [search quality](research/search-quality.md) |
 | Contribute or report a vulnerability | [Contributing](../CONTRIBUTING.md), [Security policy](../SECURITY.md) |

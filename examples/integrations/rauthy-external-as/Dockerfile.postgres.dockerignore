@@ -1,0 +1,3 @@
+*
+!crates/myctx/sql/roles.sql
+!examples/integrations/rauthy-external-as/init-db.sh

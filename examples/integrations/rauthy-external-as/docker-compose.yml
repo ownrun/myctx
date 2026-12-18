@@ -7,14 +7,13 @@
 # Config files are layered into tiny local images (Dockerfile.*) so the stack works
 # without host bind-mount issues on both Docker and macOS Podman (even on /Volumes/*).
 #
-# First build the base myctx image from the repository root (see README.md), then:
-#   docker compose up -d --build
+# Start from this directory with docker compose up -d --build --wait.
 
 services:
   postgres:
     build:
-      context: .
-      dockerfile: Dockerfile.postgres
+      context: ../../..
+      dockerfile: examples/integrations/rauthy-external-as/Dockerfile.postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: context
@@ -25,7 +24,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d context"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d context"]
       interval: 5s
       timeout: 3s
       retries: 15
@@ -33,7 +32,7 @@ services:
       - internal
 
   myctx-migrate:
-    image: localhost/myctx-local:dev
+    image: myctx-agent-demo:local
     pull_policy: never
     restart: "no"
     depends_on:
@@ -71,9 +70,17 @@ services:
       - internal
 
   myctx:
+    image: myctx-agent-demo:local
+    pull_policy: never
     build:
-      context: .
-      dockerfile: Dockerfile.myctx
+      context: ../../..
+      dockerfile: examples/demo/Dockerfile
+      target: agent
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/myctx", "healthcheck", "--addr", "127.0.0.1:8090"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     restart: unless-stopped
     depends_on:
       postgres:

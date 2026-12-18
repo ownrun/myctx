@@ -46,9 +46,11 @@ Copy [`host.nix`](../examples/integrations/nixos/host.nix) and [`Caddyfile`](../
 
 Background: [Decision 0002](decisions/0002-external-authorization.md). Examples: [Rauthy external-AS stack](../examples/integrations/rauthy-external-as/README.md), [Rauthy client template](../examples/integrations/rauthy/client.json), [Pocket ID notes](../examples/integrations/pocket-id/README.md).
 
-Register a Web Console client: redirect URI `https://ctx.example.com/oauth/callback`, authorization code with PKCE S256, scopes `openid profile email groups`. The provider needs OIDC discovery and EdDSA, ES256, or RS256 signing.
+Register a Web Console client with redirect URI `https://ctx.example.com/oauth/callback`, authorization code flow with [PKCE S256](https://www.rfc-editor.org/rfc/rfc7636.html) and scopes `openid profile email groups`. The provider needs OIDC discovery and EdDSA, ES256, or RS256 signing.
 
-MCP clients also need RFC 8707 resource/audience binding and client registration (CIMD or DCR), which browser login does not test. The token audience must include the exact MCP URL, such as `https://ctx.example.com/mcp`. With `registration = "group"`, add your first user to the allowed group and check that the access token includes that group.
+For MCP, check that your provider supports [resource indicators (RFC 8707)](https://www.rfc-editor.org/rfc/rfc8707.html) and either client ID metadata documents (CIMD) or [dynamic client registration (RFC 7591)](https://www.rfc-editor.org/rfc/rfc7591.html). Browser sign-in alone does not test these features.
+
+myctx publishes [protected resource metadata (RFC 9728)](https://www.rfc-editor.org/rfc/rfc9728.html) at `/.well-known/oauth-protected-resource/mcp` so agents can discover the authorization server. The token audience must include the exact MCP URL, such as `https://ctx.example.com/mcp`. With `registration = "group"`, add your first user to the allowed group and check that the access token includes that group.
 
 Scopes in `[auth.external_as]` ([`examples/config/config.toml`](../examples/config/config.toml)):
 

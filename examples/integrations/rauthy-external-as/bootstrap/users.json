@@ -17,6 +17,23 @@
     "email_verified": true
   },
   {
+    "email": "alex@localhost",
+    "preferred_username": "alex",
+    "given_name": "Alex",
+    "family_name": "User",
+    "password": {
+      "Plain": "LocalDevUser123!"
+    },
+    "roles": [
+      "user"
+    ],
+    "groups": [
+      "myctx"
+    ],
+    "enabled": true,
+    "email_verified": true
+  },
+  {
     "email": "outsider@localhost",
     "preferred_username": "outsider",
     "given_name": "Outsider",
