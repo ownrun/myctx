@@ -6,16 +6,17 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json",
+    "check": "tsc --noEmit --runExternalCode && svelte-check --tsconfig ./tsconfig.json",
     "test": "node --test \"src/**/*.test.ts\"",
     "preview": "vite preview"
   },
   "devDependencies": {
+    "@sveltejs/ts-content-mapper": "^0.2.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "@types/node": "^24.19.5",
-    "svelte": "^5.61.0",
-    "svelte-check": "^4.8.0",
-    "typescript": "^6.0.3",
-    "vite": "^8.4.2"
+    "@types/node": "^26.6.12",
+    "svelte": "^5.61.1",
+    "svelte-check": "^4.8.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
   }
 }
