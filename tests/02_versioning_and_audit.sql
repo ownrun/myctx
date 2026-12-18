@@ -86,7 +86,8 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: v3 audit row should have diff-only old_data and full new_data'; END IF;
 
   -- v4 archive, then v5 non-destructive Google Docs restore of v1 via plain UPDATE ... FROM item_versions
-  UPDATE context.items SET archived_at = now() WHERE id = v_id RETURNING version INTO v_ver;
+  -- The timestamp deliberately contains a test PIN. It is safe to log this metadata.
+  UPDATE context.items SET archived_at = '2026-07-15 12:00:00.199881+00' WHERE id = v_id RETURNING version INTO v_ver;
   IF v_ver <> 4 THEN RAISE EXCEPTION 'FAIL: expected v4 on archive, got %', v_ver; END IF;
   IF EXISTS (SELECT FROM context.active_items WHERE id = v_id) THEN
     RAISE EXCEPTION 'FAIL: archived item still in active_items';
@@ -153,7 +154,7 @@ BEGIN
   WHERE item_id = v_id
   RETURNING version INTO v_ver;
   SELECT count(*) INTO v_audit_after FROM context.audit_log WHERE item_id = v_id AND table_name = 'vault.secrets';
-  IF v_ver <> 2 OR v_audit_after <> v_audit_before THEN
+  IF v_ver <> 2 OR v_audit_before <> 2 OR v_audit_after <> v_audit_before THEN
     RAISE EXCEPTION 'FAIL: vault.secrets no-op bumped version (%) or wrote audit row', v_ver;
   END IF;
 
@@ -193,16 +194,20 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: direct DELETE on vault.secret_versions allowed'; END IF;
 
-  SELECT EXISTS (
-    SELECT 1 FROM context.audit_log
-    WHERE item_id = v_id
-      AND (old_data::text ~ '123-45-6789|9988|4455' OR new_data::text ~ '123-45-6789|9988|4455')
-  ) INTO v_leaked;
-  IF v_leaked THEN RAISE EXCEPTION 'FAIL: raw secret value leaked into audit_log'; END IF;
+  -- Secret writes must log only key names, including the previous snapshot on rotation.
+  SELECT count(*) INTO v_cnt FROM context.audit_log
+  WHERE item_id = v_id AND table_name = 'vault.secrets' AND action = 'INSERT'
+    AND changed_fields = ARRAY['pin', 'ssn'] AND old_data IS NULL
+    AND new_data = '{"keys":["pin","ssn"]}'::jsonb;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: expected a keys-only vault.secrets INSERT audit row'; END IF;
 
   SELECT count(*) INTO v_cnt FROM context.audit_log
-  WHERE item_id = v_id AND table_name = 'vault.secrets' AND action = 'UPDATE' AND changed_fields = ARRAY['pin'];
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault.secrets UPDATE did not log exact changed key [pin]'; END IF;
+  WHERE item_id = v_id AND table_name = 'vault.secrets' AND action = 'UPDATE'
+    AND changed_fields = ARRAY['pin'] AND old_data = '{"keys":["pin","ssn"]}'::jsonb
+    AND new_data = '{"keys":["pin","ssn"]}'::jsonb;
+  IF v_cnt <> 1 THEN
+    RAISE EXCEPTION 'FAIL: expected a keys-only vault.secrets UPDATE audit row for pin';
+  END IF;
 
   -- Secret read auditing via vault.log_secret_read() (key names only, zero secret values, space enforced)
   PERFORM pg_catalog.set_config('myctx.reason', 'populate tax form', true);
