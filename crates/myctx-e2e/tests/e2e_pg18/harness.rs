@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use axum::{Router, body, middleware};
 use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
@@ -29,6 +30,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool, Postgres, Transaction};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
+use tower::ServiceExt as _;
 use url::Url;
 use uuid::Uuid;
 
@@ -756,6 +758,45 @@ max_initial_messages = 25
         Ok((is_error, payload, result))
     }
 
+    // Independent auth cache and MCP service backed by the same deployment.
+    pub async fn retry_on_replica(&self, jwt: &str, arguments: Value) -> Result<Value> {
+        let oauth = Arc::new(OAuthState::new(self.config.clone(), self.pools.clone())?);
+        let mcp = myctx::mcp::streamable_http_service(
+            self.config.clone(),
+            self.pools.clone(),
+            Arc::new(InMemoryCapabilityStore::from_config(&self.config.files)),
+            Arc::new(LocalFsBlobStore::open(self.blob_dir.clone())?),
+            None,
+        )?;
+        let app =
+            Router::new()
+                .route_service("/mcp", mcp)
+                .route_layer(middleware::from_fn_with_state(
+                    oauth,
+                    myctx::oauth::bearer_auth_middleware,
+                ));
+        let request = http::Request::post("/mcp")
+            .header(header::HOST, self.config.server.public_host()?)
+            .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body::Body::from(
+                json!({
+                    "jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":"get_secret","arguments":arguments}
+                })
+                .to_string(),
+            ))?;
+        let response = app.oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let rpc: Value =
+            serde_json::from_slice(&body::to_bytes(response.into_body(), 65536).await?)?;
+        Ok(serde_json::from_str(json_str(
+            &rpc["result"]["content"][0],
+            "text",
+        )?)?)
+    }
+
     pub async fn tool_ok(&self, jwt: &str, name: &str, arguments: Value) -> Result<Value> {
         let (is_err, payload, _) = self.call_tool(jwt, name, arguments).await?;
         assert!(!is_err, "tool {name} failed unexpectedly: {payload}");
@@ -821,6 +862,27 @@ pub struct WebClient<'a> {
 }
 
 impl<'a> WebClient<'a> {
+    pub async fn put_secret(&self, item: &str, version: i32, data: Value) -> Result<Value> {
+        self.put_json(
+            &format!("/api/content/items/{item}/secret"),
+            json!({"data":data, "expected_version":version}),
+            StatusCode::OK,
+        )
+        .await
+    }
+
+    pub async fn decide_secret(&self, pending: &Value, action: &str) -> Result<()> {
+        assert_eq!(pending["status"], "pending");
+        let id = json_str(pending, "approval_url")?
+            .split_once("#approval-")
+            .context("approval URL")?
+            .1;
+        let path = format!("/api/secret-approvals/{id}");
+        self.post_json(&path, json!({"action":action}), StatusCode::OK)
+            .await?;
+        Ok(())
+    }
+
     pub async fn get(&self, path: &str) -> Result<Response> {
         Ok(self
             .env

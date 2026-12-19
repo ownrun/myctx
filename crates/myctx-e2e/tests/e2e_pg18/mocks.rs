@@ -553,6 +553,16 @@ impl MockRauthy {
 
     /// Sign an external-AS OAuth 2.1 access token (EdDSA) targeting `resource_aud` (`<base_url>/mcp`).
     pub fn sign_access_token(&self, resource_aud: &str, sub: &str, scope: &str) -> Result<String> {
+        self.sign_client_token(resource_aud, sub, scope, "claude-myctx")
+    }
+
+    pub fn sign_client_token(
+        &self,
+        resource_aud: &str,
+        sub: &str,
+        scope: &str,
+        client_id: &str,
+    ) -> Result<String> {
         let now = chrono::Utc::now().timestamp();
         let mut hdr = Header::new(Algorithm::EdDSA);
         hdr.kid = Some("rauthy-e2e-kid".to_string());
@@ -564,8 +574,8 @@ impl MockRauthy {
                 "sub": sub,
                 "aud": resource_aud,
                 "scope": scope,
-                "client_id": "claude-myctx",
-                "azp": "claude-myctx",
+                "client_id": client_id,
+                "azp": client_id,
                 "jti": uuid::Uuid::now_v7().to_string(),
                 "iat": now,
                 "exp": now + 600,

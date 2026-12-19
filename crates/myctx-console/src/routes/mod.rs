@@ -256,6 +256,20 @@ pub fn router(state: Arc<SourcesState>) -> Router {
     // unauthenticated requests BEFORE Axum reads JSON payloads (blocks slow-body DoS on /api/*).
     let auth_api = Router::new()
         .route("/api/auth", get(get_api_auth))
+        .route(
+            "/api/secret-agents/{agent}/name",
+            put(content::put_agent_name),
+        )
+        .route(
+            "/api/secret-agents/inactive",
+            get(content::get_inactive_agents),
+        )
+        .route(
+            "/api/secret-agents/{agent}/forget",
+            post(content::forget_agent),
+        )
+        .route("/api/secret-approvals", get(content::get_approvals))
+        .route("/api/secret-approvals/{id}", post(content::decide_approval))
         .route("/api/auth/logout-all", post(post_api_auth_logout_all))
         .route("/api/auth/sessions", get(get_api_auth_sessions))
         .route("/api/auth/sessions/{id}", delete(delete_api_auth_session))

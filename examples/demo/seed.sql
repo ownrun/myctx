@@ -18,3 +18,6 @@ INSERT INTO context.embedding_users (user_id)
 SELECT id FROM context.users WHERE username IN
   ('demo_mom', 'demo_dad', 'demo_harvey', 'demo_gilbert', 'demo_lee');
 INSERT INTO context.embedding_circles (circle) VALUES ('demo_home'), ('demo_billing');
+
+\set seed_wifi on
+\ir approval.sql

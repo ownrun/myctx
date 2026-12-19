@@ -15,17 +15,19 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, Icon, Implementation, ServerCapabilities, ServerConfig,
+    CallToolResult, ContentBlock, Icon, Implementation, InitializeRequestParams, InitializeResult,
+    ServerCapabilities, ServerConfig,
 };
+use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rmcp::{ErrorData as McpError, ServerHandler, tool, tool_handler, tool_router};
+use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 
 use crate::schema::{
     CreateUploadLinkInput, GetFileInput, GetItemInput, GetSecretInput, GetSourceItemInput,
     ImportSourceItemInput, ManageCircleInput, ManageItemAccessInput, ManageItemInput,
     ManageItemLinksInput, ManageSourceInput, OrientInput, SaveItemInput, SearchFilesInput,
-    SearchItemsInput, SearchSourcesInput, SetSecretInput, UploadFileInput,
+    SearchItemsInput, SearchSourcesInput, UploadFileInput,
 };
 use crate::tools::ToolDeps;
 
@@ -41,19 +43,20 @@ impl AppErrorMcpExt for AppError {
 
 /// Concise server-level instructions injected into MCP clients via `InitializeResult.instructions`.
 pub const SERVER_INSTRUCTIONS: &str = "\
-myctx stores private and shared notes and files with per-user access controls.
+myctx stores private and shared notes and files.
 
-Workflow (Orient -> Search -> Inspect):
+Workflow:
 1. Call `orient` once at start for spaces, circles, tags, recent items, expirations, and connected `sources`.
 2. Use `search_items` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_item`; page long bodies with `body_offset=next_body_offset`.
 
 Writing & Lifecycle:
 - Lead `body` with a short summary. Reuse tags from `orient` and lowercase `external_key` slugs for `save_item` upserts.
 - On create or title/body edits, generate `search_aliases` from the article alone. Use requested languages or infer them from the article and conversation. All readers can search aliases. Exclude secrets and private chat details.
-- NEVER write raw SSNs, passport/visa/policy numbers, or PINs in `title`/`body` (masked metadata only; use `get_secret`/`set_secret` only when raw values are needed).
+- NEVER write raw SSNs, passport/visa/policy numbers, or PINs in `title`/`body` (masked metadata only).
 - Pass `expected_version` + `reason` on `save_item` updates and single-item `manage_item` (`archive`, `restore`, `move_space`). Use `manage_item_links` for dossiers & renewed docs.
 
 Access, Files & Sources:
+- Use `get_secret` only on explicit request. Clarify missing record or key. Never ask for the value.
 - Only call `manage_circle`/`manage_item_access` when asked; confirm before adding an `owner`, `move_space`, or sharing `has_secret: true`.
 - Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`).
 - Sources (IMAP + Paperless): `search_sources`, `get_source_item`, `import_source_item`, `manage_source` (never ask for passwords/tokens in chat).";
@@ -76,7 +79,6 @@ impl MyctxMcpServer {
         let mut tool_router = Self::tool_router();
         if !config.server.allow_secrets {
             tool_router.remove_route("get_secret");
-            tool_router.remove_route("set_secret");
         }
         if sources.is_none() {
             tool_router.remove_route("search_sources");
@@ -306,12 +308,12 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_secret",
-        description = "Read the entire vault secret JSON (or historical `version`) only on explicit user request. Reads are audited.",
+        description = "Read one secret on explicit request. Ask for missing record or key, never the value. If pending, show approval_url and ask the user to review it and reply here. Keep request_id private. Never poll. After approval, retry once with the same id, key and request_id. Stop on denied or rate_limited. Reads are audited.",
         annotations(
             title = "Get Vault Secret",
-            read_only_hint = true,
+            read_only_hint = false,
             destructive_hint = false,
-            idempotent_hint = true,
+            idempotent_hint = false,
             open_world_hint = false
         )
     )]
@@ -321,25 +323,6 @@ impl MyctxMcpServer {
         Parameters(input): Parameters<GetSecretInput>,
     ) -> Result<CallToolResult, McpError> {
         Self::dispatch(&parts, |auth| tools::get_secret(&self.deps, auth, input)).await
-    }
-
-    #[tool(
-        name = "set_secret",
-        description = "Store or merge raw sensitive key-value pairs in `vault.secrets` (audited by key names only).",
-        annotations(
-            title = "Set Vault Secret",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn set_secret(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<SetSecretInput>,
-    ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::set_secret(&self.deps, auth, input)).await
     }
 
     #[tool(
@@ -493,6 +476,33 @@ impl MyctxMcpServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for MyctxMcpServer {
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, McpError> {
+        let response = self.negotiate_initialize(&request)?;
+        if let Some(parts) = context.extensions.get::<Parts>()
+            && let Ok(auth) = Self::extract_auth(parts)
+            && auth.secret_client.is_some()
+        {
+            let mut tx = tools::rw_ctx(&self.deps, auth, "MCP client display name".into());
+            tx.secret_client = auth.secret_client.clone();
+            if myctx_store::secrets::remember_client_name(
+                &self.deps.pools,
+                &tx,
+                &request.client_info.name,
+            )
+            .await
+            .is_err()
+            {
+                tracing::warn!("unable to remember MCP client display name");
+            }
+        }
+        context.peer.set_peer_info(request);
+        Ok(response)
+    }
+
     fn get_info(&self) -> ServerConfig {
         let base = self.deps.config.server.public_base_url_trimmed();
         let icons = vec![
@@ -576,7 +586,7 @@ mod tests {
         assert!(!SERVER_INSTRUCTIONS.contains("orient.search_languages"));
         assert!(SERVER_INSTRUCTIONS.contains("NEVER write raw SSNs"));
         assert!(SERVER_INSTRUCTIONS.contains("get_secret"));
-        assert!(SERVER_INSTRUCTIONS.contains("set_secret"));
+        assert!(!SERVER_INSTRUCTIONS.contains("set_secret"));
         assert!(SERVER_INSTRUCTIONS.contains("expected_version"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_item"));
         assert!(SERVER_INSTRUCTIONS.contains("move_space"));
@@ -603,7 +613,7 @@ mod tests {
     {
         let router = MyctxMcpServer::tool_router();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 18);
+        assert_eq!(tools.len(), 17);
 
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         names.sort_unstable();
@@ -624,7 +634,6 @@ mod tests {
             "save_item",
             "search_items",
             "search_sources",
-            "set_secret",
             "upload_file",
         ];
         expected.sort_unstable();
@@ -659,7 +668,6 @@ mod tests {
             "get_item",
             "search_files",
             "get_file",
-            "get_secret",
         ] {
             let ann = by_name(ro)?.annotations.as_ref().context("annotations")?;
             assert_eq!(ann.read_only_hint, Some(true), "{ro} read_only_hint");
@@ -712,7 +720,7 @@ mod tests {
             "save_item",
             "create_upload_link",
             "upload_file",
-            "set_secret",
+            "get_secret",
             "manage_item_links",
         ] {
             let ann = by_name(non_destructive_write)?
@@ -781,11 +789,25 @@ mod tests {
         assert_eq!(manage_source_ann.idempotent_hint, Some(false));
         assert_eq!(manage_source_ann.open_world_hint, Some(true));
 
-        let set_secret_ann = by_name("set_secret")?
-            .annotations
-            .as_ref()
-            .context("annotations")?;
-        assert_eq!(set_secret_ann.idempotent_hint, Some(true));
+        let get_secret = by_name("get_secret")?;
+        let guidance = get_secret
+            .description
+            .as_deref()
+            .context("get_secret guidance")?;
+        for term in [
+            "approval_url",
+            "request_id",
+            "Never poll",
+            "denied",
+            "rate_limited",
+        ] {
+            assert!(
+                guidance.contains(term),
+                "get_secret guidance missing {term}"
+            );
+        }
+        let get_secret_ann = get_secret.annotations.as_ref().context("annotations")?;
+        assert_eq!(get_secret_ann.idempotent_hint, Some(false));
 
         let upload_file_ann = by_name("upload_file")?
             .annotations
@@ -860,7 +882,7 @@ required_scopes = ["context:read"]
             blobs.clone(),
             None,
         );
-        assert_eq!(server.tool_router.list_all().len(), 14);
+        assert_eq!(server.tool_router.list_all().len(), 13);
 
         let toml_no_secrets = format!(
             r#"
@@ -929,7 +951,7 @@ enabled = true
         );
 
         let server_all = MyctxMcpServer::new(config, pools, caps, blobs, Some(sources_handle));
-        assert_eq!(server_all.tool_router.list_all().len(), 18);
+        assert_eq!(server_all.tool_router.list_all().len(), 17);
 
         let info = server.get_info();
         assert_eq!(info.server_info.name, "myctx-mcp");

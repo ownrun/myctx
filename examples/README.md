@@ -7,7 +7,7 @@
 Use fictional data and keep the demos on loopback.
 
 - [MCP agent demo (Rauthy)](integrations/rauthy-external-as/README.md): Compose stack for real agents over OAuth 2.1.
-- [Read-only preview](demo/README.md#read-only-preview): zero-install snapshot of sharing boundaries.
+- [Offline preview](demo/README.md#read-only-preview) with sharing examples and a simulated secret approval.
 - [Browser demo (Dex)](demo/README.md#browser-demo): Web Console, PDFs, semantic search; no MCP clients.
 - [Database-only runner](demo/README.md#database-only): [stories.sql](demo/stories.sql) RLS stories on temporary PostgreSQL 18.
 

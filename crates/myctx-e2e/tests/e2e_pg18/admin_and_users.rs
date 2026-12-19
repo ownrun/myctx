@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::{StatusCode, header};
+use myctx::audit::list_user_auth_audit_log;
 use myctx::oauth::hash_token;
 use myctx::sources::store::create_source_with_limit;
 use myctx::sources::{
@@ -9,6 +10,7 @@ use myctx::sources::{
     PaperlessEndpointBinding, SourceAuditActor, SourceAuditMeta, SourceCipher, SourceConfig,
     SyncMode,
 };
+use myctx::validated::UserId;
 use myctx::{
     MergePersonalItemsPolicy, OwnershipTransferCircleArgs, OwnershipTransferItemArgs, RevertArgs,
     SearchLanguagesArgs, UsersAddArgs, UsersInviteArgs, UsersLinkArgs, UsersMergeArgs,
@@ -150,6 +152,11 @@ pub async fn run_migrator_and_revert_e2e() -> Result<()> {
             "unexpected revert error: {msg}"
         );
 
+        // A failed revert may leave the migrator session lock held. Start
+        // the next CLI invocation with a fresh pool, just like the binary.
+        ctx_pool.close().await;
+        let ctx_pool = myctx::connect(&ctx_url).await?;
+        verify_approval_migration(&ctx_pool).await?;
         ctx_pool.close().await;
         Ok(())
     }
@@ -158,6 +165,101 @@ pub async fn run_migrator_and_revert_e2e() -> Result<()> {
     drop_ephemeral_db(&admin_pool, &db_name).await;
     admin_pool.close().await;
     res
+}
+
+// Use separate transactions so a real Console denial is distinguishable
+// from the old migration's automatic cleanup of transient approvals.
+async fn verify_approval_migration(pool: &sqlx::PgPool) -> Result<()> {
+    let before_agents = RevertArgs {
+        database_url: None,
+        steps: None,
+        to: Some(20261218000008),
+        dry_run: false,
+        yes: true,
+    };
+    cmd_migrate(pool).await?;
+    cmd_revert(pool, &before_agents).await?;
+    let uid: Uuid = sqlx::query_scalar(
+        "INSERT INTO context.users(username) VALUES ('migration_test') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await?;
+    let user = UserId::from_non_nil(uid)?;
+    pool.execute(
+        r#"DO $$
+        DECLARE
+          doc uuid;
+          request jsonb;
+          key text;
+        BEGIN
+          PERFORM set_config('myctx.user_id',context.resolve_user_id('migration_test')::text,true);
+          SET LOCAL myctx.scopes = 'console:full';
+          SET LOCAL myctx.secret_client = '{"issuer":"test","subject":"demo","client_id":"app","binding":"fixture"}';
+          INSERT INTO context.items(space,title) VALUES ('migration_test','Example') RETURNING id INTO doc;
+          INSERT INTO vault.secrets(item_id,data) VALUES (doc,'{"deny":1,"once":2,"pending":3}');
+          FOREACH key IN ARRAY ARRAY['deny','once','pending'] LOOP
+            SET LOCAL myctx.scopes = 'vault:read';
+            request := vault.request_secret_key(doc,key,NULL);
+            SET LOCAL myctx.scopes = 'console:full';
+            IF key <> 'pending' AND NOT vault.decide_secret_request((request->>'review_id')::uuid,key) THEN
+              RAISE EXCEPTION 'failed to create approval fixture';
+            END IF;
+          END LOOP;
+        END $$"#,
+    ).await?;
+    cmd_migrate(pool).await?;
+    let events = list_user_auth_audit_log(pool, user, 20).await?;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.action == "secret.invalidate" && e.actor == "system")
+            .count(),
+        2
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.action == "secret.deny" && e.actor == "console")
+            .count(),
+        1
+    );
+    let duplicates: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pg_constraint
+         WHERE conrelid = 'vault.secret_approvals'::regclass AND contype = 'c'
+         GROUP BY pg_get_constraintdef(oid) HAVING count(*) > 1)",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert!(!duplicates);
+
+    // Rollback must record cleanup itself as a system action. It must
+    // also remove the old version check before the next upgrade.
+    pool.execute(
+        r#"DO $$
+        BEGIN
+          PERFORM set_config('myctx.user_id',context.resolve_user_id('migration_test')::text,true);
+          SET LOCAL myctx.scopes = 'vault:read';
+          SET LOCAL myctx.secret_client = '{"issuer":"test","subject":"demo","client_id":"app","binding":"fixture"}';
+          PERFORM vault.request_secret_key(id,'pending',NULL) FROM context.items WHERE space = 'migration_test';
+        END $$"#,
+    ).await?;
+    cmd_revert(pool, &before_agents).await?;
+    let last: (String, String) = sqlx::query_as(
+        "SELECT action,actor FROM mcp.auth_audit_log WHERE user_id = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(uid)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(last, ("secret.invalidate".into(), "system".into()));
+    let residue: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pg_constraint
+         WHERE conrelid = 'vault.secret_approvals'::regclass AND contype = 'c'
+           AND pg_get_constraintdef(oid) LIKE '%secret_version%')",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert!(!residue);
+    Ok(())
 }
 
 pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result<()> {

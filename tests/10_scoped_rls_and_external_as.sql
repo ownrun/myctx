@@ -293,7 +293,7 @@ BEGIN
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: sharing:write inserted context.items without context:write'; END IF;
 
   -- 3e. vault:read ONLY on myctx_vault (NO context:read!) ->
-  --     CAN read vault.secrets, vault.files, vault.secret_versions, vault.active_files, vault.log_secret_read, vault audit rows;
+  --     CAN read files and file audit rows. Direct secret reads require Console access.
   --     ZERO visibility on context.items, context.circles, context.user_directory, item_current_space, whoami.allowed_spaces;
   --     ZERO writes on vault.*!
   RESET ROLE;
@@ -302,15 +302,15 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read', true);
 
   SELECT count(*) INTO v_cnt FROM vault.secrets WHERE item_id = v_priv_secret_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not read vault.secrets'; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read leaked vault.secrets'; END IF;
   SELECT count(*) INTO v_cnt FROM vault.files WHERE item_id = v_priv_secret_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not read vault.files'; END IF;
   SELECT count(*) INTO v_cnt FROM vault.active_files WHERE item_id = v_priv_secret_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not read vault.active_files'; END IF;
   SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE item_id = v_priv_secret_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not read vault.secret_versions'; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read leaked vault.secret_versions'; END IF;
 
-  PERFORM vault.log_secret_read(v_priv_secret_id, 1, 'sc_alice', ARRAY['api_key']);
+  IF EXISTS (SELECT FROM context.audit_log WHERE table_name = 'vault.secrets') THEN RAISE EXCEPTION 'secret audit leaked'; END IF;
 
   -- Context tables & user_directory MUST return 0 rows!
   SELECT count(*) INTO v_cnt FROM context.items;
@@ -327,9 +327,9 @@ BEGIN
     RAISE EXCEPTION 'FAIL: vault:read-only whoami() unexpected: spaces=% scopes=%', v_who_spaces, v_who_scopes;
   END IF;
 
-  -- Branch-aware audit_log: vault:read sees vault.* rows ONLY, ZERO context.* rows!
+  -- Branch-aware audit_log: vault:read sees file rows ONLY, ZERO context.* rows!
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name IN ('vault.secrets', 'vault.files');
-  IF v_cnt < 2 THEN RAISE EXCEPTION 'FAIL: vault:read could not see vault audit_log rows'; END IF;
+  IF v_cnt < 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not see file audit_log rows'; END IF;
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name NOT IN ('vault.secrets', 'vault.files');
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read saw non-vault audit_log rows (%)', v_cnt; END IF;
 
@@ -353,11 +353,11 @@ BEGIN
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: bare vault:write updated vault.secrets without vault:read'; END IF;
 
-  -- 3f. vault:read,vault:write on myctx_vault -> CAN write vault.*, STILL sees 0 context.items!
+  -- 3f. vault:read,vault:write on myctx_vault -> CAN write files only, STILL sees 0 context.items!
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read,vault:write', true);
   UPDATE vault.secrets SET data = '{"api_key":"rotated-v2"}'::jsonb WHERE item_id = v_priv_secret_id;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
-  IF v_rows <> 1 THEN RAISE EXCEPTION 'FAIL: vault:read,vault:write could not update vault.secrets'; END IF;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read,vault:write updated vault.secrets'; END IF;
   SELECT count(*) INTO v_cnt FROM context.items;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read,vault:write saw % context.items', v_cnt; END IF;
 

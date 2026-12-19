@@ -457,6 +457,21 @@ macro_rules! dispatch_repo {
 }
 
 impl AuthRepo {
+    pub async fn approval_binding_key(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        let bytes = match self {
+            Self::Pg(pg) => {
+                sqlx::query_scalar::<_, Vec<u8>>(
+                    "SELECT key_bytes FROM mcp.approval_binding_key WHERE singleton",
+                )
+                .fetch_one(pg.pools.main_pool())
+                .await?
+            }
+            #[cfg(test)]
+            Self::Memory(mem) => mem.binding_key.to_vec(),
+        };
+        Ok(zeroize::Zeroizing::new(bytes))
+    }
+
     pub fn pg(pools: DbPools) -> Self {
         Self::Pg(PgAuthRepo { pools })
     }
@@ -700,6 +715,7 @@ pub struct TestAuthStore {
 
 #[cfg(test)]
 pub struct InMemoryAuthRepo {
+    binding_key: [u8; 32],
     store: RwLock<TestAuthStore>,
 }
 
@@ -707,6 +723,7 @@ pub struct InMemoryAuthRepo {
 impl InMemoryAuthRepo {
     fn new(users: Vec<UserIdentity>) -> Self {
         Self {
+            binding_key: rand::random(),
             store: RwLock::new(TestAuthStore {
                 users,
                 ..Default::default()

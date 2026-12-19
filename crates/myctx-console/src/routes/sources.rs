@@ -1331,6 +1331,7 @@ pub fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
         issuer: session.oidc_issuer.clone(),
         db_role: session.db_role.clone(),
         client_id: AUDIT_ACTOR_UI.to_string(),
+        secret_client: None,
         actor: AUDIT_ACTOR_UI.to_string(),
         scopes: EffectiveScopes::console_full(),
         credential_id: Some(session.session_id.to_string()),

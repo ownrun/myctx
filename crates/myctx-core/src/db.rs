@@ -126,6 +126,7 @@ pub struct TxContext {
     pub user_id: UserId,
     pub scopes: EffectiveScopes,
     pub credential_id: Option<String>,
+    pub secret_client: Option<secrecy::SecretString>,
     pub actor: String,
     pub reason: Option<String>,
     pub mode: TxMode,
@@ -143,6 +144,7 @@ impl TxContext {
             user_id,
             scopes,
             credential_id: None,
+            secret_client: None,
             actor,
             reason: None,
             mode: TxMode::ReadOnly,
@@ -161,6 +163,7 @@ impl TxContext {
             user_id,
             scopes,
             credential_id: None,
+            secret_client: None,
             actor,
             reason,
             mode: TxMode::ReadWrite,
@@ -2222,7 +2225,8 @@ where
            pg_catalog.set_config('idle_in_transaction_session_timeout', '30s', true),
            pg_catalog.set_config('myctx.actor', $6, true),
            pg_catalog.set_config('myctx.reason', COALESCE($7, ''), true),
-           pg_catalog.set_config('myctx.quotas', $8, true) IS NOT NULL
+           pg_catalog.set_config('myctx.quotas', $8, true) IS NOT NULL,
+           pg_catalog.set_config('myctx.secret_client', $9, true)
          FROM mcp.users_ro u
          WHERE u.user_id = $1 AND u.enabled = TRUE
          LIMIT 1",
@@ -2235,6 +2239,12 @@ where
     .bind(&ctx.actor)
     .bind(ctx.reason.as_deref())
     .bind(quota_policy)
+    .bind(
+        ctx.secret_client
+            .as_ref()
+            .map(|v| v.expose_secret())
+            .unwrap_or_default(),
+    )
     .fetch_optional(&mut *tx)
     .await
     {

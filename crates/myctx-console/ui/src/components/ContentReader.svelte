@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { accessHref } from '../lib/permalink';
+  import { accessGroups, agentLabel, expireApprovals, fieldLabel, type Approval } from '../lib/secretAccess';
   import Icon from '../Icon.svelte';
   import AccessPanel from './AccessPanel.svelte';
   import AttachmentPreviews from './AttachmentPreviews.svelte';
@@ -489,6 +491,45 @@
   const canRevealSecret = $derived(
     item ? (item.can_reveal_secret ?? item.has_secret) : false,
   );
+  let grants = $state<Approval[]>([]);
+  let grantError = $state(false);
+  const shared = $derived(accessGroups(grants.filter((g) => g.item_id === item?.id), 'fields'));
+
+  // Refresh document badges without reading the vault or loading other documents.
+  $effect(() => {
+    const id = item?.id;
+    const version = item?.secret_version;
+    grants = [];
+    grantError = false;
+    if (!id || !item?.has_secret || !canRevealSecret || !version) return;
+    const path = '/api/secret-approvals?item_id=' + encodeURIComponent(id);
+    let active = true;
+    let loading = false;
+    async function refresh() {
+      if (loading) return;
+      loading = true;
+      try {
+        const rows = await request<Approval[]>(path);
+        if (active) {
+          grants = rows.filter((row) => row.item_id === id);
+          grantError = false;
+        }
+      } catch {
+        if (active) grantError = true;
+      } finally {
+        loading = false;
+      }
+    }
+    void refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', refresh);
+    };
+  });
+
+  $effect(() => expireApprovals(grants, (live) => { grants = live; }));
+
   const canManageSecret = $derived(
     item
       ? (item.can_manage_secret ??
@@ -1288,7 +1329,10 @@
                         {@const unmasked = unmaskedSecretKeys.has(entry.key)}
                         {@const isMultiline = entry.value.includes('\n')}
                         <div class="vault-v2-row">
-                          <code class="vault-v2-key" title={entry.key}>{entry.key}</code>
+                          <div class="vault-v2-key">
+                            <code title={entry.key}>{entry.key}</code>
+                            {@render sharedFields(entry.key)}
+                          </div>
                           <div class="vault-v2-val-cell">
                             {#if unmasked}
                               <code class="vault-v2-val {isMultiline ? 'vault-v2-val-multi' : ''}">
@@ -1379,6 +1423,7 @@
                     {/if}
                   </div>
                 </section>
+                {@render sharedFields()}
               {/if}
             {/if}
 
@@ -1444,6 +1489,7 @@
               />
             {:else if subTab === 'secret' && showSecretView}
               <SecretPanel
+                {sharedFields}
                 {item}
                 {revealedSecret}
                 {revealingSecret}
@@ -1881,3 +1927,30 @@
     {/if}
   </div>
 {/snippet}
+
+{#snippet sharedFields(key?: string)}
+  {#if key !== undefined}
+    {@const grant = shared.find((g) => g.first.key === key)}
+    {#if grant}
+      <a class="shared" href={accessHref('fields', grant.id)}>Shared with {grant.related.length === 1 ? agentLabel(grant.first) : grant.related.length + ' agents'}</a>
+    {/if}
+  {:else}
+    {#if grantError}
+      <p role="status">Could not refresh shared fields. <a href="/?tab=secrets">Review secret access</a></p>
+    {/if}
+    {#if shared.length}
+      <div class="shared-fields">
+        <span>Shared with agents</span>
+        {#each shared as field (field.id)}
+          <a class="shared" href={accessHref('fields', field.id)}><bdi>{fieldLabel(field.first.key)}</bdi> &middot; {field.related.length === 1 ? agentLabel(field.first) : field.related.length + ' agents'}</a>
+        {/each}
+      </div>
+    {/if}
+  {/if}
+{/snippet}
+
+<style>
+  .shared-fields { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; font-size: 0.82rem; color: var(--muted); }
+  .shared { color: var(--fg); font-size: 0.78rem; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.1rem 0.4rem; overflow-wrap: anywhere; }
+  .vault-v2-key { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; white-space: normal; overflow-wrap: anywhere; }
+</style>

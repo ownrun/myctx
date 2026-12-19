@@ -416,28 +416,14 @@ pub async fn run_flow_10_circles_and_acls(
         .await?;
     assert_eq!(acl_v2["version"], 2);
 
-    let acl_sec1 = env
-        .tool_ok(
-            alice_jwt,
-            "set_secret",
-            json!({ "id": acl_item_id, "secret": { "code": "PRE-SHARE-V1" }, "reason": "secret v1" }),
-        )
+    let owner = env.alice_web().await?;
+    let reader = env.bob_web().await?;
+    owner
+        .put_secret(&acl_item_id, 0, json!({"code":"PRE-SHARE-V1"}))
         .await?;
-    assert_eq!(acl_sec1["version"], 1);
-
-    let acl_sec2 = env
-        .tool_ok(
-            alice_jwt,
-            "set_secret",
-            json!({
-                "id": acl_item_id,
-                "expected_version": 1,
-                "secret": { "code": "CURRENT-V2" },
-                "reason": "secret v2"
-            }),
-        )
+    owner
+        .put_secret(&acl_item_id, 1, json!({"code":"CURRENT-V2"}))
         .await?;
-    assert_eq!(acl_sec2["version"], 2);
 
     let boundary = "----lc-e2e-boundary";
     let acl_ul = env
@@ -530,23 +516,21 @@ pub async fn run_flow_10_circles_and_acls(
     )
     .await?;
 
-    let bob_read_sec = env
-        .tool_ok(
-            bob_jwt,
-            "get_secret",
-            json!({ "id": acl_item_id, "reason": "readonly secret check" }),
+    let args = json!({"id":acl_item_id,"key":"code"});
+    let pending = env.tool_ok(bob_jwt, "get_secret", args.clone()).await?;
+    reader.decide_secret(&pending, "always").await?;
+    assert_eq!(
+        env.tool_ok(bob_jwt, "get_secret", args.clone()).await?["value"],
+        "CURRENT-V2"
+    );
+    let secret_path = format!("/api/content/items/{acl_item_id}/secret");
+    reader
+        .post_status(
+            &format!("{secret_path}/reveal"),
+            json!({"version":1}),
+            StatusCode::NOT_FOUND,
         )
         .await?;
-    assert_eq!(bob_read_sec["version"], 2);
-    assert_eq!(bob_read_sec["secret"]["code"], "CURRENT-V2");
-    assert_eq!(bob_read_sec["versions_available"], json!([]));
-    env.tool_err(
-        bob_jwt,
-        "get_secret",
-        json!({ "id": acl_item_id, "version": 1 }),
-        "NOT_FOUND",
-    )
-    .await?;
 
     let bob_sec_read_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM context.audit_log
@@ -562,29 +546,15 @@ pub async fn run_flow_10_circles_and_acls(
         "read-only user get_secret must record READ via vault.log_secret_read"
     );
 
-    let acl_sec3 = env
-        .tool_ok(
-            alice_jwt,
-            "set_secret",
-            json!({
-                "id": acl_item_id,
-                "expected_version": 2,
-                "secret": { "code": "POST-SHARE-V3" },
-                "reason": "secret v3"
-            }),
-        )
+    owner
+        .put_secret(&acl_item_id, 2, json!({"code":"POST-SHARE-V3"}))
         .await?;
-    assert_eq!(acl_sec3["version"], 3);
-
-    let bob_sec_v3 = env
-        .tool_ok(
-            bob_jwt,
-            "get_secret",
-            json!({ "id": acl_item_id, "version": 3 }),
-        )
-        .await?;
-    assert_eq!(bob_sec_v3["versions_available"], json!([3]));
-    assert_eq!(bob_sec_v3["secret"]["code"], "POST-SHARE-V3");
+    let pending = env.tool_ok(bob_jwt, "get_secret", args.clone()).await?;
+    reader.decide_secret(&pending, "always").await?;
+    assert_eq!(
+        env.tool_ok(bob_jwt, "get_secret", args).await?["value"],
+        "POST-SHARE-V3"
+    );
 
     let bob_dl_resp = env.download_raw(bob_jwt, acl_file_uuid).await?;
     assert_eq!(bob_dl_resp.status(), StatusCode::OK);
@@ -603,18 +573,13 @@ pub async fn run_flow_10_circles_and_acls(
         "WRITE_ACCESS_DENIED",
     )
     .await?;
-    env.tool_err(
-        bob_jwt,
-        "set_secret",
-        json!({
-            "id": acl_item_id,
-            "expected_version": 3,
-            "secret": { "code": "HACKED" },
-            "reason": "should fail"
-        }),
-        "WRITE_ACCESS_DENIED",
-    )
-    .await?;
+    reader
+        .put_status(
+            &secret_path,
+            json!({"expected_version":3,"data":{"code":"blocked"}}),
+            StatusCode::FORBIDDEN,
+        )
+        .await?;
     env.tool_err(
         bob_jwt,
         "manage_item",

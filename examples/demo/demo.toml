@@ -1,7 +1,7 @@
 [server]
 bind_addr = "0.0.0.0:8090"
 public_base_url = "http://127.0.0.1:8091"
-allow_secrets = false
+allow_secrets = true
 
 [auth.provider]
 id = "demo"

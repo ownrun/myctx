@@ -49,6 +49,7 @@ export const ConsoleTab = {
   Items: 'items',
   Feed: 'feed',
   Files: 'files',
+  Secrets: 'secrets',
   ...SettingsTab,
 } as const;
 export type ConsoleTab = (typeof ConsoleTab)[keyof typeof ConsoleTab];

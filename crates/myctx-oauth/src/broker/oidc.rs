@@ -5,6 +5,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use axum::http::header;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use hmac::{Hmac, KeyInit, Mac};
 use ipnet::{Ipv4Net, Ipv6Net};
 use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
@@ -107,6 +108,7 @@ struct IntrospectionResponse {
 
 #[derive(Debug, Deserialize)]
 struct ExternalAccessTokenClaims {
+    exp: i64,
     sub: String,
     aud: AudClaim,
     iat: i64,
@@ -535,6 +537,46 @@ pub async fn verify_access_token_detailed(
         .unwrap_or("external-as")
         .to_string();
     let actor = derive_external_as_actor(&client_id);
+    // Pending requests, retries and one-time grants always require this exact token.
+    // Never turn an approval service outage into a bearer authentication
+    // failure. Load the current deployment key, including after a restore.
+    let binding = if state.config.server.allow_secrets && effective_scopes.has(AuthScope::VaultRead)
+    {
+        match state.repo.approval_binding_key().await {
+            Ok(key) => Hmac::<Sha256>::new_from_slice(&key).ok().map(|mut mac| {
+                mac.update(token.as_bytes());
+                hex::encode(mac.finalize().into_bytes())
+            }),
+            Err(_) => {
+                tracing::warn!("secret approval binding key unavailable");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let secret_client = binding.map(|binding| {
+        let mut verified = serde_json::json!({
+            "issuer": identity.issuer, "subject": identity.subject, "client_id": client_id,
+            "binding": binding,
+        });
+        if (1..=253402300799).contains(&claims.exp) {
+            verified["connection_until"] = claims.exp.into();
+        }
+        // Only an unambiguous OAuth client can receive persistent access.
+        // Rauthy uses azp for dynamic registrations. Never use an MCP display name.
+        if claims
+            .client_id
+            .as_deref()
+            .is_some_and(|id| id != client_id)
+            || claims.azp.as_deref().is_some_and(|id| id != client_id)
+            || client_id.chars().any(char::is_control)
+            || verified.get("connection_until").is_none()
+        {
+            verified["client_id"] = "external-as".into();
+        }
+        SecretString::from(verified.to_string())
+    });
 
     Ok(AuthUser {
         user_id: identity.user.user_id,
@@ -542,6 +584,7 @@ pub async fn verify_access_token_detailed(
         issuer: identity.issuer,
         db_role: identity.user.username,
         client_id,
+        secret_client,
         actor,
         scopes: effective_scopes,
         credential_id: claims.jti.filter(|s| !s.trim().is_empty()),

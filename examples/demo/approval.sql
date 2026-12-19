@@ -1,0 +1,49 @@
+-- Run in a transaction in the disposable demo only. Simulate Dad's home agent.
+RESET ROLE;
+SELECT context.resolve_user_id('demo_dad') AS dad \gset
+SET LOCAL ROLE myctx_vault;
+SET LOCAL myctx.user_id = :'dad';
+SET LOCAL myctx.scopes = 'console:full';
+SET LOCAL myctx.actor = 'demo-console';
+\if :{?seed_wifi}
+  INSERT INTO context.items(space, title, body)
+  VALUES ('demo_dad', 'Home Wi-Fi', 'The guest network is Maple.')
+  RETURNING id AS wifi_item \gset
+  INSERT INTO vault.secrets(item_id, data)
+  VALUES (:'wifi_item', '{"wifi_password":"DEMO-maple-42","router_pin":"DEMO-private"}');
+\else
+  SELECT id AS wifi_item FROM context.items
+  WHERE space = 'demo_dad' AND title = 'Home Wi-Fi' \gset
+\endif
+
+-- Simulate the same OAuth client with a short-lived access token.
+SELECT coalesce((
+  SELECT jsonb_build_object('issuer',g.issuer,'subject',g.subject,'client_id',g.client_id,
+    'binding',a.binding,'connection_until',a.connection_until)
+  FROM vault.secret_approvals a JOIN vault.agents g USING (user_id,agent_id)
+  WHERE item_id = :'wifi_item' AND binding = 'demo-token' AND request_until > now()
+  ORDER BY requested_at DESC LIMIT 1
+), '{"issuer":"http://127.0.0.1:5556","subject":"CgNkYWQSBWxvY2Fs","client_id":"home-agent","binding":"demo-token"}'::jsonb ||
+   jsonb_build_object('connection_until',extract(epoch FROM now() + interval '1 hour')::bigint)
+)::text AS agent_identity \gset
+SET LOCAL myctx.secret_client = :'agent_identity';
+
+-- The simulated client can retry its latest request after a Console decision.
+\if :{?retry}
+  SELECT coalesce((
+    SELECT request_id FROM vault.secret_approvals
+    WHERE item_id = :'wifi_item' AND key_name = 'wifi_password'
+      AND agent_id = vault.secret_agent_id(:'dad', :'agent_identity'::jsonb) AND binding = 'demo-token'
+    ORDER BY requested_at DESC LIMIT 1
+  ), gen_random_uuid()) AS nonce \gset
+\else
+  \set nonce ''
+\endif
+SET LOCAL myctx.actor = 'home-agent';
+SET LOCAL myctx.scopes = 'vault:read';
+SELECT vault.request_secret_key(:'wifi_item', 'wifi_password', nullif(:'nonce','')::uuid) AS response \gset
+\if :{?seed_wifi}
+  -- Keep the request private to the caller.
+\else
+  SELECT :'response'::jsonb - 'request_id' - 'review_id' AS agent_result;
+\endif

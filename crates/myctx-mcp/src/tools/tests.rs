@@ -16,7 +16,7 @@ use crate::schema::{
     AclRole, CreateUploadLinkInput, GetFileInput, GetItemInput, GetSecretInput, ManageCircleAction,
     ManageCircleInput, ManageItemAccessAction, ManageItemAccessInput, ManageItemAction,
     ManageItemInput, ManageItemLinksAction, ManageItemLinksInput, OrientInput, SaveItemInput,
-    SearchItemsInput, SetSecretInput, UploadFileInput,
+    SearchItemsInput, UploadFileInput,
 };
 
 fn test_deps(allow_secrets: bool) -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
@@ -79,6 +79,7 @@ fn auth_with_scopes(scopes: &[AuthScope]) -> anyhow::Result<AuthUser> {
         issuer: "https://id.ts.example.com/auth/v1".to_string(),
         db_role: DbRole::parse("alice")?,
         client_id: "claude-client".to_string(),
+        secret_client: None,
         actor: "claude-mcp".to_string(),
         scopes: EffectiveScopes::from_scopes(scopes.iter().copied())?,
         credential_id: Some("jti-123".to_string()),
@@ -403,10 +404,9 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &deps_no_secrets,
         &ctx_rw,
         GetSecretInput {
-            id: Some(Uuid::now_v7().to_string()),
-            space: None,
-            external_key: None,
-            version: None,
+            id: Uuid::now_v7().to_string(),
+            key: "pin".into(),
+            request_id: None,
             reason: None,
         },
     )
@@ -422,10 +422,9 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &deps_secrets,
         &ctx_rw,
         GetSecretInput {
-            id: Some(Uuid::now_v7().to_string()),
-            space: None,
-            external_key: None,
-            version: None,
+            id: Uuid::now_v7().to_string(),
+            key: "pin".into(),
+            request_id: None,
             reason: None,
         },
     )
@@ -433,38 +432,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .err()
     .context("get_secret by id must require vault:read")?;
     assert_insufficient_scope(err, &["vault:read"])?;
-
-    let err = get_secret(
-        &deps_secrets,
-        &vault_read,
-        GetSecretInput {
-            id: None,
-            space: Some("alice".to_string()),
-            external_key: Some("passport".to_string()),
-            version: None,
-            reason: None,
-        },
-    )
-    .await
-    .err()
-    .context("get_secret by external_key must require context:read + vault:read")?;
-    assert_insufficient_scope(err, &["context:read", "vault:read"])?;
-
-    let err = set_secret(
-        &deps_secrets,
-        &vault_read,
-        SetSecretInput {
-            id: Uuid::now_v7().to_string(),
-            secret: serde_json::Map::new(),
-            merge: None,
-            expected_version: None,
-            reason: "test".to_string(),
-        },
-    )
-    .await
-    .err()
-    .context("set_secret must require vault:write")?;
-    assert_insufficient_scope(err, &["vault:read", "vault:write"])?;
 
     // Capability scope narrowing
     let dl_scopes = download_cap_scopes(&auth_with_scopes(&[

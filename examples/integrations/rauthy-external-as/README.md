@@ -59,7 +59,7 @@ Paste this into a coding agent running on the same computer as the demo.
 
 ```text
 Add http://localhost:8090/mcp as myctx-local and help me sign in.
-Run orient to check that I can read and save notes.
+Run orient to check that I can read and save notes and have vault:read.
 If you can't add an MCP server here, walk me through it.
 ```
 
@@ -114,9 +114,25 @@ Update the note from the original profile.
 
 Ask the 7 pm question as Alex. The answer should now be **side entrance**, citing the same note.
 
-The [web console](http://localhost:8090/) shows which client made each edit under **History**. The demo disables secret tools and blocks the outsider account.
+The [web console](http://localhost:8090/) shows which client made each edit under **History**. The demo blocks the outsider account.
 
-<a name="inspect-and-revoke-access"></a>
+### 2.3 Approve one secret read (optional)
+
+In the [web console](http://localhost:8090/), sign in as `demo@localhost`. Create a separate private document called **Home Wi-Fi**. Choose **Add secret**, enter `wifi_password` and `DEMO-maple-42`, then **Save secret**. Keep the value out of the document body.
+
+The local demo requests `vault:read` at sign-in. This allows file downloads. Secret reads still need approval. If you connected before rebuilding the demo, sign in again and check `orient` for `vault:read`.
+
+Ask your agent to request the field.
+
+> What is the wifi_password in my Home Wi-Fi note?
+
+The agent should show a review link and wait. Open it, check the client and field, and click **Allow once**. Return to the same chat.
+
+> Approved. Retry the same request.
+
+The agent should return the fictional password. The same request cannot be used twice. If you chose **Deny**, the agent should stop. If the agent refreshed its token, request a new link.
+
+Ask for the same field again and choose **Always allow**. Retry in chat. Start a fresh chat with the same OAuth client and ask for the field again. It should work without another prompt. In **Secret access > Shared secrets**, find `wifi_password`, choose **View access** and click **Revoke**. Ask again to see a new request.
 
 ## 3. Revoke
 

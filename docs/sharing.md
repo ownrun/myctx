@@ -38,8 +38,9 @@ PostgreSQL checks both the person's role on the record and the permissions (OAut
 | --- | --- | --- |
 | Search and read notes | `read` | `context:read` |
 | Create or edit notes, links, metadata | `write` | `context:read` + `context:write` |
-| Search files, open attachments, read secrets | `read` | `vault:read` (plus `context:read` for parent titles) |
-| Upload files, update secrets | `write` | `vault:read` + `vault:write` (plus `context:read` + `context:write` to archive or restore files via `manage_item`) |
+| Search files, open attachments | `read` | `vault:read` (plus `context:read` for parent titles) |
+| Request one secret field | `read` | `vault:read` plus [user approval](#vault-access-and-attachments) |
+| Upload files | `write` | `vault:read` + `vault:write` (plus `context:read` + `context:write` to archive or restore files via `manage_item`) |
 | Manage shares, circles, move space | `owner` (or circle `owner`) | `context:read` + `sharing:write` (plus `context:write` for `move_space`) |
 
 The web console uses the full permissions of the signed-in person.
@@ -107,9 +108,27 @@ Archiving a circle suspends access through it only. When a member leaves and no 
 
 ## 4. Files and secrets
 
-Attachments and secrets follow the parent record's permissions plus the vault scopes [above](#two-locks); secrets also need `server.allow_secrets = true`.
+Files and secrets follow the parent record's permissions. Anyone who can read the record can reveal its current secret in the web console when `server.allow_secrets = true`. Use a separate record for a smaller audience. The console handles secret edits and historical reads.
 
-- Every reader with vault access sees them; use a separate record for a smaller audience.
+An agent with `vault:read` can request one top-level key with `get_secret`. Open **Secret access > Agents** and select the agent, or follow the returned link. Check the client, record and field. An object or array includes all its nested values. Choose **Deny** to stop the request. After **Allow once**, have the agent retry with the same `id`, `key` and returned `request_id`. Each successful read is audited.
+
+**Always allow** lets the same OAuth client read that field across chats, token renewals and server restarts. This includes every device where you use the same account and client ID. Later reads omit the original `request_id`. Each read still requires a valid token and access to the document. Revoking the grant, editing the secret or losing your last route to the document ends access. Sharing the document again requires a fresh approval. Revocation cannot erase an answer already delivered.
+
+Open **Details** to check the client ID, provider and self-reported name. Two registrations with the same reported name get separate defaults, such as **Pi** and **Pi 2**. Linked sign-ins get separate entries even when they use the same client ID. The number cannot tell you which machine sent a request.
+
+Under **Secret access > Agents**, select the agent and choose **Rename**. You can also rename it in the request's **Details**. Use a name you recognize, such as **Pi on laptop**. Choose **Rename** again to restore the default. Names are private to your account and stay with the registration after revocation. Renaming never changes access. Open **Inactive agents** and choose **Forget** to release a saved name when the agent has no requests or grants left. This keeps its audit history.
+
+Open **Secret access** beside **Files** to review your grants. Search by document, space, field, agent or issuer and select **View access**.
+
+- **Agents** shows which fields each app can read. Select an agent to review pending requests and see its documents and access. Check that each request matches the chat you started.
+- **Shared secrets** shows the agents with access to each field. Select a field here or in the document's locked vault panel. Neither view reveals secret values.
+
+Select **One read** or **Always** to open a grant. Expand **Details** to find other requests made with the same token when available. Agent, field and grant links are bookmarkable and show only your own access.
+
+**Revoke** removes one grant. **Revoke all** removes all grants in the selected agent, field or token view. The confirmation includes grants hidden by search. Revocation stops persistent access across devices. It leaves pending requests and sign-ins unchanged.
+
+If the app cannot be identified, only **Allow once** and **Deny** are available. A client may retain values already delivered. See [the approval design](decisions/0005-secret-read-approvals.md).
+
 - MCP tools reject sharing or moving a `has_secret: true` record without `confirm_share_secret`.
 - Filenames become titles on new private uploads; avoid sensitive names.
 - `vault:read` without `context:read` reaches permitted attachments, not note bodies or parent titles.

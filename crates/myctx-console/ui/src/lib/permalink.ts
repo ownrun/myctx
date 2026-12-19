@@ -15,7 +15,26 @@ import {
   ReaderSubTab,
 } from '../types.ts';
 
+export type AccessRoute = {
+  directory: 'agents' | 'fields';
+  selected: string;
+  connection: string;
+};
+
+export function accessHref(directory: AccessRoute['directory'], selected = '', connection = '') {
+  const params = new URLSearchParams({ tab: ConsoleTab.Secrets });
+  if (directory === 'fields') {
+    if (selected) params.set('field', selected);
+    else params.set('view', 'shared');
+  } else if (selected) {
+    params.set('agent', selected);
+    if (connection) params.set('connection', connection);
+  }
+  return '/?' + params.toString();
+}
+
 export interface PermalinkState {
+  access: AccessRoute;
   tab: ConsoleTab;
   space: string;
   tags: string[];
@@ -84,6 +103,7 @@ function parseFeedStatus(raw: string | null): FeedStatusFilter {
 export function defaultPermalinkState(): PermalinkState {
   return {
     tab: ConsoleTab.Items,
+    access: { directory: 'agents', selected: '', connection: '' },
     space: '',
     tags: [],
     q: '',
@@ -119,6 +139,20 @@ export function parsePermalink(search: string): PermalinkState {
     state.tab = ConsoleTab.Items;
   } else if (rawTab === 'ai' || rawTab === 'activity') {
     state.tab = ConsoleTab.Auth;
+  }
+
+  if (state.tab === ConsoleTab.Secrets) {
+    const digest = (key: string) => {
+      const value = params.get(key) ?? '';
+      return /^[0-9a-f]{64}$/.test(value) ? value : '';
+    };
+    const field = digest('field');
+    const agent = digest('agent');
+    if (field || params.get('view') === 'shared') {
+      state.access = { directory: 'fields', selected: field, connection: '' };
+    } else if (agent) {
+      state.access = { directory: 'agents', selected: agent, connection: digest('connection') };
+    }
   }
 
   const rawDraft = params.get('draft')?.trim() || null;
@@ -274,6 +308,9 @@ export function buildPermalink(state: PermalinkState): string {
         params.set('source', state.source);
       }
       return `/?${params.toString()}`;
+
+    case ConsoleTab.Secrets:
+      return accessHref(state.access.directory, state.access.selected, state.access.connection);
 
     case ConsoleTab.Auth:
       params.set('tab', ConsoleTab.Auth);

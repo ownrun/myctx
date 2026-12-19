@@ -9,7 +9,7 @@
 [server]
 bind_addr = "127.0.0.1:8090"         # use "0.0.0.0:8090" inside Docker / Podman
 public_base_url = "https://ctx.example.com"
-allow_secrets = false                # set true to enable vault.secrets (get_secret / set_secret)
+allow_secrets = false                # enable Console secrets and approved MCP reads
 
 [server.origins]
 base = "bundled"                     # "bundled" | "none"

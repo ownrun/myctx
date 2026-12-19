@@ -12,6 +12,7 @@ services:
       - ./init.sh:/docker-entrypoint-initdb.d/demo.sh:ro
       - ./stories.sql:/demo/stories.sql:ro
       - ./home-policy.pdf:/demo/home-policy.pdf:ro
+      - ./approval.sql:/demo/approval.sql:ro
       - ./seed.sql:/demo/seed.sql:ro
       - ../../crates/myctx/sql/roles.sql:/demo/roles.sql:ro
       - ../../migrations:/demo/migrations:ro

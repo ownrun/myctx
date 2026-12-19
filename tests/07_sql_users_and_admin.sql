@@ -280,7 +280,7 @@ BEGIN
   RESET ROLE;
   SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_vaulted_uid::text, true);
-  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   INSERT INTO context.items (space, title, body)
   VALUES ('u7_member_circle', 'Vaulted Circle Doc', 'Owned by vaulted user')
   RETURNING id INTO v_vault_item_c;

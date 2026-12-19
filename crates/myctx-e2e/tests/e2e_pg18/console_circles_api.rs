@@ -33,7 +33,7 @@ pub async fn run_flow_15_circles_and_access_ui(
     let sec_item_id =
         run_flow_15b_document_access(env, alice_jwt, &alice, &bob, &kid, circle_name).await?;
 
-    run_flow_15c_secret_reveal(env, alice_jwt, &alice, &kid, &sec_item_id).await?;
+    run_flow_15c_secret_reveal(env, &alice, &kid, &sec_item_id).await?;
 
     run_flow_15d_secret_manage_and_space_move(
         env,
@@ -430,17 +430,13 @@ async fn run_flow_15b_document_access(
         .await?;
     let sec_item_id = json_str(&sec_item, "id")?.to_string();
 
-    env.tool_ok(
-        alice_jwt,
-        "set_secret",
-        json!({
-            "id": sec_item_id,
-            "secret": { "passport_number": "FLOW15-SECRET-9999" },
-            "reason": "attach vault secret for share gate test"
-        }),
-    )
-    .await?;
-
+    alice
+        .put_secret(
+            &sec_item_id,
+            0,
+            json!({"passport_number":"FLOW15-SECRET-9999"}),
+        )
+        .await?;
     let detail = alice
         .get_json(&format!("/api/content/items/{sec_item_id}"))
         .await?;
@@ -732,7 +728,6 @@ async fn run_flow_15b_document_access(
 
 async fn run_flow_15c_secret_reveal(
     env: &E2eEnv,
-    alice_jwt: &str,
     alice: &WebClient<'_>,
     kid: &WebClient<'_>,
     sec_item_id: &str,
@@ -878,17 +873,13 @@ async fn run_flow_15c_secret_reveal(
     );
 
     // 5. Historical secret version reveal
-    env.tool_ok(
-        alice_jwt,
-        "set_secret",
-        json!({
-            "id": sec_item_id,
-            "secret": { "passport_number": "FLOW15-SECRET-V2" },
-            "reason": "rotate secret to v2 for historical reveal test"
-        }),
-    )
-    .await?;
-
+    alice
+        .put_secret(
+            sec_item_id,
+            1,
+            json!({"passport_number":"FLOW15-SECRET-V2"}),
+        )
+        .await?;
     let hist_json = alice
         .post_json(
             &reveal_path,

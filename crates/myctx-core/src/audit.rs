@@ -292,8 +292,11 @@ pub async fn list_user_auth_audit_log(
 ) -> Result<Vec<AuthAuditRow>, AppError> {
     let clamped = limit.clamp(1, 100);
     let rows = sqlx::query(
-        "SELECT id, occurred_at, user_id, action, actor, provider_id, session_id, details
-         FROM mcp.auth_audit_log
+        "SELECT id, occurred_at, user_id,
+                CASE WHEN c.event_id IS NULL THEN action ELSE 'secret.invalidate' END AS action,
+                CASE WHEN c.event_id IS NULL THEN actor ELSE 'system' END AS actor,
+                provider_id, session_id, details
+         FROM mcp.auth_audit_log e LEFT JOIN mcp.approval_audit_corrections c ON c.event_id = e.id
          WHERE user_id = $1
          ORDER BY occurred_at DESC, id DESC
          LIMIT $2",

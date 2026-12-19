@@ -32,9 +32,7 @@ pub use self::items::{
     RestoreItemOutput, SaveItemCircleLink, SaveItemInput, SaveItemOutput, SearchHit,
     SearchItemsInput, SearchItemsOutput, normalize_search_aliases, validate_body_offset,
 };
-pub use self::secrets::{
-    GetSecretInput, GetSecretOutput, MAX_SECRET_BYTES, SetSecretInput, SetSecretOutput,
-};
+pub use self::secrets::GetSecretInput;
 pub use self::sharing::{
     AclRole, CircleLinkAccess, CircleMemberSummary, CircleSummary, ItemCircleInfo, ItemMemberInfo,
     MAX_LINK_NOTE_CHARS, MAX_LINK_RELATION_CHARS, ManageCircleAction, ManageCircleInput,

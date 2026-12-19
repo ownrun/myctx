@@ -113,7 +113,6 @@ fn all_tool_input_schemas_are_flat_objects() -> anyhow::Result<()> {
         serde_json::to_value(schema_for!(CreateUploadLinkInput))?,
         serde_json::to_value(schema_for!(UploadFileInput))?,
         serde_json::to_value(schema_for!(GetSecretInput))?,
-        serde_json::to_value(schema_for!(SetSecretInput))?,
         serde_json::to_value(schema_for!(SearchSourcesInput))?,
         serde_json::to_value(schema_for!(GetSourceItemInput))?,
         serde_json::to_value(schema_for!(ImportSourceItemInput))?,
@@ -122,7 +121,7 @@ fn all_tool_input_schemas_are_flat_objects() -> anyhow::Result<()> {
         serde_json::to_value(schema_for!(ManageItemAccessInput))?,
         serde_json::to_value(schema_for!(ManageItemLinksInput))?,
     ];
-    assert_eq!(schemas.len(), 17);
+    assert_eq!(schemas.len(), 16);
 
     for schema in &schemas {
         assert_eq!(schema.get("type").and_then(|v| v.as_str()), Some("object"));
@@ -678,5 +677,20 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
         serde_json::to_value(schema_for!(InviteTtlSeconds))?,
         expected_i32
     );
+    Ok(())
+}
+
+#[test]
+fn get_secret_requires_one_key_and_rejects_legacy_fields() -> anyhow::Result<()> {
+    let mut input = serde_json::json!({"id":Uuid::now_v7()});
+    assert!(serde_json::from_value::<GetSecretInput>(input.clone()).is_err());
+    input["key"] = "door_code".into();
+    let parsed: GetSecretInput = serde_json::from_value(input.clone())?;
+    assert_eq!(parsed.key, "door_code");
+    for name in ["version", "external_key", "client_id", "trusted", "secret"] {
+        let mut invalid = input.clone();
+        invalid[name] = "fake".into();
+        assert!(serde_json::from_value::<GetSecretInput>(invalid).is_err());
+    }
     Ok(())
 }

@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-Initial myctx release. Agents can save and retrieve private notes, files and secrets, and share selected records with other people.
+Agents can save notes and files and share selected records. [Secret reads](docs/sharing.md#vault-access-and-attachments) require approval under **Secret access**. Choose one read or persistent access for that OAuth client across your devices. Upgrading from the earlier preview retires pending requests, timed grants and installation grants. Rollback revokes persistent grants. Remove `server.trusted_secret_clients` and `auth.external_as.trust_agent_id` from preview configurations.
+
+**Upgrading the approval preview.** Valid persistent client grants keep their original account and field. Pending requests and unused one-time grants must be requested again when upgrading to the shared binding key. Existing agent detail bookmarks change because linked accounts now have separate entries. Rolling back this migration keeps one name per client registration.
+
+The Console reports automatic cleanup of pending and one-time approvals as system invalidations. For earlier preview upgrades, the correction uses the transaction that created the shared key and preserves the original audit records. Restored databases may lack this evidence, in which case the original attribution remains. Apply migrations before starting the new servers.
+
+**MCP compatibility.** Refresh the tool list. Move `set_secret` calls and historical reads to the web console. Pass a record ID and a single key to `get_secret`. Existing file access continues unchanged. Stop old servers before migrating. Rolling back drops approvals and restores the previous vault permissions, so disable secrets before rollback.
 
 ### Moving from v0.1.0-rc.1
 

@@ -4,11 +4,11 @@ use std::sync::Arc;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use myctx_core::validated::{AuditReason, LinkRelation, ShortDescription};
 use myctx_store::items as items_domain;
-use myctx_store::secrets::{self as secrets_domain, SecretLookup, UpsertSecretParams};
+use myctx_store::secrets::{self as secrets_domain, RevokeScope, SecretLookup, UpsertSecretParams};
 use myctx_store::{format_opt_ts, format_ts};
 use uuid::Uuid;
 
@@ -517,4 +517,109 @@ pub async fn delete_api_content_item_link(
         StatusCode::OK,
         &DeleteItemLinkResponse { deleted: true },
     ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalFilter {
+    item_id: Option<Uuid>,
+}
+
+pub async fn get_approvals(
+    Query(filter): Query<ApprovalFilter>,
+    State(state): State<Arc<SourcesState>>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    require_secrets_enabled(&state, "Secrets are disabled.")?;
+    let tx = ui_ro_tx(&state, session.user_id);
+    let rows = secrets_domain::approvals(&state.pools, &tx, filter.item_id).await?;
+    Ok(no_cache_json(&rows))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentName {
+    name: String,
+}
+
+pub async fn get_inactive_agents(
+    State(state): State<Arc<SourcesState>>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    require_secrets_enabled(&state, "Secrets are disabled.")?;
+    let tx = ui_ro_tx(&state, session.user_id);
+    Ok(no_cache_json(
+        &secrets_domain::inactive_agents(&state.pools, &tx).await?,
+    ))
+}
+
+pub async fn forget_agent(
+    State(state): State<Arc<SourcesState>>,
+    Path(agent): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    require_secrets_enabled(&state, "Secrets are disabled.")?;
+    let tx = ui_rw_tx(&state, session.user_id, "Forget inactive agent".into());
+    secrets_domain::forget_agent(&state.pools, &tx, agent).await?;
+    Ok(no_cache_json(&serde_json::json!({"ok":true})))
+}
+
+pub async fn put_agent_name(
+    State(state): State<Arc<SourcesState>>,
+    Path(agent): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<AgentName>, JsonRejection>,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    require_secrets_enabled(&state, "Secrets are disabled.")?;
+    let payload = parse_json(payload)?;
+    let name = payload.name.trim();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(bad_request("Use 1 to 80 characters on one line."));
+    }
+    let tx = ui_rw_tx(&state, session.user_id, "Rename agent".into());
+    secrets_domain::name_agent(&state.pools, &tx, agent, name.to_owned()).await?;
+    Ok(no_cache_json(&serde_json::json!({"ok":true})))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalDecision {
+    action: String,
+    expected_ids: Option<Vec<Uuid>>,
+}
+
+pub async fn decide_approval(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<ApprovalDecision>, JsonRejection>,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    require_secrets_enabled(&state, "Secrets are disabled.")?;
+    let id = parse_item_id(&raw_id)?;
+    let decision = parse_json(payload)?;
+    let tx = ui_rw_tx(&state, session.user_id, "Review secret access".to_string());
+    let scope = match decision.action.as_str() {
+        "revoke_agent" => Some(RevokeScope::Agent),
+        "revoke_connection" => Some(RevokeScope::Connection),
+        "revoke_field" => Some(RevokeScope::Field),
+        _ => None,
+    };
+    if let Some(scope) = scope {
+        let ids = decision
+            .expected_ids
+            .ok_or_else(|| bad_request("Missing approval IDs."))?;
+        secrets_domain::revoke_approvals(&state.pools, &tx, id, scope, ids).await?;
+    } else if decision.expected_ids.is_some()
+        || !secrets_domain::decide_approval(&state.pools, &tx, id, decision.action).await?
+    {
+        return Err(bad_request(
+            "This request is unavailable or the decision is not allowed.",
+        ));
+    }
+    Ok(no_cache_json(&serde_json::json!({"ok":true})))
 }

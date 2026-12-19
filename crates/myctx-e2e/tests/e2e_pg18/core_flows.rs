@@ -207,6 +207,24 @@ async fn run_flow_3_mcp_tools_and_rls(
     bob_jwt: &str,
     kid_jwt: &str,
 ) -> Result<String> {
+    // Losing the deployment key must not reject a valid bearer or allow a
+    // secret request. After repair, a warm worker and a fresh one must agree.
+    env.mcp_call(alice_jwt, "tools/list", json!({})).await?;
+    sqlx::query("DELETE FROM mcp.approval_binding_key")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    env.tool_ok(alice_jwt, "orient", json!({})).await?;
+    let (failed, error, _) = env
+        .call_tool(
+            alice_jwt,
+            "get_secret",
+            json!({"id":Uuid::now_v7(),"key":"example"}),
+        )
+        .await?;
+    assert!(failed);
+    assert!(error.to_string().contains("temporarily unavailable"));
+    sqlx::query("INSERT INTO mcp.approval_binding_key(key_bytes) VALUES (uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()))")
+        .execute(&env.ephemeral_admin_pool).await?;
     let init_rpc = env
         .mcp_call(
             alice_jwt,
@@ -229,7 +247,7 @@ async fn run_flow_3_mcp_tools_and_rls(
     let tools = json_arr(&list_rpc["result"], "tools")?;
     assert_eq!(
         tools.len(),
-        18,
+        17,
         "expected all unified MCP tools with allow_secrets and sources enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
@@ -238,9 +256,9 @@ async fn run_flow_3_mcp_tools_and_rls(
         "tools/list payload must stay < 18,000 bytes (actual: {tools_json_bytes})"
     );
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(!tool_names.contains(&"set_secret"));
     for expected in [
         "get_secret",
-        "set_secret",
         "upload_file",
         "search_files",
         "manage_item",
@@ -432,159 +450,346 @@ async fn run_flow_3_mcp_tools_and_rls(
     );
     assert_eq!(hist_item["change_reason"], "initial create");
 
-    // 3.4 set_secret + get_secret versioning, optimistic lock, READ audit & RLS
-    env.tool_err(
-        alice_jwt,
-        "set_secret",
-        json!({ "id": item_id, "secret": {}, "reason": "empty should fail" }),
-        "INVALID_INPUT",
-    )
-    .await?;
+    // 3.4 Console writes and audited single-key reads through the live MCP and HTTP routers.
+    let alice = env.alice_web().await?;
+    let bob = env.bob_web().await?;
+    let key = "passport_number";
+    let args = json!({"id":item_id,"key":key,"reason":"mcp form fill"});
+    alice
+        .put_secret(&item_id, 0, json!({"passport_number":"first"}))
+        .await?;
+    // Initialize and first read are allowed to land on different replicas.
+    let pending = env.retry_on_replica(alice_jwt, args.clone()).await?;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(
+        env.tool_ok(alice_jwt, "get_secret", args.clone()).await?,
+        pending
+    );
+    assert!(
+        bob.get_json("/api/secret-approvals")
+            .await?
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
+    let rows = alice.get_json("/api/secret-approvals").await?;
+    assert_eq!(rows[0]["can_remember"], true);
+    assert_eq!(rows[0]["reported_name"], "e2e-test");
+    assert_eq!(rows[0]["default_name"], "e2e-test");
+    let label_path = format!(
+        "/api/secret-agents/{}/name",
+        json_str(&rows[0], "agent_id")?
+    );
+    let forget_path = format!(
+        "/api/secret-agents/{}/forget",
+        json_str(&rows[0], "agent_id")?
+    );
+    alice
+        .post_status(&forget_path, json!({}), StatusCode::CONFLICT)
+        .await?;
+    let label = json!({"name":"  My laptop  "});
+    bob.put_status(&label_path, label.clone(), StatusCode::CONFLICT)
+        .await?;
+    alice
+        .put_status(&label_path, json!({"name":"   "}), StatusCode::BAD_REQUEST)
+        .await?;
+    alice.put_status(&label_path, label, StatusCode::OK).await?;
+    let named = alice.get_json("/api/secret-approvals").await?;
+    assert_eq!(named[0]["custom_name"], "My laptop");
+    assert_eq!(named[0]["decision"], "pending");
+    assert!(json_str(&pending, "approval_url")?.contains("/?tab=secrets#approval-"));
+    assert!(!rows.to_string().contains("first"));
+    let path = format!("/api/secret-approvals/{}", json_str(&rows[0], "id")?);
+    let decision = json!({"action":"once"});
+    assert_eq!(
+        env.sources_api(
+            http::Method::POST,
+            &path,
+            Some(&alice.cookie),
+            None,
+            Some(decision.clone())
+        )
+        .await?
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    bob.post_status(&path, decision, StatusCode::BAD_REQUEST)
+        .await?;
+    alice.decide_secret(&pending, "once").await?;
+    let retry = json!({"id":item_id,"key":key,"request_id":pending["request_id"]});
+    let refreshed = env.alice_jwt()?;
+    let fresh = env.rauthy.sign_client_token(
+        &env.url("/mcp"),
+        "rauthy-sub-alice",
+        "context:read vault:read",
+        "second-client",
+    )?;
+    assert_eq!(
+        env.tool_ok(&refreshed, "get_secret", retry.clone()).await?["status"],
+        "denied"
+    );
+    let (first, second) = tokio::try_join!(
+        env.tool_ok(alice_jwt, "get_secret", retry.clone()),
+        env.tool_ok(alice_jwt, "get_secret", retry.clone())
+    )?;
+    let pair = [first, second];
+    assert_eq!(pair.iter().filter(|v| v["value"] == "first").count(), 1);
+    assert_eq!(pair.iter().filter(|v| v["status"] == "denied").count(), 1);
 
-    let sec_set1 = env
-        .tool_ok(
-            alice_jwt,
-            "set_secret",
-            json!({
-                "id": item_id,
-                "secret": { "passport_number": "RAW-SECRET-999994821" },
-                "reason": "store passport number"
-            }),
+    alice
+        .put_secret(&item_id, 1, json!({"passport_number":"second"}))
+        .await?;
+    let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
+    alice.decide_secret(&pending, "always").await?;
+    alice
+        .put_secret(&item_id, 2, json!({"passport_number":"second"}))
+        .await?;
+    assert_eq!(
+        env.tool_ok(&fresh, "get_secret", args.clone()).await?["status"],
+        "pending"
+    );
+    assert_eq!(
+        env.tool_ok(&refreshed, "get_secret", args.clone()).await?["value"],
+        "second"
+    );
+    alice
+        .put_secret(
+            &item_id,
+            2,
+            json!({"passport_number":"RAW-SECRET-999994821","mrz_line1":"P<USAALICE<<<"}),
         )
         .await?;
-    assert_eq!(sec_set1["item_id"], item_id);
-    assert_eq!(sec_set1["version"], 1);
-    assert_eq!(sec_set1["outcome"], "created");
-    assert_eq!(sec_set1["changed"], true);
-    assert_eq!(sec_set1["keys"], json!(["passport_number"]));
-    assert_eq!(sec_set1["merge"], true);
-    assert!(!sec_set1.to_string().contains("RAW-SECRET-999994821"));
-
-    let sec_set2 = env
-        .tool_ok(
-            alice_jwt,
-            "set_secret",
-            json!({
-                "id": item_id,
-                "secret": { "mrz_line1": "P<USAALICE<<<" },
-                "reason": "add mrz line"
-            }),
-        )
-        .await?;
-    assert_eq!(sec_set2["version"], 2);
-    assert_eq!(sec_set2["outcome"], "updated");
-    assert_eq!(sec_set2["changed"], true);
-    assert_eq!(sec_set2["keys"], json!(["mrz_line1", "passport_number"]));
-    assert_eq!(sec_set2["merge"], true);
-
-    let sec_noop = env
-        .tool_ok(
-            alice_jwt,
-            "set_secret",
-            json!({
-                "id": item_id,
-                "secret": { "mrz_line1": "P<USAALICE<<<" },
-                "reason": "idempotent noop"
-            }),
-        )
-        .await?;
-    assert_eq!(sec_noop["version"], 2);
-    assert_eq!(sec_noop["outcome"], "unchanged");
-    assert_eq!(sec_noop["changed"], false);
-
-    let sec_conflict = env
-        .tool_err(
-            alice_jwt,
-            "set_secret",
-            json!({
-                "id": item_id,
-                "expected_version": 1,
-                "secret": { "mrz_line1": "STALE" },
-                "reason": "should conflict"
-            }),
-            "VERSION_CONFLICT",
-        )
-        .await?;
-    assert_eq!(sec_conflict["error"]["details"]["current_version"], 2);
-
-    let got_sec_id = env
+    let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
+    alice.decide_secret(&pending, "always").await?;
+    for _ in 0..2 {
+        let read = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
+        assert_eq!(
+            read,
+            json!({"status":"approved","key":key,"value":"RAW-SECRET-999994821"})
+        );
+    }
+    let sibling = env
         .tool_ok(
             alice_jwt,
             "get_secret",
-            json!({ "id": item_id, "reason": "check passport for visa form" }),
+            json!({"id":item_id,"key":"mrz_line1"}),
         )
         .await?;
-    assert_eq!(got_sec_id["item_id"], item_id);
-    assert_eq!(got_sec_id["space"], env.alice_space);
-    assert_eq!(got_sec_id["version"], 2);
-    assert_eq!(got_sec_id["latest_version"], 2);
-    assert_eq!(got_sec_id["versions_available"], json!([1, 2]));
-    assert_eq!(got_sec_id["is_historical"], false);
+    alice.decide_secret(&sibling, "deny").await?;
+    let denied = env
+        .tool_ok(
+            alice_jwt,
+            "get_secret",
+            json!({
+                "id": item_id, "key":"mrz_line1", "request_id":sibling["request_id"]
+            }),
+        )
+        .await?;
+    assert_eq!(denied["status"], "denied");
+    // A missing OAuth client ID cannot inherit a grant or receive permanent access.
+    let unknown_token = || {
+        env.rauthy.sign_client_token(
+            &env.url("/mcp"),
+            "rauthy-sub-alice",
+            "context:read vault:read",
+            "",
+        )
+    };
+    let token = unknown_token()?;
+    let public = env.tool_ok(&token, "get_secret", args.clone()).await?;
+    assert_eq!(public["status"], "pending");
+    let rows = alice.get_json("/api/secret-approvals").await?;
+    assert_eq!(rows[0]["can_remember"], false);
+    assert!(rows[0].get("reported_name").is_none());
+    let public_path = format!("/api/secret-approvals/{}", json_str(&rows[0], "id")?);
+    alice
+        .post_status(
+            &public_path,
+            json!({"action":"always"}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await?;
+    alice.decide_secret(&public, "once").await?;
+    let retry = json!({"id":item_id,"key":key,"request_id":public["request_id"]});
     assert_eq!(
-        got_sec_id["secret"]["passport_number"],
+        env.tool_ok(&unknown_token()?, "get_secret", retry.clone())
+            .await?["status"],
+        "denied"
+    );
+    assert_eq!(
+        env.retry_on_replica(&token, retry).await?["value"],
         "RAW-SECRET-999994821"
     );
-    assert_eq!(got_sec_id["secret"]["mrz_line1"], "P<USAALICE<<<");
-
-    let got_sec_key = env
+    // Two OAuth clients. Revoking the first leaves the second untouched.
+    let second_key = json!({"id":item_id, "key":"mrz_line1"});
+    let once = env.tool_ok(&refreshed, "get_secret", second_key).await?;
+    alice.decide_secret(&once, "once").await?;
+    let other = env.tool_ok(&fresh, "get_secret", args.clone()).await?;
+    alice.decide_secret(&other, "always").await?;
+    let waiting = env
         .tool_ok(
             alice_jwt,
             "get_secret",
-            json!({ "space": env.alice_space, "external_key": "passport:alice-us" }),
+            json!({"id":item_id,"key":"missing"}),
         )
         .await?;
-    assert_eq!(got_sec_key["item_id"], item_id);
-    assert_eq!(got_sec_key["version"], 2);
+    let handle = |request: &Value| -> Result<String> {
+        Ok(json_str(request, "approval_url")?
+            .split_once("#approval-")
+            .context("approval handle")?
+            .1
+            .into())
+    };
+    let id = handle(&pending)?;
+    let once_id = handle(&once)?;
+    let other_id = handle(&other)?;
+    let rows = alice.get_json("/api/secret-approvals").await?;
+    let rows = rows.as_array().context("approval list")?;
+    let connection = |key: &str| -> Result<String> {
+        let row = rows.iter().find(|r| r["id"] == key).context("approval")?;
+        assert!(row.get("binding").is_none() && row.get("request_id").is_none());
+        Ok(json_str(row, "connection_id")?.into())
+    };
+    assert_ne!(connection(&id)?, connection(&once_id)?);
+    assert_ne!(connection(&id)?, connection(&other_id)?);
+    let grant = |key: &str| rows.iter().find(|r| r["id"] == key).context("grant");
+    assert_ne!(grant(&id)?["agent_id"], grant(&other_id)?["agent_id"]);
+    assert_eq!(grant(&id)?["field_id"], grant(&other_id)?["field_id"]);
+    assert_ne!(grant(&id)?["field_id"], grant(&once_id)?["field_id"]);
+    assert_eq!(grant(&id)?["reported_name"], "e2e-test");
+    assert_eq!(grant(&id)?["custom_name"], "My laptop");
+    assert_eq!(grant(&once_id)?["custom_name"], "My laptop");
+    assert!(grant(&other_id)?["custom_name"].is_null());
+    alice
+        .put_status(
+            &label_path,
+            json!({"name":"second-client"}),
+            StatusCode::CONFLICT,
+        )
+        .await?;
+    assert_eq!(grant(&id)?["decision"], "always");
+    assert!(grant(&id)?["expires_at"].is_null());
+    assert!(grant(&other_id)?.get("reported_name").is_none());
+    let path = format!("/api/secret-approvals/{id}");
+    assert_eq!(grant(&id)?["agent_id"], grant(&once_id)?["agent_id"]);
+    assert!(grant(&id)?["requested_at"].is_string());
+    assert!(grant(&id)?["granted_at"].is_string());
+    assert!(grant(&id)?.get("subject").is_none());
+    assert!(grant(&once_id)?.get("reported_name").is_none());
+    alice
+        .post_status(
+            &path,
+            json!({"action":"revoke_connection","expected_ids":[once_id,id]}),
+            StatusCode::CONFLICT,
+        )
+        .await?;
+    let revoke = json!({"action":"revoke_agent","expected_ids":[once_id,id]});
+    bob.post_status(&path, revoke.clone(), StatusCode::CONFLICT)
+        .await?;
+    for wrong in [json!([id]), json!([id, other_id])] {
+        alice
+            .post_status(
+                &path,
+                json!({"action":"revoke_agent","expected_ids":wrong}),
+                StatusCode::CONFLICT,
+            )
+            .await?;
+    }
+    let by_item = format!("/api/secret-approvals?item_id={item_id}");
+    let badges = alice.get_json(&by_item).await?;
+    assert_eq!(badges.as_array().context("granted fields")?.len(), 3);
+    assert!(!badges.to_string().contains("RAW-SECRET"));
+    assert_eq!(bob.get_json(&by_item).await?, json!([]));
     assert_eq!(
-        got_sec_key["secret"]["passport_number"],
-        "RAW-SECRET-999994821"
+        alice
+            .get_json(&format!("/api/secret-approvals?item_id={}", Uuid::now_v7()))
+            .await?,
+        json!([])
     );
-    assert_eq!(got_sec_key["secret"]["mrz_line1"], "P<USAALICE<<<");
-
-    let sec_replace = env
-        .tool_ok(
-            alice_jwt,
-            "set_secret",
-            json!({
-                "id": item_id,
-                "expected_version": 2,
-                "secret": { "passport_number": "RAW-SECRET-999994821" },
-                "merge": false,
-                "reason": "replace with passport only"
-            }),
+    alice
+        .post_status(
+            &path,
+            json!({"action":"revoke_field","expected_ids":[id,once_id]}),
+            StatusCode::CONFLICT,
         )
         .await?;
-    assert_eq!(sec_replace["version"], 3);
-    assert_eq!(sec_replace["outcome"], "updated");
-    assert_eq!(sec_replace["changed"], true);
-    assert_eq!(sec_replace["keys"], json!(["passport_number"]));
-    assert_eq!(sec_replace["merge"], false);
-
-    let hist_sec = env
-        .tool_ok(
-            alice_jwt,
-            "get_secret",
-            json!({ "id": item_id, "version": 2, "reason": "inspect prior mrz" }),
+    alice.post_status(&path, revoke, StatusCode::OK).await?;
+    let remaining = alice.get_json("/api/secret-approvals").await?;
+    let remaining = remaining.as_array().context("remaining approvals")?;
+    assert!(
+        !remaining
+            .iter()
+            .any(|r| r["id"] == id || r["id"] == once_id)
+    );
+    assert!(remaining.iter().any(|r| r["id"] == other_id));
+    let waiting_id = handle(&waiting)?;
+    assert!(remaining.iter().any(|r| r["id"] == waiting_id));
+    // The same field can also be disconnected across connections.
+    let again = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
+    alice.decide_secret(&again, "once").await?;
+    let again_id = handle(&again)?;
+    let named = alice.get_json(&by_item).await?;
+    assert!(
+        named
+            .as_array()
+            .context("agent labels")?
+            .iter()
+            .any(|row| row["id"] == again_id && row["custom_name"] == "My laptop")
+    );
+    alice
+        .put_status(&label_path, json!({"name":"e2e-test"}), StatusCode::OK)
+        .await?;
+    let reset = alice.get_json(&by_item).await?;
+    assert!(
+        reset
+            .as_array()
+            .context("reset labels")?
+            .iter()
+            .any(|row| row["id"] == again_id && row["custom_name"].is_null())
+    );
+    let other_path = format!("/api/secret-approvals/{other_id}");
+    alice
+        .post_status(
+            &other_path,
+            json!({"action":"revoke_field","expected_ids":[other_id,again_id]}),
+            StatusCode::OK,
         )
         .await?;
-    assert_eq!(hist_sec["version"], 2);
-    assert_eq!(hist_sec["latest_version"], 3);
-    assert_eq!(hist_sec["versions_available"], json!([1, 2, 3]));
-    assert_eq!(hist_sec["is_historical"], true);
-    assert_eq!(hist_sec["secret"]["mrz_line1"], "P<USAALICE<<<");
-
-    let got_sec_latest = env
-        .tool_ok(
-            alice_jwt,
-            "get_secret",
-            json!({ "id": item_id, "reason": "mcp form fill" }),
+    assert_eq!(alice.get_json(&by_item).await?, json!([]));
+    alice.decide_secret(&waiting, "deny").await?;
+    let last = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
+    assert_eq!(last["status"], "pending");
+    alice.decide_secret(&last, "once").await?;
+    let last_id = handle(&last)?;
+    alice
+        .post_status(
+            &format!("/api/secret-approvals/{last_id}"),
+            json!({"action":"revoke_connection","expected_ids":[last_id]}),
+            StatusCode::OK,
         )
         .await?;
-    assert_eq!(got_sec_latest["version"], 3);
+    assert_eq!(alice.get_json(&by_item).await?, json!([]));
+
+    let inactive = alice.get_json("/api/secret-agents/inactive").await?;
+    let agent = &grant(&id)?["agent_id"];
+    assert!(
+        inactive
+            .as_array()
+            .context("inactive agents")?
+            .iter()
+            .any(|r| r["agent_id"] == *agent)
+    );
     assert_eq!(
-        got_sec_latest["secret"],
-        json!({ "passport_number": "RAW-SECRET-999994821" })
+        bob.get_json("/api/secret-agents/inactive").await?,
+        json!([])
     );
+    bob.post_status(&forget_path, json!({}), StatusCode::CONFLICT)
+        .await?;
+    alice
+        .post_status(&forget_path, json!({}), StatusCode::OK)
+        .await?;
+    alice
+        .post_status(&forget_path, json!({}), StatusCode::CONFLICT)
+        .await?;
 
     // Verify context.audit_log records key names ONLY (never secret values) for writes & READs
     {
@@ -608,8 +813,8 @@ async fn run_flow_3_mcp_tools_and_rls(
         .await?;
         assert_eq!(
             audit_rows.len(),
-            7,
-            "expected 3 writes + 4 reads in vault.secrets audit_log"
+            8,
+            "expected 3 writes + 5 reads in vault.secrets audit_log"
         );
         let dump = format!("{audit_rows:?}");
         assert!(!dump.contains("RAW-SECRET-999994821"));
@@ -619,7 +824,7 @@ async fn run_flow_3_mcp_tools_and_rls(
 
         let form_read = audit_rows
             .iter()
-            .find(|r| r.0 == "READ" && r.3.as_deref() == Some("mcp form fill"))
+            .find(|r| r.0 == "READ" && r.1 == Some(3) && r.3.as_deref() == Some("mcp form fill"))
             .context("missing MCP secret READ audit row")?;
         assert_eq!(form_read.1, Some(3));
         assert!(
@@ -644,15 +849,10 @@ async fn run_flow_3_mcp_tools_and_rls(
     // Cross-user RLS: bob gets NOT_FOUND on alice's private item & secret
     env.tool_err(bob_jwt, "get_item", json!({ "id": item_id }), "NOT_FOUND")
         .await?;
-    env.tool_err(bob_jwt, "get_secret", json!({ "id": item_id }), "NOT_FOUND")
-        .await?;
-    env.tool_err(
-        bob_jwt,
-        "set_secret",
-        json!({ "id": item_id, "secret": { "hack": "no" }, "reason": "rls check" }),
-        "NOT_FOUND",
-    )
-    .await?;
+    assert_eq!(
+        env.tool_ok(bob_jwt, "get_secret", args.clone()).await?["status"],
+        "denied"
+    );
 
     // 3.5 manage_item(move_space) pre-commit secret gate
     env.tool_err(
@@ -728,64 +928,27 @@ async fn run_flow_3_mcp_tools_and_rls(
         "INSUFFICIENT_SCOPE",
     )
     .await?;
-    env.tool_err(
-        kid_jwt,
-        "get_secret",
-        json!({ "id": item_id }),
-        "INSUFFICIENT_SCOPE",
-    )
-    .await?;
-    env.tool_err(
-        kid_jwt,
-        "set_secret",
-        json!({ "id": item_id, "secret": { "pin": "0000" }, "reason": "no vault scope" }),
-        "INSUFFICIENT_SCOPE",
-    )
-    .await?;
-
-    // Bob reads shared secret, but pre-share versions v1..v3 remain hidden
-    let bob_fam_sec = env
-        .tool_ok(bob_jwt, "get_secret", json!({ "id": item_id }))
+    env.tool_err(kid_jwt, "get_secret", args.clone(), "INSUFFICIENT_SCOPE")
         .await?;
+    let pending = env.tool_ok(bob_jwt, "get_secret", args.clone()).await?;
+    bob.decide_secret(&pending, "once").await?;
+    let retry = json!({"id":item_id,"key":key,"request_id":pending["request_id"]});
     assert_eq!(
-        bob_fam_sec["secret"]["passport_number"],
+        env.tool_ok(bob_jwt, "get_secret", retry).await?["value"],
         "RAW-SECRET-999994821"
     );
-    assert_eq!(bob_fam_sec["version"], 3);
-    assert_eq!(bob_fam_sec["versions_available"], json!([]));
-
-    env.tool_err(
-        bob_jwt,
-        "get_secret",
-        json!({ "id": item_id, "version": 2 }),
-        "NOT_FOUND",
-    )
-    .await?;
-
-    let sec_v4 = env
-        .tool_ok(
-            alice_jwt,
-            "set_secret",
-            json!({
-                "id": item_id,
-                "expected_version": 3,
-                "secret": { "issue_country": "USA" },
-                "reason": "shared metadata"
-            }),
-        )
+    let versions = bob
+        .get_json(&format!("/api/content/items/{item_id}/secret/versions"))
+        .await?;
+    assert_eq!(versions["versions"], json!([]));
+    let sec_v4 = alice
+        .put_secret(&item_id, 3, json!({"issue_country":"USA"}))
         .await?;
     assert_eq!(sec_v4["version"], 4);
-
-    let bob_v4 = env
-        .tool_ok(
-            bob_jwt,
-            "get_secret",
-            json!({ "id": item_id, "version": 4 }),
-        )
+    let versions = bob
+        .get_json(&format!("/api/content/items/{item_id}/secret/versions"))
         .await?;
-    assert_eq!(bob_v4["version"], 4);
-    assert_eq!(bob_v4["versions_available"], json!([4]));
-    assert_eq!(bob_v4["secret"]["issue_country"], "USA");
+    assert_eq!(versions["versions"][0]["version"], 4);
 
     Ok(item_id)
 }

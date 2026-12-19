@@ -17,6 +17,7 @@ myctx-sources = { workspace = true }
 myctx-store = { workspace = true }
 rmcp = { workspace = true }
 schemars = { workspace = true }
+secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }
@@ -27,7 +28,6 @@ uuid = { workspace = true }
 [dev-dependencies]
 rstest = { workspace = true }
 rustls = { workspace = true }
-secrecy = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

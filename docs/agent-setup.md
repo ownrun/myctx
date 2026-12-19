@@ -98,34 +98,16 @@ The server template disables secret tools. Enabling them requires a server confi
 
 Keep the code on a separate record if fewer people need it than need the directions.
 
-For the vault example, use an isolated test server with `server.allow_secrets = true` and two eligible accounts. Check the [scope requirements](sharing.md#two-locks) for each client. The owner needs vault read and write access to store the code. The recipient can compare a notes-only client with one that also has `vault:read`.
+On an isolated test server, enable `server.allow_secrets`. Create a private note called **Studio key**. In the web console, add a secret field named `door_code` with the fictional value `DEMO-4826`. Keep it out of the note body. **Never use real credentials in this demo.**
 
-**Never paste a real code into this demo.** Your chat provider may retain what you enter or retrieve.
-
-```text
-Create a separate private note called "Studio key" in myctx.
-Use set_secret to store the fictional door_code DEMO-4826 on it.
-Keep the code out of the note body and search terms.
-```
-
-[Anyone who can read this record](sharing.md#vault-access-and-attachments) and has vault access can retrieve the entire secret as soon as you share it. There is no time or location check.
+Give Alex read access to the record. Alex can now reveal the secret in the console. Compare a notes-only assistant with one that has `vault:read` under Alex's account.
 
 ```text
-Give alex read-only access to "Studio key" in myctx.
-Ask me to confirm before sharing the attached secret.
+Find "Studio key" in myctx. Request the door_code field with get_secret.
+Show me the approval link and wait for me to confirm before retrying.
 ```
 
-After you confirm, the agent can send `confirm_share_secret: true`. Alex can then ask a trusted assistant to retrieve the code.
-
-```text
-Use get_secret on "Studio key" in myctx to show me the fictional door code.
-```
-
-An ordinary note read shows that a secret exists. A notes-only client gets `INSUFFICIENT_SCOPE` when it requests the secret. A client with `vault:read` gets **DEMO-4826**. myctx audits the successful read.
-
-The two shells below use demo helpers to summarize real MCP responses. Both use Alex's account.
-
-![The first shell reads the note but cannot retrieve the code. The second has vault access and retrieves the fictional code.](assets/dist/studio-reveal.gif)
+A notes-only client gets `INSUFFICIENT_SCOPE`. For the other client, Alex chooses **Allow once** in [Secret access](sharing.md#vault-access-and-attachments). The retry returns **DEMO-4826**. A second retry with the same request ID fails.
 
 Archive the test notes when done.
 

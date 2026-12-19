@@ -77,7 +77,7 @@ pub struct RawServerConfig {
 pub struct ServerConfig {
     pub bind_addr: SocketAddr,
     pub public_base_url: String,
-    /// Opt-in flag enabling `vault.secrets` (`get_secret` / `set_secret`); defaults to `false`.
+    /// Enable Console secrets and approval-gated MCP reads.
     pub allow_secrets: bool,
     pub origins: ServerOriginsConfig,
     /// Normalized canonical browser origins (`base` + `additional`, deduplicated without `:443`).

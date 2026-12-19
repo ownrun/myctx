@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Icon from '../Icon.svelte';
   import {
     ApiError,
@@ -16,6 +17,7 @@
 
   interface Props {
     item: ContentItemDetail;
+    sharedFields: Snippet<[key?: string]>;
     revealedSecret: SecretRevealResponse | null;
     revealingSecret: boolean;
     revealSecretError: string | null;
@@ -35,6 +37,7 @@
 
   let {
     item,
+    sharedFields,
     revealedSecret,
     revealingSecret,
     revealSecretError,
@@ -469,7 +472,12 @@
         <div class="vault-kv-list">
           {#each revealedEntries as entry (entry.key)}
             <div class="vault-kv-row">
-              <code class="vault-kv-key">{entry.key}</code>
+              <div class="vault-kv-key">
+                <code>{entry.key}</code>
+                {#if activeRevealed.version === latestVersion}
+                  {@render sharedFields(entry.key)}
+                {/if}
+              </div>
               <code class="vault-kv-val">{entry.value}</code>
               <button
                 type="button"
@@ -531,6 +539,9 @@
     </section>
   {/if}
 
+  {#if !activeRevealed || activeRevealed.version !== latestVersion || editing}
+    {@render sharedFields()}
+  {/if}
   {#if item.has_secret}
     <section class="section-block" aria-label="Secret versions">
       <div class="section-head">
@@ -595,3 +606,7 @@
     </section>
   {/if}
 </div>
+
+<style>
+  .vault-kv-key { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; white-space: normal; overflow-wrap: anywhere; }
+</style>

@@ -1,6 +1,7 @@
 use std::fmt;
 
 use myctx_store::items::ItemSortOrder as SortOrder;
+pub use myctx_store::secrets::MAX_SECRET_KEY_CHARS;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -37,7 +38,6 @@ pub const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
 pub const MAX_BULK_ARCHIVE_IDS: usize = 100;
 pub const MAX_SECRET_VERSIONS_LIST_LIMIT: i64 = 50;
 pub const MAX_SECRET_KEYS: usize = 64;
-pub const MAX_SECRET_KEY_CHARS: usize = 128;
 pub const MAX_SECRET_DATA_BYTES: usize = 65_536;
 
 pub const HEADER_CORP: &str = "cross-origin-resource-policy";

@@ -1380,6 +1380,7 @@ max_direct_upload_bytes = 1024
             issuer: "https://id.ts.example.com/auth/v1".to_string(),
             db_role: DbRole::parse("alice")?,
             client_id: "claude-myctx".to_string(),
+            secret_client: None,
             actor: "claude-mcp".to_string(),
             scopes: EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?,
             credential_id: None,

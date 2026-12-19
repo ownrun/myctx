@@ -3,6 +3,8 @@
 These records explain why we chose a design. For current behavior see
 [architecture](../architecture.md). For changes see [contributing](../../CONTRIBUTING.md#propose-a-design).
 
+**Proposed** &nbsp; [Approve secret reads per client and key](0005-secret-read-approvals.md)
+
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions

@@ -10,9 +10,10 @@ mod upload;
 pub use self::dto::{ItemCircleAccess, ItemMemberAccess};
 pub use self::files::{get_api_content_file, get_api_content_file_text};
 pub use self::mutations::{
-    delete_api_content_item_link, get_api_content_item_secret_versions,
+    decide_approval, delete_api_content_item_link, forget_agent,
+    get_api_content_item_secret_versions, get_approvals, get_inactive_agents,
     post_api_content_bulk_archive, post_api_content_item_archive, post_api_content_item_link,
-    post_api_content_item_restore, post_api_content_item_secret_reveal,
+    post_api_content_item_restore, post_api_content_item_secret_reveal, put_agent_name,
     put_api_content_item_secret,
 };
 pub use self::read::{

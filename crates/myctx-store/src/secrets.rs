@@ -9,7 +9,10 @@ use uuid::Uuid;
 
 use crate::{has_scope, lock_active_item_for_share, require_vault_usage, vault_secret_privileges};
 
-/// Lookup key for revealing a vault secret.
+/// Shared limit for the Console editor and single-key MCP requests.
+pub const MAX_SECRET_KEY_CHARS: usize = 128;
+
+/// Lookup key for revealing a vault secret in the Console.
 #[derive(Debug, Clone)]
 pub enum SecretLookup {
     ById(Uuid),
@@ -135,8 +138,6 @@ pub async fn reveal_secret(
                     updated_by: Option<String>,
                 }
 
-                // `ById` uses `context.vault_parent_item_meta(id, false)` so `vault:read`-only
-                // tokens work without holding `context:read`.
                 let loaded = match lookup {
                     SecretLookup::ById(id) => {
                         let sql = if requested_version.is_some() {
@@ -447,8 +448,7 @@ pub async fn upsert_secret(
 
                 let has_context_write = has_scope(tx, "context:write").await?;
 
-                // Verify parent item write access & active status via `context.vault_parent_item_meta`
-                // so `vault:read` + `vault:write` tokens work without `context:read`.
+                // Verify parent item write access and active status.
                 let item_row = sqlx::query(
                     "SELECT archived_at IS NOT NULL AS is_archived
                      FROM context.vault_parent_item_meta($1::uuid, true)",
@@ -584,6 +584,266 @@ pub async fn upsert_secret(
                     updated_at: row.get("updated_at"),
                     updated_by: row.get("updated_by"),
                 })
+            })
+        })
+        .await
+}
+
+/// The database returns only the approved key, or a pending / refused result.
+pub async fn request_key(
+    pools: &DbPools,
+    ctx: &TxContext,
+    item: Uuid,
+    key: String,
+    request: Option<Uuid>,
+) -> Result<Value, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT vault.request_secret_key($1,$2,$3)")
+                    .bind(item)
+                    .bind(key)
+                    .bind(request)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
+            })
+        })
+        .await
+}
+
+/// A display hint from initialize may be used on another replica. The
+/// database scopes it to the authenticated caller, independently of grants.
+pub async fn remember_client_name(
+    pools: &DbPools,
+    ctx: &TxContext,
+    name: &str,
+) -> Result<(), AppError> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.len() > 80
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || " ._-()/@".contains(c))
+    {
+        return Ok(());
+    }
+    let name = name.to_owned();
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query("SELECT vault.remember_agent_name($1)")
+                    .bind(name)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                Ok(())
+            })
+        })
+        .await
+}
+
+/// Console-only metadata. Never return the MCP nonce, token binding, or a secret value.
+pub async fn approvals(
+    pools: &DbPools,
+    ctx: &TxContext,
+    item_id: Option<Uuid>,
+) -> Result<Vec<Value>, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT jsonb_build_object(
+                'id', a.id, 'item_id', a.item_id, 'title', i.title, 'space', i.space,
+                'key', a.key_name, 'issuer', n.issuer, 'client_id', n.client_id,
+                'connection_id', encode(sha256(convert_to(a.binding,'UTF8')),'hex'),
+                'agent_id', a.agent_id,
+                'default_name', n.default_name, 'custom_name', n.custom_name,
+                'field_id', encode(sha256(convert_to(jsonb_build_array(a.user_id, a.item_id,
+                    a.key_name)::text,'UTF8')),'hex'),
+                'can_remember', n.client_id <> 'external-as',
+                'decision', a.decision, 'requested_at', a.requested_at,
+                'granted_at', a.granted_at,
+                'expires_at', CASE WHEN a.decision <> 'always' THEN a.request_until END,
+                'available', coalesce(s.data ? a.key_name, false) AND i.archived_at IS NULL,
+                'nested', jsonb_typeof(s.data -> a.key_name) IN ('object', 'array'))
+                || CASE WHEN a.reported_name IS NULL THEN '{}'::jsonb
+                        ELSE jsonb_build_object('reported_name', a.reported_name) END
+             FROM vault.secret_approvals a
+             JOIN vault.agents n ON n.user_id = a.user_id
+               AND n.agent_id = a.agent_id
+             LEFT JOIN context.items i ON i.id = a.item_id
+             LEFT JOIN vault.secrets s ON s.item_id = i.id AND s.version = a.secret_version
+             WHERE (a.decision = 'always' OR a.request_until > now())
+               AND ($1::uuid IS NULL OR (a.item_id = $1 AND a.decision <> 'pending'))
+               AND (a.decision = 'pending' OR s.version IS NOT NULL OR i.id IS NULL)
+             ORDER BY (a.decision = 'pending') DESC, a.requested_at DESC",
+                )
+                .bind(item_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)
+            })
+        })
+        .await
+}
+
+/// Show retained names independently of the active access directory.
+pub async fn inactive_agents(pools: &DbPools, ctx: &TxContext) -> Result<Vec<Value>, AppError> {
+    pools.with_user_tx(ctx, |tx| Box::pin(async move {
+        sqlx::query_scalar(
+            "SELECT jsonb_build_object('agent_id',g.agent_id,'name',coalesce(g.custom_name,g.default_name))
+             FROM vault.agents g WHERE g.default_name IS NOT NULL AND NOT EXISTS (
+               SELECT FROM vault.secret_approvals a
+               WHERE a.user_id = g.user_id AND a.agent_id = g.agent_id
+                 AND (a.decision = 'always' OR a.request_until > now())
+             ) ORDER BY lower(coalesce(g.custom_name,g.default_name))"
+        ).fetch_all(&mut **tx).await.map_err(AppError::from_sqlx)
+    })).await
+}
+
+pub async fn forget_agent(pools: &DbPools, ctx: &TxContext, agent: String) -> Result<(), AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                let removed: bool = sqlx::query_scalar("SELECT vault.forget_agent($1)")
+                    .bind(agent)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                if !removed {
+                    return Err(AppError::Conflict(
+                        "Agent changed. Refresh and review its access.".into(),
+                    ));
+                }
+                Ok(())
+            })
+        })
+        .await
+}
+
+/// Only the name is editable. The registration key and grants stay unchanged.
+pub async fn name_agent(
+    pools: &DbPools,
+    ctx: &TxContext,
+    agent: String,
+    name: String,
+) -> Result<(), AppError> {
+    pools.with_user_tx(ctx, move |tx| {
+        Box::pin(async move {
+            // Serialize with the allocation of default names for new registrations.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text, 507))")
+                .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
+            let result = sqlx::query(
+                "UPDATE vault.agents n SET custom_name = nullif($2, default_name)
+                 WHERE agent_id = $1 AND user_id = context.acting_user_id()
+                   AND NOT EXISTS (
+                     SELECT FROM vault.agents other
+                     WHERE other.user_id = n.user_id AND other.agent_id <> n.agent_id
+                       AND (lower(other.default_name) = lower($2) OR lower(other.custom_name) = lower($2))
+                   )",
+            )
+            .bind(agent)
+            .bind(name)
+            .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
+            if result.rows_affected() != 1 {
+                return Err(AppError::Conflict(
+                    "This name is already in use or the agent is unavailable.".into(),
+                ));
+            }
+            Ok(())
+        })
+    }).await
+}
+
+pub async fn decide_approval(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: Uuid,
+    action: String,
+) -> Result<bool, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT vault.decide_secret_request($1,$2)")
+                    .bind(id)
+                    .bind(action)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
+            })
+        })
+        .await
+}
+
+pub enum RevokeScope {
+    Agent,
+    Connection,
+    Field,
+}
+
+/// Revoke the reviewed set atomically. The display fingerprint is never authority.
+/// Match the complete agent, connection or field identity under the same Console RLS as the list.
+pub async fn revoke_approvals(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: Uuid,
+    scope: RevokeScope,
+    mut expected_ids: Vec<Uuid>,
+) -> Result<(), AppError> {
+    expected_ids.sort_unstable();
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                // Serialize the comparison with new decisions as well as reads.
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text, 507))")
+                    .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
+                let ids: Vec<Uuid> = sqlx::query_scalar(
+                    "SELECT a.id FROM vault.secret_approvals a
+                     LEFT JOIN context.items i ON i.id = a.item_id
+                     LEFT JOIN vault.secrets s ON s.item_id = i.id AND s.version = a.secret_version
+                     JOIN vault.secret_approvals anchor ON anchor.id = $1
+                     WHERE CASE $2::text
+                       WHEN 'agent' THEN a.user_id = anchor.user_id
+                         AND a.agent_id = anchor.agent_id
+                       WHEN 'connection' THEN a.agent_id = anchor.agent_id AND a.binding = anchor.binding
+                       WHEN 'field' THEN (a.item_id, a.key_name) = (anchor.item_id, anchor.key_name)
+                       END
+                       AND a.decision IN ('once','always') AND (a.decision = 'always' OR a.request_until > now())
+                       AND (s.version IS NOT NULL OR i.id IS NULL)
+                     ORDER BY a.id",
+                )
+                .bind(id)
+                .bind(match scope {
+                    RevokeScope::Agent => "agent",
+                    RevokeScope::Connection => "connection",
+                    RevokeScope::Field => "field",
+                })
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                let changed = || {
+                    AppError::Conflict(
+                        "Access changed. Refresh and review the grants again.".into(),
+                    )
+                };
+                if !ids.contains(&id) || ids != expected_ids {
+                    return Err(changed());
+                }
+                // Reuse the locked, audited decision path for each grant. An
+                // intervening read or revocation rolls back the whole batch.
+                let all_revoked: bool = sqlx::query_scalar(
+                    "SELECT bool_and(vault.decide_secret_request(grant_id,'revoke'))
+                     FROM unnest($1::uuid[]) AS grants(grant_id)",
+                )
+                .bind(&ids)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                if !all_revoked {
+                    return Err(changed());
+                }
+                Ok(())
             })
         })
         .await

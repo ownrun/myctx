@@ -1012,16 +1012,14 @@ async fn seed_preview_fixtures(env: &E2eEnv, alice_jwt: &str) -> Result<PreviewF
         .await?;
     let fam_item_id = json_uuid(&fam_saved, "id")?;
 
-    env.tool_ok(
-        alice_jwt,
-        "set_secret",
-        json!({
-            "id": fam_item_id.to_string(),
-            "secret": { secret_key_name: secret_value },
-            "reason": "Seed secret for non-leakage E2E check"
-        }),
-    )
-    .await?;
+    env.alice_web()
+        .await?
+        .put_secret(
+            &fam_item_id.to_string(),
+            0,
+            json!({secret_key_name:secret_value}),
+        )
+        .await?;
 
     let inline_pdf_bytes: &'static [u8] = b"%PDF-1.4\n%Legacy inline preview bytes\n%%EOF\n";
     let (inline_file_id, paperless_file_id) = {
@@ -2407,7 +2405,9 @@ async fn verify_preview_disabled_sources_and_triage_check(
 
     let auth_resp = oneshot_get("/api/auth".to_string(), true).await?;
     assert_eq!(auth_resp.status(), StatusCode::OK);
-    let auth_json: Value = serde_json::from_slice(&to_bytes(auth_resp.into_body(), 16384).await?)?;
+    // This response includes recent auth events, including approval audit metadata.
+    let auth_json: Value =
+        serde_json::from_slice(&to_bytes(auth_resp.into_body(), 128 * 1024).await?)?;
     assert_eq!(auth_json["external_as_issuer"], env.rauthy.issuer_url());
     assert!(!json_arr(&auth_json, "sessions")?.is_empty());
     assert!(!json_arr(&auth_json, "identities")?.is_empty());

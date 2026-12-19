@@ -28,4 +28,19 @@ INSERT INTO context.item_members (item_id, user_id, role)
 SELECT id, :'dad'::uuid, 'read' FROM context.items WHERE title = 'Kitchen filter test';
 SET LOCAL myctx.user_id = :'dad';
 EXECUTE snapshot('Dad after sharing');
+
+-- Only export the single fictional field released by an approved retry.
+\set seed_wifi on
+\ir ../approval.sql
+SET LOCAL myctx.scopes = 'console:full';
+SELECT vault.decide_secret_request((:'response'::jsonb->>'review_id')::uuid, 'once') AS allowed \gset
+SET LOCAL myctx.scopes = 'vault:read';
+SELECT (:'response'::jsonb->>'request_id')::uuid AS retry_id \gset
+SELECT vault.request_secret_key(:'wifi_item', 'wifi_password', :'retry_id') AS answer \gset
+SELECT json_build_object(
+    'pending', :'response'::jsonb->>'status' = 'pending' AND NOT (:'response'::jsonb ? 'value'),
+    'allowed', :'allowed'::boolean,
+    'answer', :'answer'::jsonb,
+    'replay', vault.request_secret_key(:'wifi_item', 'wifi_password', :'retry_id')
+);
 ROLLBACK;

@@ -5,8 +5,8 @@
 [server]
 bind_addr = "0.0.0.0:8090"
 public_base_url = "http://localhost:8090"
-# Vault secrets stay disabled by default; flip to true only when testing get_secret / set_secret.
-allow_secrets = false
+# Fictional data only. Public clients can ask for one read at a time.
+allow_secrets = true
 
 [auth.provider]
 id = "rauthy"
@@ -26,8 +26,8 @@ rp_initiated_logout = true
 [auth.external_as]
 provider = "rauthy"
 scopes_supported = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
-# Initial 401 challenge requests context read/write; vault:* and sharing:write remain opt-in.
-required_scopes = ["context:read", "context:write"]
+# Ask for attachment reads in this fictional demo so get_secret can request approval.
+required_scopes = ["context:read", "context:write", "vault:read"]
 
 [auth.sessions]
 idle_ttl_secs = 604800

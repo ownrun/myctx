@@ -11,6 +11,7 @@ import {
   ReaderSubTab,
 } from '../types.ts';
 import {
+  accessHref,
   buildLoginReturnTo,
   buildPermalink,
   defaultPermalinkState,
@@ -84,6 +85,25 @@ describe('parsePermalink and buildPermalink', () => {
       url,
       `/?q=lease&item=${SAMPLE_UUID}&view=history&hmode=snapshot&v=3`,
     );
+  });
+
+  it('opens secret access independently of Account', () => {
+    const state = parsePermalink('?tab=secrets');
+    assert.equal(state.tab, ConsoleTab.Secrets);
+    assert.equal(buildPermalink(state), '/?tab=secrets');
+  });
+
+  it('roundtrips agent, connection and shared field links without names or search text', () => {
+    const a = 'a'.repeat(64);
+    const b = 'b'.repeat(64);
+    for (const url of [accessHref('agents', a), accessHref('agents', a, b),
+      accessHref('fields'), accessHref('fields', a)]) {
+      const state = parsePermalink(url.slice(1));
+      assert.equal(buildPermalink({ ...state, q: 'private' }), url);
+      assert.equal(buildLoginReturnTo(url.slice(1)), url);
+    }
+    assert.equal(buildPermalink(parsePermalink('?tab=secrets&agent=name&connection=' + b)), '/?tab=secrets');
+    assert.equal(buildPermalink(parsePermalink('?tab=secrets&field=' + a + '&connection=' + b)), accessHref('fields', a));
   });
 
   it('roundtrips feed, circles, sources, auth, and draft tabs', () => {

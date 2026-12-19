@@ -16,6 +16,9 @@ Choose a [release](https://github.com/ykhrustalev/myctx/releases) that includes 
 
 1. In **Shared policy**, preview the PDF as **Dad** and find the renewal date. Switch to **Lee**. The same filter now returns no results.
 2. In **One new reader**, compare **Mom**, **Dad** and **Dad after sharing**. Dad can find the note only after Mom shares it.
+3. In **Secret access**, choose **Allow once** and **Retry in chat**. Ask again, choose **Always allow** and try **Read again**. Revoke access, then compare **Unknown app**.
+
+The chat simulates a read using a fictional password embedded in the download. Open the file with `#approval` to start there.
 
 Each view comes from a [query run under that account](preview/snapshot.sql). The download contains all the fictional snapshots. Switching accounts and filtering run in your browser.
 
@@ -86,9 +89,29 @@ Only metadata is indexed; see [PDF text extraction and OCR](../../docs/operation
 2. **Dad** finds nothing.
 3. As **Mom**, open **Access**, add `demo_dad` with **read**, and repeat as **Dad**.
 
+### 2.6 Approve a secret read
+
+From the repository root, ask the [simulated agent](approval.sql) to request a read. The demo uses a stable OAuth client ID for repeat reads.
+
+```sh
+docker compose -f examples/demo/compose.yaml exec -T postgres \
+  psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -f /demo/approval.sql
+```
+
+As **Dad**, open [Secret access](http://127.0.0.1:8091/?tab=secrets). Under **Agents**, select `home-agent` and review the request for `wifi_password` on **Home Wi-Fi**. Choose **Allow once**.
+
+Run the retry command twice. The first read returns the fictional password. The second is denied.
+
+```sh
+docker compose -f examples/demo/compose.yaml exec -T postgres \
+  psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -v retry=1 -f /demo/approval.sql
+```
+
+Run the first command again and click **Refresh** in **Secret access**. Select `home-agent` under **Agents**. Choose **Always allow**. Repeat the first command twice, then open **Shared secrets**, search for `wifi_password`, choose **View access** and click **Revoke**. Try again.
+
 <a name="stop-and-reset"></a>
 
-### 2.6 Reset
+### 2.7 Reset
 
 ```sh
 docker compose -f examples/demo/compose.yaml down

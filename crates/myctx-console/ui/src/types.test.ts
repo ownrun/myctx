@@ -170,6 +170,7 @@ describe('enum constants, runtime guards, and assertNever', () => {
     assert.equal(isConsoleTab('ai'), false);
     assert.equal(isAuditFilter('errors'), false);
     assert.equal(isSettingsTab(ConsoleTab.Items), false);
+    assert.equal(isSettingsTab(ConsoleTab.Secrets), false);
   });
 
   it('assertNever throws with default and custom context', () => {

@@ -350,6 +350,18 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Render the offline demo
+        if: matrix.suite == 'sql-and-cli'
+        run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"
+
+      - name: Attach the offline demo to the PR run
+        if: matrix.suite == 'sql-and-cli' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: myctx-demo
+          path: ${{ runner.temp }}/myctx-demo.html
+          if-no-files-found: error
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -535,7 +547,8 @@ jobs:
           GRYPE: ${{ steps.grype.outputs.cmd }}
         run: bash .github/docker/scan.sh
 
-      - name: Verify the standalone public demo
+      - name: Verify the standalone public demo on scheduled runs
+        if: github.event_name == 'schedule'
         run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/demo.html"
 
   ci:

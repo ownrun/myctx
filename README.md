@@ -2,7 +2,7 @@
 
 myctx is a self-hosted MCP server for sharing context across AI agents.
 
-Save notes, files and secrets with one agent. Retrieve them with another, even in a new chat. You choose what to share and with whom.
+Save notes and files with one agent. Retrieve them with another, even in a new chat. You choose what to share and which secret fields an agent may read.
 
 ![Me, every Monday. The favorite AI assistant changes, but the same folder of notes, drafts and receipts stays in the middle.](docs/assets/models.svg)
 
@@ -44,4 +44,4 @@ Connect my agent and verify my permissions.
 
 ## Quick Docker Compose demo
 
-[Try myctx locally in two chats](examples/integrations/rauthy-external-as/README.md) using public test accounts and fictional data. No server or domain needed.
+[Try myctx locally in two chats](examples/integrations/rauthy-external-as/README.md) using public test accounts and fictional data. [Approve a secret read](examples/integrations/rauthy-external-as/README.md#23-approve-one-secret-read-optional) from your agent in the web console.

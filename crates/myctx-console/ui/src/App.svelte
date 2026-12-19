@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import AuthView from './AuthView.svelte';
   import ConfirmModal from './ConfirmModal.svelte';
+  import SecretApprovals from './components/SecretApprovals.svelte';
   import AppRail from './components/AppRail.svelte';
   import CirclesView from './components/CirclesView.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
@@ -100,6 +101,13 @@
   let displayName = $state('');
   let targetSpace = $state('');
   let csrfToken = $state('');
+  let secretsEnabled = $state(false);
+  let accessRoute = $state(defaultPermalinkState().access);
+  let approvalFocus = $state('');
+
+  function readApprovalFocus() {
+    approvalFocus = /^#approval-([0-9a-f-]{36})$/.exec(window.location.hash)?.[1] ?? '';
+  }
   let oidcDisplayName = $state('SSO');
   let authProviders = $state<AuthProviderInfo[]>([]);
   let sourcesEnabled = $state(true);
@@ -312,6 +320,7 @@
   function currentPermalinkState(): PermalinkState {
     return {
       tab: activeTab,
+      access: accessRoute,
       space: activeTab === 'files' ? fileFilters.space : contentSpace,
       fileKind: fileFilters.kind,
       tags: contentTags,
@@ -406,6 +415,7 @@
       ]);
 
       activeTab = targetTab;
+      accessRoute = st.access;
       if (targetTab === 'files') {
         drawerMode = null;
         drawerSourceId = null;
@@ -531,14 +541,14 @@
           drawerMode = null;
           drawerSourceId = null;
         }
-      } else if (targetTab === 'auth') {
+      } else if (targetTab === 'auth' || targetTab === 'secrets') {
         mobileSettingsRoot = false;
         selectedCircleSlug = null;
         clearActiveItemState();
         if (!contentOverview) void loadContentOverview('', []);
         drawerMode = null;
         drawerSourceId = null;
-        if (!authData && !authLoading) {
+        if (targetTab === 'auth' && !authData && !authLoading) {
           void loadAuth();
         }
       }
@@ -586,6 +596,7 @@
     const onPopState = () => {
       initialSearchForLogin = window.location.search;
       if (!authenticated) return;
+      readApprovalFocus();
       const parsed = parsePermalink(window.location.search);
       applyPermalinkState(parsed);
     };
@@ -629,6 +640,7 @@
 
   const mobileBarTitle = $derived.by(() => {
     if (activeTab === 'files') return 'Files';
+    if (activeTab === 'secrets') return 'Secret access';
     if (isSettingsTab) return 'Settings';
     if (contentSpace) return contentSpace;
     if (contentExpiring) return 'Expiring soon';
@@ -664,6 +676,8 @@
     user = '';
     targetSpace = '';
     csrfToken = '';
+    secretsEnabled = false;
+    accessRoute = defaultPermalinkState().access;
     sources = [];
     discoveredBySource = {};
     contentOverview = null;
@@ -1609,6 +1623,15 @@
         displayName = data.display_name ?? '';
         targetSpace = data.target_space;
         csrfToken = data.csrf_token;
+        secretsEnabled = data.allow_secrets === true;
+        // Preserve only the Console handle across login. It cannot redeem an MCP request.
+        try {
+          if (!approvalFocus && initialPermalink.tab === 'secrets' && !initialPermalink.access.selected && initialPermalink.access.directory === 'agents') {
+            const saved = sessionStorage.getItem('secret-review');
+            if (saved && /^[0-9a-f-]{36}$/.test(saved)) approvalFocus = saved;
+          }
+          sessionStorage.removeItem('secret-review');
+        } catch { /* The account panel also works without browser storage. */ }
         oidcDisplayName = data.oidc_display_name ?? 'SSO';
         sourcesEnabled = data.sources_enabled !== false;
         uploadCapabilities = data.uploads ?? null;
@@ -1633,9 +1656,15 @@
         } else {
           applyPermalinkState(initialPermalink);
           syncUrl('replace');
+          if (activeTab === 'secrets' && approvalFocus && !window.location.hash) {
+            window.history.replaceState(null, '', window.location.search + '#approval-' + approvalFocus);
+          }
         }
       } else {
         oidcDisplayName = data.oidc_display_name ?? 'SSO';
+        if (approvalFocus) {
+          try { sessionStorage.setItem('secret-review', approvalFocus); } catch { /* Optional. */ }
+        }
         resetToSignedOut(false, false);
         await loadAuthProviders();
       }
@@ -1651,6 +1680,9 @@
     const errParam = params.get('err');
     const msgParam = params.get('msg');
     initialPermalink = parsePermalink(window.location.search);
+    readApprovalFocus();
+    if (approvalFocus && initialPermalink.tab === 'auth') initialPermalink.tab = 'secrets';
+    window.addEventListener('hashchange', readApprovalFocus);
     if (initialPermalink.draft) {
       pendingDraftToken = initialPermalink.draft;
     }
@@ -1664,6 +1696,7 @@
     }
     initialSearchForLogin = window.location.search;
     void loadSession();
+    return () => window.removeEventListener('hashchange', readApprovalFocus);
   });
 
   function captureSettingsReturnIfNeeded() {
@@ -2683,7 +2716,24 @@
           <div class="flash-inset">{@render renderFlashBanner()}</div>
         {/if}
 
-        {#if activeTab === 'files'}
+        {#if activeTab === 'secrets'}
+          <main class="canvas-pane" aria-label="Secret access">
+            {#if secretsEnabled}
+              {#key approvalFocus}
+                <SecretApprovals {request} focusId={approvalFocus} route={accessRoute}
+                  onNavigate={(href, replace) => {
+                    accessRoute = parsePermalink(href.slice(1)).access;
+                    syncUrl(replace ? 'replace' : 'push');
+                  }}
+                  showRailExpand={isDesktopRail && railCollapsed}
+                  onExpandRail={() => (railCollapsed = false)}
+                  onRequestConfirm={(modal) => (confirmModal = modal)} />
+              {/key}
+            {:else}
+              <p>Secret access is disabled on this server.</p>
+            {/if}
+          </main>
+        {:else if activeTab === 'files'}
           <main class="canvas-pane" aria-label="Files">
             <FilesView
               {request}
@@ -3472,6 +3522,14 @@
     {targetSpace}
     {drawerMode}
     onSelectAllItems={handleRailAllItems}
+    {secretsEnabled}
+    onSelectSecrets={() => {
+      mobileDrawerOpen = false;
+      approvalFocus = '';
+      if (window.location.hash) window.history.replaceState(null, '', window.location.search || '/');
+      applyPermalinkState({ ...defaultPermalinkState(), tab: 'secrets' });
+      syncUrl('push');
+    }}
     onSelectFiles={() => {
       mobileDrawerOpen = false;
       applyPermalinkState({ ...defaultPermalinkState(), tab: 'files' });

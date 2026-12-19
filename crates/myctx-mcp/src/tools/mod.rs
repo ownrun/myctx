@@ -20,7 +20,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 
 pub use self::files::{create_upload_link, get_file, search_files, upload_file};
 pub use self::items::{get_item, manage_item, orient, save_item, search_items};
-pub use self::secrets::{get_secret, set_secret};
+pub use self::secrets::get_secret;
 pub use self::sharing::{manage_circle, manage_item_access, manage_item_links};
 pub use self::sources::{get_source_item, import_source_item, manage_source, search_sources};
 use crate::schema::{ItemCircleInfo, ItemMemberInfo};
@@ -58,7 +58,7 @@ fn ro_ctx(deps: &ToolDeps, auth: &AuthUser) -> TxContext {
     .with_credential_id(auth.credential_id.clone())
 }
 
-fn rw_ctx(deps: &ToolDeps, auth: &AuthUser, reason: String) -> TxContext {
+pub(super) fn rw_ctx(deps: &ToolDeps, auth: &AuthUser, reason: String) -> TxContext {
     TxContext::read_write(
         auth.user_id,
         auth.scopes.clone(),

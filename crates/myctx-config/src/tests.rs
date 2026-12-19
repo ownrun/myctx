@@ -547,13 +547,21 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
         vec!["myctx".to_string()]
     );
 
+    let demo_toml = fs::read_to_string(repo_root.join("examples/demo/demo.toml"))?;
+    let demo_cfg = Config::from_toml_and_secrets(&demo_toml, minimal_secrets())?;
+    assert!(demo_cfg.server.allow_secrets);
+
     // 2. Rauthy external-AS integration config + bootstrap JSON files must parse and cross-check.
     let rauthy_dir = repo_root.join("examples/integrations/rauthy-external-as");
     let rauthy_toml_path = rauthy_dir.join("myctx.toml");
     let rauthy_toml = fs::read_to_string(&rauthy_toml_path)
         .with_context(|| format!("missing {}", rauthy_toml_path.display()))?;
     let rauthy_cfg = Config::from_toml_and_secrets(&rauthy_toml, minimal_secrets())?;
-    assert!(!rauthy_cfg.server.allow_secrets);
+    assert!(rauthy_cfg.server.allow_secrets);
+    assert_eq!(
+        rauthy_cfg.auth.external_as.required_scopes_param(),
+        "context:read context:write vault:read"
+    );
     let provider = rauthy_cfg.auth.external_as_provider();
     assert_eq!(provider.id_str(), "rauthy");
     assert_eq!(provider.registration, ProviderRegistrationMode::Group);

@@ -27,6 +27,8 @@
     targetSpace: string;
     drawerMode: boolean;
     onSelectFiles: () => void;
+    onSelectSecrets: () => void;
+    secretsEnabled: boolean;
     onSelectAllItems: () => void;
     onSelectFeed: () => void;
     onSelectFeedSource: (sourceId: string) => void;
@@ -56,6 +58,8 @@
     targetSpace,
     drawerMode,
     onSelectFiles,
+    onSelectSecrets,
+    secretsEnabled,
     onSelectAllItems,
     onSelectFeed,
     onSelectFeedSource,
@@ -142,6 +146,17 @@
         <button type="button" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'files'} aria-current={activeTab === 'files' ? 'page' : undefined} onclick={onSelectFiles}>
           <span class="rail-nav-left"><Icon name="paperclip" size="sm" /><span class="rail-nav-label">Files</span></span>
         </button>
+      {/if}
+      {#if secretsEnabled}
+        <a href="/?tab=secrets" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'secrets'}
+          aria-current={activeTab === 'secrets' ? 'page' : undefined}
+          onclick={(event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            onSelectSecrets();
+          }}>
+          <span class="rail-nav-left"><Icon name="key" size="sm" /><span class="rail-nav-label">Secret access</span></span>
+        </a>
       {/if}
     </div>
     {#if overview && overview.spaces.length > 0}

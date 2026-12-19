@@ -251,7 +251,7 @@ pub async fn require_vault_usage(
     Ok(())
 }
 
-/// Check `vault.secrets` / `vault.secret_versions` table privileges AND effective vault scopes.
+/// Check `vault.secrets` / `vault.secret_versions` table privileges AND Console access.
 /// Callers MUST confirm `has_vault_usage(tx)` is true first to avoid plan-time 42501 errors.
 pub async fn vault_secret_privileges(
     tx: &mut Transaction<'_, Postgres>,
@@ -260,17 +260,17 @@ pub async fn vault_secret_privileges(
         "SELECT
            (
              pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT')
-             AND context.has_scope('vault:read')
+             AND context.has_scope('console:full')
            ) AS can_select_secrets,
            (
              pg_catalog.has_table_privilege(current_user, 'vault.secret_versions', 'SELECT')
-             AND context.has_scope('vault:read')
+             AND context.has_scope('console:full')
            ) AS can_select_versions,
            (
              pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT')
              AND pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'INSERT')
              AND pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'UPDATE')
-             AND context.has_scope('vault:write')
+             AND context.has_scope('console:full')
            ) AS can_write_secrets",
     )
     .fetch_one(&mut **tx)

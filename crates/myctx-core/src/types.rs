@@ -28,6 +28,8 @@ pub struct AuthUser {
     /// Current live username (`context.users.username`, synced on verification).
     pub db_role: DbRole,
     pub client_id: String,
+    /// Verified identity and optional token binding exclusively for secret approval transactions.
+    pub secret_client: Option<secrecy::SecretString>,
     pub actor: String,
     /// Validated effective capability scopes (enforcing the write-requires-read lattice).
     pub scopes: EffectiveScopes,

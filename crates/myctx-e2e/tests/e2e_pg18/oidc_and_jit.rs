@@ -515,7 +515,7 @@ pub async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()
         "INSUFFICIENT_SCOPE"
     );
 
-    // 5. `context:read context:write` saves item; `set_secret` denied without `vault:read vault:write`.
+    // 5. `context:read context:write` saves item; `get_secret` denied without `vault:read`.
     let jit_rw = srv.idp.sign_access_token(
         &srv.mcp_url(),
         jit_sub,
@@ -539,14 +539,14 @@ pub async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()
     let sec_denied = srv
         .call_tool(
             &jit_rw,
-            "set_secret",
-            json!({ "id": item_id, "secret": { "number": "P123" }, "reason": "store" }),
+            "get_secret",
+            json!({ "id": item_id, "key":"number" }),
         )
         .await?;
     assert!(sec_denied["is_error"].as_bool().unwrap_or(false));
     assert_eq!(sec_denied["payload"]["error"]["code"], "INSUFFICIENT_SCOPE");
 
-    // 6. `context:read vault:read vault:write` stores secret & uploads file via capability URL.
+    // 6. `context:read vault:read vault:write` requests a missing key & uploads file via capability URL.
     let jit_vault = srv.idp.sign_access_token(
         &srv.mcp_url(),
         jit_sub,
@@ -554,33 +554,15 @@ pub async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()
         "context:read vault:read vault:write",
         &["myctx"],
     )?;
-    let sec_set = srv
-        .call_tool(
-            &jit_vault,
-            "set_secret",
-            json!({ "id": item_id, "secret": { "number": "P999" }, "reason": "store" }),
-        )
-        .await?;
-    assert!(
-        !sec_set["is_error"].as_bool().unwrap_or(true),
-        "set_secret failed: {sec_set}"
-    );
-
-    // `get_item` under `context:read` ONLY still reports `has_secret: true` via `context.item_has_secret(id)`.
-    let item_view = srv
-        .call_tool(&jit_read, "get_item", json!({ "id": item_id }))
-        .await?;
-    assert!(!item_view["is_error"].as_bool().unwrap_or(true));
-    assert_eq!(item_view["payload"]["has_secret"], true);
-
-    let sec_get = srv
+    let pending = srv
         .call_tool(
             &jit_vault,
             "get_secret",
-            json!({ "id": item_id, "reason": "verify" }),
+            json!({"id":item_id,"key":"number"}),
         )
         .await?;
-    assert_eq!(sec_get["payload"]["secret"]["number"], "P999");
+    assert_eq!(pending["payload"]["status"], "pending");
+    assert!(pending["payload"].get("value").is_none());
 
     // Upload a PDF via `/u/{tok}/raw` and download via `/f/{tok}/raw`.
     let up_link = srv
