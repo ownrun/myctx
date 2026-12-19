@@ -8,7 +8,8 @@ use chrono::{DateTime, Utc};
 use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::error::AppError;
 use myctx_core::types::{
-    CapabilityStore, DownloadCap, DownloadState, MintUploadRequest, UploadCap, UploadState,
+    ApprovedDownload, CapabilityStore, DownloadCap, DownloadState, MintUploadRequest, UploadCap,
+    UploadState,
 };
 use myctx_core::validated::{EffectiveScopes, UserId};
 use rand::Rng;
@@ -103,6 +104,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
         db_role: DbRole,
         actor: String,
         scopes: EffectiveScopes,
+        approval: Option<ApprovedDownload>,
     ) -> Result<(String, DateTime<Utc>), AppError> {
         let now = Utc::now();
         let expires_at = now
@@ -146,6 +148,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
         inner.downloads.insert(
             token.clone(),
             DownloadCap {
+                approval,
                 file_id,
                 user_id,
                 db_role,
@@ -159,6 +162,19 @@ impl CapabilityStore for InMemoryCapabilityStore {
         Ok((token, expires_at))
     }
 
+    fn take_secret_download(&self, token: &str) -> Option<DownloadCap> {
+        if !is_valid_cap_token(token) {
+            return None;
+        }
+        let mut inner = self.inner.write().ok()?;
+        let cap = inner.downloads.get(token)?;
+        cap.approval.as_ref()?;
+        inner
+            .downloads
+            .remove(token)
+            .filter(|cap| cap.expires_at > Utc::now())
+    }
+
     fn get_download(&self, token: &str) -> Option<DownloadCap> {
         if !is_valid_cap_token(token) {
             return None;
@@ -166,7 +182,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
         let now = Utc::now();
         let inner = self.inner.read().ok()?;
         let cap = inner.downloads.get(token)?;
-        if cap.expires_at > now {
+        if cap.expires_at > now && cap.approval.is_none() {
             Some(cap.clone())
         } else {
             None
@@ -188,7 +204,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
             if !inner
                 .downloads
                 .get(token)
-                .is_some_and(|cap| cap.expires_at > now)
+                .is_some_and(|cap| cap.expires_at > now && cap.approval.is_none())
             {
                 return Err(AppError::NotFound(
                     "Download link is invalid or expired.".to_string(),
@@ -424,6 +440,7 @@ mod tests {
             role,
             "claude-mcp".to_string(),
             vault_read_scopes()?,
+            None,
         )?;
 
         let cap = store.get_download(&tok).context("download cap missing")?;
@@ -458,6 +475,7 @@ mod tests {
             DbRole::parse("alice")?,
             "a".to_string(),
             vault_read_scopes()?,
+            None,
         )?;
         assert!(expired_store.get_download(&exp_tok).is_none());
         assert!(matches!(
@@ -521,6 +539,7 @@ mod tests {
             alice.clone(),
             "a".into(),
             vault_read_scopes()?,
+            None,
         )?;
         let _ = store.mint_download(
             Uuid::now_v7(),
@@ -528,6 +547,7 @@ mod tests {
             alice.clone(),
             "a".into(),
             vault_read_scopes()?,
+            None,
         )?;
         // Minting a 3rd download for alice evicts alice's own oldest download cleanly...
         let _ = store.mint_download(
@@ -536,6 +556,7 @@ mod tests {
             alice,
             "a".into(),
             vault_read_scopes()?,
+            None,
         )?;
         assert!(store.get_download(&t1).is_none());
         // ...while bob cannot evict alice's entries when global cap is full.
@@ -545,7 +566,8 @@ mod tests {
                 bob_id,
                 bob,
                 "b".into(),
-                vault_read_scopes()?
+                vault_read_scopes()?,
+                None,
             ),
             Err(AppError::TooManyRequests(_))
         ));

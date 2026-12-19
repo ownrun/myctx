@@ -5,7 +5,7 @@
 [server]
 bind_addr = "0.0.0.0:8090"
 public_base_url = "http://localhost:8090"
-# Fictional data only. Each secret field requires approval.
+# Fictional data only. Agents need approval for each secret field or file.
 allow_secrets = true
 
 [auth.provider]
@@ -26,8 +26,8 @@ rp_initiated_logout = true
 [auth.external_as]
 provider = "rauthy"
 scopes_supported = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
-# Ask for attachment reads in this fictional demo so get_secret can request approval.
-required_scopes = ["context:read", "context:write", "vault:read"]
+# Start with notes only. You approve secret fields and files in the console.
+required_scopes = ["context:read", "context:write"]
 
 [auth.sessions]
 idle_ttl_secs = 604800

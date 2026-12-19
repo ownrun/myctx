@@ -918,9 +918,9 @@ async fn verify_content_preview_api(
     // 6. Verify root Console `/` + `/api/content/*` + `/api/auth` work when `[sources] enabled = false`
     verify_preview_disabled_sources_and_triage_check(env, &alice.cookie).await?;
 
-    let upload = |data: &[u8]| {
+    let upload = |data: &[u8], path: &str| {
         env.http
-            .post(env.url("/api/content/files"))
+            .post(env.url(path))
             .header(header::COOKIE, &alice.cookie)
             .header(header::ORIGIN, &env.base_url)
             .header("x-csrf-token", &alice.csrf)
@@ -934,10 +934,18 @@ async fn verify_content_preview_api(
                 Some(("file", "solo-proof.pdf", "application/pdf", data)),
             ))
     };
-    assert!(upload(b"").send().await?.status().is_client_error());
+    assert!(
+        upload(b"", "/api/content/files")
+            .send()
+            .await?
+            .status()
+            .is_client_error()
+    );
     let missing = alice.get_json("/api/content/items?q=solo-proof").await?;
     assert!(json_arr(&missing, "items")?.is_empty());
-    let res = upload(fx.inline_pdf_bytes).send().await?;
+    let res = upload(fx.inline_pdf_bytes, "/api/content/files")
+        .send()
+        .await?;
     assert_eq!(res.status(), StatusCode::CREATED);
     let uploaded: Value = res.json().await?;
     let file_id = json_uuid(&uploaded, "file_id")?;
@@ -973,6 +981,120 @@ async fn verify_content_preview_api(
     assert_eq!(mcp["files"][0]["file_id"], file_id.to_string());
     assert!(mcp["files"][0].get("external_uri").is_none());
     assert!(mcp["files"][0].get("download_url").is_none());
+    alice
+        .put_status(
+            &format!("/api/content/files/{file_id}/protection"),
+            json!({"is_secret":true}),
+            StatusCode::OK,
+        )
+        .await?;
+    let protected = env
+        .tool_ok(
+            alice_jwt,
+            "search_files",
+            json!({"query":"verificationphrase"}),
+        )
+        .await?;
+    assert_eq!(protected["files"], json!([]));
+    let private = upload(fx.inline_pdf_bytes, "/api/content/files?is_secret=true")
+        .send()
+        .await?;
+    assert_eq!(private.status(), StatusCode::CREATED);
+    let private: Value = private.json().await?;
+    let detail = alice
+        .get_json(&format!(
+            "/api/content/items/{}",
+            json_uuid(&private, "item_id")?
+        ))
+        .await?;
+    assert_eq!(detail["files"][0]["is_secret"], true);
+    assert_eq!(detail["has_secret"], true);
+    assert_eq!(detail["can_reveal_secret"], false);
+    // An ordinary replacement inherits protection but never inherits the old approval.
+    let item = json_uuid(&private, "item_id")?;
+    let old = json_uuid(&private, "file_id")?;
+    let args = json!({"id":item,"file_id":old});
+    let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
+    alice.decide_secret(&pending, "always").await?;
+    let approved = env.tool_ok(alice_jwt, "get_secret", args).await?;
+    let replacement = upload(
+        fx.inline_pdf_bytes,
+        &format!("/api/content/items/{item}/files?replace_file_id={old}"),
+    )
+    .send()
+    .await?;
+    assert_eq!(replacement.status(), StatusCode::CREATED);
+    let replacement: Value = replacement.json().await?;
+    let new = json_uuid(&replacement, "file_id")?;
+    assert_ne!(old, new);
+    let doc = alice
+        .get_json(&format!("/api/content/items/{item}"))
+        .await?;
+    assert_eq!(doc["files"].as_array().map(Vec::len), Some(1));
+    assert_eq!(doc["files"][0]["is_secret"], true);
+    assert_eq!(
+        env.http
+            .post(json_str(&approved, "download_url")?)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let fresh = env
+        .tool_ok(alice_jwt, "get_secret", json!({"id":item,"file_id":new}))
+        .await?;
+    assert_eq!(fresh["status"], "pending");
+    alice.decide_secret(&fresh, "always").await?;
+    let replacement_link = env
+        .tool_ok(alice_jwt, "get_secret", json!({"id":item,"file_id":new}))
+        .await?;
+    assert_eq!(doc["files"][0]["revision"], 2);
+    let versions = alice
+        .get_json(&format!("/api/content/files/{new}/versions"))
+        .await?;
+    assert_eq!(versions["versions"][0]["id"], old.to_string());
+    assert_eq!(versions["versions"][0]["revision"], 1);
+    alice
+        .get_status(&format!("/api/content/files/{old}"), StatusCode::NOT_FOUND)
+        .await?;
+    let prior = alice
+        .get_status(
+            &format!("/api/content/files/{old}?history_of={new}"),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(prior.bytes().await?.as_ref(), fx.inline_pdf_bytes);
+    let restore = format!("/api/content/files/{new}/versions/{old}/restore");
+    let restored = alice.post_json(&restore, json!({}), StatusCode::OK).await?;
+    let restored_id = json_uuid(&restored, "file_id")?;
+    assert_ne!(restored_id, old);
+    assert_ne!(restored_id, new);
+    alice
+        .post_json(&restore, json!({}), StatusCode::CONFLICT)
+        .await?;
+    let doc = alice
+        .get_json(&format!("/api/content/items/{item}"))
+        .await?;
+    assert_eq!(doc["files"].as_array().map(Vec::len), Some(1));
+    assert_eq!(doc["files"][0]["revision"], 3);
+    assert_eq!(doc["files"][0]["is_secret"], true);
+    assert_eq!(
+        env.http
+            .post(json_str(&replacement_link, "download_url")?)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let fresh = env
+        .tool_ok(
+            alice_jwt,
+            "get_secret",
+            json!({"id":item,"file_id":restored_id}),
+        )
+        .await?;
+    assert_eq!(fresh["status"], "pending");
+    alice.decide_secret(&fresh, "deny").await?;
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     sqlx::query("UPDATE vault.files SET archived_at = now() WHERE id = $1")
         .bind(file_id)

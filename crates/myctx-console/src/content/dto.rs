@@ -1,7 +1,6 @@
 use std::fmt;
 
 use myctx_store::items::ItemSortOrder as SortOrder;
-pub use myctx_store::secrets::MAX_SECRET_KEY_CHARS;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -106,6 +105,7 @@ pub struct ItemDetailQuery {
 
 #[derive(Debug, Deserialize, Default)]
 pub struct FileDownloadQuery {
+    pub history_of: Option<Uuid>,
     #[serde(default)]
     pub inline: Option<String>,
 }
@@ -373,6 +373,8 @@ pub struct PutSecretResponse {
 
 #[derive(Debug, Serialize)]
 pub struct ContentFileView {
+    pub revision: i32,
+    pub is_secret: bool,
     pub id: Uuid,
     pub filename: String,
     pub description: String,

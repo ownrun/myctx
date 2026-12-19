@@ -537,11 +537,33 @@ pub async fn verify_access_token_detailed(
         .unwrap_or("external-as")
         .to_string();
     let actor = derive_external_as_actor(&client_id);
+    // Never use the self-reported MCP name for access. Ambiguous registrations
+    // share a ceiling for this sign-in, but never a persistent secret grant.
+    let registered = !claims
+        .client_id
+        .as_deref()
+        .is_some_and(|id| id != client_id)
+        && !claims.azp.as_deref().is_some_and(|id| id != client_id)
+        && !client_id.chars().any(char::is_control)
+        && (1..=253402300799).contains(&claims.exp);
+    let mut verified = serde_json::json!({
+        "issuer": identity.issuer, "subject": identity.subject,
+        "client_id": if registered { client_id.as_str() } else { "external-as" },
+    });
+    let effective_scopes = state
+        .repo
+        .observe_agent(
+            identity.user.user_id,
+            effective_scopes,
+            verified.clone(),
+            claims.exp,
+        )
+        .await
+        .map_err(AccessTokenVerifyError::InvalidToken)?;
     // Pending requests, retries and one-time grants always require this exact token.
     // Never turn an approval service outage into a bearer authentication
     // failure. Load the current deployment key, including after a restore.
-    let binding = if state.config.server.allow_secrets && effective_scopes.has(AuthScope::VaultRead)
-    {
+    let binding = if state.config.server.allow_secrets && effective_scopes.can_request_secrets() {
         match state.repo.approval_binding_key().await {
             Ok(key) => Hmac::<Sha256>::new_from_slice(&key).ok().map(|mut mac| {
                 mac.update(token.as_bytes());
@@ -556,24 +578,9 @@ pub async fn verify_access_token_detailed(
         None
     };
     let secret_client = binding.map(|binding| {
-        let mut verified = serde_json::json!({
-            "issuer": identity.issuer, "subject": identity.subject, "client_id": client_id,
-            "binding": binding,
-        });
+        verified["binding"] = binding.into();
         if (1..=253402300799).contains(&claims.exp) {
             verified["connection_until"] = claims.exp.into();
-        }
-        // Only an unambiguous OAuth client can receive persistent access.
-        // Rauthy uses azp for dynamic registrations. Never use an MCP display name.
-        if claims
-            .client_id
-            .as_deref()
-            .is_some_and(|id| id != client_id)
-            || claims.azp.as_deref().is_some_and(|id| id != client_id)
-            || client_id.chars().any(char::is_control)
-            || verified.get("connection_until").is_none()
-        {
-            verified["client_id"] = "external-as".into();
         }
         SecretString::from(verified.to_string())
     });

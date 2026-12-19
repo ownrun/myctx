@@ -172,6 +172,7 @@ pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
             "/f/{tok}/raw",
             get(get_download_raw).head(head_download_raw),
         )
+        .route("/f/{tok}/secret", post(download::post_secret_download))
         .route("/u/{tok}", get(get_upload_page).post(upload_post))
         .route("/u/{tok}/raw", put(upload_put_raw))
         .route("/u/{tok}/multipart/init", post(post_cap_multipart_init))

@@ -354,6 +354,82 @@ struct FileMetaRow {
     checksum: String,
 }
 
+/// Only explicit POST may consume this URL. Never serve previews or ranges.
+pub(super) async fn post_secret_download(
+    State(state): State<Arc<FilesState>>,
+    Path(tok): Path<String>,
+) -> Result<Response, AppError> {
+    let unavailable = || AppError::NotFound("Secret file unavailable.".into());
+    let cap = state
+        .caps
+        .take_secret_download(&tok)
+        .ok_or_else(unavailable)?;
+    let approval = cap.approval.ok_or_else(unavailable)?;
+    if !state.config.server.allow_secrets
+        || !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await
+    {
+        return Err(unavailable());
+    }
+    let permit =
+        acquire_transfer_permit(&state.transfer_semaphore, TRANSFER_SEMAPHORE_WAIT).await?;
+    let mut ctx = TxContext::read_write(
+        cap.user_id,
+        cap.scopes,
+        cap.actor,
+        Some("Approved file download".into()),
+        state.pools.file_statement_timeout_ms(),
+    );
+    ctx.secret_client = Some(approval.client);
+    let file_id = cap.file_id;
+    let row = state
+        .pools
+        .with_file_user_tx(&ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query("SELECT * FROM vault.redeem_secret_file($1,$2)")
+                    .bind(file_id)
+                    .bind(approval.grant)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
+            })
+        })
+        .await?
+        .ok_or_else(unavailable)?;
+    let filename: &str = row.get("filename");
+    let mime: &str = row.get("mime_type");
+    if let Some(data) = row.get::<Option<Vec<u8>>, _>("data") {
+        let len = data.len() as u64;
+        let mut resp = Body::from(data).into_response();
+        apply_file_download_headers(resp.headers_mut(), filename, mime, false, len, false);
+        return Ok(resp);
+    }
+    let blob = row
+        .get::<Option<&str>, _>("external_uri")
+        .and_then(BlobRef::parse_uri)
+        .ok_or_else(unavailable)?;
+    let size = row
+        .get::<Option<i64>, _>("external_size_bytes")
+        .and_then(|v| u64::try_from(v).ok());
+    let checksum: &str = row.get("checksum");
+    let mut resp = serve_managed_blob_response(
+        &state.blobs,
+        &blob,
+        filename,
+        mime,
+        false,
+        size,
+        (!checksum.is_empty()).then_some(checksum),
+        &HeaderMap::new(),
+        false,
+        permit,
+        file_id,
+        cap.db_role.as_str(),
+    )
+    .await;
+    resp.headers_mut().remove(header::ACCEPT_RANGES);
+    Ok(resp)
+}
+
 async fn serve_download_raw(
     state: Arc<FilesState>,
     tok: String,

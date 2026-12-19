@@ -18,7 +18,7 @@ use myctx_files::security::{
     ParsedRange, build_content_disposition, is_inline_preview_allowed, parse_byte_range, sniff_mime,
 };
 use myctx_sources::store::AUDIT_ACTOR_UI;
-use myctx_store::load_active_file_meta;
+use myctx_store::{file_history, load_active_file_meta};
 use sqlx::Row;
 use tokio::io::AsyncReadExt as _;
 
@@ -221,15 +221,24 @@ pub async fn get_api_content_file(
 
     let tx_ctx = ui_ro_tx(&state, session.user_id);
 
+    let history_of = query.history_of;
     let meta_res = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move { load_active_file_meta(tx, file_id, None).await })
+            Box::pin(async move {
+                if let Some(current) = history_of {
+                    Ok(file_history(tx, current, Some(file_id), None).await?.pop())
+                } else {
+                    Ok(load_active_file_meta(tx, file_id, None)
+                        .await?
+                        .map(|m| m.raw))
+                }
+            })
         })
         .await;
 
     let file_meta = match meta_res {
-        Ok(Some(m)) => m.raw,
+        Ok(Some(m)) => m,
         // Uniform 404 across nonexistent files, non-vault roles, and other users' spaces.
         Ok(None) | Err(AppError::Tool { .. }) => {
             return Err(ApiErr::from(api_error(
@@ -499,7 +508,28 @@ pub async fn get_api_content_file(
             AUDIT_ACTOR_UI.to_string(),
             state.pools.file_statement_timeout_ms(),
         );
-        let bytes_res = load_legacy_inline_file_bytes(&state.pools, &file_tx_ctx, file_id).await;
+        let bytes_res = if let Some(current) = history_of {
+            state
+                .pools
+                .with_file_user_tx(&file_tx_ctx, move |tx| {
+                    Box::pin(async move {
+                        sqlx::query_scalar::<_, Vec<u8>>(
+                            "SELECT f.data FROM vault.files f JOIN vault.files h
+                       ON coalesce(f.attachment_id,f.id)=coalesce(h.attachment_id,h.id)
+                     WHERE f.id=$1 AND h.id=$2 AND f.superseded AND h.archived_at IS NULL
+                       AND f.data IS NOT NULL AND context.has_scope('console:full')",
+                        )
+                        .bind(file_id)
+                        .bind(current)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)
+                    })
+                })
+                .await
+        } else {
+            load_legacy_inline_file_bytes(&state.pools, &file_tx_ctx, file_id).await
+        };
 
         drop(permit);
 

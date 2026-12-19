@@ -7,6 +7,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use myctx_core::validated::{AuditReason, LinkRelation, ShortDescription};
+use myctx_store::agents;
 use myctx_store::items as items_domain;
 use myctx_store::secrets::{self as secrets_domain, RevokeScope, SecretLookup, UpsertSecretParams};
 use myctx_store::{format_opt_ts, format_ts};
@@ -16,9 +17,8 @@ use super::dto::{
     ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentItemLinkMutationResponse,
     ContentItemMutationRequest, ContentItemMutationResponse, CreateItemLinkRequest,
     DeleteItemLinkRequest, DeleteItemLinkResponse, MAX_BULK_ARCHIVE_IDS, MAX_SECRET_DATA_BYTES,
-    MAX_SECRET_KEY_CHARS, MAX_SECRET_KEYS, MAX_SECRET_VERSIONS_LIST_LIMIT, PutSecretRequest,
-    PutSecretResponse, SecretRevealRequest, SecretRevealResponse, SecretVersionSummary,
-    SecretVersionsResponse,
+    MAX_SECRET_KEYS, MAX_SECRET_VERSIONS_LIST_LIMIT, PutSecretRequest, PutSecretResponse,
+    SecretRevealRequest, SecretRevealResponse, SecretVersionSummary, SecretVersionsResponse,
 };
 use super::parsing::{no_cache_json, require_secrets_enabled};
 use crate::circles::{
@@ -258,17 +258,7 @@ pub fn validate_put_secret_payload(
     let mut normalized = serde_json::Map::with_capacity(map.len());
     for (raw_key, val) in map {
         let key = raw_key.trim();
-        if key.is_empty() {
-            return Err("Secret field keys must not be empty.".to_string());
-        }
-        if key.chars().count() > MAX_SECRET_KEY_CHARS {
-            return Err(format!(
-                "Secret field key exceeds maximum length of {MAX_SECRET_KEY_CHARS} characters."
-            ));
-        }
-        if key.chars().any(char::is_control) {
-            return Err("Secret field keys must not contain control characters.".to_string());
-        }
+        secrets_domain::validate_field_key(key)?;
         if normalized.contains_key(key) {
             return Err("Duplicate secret field key after trimming.".to_string());
         }
@@ -525,6 +515,86 @@ pub struct ApprovalFilter {
     item_id: Option<Uuid>,
 }
 
+pub async fn get_agents(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let ctx = ui_ro_tx(&state, session.user_id);
+    Ok(no_cache_json(&agents::directory(&state.pools, &ctx).await?))
+}
+
+pub async fn get_agent_records(
+    State(state): State<Arc<SourcesState>>,
+    Path(agent): Path<String>,
+    Query(page): Query<agents::Browse>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let ctx = ui_ro_tx(&state, session.user_id);
+    Ok(no_cache_json(
+        &agents::records(&state.pools, &ctx, agent, page).await?,
+    ))
+}
+
+pub async fn put_agent_access(
+    State(state): State<Arc<SourcesState>>,
+    Path(agent): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<agents::Limits>, JsonRejection>,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let ctx = ui_rw_tx(&state, session.user_id, "Update agent access".into());
+    agents::save(&state.pools, &ctx, agent, parse_json(payload)?).await?;
+    Ok(no_cache_json(&serde_json::json!({"ok":true})))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileProtection {
+    is_secret: bool,
+}
+
+pub async fn restore_file_version(
+    State(state): State<Arc<SourcesState>>,
+    Path((current, source)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let ctx = ui_rw_tx(
+        &state,
+        session.user_id,
+        format!("Restore file version {source}"),
+    );
+    let id = state
+        .pools
+        .with_file_user_tx(&ctx, move |tx| {
+            Box::pin(myctx_store::restore_file_revision(tx, current, source))
+        })
+        .await?;
+    Ok(no_cache_json(&serde_json::json!({"file_id":id})))
+}
+
+pub async fn put_file_protection(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<FileProtection>, JsonRejection>,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let id = parse_item_id(&raw)?;
+    let secret = parse_json(payload)?.is_secret;
+    let ctx = ui_rw_tx(
+        &state,
+        session.user_id,
+        if secret {
+            "Protect attachment"
+        } else {
+            "Remove attachment protection"
+        }
+        .into(),
+    );
+    secrets_domain::protect_file(&state.pools, &ctx, id, secret).await?;
+    Ok(no_cache_json(&serde_json::json!({"ok":true})))
+}
+
 pub async fn get_approvals(
     Query(filter): Query<ApprovalFilter>,
     State(state): State<Arc<SourcesState>>,
@@ -574,7 +644,6 @@ pub async fn put_agent_name(
     payload: Result<Json<AgentName>, JsonRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    require_secrets_enabled(&state, "Secrets are disabled.")?;
     let payload = parse_json(payload)?;
     let name = payload.name.trim();
     if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {

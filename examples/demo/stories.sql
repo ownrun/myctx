@@ -70,7 +70,7 @@ BEGIN
   END IF;
   RAISE NOTICE '2. Dad can read the PDF. Lee cannot. Home insurance -> % No private filter note.', answer;
 
-  -- 3. A new reader can trace the decision without seeing the customer email.
+  -- 3. Harvey can trace the decision. Lee joins after the final edit.
   PERFORM set_config('myctx.user_id', harvey::text, true);
   INSERT INTO context.circles (name, description) VALUES ('demo_billing', 'Billing');
   INSERT INTO context.circle_members (circle, user_id, role)
@@ -94,19 +94,27 @@ BEGIN
   INSERT INTO context.circle_members (circle, user_id, role)
   VALUES ('demo_billing', lee, 'read');
 
-  PERFORM set_config('myctx.user_id', lee::text, true);
   SELECT array_agg(body ORDER BY version) INTO revisions
   FROM context.item_versions WHERE item_id = ticket;
   IF revisions IS DISTINCT FROM ARRAY[
     'Rename id to invoice_id.', 'The old importer needs id.', 'Keep both until EXP-57 ships.'
   ] THEN
-    RAISE EXCEPTION 'Unexpected EXP-42 history for Lee: %', revisions;
+    RAISE EXCEPTION 'Unexpected EXP-42 history for Harvey: %', revisions;
+  END IF;
+
+  PERFORM set_config('myctx.user_id', lee::text, true);
+  SELECT body INTO STRICT answer FROM context.items WHERE id = ticket;
+  IF answer IS DISTINCT FROM revisions[3] THEN
+    RAISE EXCEPTION 'Lee cannot read the current EXP-42 decision';
+  END IF;
+  IF EXISTS (SELECT FROM context.item_versions WHERE item_id = ticket) THEN
+    RAISE EXCEPTION 'Lee can see EXP-42 history from before joining Billing';
   END IF;
   IF EXISTS (SELECT FROM context.items WHERE id = email)
      OR EXISTS (SELECT FROM context.item_links WHERE to_id = ticket) THEN
     RAISE EXCEPTION 'Lee can see private evidence';
   END IF;
-  RAISE NOTICE '3. Lee sees EXP-42 -> % No customer email or link.', array_to_string(revisions, ' -> ');
+  RAISE NOTICE '3. Lee sees EXP-42 -> % No earlier drafts, customer email or link.', answer;
 
   -- 4. A translated alias works without a provider and follows record access.
   PERFORM set_config('myctx.user_id', mom::text, true);

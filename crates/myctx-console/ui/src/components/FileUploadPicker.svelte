@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import { uploadFileSingleShot } from '../lib/multipartUpload';
   import AttachmentUploader from './AttachmentUploader.svelte';
+  import SecretFileOption from './SecretFileOption.svelte';
   import {
     errorMessage, type ContentItemSummary, type ContentItemsResponse,
     type MultipartCompleteResponse, type UploadCapabilities,
@@ -17,6 +18,7 @@
   }
   let { request, uploads, csrfToken, onFlash, onUploaded, onBusyChange }: Props = $props();
 
+  let isSecret = $state(false);
   let query = $state('');
   let offset = $state(0);
   let picker = $state<HTMLInputElement>();
@@ -42,7 +44,7 @@
     onBusyChange(true);
     try {
       const result = await uploadFileSingleShot({
-        itemId: null, file: pending, filename: filename.trim(), csrfToken, signal: abort.signal,
+        itemId: null, isSecret, file: pending, filename: filename.trim(), csrfToken, signal: abort.signal,
       });
       if (abort.signal.aborted) return;
       onFlash('ok', `Saved ${result.filename} as a private document.`);
@@ -81,6 +83,9 @@
 </script>
 
 <section aria-label="Upload destination">
+  {#if pending}
+    <SecretFileOption bind:checked={isSecret} disabled={busy} />
+  {/if}
   {#if selected}
     <div class="destination">
       <strong>{selected.space} / {selected.title}</strong>

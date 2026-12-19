@@ -457,6 +457,41 @@ macro_rules! dispatch_repo {
 }
 
 impl AuthRepo {
+    pub async fn observe_agent(
+        &self,
+        uid: UserId,
+        scopes: EffectiveScopes,
+        client: serde_json::Value,
+        expiry: i64,
+    ) -> Result<EffectiveScopes> {
+        let pg = match self {
+            Self::Pg(pg) => pg,
+            #[cfg(test)]
+            Self::Memory(_) => return Ok(scopes),
+        };
+        let tx = TxContext::read_write(
+            uid,
+            scopes,
+            "mcp".into(),
+            None,
+            pg.pools.default_statement_timeout_ms(),
+        );
+        let (id, effective): (String, Vec<String>) = pg
+            .pools
+            .with_user_tx(&tx, move |tx| {
+                Box::pin(async move {
+                    sqlx::query_as("SELECT id,effective FROM context.observe_agent($1,$2)")
+                        .bind(client)
+                        .bind(expiry)
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)
+                })
+            })
+            .await?;
+        Ok(EffectiveScopes::from_external_scope_str(&effective.join(" "))?.with_agent(Some(id)))
+    }
+
     pub async fn approval_binding_key(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         let bytes = match self {
             Self::Pg(pg) => {

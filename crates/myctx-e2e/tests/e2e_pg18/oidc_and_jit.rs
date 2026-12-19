@@ -515,7 +515,7 @@ pub async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()
         "INSUFFICIENT_SCOPE"
     );
 
-    // 5. `context:read context:write` saves item; `get_secret` denied without `vault:read`.
+    // 5. A notes-only assistant can ask for one field without attachment access.
     let jit_rw = srv.idp.sign_access_token(
         &srv.mcp_url(),
         jit_sub,
@@ -536,15 +536,17 @@ pub async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()
         .context("saved item id")?
         .to_string();
 
-    let sec_denied = srv
+    let ask = srv
         .call_tool(
-            &jit_rw,
+            &jit_read,
             "get_secret",
-            json!({ "id": item_id, "key":"number" }),
+            json!({"id":item_id,"key":"number"}),
         )
         .await?;
-    assert!(sec_denied["is_error"].as_bool().unwrap_or(false));
-    assert_eq!(sec_denied["payload"]["error"]["code"], "INSUFFICIENT_SCOPE");
+    assert_eq!(ask["payload"]["status"], "pending");
+    assert!(ask["payload"].get("value").is_none());
+    let denied = srv.call_tool(&jit_read, "search_files", json!({})).await?;
+    assert_eq!(denied["payload"]["error"]["code"], "INSUFFICIENT_SCOPE");
 
     // 6. `context:read vault:read vault:write` requests a missing key & uploads file via capability URL.
     let jit_vault = srv.idp.sign_access_token(

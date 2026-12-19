@@ -17,7 +17,7 @@
 
   interface Props {
     item: ContentItemDetail;
-    sharedFields: Snippet<[key?: string]>;
+    sharedAccess: Snippet<[target?: { key: string }]>;
     revealedSecret: SecretRevealResponse | null;
     revealingSecret: boolean;
     revealSecretError: string | null;
@@ -37,7 +37,7 @@
 
   let {
     item,
-    sharedFields,
+    sharedAccess,
     revealedSecret,
     revealingSecret,
     revealSecretError,
@@ -73,7 +73,8 @@
   let saveError = $state<string | null>(null);
   let revealingVersion = $state<number | null>(null);
 
-  const canReveal = $derived(item.can_reveal_secret ?? item.has_secret);
+  const hasFields = $derived(!!item.secret_version);
+  const canReveal = $derived(item.can_reveal_secret ?? hasFields);
   const canManage = $derived(
     item.can_manage_secret ??
       (item.archived_at === null &&
@@ -106,14 +107,14 @@
   }
 
   $effect(() => {
-    const key = `${item.id}:${item.has_secret ? '1' : '0'}:${item.secret_version ?? 0}:${canReveal ? '1' : '0'}`;
+    const key = `${item.id}:${hasFields ? '1' : '0'}:${item.secret_version ?? 0}:${canReveal ? '1' : '0'}`;
     if (key !== lastLoadedKey) {
       lastLoadedKey = key;
       editing = false;
       editRows = [];
       editReason = '';
       saveError = null;
-      if (item.has_secret && canReveal) {
+      if (hasFields && canReveal) {
         void loadVersions(item.id);
       } else {
         versionsSeq++;
@@ -253,7 +254,7 @@
     onRequestConfirm({
       kind: 'custom',
       title: `Restore secret from v${version}?`,
-      body: `This creates a new latest version (v${(latestVersion ?? item.secret_version ?? 0) + 1}) copied from v${version}. Previous secret versions remain preserved in history.`,
+      body: `This copies v${version} into a new version and keeps the history. Agents need fresh approval for fields that change.`,
       confirmLabel: `Restore v${version}`,
       danger: false,
       onConfirm: async () => {
@@ -304,7 +305,7 @@
     <section class="flush-vault-section" aria-label="Edit vault secret">
       <div class="vault-revealed-head">
         <span class="vault-bar-title">
-          {item.has_secret
+          {hasFields
             ? `Edit vault secret (saving creates v${nextVersionNumber})`
             : 'Add vault secret'}
         </span>
@@ -377,7 +378,7 @@
         />
 
         <div class="vault-edit-footer">
-          <span class="hint">Keys are logged in audit history; values stay in vault.</span>
+          <span class="hint">{hasFields ? 'Changing or deleting a field clears its agent approvals.' : 'Audit history records field names only.'}</span>
           <div class="vault-bar-actions">
             <button
               type="button"
@@ -392,13 +393,13 @@
               class="btn btn-primary btn-sm"
               disabled={saving}
             >
-              {saving ? 'Saving...' : item.has_secret ? `Save v${nextVersionNumber}` : 'Save secret'}
+              {saving ? 'Saving...' : hasFields ? `Save v${nextVersionNumber}` : 'Save secret'}
             </button>
           </div>
         </div>
       </form>
     </section>
-  {:else if !item.has_secret}
+  {:else if !hasFields}
     <section class="flush-empty-action" aria-label="No vault secret attached">
       <div class="flush-empty-copy">
         <span class="row-title">No vault secret attached</span>
@@ -475,7 +476,7 @@
               <div class="vault-kv-key">
                 <code>{entry.key}</code>
                 {#if activeRevealed.version === latestVersion}
-                  {@render sharedFields(entry.key)}
+                  {@render sharedAccess({ key: entry.key })}
                 {/if}
               </div>
               <code class="vault-kv-val">{entry.value}</code>
@@ -540,9 +541,9 @@
   {/if}
 
   {#if !activeRevealed || activeRevealed.version !== latestVersion || editing}
-    {@render sharedFields()}
+    {@render sharedAccess()}
   {/if}
-  {#if item.has_secret}
+  {#if hasFields}
     <section class="section-block" aria-label="Secret versions">
       <div class="section-head">
         <h2>Secret versions</h2>

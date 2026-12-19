@@ -89,25 +89,25 @@ Confirm that `orient` shows your account. It can return titles and tags. Check `
 
 Grant [vault access](sharing.md#vault-access-and-attachments) only to trusted clients. `vault:read` allows attachment searches and downloads. Uploading also requires `vault:write`. Treat a download link like a copy of the file. Anyone holding it can use it until it expires.
 
-The server template disables secret tools. Enabling them requires a server configuration change as well as the appropriate vault permissions.
+If the operator enables `server.allow_secrets`, an assistant with ordinary note access can ask you to [approve one field or file](sharing.md#vault-access-and-attachments). There is no separate secret permission to grant at sign-in. You can [turn off file access](sharing.md#agent-access) independently.
 
 <a name="studio-vault"></a>
 
 <details>
-<summary>Try a fictional studio door code with two clients</summary>
+<summary>Try a fictional studio door code with a notes-only assistant</summary>
 
 Keep the code on a separate record if fewer people need it than need the directions.
 
 On an isolated test server, enable `server.allow_secrets`. Create a private note called **Studio key**. In the web console, add a secret field named `door_code` with the fictional value `DEMO-4826`. Keep it out of the note body. **Never use real credentials in this demo.**
 
-Give Alex read access to the record. Alex can now reveal the secret in the console. Compare a notes-only assistant with one that has `vault:read` under Alex's account.
+Give Alex read access to the record. Alex can now reveal the secret in the console. Have Alex ask an assistant with only `context:read`.
 
 ```text
 Find "Studio key" in myctx. Request the door_code field with get_secret.
 Show me the approval link and wait for me to confirm before retrying.
 ```
 
-A notes-only client gets `INSUFFICIENT_SCOPE`. For the other client, Alex chooses **Allow once** in [Secret access](sharing.md#vault-access-and-attachments). The retry returns **DEMO-4826**. A second retry with the same request ID fails.
+Alex chooses **Allow once** in [Secrets](sharing.md#vault-access-and-attachments). The retry returns **DEMO-4826**. A second retry with the same request ID fails.
 
 Archive the test notes when done.
 

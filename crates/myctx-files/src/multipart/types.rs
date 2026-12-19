@@ -176,6 +176,7 @@ pub struct MultipartInitInput {
     pub declared_mime_type: Option<String>,
     pub total_size_bytes: u64,
     pub expected_sha256: Option<String>,
+    pub is_secret: bool,
     pub replace_file_id: Option<Uuid>,
     pub reason: String,
 }
@@ -415,6 +416,7 @@ pub struct UploadSessionRow {
     pub user_id: Uuid,
     pub actor: String,
     pub item_id: Uuid,
+    pub is_secret: bool,
     pub replace_file_id: Option<Uuid>,
     pub capability_token_hash: Option<Vec<u8>>,
     pub store_name: String,
@@ -543,6 +545,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> UploadSessionRow {
         user_id: row.get("user_id"),
         actor: row.get("actor"),
         item_id: row.get("item_id"),
+        is_secret: row.get("is_secret"),
         replace_file_id: row.get("replace_file_id"),
         capability_token_hash: row.get("capability_token_hash"),
         store_name: row.get("store_name"),

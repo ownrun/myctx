@@ -22,6 +22,14 @@ const SAMPLE_UUID = '0194f0a0-1111-7222-8333-444455556666';
 const SECOND_UUID = '0194f0a0-aaaa-7bbb-8ccc-ddddeeeeffff';
 
 describe('parsePermalink and buildPermalink', () => {
+  it('keeps agent limits separate from approval links', () => {
+    const id = '1'.repeat(64);
+    const path = '/?tab=agents&agent=' + id;
+    assert.equal(buildPermalink(parsePermalink(path.slice(1))), path);
+    assert.equal(buildPermalink(parsePermalink('?tab=agents&agent=pi')), '/?tab=agents');
+    assert.equal(buildPermalink(parsePermalink('?tab=agents&field=' + id)), '/?tab=agents');
+  });
+
   it('returns default state for empty query and serializes to root path', () => {
     const state = parsePermalink('');
     assert.deepEqual(state, defaultPermalinkState());
@@ -96,6 +104,10 @@ describe('parsePermalink and buildPermalink', () => {
   it('roundtrips agent, connection and shared field links without names or search text', () => {
     const a = 'a'.repeat(64);
     const b = 'b'.repeat(64);
+    assert.equal(accessHref('agents', a), '/?tab=agents&agent=' + a);
+    assert.equal(buildPermalink(parsePermalink('?tab=secrets&agent=' + a + '&connection=' + b)),
+      accessHref('agents', a, b));
+    assert.equal(buildPermalink(parsePermalink('?tab=secrets&view=shared')), '/?tab=secrets');
     for (const url of [accessHref('agents', a), accessHref('agents', a, b),
       accessHref('fields'), accessHref('fields', a)]) {
       const state = parsePermalink(url.slice(1));

@@ -49,6 +49,7 @@ export const ConsoleTab = {
   Items: 'items',
   Feed: 'feed',
   Files: 'files',
+  Agents: 'agents',
   Secrets: 'secrets',
   ...SettingsTab,
 } as const;
@@ -300,6 +301,8 @@ export interface ContentItemsResponse {
 }
 
 export interface ContentFile {
+  revision?: number;
+  is_secret?: boolean;
   id: string;
   filename: string;
   description: string | null;

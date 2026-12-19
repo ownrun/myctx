@@ -205,6 +205,7 @@ pub struct ItemDetailRecord {
     pub secret_privileges: VaultSecretPrivileges,
     pub secret_version: Option<i32>,
     pub has_secret: Option<bool>,
+    pub secret_files: serde_json::Value,
     pub members: Vec<ItemMemberRow>,
     pub circles: Vec<ItemCircleRow>,
     pub outgoing_links: Vec<ItemLinkDetailRow>,
@@ -850,7 +851,7 @@ pub async fn get_item_detail(
                                context.my_item_access(id) AS my_access_level,
                                (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
                                 AND context.has_scope('vault:read')) AS can_access_vault,
-                               context.item_has_secret(id) AS has_secret
+                               context.item_has_secret(id) AS has_secret, context.secret_file_names(id) AS secret_files
                              FROM ",
                             $from_where
                         )
@@ -973,6 +974,7 @@ pub async fn get_item_detail(
                     secret_privileges,
                     secret_version,
                     has_secret,
+                    secret_files: row.get("secret_files"),
                     members,
                     circles,
                     outgoing_links,

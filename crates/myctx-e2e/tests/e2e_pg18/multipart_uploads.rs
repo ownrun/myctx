@@ -466,6 +466,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .header("x-csrf-token", &alice_csrf)
         .json(&json!({
             "filename": "archive-12m.pdf",
+            "is_secret": true,
             "total_size_bytes": payload_12m.len(),
             "mime_type": "application/pdf",
             "expected_sha256": sha_12m,
@@ -566,11 +567,12 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     // Verify DB state (`vault.files` + cleared `encrypted_dek` on published `mcp.blob_uploads`).
     let vf_row = sqlx::query(
-        "SELECT external_uri, external_size_bytes, checksum FROM vault.files WHERE id = $1",
+        "SELECT external_uri, external_size_bytes, checksum, is_secret FROM vault.files WHERE id = $1",
     )
     .bind(file_12m_id)
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
+    assert!(vf_row.get::<bool, _>("is_secret"));
     let uri_12m: String = vf_row.get("external_uri");
     let ext_sz_12m: i64 = vf_row.get("external_size_bytes");
     let db_sha_12m: String = vf_row.get("checksum");
@@ -1622,6 +1624,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &env.pools,
         &write_ctx,
         CommitUploadParams {
+            is_secret: false,
             destination: myctx::files::UploadDestination::Existing(bob_item),
             filename: "bob-sweeper-first.pdf".to_string(),
             description: String::new(),
@@ -1771,16 +1774,23 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .await?;
 
     // 6b. Mid-upload item write revocation (Alice shares item_a with Bob as `write`, then demotes to `read`).
-    let grant_resp = env
-        .http
-        .post(format!(
-            "{}/api/content/items/{item_a}/members",
-            srv2.base_url
-        ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+    let share = || {
+        env.http
+            .post(format!(
+                "{}/api/content/items/{item_a}/members",
+                srv2.base_url
+            ))
+            .header(header::COOKIE, &alice_cookie2)
+            .header(header::ORIGIN, &srv2.base_url)
+            .header("x-csrf-token", &alice_csrf2)
+    };
+    let grant_resp = share()
         .json(&json!({ "member": env.bob_role, "role": "write" }))
+        .send()
+        .await?;
+    assert_eq!(grant_resp.status(), StatusCode::CONFLICT);
+    let grant_resp = share()
+        .json(&json!({ "member": env.bob_role, "role": "write", "confirm_share_secret":true }))
         .send()
         .await?;
     assert!(

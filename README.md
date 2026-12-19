@@ -23,9 +23,9 @@ Alex can open files attached to the shared note. Keep the lease on a [separate p
 
 ## Let your assistant read one secret
 
-Keep the Wi-Fi password and router PIN in separate fields on a private note. [Approve one read](docs/sharing.md#vault-access-and-attachments) of the password. The PIN still needs its own approval.
+Keep the Wi-Fi password and router PIN in separate fields on a private note. [Approve one read](docs/sharing.md#vault-access-and-attachments) of the password. The PIN still needs its own approval. Mark a passport scan as a **secret file** to require the same decision for a download.
 
-For repeat tasks, you can grant ongoing access to a field and revoke it later by assistant or by field.
+[Limit each assistant](docs/sharing.md#agent-access) to selected notes or circles. You can let it request a password while keeping file downloads off.
 
 <a name="installation"></a>
 <a name="documentation"></a>

@@ -26,7 +26,9 @@ pub fn download_cap_scopes(auth: &AuthUser) -> EffectiveScopes {
     if auth.scopes.is_console_full() {
         EffectiveScopes::console_full()
     } else {
-        EffectiveScopes::from_scopes([AuthScope::VaultRead]).unwrap_or_else(|_| auth.scopes.clone())
+        EffectiveScopes::from_scopes([AuthScope::VaultRead])
+            .map(|s| s.with_agent(auth.scopes.agent_id().map(str::to_owned)))
+            .unwrap_or_else(|_| auth.scopes.clone())
     }
 }
 
@@ -35,6 +37,7 @@ pub fn upload_cap_scopes(auth: &AuthUser) -> EffectiveScopes {
         EffectiveScopes::console_full()
     } else {
         EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])
+            .map(|s| s.with_agent(auth.scopes.agent_id().map(str::to_owned)))
             .unwrap_or_else(|_| auth.scopes.clone())
     }
 }
@@ -119,6 +122,7 @@ pub async fn get_file(
                 auth.db_role.clone(),
                 auth.actor.clone(),
                 download_cap_scopes(auth),
+                None,
             )?;
             let url = format!("{}/f/{tok}", deps.config.server.public_base_url_trimmed());
             (Some(url), Some(exp))

@@ -623,6 +623,13 @@ pub async fn get_item(
         changed_fields: rec.changed_fields,
         files,
         has_secret: rec.has_secret,
+        secret_files: (deps.config.server.allow_secrets
+            && !rec.is_historical
+            && rec
+                .secret_files
+                .as_array()
+                .is_some_and(|files| !files.is_empty()))
+        .then_some(rec.secret_files),
         members: map_item_members_mcp(rec.members),
         circles: map_item_circles_mcp(rec.circles),
         links,
@@ -1547,7 +1554,7 @@ async fn restore_item(
                                     context.my_item_access(f.item_id) AS my_access
                              FROM vault.files f
                              JOIN context.items i ON i.id = f.item_id
-                             WHERE f.id = $1::uuid",
+                             WHERE f.id = $1::uuid AND NOT f.superseded",
                         )
                         .bind(file_id)
                         .fetch_optional(&mut **tx)
@@ -1599,7 +1606,7 @@ async fn restore_item(
                             "UPDATE vault.files
                              SET archived_at = NULL
                              WHERE id = $1::uuid
-                               AND archived_at IS NOT NULL
+                               AND archived_at IS NOT NULL AND NOT superseded
                              RETURNING id, item_id, filename",
                         )
                         .bind(file_id)

@@ -3,6 +3,7 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
@@ -11,6 +12,21 @@ use crate::{has_scope, lock_active_item_for_share, require_vault_usage, vault_se
 
 /// Shared limit for the Console editor and single-key MCP requests.
 pub const MAX_SECRET_KEY_CHARS: usize = 128;
+
+pub fn validate_field_key(key: &str) -> Result<(), String> {
+    if key.trim().is_empty() {
+        return Err("Secret field keys must not be empty.".into());
+    }
+    if key.chars().count() > MAX_SECRET_KEY_CHARS {
+        return Err(format!(
+            "Secret field key exceeds maximum length of {MAX_SECRET_KEY_CHARS} characters."
+        ));
+    }
+    if key.chars().any(char::is_control) {
+        return Err("Secret field keys must not contain control characters.".into());
+    }
+    Ok(())
+}
 
 /// Lookup key for revealing a vault secret in the Console.
 #[derive(Debug, Clone)]
@@ -589,24 +605,92 @@ pub async fn upsert_secret(
         .await
 }
 
-/// The database returns only the approved key, or a pending / refused result.
-pub async fn request_key(
+/// Only an owner may make an existing attachment available to ordinary file clients.
+pub async fn protect_file(
     pools: &DbPools,
     ctx: &TxContext,
-    item: Uuid,
-    key: String,
-    request: Option<Uuid>,
-) -> Result<Value, AppError> {
+    id: Uuid,
+    secret: bool,
+) -> Result<(), AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                sqlx::query_scalar("SELECT vault.request_secret_key($1,$2,$3)")
-                    .bind(item)
-                    .bind(key)
-                    .bind(request)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)
+                let changed = sqlx::query(
+                    "UPDATE vault.files f SET is_secret = $2
+                     WHERE f.id = $1 AND f.archived_at IS NULL AND f.is_secret <> $2
+                       AND context.has_scope('console:full') AND context.my_item_access(f.item_id) >= 3
+                       AND EXISTS (SELECT FROM context.items i WHERE i.id = f.item_id
+                                   AND i.archived_at IS NULL FOR UPDATE)
+                       AND (f.data IS NOT NULL OR f.external_uri LIKE 'store:%' OR f.external_uri LIKE 'blob:sha256/%')",
+                )
+                .bind(id)
+                .bind(secret)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                if changed.rows_affected() != 1 {
+                    return Err(AppError::Conflict(
+                        "File changed or unavailable. Only document owners can change protection.".into(),
+                    ));
+                }
+                Ok(())
+            })
+        })
+        .await
+}
+
+pub enum SecretTarget {
+    Field(String),
+    File(Uuid),
+}
+
+// Internal replies are intentionally not serializable or printable. Only the
+// public response constructed by the MCP tool can leave the server.
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SecretReply {
+    Pending {
+        request_id: Uuid,
+        review_id: Uuid,
+        expires_at: String,
+    },
+    Approved(ApprovedSecret),
+    Denied,
+    RateLimited,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ApprovedSecret {
+    Field { key: String, value: Value },
+    File { grant_id: Uuid },
+}
+
+pub async fn request_target(
+    pools: &DbPools,
+    ctx: &TxContext,
+    item: Uuid,
+    target: &SecretTarget,
+    request: Option<Uuid>,
+) -> Result<SecretReply, AppError> {
+    let (key, file) = match target {
+        SecretTarget::Field(key) => (Some(key.clone()), None),
+        SecretTarget::File(id) => (None, Some(*id)),
+    };
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar::<_, sqlx::types::Json<SecretReply>>(
+                    "SELECT vault.request_secret_target($1,$2,$3,$4)",
+                )
+                .bind(item)
+                .bind(key)
+                .bind(request)
+                .bind(file)
+                .fetch_one(&mut **tx)
+                .await
+                .map(|reply| reply.0)
+                .map_err(AppError::from_sqlx)
             })
         })
         .await
@@ -629,10 +713,15 @@ pub async fn remember_client_name(
         return Ok(());
     }
     let name = name.to_owned();
+    let query = if ctx.secret_client.is_some() {
+        "SELECT vault.remember_agent_name($1)"
+    } else {
+        "SELECT context.name_agent($1)"
+    };
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                sqlx::query("SELECT vault.remember_agent_name($1)")
+                sqlx::query(query)
                     .bind(name)
                     .execute(&mut **tx)
                     .await
@@ -655,17 +744,19 @@ pub async fn approvals(
                 sqlx::query_scalar(
                     "SELECT jsonb_build_object(
                 'id', a.id, 'item_id', a.item_id, 'title', i.title, 'space', i.space,
-                'key', a.key_name, 'issuer', n.issuer, 'client_id', n.client_id,
+                'key', coalesce(a.key_name,f.filename,'Unavailable file'), 'file_id',a.file_id, 'issuer', n.issuer, 'client_id', n.client_id,
                 'connection_id', encode(sha256(convert_to(a.binding,'UTF8')),'hex'),
                 'agent_id', a.agent_id,
+                'access_agent_id', vault.secret_agent_id(n.user_id, jsonb_build_object(
+                  'issuer',n.issuer,'subject',n.subject,'client_id',n.client_id)),
                 'default_name', n.default_name, 'custom_name', n.custom_name,
-                'field_id', encode(sha256(convert_to(jsonb_build_array(a.user_id, a.item_id,
-                    a.key_name)::text,'UTF8')),'hex'),
+                'field_id', CASE WHEN a.file_id IS NOT NULL THEN encode(sha256(uuid_send(a.file_id)),'hex') ELSE encode(sha256(convert_to(jsonb_build_array(a.user_id, a.item_id,
+                    a.key_name)::text,'UTF8')),'hex') END,
                 'can_remember', n.client_id <> 'external-as',
                 'decision', a.decision, 'requested_at', a.requested_at,
                 'granted_at', a.granted_at,
                 'expires_at', CASE WHEN a.decision <> 'always' THEN a.request_until END,
-                'available', coalesce(s.data ? a.key_name, false) AND i.archived_at IS NULL,
+                'available', (f.id IS NOT NULL OR coalesce(s.data ? a.key_name, false)) AND i.archived_at IS NULL,
                 'nested', jsonb_typeof(s.data -> a.key_name) IN ('object', 'array'))
                 || CASE WHEN a.reported_name IS NULL THEN '{}'::jsonb
                         ELSE jsonb_build_object('reported_name', a.reported_name) END
@@ -673,10 +764,11 @@ pub async fn approvals(
              JOIN vault.agents n ON n.user_id = a.user_id
                AND n.agent_id = a.agent_id
              LEFT JOIN context.items i ON i.id = a.item_id
-             LEFT JOIN vault.secrets s ON s.item_id = i.id AND s.version = a.secret_version
+             LEFT JOIN vault.secrets s ON s.item_id = i.id AND coalesce((s.key_versions ->> a.key_name)::integer,s.version) = a.secret_version
+             LEFT JOIN vault.files f ON f.item_id=i.id AND f.id=a.file_id AND f.is_secret AND f.archived_at IS NULL
              WHERE (a.decision = 'always' OR a.request_until > now())
                AND ($1::uuid IS NULL OR (a.item_id = $1 AND a.decision <> 'pending'))
-               AND (a.decision = 'pending' OR s.version IS NOT NULL OR i.id IS NULL)
+               AND (a.decision = 'pending' OR f.id IS NOT NULL OR s.version IS NOT NULL OR i.id IS NULL)
              ORDER BY (a.decision = 'pending') DESC, a.requested_at DESC",
                 )
                 .bind(item_id)
@@ -693,7 +785,11 @@ pub async fn inactive_agents(pools: &DbPools, ctx: &TxContext) -> Result<Vec<Val
     pools.with_user_tx(ctx, |tx| Box::pin(async move {
         sqlx::query_scalar(
             "SELECT jsonb_build_object('agent_id',g.agent_id,'name',coalesce(g.custom_name,g.default_name))
-             FROM vault.agents g WHERE g.default_name IS NOT NULL AND NOT EXISTS (
+             FROM vault.agents g WHERE g.default_name IS NOT NULL AND NOT g.selected_only
+             AND g.files_enabled AND NOT EXISTS (
+               SELECT FROM vault.agent_scopes s WHERE s.user_id = g.user_id
+                 AND s.agent_id = g.agent_id AND s.expires_at > now()
+             ) AND NOT EXISTS (
                SELECT FROM vault.secret_approvals a
                WHERE a.user_id = g.user_id AND a.agent_id = g.agent_id
                  AND (a.decision = 'always' OR a.request_until > now())
@@ -737,7 +833,7 @@ pub async fn name_agent(
             let result = sqlx::query(
                 "UPDATE vault.agents n SET custom_name = nullif($2, default_name)
                  WHERE agent_id = $1 AND user_id = context.acting_user_id()
-                   AND NOT EXISTS (
+                   AND default_name IS NOT NULL AND NOT EXISTS (
                      SELECT FROM vault.agents other
                      WHERE other.user_id = n.user_id AND other.agent_id <> n.agent_id
                        AND (lower(other.default_name) = lower($2) OR lower(other.custom_name) = lower($2))
@@ -801,16 +897,16 @@ pub async fn revoke_approvals(
                 let ids: Vec<Uuid> = sqlx::query_scalar(
                     "SELECT a.id FROM vault.secret_approvals a
                      LEFT JOIN context.items i ON i.id = a.item_id
-                     LEFT JOIN vault.secrets s ON s.item_id = i.id AND s.version = a.secret_version
+                     LEFT JOIN vault.secrets s ON s.item_id = i.id AND coalesce((s.key_versions ->> a.key_name)::integer,s.version) = a.secret_version
                      JOIN vault.secret_approvals anchor ON anchor.id = $1
                      WHERE CASE $2::text
                        WHEN 'agent' THEN a.user_id = anchor.user_id
                          AND a.agent_id = anchor.agent_id
                        WHEN 'connection' THEN a.agent_id = anchor.agent_id AND a.binding = anchor.binding
-                       WHEN 'field' THEN (a.item_id, a.key_name) = (anchor.item_id, anchor.key_name)
+                       WHEN 'field' THEN (a.item_id, a.key_name, a.file_id) IS NOT DISTINCT FROM (anchor.item_id, anchor.key_name, anchor.file_id)
                        END
                        AND a.decision IN ('once','always') AND (a.decision = 'always' OR a.request_until > now())
-                       AND (s.version IS NOT NULL OR i.id IS NULL)
+                       AND (a.file_id IS NOT NULL OR s.version IS NOT NULL OR i.id IS NULL)
                      ORDER BY a.id",
                 )
                 .bind(id)

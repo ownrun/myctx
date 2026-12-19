@@ -238,7 +238,7 @@
     onRequestConfirm({
       kind: 'custom',
       title: `Move document with vault secret to "${target}"?`,
-      body: `This document has an attached vault secret. Moving it into "${target}" will allow members of "${target}" to reveal and read the secret.`,
+      body: `Members of "${target}" will be able to open the secret fields and files on this document.`,
       confirmLabel: `Move to ${target}`,
       danger: true,
       onConfirm: () => executeMoveSpace(target, true),
@@ -312,7 +312,7 @@
         onRequestConfirm({
           kind: 'custom',
           title: `Share vault secret with ${member}?`,
-          body: `This item has an attached vault secret. Granting ${member} ${role} access will allow them to read the secret too.`,
+          body: `Granting ${member} ${role} access lets them open secret fields and files too.`,
           confirmLabel: 'Share Including Secret',
           danger: true,
           onConfirm: () => executeAddMember(member, role, true),
@@ -342,7 +342,7 @@
       }
       if (item.has_secret) {
         notes.push(
-          'This document contains a vault secret - sharing grants audited read access to the secret.',
+          'This person will be able to open secret fields and files on this document.',
         );
       }
       onRequestConfirm({
@@ -462,7 +462,7 @@
         onRequestConfirm({
           kind: 'custom',
           title: `Share vault secret with circle "${circle}"?`,
-          body: `This document has an attached vault secret. Linking it to "${circle}" allows circle members to reveal and read the secret.`,
+          body: `Linking to "${circle}" lets circle members open secret fields and files too.`,
           confirmLabel: 'Link Including Secret',
           danger: true,
           onConfirm: () => executeLinkCircle(circle, access, true),
@@ -487,7 +487,7 @@
       onRequestConfirm({
         kind: 'custom',
         title: `Link document with vault secret to "${circle}"?`,
-        body: `This document has an attached vault secret. Members of "${circle}" will be able to reveal and read the secret (capped by ${addCircleAccess} access).`,
+        body: `Members of "${circle}" can open secret fields and files with ${addCircleAccess} access.`,
         confirmLabel: 'Link Including Secret',
         danger: true,
         onConfirm: () => executeLinkCircle(circle, addCircleAccess, true),
@@ -690,7 +690,7 @@
           <Icon name="lock" size="sm" />
         </span>
         <span>
-          Vault secret attached - everyone above can reveal and read it.
+          Everyone above can open secret fields and files on this document.
         </span>
       </div>
     {/if}

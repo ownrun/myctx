@@ -46,6 +46,20 @@ function memoryStorage(): StorageLike {
 }
 
 describe('multipartUpload sessionStorage helpers', () => {
+  it('keeps uploads separate when replacing different files with the same bytes', () => {
+    const storage = memoryStorage();
+    const file = { name: 'passport.pdf', size: 1024, lastModified: 123 };
+    const original = { item_id: 'travel', filename: file.name, size: file.size,
+      lastModified: file.lastModified, part_size_bytes: 512, total_parts: 2, upload_id: 'one' };
+    const replacement = { ...original, upload_id: 'two', replaceFileId: 'a', isSecret: true };
+    saveStoredMultipartSession(original, storage);
+    saveStoredMultipartSession(replacement, storage);
+    assert.deepEqual(findStoredMultipartSession('travel', file, storage), original);
+    assert.equal(findStoredMultipartSession('travel', file, storage, 'b', true), null);
+    assert.equal(findStoredMultipartSession('travel', file, storage, 'a', false), null);
+    assert.deepEqual(findStoredMultipartSession('travel', file, storage, 'a', true), replacement);
+  });
+
   it('saves, matches by item + file fingerprint, lists, and removes sessions', () => {
     const storage = memoryStorage();
     const s1: StoredMultipartSession = {
@@ -355,6 +369,11 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
     assert.equal(created.item_id, itemId);
     await assert.rejects(uploadFileSingleShot({ ...personal, replaceFileId: replaceId }), /cannot replace/);
     assert.equal(calls, 2);
+
+    await uploadFileSingleShot({ ...personal, isSecret: true });
+    assert.equal(seenUrl, '/api/content/files?is_secret=true');
+    await uploadFileSingleShot({ ...personal, itemId, isSecret: true, replaceFileId: replaceId });
+    assert.equal(seenUrl, `/api/content/items/${itemId}/files?replace_file_id=${replaceId}&is_secret=true`);
 
     // 2. Definite 413 Payload Too Large parses JSON error and marks ambiguous=false.
     let err413Calls = 0;

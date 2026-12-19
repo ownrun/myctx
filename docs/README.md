@@ -28,8 +28,8 @@
 | Try myctx with fictional data | [Run the local demo](../examples/integrations/rauthy-external-as/README.md) |
 | Use an existing server | [Connect my agent](agent-setup.md) |
 | Save, find and share notes | [Use myctx across chats](using.md) |
-| Check who can open a file | [Permissions for agents](sharing.md#two-locks) |
-| Approve or revoke a secret read | [Secret access](sharing.md#vault-access-and-attachments) |
+| See or limit what an assistant can access | [Agents](sharing.md#agent-access) |
+| Approve or revoke a secret read | [Secrets](sharing.md#vault-access-and-attachments) |
 | Understand where my data goes | [Architecture and trust boundaries](architecture.md) |
 
 **Operators** &nbsp; [Operations](operations.md) | [Backups](operations/backup-and-restore.md) | [Security](../SECURITY.md)

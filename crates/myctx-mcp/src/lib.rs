@@ -56,7 +56,7 @@ Writing & Lifecycle:
 - Pass `expected_version` + `reason` on `save_item` updates and single-item `manage_item` (`archive`, `restore`, `move_space`). Use `manage_item_links` for dossiers & renewed docs.
 
 Access, Files & Sources:
-- Use `get_secret` only on explicit request. Clarify missing record or key. Never ask for the value.
+- Use `get_secret` only on explicit request. Clarify the record and field or file. Never ask for the value.
 - Only call `manage_circle`/`manage_item_access` when asked; confirm before adding an `owner`, `move_space`, or sharing `has_secret: true`.
 - Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`).
 - Sources (IMAP + Paperless): `search_sources`, `get_source_item`, `import_source_item`, `manage_source` (never ask for passwords/tokens in chat).";
@@ -308,7 +308,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_secret",
-        description = "Read one secret on explicit request. Ask for missing record or key, never the value. If pending, show approval_url and ask the user to review it and reply here. Keep request_id private. Never poll. After approval, retry once with the same id, key and request_id. Stop on denied or rate_limited. Reads are audited.",
+        description = "Read one secret on explicit request. Use id and either key or file_id from get_item.secret_files. Never ask for the value. If pending, show approval_url and ask the user to review it and reply here. Keep request_id private. Never poll. After approval, retry once with the same target and request_id. For files POST once to download_url privately, never share the link. Stop on denied or rate_limited. Reads are audited.",
         annotations(
             title = "Get Vault Secret",
             read_only_hint = false,
@@ -484,7 +484,7 @@ impl ServerHandler for MyctxMcpServer {
         let response = self.negotiate_initialize(&request)?;
         if let Some(parts) = context.extensions.get::<Parts>()
             && let Ok(auth) = Self::extract_auth(parts)
-            && auth.secret_client.is_some()
+            && (auth.secret_client.is_some() || auth.scopes.agent_id().is_some())
         {
             let mut tx = tools::rw_ctx(&self.deps, auth, "MCP client display name".into());
             tx.secret_client = auth.secret_client.clone();

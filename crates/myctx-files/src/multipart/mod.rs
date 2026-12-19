@@ -7,7 +7,7 @@ macro_rules! session_select_sql {
                user_id,
                actor,
                item_id,
-               replace_file_id,
+               replace_file_id, is_secret,
                capability_token_hash,
                store_name,
                store_id,

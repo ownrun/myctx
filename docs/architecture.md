@@ -40,7 +40,9 @@ Roles: [`crates/myctx/sql/roles.sql`](../crates/myctx/sql/roles.sql). Policies: 
 
 ### 2.1 OAuth scopes
 
-Context (`context:read`, `context:write`), vault (`vault:read`, `vault:write`), and sharing (`sharing:write`) scopes are separate, so a client can search notes without reading files or secrets. Write requires read in the same domain; sharing requires context read. `orient` reports `effective_scopes`. [Secret approvals](decisions/0005-secret-read-approvals.md) add a per-key check in PostgreSQL before an MCP read.
+[Agents](sharing.md#agent-access) narrows the scopes granted at sign-in. The server binds an identifier derived from the account, verified issuer, subject and OAuth client ID to database transactions, including file capabilities. PostgreSQL intersects the selection with live record permissions. Stored scope observations inform the console only. Each request uses the permissions on its own token.
+
+An assistant with `context:read` can request a field on a readable record. Existing `vault:read` clients can request by ID. The [approval function](decisions/0005-secret-read-approvals.md) runs under the vault role with the original token scopes. A successful read requires a matching decision and an audit entry. The approval adds no file permissions. Write requires read in the same domain and sharing requires context read.
 
 See the [scope rules](../crates/myctx-types/src/validated/auth.rs) and [advertised scopes](../crates/myctx-config/src/auth.rs).
 

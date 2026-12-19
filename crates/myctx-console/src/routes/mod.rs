@@ -268,6 +268,24 @@ pub fn router(state: Arc<SourcesState>) -> Router {
             "/api/secret-agents/{agent}/forget",
             post(content::forget_agent),
         )
+        .route("/api/agents/{agent}/name", put(content::put_agent_name))
+        .route("/api/agents", get(content::get_agents))
+        .route(
+            "/api/agents/{agent}",
+            get(content::get_agent_records).put(content::put_agent_access),
+        )
+        .route(
+            "/api/content/files/{id}/versions",
+            get(content::get_file_history),
+        )
+        .route(
+            "/api/content/files/{id}/versions/{source}/restore",
+            post(content::restore_file_version),
+        )
+        .route(
+            "/api/content/files/{id}/protection",
+            put(content::put_file_protection),
+        )
         .route("/api/secret-approvals", get(content::get_approvals))
         .route("/api/secret-approvals/{id}", post(content::decide_approval))
         .route("/api/auth/logout-all", post(post_api_auth_logout_all))

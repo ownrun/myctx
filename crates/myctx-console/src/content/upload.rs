@@ -39,6 +39,8 @@ use crate::routes::{SourcesState, api_error, api_json};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConsoleMultipartInitRequest {
+    #[serde(default)]
+    pub is_secret: bool,
     pub filename: String,
     pub total_size_bytes: u64,
     #[serde(default)]
@@ -100,6 +102,7 @@ pub async fn post_api_content_item_file_multipart_init(
         .init_upload(
             &caller,
             MultipartInitInput {
+                is_secret: req.is_secret,
                 item_id,
                 filename: req.filename,
                 description: req.description.unwrap_or_default(),
@@ -257,6 +260,8 @@ pub fn single_shot_body_limit(max_blob_bytes: u64) -> usize {
 #[serde(deny_unknown_fields)]
 pub struct SingleShotUploadQuery {
     #[serde(default)]
+    pub is_secret: bool,
+    #[serde(default)]
     pub replace_file_id: Option<String>,
 }
 
@@ -355,6 +360,7 @@ pub async fn commit_single_shot_upload(
     write_ctx: TxContext,
     destination: UploadDestination,
     replace_file_id: Option<Uuid>,
+    is_secret: bool,
     parsed: ParsedSingleShotUpload,
 ) -> Result<UploadedFileResult, AppError> {
     // Intentionally do NOT delete `parsed.staged` on `commit_staged_upload` errors:
@@ -376,6 +382,7 @@ pub async fn commit_single_shot_upload(
             &pools,
             &write_ctx,
             CommitUploadParams {
+                is_secret,
                 destination,
                 filename,
                 description,
@@ -412,6 +419,7 @@ pub async fn post_api_content_item_file_upload(
         session,
         UploadDestination::Existing(item_id),
         replace_file_id,
+        query.is_secret,
         multipart,
     )
     .await
@@ -420,15 +428,23 @@ pub async fn post_api_content_item_file_upload(
 /// A personal upload has no caller-supplied space, document ID or replacement.
 pub async fn post_api_private_file(
     State(state): State<Arc<SourcesState>>,
+    query: Result<Query<SingleShotUploadQuery>, QueryRejection>,
     headers: HeaderMap,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
+    let query = parse_query(query)?;
+    if query.replace_file_id.is_some() {
+        return Ok(console_multipart_err(AppError::BadRequest(
+            "A new document cannot replace a file.".into(),
+        )));
+    }
     upload_to(
         state,
         session,
         UploadDestination::NewPrivate,
         None,
+        query.is_secret,
         multipart,
     )
     .await
@@ -439,6 +455,7 @@ async fn upload_to(
     session: WebSessionUser,
     destination: UploadDestination,
     replace_file_id: Option<Uuid>,
+    is_secret: bool,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> ApiResult {
     if !state
@@ -531,6 +548,7 @@ async fn upload_to(
         write_ctx,
         destination,
         replace_file_id,
+        is_secret,
         parsed,
     )
     .await

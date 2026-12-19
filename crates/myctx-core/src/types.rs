@@ -199,6 +199,13 @@ pub struct FileLinkInfo {
     pub created_at: DateTime<Utc>,
 }
 
+/// Kept only in the gateway. Never expose the grant or sign-in binding in a URL.
+#[derive(Debug, Clone)]
+pub struct ApprovedDownload {
+    pub grant: Uuid,
+    pub client: secrecy::SecretString,
+}
+
 /// Activation state for a short-lived download capability (`/f/<tok>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadState {
@@ -211,6 +218,7 @@ pub enum DownloadState {
 /// Short-lived download capability bound to a specific file, user UUID, and scopes (`/f/<tok>`).
 #[derive(Debug, Clone)]
 pub struct DownloadCap {
+    pub approval: Option<ApprovedDownload>,
     pub file_id: Uuid,
     pub user_id: UserId,
     pub db_role: DbRole,
@@ -288,7 +296,11 @@ pub trait CapabilityStore: Send + Sync {
         db_role: DbRole,
         actor: String,
         scopes: EffectiveScopes,
+        approval: Option<ApprovedDownload>,
     ) -> Result<(String, DateTime<Utc>), AppError>;
+
+    /// Consume the short-lived URL even for a remembered grant.
+    fn take_secret_download(&self, token: &str) -> Option<DownloadCap>;
 
     /// Look up an unexpired download capability.
     fn get_download(&self, token: &str) -> Option<DownloadCap>;

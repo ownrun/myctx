@@ -43,7 +43,7 @@ impl MultipartUploadService {
         let row = sqlx::query(
             "SELECT
                user_id,
-               actor,
+               actor, agent_id,
                capability_token_hash,
                created_at,
                (expires_at <= now()) AS is_expired
@@ -102,7 +102,7 @@ impl MultipartUploadService {
             user_id: db_user.user_id,
             username: db_user.username,
             actor: row.get("actor"),
-            scopes: cap_scopes,
+            scopes: cap_scopes.with_agent(row.get("agent_id")),
             capability_token_hash: Some(provided_hash),
         })
     }
@@ -402,7 +402,7 @@ impl MultipartUploadService {
                gen_id, gen_commitment, encrypted_dek,
                filename, description, declared_mime_type, reason,
                total_size_bytes, part_size_bytes, total_parts,
-               next_part_number, expected_sha256, status, expires_at
+               next_part_number, expected_sha256, status, expires_at, agent_id, is_secret
              ) VALUES (
                $1, $2, $3, $4, $5, $6, $7,
                $8, $9, $10, $11, NULL,
@@ -410,7 +410,7 @@ impl MultipartUploadService {
                $14, $15, $16,
                $17, $18, $19, $20,
                $21, $22, $23,
-               1, $24, 'initializing', $25
+               1, $24, 'initializing', $25, $26, $27
              )",
         )
         .bind(upload_id)
@@ -438,6 +438,8 @@ impl MultipartUploadService {
         .bind(total_parts_i32)
         .bind(expected_sha256.as_deref())
         .bind(expires_at)
+        .bind(caller.scopes.agent_id())
+        .bind(input.is_secret)
         .execute(&mut *init_tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -1229,6 +1231,7 @@ impl MultipartUploadService {
             &self.pools,
             &write_ctx,
             CommitUploadParams {
+                is_secret: session.is_secret,
                 destination: crate::upload::UploadDestination::Existing(session.item_id),
                 filename: session.filename.clone(),
                 description: session.description.clone(),

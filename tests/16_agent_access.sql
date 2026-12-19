@@ -1,0 +1,124 @@
+-- Exercise the agent ceiling through the normal RLS roles. No Console grant
+-- can make an inaccessible record visible or turn one field into file access.
+BEGIN;
+INSERT INTO context.users(username) VALUES ('limit_owner'),('limit_other');
+
+DO $$
+DECLARE
+  uid uuid := context.resolve_user_id('limit_owner');
+  other_uid uuid := context.resolve_user_id('limit_other');
+  direct uuid;
+  shared uuid;
+  hidden uuid;
+  foreign_doc uuid;
+  client jsonb := '{"client_id":"app","issuer":"https://example.test","subject":"user"}';
+  aid text;
+  other text;
+  pending jsonb;
+  answer jsonb;
+  scopes text[] := ARRAY['context:read','context:write','sharing:write','vault:read','vault:write','sources:read'];
+BEGIN
+  SET LOCAL ROLE myctx_vault;
+  IF has_function_privilege('vault.log_approved_field(uuid,integer,text,text[])','EXECUTE') THEN
+    RAISE EXCEPTION 'Vault role can call the private approval audit writer';
+  END IF;
+  PERFORM set_config('myctx.scopes','console:full',true);
+  PERFORM set_config('myctx.actor','agent-test',true);
+  PERFORM set_config('myctx.reason','exercise agent limits',true);
+  PERFORM set_config('myctx.user_id',other_uid::text,true);
+  INSERT INTO context.items(space,title) VALUES('limit_other','Other') RETURNING id INTO foreign_doc;
+  PERFORM set_config('myctx.user_id',uid::text,true);
+  INSERT INTO context.circles(name) VALUES('agent_selected'),('agent_hidden');
+  INSERT INTO context.items(space,title) VALUES('limit_owner','Direct') RETURNING id INTO direct;
+  INSERT INTO context.items(space,title) VALUES('limit_owner','Group note') RETURNING id INTO shared;
+  INSERT INTO context.items(space,title) VALUES('limit_owner','Concealed') RETURNING id INTO hidden;
+  INSERT INTO context.item_circles(item_id,circle,access) VALUES
+    (shared,'agent_selected','read'),(shared,'agent_hidden','read'),(hidden,'agent_hidden','read');
+  INSERT INTO context.item_links(from_id,to_id,relation) VALUES(direct,hidden,'evidence_for');
+  INSERT INTO vault.secrets(item_id,data) VALUES(direct,'{"pin":"123","sibling":"abc"}'),(hidden,'{"pin":"456"}'),(shared,'{"pin":"789"}');
+  INSERT INTO vault.files(item_id,filename,mime_type,data) VALUES
+    (direct,'visible.txt','text/plain','visible'),(hidden,'hidden.txt','text/plain','hidden');
+
+  SET LOCAL ROLE myctx_user;
+  PERFORM set_config('myctx.scopes','context:read',true);
+  SELECT id INTO aid FROM context.observe_agent(client,extract(epoch FROM now())::bigint+600);
+  SELECT id INTO other FROM context.observe_agent(client || '{"client_id":"other"}',extract(epoch FROM now())::bigint+600);
+  PERFORM set_config('myctx.agent_id',aid,true);
+  PERFORM context.name_agent('pi');
+  IF aid IS NULL OR aid = other THEN RAISE EXCEPTION 'agent identity'; END IF;
+  SET LOCAL ROLE myctx_vault;
+  PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
+  IF vault.set_agent_access(aid,0,true,false,'{}','{}') THEN RAISE EXCEPTION 'agent set own limits'; END IF;
+  PERFORM set_config('myctx.agent_id','',true);
+  PERFORM set_config('myctx.scopes','console:full',true);
+  IF vault.set_agent_access(aid,0,true,false,ARRAY[foreign_doc],'{}') OR
+     NOT vault.set_agent_access(aid,0,true,false,ARRAY[direct],ARRAY['agent_selected']) THEN
+    RAISE EXCEPTION 'invalid selection check'; END IF;
+
+  PERFORM set_config('myctx.agent_id',aid,true);
+  PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
+  IF (SELECT count(*) FROM context.items) <> 2
+     OR context.my_item_access(hidden) <> 0 OR context.item_has_secret(hidden)
+     OR EXISTS (SELECT FROM context.search('Concealed')) OR EXISTS (SELECT FROM context.item_links)
+     OR EXISTS (SELECT FROM context.item_versions WHERE item_id = hidden)
+     OR EXISTS (SELECT FROM context.audit_log WHERE item_id = hidden)
+     OR EXISTS (SELECT FROM context.my_circles() WHERE circle='agent_hidden')
+     OR EXISTS (SELECT FROM context.item_circles WHERE circle='agent_hidden') THEN
+     RAISE EXCEPTION 'record or circle outside selection'; END IF;
+  IF context.has_scope('sharing:write') OR context.has_scope('sources:read')
+    OR context.has_scope('vault:read') OR context.has_scope('vault:write')
+    OR EXISTS (SELECT FROM vault.files) OR EXISTS(SELECT FROM context.vault_parent_item_meta(direct,false))
+    THEN RAISE EXCEPTION 'agent exceeded scope limit'; END IF;
+  BEGIN
+    INSERT INTO context.items(space,title) VALUES('limit_owner','Unselected');
+    RAISE EXCEPTION 'limited agent created record';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+
+  PERFORM set_config('myctx.scopes','context:read',true);
+  PERFORM set_config('myctx.secret_client',(client || jsonb_build_object(
+     'binding','token','connection_until',extract(epoch FROM now())::bigint+600))::text,true);
+  IF EXISTS (SELECT FROM vault.files) OR EXISTS (SELECT FROM vault.secrets)
+     OR (SELECT count(*) FROM context.items) <> 2 OR context.has_scope('vault:read')
+     OR vault.request_secret_key(hidden,'pin',NULL)->>'status' <> 'denied' THEN
+    RAISE EXCEPTION 'secret request widened access'; END IF;
+  PERFORM set_config('myctx.scopes','sources:read',true);
+  IF vault.request_secret_key(direct,'pin',NULL)->>'status' <> 'denied' THEN
+    RAISE EXCEPTION 'source-only token requested a secret'; END IF;
+  PERFORM set_config('myctx.scopes','context:read',true);
+  pending := vault.request_secret_key(direct,'pin',NULL);
+  PERFORM set_config('myctx.agent_id','',true);
+  PERFORM set_config('myctx.scopes','console:full',true);
+  IF pending->>'status' <> 'pending' OR NOT vault.decide_secret_request((pending->>'review_id')::uuid,'always')
+     THEN RAISE EXCEPTION 'missing approval'; END IF;
+  PERFORM set_config('myctx.agent_id',aid,true);
+  PERFORM set_config('myctx.scopes','context:read',true);
+  answer := vault.request_secret_key(direct,'pin',(pending->>'request_id')::uuid);
+  IF answer IS DISTINCT FROM '{"status":"approved","key":"pin","value":"123"}'::jsonb
+     OR vault.request_secret_key(direct,'sibling',NULL)->>'status' <> 'pending' THEN
+    RAISE EXCEPTION 'approval did not release exactly one key'; END IF;
+
+  pending := vault.request_secret_key(shared,'pin',NULL);
+  PERFORM set_config('myctx.agent_id','',true);
+  PERFORM set_config('myctx.scopes','console:full',true);
+  IF NOT vault.decide_secret_request((pending->>'review_id')::uuid,'always') THEN
+    RAISE EXCEPTION 'circle grant'; END IF;
+  DELETE FROM context.item_circles WHERE circle='agent_selected' AND item_id=shared;
+  IF EXISTS (SELECT FROM vault.secret_approvals WHERE agent_id=aid AND item_id=shared)
+    OR NOT EXISTS (SELECT FROM vault.secret_approvals WHERE agent_id=aid AND item_id=direct)
+    THEN RAISE EXCEPTION 'lost circle did not retire precisely the affected grant'; END IF;
+  IF vault.agent_includes(aid,shared) OR NOT vault.set_agent_access(aid,1,true,true,'{}',ARRAY['agent_selected'])
+    THEN RAISE EXCEPTION 'selection ignored circle removal'; END IF;
+  IF EXISTS (SELECT FROM vault.secret_approvals WHERE agent_id = aid) OR vault.forget_agent(aid)
+    THEN RAISE EXCEPTION 'grants survived exclusion or limits forgotten'; END IF;
+  INSERT INTO context.item_circles(item_id,circle,access) VALUES(shared,'agent_selected','read');
+  PERFORM set_config('myctx.agent_id',aid,true);
+  PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
+  IF (SELECT count(*) FROM context.items) <> 1 OR context.my_item_access(shared) < 1
+     OR EXISTS(SELECT FROM vault.files) THEN RAISE EXCEPTION 'dynamic circle selection'; END IF;
+  PERFORM set_config('myctx.agent_id',other,true);
+  IF (SELECT count(*) FROM context.items) <> 3 OR (SELECT count(*) FROM vault.files) <> 2
+     THEN RAISE EXCEPTION 'sibling registration restricted'; END IF;
+END;
+$$;
+ROLLBACK;

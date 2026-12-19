@@ -710,14 +710,36 @@ pub enum InvalidScopeCombination {
 /// `vault:write -> vault:read`, `sources:write -> sources:read`, with `context:*` and
 /// `vault:*` remaining strictly independent).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct EffectiveScopes(BTreeSet<AuthScope>);
+pub struct EffectiveScopes {
+    grants: BTreeSet<AuthScope>,
+    // Preserve the verified registration when narrowing scopes for a file link.
+    agent_id: Option<String>,
+}
 
 impl EffectiveScopes {
+    pub fn with_agent(mut self, id: Option<String>) -> Self {
+        self.agent_id = id;
+        self
+    }
+
+    pub fn agent_id(&self) -> Option<&str> {
+        self.agent_id.as_deref()
+    }
+
+    /// Readers may ask. Only an approved, audited request returns a field.
+    /// Preserve access by ID for vault-only clients.
+    pub fn can_request_secrets(&self) -> bool {
+        self.has(AuthScope::ContextRead) || self.has(AuthScope::VaultRead)
+    }
+
     /// Full internal scope set for authenticated Web Console BFF sessions (`{ console:full }`).
     pub fn console_full() -> Self {
         let mut set = BTreeSet::new();
         set.insert(AuthScope::ConsoleFull);
-        Self(set)
+        Self {
+            grants: set,
+            agent_id: None,
+        }
     }
 
     /// Construct and validate a scope set from any iterable of `AuthScope` values.
@@ -729,7 +751,10 @@ impl EffectiveScopes {
             return Ok(Self::console_full());
         }
         Self::validate_lattice(&set)?;
-        Ok(Self(set))
+        Ok(Self {
+            grants: set,
+            agent_id: None,
+        })
     }
 
     /// Parse a whitespace-delimited external OAuth 2.1 `scope` string.
@@ -747,7 +772,10 @@ impl EffectiveScopes {
             }
         }
         Self::validate_lattice(&set)?;
-        Ok(Self(set))
+        Ok(Self {
+            grants: set,
+            agent_id: None,
+        })
     }
 
     fn validate_lattice(set: &BTreeSet<AuthScope>) -> Result<(), InvalidScopeCombination> {
@@ -769,25 +797,25 @@ impl EffectiveScopes {
 
     /// Returns `true` when no scopes are held.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.grants.is_empty()
     }
 
     /// Returns `true` when this scope set grants `scope` (`console:full` grants all scopes).
     pub fn has(&self, scope: AuthScope) -> bool {
-        self.0.contains(&AuthScope::ConsoleFull) || self.0.contains(&scope)
+        self.grants.contains(&AuthScope::ConsoleFull) || self.grants.contains(&scope)
     }
 
     /// Returns `true` when this scope set is an internal Console BFF session (`console:full`).
     pub fn is_console_full(&self) -> bool {
-        self.0.contains(&AuthScope::ConsoleFull)
+        self.grants.contains(&AuthScope::ConsoleFull)
     }
 
     /// Returns `true` when database transactions need `myctx_vault` (`vault:read`,
     /// `vault:write`, or `console:full`).
     pub fn needs_vault_role(&self) -> bool {
-        self.0.contains(&AuthScope::ConsoleFull)
-            || self.0.contains(&AuthScope::VaultRead)
-            || self.0.contains(&AuthScope::VaultWrite)
+        self.grants.contains(&AuthScope::ConsoleFull)
+            || self.grants.contains(&AuthScope::VaultRead)
+            || self.grants.contains(&AuthScope::VaultWrite)
     }
 
     /// Alias for `needs_vault_role()` checking whether scopes intersect vault capabilities.
@@ -798,7 +826,7 @@ impl EffectiveScopes {
     /// Comma-separated GUC value written into `myctx.scopes`.
     pub fn to_guc_value(&self) -> String {
         let mut out = String::new();
-        for (idx, scope) in self.0.iter().enumerate() {
+        for (idx, scope) in self.grants.iter().enumerate() {
             if idx > 0 {
                 out.push(',');
             }
@@ -809,11 +837,11 @@ impl EffectiveScopes {
 
     /// Canonical sorted list of scope strings (for `orient` and API responses).
     pub fn to_strings(&self) -> Vec<String> {
-        self.0.iter().map(|s| s.as_str().to_string()).collect()
+        self.grants.iter().map(|s| s.as_str().to_string()).collect()
     }
 
     /// Iterate over canonical active scopes in sorted order.
     pub fn iter(&self) -> impl Iterator<Item = AuthScope> + '_ {
-        self.0.iter().copied()
+        self.grants.iter().copied()
     }
 }

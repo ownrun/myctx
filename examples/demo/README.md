@@ -16,7 +16,8 @@ Choose a [release](https://github.com/ykhrustalev/myctx/releases) that includes 
 
 1. In **Shared policy**, preview the PDF as **Dad** and find the renewal date. Switch to **Lee**. The same filter now returns no results.
 2. In **One new reader**, compare **Mom**, **Dad** and **Dad after sharing**. Dad can find the note only after Mom shares it.
-3. In **Secret access**, choose **Allow once** and **Retry in chat**. Ask again, choose **Always allow** and try **Read again**. Revoke access, then compare **Unknown app**.
+3. In **Project history**, compare the current decision Lee can read with the earlier drafts Harvey can also open.
+4. In **Secrets**, choose **Allow once** and **Retry in chat**. Ask again, choose **Always allow** and try **Read again**. Revoke access, then compare **Unknown app**.
 
 The chat simulates a read using a fictional password embedded in the download. Open the file with `#approval` to start there.
 
@@ -78,8 +79,8 @@ Only metadata is indexed; see [PDF text extraction and OCR](../../docs/operation
 
 ### 2.4 Decision trace
 
-1. As **Lee**, open **EXP-42**, then **Document actions and views > History**.
-2. Compare **Links** as **Lee** and **Harvey**: only Harvey sees the customer email linked as `evidence_for`.
+1. As **Lee**, open **EXP-42**. Lee joined Billing after the final edit and can read the current decision. Earlier drafts are hidden.
+2. As **Harvey**, open **Document actions and views > History** to trace the changes. Compare **Links** across both accounts. Only Harvey sees the customer email linked as `evidence_for`.
 
 <a name="try-a-multilingual-search"></a>
 
@@ -98,7 +99,7 @@ docker compose -f examples/demo/compose.yaml exec -T postgres \
   psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -f /demo/approval.sql
 ```
 
-As **Dad**, open [Secret access](http://127.0.0.1:8091/?tab=secrets). Under **Agents**, select `home-agent` and review the request for `wifi_password` on **Home Wi-Fi**. Choose **Allow once**.
+As **Dad**, open [Secrets](http://127.0.0.1:8091/?tab=secrets). Choose **Review** beside the request from `home-agent` for `wifi_password` on **Home Wi-Fi**. Choose **Allow once**.
 
 Run the retry command twice. The first read returns the fictional password. The second is denied.
 
@@ -107,7 +108,7 @@ docker compose -f examples/demo/compose.yaml exec -T postgres \
   psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -v retry=1 -f /demo/approval.sql
 ```
 
-Run the first command again and click **Refresh** in **Secret access**. Select `home-agent` under **Agents**. Choose **Always allow**. Repeat the first command twice, then open **Shared secrets**, search for `wifi_password`, choose **View access** and click **Revoke**. Try again.
+Run the first command again and reopen **Secrets**. Choose **Review** and **Always allow**. Repeat the first command twice, then open **Secrets**, search for `wifi_password`, choose **View access** and click **Revoke**. Try again.
 
 <a name="stop-and-reset"></a>
 

@@ -38,19 +38,31 @@ PostgreSQL checks both the person's role on the record and the permissions (OAut
 | --- | --- | --- |
 | Search and read notes | `read` | `context:read` |
 | Create or edit notes, links, metadata | `write` | `context:read` + `context:write` |
-| Search files, open attachments | `read` | `vault:read` (plus `context:read` for parent titles) |
-| Request one secret field | `read` | `vault:read` plus [user approval](#vault-access-and-attachments) |
+| Search and open ordinary files | `read` | `vault:read` (plus `context:read` for parent titles) |
+| Read one secret field or download one secret file | `read` | [Approval for this field or file](#vault-access-and-attachments) on a record the assistant can access |
 | Upload files | `write` | `vault:read` + `vault:write` (plus `context:read` + `context:write` to archive or restore files via `manage_item`) |
 | Manage shares, circles, move space | `owner` (or circle `owner`) | `context:read` + `sharing:write` (plus `context:write` for `move_space`) |
 
 The web console uses the full permissions of the signed-in person. For example, Alex can open a floor plan attached to a shared note. An assistant with only `context:read` can read the directions but cannot open the floor plan.
 
-Ask the assistant to run `orient` and show `effective_scopes`. A client with `vault:read` can download attachments across the records you can read. Denying a secret request leaves that file access in place.
+<a name="agent-access"></a>
+
+### 3.1 Limit one assistant
+
+Open **Agents** and choose an assistant. If it is missing, run `orient` in that assistant and refresh. **Sign-in and permissions** shows the provider, client ID and permissions on tokens seen by myctx that have yet to expire. A token can be revoked sooner. Run `orient` to check the current chat's `effective_scopes`.
+
+1. Choose **Edit access**. Clear **Allow ordinary files** to block file searches, downloads and uploads. An assistant that can read the note can still ask you for one secret field or file.
+2. Choose **Only selected documents and circles** and select the records or circles to include. The selection is a union. New records shared with a selected circle are included. An empty selection blocks all records.
+3. Choose **Save access**. Check the records, attachments and approved secrets. A narrower selection removes pending requests and grants for excluded records. Expanding it later requires fresh approval for those secrets.
+
+A selection never gives the assistant more access than you have. It can still edit selected records if permitted. Creating records, changing sharing and using external sources are disabled while a selection is in effect. Existing copies and earlier chat responses remain available to their recipients.
+
+Limits apply across devices using the same sign-in and client registration. Use **Rename** for a label you recognize. A new registration starts with its own sign-in permissions. **Unidentified apps** share one limit per sign-in and can only receive single-use secret approvals.
 
 <a name="3-record-roles-and-circle-roles"></a>
 <a name="record-roles-and-circle-roles"></a>
 
-### 3.1 Record and circle roles
+### 3.2 Record and circle roles
 
 Each role includes the permissions of the previous role.
 
@@ -65,7 +77,7 @@ Circle owners can unlink records. A circle link grants at most `write` unless jo
 <a name="4-joint-ownership"></a>
 <a name="joint-ownership"></a>
 
-### 3.2 Joint ownership
+### 3.3 Joint ownership
 
 Owners cannot remove or demote each other. An owner can step down only if another owner remains.
 
@@ -88,7 +100,7 @@ When Mom gives the Household circle write access to Home insurance, Dad becomes 
 <a name="5-when-permissions-overlap"></a>
 <a name="when-permissions-overlap"></a>
 
-### 3.3 When permissions overlap
+### 3.4 When permissions overlap
 
 Each circle grants the **lower** of the membership role and the record link level. Across circles and direct grants, the **strongest** permission wins. Here Lee can edit the checklist because of a direct grant.
 
@@ -112,22 +124,36 @@ Archiving a circle suspends access through it only. When a member leaves and no 
 
 Files and secrets follow the parent record's permissions. Anyone who can read the record can reveal its current secret in the web console when `server.allow_secrets = true`. Use a separate record for a smaller audience. The console handles secret edits and historical reads.
 
-An agent with `vault:read` can request one top-level key with `get_secret`. Open **Secret access > Agents** and select the agent, or follow the returned link. Check the client, record and field. An object or array includes all its nested values. Choose **Deny** to stop the request. After **Allow once**, have the agent retry with the same `id`, `key` and returned `request_id`. Each successful read is audited.
+You do not need to enable secret access for each assistant at sign-in. An assistant that can read a note can ask for one field or file. Only your approval releases the value. Existing file-only clients can still request a field by record ID.
 
-**Always allow** lets the same OAuth client read that field across chats, token renewals and server restarts. This includes every device where you use the same account and client ID. Later reads omit the original `request_id`. Each read still requires a valid token and access to the document. Revoking the grant, editing the secret or losing your last route to the document ends access. Sharing the document again requires a fresh approval. Revocation cannot erase an answer already delivered.
+<a name="protect-an-attachment"></a>
+
+### 4.1 Protect an attachment
+
+In a document's **Files** view or the Files library, choose a file and check **Secret file** before uploading. Replacements keep the current protection. To protect an ordinary file before replacing it, choose **Make secret** first. For an existing attachment, the document owner can choose **Make secret** beside the file. This stops ordinary downloads, previews and searches of its contents, including through previously issued links. Readers still see its filename. Choose a name without sensitive information.
+
+People who can read the document can still open the file in the console. To limit who can open it, use a separate document. Marking an attachment secret cannot remove previously downloaded copies or text already included in the note.
+
+Ask your assistant to open the file. Check the filename, document and assistant in the approval link. **Allow once** lets it start one download. If the transfer fails after it starts, a new request may be needed. **Always allow** covers only that file for the same agent on all devices using this account. Protection applies to the whole attachment history. [Replacing or restoring a version](using.md#replace-or-restore-a-file) keeps it protected and clears previous approvals. Agents can request only the current version. **Remove protection** makes the file available to assistants with ordinary file access.
+
+### 4.2 Approve a field
+
+When you ask for a secret field, the agent requests one top-level key with `get_secret`. Follow the approval link or open **Secrets** and choose **Review**. Check that the agent, document and field match your request. An object or array includes all its nested values. Choose **Deny** to stop the request. After **Allow once**, have the agent retry with the same `id`, `key` and returned `request_id`. Each successful read is audited.
+
+**Always allow** lets the same OAuth client read that field across chats, token renewals and server restarts. This includes every device where you use the same account and client ID. Later reads omit the original `request_id`. Each read still requires a valid token and access to the document. Revoking the grant, changing that field or losing your last route to the document ends access. Editing another field preserves access. Deleting and recreating a field or restoring an earlier value requires a new decision. Sharing the document again requires a fresh approval. Revocation cannot erase an answer already delivered.
 
 Open **Details** to check the client ID, provider and self-reported name. Two registrations with the same reported name get separate defaults, such as **Pi** and **Pi 2**. Linked sign-ins get separate entries even when they use the same client ID. The number cannot tell you which machine sent a request.
 
-Under **Secret access > Agents**, select the agent and choose **Rename**. You can also rename it in the request's **Details**. Use a name you recognize, such as **Pi on laptop**. Choose **Rename** again to restore the default. Names are private to your account and stay with the registration after revocation. Renaming never changes access. Open **Inactive agents** and choose **Forget** to release a saved name when the agent has no requests or grants left. This keeps its audit history.
+Open **Agents**, select an agent and choose **Rename** to give it a name you recognize. Names are private to your account. Renaming does not change access. **Forget** releases an unused name when the agent has no unexpired tokens, limits, requests or grants left. Its audit history stays intact.
 
-Open **Secret access** beside **Files** to review your grants. Search by document, space, field, agent or issuer and select **View access**.
+You can review your approvals from either direction. Neither view reveals secret values.
 
-- **Agents** shows which fields each app can read. Select an agent to review pending requests and see its documents and access. Check that each request matches the chat you started.
-- **Shared secrets** shows the agents with access to each field. Select a field here or in the document's locked vault panel. Neither view reveals secret values.
+- **Agents** lists your agents. Select one to review document limits, pending requests and approved secrets. Saved approvals still apply when a disconnected agent signs in again.
+- **Secrets** lists pending requests and the fields and files shared with your agents. Search by document, space, field, filename or agent and choose **View access**. You can also follow the agent link on a protected attachment.
 
 Select **One read** or **Always** to open a grant. Expand **Details** to find other requests made with the same token when available. Agent, field and grant links are bookmarkable and show only your own access.
 
-**Revoke** removes one grant. **Revoke all** removes all grants in the selected agent, field or token view. The confirmation includes grants hidden by search. Revocation stops persistent access across devices. It leaves pending requests and sign-ins unchanged.
+**Revoke** removes one grant. When available, **Revoke all** removes all grants in the selected agent, field or token view. The confirmation includes grants hidden by search. Revocation stops persistent access across devices. It leaves pending requests and sign-ins unchanged.
 
 If the app cannot be identified, only **Allow once** and **Deny** are available. A client may retain values already delivered. See [the approval design](decisions/0005-secret-read-approvals.md).
 
@@ -154,7 +180,7 @@ Typed links (`supersedes`, `part_of`, `evidence_for`) never widen access.
 How far back a reader can see depends on how they got access.
 
 - **Direct share:** history starts at the share; earlier drafts and old vault values stay hidden.
-- **Circle share:** history starts when the record was linked, not when the member joined.
-- **Multiple grants:** the earliest cutoff wins.
+- **Circle share:** history starts when both conditions hold. The document is linked and the person is a member. Someone who joins later sees the current content and future changes.
+- **Multiple grants:** the earliest remaining access date wins. A file version that was current when access began remains available after replacement. Earlier versions cannot be downloaded or restored.
 
 Removing a direct share blocks future reads only if the person has no other access. Check [overlapping permissions](#when-permissions-overlap) before relying on revocation. Anyone who already downloaded a copy can keep it. See [trust boundaries](architecture.md#trust-boundaries).

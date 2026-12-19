@@ -332,6 +332,7 @@ impl UploadDestination {
 
 /// Parameters for committing a staged upload into `vault.files`.
 pub struct CommitUploadParams {
+    pub is_secret: bool,
     pub destination: UploadDestination,
     pub filename: String,
     pub description: String,
@@ -368,138 +369,84 @@ pub async fn commit_staged_upload_with_file_id(
     staged: StagedUpload,
     preallocated_file_id: Option<Uuid>,
 ) -> Result<UploadedFileResult, AppError> {
-    let CommitUploadParams {
-        destination,
-        filename,
-        description,
-        mime_type,
-        allow_db_mime_autodetect,
-        replace_file_id,
-    } = params;
-
-    if matches!(destination, UploadDestination::NewPrivate)
-        && (replace_file_id.is_some() || preallocated_file_id.is_some())
+    if matches!(params.destination, UploadDestination::NewPrivate)
+        && (params.replace_file_id.is_some() || preallocated_file_id.is_some())
     {
         return Err(AppError::Conflict(
             "New documents cannot replace a file or resume an upload.".into(),
         ));
     }
 
+    // Keep large BYTEA writes on the dedicated pool. Both paths publish
+    // through the same transaction so replacements always inherit protection.
     match staged {
+        StagedUpload::Inline { .. } => {
+            pools
+                .with_file_user_tx(write_ctx, move |tx| {
+                    Box::pin(publish_upload(tx, params, staged, preallocated_file_id))
+                })
+                .await
+        }
+        StagedUpload::Blob { .. } => {
+            pools
+                .with_user_tx(write_ctx, move |tx| {
+                    Box::pin(publish_upload(tx, params, staged, preallocated_file_id))
+                })
+                .await
+        }
+    }
+}
+
+async fn publish_upload(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    params: CommitUploadParams,
+    staged: StagedUpload,
+    preallocated_file_id: Option<Uuid>,
+) -> Result<UploadedFileResult, AppError> {
+    let CommitUploadParams {
+        destination,
+        filename,
+        description,
+        mut mime_type,
+        allow_db_mime_autodetect,
+        replace_file_id,
+        is_secret,
+    } = params;
+
+    let (bytes, uri, checksum, size_bytes) = match staged {
         StagedUpload::Blob {
             blob_ref,
             sha256_hex,
             size_bytes,
         } => {
             let uri = blob_ref.to_uri();
-            let external_size_i64 = i64::try_from(size_bytes).map_err(|_| {
-                AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".to_string())
-            })?;
-            pools
-                .with_user_tx(write_ctx, move |tx| {
-                    Box::pin(async move {
-                        if let Some(file_id) = preallocated_file_id {
-                            sqlx::query(
-                                "SELECT pg_advisory_xact_lock(
-                                   hashtextextended('myctx:blob_upload:' || $1::text, 0)
-                                 )",
-                            )
-                            .bind(file_id.to_string())
-                            .execute(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-
-                            let publishable: bool = sqlx::query_scalar(
-                                "SELECT context.assert_upload_publishable($1, $2)",
-                            )
-                            .bind(file_id)
-                            .bind(&uri)
-                            .fetch_one(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-                            if !publishable {
-                                return Err(AppError::conflict_code(
-                                    "UPLOAD_ABORTED",
-                                    "Upload session is no longer publishable.",
-                                ));
-                            }
-                        }
-
-                        let (item_id, space) = destination.resolve(tx, &filename).await?;
-
-                        if let Some(old_id) = replace_file_id {
-                            let archived = sqlx::query(
-                                "UPDATE vault.files
-                                 SET archived_at = now()
-                                 WHERE id = $1 AND item_id = $2 AND archived_at IS NULL
-                                 RETURNING id",
-                            )
-                            .bind(old_id)
-                            .bind(item_id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-                            if archived.is_none() {
-                                return Err(AppError::Conflict(
-                                    "The file being replaced was already archived or not found."
-                                        .to_string(),
-                                ));
-                            }
-                        }
-
-                        let row = if let Some(file_id) = preallocated_file_id {
-                            sqlx::query(
-                                "INSERT INTO vault.files (id, item_id, filename, description, mime_type, external_uri, external_size_bytes, checksum)
-                                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                                 RETURNING id, filename, description, mime_type, external_uri, checksum, created_by, created_at",
-                            )
-                            .bind(file_id)
-                            .bind(item_id)
-                            .bind(&filename)
-                            .bind(&description)
-                            .bind(&mime_type)
-                            .bind(&uri)
-                            .bind(external_size_i64)
-                            .bind(&sha256_hex)
-                            .fetch_one(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?
-                        } else {
-                            sqlx::query(
-                                "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, external_size_bytes, checksum)
-                                 VALUES ($1, $2, $3, $4, $5, $6, $7)
-                                 RETURNING id, filename, description, mime_type, external_uri, checksum, created_by, created_at",
-                            )
-                            .bind(item_id)
-                            .bind(&filename)
-                            .bind(&description)
-                            .bind(&mime_type)
-                            .bind(&uri)
-                            .bind(external_size_i64)
-                            .bind(&sha256_hex)
-                            .fetch_one(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?
-                        };
-
-                        Ok(UploadedFileResult {
-                            file_id: row.get("id"),
-                            item_id,
-                            space,
-                            filename: row.get("filename"),
-                            description: row.get("description"),
-                            mime_type: row.get("mime_type"),
-                            size_bytes,
-                            checksum: row.get("checksum"),
-                            storage: FileStorageKind::Blob,
-                            external_uri: row.get("external_uri"),
-                            replaced_file_id: replace_file_id,
-                            created_by: row.get("created_by"),
-                            created_at: row.get("created_at"),
-                        })
-                    })
-                })
+            if let Some(file_id) = preallocated_file_id {
+                sqlx::query(
+                    "SELECT pg_advisory_xact_lock(
+                       hashtextextended('myctx:blob_upload:' || $1::text, 0)
+                     )",
+                )
+                .bind(file_id.to_string())
+                .execute(&mut **tx)
                 .await
+                .map_err(AppError::from_sqlx)?;
+
+                let publishable: bool =
+                    sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
+                        .bind(file_id)
+                        .bind(&uri)
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                if !publishable {
+                    return Err(AppError::conflict_code(
+                        "UPLOAD_ABORTED",
+                        "Upload session is no longer publishable.",
+                    ));
+                }
+            }
+
+            (None, Some(uri), sha256_hex, size_bytes)
         }
         StagedUpload::Inline { bytes, size_bytes } => {
             if preallocated_file_id.is_some() {
@@ -507,71 +454,78 @@ pub async fn commit_staged_upload_with_file_id(
                     "preallocated_file_id is only supported for external blob uploads"
                 )));
             }
-            let mime_arg = if allow_db_mime_autodetect {
-                String::new()
-            } else {
-                mime_type
-            };
-
-            pools
-                .with_file_user_tx(write_ctx, move |tx| {
-                    Box::pin(async move {
-                        let (item_id, space) = destination.resolve(tx, &filename).await?;
-
-                        if let Some(old_id) = replace_file_id {
-                            let archived = sqlx::query(
-                                "UPDATE vault.files
-                                 SET archived_at = now()
-                                 WHERE id = $1 AND item_id = $2 AND archived_at IS NULL
-                                 RETURNING id",
-                            )
-                            .bind(old_id)
-                            .bind(item_id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-                            if archived.is_none() {
-                                return Err(AppError::Conflict(
-                                    "The file being replaced was already archived or not found."
-                                        .to_string(),
-                                ));
-                            }
-                        }
-
-                        let row = sqlx::query(
-                            "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
-                             VALUES ($1, $2, $3, $4, $5)
-                             RETURNING id, filename, description, mime_type, external_uri, checksum, created_by, created_at",
-                        )
-                        .bind(item_id)
-                        .bind(&filename)
-                        .bind(&description)
-                        .bind(&mime_arg)
-                        .bind(&bytes)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        Ok(UploadedFileResult {
-                            file_id: row.get("id"),
-                            item_id,
-                            space,
-                            filename: row.get("filename"),
-                            description: row.get("description"),
-                            mime_type: row.get("mime_type"),
-                            size_bytes,
-                            checksum: row.get("checksum"),
-                            storage: FileStorageKind::Inline,
-                            external_uri: row.get("external_uri"),
-                            replaced_file_id: replace_file_id,
-                            created_by: row.get("created_by"),
-                            created_at: row.get("created_at"),
-                        })
-                    })
-                })
-                .await
+            if allow_db_mime_autodetect {
+                mime_type.clear();
+            }
+            // The database derives the checksum from inline data.
+            (Some(bytes), None, String::new(), size_bytes)
         }
-    }
+    };
+    let external_size = uri
+        .as_ref()
+        .map(|_| i64::try_from(size_bytes))
+        .transpose()
+        .map_err(|_| AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".into()))?;
+    let (item_id, space) = destination.resolve(tx, &filename).await?;
+    let attachment = if let Some(old_id) = replace_file_id {
+        let root: Uuid = sqlx::query_scalar(
+            "UPDATE vault.files SET archived_at = now(), superseded = true
+             WHERE id = $1 AND item_id = $2 AND archived_at IS NULL
+             RETURNING coalesce(attachment_id, id)",
+        )
+        .bind(old_id)
+        .bind(item_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .ok_or_else(|| {
+            AppError::Conflict("The file being replaced was already archived or not found.".into())
+        })?;
+        Some(root)
+    } else {
+        None
+    };
+
+    let row = sqlx::query(
+        "INSERT INTO vault.files (id, item_id, filename, description, mime_type,
+                                  data, external_uri, external_size_bytes, checksum, is_secret, attachment_id)
+         VALUES (coalesce($1, uuidv7()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         RETURNING id, filename, description, mime_type, external_uri, checksum, created_by, created_at",
+    )
+    .bind(preallocated_file_id)
+    .bind(item_id)
+    .bind(filename)
+    .bind(description)
+    .bind(mime_type)
+    .bind(bytes)
+    .bind(&uri)
+    .bind(external_size)
+    .bind(checksum)
+    .bind(is_secret)
+    .bind(attachment)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    Ok(UploadedFileResult {
+        file_id: row.get("id"),
+        item_id,
+        space,
+        filename: row.get("filename"),
+        description: row.get("description"),
+        mime_type: row.get("mime_type"),
+        size_bytes,
+        checksum: row.get("checksum"),
+        storage: if uri.is_some() {
+            FileStorageKind::Blob
+        } else {
+            FileStorageKind::Inline
+        },
+        external_uri: row.get("external_uri"),
+        replaced_file_id: replace_file_id,
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+    })
 }
 
 /// Store a direct (in-memory) file upload for the MCP `upload_file` tool.
@@ -716,6 +670,7 @@ async fn store_direct_upload_inner(
         pools,
         &write_ctx,
         CommitUploadParams {
+            is_secret: false,
             destination: crate::upload::UploadDestination::Existing(item_id),
             filename,
             description,

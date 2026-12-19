@@ -1230,6 +1230,10 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
     assert!(vault_ro.intersects_vault());
     assert_eq!(vault_ro.to_guc_value(), "vault:read");
 
+    assert!(ctx_rw.can_request_secrets());
+    assert!(vault_ro.can_request_secrets());
+    assert!(!EffectiveScopes::from_external_scope_str("sources:read")?.can_request_secrets());
+
     // ConsoleFull grants all scopes and vault role, but can NEVER be parsed externally.
     let full = EffectiveScopes::console_full();
     assert!(full.is_console_full());

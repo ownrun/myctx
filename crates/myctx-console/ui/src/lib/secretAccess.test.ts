@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { accessGroups, agentLabel, displayName, fieldLabel, expireApprovals, grantView, searchGroups, timeLeft, type Approval } from './secretAccess.ts';
+import { accessGroups, agentLabel, displayName, fieldLabel, secretLabel, expireApprovals, grantView, searchGroups, timeLeft, type Approval } from './secretAccess.ts';
 
 const first: Approval = {
   id: '1', agent_id: 'agent-1', field_id: 'field-1', reported_name: 'Pi', item_id: 'home', title: 'Home Wi-Fi', space: 'Household',
@@ -17,6 +17,12 @@ const rows: Approval[] = [
 ];
 
 describe('secret access management', () => {
+  it('separates grants for a field and file with the same name', () => {
+    const file = { ...first, file_id: 'attachment', field_id: 'file-grant', id: 'file' };
+    assert.equal(secretLabel(file), 'File: wifi_password');
+    assert.equal(secretLabel(first), 'wifi_password');
+    assert.equal(accessGroups([file, first], 'fields').length, 2);
+  });
   it('shows friendly MCP names without merging clients or losing searchable IDs', () => {
     const pi = { ...first, reported_name: 'pi' };
     const codex = { ...first, reported_name: 'codex-mcp-client' };
@@ -56,6 +62,16 @@ describe('secret access management', () => {
     assert.equal(groups[0]!.pending, 1);
     assert.equal(groups[1]!.granted, 0);
     assert.deepEqual(searchGroups(groups, ' Router_PIN '), [groups[0]]);
+  });
+
+  it('keeps token-bound grants distinct under shared document limits', () => {
+    const a = { ...rows[1]!, agent_id: 'unknown-1', access_agent_id: 'shared', client_id: 'external-as', can_remember: false };
+    const b = { ...a, id: '5', agent_id: 'unknown-2', connection_id: 'other' };
+    const groups = accessGroups([a, b], 'agents');
+    assert.deepEqual(groups.map(group => group.id), ['shared']);
+    assert.equal(grantView(groups[0]!.rows, '', '').sameAgent, false);
+    assert.deepEqual(grantView(groups[0]!.rows, 'other', '').selected, [b]);
+    assert.equal(accessGroups([a, b], 'fields')[0]!.related.length, 2);
   });
 
   it('lists only granted fields and keeps same-named fields on different records separate', () => {

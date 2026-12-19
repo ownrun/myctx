@@ -1,9 +1,11 @@
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::AuthUser;
+use myctx_core::types::{ApprovedDownload, AuthUser};
 use myctx_core::validated::AuthScope;
+use myctx_store::secrets::{ApprovedSecret, SecretReply, SecretTarget, request_target};
 use rmcp::model::CallToolResult;
+use serde_json::json;
 
-use super::{ToolDeps, json_success, reject_if, require_scopes, rw_ctx};
+use super::{ToolDeps, json_success, require_scopes, rw_ctx};
 use crate::schema::{GetSecretInput, parse_opt_uuid, parse_uuid, validate_opt_reason};
 
 pub async fn get_secret(
@@ -17,15 +19,12 @@ pub async fn get_secret(
             "Vault secret tools are disabled on this server.",
         ));
     }
-    require_scopes(auth, &[AuthScope::VaultRead])?;
+    if !auth.scopes.can_request_secrets() {
+        require_scopes(auth, &[AuthScope::ContextRead])?;
+    }
     let item = parse_uuid(&input.id, "id")?;
     let request = parse_opt_uuid(input.request_id.as_deref(), "request_id")?;
-    reject_if(
-        input.key.trim().is_empty()
-            || input.key.chars().count() > myctx_store::secrets::MAX_SECRET_KEY_CHARS
-            || input.key.chars().any(char::is_control),
-        "Provide one valid top-level key.",
-    )?;
+    let target = input.target()?;
     let reason = validate_opt_reason(input.reason.as_deref())?;
     let mut ctx = rw_ctx(
         deps,
@@ -36,26 +35,54 @@ pub async fn get_secret(
             reason
         },
     );
-    ctx.secret_client = Some(auth.secret_client.clone().ok_or_else(|| {
+    let client = auth.secret_client.clone().ok_or_else(|| {
         AppError::ServiceUnavailable(
             "Secret approvals are temporarily unavailable. Please retry.".into(),
         )
-    })?);
-    let mut result =
-        myctx_store::secrets::request_key(&deps.pools, &ctx, item, input.key, request).await?;
-    if let Some(review) = result
-        .as_object_mut()
-        .and_then(|obj| obj.remove("review_id"))
-    {
-        let id = review
-            .as_str()
-            .and_then(|id| uuid::Uuid::parse_str(id).ok())
-            .ok_or_else(|| AppError::Internal(anyhow::anyhow!("Invalid approval handle")))?;
-        result["approval_url"] = format!(
-            "{}/?tab=secrets#approval-{id}",
-            deps.config.server.public_base_url_trimmed()
-        )
-        .into();
-    }
+    })?;
+    ctx.secret_client = Some(client.clone());
+    let reply = request_target(&deps.pools, &ctx, item, &target, request).await?;
+    let base = deps.config.server.public_base_url_trimmed();
+    let result = match reply {
+        SecretReply::Denied => json!({"status":"denied"}),
+        SecretReply::RateLimited => json!({"status":"rate_limited"}),
+        SecretReply::Pending {
+            request_id,
+            review_id,
+            expires_at,
+        } => json!({
+            "status":"pending", "request_id":request_id, "expires_at":expires_at,
+            "approval_url":format!("{base}/?tab=secrets#approval-{review_id}")
+        }),
+        SecretReply::Approved(approved) => match (target, approved) {
+            (SecretTarget::Field(expected), ApprovedSecret::Field { key, value })
+                if expected == key =>
+            {
+                json!({"status":"approved","key":key,"value":value})
+            }
+            (SecretTarget::File(file_id), ApprovedSecret::File { grant_id }) => {
+                let (token, expires) = deps.caps.mint_download(
+                    file_id,
+                    auth.user_id,
+                    auth.db_role.clone(),
+                    auth.actor.clone(),
+                    auth.scopes.clone(),
+                    Some(ApprovedDownload {
+                        grant: grant_id,
+                        client,
+                    }),
+                )?;
+                json!({
+                    "status":"approved", "file_id":file_id, "method":"POST",
+                    "download_url":format!("{base}/f/{token}/secret"), "download_expires_at":expires
+                })
+            }
+            _ => {
+                return Err(AppError::Internal(anyhow::anyhow!(
+                    "Mismatched secret approval"
+                )));
+            }
+        },
+    };
     json_success(&result)
 }

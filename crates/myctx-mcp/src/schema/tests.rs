@@ -681,12 +681,29 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
 }
 
 #[test]
-fn get_secret_requires_one_key_and_rejects_legacy_fields() -> anyhow::Result<()> {
+fn get_secret_supports_files_and_rejects_legacy_fields() -> anyhow::Result<()> {
     let mut input = serde_json::json!({"id":Uuid::now_v7()});
-    assert!(serde_json::from_value::<GetSecretInput>(input.clone()).is_err());
+    let file_id = Uuid::now_v7().to_string();
+    let file: GetSecretInput =
+        serde_json::from_value(serde_json::json!({"id":input["id"],"file_id":file_id}))?;
+    assert!(file.target().is_ok());
+    for invalid in [
+        input.clone(),
+        serde_json::json!({"id":input["id"],"file_id":file_id,"key":"pin"}),
+        serde_json::json!({"id":input["id"],"file_id":"invalid"}),
+        serde_json::json!({"id":input["id"],"key":" "}),
+    ] {
+        assert!(
+            serde_json::from_value::<GetSecretInput>(invalid)?
+                .target()
+                .is_err()
+        );
+    }
+    assert_eq!(file.file_id, Some(file_id));
+    assert!(file.key.is_none());
     input["key"] = "door_code".into();
     let parsed: GetSecretInput = serde_json::from_value(input.clone())?;
-    assert_eq!(parsed.key, "door_code");
+    assert_eq!(parsed.key.as_deref(), Some("door_code"));
     for name in ["version", "external_key", "client_id", "trusted", "secret"] {
         let mut invalid = input.clone();
         invalid[name] = "fake".into();

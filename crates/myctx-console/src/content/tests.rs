@@ -18,6 +18,7 @@ use myctx_files::security::resolve_and_enforce_upload_policy;
 use myctx_files::upload::{MAX_DESCRIPTION_BYTES, StagedUpload, map_multipart_rejection};
 use myctx_sources::store::AUDIT_ACTOR_UI;
 use myctx_store::items::ItemSortOrder as SortOrder;
+use myctx_store::secrets::MAX_SECRET_KEY_CHARS;
 use myctx_store::{access_level_str, compute_body_pagination};
 use rstest::rstest;
 use tokio::io::AsyncReadExt as _;
@@ -1202,12 +1203,14 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
 
     let target = Uuid::now_v7();
     let valid_q = SingleShotUploadQuery {
+        is_secret: false,
         replace_file_id: Some(format!("  {target}  ")),
     };
     assert_eq!(parse_single_shot_replace_file_id(&valid_q)?, Some(target));
 
     for bad in ["", "   ", "not-a-uuid"] {
         let Err(err) = parse_single_shot_replace_file_id(&SingleShotUploadQuery {
+            is_secret: false,
             replace_file_id: Some(bad.to_string()),
         }) else {
             anyhow::bail!("invalid replace_file_id `{bad}` must fail");
@@ -1892,6 +1895,7 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
         write_ctx,
         myctx_files::UploadDestination::Existing(Uuid::now_v7()),
         None,
+        false,
         parsed_for_commit_err,
     )
     .await;

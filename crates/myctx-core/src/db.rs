@@ -2203,16 +2203,17 @@ where
         .await
         .map_err(AppError::from_sqlx)?;
     let timeout_str = format!("{}ms", ctx.statement_timeout_ms);
-    let target_role = if ctx.scopes.needs_vault_role() {
+    // Only approval calls and their verified client-name binding use
+    // secret_client. Keep the original scopes so file RLS remains unchanged.
+    let target_role = if ctx.scopes.needs_vault_role() || ctx.secret_client.is_some() {
         "myctx_vault"
     } else {
         "myctx_user"
     };
     let scopes_guc = ctx.scopes.to_guc_value();
 
-    // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the scope-selected static capability
-    // PG role (`myctx_vault` iff scopes intersect vault/console:full, else `myctx_user`)
-    // plus transaction-local `myctx.{user_id,scopes,credential_id,actor,reason}` GUCs in 1 RTT.
+    // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the static capability
+    // PG role for this operation plus transaction-local `myctx.{user_id,scopes,credential_id,actor,reason}` GUCs in 1 RTT.
     match sqlx::query(
         "SELECT
            pg_catalog.set_config('role', $2, true),
@@ -2226,7 +2227,8 @@ where
            pg_catalog.set_config('myctx.actor', $6, true),
            pg_catalog.set_config('myctx.reason', COALESCE($7, ''), true),
            pg_catalog.set_config('myctx.quotas', $8, true) IS NOT NULL,
-           pg_catalog.set_config('myctx.secret_client', $9, true)
+           pg_catalog.set_config('myctx.secret_client', $9, true),
+           pg_catalog.set_config('myctx.agent_id', COALESCE($10, ''), true)
          FROM mcp.users_ro u
          WHERE u.user_id = $1 AND u.enabled = TRUE
          LIMIT 1",
@@ -2245,6 +2247,7 @@ where
             .map(|v| v.expose_secret())
             .unwrap_or_default(),
     )
+    .bind(ctx.scopes.agent_id())
     .fetch_optional(&mut *tx)
     .await
     {

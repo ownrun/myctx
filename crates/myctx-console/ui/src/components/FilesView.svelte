@@ -150,6 +150,7 @@
             {:else}
               <strong class="name">{file.filename}</strong>
             {/if}
+            {#if file.is_secret}<strong>Secret file</strong>{/if}
             {#if file.page}
               <span class="excerpt">Page {file.page} &middot; {file.excerpt}</span>
             {/if}

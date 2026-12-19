@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Icon from '../Icon.svelte';
   import AttachmentUploader from './AttachmentUploader.svelte';
   import {
@@ -22,6 +23,10 @@
   interface Props {
     itemId: string;
     files: ContentFile[];
+    sharedAccess: Snippet<[target: { fileId: string }]>;
+    request: <T>(path: string) => Promise<T>;
+    onRestore: (file: ContentFile, older: ContentFile) => void;
+    onProtect?: (file: ContentFile) => void;
     onPreviewFile: (file: ContentFile) => void;
     onCopyError: () => void;
     canUpload?: boolean;
@@ -36,7 +41,7 @@
 
   let {
     itemId,
-    files,
+    files, sharedAccess, onProtect, request, onRestore,
     onPreviewFile,
     onCopyError,
     canUpload = false,
@@ -56,15 +61,50 @@
   let dragDepth = $state(0);
   let uploadBusy = $state(false);
   let uploaderRef = $state<{
-    openPicker: () => void;
+    openPicker: (replace?: ContentFile) => void;
     selectDroppedFile: (file: File | null) => void;
   } | null>(null);
+  let historyId = $state('');
+  let versions = $state<ContentFile[]>([]);
+  let loading = $state(false);
+  let failed = $state(false);
+  let more = $state(false);
+  let sequence = 0;
+
+  async function loadVersions(file: ContentFile, append = false) {
+    const seq = ++sequence;
+    if (!append && file.id === historyId) {
+      historyId = '';
+      return;
+    }
+    historyId = file.id;
+    if (!append) versions = [];
+    loading = true;
+    failed = false;
+    const before = versions.at(-1)?.revision;
+    try {
+      const page = await request<{ versions: ContentFile[]; more: boolean }>(
+        '/api/content/files/' + file.id + '/versions' + (before ? '?before=' + before : ''),
+      );
+      if (seq !== sequence) return;
+      versions = [...versions, ...page.versions];
+      more = page.more;
+    } catch {
+      if (seq === sequence) failed = true;
+    } finally {
+      if (seq === sequence) loading = false;
+    }
+  }
+
   let lastItemId = '';
   let lastUploadNonce = 0;
 
   $effect(() => {
     if (itemId !== lastItemId) {
       lastItemId = itemId;
+      historyId = '';
+      versions = [];
+      sequence++;
       filterKind = 'all';
       searchQuery = '';
       dragDepth = 0;
@@ -241,7 +281,7 @@
   {#if dragDepth > 0 && showUploader}
     <div class="files-drop-overlay" aria-live="polite">
       <Icon name="upload" size="md" />
-      <span>Drop file to encrypt and attach to this document</span>
+      <span>Drop file to review and attach</span>
       {#if maxUploadLabel}
         <span class="hint tabular">Up to {maxUploadLabel} per file</span>
       {/if}
@@ -358,29 +398,49 @@
         {@const sizeLabel = formatBytes(file.size_bytes)}
         {@const typeLabel = formatFileTypeLabel(file)}
         <div class="files-row">
-          <button
-            type="button"
-            class="files-row-trigger"
-            title={file.filename}
-            onclick={() => handleRowPrimaryAction(file)}
-          >
-            <span
-              class="files-row-icon {classifyFileFilter(file) === 'image'
-                ? 'files-row-icon-img'
-                : ''}"
-              aria-hidden="true"
+          <div style="min-width: 0">
+            <button
+              type="button"
+              class="files-row-trigger"
+              title={file.filename}
+              onclick={() => handleRowPrimaryAction(file)}
             >
-              <Icon name={fileIconName(file)} size="sm" />
-            </span>
-            <span class="files-row-copy">
-              <span class="files-row-name">{middleTruncateFilename(file.filename, 46)}</span>
-              {#if file.description}
-                <span class="files-row-desc">{file.description}</span>
-              {:else if file.external_uri && !file.downloadable}
-                <span class="files-row-desc mono-wrap">{file.external_uri}</span>
-              {/if}
-            </span>
-          </button>
+              <span
+                class="files-row-icon {classifyFileFilter(file) === 'image'
+                  ? 'files-row-icon-img'
+                  : ''}"
+                aria-hidden="true"
+              >
+                <Icon name={fileIconName(file)} size="sm" />
+              </span>
+              <span class="files-row-copy">
+                <span class="files-row-name">{middleTruncateFilename(file.filename, 46)}</span>
+                {#if file.is_secret}<strong>Secret file</strong>{/if}
+                {#if file.description}
+                  <span class="files-row-desc">{file.description}</span>
+                {:else if file.external_uri && !file.downloadable}
+                  <span class="files-row-desc mono-wrap">{file.external_uri}</span>
+                {/if}
+              </span>
+            </button>
+            {#if (file.revision ?? 1) > 1}
+              <button type="button" class="btn btn-sm" aria-expanded={historyId === file.id}
+                onclick={() => void loadVersions(file)}>History (v{file.revision})</button>
+            {/if}
+            {#if showUploader && file.downloadable}
+              <button type="button" class="btn btn-sm" disabled={uploadBusy}
+                aria-label={'Replace ' + file.filename}
+                onclick={() => uploaderRef?.openPicker(file)}>Replace</button>
+            {/if}
+            {#if onProtect && file.downloadable}
+              <button type="button" class="btn btn-sm btn-ghost files-action-btn"
+                aria-label={(file.is_secret ? 'Remove protection from ' : 'Make secret ') + file.filename}
+                onclick={() => onProtect?.(file)}>
+                <Icon name="lock" size="sm" /> {file.is_secret ? 'Remove protection' : 'Make secret'}
+              </button>
+            {/if}
+            {#if file.is_secret}{@render sharedAccess({ fileId: file.id })}{/if}
+          </div>
 
           <span class="files-row-added tabular" title={file.created_at}>
             {formatRelativePast(file.created_at)}
@@ -423,7 +483,47 @@
             {/if}
           </div>
         </div>
+        {#if file.id === historyId}
+          <section class="file-versions" aria-label={'Earlier versions of ' + file.filename}>
+            {#each versions as older (older.id)}
+              <div class="file-version">
+                <strong>v{older.revision}</strong>
+                <span class="mono-wrap">{older.filename}</span>
+                <time datetime={older.created_at} title={older.created_at}>{new Date(older.created_at).toLocaleString()}</time>
+                {#if older.downloadable}
+                  <a href={'/api/content/files/' + older.id + '?history_of=' + file.id} download={older.filename}>Download</a>
+                {/if}
+                {#if canUpload && canAccessVault}
+                  <button class="btn btn-sm" type="button" disabled={uploadBusy}
+                    onclick={() => onRestore(file, older)}>Restore v{older.revision}</button>
+                {/if}
+              </div>
+            {/each}
+            {#if loading}
+              <span role="status">Loading versions...</span>
+            {:else if failed}
+              Could not load versions.
+              <button type="button" class="btn btn-sm" onclick={() => void loadVersions(file, true)}>Retry</button>
+            {:else if more}
+              <button type="button" class="btn btn-sm" onclick={() => void loadVersions(file, true)}>Older versions</button>
+            {:else if !versions.length}
+              No earlier versions are available to you.
+            {/if}
+          </section>
+        {/if}
       {/each}
     </div>
   {/if}
 </section>
+
+<style>
+  .file-versions {
+    background: var(--surface-subtle);
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 0.85rem;
+  }
+  .file-version { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; padding: 4px 0; }
+  .file-version span { min-width: 0; overflow-wrap: anywhere; }
+  .file-version time { color: var(--subtle); margin-right: auto; }
+</style>

@@ -124,6 +124,7 @@
     csrfToken?: string;
     canAccessVault?: boolean;
     uploadCapabilities?: UploadCapabilities | null;
+    onProtectionChanged: (id: string) => Promise<void>;
     onFileUploaded?: (result: MultipartCompleteResponse) => Promise<void> | void;
   }
 
@@ -183,6 +184,7 @@
     csrfToken = '',
     canAccessVault = false,
     uploadCapabilities = null,
+    onProtectionChanged,
     onFileUploaded,
   }: Props = $props();
 
@@ -493,15 +495,17 @@
   );
   let grants = $state<Approval[]>([]);
   let grantError = $state(false);
-  const shared = $derived(accessGroups(grants.filter((g) => g.item_id === item?.id), 'fields'));
+  const shared = $derived(accessGroups(grants, 'fields'));
+
+  const sharedFields = $derived(shared.filter(group => !group.first.file_id));
 
   // Refresh document badges without reading the vault or loading other documents.
   $effect(() => {
     const id = item?.id;
-    const version = item?.secret_version;
+    const protectedFile = item?.files.some(f => f.is_secret);
     grants = [];
     grantError = false;
-    if (!id || !item?.has_secret || !canRevealSecret || !version) return;
+    if (!id || (!protectedFile && !canRevealSecret)) return;
     const path = '/api/secret-approvals?item_id=' + encodeURIComponent(id);
     let active = true;
     let loading = false;
@@ -538,7 +542,7 @@
       : false,
   );
   const showSecretView = $derived(
-    item ? item.has_secret || canManageSecret : false,
+    item ? !!item.secret_version || canManageSecret : false,
   );
 
   $effect(() => {
@@ -731,7 +735,7 @@
     if (showSecretView) {
       opts.push({
         value: 'view:secret',
-        label: item.has_secret ? 'Vault secret' : 'Add vault secret',
+        label: item.secret_version ? 'Vault secret' : 'Add vault secret',
         detail: item.has_secret && item.secret_version ? `v${item.secret_version}` : undefined,
         icon: 'lock',
         checked: subTab === 'secret',
@@ -933,6 +937,47 @@
     else if (val === 'action:upload') void openFilesAndUpload();
     else if (val === 'action:archive') toggleConfirmAction('archive');
     else if (val === 'action:restore') toggleConfirmAction('restore');
+  }
+
+  function restoreVersion(file: ContentFile, older: ContentFile) {
+    const id = item?.id;
+    if (!id) return;
+    onRequestConfirm({
+      kind: 'custom',
+      title: 'Restore version ' + older.revision + ' of ' + file.filename + '?',
+      body: 'This adds a new version and counts toward file storage. The current version stays in history.' +
+        (file.is_secret ? ' The file stays secret. Agents will need fresh approval.' : ''),
+      confirmLabel: 'Restore version',
+      onConfirm: async () => {
+        try {
+          await request('/api/content/files/' + file.id + '/versions/' + older.id + '/restore', { method: 'POST', body: {} });
+          await onProtectionChanged(id);
+          onFlash('ok', 'File restored as a new version.');
+        } catch (e) { onFlash('err', errorMessage(e, 'Refresh to check file history.')); }
+      },
+    });
+  }
+
+  function changeProtection(file: ContentFile) {
+    const id = item?.id;
+    if (!id) return;
+    const protect = !file.is_secret;
+    onRequestConfirm({
+      kind: 'custom',
+      title: protect ? 'Make ' + file.filename + ' secret?' : 'Remove protection from ' + file.filename + '?',
+      body: protect
+        ? 'All versions will be protected. Agents will need approval to download this file. They can still see its name. Document readers can open it in the console.'
+        : 'Protection will be removed from all versions. Agents with ordinary file access will be able to download this file without asking. This clears its approvals.',
+      danger: !protect,
+      confirmLabel: protect ? 'Make secret' : 'Remove protection',
+      onConfirm: async () => {
+        try {
+          await request('/api/content/files/' + file.id + '/protection', { method: 'PUT', body: { is_secret: protect } });
+          await onProtectionChanged(id);
+          onFlash('ok', protect ? 'File marked secret.' : 'File protection removed.');
+        } catch (e) { onFlash('err', errorMessage(e, 'Refresh to check file protection.')); }
+      },
+    });
   }
 
   function toggleConfirmAction(action: 'archive' | 'restore') {
@@ -1291,7 +1336,7 @@
               </div>
             {/if}
 
-            {#if item.has_secret}
+            {#if item.secret_version}
               {#if revealedSecret && revealedSecret.item_id === item.id && !revealedSecret.is_historical}
                 <section class="vault-card-v2" aria-label="Vault secret">
                   <div class="vault-card-v2-head">
@@ -1331,7 +1376,7 @@
                         <div class="vault-v2-row">
                           <div class="vault-v2-key">
                             <code title={entry.key}>{entry.key}</code>
-                            {@render sharedFields(entry.key)}
+                            {@render sharedAccess({ key: entry.key })}
                           </div>
                           <div class="vault-v2-val-cell">
                             {#if unmasked}
@@ -1423,7 +1468,7 @@
                     {/if}
                   </div>
                 </section>
-                {@render sharedFields()}
+                {@render sharedAccess()}
               {/if}
             {/if}
 
@@ -1474,6 +1519,10 @@
               <AttachmentPreviews
                 itemId={item.id}
                 files={item.files}
+                {sharedAccess}
+                {request}
+                onRestore={restoreVersion}
+                onProtect={item.my_access === 'owner' && !item.archived_at ? changeProtection : undefined}
                 onPreviewFile={openPreviewModal}
                 {onCopyError}
                 canUpload={canUploadItem}
@@ -1489,7 +1538,7 @@
               />
             {:else if subTab === 'secret' && showSecretView}
               <SecretPanel
-                {sharedFields}
+                {sharedAccess}
                 {item}
                 {revealedSecret}
                 {revealingSecret}
@@ -1666,7 +1715,7 @@
                     <Icon name={fileIconName(file)} size="sm" />
                   </span>
                   <span class="insp-file-name">
-                    {middleTruncateFilename(file.filename, 26)}
+                    {#if file.is_secret}Secret &middot; {/if}{middleTruncateFilename(file.filename, 26)}
                   </span>
                 </span>
                 {#if sizeLabel}
@@ -1928,20 +1977,24 @@
   </div>
 {/snippet}
 
-{#snippet sharedFields(key?: string)}
-  {#if key !== undefined}
-    {@const grant = shared.find((g) => g.first.key === key)}
+{#snippet sharedAccess(target?: { key: string } | { fileId: string })}
+  {#if target}
+    {@const grant = shared.find(({ first }) => 'fileId' in target
+      ? first.file_id === target.fileId
+      : !first.file_id && first.key === target.key)}
     {#if grant}
-      <a class="shared" href={accessHref('fields', grant.id)}>Shared with {grant.related.length === 1 ? agentLabel(grant.first) : grant.related.length + ' agents'}</a>
+      <a class="shared" href={accessHref('fields', grant.id)}>{grant.related.length === 1 ? 'Your agent: ' + agentLabel(grant.first) : grant.related.length + ' of your agents'}</a>
+    {:else if grantError}
+      <a class="shared" href="/?tab=secrets">Check sharing</a>
     {/if}
   {:else}
     {#if grantError}
-      <p role="status">Could not refresh shared fields. <a href="/?tab=secrets">Review secret access</a></p>
+      <p role="status">Could not refresh sharing. <a href="/?tab=secrets">Review secret access</a></p>
     {/if}
-    {#if shared.length}
+    {#if sharedFields.length}
       <div class="shared-fields">
-        <span>Shared with agents</span>
-        {#each shared as field (field.id)}
+        <span>Your agents with access</span>
+        {#each sharedFields as field (field.id)}
           <a class="shared" href={accessHref('fields', field.id)}><bdi>{fieldLabel(field.first.key)}</bdi> &middot; {field.related.length === 1 ? agentLabel(field.first) : field.related.length + ' agents'}</a>
         {/each}
       </div>

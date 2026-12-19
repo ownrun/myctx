@@ -405,7 +405,8 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &ctx_rw,
         GetSecretInput {
             id: Uuid::now_v7().to_string(),
-            key: "pin".into(),
+            key: Some("pin".into()),
+            file_id: None,
             request_id: None,
             reason: None,
         },
@@ -420,18 +421,19 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
 
     let err = get_secret(
         &deps_secrets,
-        &ctx_rw,
+        &auth_with_scopes(&[AuthScope::SourcesRead])?,
         GetSecretInput {
             id: Uuid::now_v7().to_string(),
-            key: "pin".into(),
+            key: Some("pin".into()),
+            file_id: None,
             request_id: None,
             reason: None,
         },
     )
     .await
     .err()
-    .context("get_secret by id must require vault:read")?;
-    assert_insufficient_scope(err, &["vault:read"])?;
+    .context("a source-only client cannot request a record field")?;
+    assert_insufficient_scope(err, &["context:read"])?;
 
     // Capability scope narrowing
     let dl_scopes = download_cap_scopes(&auth_with_scopes(&[

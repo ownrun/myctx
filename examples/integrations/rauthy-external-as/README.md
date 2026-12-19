@@ -59,7 +59,7 @@ Paste this into a coding agent running on the same computer as the demo.
 
 ```text
 Add http://localhost:8090/mcp as myctx-local and help me sign in.
-Run orient to check that I can read and save notes and have vault:read.
+Run orient to check that I can read and save notes without file access.
 If you can't add an MCP server here, walk me through it.
 ```
 
@@ -127,7 +127,7 @@ In the [web console](http://localhost:8090/), sign in as `demo@localhost`. Creat
 | `wifi_password` | `DEMO-maple-42` |
 | `router_pin` | `DEMO-private` |
 
-The local demo requests `vault:read` at sign-in. This allows file downloads. Secret reads still need approval. If you connected before rebuilding the demo, sign in again and check `orient` for `vault:read`.
+The demo starts with ordinary note permissions. You decide whether to release each field when the assistant asks.
 
 Return to the chat signed in as `demo@localhost`.
 
@@ -148,7 +148,25 @@ The PIN needs its own approval. Choose **Deny**. The agent should stop without r
 
 Ask for `wifi_password` again. If **Always allow** is available, select it and retry in chat. This choice can cover [multiple devices](../../../docs/sharing.md#vault-access-and-attachments). In a fresh chat with the same client and account, ask for a new read. It should work without another prompt.
 
-In [Secret access](http://localhost:8090/?tab=secrets), open **Shared secrets**, find `wifi_password`, choose **View access** and click **Revoke**. Request a fresh read in a new chat. Expect another approval link.
+In [Secrets](http://localhost:8090/?tab=secrets), find `wifi_password`, choose **View access** and click **Revoke**. Request a fresh read in a new chat. Expect another approval link.
+
+</details>
+
+<details>
+<summary>Try a secret file without enabling ordinary file access</summary>
+
+Create a text file named `router.txt` containing only the fictional text `DEMO-green`. Open **Home Wi-Fi** in the console, choose **Files > Upload file** and select `router.txt`. Check **Secret file** and click **Upload secret file**. Ask the assistant in the same chat.
+
+> Open the secret file router.txt on Home Wi-Fi and tell me what it says. Use get_secret with its file ID.
+
+Check that the agent wants to download `router.txt` from **Home Wi-Fi**. Choose **Allow once** and reply "Approved" in chat. An assistant with HTTP access can download the file and report **DEMO-green**. Request it again to see a fresh prompt. A previous password approval gives no access to this file.
+
+</details>
+
+<details>
+<summary>Optional exercise with record limits</summary>
+
+Open [Agents](http://localhost:8090/?tab=agents), choose the assistant and select **Edit access**. Select **Only selected documents and circles**, check **Home Wi-Fi** and save. In a fresh chat, ask for a new search for **Studio access**. The assistant should no longer find it. You can restore **All documents I can access** after the test.
 
 </details>
 

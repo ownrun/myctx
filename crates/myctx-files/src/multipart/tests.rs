@@ -245,6 +245,7 @@ blob_dir = "{}"
         .init_upload(
             &caller,
             MultipartInitInput {
+                is_secret: false,
                 item_id: Uuid::now_v7(),
                 filename: "video.mp4".to_string(),
                 description: String::new(),

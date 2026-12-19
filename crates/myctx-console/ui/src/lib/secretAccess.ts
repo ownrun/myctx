@@ -1,4 +1,5 @@
 export type Approval = {
+  file_id?: string | null;
   id: string;
   item_id: string;
   title: string | null;
@@ -8,6 +9,7 @@ export type Approval = {
   client_id: string;
   connection_id: string;
   agent_id: string;
+  access_agent_id?: string;
   field_id: string;
   reported_name?: string;
   default_name?: string | null;
@@ -63,6 +65,16 @@ export function fieldLabel(key: string) {
   return /^[\p{L}\p{N}_.-]+$/u.test(key) ? key : JSON.stringify(key);
 }
 
+// Unidentified clients share account limits. Their approvals still belong to
+// distinct agent IDs, which are used by all decisions and revocations.
+export function accessAgentId(row: Approval) {
+  return row.access_agent_id ?? row.agent_id;
+}
+
+export function secretLabel(row: Approval) {
+  return row.file_id ? 'File: ' + fieldLabel(row.key) : fieldLabel(row.key);
+}
+
 export function relatedAccess(rows: Approval[], byAgent: boolean) {
   const related = new Map<string, Approval>();
   for (const row of rows) {
@@ -82,7 +94,7 @@ export function accessGroups(rows: Approval[], directory: 'agents' | 'fields') {
   const groups = new Map<string, Approval[]>();
   for (const row of rows) {
     if (directory === 'fields' && row.decision === 'pending') continue;
-    const id = directory === 'agents' ? row.agent_id : row.field_id;
+    const id = directory === 'agents' ? accessAgentId(row) : row.field_id;
     const group = groups.get(id);
     if (group) group.push(row);
     else groups.set(id, [row]);
@@ -110,7 +122,9 @@ export function grantView(rows: Approval[], connection: string, search: string) 
   const selected = active.filter((row) => !connection || row.connection_id === connection);
   const query = search.trim().toLowerCase();
   const visible = selected.filter((row) => matches(row, query));
-  return { selected, visible };
+  // Revocation uses the exact grant identity, even when apps share document limits.
+  const sameAgent = selected.every(row => row.agent_id === selected[0]?.agent_id);
+  return { selected, visible, sameAgent };
 }
 
 // A background tab can outlive an approval. Prune at the next expiry.

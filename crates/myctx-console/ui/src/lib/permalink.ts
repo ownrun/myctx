@@ -22,13 +22,11 @@ export type AccessRoute = {
 };
 
 export function accessHref(directory: AccessRoute['directory'], selected = '', connection = '') {
-  const params = new URLSearchParams({ tab: ConsoleTab.Secrets });
-  if (directory === 'fields') {
-    if (selected) params.set('field', selected);
-    else params.set('view', 'shared');
-  } else if (selected) {
-    params.set('agent', selected);
-    if (connection) params.set('connection', connection);
+  const byAgent = directory === 'agents';
+  const params = new URLSearchParams({ tab: byAgent ? ConsoleTab.Agents : ConsoleTab.Secrets });
+  if (selected) {
+    params.set(byAgent ? 'agent' : 'field', selected);
+    if (byAgent && connection) params.set('connection', connection);
   }
   return '/?' + params.toString();
 }
@@ -103,7 +101,7 @@ function parseFeedStatus(raw: string | null): FeedStatusFilter {
 export function defaultPermalinkState(): PermalinkState {
   return {
     tab: ConsoleTab.Items,
-    access: { directory: 'agents', selected: '', connection: '' },
+    access: { directory: 'fields', selected: '', connection: '' },
     space: '',
     tags: [],
     q: '',
@@ -141,17 +139,19 @@ export function parsePermalink(search: string): PermalinkState {
     state.tab = ConsoleTab.Auth;
   }
 
-  if (state.tab === ConsoleTab.Secrets) {
+  if (state.tab === ConsoleTab.Secrets || state.tab === ConsoleTab.Agents) {
     const digest = (key: string) => {
       const value = params.get(key) ?? '';
       return /^[0-9a-f]{64}$/.test(value) ? value : '';
     };
     const field = digest('field');
     const agent = digest('agent');
-    if (field || params.get('view') === 'shared') {
+    // Old secret-directory agent links now open the same agent as the sidebar.
+    if (state.tab === ConsoleTab.Agents || (agent && !field && params.get('view') !== 'shared')) {
+      state.tab = ConsoleTab.Agents;
+      state.access = { directory: 'agents', selected: agent, connection: agent ? digest('connection') : '' };
+    } else {
       state.access = { directory: 'fields', selected: field, connection: '' };
-    } else if (agent) {
-      state.access = { directory: 'agents', selected: agent, connection: digest('connection') };
     }
   }
 
@@ -309,8 +309,11 @@ export function buildPermalink(state: PermalinkState): string {
       }
       return `/?${params.toString()}`;
 
+    case ConsoleTab.Agents:
+      return accessHref('agents', state.access.selected, state.access.connection);
+
     case ConsoleTab.Secrets:
-      return accessHref(state.access.directory, state.access.selected, state.access.connection);
+      return accessHref('fields', state.access.selected);
 
     case ConsoleTab.Auth:
       params.set('tab', ConsoleTab.Auth);

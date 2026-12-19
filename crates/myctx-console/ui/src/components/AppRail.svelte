@@ -147,6 +147,10 @@
           <span class="rail-nav-left"><Icon name="paperclip" size="sm" /><span class="rail-nav-label">Files</span></span>
         </button>
       {/if}
+      <a href="/?tab=agents" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'agents'}
+        aria-current={activeTab === 'agents' ? 'page' : undefined}>
+        <span class="rail-nav-left"><Icon name="users" size="sm" /><span class="rail-nav-label">Agents</span></span>
+      </a>
       {#if secretsEnabled}
         <a href="/?tab=secrets" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'secrets'}
           aria-current={activeTab === 'secrets' ? 'page' : undefined}
@@ -155,7 +159,7 @@
             event.preventDefault();
             onSelectSecrets();
           }}>
-          <span class="rail-nav-left"><Icon name="key" size="sm" /><span class="rail-nav-label">Secret access</span></span>
+          <span class="rail-nav-left"><Icon name="key" size="sm" /><span class="rail-nav-label">Secrets</span></span>
         </a>
       {/if}
     </div>

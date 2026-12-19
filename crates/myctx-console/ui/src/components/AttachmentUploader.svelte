@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import Icon from '../Icon.svelte';
+  import SecretFileOption from './SecretFileOption.svelte';
   import {
     createAttachmentUploadController,
     createInitialUploadState,
@@ -13,6 +14,7 @@
   import {
     formatBytes,
     formatMiB,
+    type ContentFile,
     type MultipartCompleteResponse,
     type UploadCapabilities,
   } from '../types';
@@ -21,7 +23,6 @@
     itemId: string;
     csrfToken: string;
     uploads: UploadCapabilities;
-    replaceFileId?: string | null;
     hideButton?: boolean;
     onUploaded: (result: MultipartCompleteResponse) => Promise<void> | void;
     onFlash: (kind: 'ok' | 'err', text: string) => void;
@@ -32,7 +33,6 @@
     itemId,
     csrfToken,
     uploads,
-    replaceFileId = null,
     hideButton = false,
     onUploaded,
     onFlash,
@@ -42,8 +42,18 @@
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let upload = $state<AttachmentUploadState>(createInitialUploadState());
 
+  let pickerTarget: ContentFile | undefined;
+  type Choice = { file: File; replace?: ContentFile; secret: boolean };
+  let choice = $state<Choice | null>(null);
+  let review = $state<HTMLElement>();
+  // Capture the confirmed settings for the entire upload, including retries.
+  let replaceFileId: string | undefined;
+  let isSecret = false;
   const controller = createAttachmentUploadController({
-    getContext: () => ({ itemId, csrfToken, uploads, replaceFileId }),
+    getContext: () => ({
+      itemId, csrfToken, uploads,
+      replaceFileId, isSecret,
+    }),
     onStateChange: (next) => {
       upload = next;
     },
@@ -59,6 +69,8 @@
   $effect(() => {
     void itemId;
     void uploadMode;
+    choice = null;
+    pickerTarget = undefined;
     controller.syncContext();
   });
 
@@ -90,21 +102,36 @@
     }
   });
 
-  export function openPicker() {
+  $effect(() => {
+    if (choice && review) review.focus();
+  });
+
+  function confirmUpload() {
+    if (!choice || isBusy) return;
+    replaceFileId = choice.replace?.id;
+    isSecret = choice.secret;
+    const file = choice.file;
+    choice = null;
+    controller.selectFile(file);
+  }
+
+  export function openPicker(replace?: ContentFile) {
     if (isBusy) return;
+    pickerTarget = replace;
     fileInputEl?.click();
   }
 
   export function selectDroppedFile(file: File | null) {
     if (isBusy || !file) return;
-    controller.selectFile(file);
+    choice = { file, secret: false };
   }
 
   function handleFileSelected(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0] ?? null;
     input.value = '';
-    controller.selectFile(file);
+    if (file) choice = { file, replace: pickerTarget, secret: !!pickerTarget?.is_secret };
+    pickerTarget = undefined;
   }
 </script>
 
@@ -122,7 +149,7 @@
       type="button"
       class="btn btn-sm"
       disabled={isBusy}
-      onclick={openPicker}
+      onclick={() => openPicker()}
     >
       <Icon name="paperclip" size="sm" />
       <span>Attach file</span>
@@ -130,7 +157,27 @@
   {/if}
 </div>
 
-{#if !isSingleShot && upload.phase === 'idle' && upload.savedSessions.length > 0}
+{#if choice}
+  <section class="upload-panel" tabindex="-1" bind:this={review} aria-label="Review upload">
+    {#if choice.replace}
+      <strong class="mono-wrap">Replace {choice.replace.filename} with {choice.file.name}?</strong>
+      {#if choice.secret}
+        <span>This file stays secret. Agents will need fresh approval.</span>
+      {:else}
+        <span>This file stays ordinary. Agents with file access can download it without asking.</span>
+      {/if}
+    {:else}
+      <strong class="mono-wrap">{choice.file.name}</strong>
+      <SecretFileOption bind:checked={choice.secret} disabled={isBusy} />
+    {/if}
+    <div class="upload-actions">
+      <button type="button" class="btn btn-primary btn-sm" onclick={confirmUpload}>
+        {choice.replace ? 'Replace file' : choice.secret ? 'Upload secret file' : 'Confirm upload'}
+      </button>
+      <button type="button" class="btn btn-sm" onclick={() => choice = null}>Cancel</button>
+    </div>
+  </section>
+{:else if !isSingleShot && upload.phase === 'idle' && upload.savedSessions.length > 0}
   <div class="upload-resume-list">
     {#each upload.savedSessions as saved (saved.upload_id)}
       <div class="upload-resume-hint">

@@ -55,6 +55,7 @@ export interface AttachmentUploadContext {
   csrfToken: string;
   uploads: UploadCapabilities;
   replaceFileId?: string | null;
+  isSecret?: boolean;
 }
 
 export interface AttachmentUploadControllerOptions {
@@ -131,14 +132,6 @@ export function createAttachmentUploadController(
     opts.storage !== undefined
       ? listStoredMultipartSessionsForItem(itemId, opts.storage)
       : listStoredMultipartSessionsForItem(itemId);
-
-  const findSession = (
-    itemId: string,
-    file: File,
-  ): StoredMultipartSession | null =>
-    opts.storage !== undefined
-      ? findStoredMultipartSession(itemId, file, opts.storage)
-      : findStoredMultipartSession(itemId, file);
 
   const saveSession = (session: StoredMultipartSession): void => {
     if (opts.storage !== undefined) {
@@ -289,6 +282,7 @@ export function createAttachmentUploadController(
     file: File,
     csrfToken: string,
     replaceFileId: string | null | undefined,
+    isSecret: boolean,
     run: UploadRunHandle,
   ): Promise<StoredMultipartSession | null> {
     const res = await fetchJson<MultipartInitResponse>(
@@ -305,6 +299,7 @@ export function createAttachmentUploadController(
           total_size_bytes: file.size,
           mime_type: file.type || undefined,
           replace_file_id: replaceFileId || undefined,
+          is_secret: isSecret || undefined,
         }),
         signal: run.signal,
       },
@@ -322,6 +317,8 @@ export function createAttachmentUploadController(
       );
     }
     const stored: StoredMultipartSession = {
+      isSecret,
+      replaceFileId: replaceFileId ?? undefined,
       upload_id: res.data.upload_id,
       item_id: targetItemId,
       filename: file.name,
@@ -356,6 +353,7 @@ export function createAttachmentUploadController(
         filename: file.name,
         csrfToken: ctx.csrfToken,
         replaceFileId: ctx.replaceFileId,
+        isSecret: ctx.isSecret,
         signal: run.signal,
         fetchFn: getFetch(),
       });
@@ -393,7 +391,10 @@ export function createAttachmentUploadController(
       const isChunked = shouldUseChunkedMultipart(ctx.uploads, file.size);
       let session =
         (isManualResume ? state.activeSession : null) ??
-        findSession(targetItemId, file);
+        findStoredMultipartSession(targetItemId, file, opts.storage, ctx.replaceFileId, !!ctx.isSecret);
+      // A matching filename and size cannot identify the attachment being replaced.
+      if (session && (!!session.isSecret !== !!ctx.isSecret ||
+          session.replaceFileId !== (ctx.replaceFileId ?? undefined))) session = null;
 
       if (session) {
         setState({ statusNote: 'Checking previous upload progress...' });
@@ -428,6 +429,7 @@ export function createAttachmentUploadController(
             opts.onFlash('ok', `Uploaded ${file.name}.`);
             await opts.onUploaded({
               file_id: st.file_id,
+              replaced_file_id: session.replaceFileId,
               item_id: targetItemId,
               filename: st.filename,
               mime_type: st.resolved_mime_type ?? 'application/octet-stream',
@@ -489,6 +491,7 @@ export function createAttachmentUploadController(
           file,
           ctx.csrfToken,
           ctx.replaceFileId,
+          !!ctx.isSecret,
           run,
         );
         if (!run.isCurrent()) return;

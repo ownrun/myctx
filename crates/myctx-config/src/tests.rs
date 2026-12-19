@@ -560,7 +560,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     assert!(rauthy_cfg.server.allow_secrets);
     assert_eq!(
         rauthy_cfg.auth.external_as.required_scopes_param(),
-        "context:read context:write vault:read"
+        "context:read context:write"
     );
     let provider = rauthy_cfg.auth.external_as_provider();
     assert_eq!(provider.id_str(), "rauthy");

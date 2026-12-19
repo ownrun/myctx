@@ -570,6 +570,8 @@ fn file_view(f: RawFileRow, size_bytes: Option<u64>) -> ContentFileView {
     let (downloadable, _, public_uri) = classify_file_for_ui(f.has_data, f.external_uri.as_deref());
     let preview_kind = classify_preview_kind(downloadable, &f.mime_type);
     ContentFileView {
+        revision: f.revision,
+        is_secret: f.is_secret,
         id: f.id,
         filename: f.filename,
         description: f.description,
@@ -580,6 +582,42 @@ fn file_view(f: RawFileRow, size_bytes: Option<u64>) -> ContentFileView {
         preview_kind,
         created_at: format_ts(f.created_at),
     }
+}
+
+#[derive(serde::Deserialize)]
+pub struct FileHistoryQuery {
+    before: Option<i32>,
+}
+
+pub async fn get_file_history(
+    State(state): State<Arc<SourcesState>>,
+    Path(current): Path<Uuid>,
+    Query(query): Query<FileHistoryQuery>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let ctx = ui_ro_tx(&state, session.user_id);
+    let mut rows = state
+        .pools
+        .with_user_tx(&ctx, move |tx| {
+            Box::pin(myctx_store::file_history(tx, current, None, query.before))
+        })
+        .await?;
+    let more = rows.len() > 50;
+    rows.truncate(50);
+    let versions: Vec<_> = rows
+        .into_iter()
+        .map(|f| {
+            let size = f
+                .size_bytes
+                .or(f.external_size_bytes)
+                .and_then(|s| u64::try_from(s).ok());
+            file_view(f, size)
+        })
+        .collect();
+    Ok(super::parsing::no_cache_json(
+        &serde_json::json!({"versions":versions,"more":more}),
+    ))
 }
 
 pub async fn get_api_content_files(
@@ -693,7 +731,7 @@ pub async fn get_api_content_item(
         raw.can_access_vault,
         raw.secret_privileges.can_select_secrets,
         raw.secret_privileges.can_write_secrets,
-        has_secret,
+        raw.secret_version.is_some(),
         raw.my_access_level,
         raw.archived_at.is_some(),
     );

@@ -339,6 +339,8 @@ pub struct GetItemOutput {
     pub changed_fields: Option<Vec<String>>,
     pub files: Vec<FileLinkInfo>,
     pub has_secret: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_files: Option<serde_json::Value>,
     pub members: Vec<ItemMemberInfo>,
     pub circles: Vec<ItemCircleInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]

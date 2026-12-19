@@ -769,8 +769,94 @@ async fn run_flow_3_mcp_tools_and_rls(
         .await?;
     assert_eq!(alice.get_json(&by_item).await?, json!([]));
 
-    let inactive = alice.get_json("/api/secret-agents/inactive").await?;
     let agent = &grant(&id)?["agent_id"];
+    let aid = agent.as_str().context("observed agent")?;
+    let access_path = format!("/api/agents/{aid}");
+    let directory = alice.get_json("/api/agents").await?;
+    assert!(
+        directory
+            .as_array()
+            .context("agent directory")?
+            .iter()
+            .any(|r| r["id"] == *agent)
+    );
+    assert!(!bob.get_json("/api/agents").await?.to_string().contains(aid));
+    let restrict = json!({"revision":0,"selected":true,"files":false,"items":[],"circles":[]});
+    bob.put_status(&access_path, restrict.clone(), StatusCode::CONFLICT)
+        .await?;
+    alice
+        .put_status(&access_path, restrict.clone(), StatusCode::OK)
+        .await?;
+    alice
+        .put_status(&access_path, restrict, StatusCode::CONFLICT)
+        .await?;
+    alice
+        .post_status(&forget_path, json!({}), StatusCode::CONFLICT)
+        .await?;
+    assert_eq!(alice.get_json(&access_path).await?["records"], json!([]));
+    let search = json!({"query":"passport"});
+    assert_eq!(
+        env.tool_ok(alice_jwt, "search_items", search.clone())
+            .await?["items"],
+        json!([])
+    );
+    assert_eq!(
+        env.tool_ok(alice_jwt, "get_secret", args.clone()).await?["status"],
+        "denied"
+    );
+    alice
+        .put_status(
+            &access_path,
+            json!({"revision":1,"selected":true,"files":false,"items":[item_id],"circles":[]}),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(
+        alice.get_json(&access_path).await?["records"][0]["id"],
+        item_id
+    );
+    assert_eq!(
+        env.tool_ok(alice_jwt, "search_items", search).await?["items"][0]["id"],
+        item_id
+    );
+    let effective = env.tool_ok(alice_jwt, "orient", json!({})).await?["effective_scopes"].clone();
+    assert!(
+        effective.to_string().contains("context:read"),
+        "{effective}"
+    );
+    assert!(!effective.to_string().contains("vault:"));
+    // Normal note permissions, no separate secret permission or file grant.
+    let ask = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
+    assert_eq!(ask["status"], "pending");
+    assert!(ask.get("value").is_none());
+    alice.decide_secret(&ask, "once").await?;
+    let retry = json!({"id": item_id,"key":key,"request_id":ask["request_id"]});
+    assert_eq!(
+        env.tool_ok(alice_jwt, "get_secret", retry.clone()).await?["value"],
+        "RAW-SECRET-999994821"
+    );
+    assert_eq!(
+        env.tool_ok(alice_jwt, "get_secret", retry).await?["status"],
+        "denied"
+    );
+    env.tool_err(alice_jwt, "search_files", json!({}), "INSUFFICIENT_SCOPE")
+        .await?;
+    alice
+        .put_status(
+            &access_path,
+            json!({"revision":2,"selected":false,"files":true,"items":[],"circles":[]}),
+            StatusCode::OK,
+        )
+        .await?;
+    // Active registrations remain visible even without any secret grants.
+    alice
+        .post_status(&forget_path, json!({}), StatusCode::CONFLICT)
+        .await?;
+    sqlx::query("UPDATE vault.agent_scopes SET expires_at=now() WHERE agent_id=$1")
+        .bind(aid)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    let inactive = alice.get_json("/api/secret-agents/inactive").await?;
     assert!(
         inactive
             .as_array()
@@ -813,8 +899,8 @@ async fn run_flow_3_mcp_tools_and_rls(
         .await?;
         assert_eq!(
             audit_rows.len(),
-            8,
-            "expected 3 writes + 5 reads in vault.secrets audit_log"
+            9,
+            "expected 3 writes + 6 reads in vault.secrets audit_log"
         );
         let dump = format!("{audit_rows:?}");
         assert!(!dump.contains("RAW-SECRET-999994821"));
@@ -928,8 +1014,17 @@ async fn run_flow_3_mcp_tools_and_rls(
         "INSUFFICIENT_SCOPE",
     )
     .await?;
-    env.tool_err(kid_jwt, "get_secret", args.clone(), "INSUFFICIENT_SCOPE")
+    let requested = env.tool_ok(kid_jwt, "get_secret", args.clone()).await?;
+    assert_eq!(requested["status"], "pending");
+    assert!(requested.get("value").is_none());
+    env.kid_web()
+        .await?
+        .decide_secret(&requested, "deny")
         .await?;
+    let retry = json!({"id":item_id,"key":key,"request_id":requested["request_id"]});
+    let denied = env.tool_ok(kid_jwt, "get_secret", retry).await?;
+    assert_eq!(denied["status"], "denied");
+    assert!(denied.get("value").is_none());
     let pending = env.tool_ok(bob_jwt, "get_secret", args.clone()).await?;
     bob.decide_secret(&pending, "once").await?;
     let retry = json!({"id":item_id,"key":key,"request_id":pending["request_id"]});
@@ -1124,6 +1219,143 @@ async fn run_flow_4_blobs_and_gc(
         pdf_bytes.len().to_string()
     );
 
+    // A link created before a file restriction must obey it on the next read.
+    let alice = env.alice_web().await?;
+    let directory = alice.get_json("/api/agents").await?;
+    let app = directory
+        .as_array()
+        .context("agent list")?
+        .iter()
+        .find(|a| a["client"] == "claude-myctx")
+        .context("agent registration")?;
+    let path = format!("/api/agents/{}", json_str(app, "id")?);
+    let revision = app["revision"].as_i64().context("access revision")?;
+    let limits = |revision: i64, files: bool| {
+        json!({
+            "revision":revision,"selected":false,"files":files,"items":[],"circles":[]
+        })
+    };
+    alice
+        .put_status(&path, limits(revision, false), StatusCode::OK)
+        .await?;
+    let blocked = env
+        .http
+        .get(&raw_url)
+        .header(header::COOKIE, &cookie_pair)
+        .send()
+        .await?;
+    assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
+    env.tool_err(
+        alice_jwt,
+        "get_file",
+        json!({"file_id":uploaded_file_id}),
+        "INSUFFICIENT_SCOPE",
+    )
+    .await?;
+    alice
+        .put_status(&path, limits(revision + 1, true), StatusCode::OK)
+        .await?;
+
+    // A protected file is discoverable by name, but ordinary download links
+    // (even ones already activated), previews and file search cannot open it.
+    let protection = format!("/api/content/files/{uploaded_file_id}/protection");
+    alice
+        .put_status(&protection, json!({"is_secret":true}), StatusCode::OK)
+        .await?;
+    let blocked = env
+        .http
+        .get(&raw_url)
+        .header(header::COOKIE, &cookie_pair)
+        .send()
+        .await?;
+    assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
+    env.tool_err(
+        alice_jwt,
+        "get_file",
+        json!({"file_id":uploaded_file_id,"inline_image":true}),
+        "NOT_FOUND",
+    )
+    .await?;
+    let visible = env
+        .tool_ok(alice_jwt, "get_item", json!({"id":priv_item_id}))
+        .await?;
+    assert_eq!(visible["has_secret"], true);
+    assert_eq!(visible["files"], json!([]));
+    assert_eq!(
+        visible["secret_files"],
+        json!([{"file_id":uploaded_file_id,"filename":"passport.pdf"}])
+    );
+    let hits = env
+        .tool_ok(alice_jwt, "search_files", json!({"query":"passport.pdf"}))
+        .await?;
+    assert!(!hits.to_string().contains(&uploaded_file_id));
+    let file_args = json!({"id":priv_item_id,"file_id":uploaded_file_id});
+    let pending = env
+        .tool_ok(alice_jwt, "get_secret", file_args.clone())
+        .await?;
+    assert!(pending.get("download_url").is_none());
+    alice.decide_secret(&pending, "once").await?;
+    let mut retry = file_args.clone();
+    retry["request_id"] = pending["request_id"].clone();
+    let first = env.tool_ok(alice_jwt, "get_secret", retry.clone()).await?;
+    let duplicate = env.tool_ok(alice_jwt, "get_secret", retry.clone()).await?;
+    assert!(first.get("grant_id").is_none());
+    let url = json_str(&first, "download_url")?;
+    assert_eq!(
+        env.http.get(url).send().await?.status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    let response = env.http.post(url).send().await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.bytes().await?.as_ref(), pdf_bytes);
+    for link in [url, json_str(&duplicate, "download_url")?] {
+        assert_eq!(
+            env.http.post(link).send().await?.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        env.tool_ok(alice_jwt, "get_secret", retry).await?["status"],
+        "denied"
+    );
+
+    let pending = env
+        .tool_ok(alice_jwt, "get_secret", file_args.clone())
+        .await?;
+    alice.decide_secret(&pending, "always").await?;
+    let grant = env.tool_ok(alice_jwt, "get_secret", file_args).await?;
+    let directory = alice.get_json("/api/secret-approvals").await?;
+    let entry = json_arr(&json!({"rows":directory}), "rows")?
+        .iter()
+        .find(|r| r["file_id"] == uploaded_file_id)
+        .context("approved file")?
+        .clone();
+    assert_eq!(entry["available"], true);
+    assert_eq!(entry["key"], "passport.pdf");
+    alice
+        .post_json(
+            &format!("/api/secret-approvals/{}", json_str(&entry, "id")?),
+            json!({"action":"revoke"}),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(
+        env.http
+            .post(json_str(&grant, "download_url")?)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    alice
+        .put_status(&protection, json!({"is_secret":false}), StatusCode::OK)
+        .await?;
+
+    let restored = env
+        .tool_ok(alice_jwt, "get_item", json!({"id":priv_item_id}))
+        .await?;
+    assert_eq!(restored["files"][0]["id"], uploaded_file_id);
+    assert!(restored.get("secret_files").is_none());
     // Cross-user RLS on files
     env.tool_err(
         bob_jwt,

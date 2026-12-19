@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod circles;
 pub mod embeddings;
 pub mod items;
@@ -65,9 +66,11 @@ pub struct ItemCircleRow {
     pub from_version: i32,
 }
 
-/// File metadata row from `vault.active_files`.
+/// Metadata for a visible, active attachment.
 #[derive(Debug, Clone)]
 pub struct RawFileRow {
+    pub revision: i32,
+    pub is_secret: bool,
     pub id: Uuid,
     pub item_id: Uuid,
     pub filename: String,
@@ -451,6 +454,8 @@ pub async fn load_item_acl_rows(
 
 fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> RawFileRow {
     RawFileRow {
+        revision: r.get("revision"),
+        is_secret: r.get("is_secret"),
         id: r.get("id"),
         item_id: r.get("item_id"),
         filename: r.get("filename"),
@@ -531,6 +536,26 @@ impl FileSearch {
     }
 }
 
+// Keep the three attachment queries on one RLS-filtered metadata projection.
+// Only test the presence of inline data. Never return the bytes to a listing.
+macro_rules! active_files_sql {
+    ($sql:literal $(,)?) => {
+        active_files_sql!("archived_at IS NULL", $sql)
+    };
+    ($filter:literal, $sql:literal $(,)?) => {
+        concat!(
+            "WITH active_files AS (
+                SELECT id, item_id, revision, filename, description, mime_type, external_uri,
+                       data IS NOT NULL AS has_data, size_bytes::bigint AS size_bytes,
+                       external_size_bytes, checksum, created_by, created_at, is_secret
+                  FROM vault.files WHERE ",
+            $filter,
+            ") ",
+            $sql
+        )
+    };
+}
+
 /// Query only metadata and the first matching page. A vault-only client can see
 /// the restricted parent metadata but cannot search or retrieve document titles.
 pub async fn browse_files(
@@ -544,11 +569,9 @@ pub async fn browse_files(
         ));
     }
     let (created_at, id) = search.before.unzip();
-    let mut rows = sqlx::query(
-        "SELECT f.id, f.item_id, f.filename, f.description, f.mime_type, f.external_uri,
-                f.has_data, f.size_bytes::bigint AS size_bytes, f.external_size_bytes,
-                f.checksum, f.created_by, f.created_at, i.title, m.space, hit.page_no, hit.excerpt
-         FROM vault.active_files f
+    let mut rows = sqlx::query(active_files_sql!(
+        "SELECT f.*, i.title, m.space, hit.page_no, hit.excerpt
+         FROM active_files f
          CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, false) m
          LEFT JOIN context.items i ON i.id = f.item_id AND context.has_scope('context:read')
          LEFT JOIN LATERAL (
@@ -570,7 +593,7 @@ pub async fn browse_files(
            AND ($3::text IS NULL OR m.space = $3)
            AND ($4::timestamptz IS NULL OR (f.created_at, f.id) < ($4, $5::uuid))
          ORDER BY f.created_at DESC, f.id DESC LIMIT $6",
-    )
+    ))
     .bind(search.query.as_deref().map(str::trim).filter(|q| !q.is_empty()))
     .bind(search.kind)
     .bind(search.space)
@@ -607,24 +630,14 @@ pub async fn load_item_files(
     newest_first: bool,
     limit: i64,
 ) -> Result<Vec<RawFileRow>, AppError> {
-    macro_rules! files_sql {
-        ($order:literal) => {
-            concat!(
-                "SELECT id, item_id, filename, description, mime_type, external_uri,
-                        has_data, size_bytes::BIGINT AS size_bytes, external_size_bytes,
-                        checksum, created_by, created_at
-                 FROM vault.active_files
-                 WHERE item_id = $1::uuid
-                 ORDER BY ",
-                $order,
-                " LIMIT $2"
-            )
-        };
-    }
     let sql = if newest_first {
-        files_sql!("created_at DESC, id DESC")
+        active_files_sql!(
+            "SELECT * FROM active_files WHERE item_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2"
+        )
     } else {
-        files_sql!("created_at ASC, id ASC")
+        active_files_sql!(
+            "SELECT * FROM active_files WHERE item_id = $1 ORDER BY created_at, id LIMIT $2"
+        )
     };
     let rows = sqlx::query(sql)
         .bind(item_id)
@@ -633,6 +646,75 @@ pub async fn load_item_files(
         .await
         .map_err(AppError::from_sqlx)?;
     Ok(rows.iter().map(map_raw_file_row).collect())
+}
+
+/// Only reachable through the authenticated Console. Both the current row
+/// and earlier versions are filtered by the caller's RLS policies.
+pub async fn file_history(
+    tx: &mut Transaction<'_, Postgres>,
+    current: Uuid,
+    version_id: Option<Uuid>,
+    before: Option<i32>,
+) -> Result<Vec<RawFileRow>, AppError> {
+    if !can_read_vault(tx).await? {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(active_files_sql!(
+        "superseded AND context.has_scope('console:full')
+         AND coalesce(attachment_id,id) = (
+             SELECT coalesce(h.attachment_id,h.id) FROM vault.files h
+             WHERE h.id=$1 AND h.archived_at IS NULL
+         )",
+        "SELECT * FROM active_files
+         WHERE ($2::uuid IS NULL OR id=$2) AND ($3::integer IS NULL OR revision<$3)
+         ORDER BY revision DESC LIMIT 51"
+    ))
+    .bind(current)
+    .bind(version_id)
+    .bind(before)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    Ok(rows.iter().map(map_raw_file_row).collect())
+}
+
+/// Copy a visible older version, retiring exactly the head the user reviewed.
+/// An inaccessible version or failed quota charge rolls back the retirement.
+pub async fn restore_file_revision(
+    tx: &mut Transaction<'_, Postgres>,
+    current: Uuid,
+    source: Uuid,
+) -> Result<Uuid, AppError> {
+    let conflict =
+        || AppError::Conflict("File changed or version unavailable. Refresh and retry.".into());
+    let item: Uuid = sqlx::query_scalar(
+        "SELECT item_id FROM vault.files WHERE id=$1 AND archived_at IS NULL
+           AND context.has_scope('console:full') AND context.my_item_access(item_id)>=2",
+    )
+    .bind(current)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .ok_or_else(conflict)?;
+    lock_active_item_for_share(tx, item, "Restore the document first.").await?;
+    let root: Uuid = sqlx::query_scalar(
+        "UPDATE vault.files SET archived_at=now(), superseded=true
+          WHERE id=$1 AND archived_at IS NULL RETURNING coalesce(attachment_id,id)",
+    )
+    .bind(current)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .ok_or_else(conflict)?;
+    sqlx::query_scalar(
+        "INSERT INTO vault.files (attachment_id,item_id,filename,description,mime_type,
+                                  data,external_uri,external_size_bytes,checksum)
+         SELECT $1,item_id,filename,description,mime_type,data,external_uri,external_size_bytes,checksum
+           FROM vault.files WHERE id=$2 AND id<>$3 AND superseded
+             AND coalesce(attachment_id,id)=$1 AND item_id=$4
+         RETURNING id"
+    ).bind(root).bind(source).bind(current).bind(item)
+    .fetch_optional(&mut **tx).await.map_err(AppError::from_sqlx)?.ok_or_else(conflict)
 }
 
 /// Load metadata for a single active file (checks vault USAGE + `vault:read` first; returns `Ok(None)` when absent or no vault access).
@@ -649,18 +731,13 @@ pub async fn load_active_file_meta(
         return Ok(None);
     }
 
-    let row = sqlx::query(
-        "SELECT
-           f.id, f.item_id, m.space,
-           (m.archived_at IS NOT NULL) AS item_archived,
-           context.has_scope('context:read') AS has_context_read,
-           f.filename, f.description, f.mime_type, f.external_uri,
-           f.has_data, f.size_bytes::BIGINT AS size_bytes, f.external_size_bytes,
-           f.checksum, f.created_by, f.created_at
-         FROM vault.active_files f
+    let row = sqlx::query(active_files_sql!(
+        "SELECT f.*, m.space, (m.archived_at IS NOT NULL) AS item_archived,
+                context.has_scope('context:read') AS has_context_read
+         FROM active_files f
          CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, false) m
          WHERE f.id = $1::uuid",
-    )
+    ))
     .bind(file_id)
     .fetch_optional(&mut **tx)
     .await

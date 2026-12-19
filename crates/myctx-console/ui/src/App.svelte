@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import AuthView from './AuthView.svelte';
   import ConfirmModal from './ConfirmModal.svelte';
+  import AgentAccess from './components/AgentAccess.svelte';
   import SecretApprovals from './components/SecretApprovals.svelte';
   import AppRail from './components/AppRail.svelte';
   import CirclesView from './components/CirclesView.svelte';
@@ -541,7 +542,7 @@
           drawerMode = null;
           drawerSourceId = null;
         }
-      } else if (targetTab === 'auth' || targetTab === 'secrets') {
+      } else if (targetTab === 'auth' || targetTab === 'secrets' || targetTab === 'agents') {
         mobileSettingsRoot = false;
         selectedCircleSlug = null;
         clearActiveItemState();
@@ -640,7 +641,8 @@
 
   const mobileBarTitle = $derived.by(() => {
     if (activeTab === 'files') return 'Files';
-    if (activeTab === 'secrets') return 'Secret access';
+    if (activeTab === 'agents') return 'Agents';
+    if (activeTab === 'secrets') return 'Secrets';
     if (isSettingsTab) return 'Settings';
     if (contentSpace) return contentSpace;
     if (contentExpiring) return 'Expiring soon';
@@ -1626,7 +1628,7 @@
         secretsEnabled = data.allow_secrets === true;
         // Preserve only the Console handle across login. It cannot redeem an MCP request.
         try {
-          if (!approvalFocus && initialPermalink.tab === 'secrets' && !initialPermalink.access.selected && initialPermalink.access.directory === 'agents') {
+          if (!approvalFocus && initialPermalink.tab === 'secrets' && !initialPermalink.access.selected) {
             const saved = sessionStorage.getItem('secret-review');
             if (saved && /^[0-9a-f-]{36}$/.test(saved)) approvalFocus = saved;
           }
@@ -2169,30 +2171,32 @@
     }
   }
 
-  async function handleFileUploaded(result: MultipartCompleteResponse) {
-    const itemId = result.item_id;
+  async function refreshAttachments(itemId: string) {
     itemDetailCache.delete(itemId);
+    if (activeItemId !== itemId) return;
+    const detail = await request<ContentItemDetail>(
+      `/api/content/items/${encodeURIComponent(itemId)}?body_offset=0&max_body_chars=50000&include_archived=true`,
+    );
+    if (activeItemId !== itemId) return;
+    cacheItemDetail(detail);
+    activeItem = detail;
+    contentItems = contentItems.map(it => it.id === itemId ? { ...it, has_secret: detail.has_secret } : it);
+  }
+
+  async function handleFileUploaded(result: MultipartCompleteResponse) {
     if (activeTab === 'files') {
       contentLoaded = false;
       void loadContentOverview('', []);
     }
-    if (activeItemId === itemId) {
-      try {
-        const detail = await request<ContentItemDetail>(
-          `/api/content/items/${encodeURIComponent(itemId)}?body_offset=0&max_body_chars=50000&include_archived=true`,
-        );
-        if (activeItemId === itemId) {
-          cacheItemDetail(detail);
-          activeItem = detail;
-        }
-      } catch {
-        // Keep current item view if refresh fails transiently.
-      }
-    }
     if (contentLoaded && !result.replaced_file_id) {
       contentItems = contentItems.map((it) =>
-        it.id === itemId ? { ...it, file_count: it.file_count + 1 } : it,
+        it.id === result.item_id ? { ...it, file_count: it.file_count + 1 } : it,
       );
+    }
+    try {
+      await refreshAttachments(result.item_id);
+    } catch {
+      showFlash('err', 'File saved. Refresh the document to see the updated attachments.');
     }
   }
 
@@ -2716,8 +2720,17 @@
           <div class="flash-inset">{@render renderFlashBanner()}</div>
         {/if}
 
-        {#if activeTab === 'secrets'}
-          <main class="canvas-pane" aria-label="Secret access">
+        {#if activeTab === 'agents'}
+          <main class="canvas-pane" aria-label="Agents">
+            {#key accessRoute.selected}
+              <AgentAccess {request} {sourcesEnabled} {secretsEnabled} selected={accessRoute.selected}
+                connection={accessRoute.connection} onRequestConfirm={(modal) => (confirmModal = modal)}
+                showRailExpand={isDesktopRail && railCollapsed}
+                onExpandRail={() => (railCollapsed = false)} />
+            {/key}
+          </main>
+        {:else if activeTab === 'secrets'}
+          <main class="canvas-pane" aria-label="Secrets">
             {#if secretsEnabled}
               {#key approvalFocus}
                 <SecretApprovals {request} focusId={approvalFocus} route={accessRoute}
@@ -2844,6 +2857,7 @@
                 canAccessVault={contentOverview?.can_access_vault ?? true}
                 {uploadCapabilities}
                 onFileUploaded={handleFileUploaded}
+                onProtectionChanged={refreshAttachments}
               />
             </main>
           {:else}

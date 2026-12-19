@@ -6,6 +6,8 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent
 rows = [json.loads(line) for line in sys.stdin if line.strip()]
+if not rows:
+    raise SystemExit("No demo snapshots received. Check the database setup and story output.")
 approval = rows.pop()
 if approval != {
     "pending": True,

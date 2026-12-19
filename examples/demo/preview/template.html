@@ -106,7 +106,7 @@ const pdf = URL.createObjectURL(new Blob([Uint8Array.from(atob('__SAMPLE_PDF__')
 const stories = [
   {name:'Shared policy', people:['Dad','Mom','Lee'], q:'insurance', hint:'Try Lee. He can read the project decision but has no access to this household policy.'},
   {name:'One new reader', people:['Mom','Dad','Dad after sharing'], q:'滤芯', hint:'The Chinese term for filter cartridge is a search alias. Compare Dad before and after Mom shares this one record.'},
-  {name:'Project history', people:['Lee','Harvey'], q:'EXP-42', hint:'Compare the evidence links. Both colleagues can read the decision. Only Harvey can open the customer email.'}
+  {name:'Project history', people:['Lee','Harvey'], q:'EXP-42', hint:'Lee joined after the final edit and can read the decision. Switch to Harvey to see the earlier drafts and linked customer email.'}
 ];
 const get = id => document.getElementById(id);
 function add(parent,tag,text,cls) {
@@ -122,7 +122,7 @@ function button(parent,label,active,fn) {
   node.onclick=fn;
   return node;
 }
-const approvalStory={name:'Secret access'};
+const approvalStory={name:'Secrets'};
 stories.push(approvalStory);
 let story, account, selected;
 function choose(next) {
@@ -217,7 +217,7 @@ function simulate(identified) {
     }
     if(!pending) {
       add(panel,'p',state==='denied'?'Request denied.':state==='revoked'?'Access revoked.':
-        state==='used'?'One-time approval consumed.':reads?'This client can read the same field again.':
+        state==='used'?'The agent used its one read.':reads?'This agent can read the same field again.':
         'Approved. Return to the chat and ask the agent to retry.');
     }
     if(pending||active) {
@@ -236,9 +236,12 @@ function simulate(identified) {
       } else {
         button(card,'Revoke access',null,()=>draw('revoked',reads));
       }
+      if(identified && (pending || remembered)) {
+        add(card,'small','Always allow applies to this agent on all devices using this account. It ends if you revoke it, this field changes or you lose document access.');
+      }
       const details=add(card,'details','');
       add(details,'summary','Details');
-      add(details,'p',identified?'Always allow covers all your sign-ins and devices using this OAuth client ID until you revoke access or edit the secret.':'Only one read can be approved.');
+      if(!identified) add(details,'p','Only one read is available because the provider did not identify the app.');
       add(details,'p','Signed in through http://127.0.0.1:5556');
     }
     if(!pending) button(panel,'Start over',null,()=>simulate(identified));

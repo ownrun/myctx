@@ -277,6 +277,7 @@ export interface SingleShotUploadOptions {
   filename: string;
   csrfToken: string;
   replaceFileId?: string | null;
+  isSecret?: boolean;
   description?: string;
   reason?: string;
   signal?: AbortSignal;
@@ -295,9 +296,10 @@ export async function uploadFileSingleShot(
   if (opts.itemId === null && opts.replaceFileId) {
     throw new Error('A new document cannot replace an attachment.');
   }
-  const url = opts.itemId === null
+  const baseUrl = opts.itemId === null
     ? '/api/content/files'
     : buildSingleShotUploadUrl(opts.itemId, opts.replaceFileId);
+  const url = opts.isSecret ? baseUrl + (baseUrl.includes('?') ? '&' : '?') + 'is_secret=true' : baseUrl;
   const body = buildSingleShotFormData(opts.file, opts.filename, {
     description: opts.description,
     reason: opts.reason,
@@ -356,6 +358,8 @@ export async function uploadFileSingleShot(
 export const MULTIPART_STORAGE_KEY = 'myctx.multipart.uploads.v1';
 
 export interface StoredMultipartSession {
+  replaceFileId?: string;
+  isSecret?: boolean;
   upload_id: string;
   item_id: string;
   filename: string;
@@ -400,6 +404,8 @@ function isValidStoredSession(value: unknown): value is StoredMultipartSession {
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
   return (
+    (v.replaceFileId === undefined || typeof v.replaceFileId === 'string') &&
+    (v.isSecret === undefined || typeof v.isSecret === 'boolean') &&
     typeof v.upload_id === 'string' &&
     v.upload_id.length > 0 &&
     typeof v.item_id === 'string' &&
@@ -460,6 +466,8 @@ export function saveStoredMultipartSession(
       s.upload_id !== session.upload_id &&
       !(
         s.item_id === session.item_id &&
+        s.replaceFileId === session.replaceFileId &&
+        !!s.isSecret === !!session.isSecret &&
         s.filename === session.filename &&
         s.size === session.size &&
         s.lastModified === session.lastModified
@@ -483,6 +491,8 @@ export function findStoredMultipartSession(
   itemId: string,
   file: { name: string; size: number; lastModified: number },
   storage: StorageLike | null = defaultStorage(),
+  replaceFileId?: string | null,
+  isSecret = false,
 ): StoredMultipartSession | null {
   const sessions = loadStoredMultipartSessions(storage);
   for (let i = sessions.length - 1; i >= 0; i--) {
@@ -490,6 +500,8 @@ export function findStoredMultipartSession(
     if (!s) continue;
     if (
       s.item_id === itemId &&
+      s.replaceFileId === (replaceFileId ?? undefined) &&
+      !!s.isSecret === isSecret &&
       s.filename === file.name &&
       s.size === file.size &&
       s.lastModified === file.lastModified
