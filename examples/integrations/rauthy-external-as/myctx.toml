@@ -5,7 +5,7 @@
 [server]
 bind_addr = "0.0.0.0:8090"
 public_base_url = "http://localhost:8090"
-# Fictional data only. Public clients can ask for one read at a time.
+# Fictional data only. Each secret field requires approval.
 allow_secrets = true
 
 [auth.provider]

@@ -1,19 +1,31 @@
 # myctx
 
-myctx is a self-hosted MCP server for sharing context across AI agents.
+myctx is a self-hosted MCP server for sharing notes and files across AI assistants.
 
-Save notes and files with one agent. Retrieve them with another, even in a new chat. You choose what to share and which secret fields an agent may read.
+Save a note with one assistant. Update it with another. Choose who can see the note and which secrets an assistant can read.
+
+[Try the demo](#run-the-demo) | [Install](#installation) | [Connect an assistant](docs/agent-setup.md)
 
 ![Me, every Monday. The favorite AI assistant changes, but the same folder of notes, drafts and receipts stays in the middle.](docs/assets/models.svg)
 
 <a name="three-interfaces-one-server"></a>
 <a name="how-it-works"></a>
 
-When you update a shared note, Alex's agent can look up the new directions.
+## Share the directions, keep the lease private
+
+Share the studio directions with Alex. When the entrance changes, update the note once. Alex's assistant gets the new directions on its next lookup.
 
 ![Alex asks where to enter at 7 pm. After you update the shared note, the same question gets a new answer, from the courtyard to the side entrance.](docs/assets/dist/studio-share.gif)
 
 *Two agent sessions with fictional accounts. Replay edited for timing and branding.*
+
+Alex can open files attached to the shared note. Keep the lease on a [separate private record](docs/sharing.md#links-and-visibility). You can link the two without revealing the lease or the link to Alex.
+
+## Let your assistant read one secret
+
+Keep the Wi-Fi password and router PIN in separate fields on a private note. [Approve one read](docs/sharing.md#vault-access-and-attachments) of the password. The PIN still needs its own approval.
+
+For repeat tasks, you can grant ongoing access to a field and revoke it later by assistant or by field.
 
 <a name="installation"></a>
 <a name="documentation"></a>
@@ -44,4 +56,4 @@ Connect my agent and verify my permissions.
 
 ## Quick Docker Compose demo
 
-[Try myctx locally in two chats](examples/integrations/rauthy-external-as/README.md) using public test accounts and fictional data. [Approve a secret read](examples/integrations/rauthy-external-as/README.md#23-approve-one-secret-read-optional) from your agent in the web console.
+Use public test accounts and fictional data. [Start the demo](examples/integrations/rauthy-external-as/README.md), [share the directions](examples/integrations/rauthy-external-as/README.md#share-the-note) or [try a one-time approval](examples/integrations/rauthy-external-as/README.md#23-approve-one-secret-read-optional).

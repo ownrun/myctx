@@ -104,25 +104,32 @@ The answer should be **courtyard entrance**, citing **Studio access**.
 
 ### 2.2 Share the note (optional)
 
-In a separate client profile, sign in as `alex@localhost` with the same demo password. This creates Alex's account in myctx. Return to the original profile. If your agent needs [permission to share](../../../docs/agent-setup.md#if-sign-in-fails), authorize `sharing:write` for that agent.
+In a separate client profile, sign in as `alex@localhost` with the same demo password. Ask the agent to run `orient` to confirm it is Alex, then search myctx for **Studio access**. On a fresh demo, the private note should be missing.
+
+Return to the original profile. Ask an agent with `sharing:write` to share the note, or [share it in the web console](../../../docs/sharing.md#share-one-note) as `demo@localhost`.
 
 > Give alex read-only access to "Studio access" in myctx.
 
-Update the note from the original profile.
+Ask the 7 pm question as Alex. Confirm the answer is **courtyard entrance**. Now update the note from the original profile.
 
 > The courtyard is closed. Update "Studio access" in myctx to use the side entrance after 6 pm.
 
-Ask the 7 pm question as Alex. The answer should now be **side entrance**, citing the same note.
+In a fresh chat as Alex, ask the same question and request a new myctx lookup. The answer should now be **side entrance**, citing the same note.
 
-The [web console](http://localhost:8090/) shows which client made each edit under **History**. The demo blocks the outsider account.
+To test revocation, open **Studio access** as `demo@localhost` in the [web console](http://localhost:8090/). Under **Access > People with access**, click **Remove** beside Alex and confirm. A new myctx search as Alex should no longer find the note. Earlier chat replies still contain the directions.
 
 ### 2.3 Approve one secret read (optional)
 
-In the [web console](http://localhost:8090/), sign in as `demo@localhost`. Create a separate private document called **Home Wi-Fi**. Choose **Add secret**, enter `wifi_password` and `DEMO-maple-42`, then **Save secret**. Keep the value out of the document body.
+In the [web console](http://localhost:8090/), sign in as `demo@localhost`. Create a separate private document called **Home Wi-Fi**. Choose **Add secret**, enter the first row, then **Add field** for the second. Click **Save secret**. Keep both values out of the document body.
+
+| Field name | Fictional value |
+| --- | --- |
+| `wifi_password` | `DEMO-maple-42` |
+| `router_pin` | `DEMO-private` |
 
 The local demo requests `vault:read` at sign-in. This allows file downloads. Secret reads still need approval. If you connected before rebuilding the demo, sign in again and check `orient` for `vault:read`.
 
-Ask your agent to request the field.
+Return to the chat signed in as `demo@localhost`.
 
 > What is the wifi_password in my Home Wi-Fi note?
 
@@ -130,9 +137,20 @@ The agent should show a review link and wait. Open it, check the client and fiel
 
 > Approved. Retry the same request.
 
-The agent should return the fictional password. The same request cannot be used twice. If you chose **Deny**, the agent should stop. If the agent refreshed its token, request a new link.
+The agent should return only `DEMO-maple-42`. The same request cannot be used twice. If the agent refreshed its token, request a new link.
 
-Ask for the same field again and choose **Always allow**. Retry in chat. Start a fresh chat with the same OAuth client and ask for the field again. It should work without another prompt. In **Secret access > Shared secrets**, find `wifi_password`, choose **View access** and click **Revoke**. Ask again to see a new request.
+> Now request router_pin from the same note.
+
+The PIN needs its own approval. Choose **Deny**. The agent should stop without receiving the PIN.
+
+<details>
+<summary>Try repeat access and revoke it</summary>
+
+Ask for `wifi_password` again. If **Always allow** is available, select it and retry in chat. This choice can cover [multiple devices](../../../docs/sharing.md#vault-access-and-attachments). In a fresh chat with the same client and account, ask for a new read. It should work without another prompt.
+
+In [Secret access](http://localhost:8090/?tab=secrets), open **Shared secrets**, find `wifi_password`, choose **View access** and click **Revoke**. Request a fresh read in a new chat. Expect another approval link.
+
+</details>
 
 ## 3. Revoke
 

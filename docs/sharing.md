@@ -43,7 +43,9 @@ PostgreSQL checks both the person's role on the record and the permissions (OAut
 | Upload files | `write` | `vault:read` + `vault:write` (plus `context:read` + `context:write` to archive or restore files via `manage_item`) |
 | Manage shares, circles, move space | `owner` (or circle `owner`) | `context:read` + `sharing:write` (plus `context:write` for `move_space`) |
 
-The web console uses the full permissions of the signed-in person.
+The web console uses the full permissions of the signed-in person. For example, Alex can open a floor plan attached to a shared note. An assistant with only `context:read` can read the directions but cannot open the floor plan.
+
+Ask the assistant to run `orient` and show `effective_scopes`. A client with `vault:read` can download attachments across the records you can read. Denying a secret request leaves that file access in place.
 
 <a name="3-record-roles-and-circle-roles"></a>
 <a name="record-roles-and-circle-roles"></a>
@@ -149,10 +151,10 @@ Typed links (`supersedes`, `part_of`, `evidence_for`) never widen access.
 
 ## 6. What new members can see
 
-Sharing exposes the current record, not earlier private history.
+How far back a reader can see depends on how they got access.
 
 - **Direct share:** history starts at the share; earlier drafts and old vault values stay hidden.
 - **Circle share:** history starts when the record was linked, not when the member joined.
 - **Multiple grants:** the earliest cutoff wins.
 
-Revocation blocks future reads. Anyone who already downloaded a copy can keep it. See [trust boundaries](architecture.md#trust-boundaries).
+Removing a direct share blocks future reads only if the person has no other access. Check [overlapping permissions](#when-permissions-overlap) before relying on revocation. Anyone who already downloaded a copy can keep it. See [trust boundaries](architecture.md#trust-boundaries).
