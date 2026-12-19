@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-rc.2
 
 Agents can save notes and files and share selected records. [Secret reads](docs/sharing.md#vault-access-and-attachments) require approval under **Secrets**. Choose one read or persistent access for that OAuth client across your devices. Upgrading from the earlier preview retires pending requests, timed grants and installation grants. Rollback revokes persistent grants. Remove `server.trusted_secret_clients` and `auth.external_as.trust_agent_id` from preview configurations.
 
