@@ -956,7 +956,8 @@ pub async fn run_console_bff_multi_provider_bcl_and_prune_e2e(env: &E2eEnv) -> R
         .await?;
     assert_eq!(mcp_after_bcl.status(), StatusCode::UNAUTHORIZED);
 
-    // 7. RP-Initiated Logout returns `logout_url` on `POST /api/auth/logout`.
+    // 7. Sign-in after the BCL cutoff with a reused IdP session (auth_time older than the cutoff)
+    //    must work; RP-Initiated Logout then returns `logout_url` on `POST /api/auth/logout`.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let logout_cookie = srv
         .complete_web_login(&WebLoginParams {
@@ -966,7 +967,7 @@ pub async fn run_console_bff_multi_provider_bcl_and_prune_e2e(env: &E2eEnv) -> R
             groups: &["myctx"],
             sid: Some("sid-carol-3"),
             fresh: false,
-            auth_time: Some(Utc::now().timestamp()),
+            auth_time: Some(now),
         })
         .await?;
     let lme: Value = srv
@@ -977,6 +978,10 @@ pub async fn run_console_bff_multi_provider_bcl_and_prune_e2e(env: &E2eEnv) -> R
         .await?
         .json()
         .await?;
+    assert_eq!(
+        lme["authenticated"], true,
+        "a session created after the cutoff must work when the IdP reuses an older auth_time"
+    );
     let lcsrf = lme["csrf_token"].as_str().context("lcsrf")?;
     let logout_resp = srv
         .http

@@ -243,6 +243,47 @@ pub async fn run_flow_13_on_demand_email(
             .starts_with("thread:")
     );
 
+    // 13.3c Importer-format keys belong to the source owner. The key is unused in both spaces,
+    // so the relabel cannot fail on the unique index and the upsert cannot overwrite the thread.
+    let fresh_thread_key = format!(
+        "thread:{}:0123456789abcdef01234567",
+        Uuid::parse_str(&manual_source_id)?.simple()
+    );
+    let bob_note = env
+        .tool_ok(
+            bob_jwt,
+            "save_item",
+            json!({ "title": "Flow 13 Relabel Target", "body": "plain", "reason": "relabel target" }),
+        )
+        .await?;
+    let relabel_err = env
+        .tool_err(
+            bob_jwt,
+            "save_item",
+            json!({
+                "id": bob_note["id"],
+                "expected_version": 1,
+                "external_key": fresh_thread_key,
+                "reason": "non-owner must not set an importer key"
+            }),
+            "INVALID_INPUT",
+        )
+        .await?;
+    assert!(json_str(&relabel_err["error"], "message")?.contains("reserved"));
+    let owner_keyed = env
+        .tool_ok(
+            alice_jwt,
+            "save_item",
+            json!({
+                "title": "Flow 13 Owner Key",
+                "body": "plain",
+                "external_key": fresh_thread_key,
+                "reason": "source owner may set an importer key"
+            }),
+        )
+        .await?;
+    assert_eq!(owner_keyed["outcome"], "created");
+
     // 13.4 Idempotent re-import
     let searched2 = env
         .tool_ok(

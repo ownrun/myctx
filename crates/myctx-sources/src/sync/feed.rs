@@ -133,6 +133,8 @@ pub async fn resolve_email_statuses(
         engine.pools
             .with_user_tx(&tx_ctx, move |tx| {
                 Box::pin(async move {
+                    // Not scoped by space on purpose: only the source owner can set these keys
+                    // (context.trg_items_source_key_guard).
                     let rows = sqlx::query(
                         "SELECT
                            id,

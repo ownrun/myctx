@@ -243,6 +243,26 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: context:write linked item to second circle without sharing:write'; END IF;
 
+  -- A space move changes sharing in either direction, so it needs sharing:write too.
+  v_sqlstate := NULL; v_detail := NULL;
+  BEGIN
+    UPDATE context.items SET space = 'sc_home' WHERE id = v_priv_plain_id;
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
+  END;
+  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'sharing_scope_required' THEN
+    RAISE EXCEPTION 'FAIL: context:write moved item into a circle without sharing:write (%/%)', v_sqlstate, v_detail;
+  END IF;
+  v_sqlstate := NULL; v_detail := NULL;
+  BEGIN
+    UPDATE context.items SET space = 'sc_alice' WHERE id = v_circle_item_id;
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
+  END;
+  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'sharing_scope_required' THEN
+    RAISE EXCEPTION 'FAIL: context:write moved item out of a circle without sharing:write (%/%)', v_sqlstate, v_detail;
+  END IF;
+
   -- UPDATE & DELETE on item_circles blocked without sharing:write!
   UPDATE context.item_circles SET access = 'read' WHERE item_id = v_circle_item_id AND circle = 'sc_home';
   GET DIAGNOSTICS v_rows = ROW_COUNT;
@@ -428,7 +448,7 @@ BEGIN
 
   -- 4c. trg_guard_vault_space_move: vault:read WITHOUT vault:write MUST block moving vaulted item!
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,vault:read', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write,vault:read', true);
 
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
@@ -436,12 +456,22 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '42501' OR v_detail <> 'vault_access_denied' THEN
+  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'vault_access_denied' THEN
     RAISE EXCEPTION 'FAIL: moving vaulted item with vault:read only expected 42501/vault_access_denied, got %/%', v_sqlstate, v_detail;
   END IF;
 
-  -- With vault:read,vault:write + context:read,context:write -> move succeeds!
+  -- Vault scopes alone do not move a record: sharing:write is required as well.
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true);
+  v_sqlstate := NULL; v_detail := NULL;
+  BEGIN
+    UPDATE context.items SET space = 'sc_home' WHERE id = v_priv_secret_id;
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
+  END;
+  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'sharing_scope_required' THEN
+    RAISE EXCEPTION 'FAIL: moved vaulted item without sharing:write (%/%)', v_sqlstate, v_detail;
+  END IF;
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write,vault:read,vault:write', true);
   UPDATE context.items SET space = 'sc_home' WHERE id = v_priv_secret_id;
 
   -- ==========================================================================

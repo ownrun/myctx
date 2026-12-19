@@ -134,7 +134,7 @@ Check `effective_scopes` with `orient`. If your provider supports myctx scopes a
 codex mcp login myctx --scopes context:read,context:write
 ```
 
-Add `,sharing:write` only if you want this agent to manage access. After signing in, run `orient` again to verify what the provider granted.
+Add `,sharing:write` only if you want this agent to manage access or move records between spaces. After signing in, run `orient` again to verify what the provider granted.
 
 </details>
 

@@ -11,11 +11,13 @@ DECLARE
   shared uuid;
   hidden uuid;
   foreign_doc uuid;
+  plain uuid;
   client jsonb := '{"client_id":"app","issuer":"https://example.test","subject":"user"}';
   aid text;
   other text;
   pending jsonb;
   answer jsonb;
+  detail text;
   scopes text[] := ARRAY['context:read','context:write','sharing:write','vault:read','vault:write','sources:read'];
 BEGIN
   SET LOCAL ROLE myctx_vault;
@@ -116,9 +118,34 @@ BEGIN
   PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
   IF (SELECT count(*) FROM context.items) <> 1 OR context.my_item_access(shared) < 1
      OR EXISTS(SELECT FROM vault.files) THEN RAISE EXCEPTION 'dynamic circle selection'; END IF;
+  -- Files are enabled here, so the vault guard passes and only the sharing scope stops the move.
+  BEGIN
+    UPDATE context.items SET space = 'agent_hidden' WHERE id = shared;
+  EXCEPTION WHEN insufficient_privilege THEN
+    GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+  END;
+  IF detail IS DISTINCT FROM 'sharing_scope_required' THEN
+    RAISE EXCEPTION 'limited agent moved a record outside its selection (%)', detail; END IF;
   PERFORM set_config('myctx.agent_id',other,true);
   IF (SELECT count(*) FROM context.items) <> 3 OR (SELECT count(*) FROM vault.files) <> 2
      THEN RAISE EXCEPTION 'sibling registration restricted'; END IF;
+
+  -- With files disabled the vault guard stops only a record with a secret or file.
+  PERFORM set_config('myctx.agent_id','',true);
+  PERFORM set_config('myctx.scopes','console:full',true);
+  INSERT INTO context.items(space,title) VALUES('limit_owner','Plain') RETURNING id INTO plain;
+  IF NOT vault.set_agent_access(aid,2,true,false,ARRAY[plain],'{}') THEN
+    RAISE EXCEPTION 'plain selection'; END IF;
+  PERFORM set_config('myctx.agent_id',aid,true);
+  PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
+  detail := NULL;
+  BEGIN
+    UPDATE context.items SET space = 'agent_hidden' WHERE id = plain;
+  EXCEPTION WHEN insufficient_privilege THEN
+    GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+  END;
+  IF detail IS DISTINCT FROM 'sharing_scope_required' THEN
+    RAISE EXCEPTION 'limited agent moved a plain record with files disabled (%)', detail; END IF;
 END;
 $$;
 ROLLBACK;

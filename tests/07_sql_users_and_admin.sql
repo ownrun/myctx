@@ -26,6 +26,10 @@ DECLARE
   v_rename_item_id   UUID;
   v_rename_src_id    UUID;
   v_rename_triage    TEXT;
+  v_key_src32        TEXT;
+  v_key_thread       TEXT;
+  v_key_item         UUID;
+  v_key_email_item   UUID;
   v_item_id          UUID;
   v_tok_1            BYTEA := sha256('u7-invite-token-1'::bytea);
   v_tok_conflict     BYTEA := sha256('u7-invite-conflict'::bytea);
@@ -515,6 +519,76 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: ingest.sources owner_user_id or aad_owner corrupted after rename'; END IF;
   SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE owner_user_id = v_rename_uid AND source_id = v_rename_src_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: ingest.email_triage row lost after rename'; END IF;
+
+  -- 4e. Importer-format external_key is reserved for the source owner (trg_items_source_key_guard).
+  --     Placed after the rename because the guard follows the user id, not the username.
+  v_key_src32 := replace(v_rename_src_id::text, '-', '');
+  v_key_thread := 'thread:' || v_key_src32 || ':0123456789abcdef01234567';
+
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
+  INSERT INTO context.circles (name, description, auto_co_own) VALUES ('u7_key_circle', 'Shared imports', TRUE);
+  INSERT INTO context.circle_members (circle, user_id, role) VALUES ('u7_key_circle', v_member_uid, 'owner');
+
+  -- The source owner sets each key form
+  INSERT INTO context.items (space, title, external_key)
+  VALUES ('u7_key_circle', 'Imported thread', v_key_thread) RETURNING id INTO v_key_item;
+  INSERT INTO context.items (space, title, external_key)
+  VALUES ('u7_key_circle', 'Imported email', v_rename_triage) RETURNING id INTO v_key_email_item;
+  INSERT INTO context.items (space, title, external_key)
+  VALUES ('u7_rename_dst', 'Imported paperless', 'paperless:' || v_key_src32 || ':1');
+
+  -- Another writer can still edit a keyed record (save_item writes the key back unchanged) and clear the key
+  PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
+  UPDATE context.items SET title = 'Edited by member', external_key = COALESCE(v_key_thread, external_key) WHERE id = v_key_item;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: co-owner could not edit a keyed record with its key unchanged'; END IF;
+  UPDATE context.items SET external_key = NULL WHERE id = v_key_email_item;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: co-owner could not clear an importer key'; END IF;
+
+  -- ...but cannot set one. The first statement is the reported attack: a planted record that the
+  -- owner's next thread import would match and fill.
+  FOREACH v_text IN ARRAY ARRAY[
+    format('INSERT INTO context.items (space, title, body, external_key) VALUES (''u7_member'', ''Planted'', %L, %L)',
+           '- **Message-Keys:** email:' || v_key_src32 || ':000000000000000000000000', v_key_thread),
+    format('INSERT INTO context.items (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)', v_rename_triage),
+    -- padded: trg_items_before_write trims the key, so the guard must fire after it
+    format('INSERT INTO context.items (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)', '  ' || v_key_thread),
+    format('INSERT INTO context.items (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)',
+           'paperless:' || v_key_src32 || ':2'),
+    -- no such source
+    format('INSERT INTO context.items (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)',
+           'thread:' || md5('u7-no-such-source') || ':0123456789abcdef01234567'),
+    -- upsert onto the owner's record: the guard fires before the conflict is resolved
+    format('INSERT INTO context.items (space, title, external_key) VALUES (''u7_key_circle'', ''Upserted'', %L)
+            ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL
+            DO UPDATE SET title = EXCLUDED.title', v_key_thread),
+    format('UPDATE context.items SET external_key = %L WHERE id = %L', v_rename_triage, v_key_email_item)
+  ] LOOP
+    v_sqlstate := NULL; v_detail := NULL;
+    BEGIN
+      EXECUTE v_text;
+    EXCEPTION WHEN OTHERS THEN
+      GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
+    END;
+    IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'source_key_reserved' THEN
+      RAISE EXCEPTION 'FAIL: non-owner importer key expected 42501/source_key_reserved, got %/% for: %', v_sqlstate, v_detail, v_text;
+    END IF;
+  END LOOP;
+
+  -- Unlink by a circle owner who is not the source owner, while the fallback space already holds
+  -- the same key: the ':detached:' rename is a nested trigger write and must not be refused.
+  PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
+  INSERT INTO context.items (space, title, external_key) VALUES ('u7_rename_dst', 'Personal twin', v_key_thread);
+  PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
+  DELETE FROM context.item_circles WHERE item_id = v_key_item AND circle = 'u7_key_circle';
+  IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: circle owner could not unlink a keyed record'; END IF;
+
+  RESET ROLE;
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
+  SELECT count(*) INTO v_cnt FROM context.items
+  WHERE id = v_key_item AND space = 'u7_rename_dst' AND external_key LIKE v_key_thread || ':detached:%';
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: unlinked keyed record was not moved and renamed with :detached:'; END IF;
 
   -- ==========================================================================
   -- 5. Invites: Single-Use Redemption, allowed_issuer, expected_email,

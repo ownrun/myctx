@@ -118,6 +118,18 @@ fn sign_jwt(
     Ok(encode(&hdr, claims, enc)?)
 }
 
+fn lc_session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|c| {
+            c.strip_prefix("lc_session=")
+                .and_then(|r| r.split(';').next())
+        })
+        .map(str::to_string)
+}
+
 #[test]
 fn pkce_s256_and_identity_id_roundtrip() {
     let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -1300,6 +1312,177 @@ fresh_auth_ttl_secs = 300
         .await?;
     assert_eq!(fresh_fail.status(), StatusCode::FORBIDDEN);
 
+    // 2b. ID-token claim checks at /oauth/callback. Each row changes one thing in a token the
+    // control rows prove valid. A rejected row mints no session and spends the transaction.
+    let (other_enc, _) = ed25519_test_key(78)?;
+    let id_token_cases = [
+        (
+            "control: valid token",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({}),
+            true,
+        ),
+        (
+            "control: multiple aud with matching azp",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "aud": ["lc-p1", "lc-p2"], "azp": "lc-p1" }),
+            true,
+        ),
+        (
+            "wrong nonce",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "nonce": "not-this-transaction" }),
+            false,
+        ),
+        (
+            "missing nonce",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "nonce": null }),
+            false,
+        ),
+        (
+            "wrong aud",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "aud": "lc-p2" }),
+            false,
+        ),
+        (
+            "multiple aud without azp",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "aud": ["lc-p1", "lc-p2"] }),
+            false,
+        ),
+        (
+            "multiple aud with wrong azp",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "aud": ["lc-p1", "lc-p2"], "azp": "lc-p2" }),
+            false,
+        ),
+        (
+            "single aud with wrong azp",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "azp": "lc-p2" }),
+            false,
+        ),
+        (
+            "wrong iss",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "iss": issuer2 }),
+            false,
+        ),
+        (
+            "expired",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "exp": now - 120 }),
+            false,
+        ),
+        (
+            "not yet valid",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "nbf": now + 300 }),
+            false,
+        ),
+        (
+            "unknown kid",
+            "web-ed-missing",
+            &ed_enc,
+            serde_json::json!({}),
+            false,
+        ),
+        (
+            "known kid, wrong key",
+            "web-ed-1",
+            &other_enc,
+            serde_json::json!({}),
+            false,
+        ),
+    ];
+    for (name, kid, enc, patch, accepted) in id_token_cases {
+        let (url, tx_cookie) = state.begin_web_login("/", false).await?;
+        let tx_pair = tx_cookie.split(';').next().context("tx pair")?.to_string();
+        let q: HashMap<_, _> = url::Url::parse(&url)?.query_pairs().into_owned().collect();
+        let cb_uri = format!(
+            "/oauth/callback?code=neg&state={}",
+            q.get("state").context("state")?
+        );
+        let mut claims = serde_json::json!({
+            "iss": issuer1, "sub": "sub-demo", "aud": "lc-p1",
+            "exp": now + 300, "iat": now, "auth_time": now,
+            "nonce": q.get("nonce").context("nonce")?,
+            "groups": ["myctx"]
+        });
+        let valid = sign_jwt(Algorithm::EdDSA, "web-ed-1", Some("JWT"), &ed_enc, &claims)?;
+        let obj = claims.as_object_mut().context("claims object")?;
+        for (k, v) in patch.as_object().context("patch object")? {
+            if v.is_null() {
+                obj.remove(k);
+            } else {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        *next_id_token.lock().await = sign_jwt(Algorithm::EdDSA, kid, Some("JWT"), enc, &claims)?;
+
+        let before = state.test_store_snapshot().await;
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(cb_uri.as_str())
+                    .header(header::COOKIE, &tx_pair)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let after = state.test_store_snapshot().await;
+        let minted = lc_session_cookie(resp.headers());
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{name}");
+        if accepted {
+            let raw = minted.with_context(|| format!("{name}: expected lc_session"))?;
+            assert!(state.verify_web_session(&raw).await.is_ok(), "{name}");
+            assert_eq!(after.sessions.len(), before.sessions.len() + 1, "{name}");
+            continue;
+        }
+        assert_eq!(
+            resp.headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("/?err=Identity+token+verification+failed."),
+            "{name}"
+        );
+        assert!(minted.is_none(), "{name}: must not set lc_session");
+        assert_eq!(after.sessions.len(), before.sessions.len(), "{name}");
+        assert_eq!(after.users.len(), before.users.len(), "{name}");
+        assert_eq!(
+            after.audit_actions.len(),
+            before.audit_actions.len(),
+            "{name}"
+        );
+
+        // The transaction is spent: the valid token for the same nonce cannot be retried on it.
+        *next_id_token.lock().await = valid;
+        let retry = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(cb_uri.as_str())
+                    .header(header::COOKIE, &tx_pair)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(retry.status(), StatusCode::BAD_REQUEST, "{name}");
+        assert!(lc_session_cookie(retry.headers()).is_none(), "{name}");
+    }
+
     // 3. Eligibility recheck TTL triggers ConsoleSessionError::EligibilityRecheckRequired.
     state
         .mutate_test_store(|s| {
@@ -1400,6 +1583,121 @@ fresh_auth_ttl_secs = 300
         .await?;
     assert_eq!(bcl_ok.status(), StatusCode::OK);
     assert!(state.verify_web_session(&raw_session).await.is_err());
+
+    // 5b. The cutoff is compared with the session's own creation time, not the IdP `auth_time`.
+    let cutoff = Utc::now() - Duration::seconds(5);
+    state
+        .mutate_test_store(|s| {
+            for u in &mut s.users {
+                if u.subject == "sub-demo" {
+                    u.tokens_valid_after = Some(cutoff);
+                }
+            }
+        })
+        .await;
+    let (sso_url, sso_tx) = state.begin_web_login("/", false).await?;
+    let sso_pair = sso_tx.split(';').next().context("sso tx")?.to_string();
+    let s_params: HashMap<_, _> = url::Url::parse(&sso_url)?
+        .query_pairs()
+        .into_owned()
+        .collect();
+    let old_auth_time = cutoff.timestamp() - 60;
+    *next_id_token.lock().await = sign_jwt(
+        Algorithm::EdDSA,
+        "web-ed-1",
+        Some("JWT"),
+        &ed_enc,
+        &serde_json::json!({
+            "iss": issuer1, "sub": "sub-demo", "aud": "lc-p1",
+            "exp": now + 300, "iat": now, "auth_time": old_auth_time, "sid": "sid-reused",
+            "nonce": s_params.get("nonce").context("nonce")?,
+            "groups": ["myctx"]
+        }),
+    )?;
+    let sso_cb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/oauth/callback?code=c5&state={}",
+                    s_params.get("state").context("state")?
+                ))
+                .header(header::COOKIE, &sso_pair)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(sso_cb.status(), StatusCode::SEE_OTHER);
+    let sso_session = lc_session_cookie(sso_cb.headers()).context("sso session")?;
+    // Reused IdP session (auth_time before the cutoff), session created after it: valid.
+    let reused = state.verify_web_session(&sso_session).await.map_err(|e| {
+        anyhow::anyhow!("session created after the cutoff must be valid, got {e:?}")
+    })?;
+    // Fresh-auth still follows the IdP auth_time.
+    assert_eq!(reused.authenticated_at.timestamp(), old_auth_time);
+    assert!(!reused.is_fresh(30));
+    // Created before the cutoff: dead even with no revoked_at and a newer auth_time.
+    state
+        .mutate_test_store(|s| {
+            for (_, rec) in &mut s.sessions {
+                if rec.id == reused.session_id {
+                    rec.created_at = cutoff - Duration::seconds(1);
+                    rec.authenticated_at = Utc::now();
+                }
+            }
+        })
+        .await;
+    assert!(matches!(
+        state.verify_web_session(&sso_session).await,
+        Err(ConsoleSessionError::Unauthorized)
+    ));
+    // A sign-in started before the cutoff is refused at the callback.
+    let (late_url, late_tx) = state.begin_web_login("/", false).await?;
+    let late_pair = late_tx.split(';').next().context("late tx")?.to_string();
+    let late_params: HashMap<_, _> = url::Url::parse(&late_url)?
+        .query_pairs()
+        .into_owned()
+        .collect();
+    state
+        .mutate_test_store(|s| {
+            for u in &mut s.users {
+                if u.subject == "sub-demo" {
+                    u.tokens_valid_after = Some(Utc::now());
+                }
+            }
+        })
+        .await;
+    *next_id_token.lock().await = sign_jwt(
+        Algorithm::EdDSA,
+        "web-ed-1",
+        Some("JWT"),
+        &ed_enc,
+        &serde_json::json!({
+            "iss": issuer1, "sub": "sub-demo", "aud": "lc-p1",
+            "exp": now + 300, "iat": now, "auth_time": Utc::now().timestamp(),
+            "nonce": late_params.get("nonce").context("nonce")?,
+            "groups": ["myctx"]
+        }),
+    )?;
+    let late_cb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/oauth/callback?code=c5b&state={}",
+                    late_params.get("state").context("state")?
+                ))
+                .header(header::COOKIE, &late_pair)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(
+        late_cb
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/?err=Sign-in+was+interrupted+by+a+sign-out.+Please+sign+in+again.")
+    );
+    assert!(lc_session_cookie(late_cb.headers()).is_none());
 
     // Replay of same BCL jti rejected with 400.
     let bcl_replay = app

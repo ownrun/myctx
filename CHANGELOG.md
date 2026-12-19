@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+**Moving a record needs the sharing scope.** `manage_item` with `move_space` now requires `sharing:write`, as the [sharing guide](docs/sharing.md) describes. Before, `context:write` was enough, and an agent limited to selected documents could move a selected record into a circle outside its selection. Agents that move records need a sign-in that includes `sharing:write`. The Console is unaffected.
+
+**Import keys are reserved.** Only the owner of a mail or Paperless source can set an `external_key` in the form that source's imports use: `email:`, `thread:` or `paperless:` followed by the source ID. Before, another user could set such a key on a record, and an on-demand import then wrote the owner's mail thread into that record. Other writers can still edit an imported record by ID.
+
+Apply migrations before starting the new servers. The guard does not remove keys that were set before the upgrade. To list them, run this as the PostgreSQL administrator. Renamed or merged accounts can appear as false matches.
+
+```sql
+SELECT i.id, i.space, i.external_key, a.action, a.changed_by AS key_set_by,
+       u.username AS source_owner, a.changed_at
+FROM context.audit_log a
+JOIN context.items i ON i.id = a.item_id AND i.external_key = a.new_data->>'external_key'
+LEFT JOIN ingest.sources s
+  ON s.id = substring(i.external_key from '^(?:email|thread|paperless):([0-9a-f]{32}):')::uuid
+LEFT JOIN context.users u ON u.id = s.owner_user_id
+WHERE a.table_name = 'context.items'
+  AND i.external_key ~ '^(email|thread|paperless):[0-9a-f]{32}:'
+  AND (a.action = 'INSERT' OR 'external_key' = ANY (a.changed_fields))
+  AND a.changed_by IS DISTINCT FROM u.username
+  AND a.changed_by NOT IN ('postgres', 'context')
+ORDER BY a.changed_at;
+```
+
+**Signing in after a sign-out.** A Console sign-in no longer fails after **Sign out all**, `myctx users revoke-sessions` or an identity provider logout when the provider reuses its own session. A sign-in that was already in progress when the sign-out happened is refused once with a message. [Revoking sessions](docs/operations.md) does not end the session at the identity provider.
+
+**Sign-in cleanup.** Expired sign-in transactions, web sessions and logout tokens are removed every minute instead of hourly.
+
 ## v0.1.0-rc.2
 
 Agents can save notes and files and share selected records. [Secret reads](docs/sharing.md#vault-access-and-attachments) require approval under **Secrets**. Choose one read or persistent access for that OAuth client across your devices. Upgrading from the earlier preview retires pending requests, timed grants and installation grants. Rollback revokes persistent grants. Remove `server.trusted_secret_clients` and `auth.external_as.trust_agent_id` from preview configurations.

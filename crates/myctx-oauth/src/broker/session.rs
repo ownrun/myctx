@@ -347,8 +347,8 @@ impl OAuthState {
     }
 
     /// Verify an opaque Console BFF session cookie (`lc_ws_...`), enforce idle/absolute expiry,
-    /// live user + identity status, `tokens_valid_after`, group eligibility recheck TTL, and
-    /// debounced 5-minute sliding extension.
+    /// live user + identity status, `tokens_valid_after` against the session's `created_at`,
+    /// group eligibility recheck TTL, and debounced 5-minute sliding extension.
     pub async fn verify_web_session(
         &self,
         raw_token: &str,
@@ -388,8 +388,10 @@ impl OAuthState {
             return Err(ConsoleSessionError::Unauthorized);
         };
 
+        // Mint time, not IdP `auth_time`: a reused IdP session keeps its old `auth_time`, which
+        // made every sign-in after a revocation dead on arrival. Fresh-auth still uses `auth_time`.
         if let Some(cutoff) = identity.effective_tokens_valid_after()
-            && session.authenticated_at.timestamp() < cutoff.timestamp()
+            && session.created_at < cutoff
         {
             return Err(ConsoleSessionError::Unauthorized);
         }

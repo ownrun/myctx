@@ -579,7 +579,7 @@ async fn cmd_serve() -> Result<()> {
     ));
     let auth_prune_handle = tokio::spawn(run_auth_prune_loop(
         oauth.clone(),
-        Duration::from_secs(3600),
+        Duration::from_secs(60),
         shutdown_rx.clone(),
     ));
     let sweeper_handle = tokio::spawn(
@@ -711,7 +711,7 @@ async fn run_auth_prune_loop(
                     Err(err) => {
                         tracing::warn!(
                             error = %err,
-                            "hourly expired auth row prune completed with errors"
+                            "expired auth row prune completed with errors"
                         );
                     }
                 }

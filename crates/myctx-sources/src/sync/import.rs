@@ -922,6 +922,8 @@ pub fn parse_common_import_params(
     })
 }
 
+// Not scoped by space on purpose: a record moved to a circle must still be found. Safe because
+// only the source owner can set a source-shaped key (context.trg_items_source_key_guard).
 async fn query_existing_item_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     external_key: &str,

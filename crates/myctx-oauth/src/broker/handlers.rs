@@ -698,6 +698,16 @@ async fn resolve_callback_user(
         .await
     {
         Ok(IdentityLookupStatus::Enabled(identity)) => {
+            // A sign-in started before a revocation must not mint a session after it.
+            if identity
+                .effective_tokens_valid_after()
+                .is_some_and(|cutoff| tx.created_at < cutoff)
+            {
+                return Err(redirect_with_error(
+                    &tx.return_to,
+                    "Sign-in was interrupted by a sign-out. Please sign in again.",
+                ));
+            }
             state
                 .repo
                 .touch_identity_login(&identity.issuer, &identity.subject)

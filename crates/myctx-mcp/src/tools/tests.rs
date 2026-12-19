@@ -257,6 +257,25 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &["context:read", "context:write", "vault:read", "vault:write"],
     )?;
 
+    let err = manage_item(
+        &deps_secrets,
+        &ctx_rw,
+        ManageItemInput {
+            action: ManageItemAction::MoveSpace,
+            id: Some(Uuid::now_v7().to_string()),
+            expected_version: Some(1),
+            file_id: None,
+            ids: None,
+            target_space: Some("family".to_string()),
+            confirm_share_secret: None,
+            reason: "test".to_string(),
+        },
+    )
+    .await
+    .err()
+    .context("manage_item move_space must require sharing:write")?;
+    assert_insufficient_scope(err, &["context:read", "context:write", "sharing:write"])?;
+
     let err = manage_item_links(
         &deps_secrets,
         &ctx_read,

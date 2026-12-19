@@ -258,6 +258,11 @@ impl AppError {
                                 McpErrorCode::OwnerAccessRequired,
                                 "This action requires owner access on the document or circle.",
                             )
+                        } else if detail == "source_key_reserved" {
+                            Self::tool(
+                                McpErrorCode::InvalidInput,
+                                "`external_key` values in the `email:`, `thread:` and `paperless:` source formats are reserved for records imported by the owner of that source. Use a different key, or update the record by `id` without changing `external_key`.",
+                            )
                         } else if detail == "vault_access_denied"
                             || schema == "vault"
                             || table == "files"

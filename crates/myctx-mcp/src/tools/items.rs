@@ -1247,6 +1247,15 @@ pub async fn manage_item(
             .await
         }
         ManageItemAction::MoveSpace => {
+            // Mirrors trg_items_guard_sharing_space_move: a space change is a sharing change.
+            require_scopes(
+                auth,
+                &[
+                    AuthScope::ContextRead,
+                    AuthScope::ContextWrite,
+                    AuthScope::SharingWrite,
+                ],
+            )?;
             reject_if(
                 input.ids.is_some() || input.file_id.is_some(),
                 "`ids` and `file_id` are not valid for `action: \"move_space\"`.",

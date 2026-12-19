@@ -69,7 +69,7 @@ More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../example
 
 - In **Settings > Account > Sessions**, use **Sign out** for one browser. With multiple sessions, select **Sign out all** and confirm **Sign out all browsers** to invalidate issued tokens too. If the option is hidden, use the account-wide command below.
 - AI client: revoke at the Authorization Server; issued tokens last until expiry.
-- Everywhere: `myctx users revoke-sessions bob`.
+- Everywhere: `myctx users revoke-sessions bob`. Like **Sign out all**, this does not end the session at the identity provider: a browser still signed in there can sign in to the Console again without a password. To keep an account out, suspend it or end its provider session.
 - Suspend: `myctx users disable bob` (undo: `myctx users enable bob`), plus removal from IdP `allowed_groups`.
 
 <a name="enable-imap-or-paperless-ngx"></a>

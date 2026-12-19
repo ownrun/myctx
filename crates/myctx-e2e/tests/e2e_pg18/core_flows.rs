@@ -841,6 +841,20 @@ async fn run_flow_3_mcp_tools_and_rls(
     );
     env.tool_err(alice_jwt, "search_files", json!({}), "INSUFFICIENT_SCOPE")
         .await?;
+    env.tool_err(
+        alice_jwt,
+        "manage_item",
+        json!({
+            "action": "move_space",
+            "id": item_id,
+            "expected_version": 3,
+            "target_space": "family",
+            "confirm_share_secret": true,
+            "reason": "limited agent cannot change sharing"
+        }),
+        "INSUFFICIENT_SCOPE",
+    )
+    .await?;
     alice
         .put_status(
             &access_path,
