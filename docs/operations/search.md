@@ -112,7 +112,7 @@ After [configuring the overlay and provider](../setup.md#compose-with-semantic-s
 docker compose stop myctx
 docker compose up -d --wait postgres
 docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1 < enable-vector.sql
-docker compose run --rm admin migrate
+docker compose run --rm admin db migrate
 docker compose up -d --wait --force-recreate myctx
 ```
 

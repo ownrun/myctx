@@ -1388,7 +1388,7 @@ impl DbPools {
             .with_context(|| format!("boot self-check failed inspecting role {role_name:?}"))?
             .with_context(|| {
                 format!(
-                    "boot self-check failed: static role {role_name:?} does not exist (run: myctx roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1)"
+                    "boot self-check failed: static role {role_name:?} does not exist (run: myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1)"
                 )
             })?;
 
@@ -2009,7 +2009,7 @@ impl DbPools {
         )
         .fetch_one(&self.main)
         .await
-        .context("ingest self-check failed checking USAGE on schema ingest (run `myctx migrate` and `myctx roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1`)")?;
+        .context("ingest self-check failed checking USAGE on schema ingest (run `myctx db migrate` and `myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1`)")?;
         if !has_ingest {
             bail!("ingest self-check failed: myctx_mcp lacks USAGE on schema ingest");
         }

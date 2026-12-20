@@ -61,9 +61,9 @@ psql_owner() {
 }
 
 # Verify CLI revert guardrails against the main database.
-"$MYCTX_BIN" revert --dry-run
-if "$MYCTX_BIN" revert --steps 1 >/dev/null 2>&1; then
-  echo "FAIL: myctx revert without --yes must fail closed" >&2
+"$MYCTX_BIN" db revert --dry-run
+if "$MYCTX_BIN" db revert --steps 1 >/dev/null 2>&1; then
+  echo "FAIL: myctx db revert without --yes must fail closed" >&2
   exit 1
 fi
 
@@ -82,18 +82,18 @@ for stem in "${STEMS[@]}"; do
   fi
 done
 
-# On the main database, automatically test myctx revert -> migrate -> check
+# On the main database, automatically test myctx db revert -> migrate -> check
 #    for any migrations above the latest irreversible barrier.
 if [[ -n "$LAST_BARRIER_VER" && "$LATEST_VER" > "$LAST_BARRIER_VER" ]]; then
   echo "=== Testing CLI up -> down -> up on ${PGDATABASE} for migrations > ${LAST_BARRIER_VER} ==="
-  "$MYCTX_BIN" revert --to "$LAST_BARRIER_VER" --yes
-  "$MYCTX_BIN" migrate
-  "$MYCTX_BIN" check
+  "$MYCTX_BIN" db revert --to "$LAST_BARRIER_VER" --yes
+  "$MYCTX_BIN" db migrate
+  "$MYCTX_BIN" db check
 elif [[ -z "$LAST_BARRIER_VER" ]]; then
   echo "=== Testing CLI up -> down -> up on ${PGDATABASE} (no irreversible barriers) ==="
-  "$MYCTX_BIN" revert --to 0 --yes
-  "$MYCTX_BIN" migrate
-  "$MYCTX_BIN" check
+  "$MYCTX_BIN" db revert --to 0 --yes
+  "$MYCTX_BIN" db migrate
+  "$MYCTX_BIN" db check
 fi
 
 # On a fresh scratch database, partition migrations into contiguous reversible

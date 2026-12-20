@@ -7,7 +7,7 @@ test "$(docker image inspect --format '{{.Architecture}}' "$image")" = "$arch"
 test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
 test "$(docker image inspect --format '{{index .Config.Labels "io.modelcontextprotocol.server.name"}}' "$image")" = "$(jq -er .name server.json)"
 docker run --pull=never --rm "$image" --help >/dev/null
-docker run --pull=never --rm "$image" roles-sql | diff -u server/myctx/sql/roles.sql -
+docker run --pull=never --rm "$image" db roles-sql | diff -u server/myctx/sql/roles.sql -
 
 # The standalone download is the executable from the tested archive.
 case "$arch:$(uname -m)" in
@@ -19,7 +19,7 @@ container=$(docker create "$image")
 trap 'docker rm "$container" >/dev/null' EXIT
 docker cp "$container:/usr/local/bin/myctx" "$binary"
 "$binary" --help >/dev/null
-"$binary" roles-sql | diff -u server/myctx/sql/roles.sql -
+"$binary" db roles-sql | diff -u server/myctx/sql/roles.sql -
 highest=$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
 echo "Highest required glibc version is $highest"
 test "$(printf '%s\n' "$highest" GLIBC_2.36 | sort -V | tail -1)" = GLIBC_2.36
