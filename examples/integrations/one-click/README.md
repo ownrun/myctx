@@ -1,12 +1,16 @@
 # Deploy myctx without a checkout
 
-Start with empty volumes. Choose a **dedicated VM** for bundled sign-in and automatic HTTPS, or use an **existing OIDC provider** on a VM or managed platform. Use a published image that includes `myctx db bootstrap` and inline configuration support. Marketplace publication is separate.
-
-Follow [host and DNS preparation](../../../docs/setup.md#prepare-the-host-and-dns) up to the Git step. For existing sign-in, complete [OIDC registration](../../../docs/setup.md#register-the-oidc-client) with a public client and the group and scopes in the linked configuration. For bundled sign-in, point a second name at the same host. Replace the example names and email throughout.
+Start with empty volumes. Choose a **dedicated VM** for bundled sign-in and automatic HTTPS, or use an **existing OIDC provider** on a VM or managed platform. These stacks run a dedicated PostgreSQL container. For pgvector, follow [manual setup](../../../docs/setup.md#embeddings-and-semantic-search).
 
 <!-- contents -->
-**Contents** &nbsp; [1. Linux VM](#1-linux-vm) | [2. Hetzner Cloud](#2-hetzner-cloud) | [3. Portainer and Dockge](#3-portainer-and-dockge) | [4. Dokploy and Coolify](#4-dokploy-and-coolify) | [5. Railway](#5-railway) | [6. First access and recovery](#6-first-access-and-recovery) | [7. Snapshot builders and template maintenance](#7-snapshot-builders-and-template-maintenance)
+**Contents** &nbsp; [1. Linux VM](#1-linux-vm) | [2. Cloud-init](#2-cloud-init) | [3. Portainer and Dockge](#3-portainer-and-dockge) | [4. Dokploy and Coolify](#4-dokploy-and-coolify) | [5. Railway](#5-railway) | [6. First access and recovery](#6-first-access-and-recovery) | [7. Snapshot builders and template maintenance](#7-snapshot-builders-and-template-maintenance)
 <!-- /contents -->
+
+<a name="image-compatibility"></a>
+
+**Check the image before provisioning.** Run `docker run --rm --pull always ghcr.io/ownrun/myctx:latest serve --help` locally. Look for `MYCTX_CONFIG_TOML`. If missing, use [manual installation](../../../docs/setup.md) until a compatible release is available. The installer checks this before starting the stack. For a platform import, check the image yourself.
+
+Follow [host and DNS preparation](../../../docs/setup.md#prepare-the-host-and-dns) up to the Git step. For existing sign-in, complete [OIDC registration](../../../docs/setup.md#register-the-oidc-client) with a public client and the group and scopes in the linked configuration. For bundled sign-in, point a second name at the same host. Replace the example names and email throughout.
 
 ## 1. Linux VM
 
@@ -31,9 +35,13 @@ python3 install.py ctx.example.com --issuer https://id.example.com --client myct
 
 The installer writes a private `myctx/` directory and starts Compose. Use `--prepare-only` to review files or set `MYCTX_IMAGE` in the generated `.env` to a reviewed release tag or digest before starting. By default both the bootstrap job and server use `ghcr.io/ownrun/myctx:latest`.
 
-## 2. Hetzner Cloud
+## 2. Cloud-init
 
-Download [cloud-init.yaml](hetzner/cloud-init.yaml) and edit the arguments on the last line. For existing sign-in substitute `--issuer, https://id.example.com, --client, myctx-console` for the login and email arguments. User data is visible to the provider. Keep credentials out of it. Use the cloud console's cloud-init field or run this with an authenticated hcloud CLI and a registered SSH key. Creating a server incurs charges.
+Download [cloud-init.yaml](cloud-init.yaml) and edit the final command. For existing sign-in replace the login and email arguments with `--issuer https://id.example.com --client myctx-console`. To pin the installer and templates together, set `ref` to a reviewed commit. User data is visible to the provider. Keep credentials out of it.
+
+Supply the file as user data when creating an Ubuntu 24.04 VM on [Hetzner Cloud](https://docs.hetzner.com/cloud/servers/getting-started/creating-a-server/), [DigitalOcean](https://docs.digitalocean.com/products/droplets/how-to/provide-user-data/) or [Vultr](https://docs.vultr.com/how-to-deploy-a-vultr-server-with-cloudinit-userdata/). No custom image is needed. Creating a server incurs charges.
+
+For example, with an authenticated Hetzner CLI and a registered SSH key, choose an available server type and location and run
 
 ```sh
 hcloud server create --name myctx --image ubuntu-24.04 --type cx33 --location fsn1 --ssh-key my-key --user-data-from-file cloud-init.yaml
@@ -55,14 +63,14 @@ Route the host's loopback port from the [proxy](../../../docs/setup.md#enable-ht
 
 ## 4. Dokploy and Coolify
 
-These templates rely on platform routing and an existing provider. Route only the `myctx` service. Apply the [proxy requirements](../../../docs/setup.md#enable-https), including blocking public readiness. Configure the final HTTPS domain before starting. The bootstrap job should exit successfully. Exclude it from ongoing platform health monitoring.
+These are manual imports for an existing sign-in provider. Route only the `myctx` service. Apply the [proxy requirements](../../../docs/setup.md#enable-https), including blocking public readiness. Configure the final HTTPS domain before starting. The bootstrap job should exit successfully. Exclude it from ongoing platform health monitoring.
 
-- **Dokploy**. Copy [blueprints/myctx](dokploy/blueprints/myctx/) into a [Dokploy template catalog](https://github.com/Dokploy/templates#how-to-add-a-new-template) and import the generated template. Enable HTTPS on the domain and keep `PUBLIC_URL` in sync. Fill in the blank issuer and client fields. The blueprint generates independent database passwords. For direct Compose import use the same inputs as Portainer.
+- **Dokploy**. Paste [docker-compose.yml](dokploy/blueprints/myctx/docker-compose.yml) into a Compose project and set the [stack variables](#3-portainer-and-dockge). Enable HTTPS on the domain and keep `PUBLIC_URL` in sync. If you maintain a [template catalog](https://github.com/Dokploy/templates/blob/main/CONTRIBUTING.md), import [blueprints/myctx](dokploy/blueprints/myctx/) to generate independent database passwords and fill in the blank issuer and client fields.
 - **Coolify**. Paste [myctx.yaml](coolify/myctx.yaml) into a Docker Compose Empty service, or copy it and [the icon](coolify/svgs/myctx.svg) into the corresponding catalog directories. Assign the domain to the app's internal port shown in the template. Set `OIDC_ISSUER` and `OIDC_CLIENT_ID`. Check the [generated variables](https://coolify.io/docs/services/configuration/docker-compose) for an HTTPS origin without the internal port and distinct passwords before deploying.
 
 ## 5. Railway
 
-Use the [Railway definition and draft guide](railway/README.md) to configure a private database, one bootstrap job and the public app. The native template needs a compatible image and a verified Railway share link before the button can start a deployment.
+The [Railway definition and draft guide](railway/README.md) are for maintainers preparing a hosted template. The database and app each need a persistent volume. Only the app gets a public domain. A verified share link is pending.
 
 ## 6. First access and recovery
 
@@ -72,7 +80,7 @@ For bundled sign-in, retrieve the initial password privately from `RAUTHY_ADMIN_
 
 [Verify the public endpoint](../../../docs/setup.md#42-verify-the-public-endpoint) and complete [first sign-in](../../../docs/setup.md#first-sign-in). Add rate limiting at the edge as described in setup. The supplied Caddy overlay handles certificates and readiness filtering.
 
-If startup was interrupted, fix the cause and run `docker compose up -d --wait` from the same directory. For a changed issuer or client, recreate the app with the updated configuration. Preserve the project name and volumes. Never delete volumes to retry. Follow [backup and restore](../../../docs/operations/backup-and-restore.md) and [upgrade](../../../docs/operations.md#upgrade). Include the deployment files, Rauthy data and matching encryption key in a protected backup. Stop Rauthy for a consistent volume copy. For owner commands, use a separate administration job with the owner connection from your secret store.
+If startup was interrupted, fix the cause and run `docker compose up -d --wait` from the same directory. For a changed issuer or client, recreate the app with the updated configuration. Preserve the project name and volumes. Never delete volumes to retry. Follow [backup and restore](../../../docs/operations/backup-and-restore.md) and [upgrade](../../../docs/operations.md#upgrade). For owner commands, use a separate administration job with the owner connection from your secret store.
 
 ## 7. Snapshot builders and template maintenance
 

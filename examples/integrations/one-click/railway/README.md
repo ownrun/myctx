@@ -1,10 +1,10 @@
 # Railway deployment
 
-The native template is in development. A verified Railway share link is still pending.
+The native template is in development. A verified Railway share link is still pending. Before provisioning, check the [volume limit for your plan](https://docs.railway.com/volumes/reference#volume-limits-per-project). This stack needs separate persistent volumes for PostgreSQL and myctx in the same project.
 
 ## 1. How the native template works
 
-Railway supplies the public domain, service discovery and separate persistent volumes for PostgreSQL and myctx. The app reads its public TOML directly from a Railway variable. The only user inputs are the issuer and public console client ID from [OIDC registration](../../../../docs/setup.md#register-the-oidc-client). Once Railway assigns a domain, register its exact callback at your provider.
+Railway supplies the public domain and service discovery. The app reads its public TOML directly from a Railway variable. The only user inputs are the issuer and public console client ID from [OIDC registration](../../../../docs/setup.md#register-the-oidc-client). Once Railway assigns a domain, register its exact callback at your provider.
 
 The services can start in any order on first installation. The private [bootstrap job](../../../../docs/setup.md#database-bootstrap) initializes PostgreSQL and migrates the schema as the owner. It opens the runtime login after the checks pass. The app retries database startup checks for a limited time and never receives the owner or administrator password. The app uses Railway's root UID setting for its [root-owned volume](https://docs.railway.com/volumes). Database access still runs as the restricted runtime role.
 
@@ -64,4 +64,4 @@ railway templates create
 
 In the [template editor](https://railway.com/workspace/templates), remove the rehearsal issuer and client ID and mark both inputs required. Verify each password uses its own generator from the infrastructure definition. Check references, volume paths, app-only HTTP networking, health check and start commands against the source. Never share a draft containing resolved passwords or project-specific values.
 
-Deploy the draft into another empty project and repeat verification before adding its actual share URL to the [Railway button](../../README.md). Remove test projects and their volumes after the rehearsal. Marketplace publication is a separate action.
+Deploy the draft into another empty project and repeat verification before adding a deploy button with its actual share URL to the [installation guides](../../README.md). Remove test projects and their volumes after the rehearsal. Marketplace publication is a separate action.
