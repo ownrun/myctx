@@ -28,6 +28,10 @@ BEGIN
     SELECT id,checksum,1,n,CASE WHEN id=own_file AND n>=7 THEN 'Needle '||n ELSE 'other' END
     FROM vault.files CROSS JOIN generate_series(1,8) n;
   RESET ROLE;
+  -- Simulate cached extraction from an older file revision. The page
+  -- policy must exclude it even when read outside the search function.
+  INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+    VALUES(own_file,'old-checksum',1,1,'Needle stale');
   SET LOCAL track_functions = 'all';
   SET LOCAL ROLE myctx_vault;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
@@ -37,6 +41,7 @@ BEGIN
   SELECT * INTO STRICT found FROM context.search_targets('needle',true,1,NULL);
   IF found.file_id IS DISTINCT FROM own_file OR found.page IS DISTINCT FROM 7
      OR found.excerpt IS DISTINCT FROM 'Needle 7'
+     OR EXISTS (SELECT FROM vault.file_pages WHERE file_id=own_file AND checksum='old-checksum')
      OR EXISTS (SELECT FROM context.search_targets('missing',true,1,NULL))
      OR EXISTS (SELECT FROM context.search_targets('needle',true,1,ARRAY[uuidv7()])) THEN
     RAISE EXCEPTION 'incorrect keyword matches: %',found;

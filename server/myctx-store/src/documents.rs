@@ -339,7 +339,7 @@ pub async fn query_search_documents(
     let include_secrets = cfg.server.allow_secrets;
     let keywords = q.clone();
     let lexical = pools.with_user_tx(ctx, move |tx| {
-        Box::pin(async move { query_lexical(tx, &keywords, include_secrets, plain).await })
+        Box::pin(async move { query_lexical_in_tx(tx, &keywords, include_secrets, plain).await })
     });
     let semantic = crate::embeddings::search(cfg, pools, ctx, q);
     match mode {
@@ -359,14 +359,14 @@ pub async fn query_search_documents(
     }
 }
 
-async fn query_lexical(
+/// Execute the keyword branch in a dedicated caller transaction. Its
+/// set-based read policies stay active until the transaction ends.
+pub async fn query_lexical_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     q: &SearchDocumentsQuery,
     include_secrets: bool,
     plain: bool,
 ) -> Result<Vec<DocumentListRow>, AppError> {
-    // This transaction only runs the keyword query. Use set-based read
-    // policies for its scans without changing point reads on pooled sessions.
     sqlx::query("SET LOCAL myctx.keyword_search = 'on'")
         .execute(&mut **tx)
         .await

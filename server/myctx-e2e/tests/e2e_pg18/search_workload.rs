@@ -1,5 +1,6 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
 use anyhow::Result;
+use myctx::store::documents::{DocumentSortOrder, SearchDocumentsQuery, query_lexical_in_tx};
 use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use serde_json::Value;
 use sqlx::Executor as _;
@@ -11,7 +12,6 @@ const DOCUMENTS: i32 = 2048;
 const MODEL: &str = "compatible/v1/3/workload";
 
 pub async fn run(env: &E2eEnv) -> Result<()> {
-    enroll(env).await?;
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     sqlx::query(
         "INSERT INTO context.documents(space,title,body,tags)
@@ -32,6 +32,11 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     tx.commit().await?;
 
     keyword_search(env).await?;
+    if std::env::var("MYCTX_TEST_PGVECTOR").as_deref() != Ok("1") {
+        eprintln!("Skipping semantic workload without pgvector");
+        return Ok(());
+    }
+    enroll(env).await?;
 
     // Same documents, files and top hits, with eight times as many chunks.
     let short = rank(env, 1, None, None).await?;
@@ -53,37 +58,35 @@ async fn keyword_search(env: &E2eEnv) -> Result<()> {
         .await?;
     let before = checks(&mut tx).await?;
     tx.execute("SET LOCAL ROLE myctx_vault").await?;
-    tx.execute("SET LOCAL myctx.keyword_search = 'on'").await?;
-    let limit = 10_i32;
-    let levels: Vec<i16> = sqlx::query_scalar(concat!(
-        "SELECT my_access_level FROM (",
-        include_str!("../../../myctx-store/src/search_documents.sql"),
-        " ORDER BY i.exact_title DESC, i.title_rank DESC, least(i.ordinality, i.target_rank),
-                   i.target_rank NULLS LAST, i.updated_at DESC, i.id LIMIT $5) results"
-    ))
-    .bind("review")
-    .bind(None::<&str>)
-    .bind(None::<Vec<String>>)
-    .bind(false)
-    .bind(limit)
-    .bind(None::<i32>)
-    .bind(false)
-    .bind(false)
-    .bind(None::<&str>)
-    .bind(None::<&str>)
-    .bind(true)
-    .bind(FILE_EXTRACTOR_VERSION)
-    .bind(true)
-    .fetch_all(&mut *tx)
-    .await?;
+    tx.execute("SET LOCAL myctx.scopes = 'context:read,vault:read'")
+        .await?;
+    let query = SearchDocumentsQuery {
+        query: Some("review".into()),
+        space: None,
+        tags: None,
+        include_archived: false,
+        sql_limit: 10,
+        expiring: None,
+        origin: None,
+        source_prefix: None,
+        sort: DocumentSortOrder::Relevance,
+    };
+    let hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
     tx.execute("RESET ROLE").await?;
     let after = checks(&mut tx).await?;
     tx.rollback().await?;
-    assert_eq!(levels.len(), limit as usize);
-    assert!(levels.iter().all(|level| *level >= 1));
+    assert_eq!(hits.len(), query.sql_limit as usize);
+    for hit in &hits {
+        assert!(hit.my_access_level >= 1);
+        assert_eq!(hit.match_type.as_deref(), Some("title+fts"));
+        assert_eq!(
+            hit.matches.as_ref().map(|m| &m[0]["filename"]),
+            Some(&serde_json::json!("review.txt"))
+        );
+    }
     let grants = after.4 - before.4;
     assert!(
-        grants <= 2 * i64::from(limit),
+        grants <= 2 * i64::from(query.sql_limit),
         "{grants} scalar grant lookups"
     );
     Ok(())
