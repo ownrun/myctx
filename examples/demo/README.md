@@ -33,15 +33,26 @@ bash examples/demo/preview/render.sh > demo.html
 
 ## 2. Compose demo
 
-You need Git and Docker Compose. Start from a fresh checkout, or run just the Compose command from the repository root. Stopping the database erases its records.
+You need Git and Docker Compose. Start from a fresh checkout or use the repository root. Stopping the database erases its records.
 
 ```sh
 git clone https://github.com/ownrun/myctx.git
 cd myctx
+```
+
+On AMD64, run
+
+```sh
 docker compose -f examples/demo/compose.yaml up --build --wait
 ```
 
-The [encoder image](encoder.Dockerfile) bundles MiniLM with [Hugging Face Text Embeddings Inference](https://github.com/huggingface/text-embeddings-inference). The build downloads the model once. Searches run locally on the CPU.
+On ARM64 (including Apple silicon), use the [ARM64 image override](compose.arm64.yaml)
+
+```sh
+docker compose -f examples/demo/compose.yaml -f examples/demo/compose.arm64.yaml up --build --wait
+```
+
+The official [Hugging Face Text Embeddings Inference](https://github.com/huggingface/text-embeddings-inference) image downloads MiniLM on first startup. Docker keeps the model in a named volume for later runs. Searches run locally on the CPU.
 
 Open [http://127.0.0.1:8091](http://127.0.0.1:8091), click **Continue to Dex (demo)**, and pick from the [demo accounts](accounts.html). **Fictional data only:** anyone reaching localhost can pick any account. Compare accounts in private windows.
 
@@ -120,7 +131,7 @@ Run the first command again and reopen **Secrets**. Choose **Review** and **Alwa
 docker compose -f examples/demo/compose.yaml down
 ```
 
-Restart for a fresh database.
+Restart for a fresh database. Add `--volumes` to `down` to also delete the cached model.
 
 <a name="database-only"></a>
 

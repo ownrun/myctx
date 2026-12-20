@@ -1,4 +1,4 @@
-# Disposable local sandbox. Run from this directory with docker compose up --build --wait.
+# Disposable local sandbox. For ARM64, include compose.arm64.yaml as described in README.md.
 name: myctx-demo
 services:
   postgres:
@@ -32,14 +32,21 @@ services:
       - "127.0.0.1:5556:5556"
 
   encoder:
-    build:
-      context: .
-      dockerfile: encoder.Dockerfile
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.10@sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f
+    user: "65532:65532"
+    # Mount at an existing writable directory so the non-root process can fill the cache.
+    volumes:
+      - model-cache:/tmp
+    environment:
+      HUGGINGFACE_HUB_CACHE: /tmp/hub
     command: >-
-      --model-id /model --served-model-name all-MiniLM-L6-v2
-      --hostname 127.0.0.1 --port 8080 --pooling mean --auto-truncate
+      --model-id sentence-transformers/all-MiniLM-L6-v2
+      --revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41
+      --served-model-name all-MiniLM-L6-v2
+      --hostname 127.0.0.1 --port 8080 --auto-truncate
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      start_period: 1m
       interval: 2s
       timeout: 3s
       retries: 30
@@ -77,3 +84,6 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+volumes:
+  model-cache:

@@ -382,11 +382,11 @@ jobs:
           curl -fsS http://127.0.0.1:8090/healthz
       - uses: ./.github/actions/browser
         if: needs.checks.outputs.demo == 'true'
-      - name: Verify the browser demo with its bundled encoder
+      - name: Verify the browser demo with Hugging Face TEI
         if: needs.checks.outputs.demo == 'true'
         working-directory: examples/demo
         run: |
-          docker compose config -q
+          docker compose -f compose.yaml -f compose.arm64.yaml config -q
           trap 'docker compose down -v' EXIT
           docker compose up -d --build --wait --wait-timeout 120 || {
             docker compose logs --tail 60 encoder
