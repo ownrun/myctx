@@ -242,16 +242,18 @@ fn link_relation_imap_folder_source_filename_description_sha256_cover_all_varian
 }
 
 #[test]
-fn imported_titles_clean_before_limiting_and_leave_overrides_strict() {
+fn imported_titles_clean_before_limiting_and_leave_overrides_strict()
+-> Result<(), DocumentTitleError> {
     let full = "界".repeat(DocumentTitle::MAX_CHARS);
     let raw = format!("{}a\n{full}", " ".repeat(DocumentTitle::MAX_CHARS));
     let expected = format!("a{}", "界".repeat(DocumentTitle::MAX_CHARS - 1));
     assert_eq!(
-        DocumentTitle::from_import(&raw).map(DocumentTitle::into_inner),
+        DocumentTitle::from_import(&raw)?.map(DocumentTitle::into_inner),
         Some(expected)
     );
-    assert_eq!(DocumentTitle::from_import(" \t\n "), None);
+    assert_eq!(DocumentTitle::from_import(" \t\n ")?, None);
     assert!(DocumentTitle::try_new(raw).is_err());
+    Ok(())
 }
 
 #[test]
@@ -334,6 +336,15 @@ fn optional_space_defaults_only_for_missing_or_blank_input() -> Result<(), Space
 fn tag_limits_apply_before_normalization() -> Result<(), ValidationError> {
     let tags = [" Work ".into(), "work".into(), " ".into(), "HOME".into()];
     assert_eq!(Tag::normalize_list(&tags, 4)?, ["home", "work"]);
+    assert_eq!(Tag::merge_list(&tags, 2)?, ["home", "work"]);
+    assert!(matches!(
+        Tag::merge_list(&tags, 1),
+        Err(ValidationError::TooManyTags { max_count: 1 })
+    ));
+    assert!(matches!(
+        Tag::merge_list(["home", "bad\ntag"], 1),
+        Err(ValidationError::Tag(TagError::ControlCharacters))
+    ));
     assert_eq!(
         Tag::normalize_list(&tags, 3),
         Err(ValidationError::TooManyTags { max_count: 3 })

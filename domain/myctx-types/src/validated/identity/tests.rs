@@ -103,7 +103,7 @@ fn display_name_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error
 }
 
 #[test]
-fn derive_username_and_sanitize_display_name_handle_edge_cases() {
+fn derive_username_and_sanitize_display_name_handle_edge_cases() -> Result<(), DisplayNameError> {
     assert_eq!(
         Username::derive_candidate(Some("Alice.Smith"), Some("other@example.com"), Some("A")),
         "alice_smith"
@@ -161,22 +161,23 @@ fn derive_username_and_sanitize_display_name_handle_edge_cases() {
     }
 
     assert_eq!(
-        DisplayName::from_claims(Some("  Alice\n\tSmith\x07 "), Some("alice")).as_str(),
+        DisplayName::from_claims(Some("  Alice\n\tSmith\x07 "), Some("alice"))?.as_str(),
         "Alice Smith"
     );
     assert_eq!(
-        DisplayName::from_claims(Some("   "), Some("alice_smith")).as_str(),
+        DisplayName::from_claims(Some("   "), Some("alice_smith"))?.as_str(),
         "alice_smith"
     );
-    assert_eq!(DisplayName::from_claims(None, None).as_str(), "");
+    assert_eq!(DisplayName::from_claims(None, None)?.as_str(), "");
     let long_name = "É".repeat(150);
     assert_eq!(
-        DisplayName::from_claims(Some(&long_name), None)
+        DisplayName::from_claims(Some(&long_name), None)?
             .as_str()
             .chars()
             .count(),
         DisplayName::MAX_CHARS
     );
+    Ok(())
 }
 
 #[test]

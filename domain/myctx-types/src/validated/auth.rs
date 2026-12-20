@@ -279,9 +279,8 @@ impl InviteTtlSeconds {
         Self::try_new(secs_i32)
     }
 
-    pub fn from_hours(hours: InviteTtlHours) -> Self {
-        // InviteTtlHours (1..=168) * 3600 = 3600..=604800 is always inside 60..=604800.
-        Self::try_new(hours.as_secs_i32()).unwrap_or_default()
+    pub fn from_hours(hours: InviteTtlHours) -> Result<Self, InviteTtlSecondsError> {
+        Self::try_new(hours.as_secs_i32())
     }
 }
 

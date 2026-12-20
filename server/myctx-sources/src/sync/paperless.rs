@@ -142,7 +142,7 @@ impl SourceSyncEngine {
             &doc,
             title,
             &tags,
-        );
+        )?;
         let effective_save_pdf = req.save_pdf.unwrap_or(pl_cfg.save_pdf);
 
         let preflight = preflight_import(

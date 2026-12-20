@@ -126,11 +126,12 @@ fn invite_and_bootstrap_ttls_cover_bounds_and_serde() -> Result<(), Box<dyn std:
     assert_eq!(InviteTtlHours::default().into_inner(), 24);
     let h1 = InviteTtlHours::try_new(1)?;
     assert_eq!(h1.as_secs_i32(), 3600);
+    assert_eq!(InviteTtlSeconds::from_hours(h1)?.into_inner(), 3600);
     assert_eq!(h1.to_string(), "1");
     let hmax = InviteTtlHours::try_new(InviteTtlHours::MAX)?;
     assert_eq!(hmax.as_secs_i32(), InviteTtlSeconds::MAX);
     assert_eq!(
-        InviteTtlSeconds::from_hours(hmax).into_inner(),
+        InviteTtlSeconds::from_hours(hmax)?.into_inner(),
         InviteTtlSeconds::MAX
     );
 

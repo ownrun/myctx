@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Email and Paperless imports now report invalid tags and reject merged tag sets that exceed the document limit. Scheduled email sync uses the same limit and retries the affected message after the rules are corrected. Paperless requires a name for every tag on a document before importing it.
+
+Rust callers should handle the `Result` from `DocumentTitle::from_import`, `DisplayName::from_claims`, `InviteTtlSeconds::from_hours` and the email and Paperless document preparation functions. Use `Tag::merge_list` in place of `normalize_tag_list` when combining tags from several sources.
+
 File uploads now reject overlong or multiline audit reasons. Blank reasons still use the upload method's default. Rust callers can use the optional validated reason on `UploadCap` or call `reason_or` to supply a default.
 
 Rust callers of `myctx-console` should use `ConsoleState` in place of `SourcesState`. Pass optional source services through `Option<SourcesHandle>` in both the console and `ServerComponents`.

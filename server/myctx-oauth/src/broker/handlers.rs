@@ -733,7 +733,14 @@ async fn resolve_callback_user(
                 verified.claims.preferred_username.as_deref(),
                 (!verified.truncated_email.is_empty()).then_some(verified.truncated_email.as_str()),
                 verified.claims.name.as_deref(),
-            );
+            )
+            .map_err(|err| {
+                error_html_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid display name",
+                    &err.to_string(),
+                )
+            })?;
             let params = ProvisionOidcUserParams {
                 issuer: canonical_issuer,
                 subject: &verified.claims.sub,

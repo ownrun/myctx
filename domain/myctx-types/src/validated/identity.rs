@@ -380,14 +380,14 @@ impl DisplayName {
 
     /// Sanitize OIDC `name` (falling back to `preferred_username`) into a valid `DisplayName`
     /// (`<= 120` chars, trimmed, control characters stripped).
-    pub fn from_claims(name: Option<&str>, preferred_username: Option<&str>) -> DisplayName {
+    pub fn from_claims(
+        name: Option<&str>,
+        preferred_username: Option<&str>,
+    ) -> Result<Self, DisplayNameError> {
         let cleaned = name
             .and_then(Self::clean_candidate)
             .or_else(|| preferred_username.and_then(Self::clean_candidate));
-        match cleaned {
-            Some(s) => DisplayName::try_new(s).unwrap_or_default(),
-            None => DisplayName::default(),
-        }
+        Self::try_new(cleaned.unwrap_or_default())
     }
 
     pub fn as_str(&self) -> &str {

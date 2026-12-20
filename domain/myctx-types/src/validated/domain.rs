@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use nutype::nutype;
 
 use super::{ValidationError, to_ascii_lowercase_string};
@@ -181,15 +183,25 @@ impl Tag {
         if tags.len() > max_count {
             return Err(ValidationError::TooManyTags { max_count });
         }
-        let mut normalized = Vec::with_capacity(tags.len());
+        Self::merge_list(tags, max_count)
+    }
+
+    /// Merge independent tag sources. Only distinct normalized names count toward the limit.
+    pub fn merge_list(
+        tags: impl IntoIterator<Item = impl AsRef<str>>,
+        max_count: usize,
+    ) -> Result<Vec<String>, ValidationError> {
+        let mut unique = BTreeSet::new();
         for tag in tags {
-            if !tag.trim().is_empty() {
-                normalized.push(Self::try_new(tag)?.into_inner());
+            let raw = tag.as_ref();
+            if !raw.trim().is_empty() {
+                unique.insert(Self::try_new(raw)?.into_inner());
+                if unique.len() > max_count {
+                    return Err(ValidationError::TooManyTags { max_count });
+                }
             }
         }
-        normalized.sort_unstable();
-        normalized.dedup();
-        Ok(normalized)
+        Ok(unique.into_iter().collect())
     }
 
     pub fn as_str(&self) -> &str {
@@ -659,14 +671,17 @@ impl DocumentTitle {
 
     /// Clean a title supplied by an external source. Callers choose a fallback
     /// for empty titles. Explicit user overrides always use strict validation.
-    pub fn from_import(raw: &str) -> Option<Self> {
+    pub fn from_import(raw: &str) -> Result<Option<Self>, DocumentTitleError> {
         let cleaned: String = raw
             .chars()
             .filter(|c| !c.is_control())
             .skip_while(|c| c.is_whitespace())
             .take(Self::MAX_CHARS)
             .collect();
-        Self::try_new(cleaned).ok()
+        if cleaned.is_empty() {
+            return Ok(None);
+        }
+        Self::try_new(cleaned).map(Some)
     }
 
     pub fn as_str(&self) -> &str {

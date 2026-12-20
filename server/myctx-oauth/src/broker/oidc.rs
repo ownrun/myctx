@@ -19,7 +19,8 @@ use myctx_core::db::{IdentityLookupStatus, ProvisionOidcUserParams};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthAuditAction, AuthUser};
 use myctx_core::validated::{
-    AuthScope, DisplayName, EffectiveScopes, InvalidScopeCombination, Username, is_loopback_url,
+    AuthScope, DisplayName, DisplayNameError, EffectiveScopes, InvalidScopeCombination, Username,
+    is_loopback_url,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -464,7 +465,8 @@ pub async fn verify_access_token_detailed(
                 claims.preferred_username.as_deref(),
                 (!truncated_email.is_empty()).then_some(truncated_email.as_str()),
                 claims.name.as_deref(),
-            );
+            )
+            .map_err(|err| AccessTokenVerifyError::InvalidToken(err.into()))?;
             let params = ProvisionOidcUserParams {
                 issuer: issuer_no_slash,
                 subject: sub,
@@ -997,7 +999,7 @@ pub fn derive_jit_username_and_display(
     preferred_username: Option<&str>,
     email: Option<&str>,
     name: Option<&str>,
-) -> (String, String) {
+) -> Result<(String, String), DisplayNameError> {
     let fallback_sub_slug = || {
         let mut hasher = Sha256::new();
         hasher.update(issuer.as_bytes());
@@ -1023,8 +1025,8 @@ pub fn derive_jit_username_and_display(
     let display = DisplayName::from_claims(
         name,
         preferred_username.or(email).or(Some(preferred.as_str())),
-    );
-    (preferred, display.into_inner())
+    )?;
+    Ok((preferred, display.into_inner()))
 }
 
 fn derive_external_as_actor(client_id: &str) -> String {

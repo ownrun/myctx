@@ -1,9 +1,7 @@
-use std::collections::BTreeSet;
-
 use chrono::{DateTime, TimeZone, Utc};
 use mail_parser::{AddressList, MessageParser, PartRole};
 use myctx_types::mime::{enforce_mime_extension, sanitize_filename, sniff_mime};
-use myctx_types::validated::{DocumentTitle, Tag};
+use myctx_types::validated::{DocumentTitle, Tag, ValidationError};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -13,7 +11,7 @@ use super::html::{
     truncate_utf8_bytes,
 };
 use super::thread::collect_normalized_message_ids;
-use crate::store::ImapSourceConfig;
+use crate::store::{ImapSourceConfig, SenderRule};
 
 pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_BODY_CHARS: usize = 80_000;
@@ -286,25 +284,12 @@ fn is_inline_part(part: &mail_parser::MessagePart<'_>) -> bool {
     part.is_inline() || part.content_id().is_some_and(|cid| !cid.trim().is_empty())
 }
 
-pub fn init_email_tags(config: &ImapSourceConfig) -> BTreeSet<String> {
-    let mut tags: BTreeSet<String> = config
-        .default_tags
-        .iter()
-        .map(|t| t.to_lowercase())
-        .collect();
-    tags.insert("email".to_string());
-    tags
-}
-
-pub fn apply_sender_rules(
-    config: &ImapSourceConfig,
-    parsed: &ParsedEmail,
-    tags: &mut BTreeSet<String>,
-    max_tags: usize,
-) -> bool {
+pub fn matching_rules<'a>(
+    config: &'a ImapSourceConfig,
+    parsed: &'a ParsedEmail,
+) -> impl Iterator<Item = &'a SenderRule> {
     let subject_lower = parsed.subject.to_lowercase();
-    let mut any_rule_matched = false;
-    for rule in &config.sender_rules {
+    config.sender_rules.iter().filter(move |rule| {
         let from_pattern = rule.from_contains.to_lowercase();
         let from_ok = if from_pattern.is_empty() {
             true
@@ -319,25 +304,25 @@ pub fn apply_sender_rules(
             Some(s) => subject_lower.contains(&s.to_lowercase()),
             None => true,
         };
-        if from_ok && subj_ok {
-            any_rule_matched = true;
-            for tag in &rule.tags {
-                if tags.len() < max_tags {
-                    tags.insert(tag.to_lowercase());
-                }
-            }
-        }
-    }
-    any_rule_matched
+        from_ok && subj_ok
+    })
 }
 
-pub fn append_extra_tags(extra_tags: &[String], tags: &mut BTreeSet<String>, max_tags: usize) {
-    for tag in extra_tags {
-        let cleaned = tag.trim().to_lowercase();
-        if !cleaned.is_empty() && tags.len() < max_tags {
-            tags.insert(cleaned);
-        }
-    }
+pub fn merge_email_tags<'a>(
+    config: &ImapSourceConfig,
+    rules: impl Iterator<Item = &'a SenderRule>,
+    extra_tags: &[String],
+) -> Result<Vec<String>, ValidationError> {
+    Tag::merge_list(
+        config
+            .default_tags
+            .iter()
+            .chain(rules.flat_map(|rule| &rule.tags))
+            .chain(extra_tags)
+            .map(String::as_str)
+            .chain(["email"]),
+        Tag::MAX_PER_DOCUMENT,
+    )
 }
 
 /// Evaluate sender/subject rules and build the final Markdown document for `context.documents`.
@@ -349,25 +334,24 @@ pub fn prepare_email_document(
     folder: &str,
     config: &ImapSourceConfig,
     parsed: ParsedEmail,
-) -> Option<PreparedEmailDocument> {
-    let mut tags = init_email_tags(config);
-    let any_rule_matched = apply_sender_rules(config, &parsed, &mut tags, 30);
-
-    if config.only_matching_rules && !any_rule_matched {
-        return None;
+) -> Result<Option<PreparedEmailDocument>, ValidationError> {
+    let mut rules = matching_rules(config, &parsed).peekable();
+    if config.only_matching_rules && rules.peek().is_none() {
+        return Ok(None);
     }
+    let tags = merge_email_tags(config, rules, &[])?;
 
     let external_key = compute_external_key(source_id, &parsed);
     let body = format_email_markdown(source_id, source_name, account_username, folder, &parsed);
 
-    Some(PreparedEmailDocument {
+    Ok(Some(PreparedEmailDocument {
         external_key,
         title: parsed.subject,
         body,
-        tags: tags.into_iter().collect(),
+        tags,
         starts_on: parsed.date,
         attachments: parsed.attachments,
-    })
+    }))
 }
 
 /// Build a `PreparedEmailDocument` for explicit on-demand import (always imports regardless of
@@ -383,10 +367,8 @@ pub fn prepare_email_document_for_import(
     parsed: ParsedEmail,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
-) -> PreparedEmailDocument {
-    let mut tags = init_email_tags(config);
-    apply_sender_rules(config, &parsed, &mut tags, Tag::MAX_PER_DOCUMENT);
-    append_extra_tags(extra_tags, &mut tags, Tag::MAX_PER_DOCUMENT);
+) -> Result<PreparedEmailDocument, ValidationError> {
+    let tags = merge_email_tags(config, matching_rules(config, &parsed), extra_tags)?;
 
     let external_key = compute_external_key(source_id, &parsed);
     let body = format_email_markdown(source_id, source_name, account_username, folder, &parsed);
@@ -394,14 +376,14 @@ pub fn prepare_email_document_for_import(
         .map(DocumentTitle::into_inner)
         .unwrap_or(parsed.subject);
 
-    PreparedEmailDocument {
+    Ok(PreparedEmailDocument {
         external_key,
         title,
         body,
-        tags: tags.into_iter().collect(),
+        tags,
         starts_on: parsed.date,
         attachments: parsed.attachments,
-    }
+    })
 }
 
 /// Compute a deterministic `external_key` directly from `(source_id, Message-ID)` so header-only
