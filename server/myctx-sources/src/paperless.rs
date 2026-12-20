@@ -156,7 +156,7 @@ impl PaperlessTransport for LivePaperlessTransport {
             let docs_bytes = fetch_json_bytes(&client, &docs_url, &auth).await?;
             let docs_page: PaperlessPage<RawPaperlessDoc> = serde_json::from_slice(&docs_bytes)
                 .map_err(|_| {
-                    AppError::ServiceUnavailable(
+                    AppError::BadGateway(
                         "Paperless-ngx returned an unexpected documents response.".to_string(),
                     )
                 })?;
@@ -246,7 +246,7 @@ impl PaperlessTransport for LivePaperlessTransport {
             let raw_bytes = fetch_json_bytes(&client, url.as_str(), &auth).await?;
             let page: PaperlessPage<RawPaperlessDoc> =
                 serde_json::from_slice(&raw_bytes).map_err(|_| {
-                    AppError::ServiceUnavailable(
+                    AppError::BadGateway(
                         "Paperless-ngx returned an unexpected documents list response.".to_string(),
                     )
                 })?;
@@ -296,7 +296,7 @@ impl PaperlessTransport for LivePaperlessTransport {
 
             let doc_bytes = doc_bytes_res?;
             let raw: RawPaperlessDoc = serde_json::from_slice(&doc_bytes).map_err(|_| {
-                AppError::ServiceUnavailable(
+                AppError::BadGateway(
                     "Paperless-ngx returned an unexpected document detail response.".to_string(),
                 )
             })?;
@@ -441,16 +441,12 @@ pub async fn resolve_and_validate_paperless_addr(
         tokio::net::lookup_host((host.as_str(), port)),
     )
     .await
-    .map_err(|_| {
-        AppError::ServiceUnavailable(format!("Paperless DNS resolution for {host} timed out."))
-    })?
-    .map_err(|_| {
-        AppError::ServiceUnavailable(format!("Paperless DNS resolution for {host} failed."))
-    })?
+    .map_err(|_| AppError::BadGateway(format!("Paperless DNS resolution for {host} timed out.")))?
+    .map_err(|_| AppError::BadGateway(format!("Paperless DNS resolution for {host} failed.")))?
     .collect();
 
     if addrs.is_empty() {
-        return Err(AppError::ServiceUnavailable(format!(
+        return Err(AppError::BadGateway(format!(
             "Paperless DNS resolution for {host} returned no addresses."
         )));
     }
@@ -462,7 +458,7 @@ pub async fn resolve_and_validate_paperless_addr(
                 resolved_ip = %addr.ip(),
                 "refusing Paperless connection to disallowed private/reserved IP"
             );
-            return Err(AppError::ServiceUnavailable(format!(
+            return Err(AppError::BadGateway(format!(
                 "Paperless connection refused for private/reserved address {host:?} (add to sources.allowed_private_hosts if this is an intentional local Paperless instance)."
             )));
         }
@@ -511,11 +507,11 @@ fn build_auth_header(creds: &PaperlessCredentials) -> Result<HeaderValue, AppErr
 
 fn map_reqwest_error(err: reqwest::Error) -> AppError {
     if err.is_timeout() {
-        AppError::ServiceUnavailable("Paperless-ngx request timed out.".to_string())
+        AppError::BadGateway("Paperless-ngx request timed out.".to_string())
     } else if err.is_connect() {
-        AppError::ServiceUnavailable("Paperless-ngx connection failed.".to_string())
+        AppError::BadGateway("Paperless-ngx connection failed.".to_string())
     } else {
-        AppError::ServiceUnavailable("Paperless-ngx HTTP request failed.".to_string())
+        AppError::BadGateway("Paperless-ngx HTTP request failed.".to_string())
     }
 }
 
@@ -524,7 +520,7 @@ fn check_response_status(status: reqwest::StatusCode) -> Result<(), AppError> {
         return Ok(());
     }
     if status.is_redirection() {
-        return Err(AppError::ServiceUnavailable(
+        return Err(AppError::BadGateway(
             "Paperless-ngx server returned an HTTP redirect; configure the final canonical server URL directly."
                 .to_string(),
         ));
@@ -533,7 +529,7 @@ fn check_response_status(status: reqwest::StatusCode) -> Result<(), AppError> {
         status,
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
     ) {
-        return Err(AppError::ServiceUnavailable(format!(
+        return Err(AppError::BadGateway(format!(
             "Paperless-ngx rejected the API token (HTTP {}).",
             status.as_u16()
         )));
@@ -543,7 +539,7 @@ fn check_response_status(status: reqwest::StatusCode) -> Result<(), AppError> {
             "Paperless-ngx document not found.".to_string(),
         ));
     }
-    Err(AppError::ServiceUnavailable(format!(
+    Err(AppError::BadGateway(format!(
         "Paperless-ngx request failed (HTTP {}).",
         status.as_u16()
     )))
@@ -604,7 +600,7 @@ async fn fetch_named_map(
     let url = format!("{base_url}/api/{resource}/?page_size=100");
     let bytes = fetch_json_bytes(client, &url, auth).await?;
     let page: PaperlessPage<RawNamedObject> = serde_json::from_slice(&bytes).map_err(|_| {
-        AppError::ServiceUnavailable(format!(
+        AppError::BadGateway(format!(
             "Paperless-ngx returned an unexpected {resource} response."
         ))
     })?;
@@ -1132,7 +1128,7 @@ mod tests {
         let redirect_err = transport.get_document(&cfg, &creds, 420, &allow).await;
         assert!(matches!(
             redirect_err,
-            Err(AppError::ServiceUnavailable(ref msg)) if msg.contains("redirect")
+            Err(AppError::BadGateway(ref msg)) if msg.contains("redirect")
         ));
 
         // 6. Wrong token returns clean 401 error without leaking token

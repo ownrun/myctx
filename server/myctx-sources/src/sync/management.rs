@@ -146,7 +146,7 @@ impl SourceSyncEngine {
                     .await
                     .map(ConnectionTest::Imap)
                     .map_err(|err| {
-                        AppError::ServiceUnavailable(format!(
+                        AppError::BadGateway(format!(
                             "IMAP test failed for {:?}: {err}",
                             source.name
                         ))
@@ -187,43 +187,27 @@ impl SourceSyncEngine {
         result
     }
 
-    pub async fn set_email_dismissed(
+    pub async fn set_dismissed(
         &self,
         auth: &AuthUser,
         source_id: Uuid,
-        external_key: &str,
+        target: store::TriageTarget,
         dismiss: bool,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<EmailImportStatus, AppError> {
-        // Check ownership before the store validates the key, including for malformed keys.
-        let pool = self.pools.main_pool();
-        if store::get_user_source(pool, auth.user_id, source_id)
-            .await?
-            .is_none()
-        {
-            return Err(AppError::NotFound("Email source not found.".into()));
-        }
-        if dismiss {
-            store::dismiss_email_with_audit(
-                pool,
-                auth.user_id,
-                auth.db_role.as_str(),
-                source_id,
-                external_key,
-                audit,
-            )
+    ) -> Result<(String, EmailImportStatus), AppError> {
+        let external_key = store::set_triage_with_audit(
+            self.pools.main_pool(),
+            auth.user_id,
+            auth.db_role.as_str(),
+            source_id,
+            target,
+            dismiss,
+            audit,
+        )
+        .await?;
+        let status = self
+            .resolve_single_email_status(auth, &external_key)
             .await?;
-        } else {
-            store::undismiss_email_with_audit(
-                pool,
-                auth.user_id,
-                auth.db_role.as_str(),
-                source_id,
-                external_key,
-                audit,
-            )
-            .await?;
-        }
-        self.resolve_single_email_status(auth, external_key).await
+        Ok((external_key, status))
     }
 }

@@ -384,13 +384,11 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() {
 #[test]
 fn sanitize_feed_source_error_never_leaks_secrets_ips_or_sql() {
     let cases = [
-        AppError::ServiceUnavailable(
+        AppError::BadGateway(
             "IMAP connection failed: tcp connect to 10.0.0.42:993 timed out".into(),
         ),
-        AppError::ServiceUnavailable(
-            "IMAP login failed for alice@gmail.com password=secret-pw".into(),
-        ),
-        AppError::ServiceUnavailable("IMAP TLS handshake failed: invalid cert".into()),
+        AppError::BadGateway("IMAP login failed for alice@gmail.com password=secret-pw".into()),
+        AppError::BadGateway("IMAP TLS handshake failed: invalid cert".into()),
         AppError::Internal(anyhow!(
             "sqlx: relation ingest.sources password leak 192.168.1.5"
         )),

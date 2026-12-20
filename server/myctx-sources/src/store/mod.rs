@@ -18,10 +18,9 @@ pub use crud::{
     update_source_tx_with_options, upsert_imap_cursor,
 };
 pub use triage::{
-    EMAIL_EXTERNAL_KEY_LEN, dismiss_email_with_audit, dismiss_triage_key,
-    dismiss_triage_key_with_audit, format_paperless_external_key, format_paperless_external_uri,
-    list_dismissed_keys, undismiss_email_with_audit, undismiss_triage_key,
-    undismiss_triage_key_with_audit, validate_email_external_key, validate_paperless_doc_id,
+    EMAIL_EXTERNAL_KEY_LEN, TriageTarget, format_paperless_external_key,
+    format_paperless_external_uri, list_dismissed_keys, set_triage_with_audit,
+    undismiss_triage_key, validate_email_external_key, validate_paperless_doc_id,
     validate_paperless_external_key, validate_triage_external_key,
 };
 pub use types::{

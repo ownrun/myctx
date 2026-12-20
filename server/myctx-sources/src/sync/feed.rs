@@ -1619,7 +1619,7 @@ pub fn compute_feed_pagination(
 /// Never exposes credentials, private IP addresses, raw IMAP transcripts, or SQL errors.
 pub fn sanitize_feed_source_error(err: &AppError) -> String {
     match err {
-        AppError::ServiceUnavailable(msg) => {
+        AppError::BadGateway(msg) => {
             let lower = msg.to_ascii_lowercase();
             if lower.contains("timed out") || lower.contains("timeout") {
                 "Connection timed out.".to_string()
@@ -1655,7 +1655,7 @@ pub fn sanitize_feed_source_error(err: &AppError) -> String {
 /// Map per-source Paperless-ngx errors to safe, non-leaky messages for `EmailFeedSourceStatus.error`.
 fn sanitize_paperless_feed_error(err: &AppError) -> String {
     match err {
-        AppError::ServiceUnavailable(msg) => {
+        AppError::BadGateway(msg) => {
             let lower = msg.to_ascii_lowercase();
             if lower.contains("timed out") || lower.contains("timeout") {
                 "Paperless-ngx connection timed out.".to_string()

@@ -685,6 +685,7 @@ pub fn is_definite_business_rejection(err: &AppError) -> bool {
             McpErrorCode::QueryTimeout | McpErrorCode::LockTimeout | McpErrorCode::InternalError
         ),
         AppError::TooManyRequests(_)
+        | AppError::BadGateway(_)
         | AppError::ServiceUnavailable(_)
         | AppError::Database(_)
         | AppError::Io(_)

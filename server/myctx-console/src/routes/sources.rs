@@ -10,18 +10,18 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post, put};
 use chrono::SecondsFormat;
-use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_core::validated::{EffectiveScopes, UserId};
 use myctx_oauth::WebSessionUser;
 use myctx_sources::draft::SourceDraft;
 use myctx_sources::store::{
     AUDIT_ACTOR_UI, ImapTlsMode, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceKind,
-    SourceRecord, SyncMode, delete_source_with_audit, get_user_source, list_user_sources,
-    toggle_source_enabled_with_audit,
+    SourceRecord, SyncMode, TriageTarget, delete_source_with_audit, get_user_source,
+    list_user_sources, toggle_source_enabled_with_audit,
 };
 use myctx_sources::sync::{
-    ConnectionTest, EmailImportStatus, SourceSyncEngine, SyncAuditContext, SyncOutcome,
+    ConnectionTest, EmailImportStatus, PaperlessTriageOutcome, SourceSyncEngine, SyncAuditContext,
+    SyncOutcome,
 };
 use myctx_wire::DeletedResponse;
 use myctx_wire::sources::{
@@ -40,9 +40,7 @@ use self::input::{
 };
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
-use crate::http::{
-    ApiErr, ApiResult, api_error, api_json, app_error_response, parse_json, parse_uuid,
-};
+use crate::http::{ApiErr, ApiResult, api_error, api_json, parse_json, parse_uuid};
 use crate::session::Session;
 
 pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
@@ -453,10 +451,7 @@ async fn post_api_test_source(
     let source_id = parse_uuid(&raw_id, "source")?;
 
     let auth = web_session_auth_user(&session);
-    let outcome = sync
-        .test_source(&auth, source_id, ui_audit(&auth))
-        .await
-        .map_err(email_api_error_response)?;
+    let outcome = sync.test_source(&auth, source_id, ui_audit(&auth)).await?;
     Ok(match outcome {
         ConnectionTest::Imap(folders) => api_json(StatusCode::OK, &ImapTestResponse { folders }),
         ConnectionTest::Paperless(res) => api_json(
@@ -524,8 +519,7 @@ async fn post_api_search_source_emails(
     let auth = web_session_auth_user(&session);
     let outcome = sync
         .search_source_emails(&auth, source_id, &criteria)
-        .await
-        .map_err(email_api_error_response)?;
+        .await?;
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
@@ -544,8 +538,7 @@ async fn post_api_preview_source_email(
     let auth = web_session_auth_user(&session);
     let outcome = sync
         .get_source_email(&auth, source_id, &message, max_body_chars)
-        .await
-        .map_err(email_api_error_response)?;
+        .await?;
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
@@ -566,8 +559,7 @@ async fn post_api_import_source_email(
 
     let outcome = sync
         .import_source_email_with_audit(&auth, req, audit_ctx)
-        .await
-        .map_err(email_api_error_response)?;
+        .await?;
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
@@ -588,8 +580,7 @@ async fn post_api_import_source_email_thread(
 
     let outcome = sync
         .import_source_email_thread_with_audit(&auth, req, audit_ctx)
-        .await
-        .map_err(email_api_error_response)?;
+        .await?;
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
@@ -604,10 +595,7 @@ async fn post_api_sources_feed(
     let req = parse_email_feed_payload(&payload)?;
 
     let auth = web_session_auth_user(&session);
-    let outcome = sync
-        .fetch_sources_feed(&auth, &req)
-        .await
-        .map_err(email_api_error_response)?;
+    let outcome = sync.fetch_sources_feed(&auth, &req).await?;
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
@@ -626,8 +614,7 @@ async fn post_api_preview_paperless(
     let auth = web_session_auth_user(&session);
     let outcome = sync
         .preview_paperless_document(&auth, source_id, doc_id, max_body_chars)
-        .await
-        .map_err(email_api_error_response)?;
+        .await?;
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
@@ -648,8 +635,7 @@ async fn post_api_import_paperless(
 
     let outcome = sync
         .import_paperless_document(&auth, req, audit_ctx)
-        .await
-        .map_err(email_api_error_response)?;
+        .await?;
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
@@ -683,16 +669,24 @@ async fn handle_paperless_triage_mutation(
     let payload = parse_json(payload)?;
 
     let auth = web_session_auth_user(&session);
-    let audit_meta = ui_audit(&auth);
-
-    let outcome = if dismiss {
-        sync.dismiss_paperless_document(&auth, source_id, payload.doc_id, audit_meta)
-            .await?
-    } else {
-        sync.undismiss_paperless_document(&auth, source_id, payload.doc_id, audit_meta)
-            .await?
-    };
-    Ok(api_json(StatusCode::OK, &outcome))
+    let (external_key, import_status) = sync
+        .set_dismissed(
+            &auth,
+            source_id,
+            TriageTarget::Paperless(payload.doc_id),
+            dismiss,
+            ui_audit(&auth),
+        )
+        .await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &PaperlessTriageOutcome {
+            source_id,
+            doc_id: payload.doc_id,
+            external_key,
+            import_status,
+        },
+    ))
 }
 
 async fn post_api_dismiss_source_email(
@@ -725,11 +719,11 @@ async fn handle_email_triage_mutation(
     let payload = parse_json(payload)?;
 
     let auth = web_session_auth_user(&session);
-    let import_status = sync
-        .set_email_dismissed(
+    let (external_key, import_status) = sync
+        .set_dismissed(
             &auth,
             source_id,
-            &payload.external_key,
+            TriageTarget::Email(payload.external_key),
             dismiss,
             ui_audit(&auth),
         )
@@ -738,7 +732,7 @@ async fn handle_email_triage_mutation(
         StatusCode::OK,
         &EmailTriageResponse {
             source_id,
-            external_key: payload.external_key,
+            external_key,
             import_status: email_import_status_wire(import_status),
         },
     ))
@@ -780,18 +774,6 @@ fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
         actor: AUDIT_ACTOR_UI.to_string(),
         scopes: EffectiveScopes::console_full(),
         credential_id: Some(session.session_id.to_string()),
-    }
-}
-
-fn email_api_error_response(err: AppError) -> Response {
-    match err {
-        AppError::ServiceUnavailable(msg)
-            if msg.starts_with("IMAP ") || msg.starts_with("Paperless") =>
-        {
-            tracing::warn!(error = %msg, "upstream connector request failed");
-            api_error(StatusCode::BAD_GATEWAY, msg)
-        }
-        other => app_error_response(other),
     }
 }
 

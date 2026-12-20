@@ -11,14 +11,13 @@ use super::import::{
 };
 use super::types::{
     ImportEmailStatus, ImportLink, ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest,
-    PaperlessPreviewOutcome, PaperlessTriageOutcome, SyncAuditContext,
+    PaperlessPreviewOutcome, SyncAuditContext,
 };
 use crate::crypto::PaperlessCredentials;
 use crate::paperless::prepare_paperless_document_for_import;
 use crate::store::{
-    PaperlessSourceConfig, SourceAuditAction, SourceAuditMeta, SourceKind, SourceRecord,
-    dismiss_triage_key_with_audit, format_paperless_external_key, format_paperless_external_uri,
-    undismiss_triage_key_with_audit, validate_paperless_doc_id,
+    PaperlessSourceConfig, SourceAuditAction, SourceKind, SourceRecord,
+    format_paperless_external_key, format_paperless_external_uri, validate_paperless_doc_id,
 };
 
 impl SourceSyncEngine {
@@ -277,86 +276,6 @@ impl SourceSyncEngine {
                 Ok(outcome)
             }
         }
-    }
-
-    /// Dismiss a Paperless-ngx document in `ingest.email_triage` and return its effective status.
-    pub async fn dismiss_paperless_document(
-        &self,
-        auth: &AuthUser,
-        source_id: Uuid,
-        doc_id: u64,
-        audit_meta: SourceAuditMeta<'_>,
-    ) -> Result<PaperlessTriageOutcome, AppError> {
-        self.mutate_paperless_triage(auth, source_id, doc_id, audit_meta, true)
-            .await
-    }
-
-    /// Remove a dismissed Paperless-ngx document from `ingest.email_triage` and return its effective status.
-    pub async fn undismiss_paperless_document(
-        &self,
-        auth: &AuthUser,
-        source_id: Uuid,
-        doc_id: u64,
-        audit_meta: SourceAuditMeta<'_>,
-    ) -> Result<PaperlessTriageOutcome, AppError> {
-        self.mutate_paperless_triage(auth, source_id, doc_id, audit_meta, false)
-            .await
-    }
-
-    async fn mutate_paperless_triage(
-        &self,
-        auth: &AuthUser,
-        source_id: Uuid,
-        doc_id: u64,
-        audit_meta: SourceAuditMeta<'_>,
-        dismiss: bool,
-    ) -> Result<PaperlessTriageOutcome, AppError> {
-        // Verify source ownership BEFORE validating doc_id so cross-user probes return uniform 404.
-        let _src = self
-            .load_user_source_of_kind(
-                auth,
-                source_id,
-                SourceKind::Paperless,
-                "Paperless source not found.",
-                "Source is not a Paperless-ngx connector.",
-                None,
-            )
-            .await?;
-        validate_paperless_doc_id(doc_id)?;
-        let external_key = format_paperless_external_key(source_id, doc_id);
-
-        if dismiss {
-            dismiss_triage_key_with_audit(
-                self.pools.main_pool(),
-                auth.user_id,
-                auth.db_role.as_str(),
-                source_id,
-                &external_key,
-                audit_meta,
-            )
-            .await?;
-        } else {
-            let _ = undismiss_triage_key_with_audit(
-                self.pools.main_pool(),
-                auth.user_id,
-                auth.db_role.as_str(),
-                source_id,
-                &external_key,
-                audit_meta,
-            )
-            .await?;
-        }
-
-        let import_status = self
-            .resolve_single_email_status(auth, &external_key)
-            .await?;
-
-        Ok(PaperlessTriageOutcome {
-            source_id,
-            doc_id,
-            external_key,
-            import_status,
-        })
     }
 }
 

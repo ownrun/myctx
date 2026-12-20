@@ -244,7 +244,9 @@ pub fn app_error_response(err: AppError) -> Response {
         _ => None,
     };
     let payload = err.mcp_error_payload();
-    if status.is_server_error() {
+    if matches!(err, AppError::BadGateway(_)) {
+        tracing::warn!(error = %err, "upstream connector request failed");
+    } else if status.is_server_error() {
         tracing::error!(error = %err, "console API internal error");
     }
     api_json(
@@ -307,6 +309,63 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
+
+    #[tokio::test]
+    async fn app_error_response_maps_statuses_without_leaking_internals() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+        use axum::body::to_bytes;
+
+        let cases = [
+            (
+                AppError::BadRequest("bad input".into()),
+                StatusCode::BAD_REQUEST,
+                "bad input",
+            ),
+            (
+                AppError::tool(McpErrorCode::NotFound, "Email source not found."),
+                StatusCode::NOT_FOUND,
+                "Email source not found.",
+            ),
+            (
+                AppError::Conflict("Mailbox UIDVALIDITY changed".into()),
+                StatusCode::CONFLICT,
+                "Mailbox UIDVALIDITY changed",
+            ),
+            (
+                AppError::tool(McpErrorCode::SpaceAccessDenied, "Space denied"),
+                StatusCode::FORBIDDEN,
+                "Space denied",
+            ),
+            (
+                AppError::BadGateway("Remote connection timed out".into()),
+                StatusCode::BAD_GATEWAY,
+                "Remote connection timed out",
+            ),
+            (
+                AppError::ServiceUnavailable("IMAP connection failed: timed out".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "IMAP connection failed: timed out",
+            ),
+            (
+                AppError::Io(std::io::Error::other("secret internal stack detail")),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "An internal server error occurred.",
+            ),
+        ];
+
+        for (err, expected_status, expected_msg) in cases {
+            let resp = app_error_response(err);
+            assert_eq!(resp.status(), expected_status);
+            let bytes = to_bytes(resp.into_body(), 4096).await?;
+            let json: serde_json::Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(json["error"]["message"], expected_msg);
+            let msg = json["error"]["message"]
+                .as_str()
+                .context("expected error message string")?;
+            assert!(!msg.contains("secret internal stack detail"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn optional_boolean_flags_accept_existing_spellings_across_routes() {
