@@ -10,7 +10,8 @@ CREATE TABLE mcp.file_links (
     expires_at timestamptz NOT NULL CHECK (expires_at > issued_at),
     activation bytea CHECK (kind='download' AND octet_length(activation)=32 OR activation IS NULL),
     failures smallint NOT NULL DEFAULT 0 CHECK (failures>=0),
-    published boolean NOT NULL DEFAULT false CHECK (NOT published OR (kind='upload' AND attempt IS NULL)),
+    outcome text CHECK (outcome IN ('published','multipart','exhausted')),
+    CHECK (outcome IS NULL OR (kind='upload' AND attempt IS NULL)),
     attempt uuid UNIQUE,
     lease_until timestamptz,
     CHECK ((attempt IS NULL) = (lease_until IS NULL)),
@@ -56,7 +57,8 @@ BEGIN
 
     PERFORM pg_advisory_xact_lock(hashtextextended('myctx:links:capacity',0));
     issued := clock_timestamp();
-    IF (SELECT count(*) FROM mcp.file_links WHERE NOT published AND expires_at>issued)>=capacity THEN
+    IF (SELECT count(*) FROM mcp.file_links WHERE outcome IS NULL
+        AND (expires_at>issued OR lease_until>issued))>=capacity THEN
         IF is_upload THEN RETURN NULL; END IF;
         DELETE FROM mcp.file_links WHERE digest=(
             SELECT digest FROM mcp.file_links WHERE owner_id=uid AND kind IN ('download','secret')
@@ -101,10 +103,10 @@ $$;
 
 CREATE FUNCTION mcp.file_link(token_hash bytea, purpose text)
 RETURNS TABLE(owner_id uuid,target_id uuid,payload jsonb,issued_at timestamptz,expires_at timestamptz,
-              activation bytea,failures smallint,busy boolean,published boolean)
+              activation bytea,failures smallint,busy boolean,outcome text)
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
     SELECT l.owner_id,l.target_id,l.payload,l.issued_at,l.expires_at,l.activation,l.failures,
-        coalesce(l.lease_until>clock_timestamp(),false),l.published
+        coalesce(l.lease_until>clock_timestamp(),false),l.outcome
     FROM mcp.file_links l JOIN context.users u ON u.id=l.owner_id
     WHERE l.digest=token_hash AND l.kind=purpose AND l.expires_at>clock_timestamp()
         AND u.enabled AND (u.tokens_valid_after IS NULL OR l.issued_at>=u.tokens_valid_after)
@@ -116,30 +118,26 @@ RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
     WHERE digest=token_hash AND kind='download' AND expires_at>clock_timestamp() RETURNING true
 $$;
 
+-- Expiry limits admission. An accepted upload has its own progress lease.
 CREATE FUNCTION mcp.claim_upload(token_hash bytea)
 RETURNS uuid LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
     UPDATE mcp.file_links SET attempt=gen_random_uuid(),
-        lease_until=least(expires_at,clock_timestamp()+interval '1 minute')
-    WHERE digest=token_hash AND kind='upload' AND NOT published AND expires_at>clock_timestamp()
+        lease_until=clock_timestamp()+interval '1 minute'
+    WHERE digest=token_hash AND kind='upload' AND outcome IS NULL AND expires_at>clock_timestamp()
         AND (lease_until IS NULL OR lease_until<=clock_timestamp()) RETURNING attempt
 $$;
 
 CREATE FUNCTION mcp.renew_upload(ticket uuid)
 RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-    UPDATE mcp.file_links SET lease_until=least(expires_at,clock_timestamp()+interval '1 minute')
+    UPDATE mcp.file_links SET lease_until=clock_timestamp()+interval '1 minute'
     WHERE attempt=ticket AND lease_until>clock_timestamp() RETURNING true
 $$;
 
 CREATE FUNCTION mcp.release_upload(ticket uuid, charge boolean)
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-BEGIN
-    IF charge THEN
-        DELETE FROM mcp.file_links WHERE attempt=ticket AND lease_until>clock_timestamp() AND failures>=4;
-        IF FOUND THEN RETURN; END IF;
-    END IF;
-    UPDATE mcp.file_links SET failures=failures+charge::integer,attempt=NULL,lease_until=NULL
-        WHERE attempt=ticket AND lease_until>clock_timestamp();
-END;
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+    UPDATE mcp.file_links SET failures=failures+charge::integer, attempt=NULL, lease_until=NULL,
+        outcome=CASE WHEN charge AND failures>=4 THEN 'exhausted' END
+    WHERE attempt=ticket AND lease_until>clock_timestamp()
 $$;
 
 -- Called inside the same RLS transaction as file publication or secret redemption.
@@ -152,7 +150,7 @@ BEGIN
     SELECT tokens_valid_after INTO cutoff FROM context.users WHERE id=uid;
     IF ticket IS NOT NULL AND secret_hash IS NULL THEN
         -- A receipt lasts until link expiry, without counting against capacity.
-        UPDATE mcp.file_links SET published=true, attempt=NULL, lease_until=NULL
+        UPDATE mcp.file_links SET outcome='published', attempt=NULL, lease_until=NULL
             WHERE owner_id=uid AND kind='upload' AND target_id=target AND attempt=ticket
                 AND lease_until>clock_timestamp() AND (cutoff IS NULL OR issued_at>=cutoff);
     ELSIF ticket IS NULL AND secret_hash IS NOT NULL THEN
@@ -168,9 +166,10 @@ $$;
 
 CREATE FUNCTION mcp.spend_multipart_link(token_hash bytea,ticket uuid,session_id uuid)
 RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-    DELETE FROM mcp.file_links l USING mcp.blob_uploads b,context.users u
+    UPDATE mcp.file_links l SET outcome='multipart', attempt=NULL, lease_until=NULL
+    FROM mcp.blob_uploads b,context.users u
     WHERE l.digest=token_hash AND l.attempt=ticket AND l.lease_until>clock_timestamp()
-        AND l.expires_at>clock_timestamp() AND l.kind='upload'
+        AND l.kind='upload'
         AND b.id=session_id AND b.status='initializing' AND b.capability_token_hash=l.digest
         AND b.document_id=l.target_id AND b.user_id=l.owner_id AND u.id=l.owner_id AND u.enabled
         AND (u.tokens_valid_after IS NULL OR l.issued_at>=u.tokens_valid_after) RETURNING true
@@ -212,8 +211,10 @@ CREATE FUNCTION context.lock_embedding_claim(ticket uuid, parent uuid)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
     IF context.embedding_work_document(ticket) IS DISTINCT FROM parent THEN RETURN false; END IF;
+    -- ready_at permits takeover. Only a replacement ticket or an edit
+    -- invalidates the existing worker, even when inference ran slowly.
     PERFORM FROM context.embedding_work w
-        WHERE w.document_id=parent AND w.lease=ticket AND w.ready_at>clock_timestamp()
+        WHERE w.document_id=parent AND w.lease=ticket
             AND w.writer=context._acting_enabled_user_id() FOR UPDATE;
     RETURN FOUND;
 END;
@@ -223,7 +224,8 @@ CREATE FUNCTION mcp.prune_links()
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
     DELETE FROM mcp.file_links WHERE digest IN (SELECT digest FROM mcp.file_links
-        WHERE expires_at<=statement_timestamp() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED);
+        WHERE expires_at<=statement_timestamp() AND (lease_until IS NULL OR lease_until<=statement_timestamp())
+        ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED);
     DELETE FROM mcp.setup_drafts WHERE digest IN (SELECT digest FROM mcp.setup_drafts
         WHERE expires_at<=statement_timestamp() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED);
     DELETE FROM mcp.link_issues WHERE ctid IN (SELECT ctid FROM mcp.link_issues

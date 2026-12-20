@@ -70,12 +70,29 @@ pub async fn get_upload_page(
         );
     };
 
-    if cap.state == UploadState::Consumed {
-        return html_error_page(
-            StatusCode::GONE,
-            "Already uploaded",
-            "This upload link has already been used. Ask your assistant for a new link to attach another file.",
-        );
+    match cap.state {
+        UploadState::Consumed => {
+            return html_error_page(
+                StatusCode::GONE,
+                "Already uploaded",
+                "This upload is complete. Ask your assistant for a new link to attach another file.",
+            );
+        }
+        UploadState::Multipart => {
+            return html_error_page(
+                StatusCode::GONE,
+                "Upload already started",
+                "This link already started a multipart upload. Resume it in the original client or request a new link.",
+            );
+        }
+        UploadState::Exhausted => {
+            return html_error_page(
+                StatusCode::GONE,
+                "Upload retry limit reached",
+                "This link has no retries left. Ask your assistant for a new link.",
+            );
+        }
+        UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
     }
 
     // Check access again before rendering, without including document metadata in the page.

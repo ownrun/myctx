@@ -9,7 +9,7 @@ use myctx_core::types::{
     ApprovedDownload, DownloadCap, DownloadState, MintUploadRequest, UploadCap, UploadState,
     UploadTarget,
 };
-use myctx_core::validated::{AuditReason, EffectiveScopes, ShortDescription, UserId};
+use myctx_core::validated::{AuditReason, AuthScope, EffectiveScopes, ShortDescription, UserId};
 use rand::Rng;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
@@ -33,11 +33,20 @@ struct Identity {
 }
 
 impl Identity {
-    fn new(role: DbRole, actor: String, scopes: EffectiveScopes) -> Self {
+    // Persist only permissions the link can use. In particular, never put
+    // the internal console scope in an externally redeemable link.
+    fn new(role: DbRole, actor: String, scopes: &EffectiveScopes, allowed: &[AuthScope]) -> Self {
+        let granted = allowed
+            .iter()
+            .copied()
+            .filter(|scope| scopes.has(*scope))
+            .map(AuthScope::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
         Self {
             role,
             actor,
-            scopes: scopes.to_strings().join(" "),
+            scopes: granted,
             agent: scopes.agent_id().map(str::to_owned),
         }
     }
@@ -115,13 +124,13 @@ impl<'a> FileLinks<'a> {
         scopes: EffectiveScopes,
         approval: Option<ApprovedDownload>,
     ) -> Result<(String, DateTime<Utc>), AppError> {
-        let kind = if approval.is_some() {
-            "secret"
+        let (kind, allowed): (&str, &[AuthScope]) = if approval.is_some() {
+            ("secret", &[AuthScope::ContextRead, AuthScope::VaultRead])
         } else {
-            "download"
+            ("download", &[AuthScope::VaultRead])
         };
         let payload = Download {
-            identity: Identity::new(role, actor, scopes),
+            identity: Identity::new(role, actor, &scopes, allowed),
             approval: approval.map(|a| (a.grant, a.client.expose_secret().to_owned())),
         };
         self.issue(
@@ -139,7 +148,12 @@ impl<'a> FileLinks<'a> {
         req: MintUploadRequest,
     ) -> Result<(String, DateTime<Utc>), AppError> {
         let payload = Upload {
-            identity: Identity::new(req.db_role, req.actor, req.scopes),
+            identity: Identity::new(
+                req.db_role,
+                req.actor,
+                &req.scopes,
+                &[AuthScope::VaultRead, AuthScope::VaultWrite],
+            ),
             document_title: req.document_title,
             space: req.space,
             description: ShortDescription::try_new(req.description)?,
@@ -248,12 +262,17 @@ impl<'a> FileLinks<'a> {
             target: payload.target,
             issued_at: row.try_get("issued_at")?,
             expires_at: row.try_get("expires_at")?,
-            state: if row.try_get("published")? {
-                UploadState::Consumed
-            } else if row.try_get("busy")? {
-                UploadState::InFlight { failed_attempts }
-            } else {
-                UploadState::Idle { failed_attempts }
+            state: match row.try_get::<Option<&str>, _>("outcome")? {
+                Some("published") => UploadState::Consumed,
+                Some("multipart") => UploadState::Multipart,
+                Some("exhausted") => UploadState::Exhausted,
+                Some(_) => {
+                    return Err(AppError::Internal(anyhow::anyhow!(
+                        "Unknown upload outcome"
+                    )));
+                }
+                None if row.try_get("busy")? => UploadState::InFlight { failed_attempts },
+                None => UploadState::Idle { failed_attempts },
             },
         }))
     }

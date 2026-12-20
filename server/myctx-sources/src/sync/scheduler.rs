@@ -125,7 +125,7 @@ impl SourceSyncEngine {
                 )
                 .await;
                 match res {
-                    Ok(Ok(outcome)) => Some(outcome),
+                    Ok(Ok(outcome)) => outcome,
                     Ok(Err(err)) => {
                         tracing::warn!(
                             source_id = %source.id,
@@ -210,7 +210,8 @@ impl SourceSyncEngine {
         audit: SyncAuditContext<'_>,
     ) -> Result<SyncOutcome> {
         self.sync_source_record_with_shutdown(source, None, audit)
-            .await
+            .await?
+            .ok_or_else(|| anyhow!("Source is disabled or no longer available"))
     }
 
     async fn sync_source_record_with_shutdown(
@@ -218,19 +219,57 @@ impl SourceSyncEngine {
         source: &SourceRecord,
         shutdown: Option<&watch::Receiver<bool>>,
         audit: SyncAuditContext<'_>,
-    ) -> Result<SyncOutcome> {
-        let _in_flight_guard = InFlightGuard::try_acquire(&self.in_flight, source.id)
-            .ok_or_else(|| anyhow!("sync is already in progress for source {:?}", source.name))?;
+    ) -> Result<Option<SyncOutcome>> {
+        let scheduled = audit.actor == SourceAuditActor::Scheduler;
+        let Some(_in_flight_guard) = InFlightGuard::try_acquire(&self.in_flight, source.id) else {
+            if scheduled {
+                return Ok(None);
+            }
+            return Err(anyhow!(
+                "sync is already in progress for source {:?}",
+                source.name
+            ));
+        };
+        let Some(pg_lock) =
+            PgAdvisoryLockGuard::try_acquire(self.pools.main_pool(), source.id).await?
+        else {
+            if scheduled {
+                return Ok(None);
+            }
+            return Err(anyhow!(
+                "sync is already in progress for source {:?} in another process",
+                source.name
+            ));
+        };
+        let result = self.sync_locked(source, shutdown, audit).await;
+        pg_lock.release().await;
+        result
+    }
 
-        let pg_lock = PgAdvisoryLockGuard::try_acquire(self.pools.main_pool(), source.id)
+    async fn sync_locked(
+        &self,
+        listed: &SourceRecord,
+        shutdown: Option<&watch::Receiver<bool>>,
+        audit: SyncAuditContext<'_>,
+    ) -> Result<Option<SyncOutcome>> {
+        // A queued request can wait behind a sync or a configuration edit.
+        // Scheduled work must still be the due revision. An explicit request
+        // can use the latest settings, but never follow an ownership change.
+        let Some(current) = get_enabled_source_for_sync(self.pools.main_pool(), listed.id)
             .await?
-            .ok_or_else(|| {
-                anyhow!(
-                    "sync is already in progress for source {:?} in another process",
-                    source.name
-                )
-            })?;
-
+            .filter(|s| s.owner_user_id == listed.owner_user_id)
+        else {
+            return Ok(None);
+        };
+        if audit.actor == SourceAuditActor::Scheduler && current.updated_at != listed.updated_at {
+            return Ok(None);
+        }
+        if matches!(audit.actor, SourceAuditActor::McpClient(_))
+            && current.config.sync_mode() == crate::store::SyncMode::Manual
+        {
+            return Err(anyhow!("Source is configured for on-demand access"));
+        }
+        let source = &current;
         let owner_user = self
             .pools
             .lookup_user_by_id(source.owner_user_id)
@@ -258,18 +297,11 @@ impl SourceSyncEngine {
             )),
         };
 
-        let out = match res {
+        match res {
             Ok((outcome, completed)) => {
-                if completed
-                    && let Err(err) = record_sync_success(
-                        self.pools.main_pool(),
-                        source,
-                        outcome.imported_documents,
-                    )
-                    .await
-                {
-                    pg_lock.release().await;
-                    return Err(err.into());
+                if completed {
+                    record_sync_success(self.pools.main_pool(), source, outcome.imported_documents)
+                        .await?;
                 }
                 self.record_audit(
                     source.owner_user_id,
@@ -288,7 +320,7 @@ impl SourceSyncEngine {
                 )
                 .await;
                 self.invalidate_feed_cache(source.owner_user_id);
-                Ok(outcome)
+                Ok(Some(outcome))
             }
             // Another sync advanced the mailbox. Do not overwrite its status.
             Err(err) if matches!(err.downcast_ref::<AppError>(), Some(AppError::Conflict(_))) => {
@@ -313,10 +345,7 @@ impl SourceSyncEngine {
                 .await;
                 Err(err)
             }
-        };
-
-        pg_lock.release().await;
-        out
+        }
     }
 
     async fn sync_source_inner(

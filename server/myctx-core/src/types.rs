@@ -233,6 +233,8 @@ pub enum UploadState {
     Idle { failed_attempts: u8 },
     InFlight { failed_attempts: u8 },
     Consumed,
+    Multipart,
+    Exhausted,
 }
 
 /// Whether an upload link attaches a new file or replaces an existing attachment.

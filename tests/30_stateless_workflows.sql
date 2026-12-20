@@ -29,6 +29,7 @@ BEGIN
     UPDATE context.users SET tokens_valid_after=clock_timestamp() WHERE id=a;
     ASSERT NOT EXISTS (SELECT FROM mcp.file_link(other,'download'));
     DELETE FROM mcp.file_links WHERE owner_id=a;
+    UPDATE context.users SET tokens_valid_after=now()-interval '1 hour' WHERE id=a;
 
     SET LOCAL ROLE myctx_mcp;
     ASSERT mcp.issue_file_link(first,a,'upload',target,'{}',600,1) IS NOT NULL;
@@ -49,7 +50,7 @@ BEGIN
     ASSERT context.spend_file_link(target,next_ticket,NULL);
     ASSERT NOT context.spend_file_link(target,next_ticket,NULL);
     RESET ROLE;
-    ASSERT (SELECT published AND failures=0 FROM mcp.file_link(first,'upload'));
+    ASSERT (SELECT outcome='published' AND failures=0 FROM mcp.file_link(first,'upload'));
     ASSERT mcp.claim_upload(first) IS NULL;
 
     -- Exhaust the retry budget. No active link remains after each iteration.
@@ -61,13 +62,30 @@ BEGIN
             ASSERT ticket IS NOT NULL;
             PERFORM mcp.release_upload(ticket,true);
         END LOOP;
-        ASSERT NOT EXISTS (SELECT FROM mcp.file_link(token,'upload'));
+        ASSERT (SELECT outcome='exhausted' AND failures=5 FROM mcp.file_link(token,'upload'));
+        ASSERT mcp.claim_upload(token) IS NULL;
     END LOOP;
     PERFORM mcp.prune_links();
     ASSERT mcp.issue_file_link(other,a,'upload',target,'{}',600,1) IS NULL;
     UPDATE mcp.link_issues SET issued_at=now()-interval '2 minutes' WHERE owner_id=a;
     PERFORM mcp.prune_links();
     ASSERT mcp.issue_file_link(other,a,'upload',target,'{}',600,1) IS NOT NULL;
+
+    -- Only an attempt admitted before expiry may still make progress.
+    ticket := mcp.claim_upload(other);
+    UPDATE mcp.file_links SET issued_at=now()-interval '2 minutes',expires_at=now()-interval '1 minute'
+        WHERE digest=other;
+    ASSERT mcp.renew_upload(ticket);
+    PERFORM mcp.prune_links();
+    ASSERT mcp.issue_file_link(token,b,'upload',target,'{}',600,1) IS NULL;
+    ASSERT context.spend_file_link(target,ticket,NULL);
+    ASSERT mcp.claim_upload(other) IS NULL;
+    ASSERT mcp.issue_file_link(sha256('idle'),b,'upload',target,'{}',600,1) IS NOT NULL;
+    UPDATE mcp.file_links SET issued_at=now()-interval '2 minutes',expires_at=now()-interval '1 minute'
+        WHERE digest=sha256('idle');
+    ASSERT mcp.claim_upload(sha256('idle')) IS NULL;
+    PERFORM mcp.prune_links();
+    ASSERT NOT EXISTS (SELECT FROM mcp.file_links WHERE digest IN (other,sha256('idle')));
 
     ASSERT mcp.issue_setup_draft(first,a,'{}') IS NOT NULL;
     FOR i IN 1..20 LOOP

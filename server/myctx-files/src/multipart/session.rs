@@ -560,30 +560,34 @@ impl FileTransfers {
             Ok(tx)
         }
         .await;
-        let tx = match opening {
-            Ok(tx) => tx,
-            Err(err) => {
-                if let Err(abort_err) = s3_store
-                    .s3_client()
-                    .abort_multipart_upload(&s3_key, &s3_upload_id)
-                    .await
-                {
-                    tracing::warn!(%upload_id,error=%abort_err,"failed aborting unopened multipart upload");
-                }
-                if let Err(db_err) = sqlx::query(
-                    "UPDATE mcp.blob_uploads SET status='aborted', encrypted_dek=NULL, updated_at=now()
-                     WHERE id=$1 AND status='initializing'",
-                )
-                .bind(upload_id)
-                .execute(self.pools.main_pool())
-                .await
-                {
-                    tracing::warn!(%upload_id,error=%db_err,"failed closing unfinished multipart initialization");
-                }
-                return Err(err);
-            }
+        let (result, commit_sent) = match opening {
+            Ok(tx) => (tx.commit().await.map_err(AppError::from_sqlx), true),
+            Err(err) => (Err(err), false),
         };
-        tx.commit().await?;
+        if let Err(error) = result {
+            // COMMIT can fail on the wire after PostgreSQL has opened the
+            // session. Never abort S3 on an unknown commit outcome.
+            match self
+                .reconcile_open(upload_id, &s3_store, &s3_key, &s3_upload_id)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => return Err(error),
+                Err(db_err) => {
+                    // Before COMMIT we know this attempt cannot publish, even
+                    // if the database is still unreachable during cleanup.
+                    if !commit_sent
+                        && let Err(err) = s3_store
+                            .s3_client()
+                            .abort_multipart_upload(&s3_key, &s3_upload_id)
+                            .await
+                    {
+                        tracing::warn!(%upload_id,error=%err,"failed aborting unopened multipart upload");
+                    }
+                    return Err(db_err);
+                }
+            }
+        }
 
         tracing::info!(
             upload_id = %upload_id,
@@ -609,6 +613,54 @@ impl FileTransfers {
             next_part_number: 1,
             expires_at,
         })
+    }
+
+    /// The conditional update waits for any in-doubt transaction on this
+    /// row. A rollback leaves the link reusable immediately. Persist the S3
+    /// handle for the sweeper before attempting cleanup outside PostgreSQL.
+    async fn reconcile_open(
+        &self,
+        upload_id: Uuid,
+        store: &S3BlobStore,
+        key: &str,
+        s3_id: &str,
+    ) -> Result<bool, AppError> {
+        let pool = self.pools.main_pool();
+        let pending = sqlx::query(
+            "UPDATE mcp.blob_uploads
+             SET status='abort_requested',s3_upload_id=$2,capability_token_hash=NULL,updated_at=now()
+             WHERE id=$1 AND status='initializing'",
+        )
+        .bind(upload_id)
+        .bind(s3_id)
+        .execute(pool)
+        .await?
+        .rows_affected() == 1;
+        if !pending {
+            let observed: Option<(String, Option<String>)> =
+                sqlx::query_as("SELECT status,s3_upload_id FROM mcp.blob_uploads WHERE id=$1")
+                    .bind(upload_id)
+                    .fetch_optional(pool)
+                    .await?;
+            if let Some((status, Some(saved))) = observed {
+                // A committed session (or its own cleanup) owns the object.
+                return Ok(status == "open" && saved == s3_id);
+            }
+            // A cancellation or stale initialization cleanup may have already
+            // closed this row before S3 returned its ID.
+        }
+        if let Err(err) = store.s3_client().abort_multipart_upload(key, s3_id).await {
+            tracing::warn!(%upload_id,error=%err,"failed aborting unopened multipart upload");
+        } else if pending {
+            sqlx::query(
+                "UPDATE mcp.blob_uploads SET status='aborted',encrypted_dek=NULL,updated_at=now()
+                 WHERE id=$1 AND status='abort_requested'",
+            )
+            .bind(upload_id)
+            .execute(pool)
+            .await?;
+        }
+        Ok(false)
     }
 
     /// 3. `GET .../multipart/{upload_id}/status`: live authz + current session state and cursor.

@@ -98,7 +98,8 @@ flowchart LR
     M["Multipart upload"] --> MC[["Open upload session"]] --> MS["Resume same session"]
 ```
 
-**Single upload.** If staging fails, retry while the link is valid and
+**Single upload.** Start before the link expires. A transfer making
+progress can finish after expiry. If staging fails, retry while the link is valid and
 attempts remain. After a lost response, the server checks whether the
 file was already published before accepting a retry.
 
@@ -126,8 +127,10 @@ and permissions, publish the file and consume the link in one transaction.
 
 **Multipart upload.** Consume the link when the [durable session](../../server/myctx-files/src/multipart/session.rs)
 opens. After a lost response, look up the session by the link digest.
-If the session is open and the file declaration matches, return its ID.
-Otherwise report a conflict. Never start a second session. Later parts
+Return the open session's ID for a matching file declaration. A changed
+declaration conflicts. If opening rolled back, release the link and queue
+the storage upload for cleanup. Never start a second session for a link
+that already opened one. Later parts
 use the session's existing lease. Verify the recorded part identifiers
 against storage at completion. If a delayed write changed a part, fail the
 completion and reconcile it.
@@ -168,7 +171,9 @@ text and rechecks the file revision before saving pages.
 
 The [indexer](../../server/myctx-store/src/embeddings/index.rs) checks the
 claim and input revision before publishing document, file or field vectors.
-Worker B cannot publish after C takes over, even if the document is unchanged.
+Lease expiry lets C take over. Until then, B can publish a valid result
+even if inference ran long. A takeover invalidates B's ticket even if
+the document is unchanged.
 
 ### 2.4 What changes for email search and sync?
 
@@ -186,7 +191,7 @@ before reusing headers. Reject stale sync updates after a mailbox reset.
 | --- | --- |
 | [IMAP search](../../server/myctx-sources/src/sync/feed.rs) can add thread members from a previous unfiltered request. | Build filtered groups from the same bounded query on cold and warm servers. Remove the sibling cache and its merge step. This may show fewer unrelated messages. |
 | [Feed summaries](../../server/myctx-sources/src/sync/cache.rs) are invalidated only on the replica that sees the change. | Read the current source selection and configuration revisions on each request. Include them and the owner in the cache key. Bypass the cache if a revision is unavailable. Keep import and dismissal checks live. |
-| [Source sync](../../server/myctx-sources/src/sync/scheduler.rs) can outlive its advisory lock connection. | Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
+| [Source sync](../../server/myctx-sources/src/sync/scheduler.rs) can outlive its advisory lock connection. | Reload the source after locking and skip superseded scheduled work. Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
 
 </details>
 

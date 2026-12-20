@@ -424,6 +424,7 @@ pub struct E2eEnv {
     pub base_url: String,
     pub config: Arc<Config>,
     pub pools: DbPools,
+    pub sync_engine: Arc<SourceSyncEngine>,
     embedding_work: Mutex<tokio::sync::watch::Receiver<()>>,
     pub oauth: Arc<OAuthState>,
     pub rauthy: MockRauthy,
@@ -608,7 +609,9 @@ max_initial_messages = 25
             oauth: oauth.clone(),
             files,
             blobs,
-            sources: Some(SourcesHandle { sync: sync_engine }),
+            sources: Some(SourcesHandle {
+                sync: sync_engine.clone(),
+            }),
         })?;
 
         let server_task = tokio::spawn(async move {
@@ -636,6 +639,7 @@ max_initial_messages = 25
             _blob_dir_guard: blob_dir_guard,
             base_url,
             config,
+            sync_engine,
             embedding_work: Mutex::new(pools.subscribe_embedding_work()),
             pools,
             oauth,

@@ -319,6 +319,10 @@ pub async fn run_flow_9_sources_ui_and_sync(
         .await?;
     assert_eq!(test_body["folders"], json!(["INBOX", "School"]));
 
+    let queued =
+        myctx::sources::store::get_enabled_source_for_sync(env.pools.main_pool(), source_id)
+            .await?
+            .context("mailbox before sync")?;
     // Alice triggers Sync Now -> imports school email + PDF attachment into alice's userspace
     let sync_body = alice_web
         .post_json(
@@ -378,6 +382,13 @@ pub async fn run_flow_9_sources_ui_and_sync(
         )
         .await?;
     assert_eq!(json_arr(&bob_search_school, "documents")?.len(), 0);
+
+    // A request queued before the other server completed must re-read
+    // the current mailbox and cursor before it contacts IMAP.
+    let stale_retry = env.sync_engine.sync_source_record(&queued).await?;
+    assert_eq!(stale_retry.imported_documents, 0);
+    assert_eq!(stale_retry.fetched_messages, 0);
+    assert!(env.sync_engine.sync_due_sources().await?.is_empty());
 
     // Re-sync is incremental & idempotent
     let sync_again_body = alice_web
@@ -789,7 +800,10 @@ pub async fn run_flow_9_sources_ui_and_sync(
         let enc_key_id: Option<String> = sqlx::Row::get(row, "enc_key_id");
         let details_text: String = sqlx::Row::get(row, "details_text");
 
-        if actor == "sources-ui" {
+        if actor == myctx::sources::store::AUDIT_ACTOR_CLI {
+            assert_eq!(action, "source.synced");
+            assert!(auth_key_id.is_none() && session_jti.is_none());
+        } else if actor == "sources-ui" {
             assert!(
                 session_jti.as_deref().is_some_and(|s| !s.is_empty()),
                 "expected non-empty session_jti on sources-ui action {action}"

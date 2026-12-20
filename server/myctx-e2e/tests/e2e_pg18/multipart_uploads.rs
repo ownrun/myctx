@@ -2153,6 +2153,45 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(failed_row.get::<String, _>("status"), "aborted");
     assert!(failed_row.get::<bool, _>("dek_cleared"));
 
+    // Fail at COMMIT, after the session update and the link spend have
+    // both succeeded. The rollback must leave no extra MPU or blocked link.
+    let active_before = mock_s3.active_multipart_uploads();
+    sqlx::raw_sql(
+        "CREATE FUNCTION mcp.reject_test_open() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'test open commit rollback'; END;
+        $$;
+        CREATE CONSTRAINT TRIGGER reject_test_open AFTER UPDATE ON mcp.blob_uploads
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+            WHEN (NEW.status='open' AND NEW.filename='rollback-open.pdf')
+            EXECUTE FUNCTION mcp.reject_test_open()",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let failed_open = env
+        .http
+        .post(format!("{cap_8_url}/multipart/init"))
+        .json(&json!({
+            "filename": "rollback-open.pdf",
+            "total_size_bytes": payload_8.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?;
+    sqlx::raw_sql(
+        "DROP TRIGGER reject_test_open ON mcp.blob_uploads; DROP FUNCTION mcp.reject_test_open()",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(failed_open.status().is_server_error());
+    assert_eq!(mock_s3.active_multipart_uploads(), active_before);
+    let cleaned: bool = sqlx::query_scalar(
+        "SELECT status='aborted' AND encrypted_dek IS NULL AND s3_upload_id IS NOT NULL
+        FROM mcp.blob_uploads WHERE filename='rollback-open.pdf'",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(cleaned);
+
     // 8c. Retry init with missing Origin (CLI) succeeds because UploadCap was reverted!
     let retry_init = env
         .http
@@ -2167,6 +2206,17 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(retry_init.status(), StatusCode::CREATED);
     let retry_init_json: Value = retry_init.json().await?;
     let up_8 = Uuid::parse_str(retry_init_json["upload_id"].as_str().context("up_8")?)?;
+    let used = env.http.get(&cap_8_url).send().await?;
+    assert_eq!(used.status(), StatusCode::GONE);
+    assert!(used.text().await?.contains("Upload already started"));
+    let raw_retry = env
+        .http
+        .put(format!("{cap_8_url}/raw"))
+        .header("x-filename", "again.pdf")
+        .body("%PDF-1.4")
+        .send()
+        .await?;
+    assert_eq!(raw_retry.status(), StatusCode::CONFLICT);
 
     assert_eq!(
         env.http

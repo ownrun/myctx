@@ -136,6 +136,14 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
             Err(myctx::error::AppError::Validation(_))
         ));
     }
+    let mut console = request.clone();
+    console.scopes = EffectiveScopes::console_full();
+    let (console_token, _) = caps.mint_upload(console).await?;
+    let stored = caps
+        .get_upload(&console_token)
+        .await?
+        .context("console link")?;
+    assert_eq!(stored.scopes.to_strings(), ["vault:read", "vault:write"]);
     let mut invalid = request.clone();
     invalid.reason = "bad\nreason".into();
     assert!(matches!(
@@ -536,6 +544,61 @@ async fn shared_state(env: &E2eEnv, peer: &Arc<FilesState>) -> anyhow::Result<()
         .bind(doc_id)
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
+    let new_link = || {
+        env.tool_ok(
+            &jwt,
+            "create_upload_link",
+            json!({"document_id":doc_id,"reason":"late upload"}),
+        )
+    };
+    let late = new_link().await?;
+    let late_token = json_str(&late, "upload_url")?
+        .rsplit('/')
+        .next()
+        .context("token")?;
+    let accepted = peer.reserve_upload(late_token).await?;
+    sqlx::query("UPDATE mcp.file_links SET issued_at=now()-interval '2 minutes',expires_at=now()-interval '1 minute'
+        WHERE digest=$1").bind(hash_capability_token(late_token).as_slice()).execute(&env.ephemeral_admin_pool).await?;
+    sqlx::query("SELECT mcp.prune_links()")
+        .execute(env.pools.main_pool())
+        .await?;
+    assert!(issuer.reserve_upload(late_token).await.is_err());
+    let bytes = b"%PDF-1.4\n%slow upload\n%%EOF\n".to_vec();
+    let published = accepted
+        .run(accepted.publish(
+            "late.pdf".into(),
+            None,
+            "application/pdf".into(),
+            false,
+            myctx::files::StagedUpload::Inline {
+                size_bytes: bytes.len() as u64,
+                bytes,
+            },
+            "Slow upload",
+        ))
+        .await?;
+    assert_eq!(published.document_id, doc_id);
+    assert!(issuer.reserve_upload(late_token).await.is_err());
+
+    let retry = new_link().await?;
+    let retry_token = json_str(&retry, "upload_url")?
+        .rsplit('/')
+        .next()
+        .context("token")?;
+    for _ in 0..5 {
+        let reservation = issuer.reserve_upload(retry_token).await?;
+        let err: Result<(), _> = reservation
+            .run(async { Err(myctx::error::AppError::BadRequest("invalid upload".into())) })
+            .await;
+        assert!(err.is_err());
+    }
+    let exhausted = router(peer.clone())
+        .oneshot(Request::get(format!("/u/{retry_token}")).body(Body::empty())?)
+        .await?;
+    assert_eq!(exhausted.status(), StatusCode::GONE);
+    let text = axum::body::to_bytes(exhausted.into_body(), 16384).await?;
+    assert!(std::str::from_utf8(&text)?.contains("Upload retry limit reached"));
+
     let (download, _) = issuer
         .links()
         .mint_download(
@@ -543,10 +606,20 @@ async fn shared_state(env: &E2eEnv, peer: &Arc<FilesState>) -> anyhow::Result<()
             owner,
             DbRole::parse(&env.alice_space)?,
             "e2e".into(),
-            EffectiveScopes::from_scopes([AuthScope::VaultRead])?,
+            EffectiveScopes::from_scopes([
+                AuthScope::ContextRead,
+                AuthScope::VaultRead,
+                AuthScope::VaultWrite,
+            ])?,
             None,
         )
         .await?;
+    let stored = peer
+        .links()
+        .get_download(&download)
+        .await?
+        .context("download permission")?;
+    assert_eq!(stored.scopes.to_strings(), ["vault:read"]);
     issuer
         .links()
         .activate_download(&download, "old")

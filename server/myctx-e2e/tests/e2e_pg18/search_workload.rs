@@ -172,6 +172,17 @@ async fn queue_work(env: &E2eEnv) -> Result<()> {
     assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_none());
     tx.execute("UPDATE context.embedding_work SET ready_at='-infinity'")
         .await?;
+    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    let still_current: bool = sqlx::query_scalar("SELECT context.lock_embedding_claim($1,$2)")
+        .bind(first)
+        .bind(doc)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert!(
+        still_current,
+        "slow inference can publish until a successor claims the job"
+    );
+    tx.execute("RESET ROLE").await?;
     let second: Uuid = sqlx::query_scalar(claim).fetch_one(&mut *tx).await?;
     assert_ne!(first, second, "a crashed worker's lease is replaced");
     tx.execute("SET LOCAL ROLE myctx_vault").await?;

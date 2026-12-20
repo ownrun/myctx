@@ -4,7 +4,7 @@
 
 File links and connector setup drafts now survive a server restart and work across [replicas](docs/architecture.md#where-data-lives). Drain old instances before switching traffic. Links and drafts issued by the previous version lived in memory and must be reissued after shutdown.
 
-A retry of a completed single upload reports a conflict. Repeating multipart initialization with the same link and declaration resumes the open session. Filtered email searches include only messages from the current query.
+A single upload started before link expiry can finish while it makes progress. A retry of a completed single upload reports a conflict. The upload page distinguishes completed uploads, multipart uploads already started and exhausted retries. Repeating multipart initialization with the same link and declaration resumes the open session. Filtered email searches include only messages from the current query.
 
 Upload checks no longer fetch the document title. For Rust callers of `myctx-files`, `verify_upload_preflight` now returns `Result<(), AppError>`. Form and raw upload parsing is internal to `myctx-http`.
 

@@ -5,7 +5,7 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::types::UploadCap;
+use myctx_core::types::{UploadCap, UploadState};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -107,10 +107,31 @@ impl FilesState {
             .get_upload(token)
             .await?
             .ok_or_else(|| AppError::NotFound("Upload link is invalid or expired.".into()))?;
-        if cap.state == myctx_core::types::UploadState::Consumed {
-            return Err(AppError::Conflict(
-                "This upload was already published.".into(),
-            ));
+        self.claim_upload(token, cap).await
+    }
+
+    async fn claim_upload(
+        &self,
+        token: &str,
+        cap: UploadCap,
+    ) -> Result<ReservedUpload<'_>, AppError> {
+        match cap.state {
+            UploadState::Consumed => {
+                return Err(AppError::Conflict(
+                    "This upload was already published.".into(),
+                ));
+            }
+            UploadState::Multipart => {
+                return Err(AppError::Conflict(
+                    "This link already started a multipart upload.".into(),
+                ));
+            }
+            UploadState::Exhausted => {
+                return Err(AppError::Conflict(
+                    "Upload retry limit reached. Request a new link.".into(),
+                ));
+            }
+            UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
         }
         let attempt: Option<Uuid> = sqlx::query_scalar("SELECT mcp.claim_upload($1)")
             .bind(hash_capability_token(token).as_slice())
@@ -133,12 +154,15 @@ impl FilesState {
         let declaration: [u8; 32] =
             Sha256::digest(serde_json::to_vec(&req).map_err(|e| AppError::Internal(e.into()))?)
                 .into();
-        let reservation = match self.reserve_upload(token).await {
-            Ok(r) => r,
-            Err(AppError::NotFound(_)) => {
+        let reservation = match self.links().get_upload(token).await? {
+            None
+            | Some(UploadCap {
+                state: UploadState::Multipart,
+                ..
+            }) => {
                 return self.transfers.resume_link_init(token, declaration).await;
             }
-            Err(err) => return Err(err),
+            Some(cap) => self.claim_upload(token, cap).await?,
         };
         let cap = reservation.cap();
         let caller = MultipartCaller {
