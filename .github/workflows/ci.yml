@@ -388,7 +388,10 @@ jobs:
         run: |
           docker compose config -q
           trap 'docker compose down -v' EXIT
-          docker compose up -d --build --wait --wait-timeout 120
+          docker compose up -d --build --wait --wait-timeout 120 || {
+            docker compose logs --tail 60 encoder
+            exit 1
+          }
           curl -fsS http://127.0.0.1:8091/healthz
           node --test ../../server/myctx-console/ui/tests/demo.browser.mjs
       - name: Render the offline demo unless packaging already covers it
