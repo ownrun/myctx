@@ -5,6 +5,7 @@ pub mod upload;
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_wire::OkResponse;
@@ -40,26 +41,23 @@ pub use crate::request::{ApiRequest, HttpMethod, RouteGroup, Timeout, TimeoutPol
 const MAX_BODY_CHUNKS: usize = 32;
 const MAX_VERSION_RESTARTS: usize = 3;
 
-/// Fluent per-request execution handle returned by `ConsoleApi` methods.
+/// Owned, fluent per-request execution handle returned by `ConsoleApi` methods.
 ///
 /// Implements `IntoFuture` so callers with default options simply `.await` it, while callers
 /// needing custom deadlines or cancellation chain `.timeout(...)` / `.signal(...)`.
+/// Because `ApiCall<T>` owns a cheap `ConsoleApi` handle and cloned `AbortSignal`, it can be
+/// constructed outside `spawn_local` and moved directly into an `async move` block.
 #[must_use = "HTTP calls do nothing unless awaited"]
-pub struct Call<'a, T> {
-    client: &'a ConsoleApi,
+pub struct ApiCall<T> {
+    client: ConsoleApi,
     request: ApiRequest<T>,
     timeout: Timeout,
-    signal: Option<&'a AbortSignal>,
+    signal: Option<AbortSignal>,
 }
 
-impl<'a, T> Call<'a, T> {
-    pub fn timeout(mut self, timeout: Timeout) -> Self {
-        self.timeout = timeout;
-        self
-    }
-
-    pub fn timeout_after(mut self, duration: Duration) -> Self {
-        self.timeout = Timeout::After(duration);
+impl<T> ApiCall<T> {
+    pub fn timeout(mut self, timeout: impl Into<Timeout>) -> Self {
+        self.timeout = timeout.into();
         self
     }
 
@@ -68,13 +66,13 @@ impl<'a, T> Call<'a, T> {
         self
     }
 
-    pub fn signal(mut self, signal: &'a AbortSignal) -> Self {
-        self.signal = Some(signal);
+    pub fn signal(mut self, signal: &AbortSignal) -> Self {
+        self.signal = Some(signal.clone());
         self
     }
 
-    pub fn signal_opt(mut self, signal: Option<&'a AbortSignal>) -> Self {
-        self.signal = signal;
+    pub fn signal_opt(mut self, signal: Option<&AbortSignal>) -> Self {
+        self.signal = signal.cloned();
         self
     }
 
@@ -82,11 +80,20 @@ impl<'a, T> Call<'a, T> {
     pub fn request(&self) -> &ApiRequest<T> {
         &self.request
     }
+
+    /// Resolve the effective client timeout that will be enforced for this call.
+    pub fn effective_timeout(&self) -> Option<Duration> {
+        self.client.timeouts.resolve(
+            self.request.group(),
+            self.request.effect_kind(),
+            self.timeout,
+        )
+    }
 }
 
-impl<'a, T: 'a> IntoFuture for Call<'a, T> {
+impl<T: 'static> IntoFuture for ApiCall<T> {
     type Output = Result<T, ApiClientError>;
-    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + 'a>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output>>>;
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
@@ -95,27 +102,27 @@ impl<'a, T: 'a> IntoFuture for Call<'a, T> {
                 &self.client.timeouts,
                 self.request,
                 self.timeout,
-                self.signal,
+                self.signal.as_ref(),
             )
             .await
         })
     }
 }
 
-/// Fluent builder for single-shot multipart file uploads (document attachment or private file).
+/// Owned fluent builder for single-shot multipart file uploads (document attachment or private file).
 #[must_use = "upload calls do nothing unless awaited"]
-pub struct UploadCall<'a> {
-    client: &'a ConsoleApi,
+pub struct UploadCall {
+    client: ConsoleApi,
     document_id: Option<Uuid>,
     file: web_sys::File,
     description: Option<String>,
     is_secret: bool,
     replace_file_id: Option<Uuid>,
     timeout: Timeout,
-    signal: Option<&'a AbortSignal>,
+    signal: Option<AbortSignal>,
 }
 
-impl<'a> UploadCall<'a> {
+impl UploadCall {
     pub fn description(mut self, description: Option<&str>) -> Self {
         self.description = description
             .map(str::trim)
@@ -134,13 +141,8 @@ impl<'a> UploadCall<'a> {
         self
     }
 
-    pub fn timeout(mut self, timeout: Timeout) -> Self {
-        self.timeout = timeout;
-        self
-    }
-
-    pub fn timeout_after(mut self, duration: Duration) -> Self {
-        self.timeout = Timeout::After(duration);
+    pub fn timeout(mut self, timeout: impl Into<Timeout>) -> Self {
+        self.timeout = timeout.into();
         self
     }
 
@@ -149,24 +151,24 @@ impl<'a> UploadCall<'a> {
         self
     }
 
-    pub fn signal(mut self, signal: &'a AbortSignal) -> Self {
-        self.signal = Some(signal);
+    pub fn signal(mut self, signal: &AbortSignal) -> Self {
+        self.signal = Some(signal.clone());
         self
     }
 
-    pub fn signal_opt(mut self, signal: Option<&'a AbortSignal>) -> Self {
-        self.signal = signal;
+    pub fn signal_opt(mut self, signal: Option<&AbortSignal>) -> Self {
+        self.signal = signal.cloned();
         self
     }
 
-    pub fn into_call(self) -> Call<'a, UploadedFileView> {
+    pub fn into_call(self) -> ApiCall<UploadedFileView> {
         let path =
             build_single_shot_upload_path(self.document_id, self.is_secret, self.replace_file_id);
         let req = ApiRequest::post(path)
             .multipart_file(&self.file, self.description.as_deref())
             .route_group(RouteGroup::File)
             .expect_uploaded_file(&[201], self.document_id);
-        Call {
+        ApiCall {
             client: self.client,
             request: req,
             timeout: self.timeout,
@@ -175,25 +177,34 @@ impl<'a> UploadCall<'a> {
     }
 }
 
-impl<'a> IntoFuture for UploadCall<'a> {
+impl IntoFuture for UploadCall {
     type Output = Result<UploadedFileView, ApiClientError>;
-    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + 'a>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output>>>;
 
     fn into_future(self) -> Self::IntoFuture {
         self.into_call().into_future()
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ConsoleApi {
-    csrf_token: String,
+    csrf_token: Arc<str>,
     timeouts: TimeoutPolicy,
+}
+
+impl Default for ConsoleApi {
+    fn default() -> Self {
+        Self {
+            csrf_token: Arc::from(""),
+            timeouts: TimeoutPolicy::default(),
+        }
+    }
 }
 
 impl ConsoleApi {
     pub fn new(csrf_token: impl Into<String>) -> Self {
         Self {
-            csrf_token: csrf_token.into(),
+            csrf_token: Arc::from(csrf_token.into()),
             timeouts: TimeoutPolicy::default(),
         }
     }
@@ -208,20 +219,20 @@ impl ConsoleApi {
     }
 
     /// Execute any pure `ApiRequest<T>` constructed in a domain or state layer.
-    pub fn call<T>(&self, request: ApiRequest<T>) -> Call<'_, T> {
-        Call {
-            client: self,
+    pub fn call<T>(&self, request: ApiRequest<T>) -> ApiCall<T> {
+        ApiCall {
+            client: self.clone(),
             request,
             timeout: Timeout::Default,
             signal: None,
         }
     }
 
-    pub fn me(&self) -> Call<'_, MeResponse> {
+    pub fn me(&self) -> ApiCall<MeResponse> {
         self.call(ApiRequest::get("/api/me"))
     }
 
-    pub fn overview(&self, space: Option<&str>) -> Call<'_, ContentOverviewResponse> {
+    pub fn overview(&self, space: Option<&str>) -> ApiCall<ContentOverviewResponse> {
         let mut ser = form_urlencoded::Serializer::new(String::new());
         if let Some(sp) = space.filter(|s| !s.is_empty()) {
             ser.append_pair("space", sp);
@@ -235,7 +246,7 @@ impl ConsoleApi {
         self.call(ApiRequest::get(path))
     }
 
-    pub fn documents(&self, query: &DocumentsQuery) -> Call<'_, ContentDocumentsResponse> {
+    pub fn documents(&self, query: &DocumentsQuery) -> ApiCall<ContentDocumentsResponse> {
         self.call(ApiRequest::get(build_documents_path(query)))
     }
 
@@ -243,7 +254,7 @@ impl ConsoleApi {
         &self,
         id: Uuid,
         query: &DocumentDetailQuery,
-    ) -> Call<'_, ContentDocumentDetailResponse> {
+    ) -> ApiCall<ContentDocumentDetailResponse> {
         self.call(ApiRequest::get(build_document_detail_path(id, query)))
     }
 
@@ -349,7 +360,7 @@ impl ConsoleApi {
         &self,
         id: Uuid,
         req: &UpdateContentDocumentRequest,
-    ) -> Call<'_, ContentDocumentDetailResponse> {
+    ) -> ApiCall<ContentDocumentDetailResponse> {
         self.call(ApiRequest::patch(format!("/api/content/documents/{id}")).json(req))
     }
 
@@ -357,7 +368,7 @@ impl ConsoleApi {
         &self,
         id: Uuid,
         req: &ContentDocumentMutationRequest,
-    ) -> Call<'_, ContentDocumentMutationResponse> {
+    ) -> ApiCall<ContentDocumentMutationResponse> {
         self.call(ApiRequest::post(format!("/api/content/documents/{id}/archive")).json(req))
     }
 
@@ -365,18 +376,18 @@ impl ConsoleApi {
         &self,
         id: Uuid,
         req: &ContentDocumentMutationRequest,
-    ) -> Call<'_, ContentDocumentMutationResponse> {
+    ) -> ApiCall<ContentDocumentMutationResponse> {
         self.call(ApiRequest::post(format!("/api/content/documents/{id}/restore")).json(req))
     }
 
     pub fn bulk_archive_documents(
         &self,
         req: &ContentBulkArchiveRequest,
-    ) -> Call<'_, ContentBulkArchiveResponse> {
+    ) -> ApiCall<ContentBulkArchiveResponse> {
         self.call(ApiRequest::post("/api/content/documents/bulk-archive").json(req))
     }
 
-    pub fn document_versions(&self, id: Uuid) -> Call<'_, ContentDocumentVersionsResponse> {
+    pub fn document_versions(&self, id: Uuid) -> ApiCall<ContentDocumentVersionsResponse> {
         self.call(ApiRequest::get(format!(
             "/api/content/documents/{id}/versions"
         )))
@@ -387,7 +398,7 @@ impl ConsoleApi {
         id: Uuid,
         version: i32,
         query: &VersionDetailQuery,
-    ) -> Call<'_, ContentVersionDetailResponse> {
+    ) -> ApiCall<ContentVersionDetailResponse> {
         self.call(ApiRequest::get(build_version_detail_path(
             id, version, query,
         )))
@@ -450,7 +461,7 @@ impl ConsoleApi {
         Ok(full)
     }
 
-    pub fn document_relations(&self, id: Uuid) -> Call<'_, ContentDocumentRelationsResponse> {
+    pub fn document_relations(&self, id: Uuid) -> ApiCall<ContentDocumentRelationsResponse> {
         self.call(ApiRequest::get(format!(
             "/api/content/documents/{id}/relations"
         )))
@@ -460,7 +471,7 @@ impl ConsoleApi {
         &self,
         id: Uuid,
         req: &CreateDocumentLinkRequest,
-    ) -> Call<'_, ContentDocumentLinkMutationResponse> {
+    ) -> ApiCall<ContentDocumentLinkMutationResponse> {
         self.call(ApiRequest::post(format!("/api/content/documents/{id}/links")).json(req))
     }
 
@@ -468,7 +479,7 @@ impl ConsoleApi {
         &self,
         id: Uuid,
         req: &DeleteDocumentLinkRequest,
-    ) -> Call<'_, DeleteDocumentLinkResponse> {
+    ) -> ApiCall<DeleteDocumentLinkResponse> {
         self.call(ApiRequest::delete(format!("/api/content/documents/{id}/links")).json(req))
     }
 
@@ -476,7 +487,7 @@ impl ConsoleApi {
         &self,
         id: Uuid,
         req: &MoveDocumentSpaceRequest,
-    ) -> Call<'_, MoveDocumentSpaceResponse> {
+    ) -> ApiCall<MoveDocumentSpaceResponse> {
         self.call(ApiRequest::put(format!("/api/content/documents/{id}/space")).json(req))
     }
 
@@ -484,7 +495,7 @@ impl ConsoleApi {
         &self,
         id: Uuid,
         req: &AddDocumentMemberRequest,
-    ) -> Call<'_, DocumentAclMutationResponse> {
+    ) -> ApiCall<DocumentAclMutationResponse> {
         self.call(ApiRequest::post(format!("/api/content/documents/{id}/members")).json(req))
     }
 
@@ -493,7 +504,7 @@ impl ConsoleApi {
         id: Uuid,
         member: &str,
         req: &SetRoleRequest,
-    ) -> Call<'_, DocumentAclMutationResponse> {
+    ) -> ApiCall<DocumentAclMutationResponse> {
         let seg = encode_path_segment(member);
         self.call(ApiRequest::put(format!("/api/content/documents/{id}/members/{seg}")).json(req))
     }
@@ -503,7 +514,7 @@ impl ConsoleApi {
         id: Uuid,
         member: &str,
         req: &OptionalReasonRequest,
-    ) -> Call<'_, DocumentAclMutationResponse> {
+    ) -> ApiCall<DocumentAclMutationResponse> {
         let seg = encode_path_segment(member);
         self.call(
             ApiRequest::delete(format!("/api/content/documents/{id}/members/{seg}")).json(req),
@@ -514,7 +525,7 @@ impl ConsoleApi {
         &self,
         id: Uuid,
         req: &LinkDocumentCircleRequest,
-    ) -> Call<'_, DocumentAclMutationResponse> {
+    ) -> ApiCall<DocumentAclMutationResponse> {
         self.call(ApiRequest::post(format!("/api/content/documents/{id}/circles")).json(req))
     }
 
@@ -523,7 +534,7 @@ impl ConsoleApi {
         id: Uuid,
         circle: &str,
         req: &SetCircleAccessRequest,
-    ) -> Call<'_, DocumentAclMutationResponse> {
+    ) -> ApiCall<DocumentAclMutationResponse> {
         let seg = encode_path_segment(circle);
         self.call(ApiRequest::put(format!("/api/content/documents/{id}/circles/{seg}")).json(req))
     }
@@ -533,7 +544,7 @@ impl ConsoleApi {
         id: Uuid,
         circle: &str,
         req: &OptionalReasonRequest,
-    ) -> Call<'_, DocumentAclMutationResponse> {
+    ) -> ApiCall<DocumentAclMutationResponse> {
         let seg = encode_path_segment(circle);
         self.call(
             ApiRequest::delete(format!("/api/content/documents/{id}/circles/{seg}")).json(req),
@@ -544,7 +555,7 @@ impl ConsoleApi {
         &self,
         id: Uuid,
         req: &PutSecretRequest,
-    ) -> Call<'_, PutSecretResponse> {
+    ) -> ApiCall<PutSecretResponse> {
         self.call(ApiRequest::put(format!("/api/content/documents/{id}/secret")).json(req))
     }
 
@@ -552,17 +563,17 @@ impl ConsoleApi {
         &self,
         id: Uuid,
         req: &SecretRevealRequest,
-    ) -> Call<'_, SecretRevealResponse> {
+    ) -> ApiCall<SecretRevealResponse> {
         self.call(ApiRequest::post(format!("/api/content/documents/{id}/secret/reveal")).json(req))
     }
 
-    pub fn document_secret_versions(&self, id: Uuid) -> Call<'_, SecretVersionsResponse> {
+    pub fn document_secret_versions(&self, id: Uuid) -> ApiCall<SecretVersionsResponse> {
         self.call(ApiRequest::get(format!(
             "/api/content/documents/{id}/secret/versions"
         )))
     }
 
-    pub fn files(&self, query: &FilesQuery) -> Call<'_, FilesResponse> {
+    pub fn files(&self, query: &FilesQuery) -> ApiCall<FilesResponse> {
         self.call(ApiRequest::get(build_files_path(query)))
     }
 
@@ -570,7 +581,7 @@ impl ConsoleApi {
         &self,
         file_id: Uuid,
         history_of: Option<Uuid>,
-    ) -> Call<'_, ContentFileTextResponse> {
+    ) -> ApiCall<ContentFileTextResponse> {
         self.call(
             ApiRequest::get(build_file_text_url(file_id, history_of)).route_group(RouteGroup::File),
         )
@@ -580,7 +591,7 @@ impl ConsoleApi {
         &self,
         file_id: Uuid,
         before: Option<i32>,
-    ) -> Call<'_, FileVersionsResponse> {
+    ) -> ApiCall<FileVersionsResponse> {
         let path = match before {
             Some(rev) => format!("/api/content/files/{file_id}/versions?before={rev}"),
             None => format!("/api/content/files/{file_id}/versions"),
@@ -592,22 +603,22 @@ impl ConsoleApi {
         &self,
         file_id: Uuid,
         source_file_id: Uuid,
-    ) -> Call<'_, RestoreFileVersionResponse> {
+    ) -> ApiCall<RestoreFileVersionResponse> {
         self.call(ApiRequest::post(format!(
             "/api/content/files/{file_id}/versions/{source_file_id}/restore"
         )))
     }
 
-    pub fn set_file_protection(&self, file_id: Uuid, is_secret: bool) -> Call<'_, OkResponse> {
+    pub fn set_file_protection(&self, file_id: Uuid, is_secret: bool) -> ApiCall<OkResponse> {
         self.call(
             ApiRequest::put(format!("/api/content/files/{file_id}/protection"))
                 .json(&FileProtectionRequest { is_secret }),
         )
     }
 
-    pub fn upload_document_file(&self, document_id: Uuid, file: &web_sys::File) -> UploadCall<'_> {
+    pub fn upload_document_file(&self, document_id: Uuid, file: &web_sys::File) -> UploadCall {
         UploadCall {
-            client: self,
+            client: self.clone(),
             document_id: Some(document_id),
             file: file.clone(),
             description: None,
@@ -618,9 +629,9 @@ impl ConsoleApi {
         }
     }
 
-    pub fn upload_private_file(&self, file: &web_sys::File) -> UploadCall<'_> {
+    pub fn upload_private_file(&self, file: &web_sys::File) -> UploadCall {
         UploadCall {
-            client: self,
+            client: self.clone(),
             document_id: None,
             file: file.clone(),
             description: None,
@@ -635,7 +646,7 @@ impl ConsoleApi {
         &self,
         document_id: Uuid,
         req: &MultipartInitRequest,
-    ) -> Call<'_, MultipartInitResponse> {
+    ) -> ApiCall<MultipartInitResponse> {
         self.call(
             ApiRequest::post(format!(
                 "/api/content/documents/{document_id}/files/multipart/init"
@@ -649,7 +660,7 @@ impl ConsoleApi {
         &self,
         document_id: Uuid,
         upload_id: Uuid,
-    ) -> Call<'_, MultipartStatusResponse> {
+    ) -> ApiCall<MultipartStatusResponse> {
         self.call(ApiRequest::get(format!(
             "/api/content/documents/{document_id}/files/multipart/{upload_id}/status"
         )))
@@ -661,7 +672,7 @@ impl ConsoleApi {
         upload_id: Uuid,
         part_number: u32,
         chunk: &Blob,
-    ) -> Call<'_, MultipartPartResponse> {
+    ) -> ApiCall<MultipartPartResponse> {
         self.call(
             ApiRequest::put(format!(
                 "/api/content/documents/{document_id}/files/multipart/{upload_id}/parts/{part_number}"
@@ -675,7 +686,7 @@ impl ConsoleApi {
         &self,
         document_id: Uuid,
         upload_id: Uuid,
-    ) -> Call<'_, UploadedFileView> {
+    ) -> ApiCall<UploadedFileView> {
         self.call(
             ApiRequest::post(format!(
                 "/api/content/documents/{document_id}/files/multipart/{upload_id}/complete"
@@ -685,7 +696,7 @@ impl ConsoleApi {
         )
     }
 
-    pub fn multipart_abort(&self, document_id: Uuid, upload_id: Uuid) -> Call<'_, ()> {
+    pub fn multipart_abort(&self, document_id: Uuid, upload_id: Uuid) -> ApiCall<()> {
         self.call(
             ApiRequest::delete_empty(format!(
                 "/api/content/documents/{document_id}/files/multipart/{upload_id}"
@@ -694,20 +705,20 @@ impl ConsoleApi {
         )
     }
 
-    pub fn circles(&self, include_archived: bool) -> Call<'_, CirclesListResponse> {
+    pub fn circles(&self, include_archived: bool) -> ApiCall<CirclesListResponse> {
         self.call(ApiRequest::get(build_circles_path(include_archived)))
     }
 
-    pub fn create_circle(&self, req: &CreateCircleRequest) -> Call<'_, CircleEnvelope> {
+    pub fn create_circle(&self, req: &CreateCircleRequest) -> ApiCall<CircleEnvelope> {
         self.call(ApiRequest::post("/api/circles").json(req))
     }
 
-    pub fn update_circle(&self, name: &str, req: &UpdateCircleRequest) -> Call<'_, CircleEnvelope> {
+    pub fn update_circle(&self, name: &str, req: &UpdateCircleRequest) -> ApiCall<CircleEnvelope> {
         let encoded = encode_path_segment(name);
         self.call(ApiRequest::put(format!("/api/circles/{encoded}")).json(req))
     }
 
-    pub fn archive_circle(&self, name: &str, reason: Option<String>) -> Call<'_, CircleEnvelope> {
+    pub fn archive_circle(&self, name: &str, reason: Option<String>) -> ApiCall<CircleEnvelope> {
         let encoded = encode_path_segment(name);
         self.call(
             ApiRequest::post(format!("/api/circles/{encoded}/archive"))
@@ -715,7 +726,7 @@ impl ConsoleApi {
         )
     }
 
-    pub fn restore_circle(&self, name: &str, reason: Option<String>) -> Call<'_, CircleEnvelope> {
+    pub fn restore_circle(&self, name: &str, reason: Option<String>) -> ApiCall<CircleEnvelope> {
         let encoded = encode_path_segment(name);
         self.call(
             ApiRequest::post(format!("/api/circles/{encoded}/restore"))
@@ -727,7 +738,7 @@ impl ConsoleApi {
         &self,
         name: &str,
         req: &InviteCircleMemberRequest,
-    ) -> Call<'_, CircleEnvelope> {
+    ) -> ApiCall<CircleEnvelope> {
         let encoded = encode_path_segment(name);
         self.call(ApiRequest::post(format!("/api/circles/{encoded}/members")).json(req))
     }
@@ -737,7 +748,7 @@ impl ConsoleApi {
         name: &str,
         member: &str,
         req: &SetRoleRequest,
-    ) -> Call<'_, CircleEnvelope> {
+    ) -> ApiCall<CircleEnvelope> {
         let encoded_circle = encode_path_segment(name);
         let encoded_member = encode_path_segment(member);
         self.call(
@@ -753,7 +764,7 @@ impl ConsoleApi {
         name: &str,
         member: &str,
         reason: Option<String>,
-    ) -> Call<'_, RemoveCircleMemberResponse> {
+    ) -> ApiCall<RemoveCircleMemberResponse> {
         let encoded_circle = encode_path_segment(name);
         let encoded_member = encode_path_segment(member);
         self.call(
@@ -764,11 +775,11 @@ impl ConsoleApi {
         )
     }
 
-    pub fn auth_info(&self) -> Call<'_, AuthInfoResponse> {
+    pub fn auth_info(&self) -> ApiCall<AuthInfoResponse> {
         self.call(ApiRequest::get("/api/auth"))
     }
 
-    pub fn logout(&self) -> Call<'_, LogoutResponse> {
+    pub fn logout(&self) -> ApiCall<LogoutResponse> {
         self.call(ApiRequest::post("/api/auth/logout"))
     }
 }
@@ -1068,5 +1079,40 @@ mod tests {
         assert_eq!(abort_call.request().method(), HttpMethod::Delete);
         assert_eq!(abort_call.request().group(), RouteGroup::File);
         assert!(abort_call.request().json_body().is_none());
+    }
+
+    #[test]
+    fn owned_api_call_propagates_timeout_policy_and_supports_overrides() {
+        let policy = TimeoutPolicy::default()
+            .api_read(Some(Duration::from_secs(15)))
+            .api_mutation(Some(Duration::from_secs(50)))
+            .file(Some(Duration::from_secs(300)));
+
+        // Construct an owned ApiCall and drop the originating ConsoleApi to verify `'static` ownership.
+        let owned_read: ApiCall<CirclesListResponse> = {
+            let api = ConsoleApi::new("csrf").with_timeouts(policy);
+            api.circles(false)
+        };
+        assert_eq!(
+            owned_read.effective_timeout(),
+            Some(Duration::from_secs(15))
+        );
+
+        let overridden = owned_read.timeout(Duration::from_secs(5));
+        assert_eq!(overridden.effective_timeout(), Some(Duration::from_secs(5)));
+
+        let disabled = overridden.timeout(None);
+        assert_eq!(disabled.effective_timeout(), None);
+
+        let api = ConsoleApi::new("csrf").with_timeouts(policy);
+        let mutation = api.archive_circle("family", None);
+        assert_eq!(mutation.effective_timeout(), Some(Duration::from_secs(50)));
+        assert_eq!(mutation.no_timeout().effective_timeout(), None);
+
+        let file_call = api.multipart_abort(Uuid::from_u128(1), Uuid::from_u128(2));
+        assert_eq!(
+            file_call.effective_timeout(),
+            Some(Duration::from_secs(300))
+        );
     }
 }

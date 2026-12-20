@@ -40,6 +40,21 @@ pub enum Timeout {
     Never,
 }
 
+impl From<Duration> for Timeout {
+    fn from(duration: Duration) -> Self {
+        Self::After(duration)
+    }
+}
+
+impl From<Option<Duration>> for Timeout {
+    fn from(duration: Option<Duration>) -> Self {
+        match duration {
+            Some(d) => Self::After(d),
+            None => Self::Never,
+        }
+    }
+}
+
 /// Client-level default HTTP deadlines by route group and effect.
 ///
 /// Defaults intentionally sit slightly above the server-side timeouts so the server's
@@ -386,6 +401,16 @@ mod tests {
             custom.resolve(RouteGroup::File, Effect::Mutation, Timeout::Default),
             Some(Duration::from_secs(300))
         );
+
+        assert_eq!(
+            Timeout::from(Duration::from_secs(7)),
+            Timeout::After(Duration::from_secs(7))
+        );
+        assert_eq!(
+            Timeout::from(Some(Duration::from_secs(7))),
+            Timeout::After(Duration::from_secs(7))
+        );
+        assert_eq!(Timeout::from(None), Timeout::Never);
     }
 
     #[test]

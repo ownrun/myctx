@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gloo_net::http::Request;
-use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{AbortController, AbortSignal, FormData, RequestCredentials};
 
 use crate::error::{ApiClientError, End, parse_api_error_for_effect};
@@ -19,21 +19,40 @@ enum StopCause {
     Dropped,
 }
 
+fn record_first_cause(cause: &Cell<Option<StopCause>>, requested: StopCause) -> bool {
+    if cause.get().is_none() {
+        cause.set(Some(requested));
+        true
+    } else {
+        false
+    }
+}
+
 fn record_and_abort(
     cause: &Cell<Option<StopCause>>,
     controller: &AbortController,
     requested: StopCause,
 ) {
-    if cause.get().is_none() {
-        cause.set(Some(requested));
+    if record_first_cause(cause, requested) {
         // Always abort with no custom reason so gloo-net's Error conversion receives a standard
         // DOMException AbortError rather than hitting an unreachable! on non-Error JS values.
         controller.abort();
     }
 }
 
+fn duration_to_timer_ms(duration: Duration) -> Result<i32, ApiClientError> {
+    let millis = duration.as_millis();
+    if millis == 0 {
+        // Non-zero sub-millisecond duration rounds up to 1ms (Duration::ZERO is rejected pre-dispatch).
+        Ok(1i32)
+    } else {
+        i32::try_from(millis)
+            .map_err(|_| ApiClientError::local("Request timeout exceeds browser timer limit."))
+    }
+}
+
 struct BrowserTimer {
-    handle: i32,
+    handle: JsValue,
     _closure: Closure<dyn FnMut()>,
 }
 
@@ -43,24 +62,24 @@ impl BrowserTimer {
         cause: Rc<Cell<Option<StopCause>>>,
         controller: AbortController,
     ) -> Result<Self, ApiClientError> {
-        let millis = duration.as_millis();
-        let delay_ms = if millis == 0 {
-            1i32
-        } else {
-            i32::try_from(millis).map_err(|_| {
-                ApiClientError::local("Request timeout exceeds browser timer limit.")
-            })?
-        };
+        let delay_ms = duration_to_timer_ms(duration)?;
         let window = web_sys::window().ok_or_else(|| {
             ApiClientError::local("Browser window unavailable for timeout timer.")
         })?;
+        // Invoke window.setTimeout dynamically so the opaque JS handle is preserved without
+        // i32 truncation (e.g. >2^31 numeric IDs in fake-clock test harnesses or shims).
+        let set_timeout = js_sys::Reflect::get(&window, &JsValue::from_str("setTimeout"))
+            .ok()
+            .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+            .ok_or_else(|| ApiClientError::local("window.setTimeout is unavailable."))?;
         let closure = Closure::<dyn FnMut()>::new(move || {
             record_and_abort(&cause, &controller, StopCause::Timeout);
         });
-        let handle = window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                closure.as_ref().unchecked_ref(),
-                delay_ms,
+        let handle = set_timeout
+            .call2(
+                &window,
+                closure.as_ref(),
+                &JsValue::from_f64(f64::from(delay_ms)),
             )
             .map_err(|_| ApiClientError::local("Failed scheduling request timeout timer."))?;
         Ok(Self {
@@ -72,8 +91,11 @@ impl BrowserTimer {
 
 impl Drop for BrowserTimer {
     fn drop(&mut self) {
-        if let Some(window) = web_sys::window() {
-            window.clear_timeout_with_handle(self.handle);
+        if let Some(window) = web_sys::window()
+            && let Ok(clear_fn) = js_sys::Reflect::get(&window, &JsValue::from_str("clearTimeout"))
+            && let Ok(func) = clear_fn.dyn_into::<js_sys::Function>()
+        {
+            let _ = func.call1(&window, &self.handle);
         }
     }
 }
@@ -325,4 +347,46 @@ pub(crate) async fn execute<T>(
     }
 
     decoder.decode(effect, status, &text, retry_after)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timer_ms_conversion_handles_sub_ms_bounds_and_overflow() {
+        assert_eq!(duration_to_timer_ms(Duration::from_micros(250)), Ok(1));
+        assert_eq!(duration_to_timer_ms(Duration::from_millis(1)), Ok(1));
+        assert_eq!(duration_to_timer_ms(Duration::from_secs(40)), Ok(40_000));
+        assert_eq!(
+            duration_to_timer_ms(Duration::from_millis(u64::from(i32::MAX as u32))),
+            Ok(i32::MAX)
+        );
+        let overflow = duration_to_timer_ms(Duration::from_millis(u64::from(i32::MAX as u32) + 1));
+        assert!(matches!(
+            overflow,
+            Err(err) if err.status == 0 && !err.aborted && !err.timed_out && !err.ambiguous
+        ));
+    }
+
+    #[test]
+    fn first_stop_cause_wins_race_deterministically() {
+        let cause = Cell::new(None);
+        assert!(record_first_cause(&cause, StopCause::Timeout));
+        assert!(!record_first_cause(&cause, StopCause::Caller));
+        assert!(!record_first_cause(&cause, StopCause::Dropped));
+        assert_eq!(cause.get(), Some(StopCause::Timeout));
+        assert_eq!(classify_end(cause.get(), End::Network), End::Timeout);
+
+        let caller_first = Cell::new(None);
+        assert!(record_first_cause(&caller_first, StopCause::Caller));
+        assert!(!record_first_cause(&caller_first, StopCause::Timeout));
+        assert_eq!(classify_end(caller_first.get(), End::BodyRead), End::Caller);
+
+        assert_eq!(
+            classify_end(Some(StopCause::Dropped), End::Network),
+            End::Network
+        );
+        assert_eq!(classify_end(None, End::BodyRead), End::BodyRead);
+    }
 }
