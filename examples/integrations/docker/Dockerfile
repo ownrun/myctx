@@ -35,9 +35,12 @@ COPY webapp/myctx-web/Cargo.toml ./webapp/myctx-web/
 COPY webapp/myctx-web/src/main.rs ./webapp/myctx-web/src/
 COPY --from=ui-builder /src/server/myctx-console/ui/dist ./server/myctx-console/ui/dist
 
+# A reused COPY layer can predate artifacts from another branch in the target cache.
+# Refresh workspace inputs so Cargo rebuilds local crates and reuses dependencies.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/src/target \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    find domain server migrations -type f -exec touch {} + && \
     CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p myctx --bin myctx && \
     install -D -m 0755 target/release/myctx /out/bin/myctx && \
     ln -s /usr/local/bin/myctx /out/bin/myctx-mcp && \
