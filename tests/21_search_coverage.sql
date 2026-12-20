@@ -105,6 +105,8 @@ BEGIN
   RESET ROLE;
   DELETE FROM context.embedding_circles WHERE circle='coverage_group';
   SET LOCAL ROLE myctx_vault;
+  -- Use the same keyword policies before and after membership revocation.
+  SET LOCAL myctx.keyword_search = 'on';
   IF EXISTS (SELECT FROM context.target_embeddings WHERE file_id=file)
      OR NOT EXISTS (SELECT FROM context.search_targets('receipts',true,1) WHERE file_id=file) THEN
     RAISE EXCEPTION 'circle withdrawal should affect semantic search only';

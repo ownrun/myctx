@@ -55,7 +55,6 @@ WITH title_query AS MATERIALIZED (
                 ELSE l.snippet END AS snippet, i.tags, i.external_key, i.starts_on, i.ends_on,
            floor(extract(epoch FROM (i.ends_on - now())) / 86400)::integer AS days_left,
            i.version, i.updated_at, i.updated_by, i.created_at, i.archived_at,
-           context.my_document_access(i.id) AS my_access_level,
            coalesce(l.score,0::float8) AS score,
            CASE WHEN l.title_rank IS NOT NULL THEN 'title+fts'
                 ELSE coalesce(l.match_type, g.matches->0->>'kind') END AS match_type,
@@ -68,4 +67,6 @@ WITH title_query AS MATERIALIZED (
     JOIN eligible d ON d.id=coalesce(l.id,g.doc)
     JOIN context.documents i ON i.id=d.id
 )
-SELECT * FROM hits i
+-- Keep the scalar access level outside the ranking windows so PostgreSQL
+-- can defer it until after the caller's ORDER BY and LIMIT.
+SELECT i.*, context.my_document_access(i.id) AS my_access_level FROM hits i
