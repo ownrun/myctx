@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.1.2
+
+Added `MYCTX_CONFIG_TOML` inline configuration support and zero-checkout deployment guides in `one-click-deploy/README.md`, built on the `myctx db` bootstrap CLI.
+
+Fixed filtered search, precomputed searchable names, shared document grants across keyword ranking, and moved embedding updates onto a PostgreSQL queue with worker lease protection against stale publication.
 
 Upload checks no longer fetch the document title. For Rust callers of `myctx-files`, `verify_upload_preflight` now returns `Result<(), AppError>`. Form and raw upload parsing is internal to `myctx-http`.
 
