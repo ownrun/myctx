@@ -18,7 +18,9 @@ http = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx = { path = "../myctx" }
 myctx-blobs = { workspace = true, features = ["test-util"] }
+percent-encoding = { workspace = true }
 reqwest = { workspace = true }
+rstest = { workspace = true }
 rustls = { workspace = true }
 secrecy = { workspace = true }
 serde_json = { workspace = true }

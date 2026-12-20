@@ -11,7 +11,7 @@ the earlier experiments. Section 5 measures the implemented map.
 
 ## 2. Experiment
 
-The [PostgreSQL benchmark](../../tests/benchmarks/search_previews.sql)
+The [PostgreSQL benchmark](../../postgres/benchmarks/search_previews.sql)
 creates 80 synthetic engineering notes with the phrase `repo review` near
 the beginning of half and near the end of the rest. Every run ranks the
 same documents. The benchmark checks how many snippets contain a highlight
@@ -81,14 +81,14 @@ search. Measure both interactions together before changing the request.
 
 ## 5. Persisted passage maps
 
-The [implemented map](../../migrations/20261220000030_search_execution.up.sql)
+The [implemented map](../../postgres/migrations/20261220000030_search_execution.up.sql)
 uses whitespace boundaries and keeps neighboring text around matches.
 It stores character offsets and sets of words from the raw text. It
 skips short notes, possible tags, literal highlight markers, custom
 language configurations and bodies without safe breaks or enough
 context. These cases retain the original highlighting path.
 
-The [comparison](../../tests/benchmarks/preview_passages.sql) ranks 80
+The [comparison](../../postgres/benchmarks/preview_passages.sql) ranks 80
 synthetic long notes in PostgreSQL 18.7 and checks the ten returned
 snippets against the original highlighter. Each row reports the median
 of five timed runs after one warm-up. All snippets matched in this fixture.
@@ -106,7 +106,7 @@ vocabularies. More distinct words and more languages can increase storage
 and write cost. The transactional migration builds existing maps before
 releasing its lock on document writes. Allow for that work during upgrades.
 
-The [regression suite](../../tests/25_preview_passages.sql) also checks
+The [regression suite](../../postgres/tests/25_preview_passages.sql) also checks
 phrases across boundaries, distant matches, typo expansion, accents,
 language changes and revocation. Real documents can have different
 surrounding words in a shortened excerpt.
@@ -118,6 +118,6 @@ disposable, migrated test database as the test administrator. Both
 scripts roll back their data and settings.
 
 ```sh
-psql -X -f tests/benchmarks/search_previews.sql
-psql -X -f tests/benchmarks/preview_passages.sql
+psql -X -f postgres/benchmarks/search_previews.sql
+psql -X -f postgres/benchmarks/preview_passages.sql
 ```

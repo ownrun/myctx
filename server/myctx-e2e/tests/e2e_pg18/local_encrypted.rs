@@ -620,7 +620,7 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
     let manifest = build_backup_manifest_with_env(&config, &[])?;
     manifest.write_null_delimited(fs::File::create(root.join("paths"))?)?;
     let status = std::process::Command::new("bash")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/verify_restore.sh"))
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/verify_restore.sh"))
         .args([source, target])
         .arg(
             &manifest

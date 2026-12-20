@@ -44,9 +44,9 @@ CREATE DATABASE recovered OWNER context;
 SQL
   "${old[@]}" migrate
   "${old[@]}" check
-  sql installed -v seed=true < tests/fixtures/persistence.sql
+  sql installed -v seed=true < .github/docker/fixtures/persistence.sql
   sql recovered -c 'CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent'
-  bash tests/restore_pg.sh "$pg" installed recovered
+  bash server/myctx-e2e/tests/restore_pg.sh "$pg" installed recovered
 
   # Upgrade the original with the standalone binary at the glibc floor.
   # Independently migrate the restored backup using the production image.
@@ -61,7 +61,7 @@ SQL
     "${admin[@]}" db roles-sql | sql "$db"
     "${admin[@]}" db migrate
     "${admin[@]}" db check
-    sql "$db" -v seed=false < tests/fixtures/persistence.sql
+    sql "$db" -v seed=false < .github/docker/fixtures/persistence.sql
 
     server=$(docker run -d "${common[@]}" --tmpfs /var/lib/myctx:uid=65532,gid=65532,mode=0700 \
       -v "$config:/settings.toml:ro" -e MYCTX_CONFIG=/settings.toml \

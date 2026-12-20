@@ -24,9 +24,7 @@ server:
   - '!one-click-deploy/**'
   - '!server/myctx-http/ui/**'
   - '!server/myctx-e2e/**'
-  - '!tests/**/*.sql'
-  - '!tests/verify_*.sh'
-  - '!tests/restore_pg.sh'
+  - '!postgres/{tests,benchmarks}/**'
   - '!webapp/**'
 manifest: '**/Cargo.toml'
 format:
@@ -51,15 +49,18 @@ webapp:
   - 'domain/**'
   - '!**/*.[mM][dD]'
 rust:
+  - server/myctx-e2e/tests/postgres.rs
   - examples/demo/demo.toml
   - 'examples/integrations/rauthy-external-as/{myctx.toml,bootstrap/**}'
 sql:
-  - 'tests/*.sql'
-  - 'tests/verify_{cli,migrations}.sh'
+  - 'postgres/migrations/**'
+  - 'postgres/tests/**'
+  - server/myctx-e2e/tests/postgres.rs
+  - server/myctx-e2e/build.rs
+  - 'server/myctx-e2e/tests/support/**'
 e2e:
-  - tests/verify_restore.sh
-  - tests/restore_pg.sh
   - 'server/myctx-e2e/**'
+  - '!server/myctx-e2e/tests/postgres.rs'
   - '!**/*.[mM][dD]'
 mcp:
   - server.json
@@ -75,19 +76,14 @@ package:
   - .github/actions/setup-grype/**
   - .github/docker/**
   - '!.github/docker/scan-providers.sh'
+  - server/myctx-e2e/tests/restore_pg.sh
   - server/myctx/src/pdf.rs
   - 'server/myctx/src/admin_cli/**'
   - 'server/myctx-config/src/**'
-  - tests/verify_bootstrap.sh
-  - tests/verify_upgrade.sh
-  - tests/restore_pg.sh
-  - tests/verify_compose.sh
-  - tests/verify_registry.sh
-  - tests/fixtures/persistence.sql
   - 'one-click-deploy/**'
   - 'examples/integrations/{docker,caddy}/**'
   - &config examples/config/config.toml
-  - &database ['migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']
+  - &database ['postgres/migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']
   - '!**/*.[mM][dD]'
 demo:
   - *browser

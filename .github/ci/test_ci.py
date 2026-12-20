@@ -31,6 +31,7 @@ def path_cases():
         ("scripts/docs.py", set()),
         ("scripts/check.py", changes.SUITES),
         (".github/ci/changes.py", changes.SUITES),
+        (".github/ci/history.py", changes.SUITES),
         ("deny.toml", {"dependencies"}),
         ("server.json", {"mcp", "package"}),
         (".github/workflows/publish-mcp.yml", {"mcp"}),
@@ -40,7 +41,7 @@ def path_cases():
         ("examples/demo/preview/template.html", {"preview"}),
         ("examples/demo/stories.sql", {"demo", "preview"}),
         ("examples/demo/home-policy.pdf", {"demo", "pdf", "preview"}),
-        ("tests/example file.sql", {"sql"}),
+        ("postgres/tests/example file.sql", {"sql"}),
         ("server/myctx-http/ui/package.json", {"console", "dependencies", "package", "webapp", "demo"}),
         ("server/myctx/assets/icon.svg", server),
         ("server/myctx-http/ui/src/App.svelte", {"console"}),
@@ -63,24 +64,30 @@ def path_cases():
         ("one-click-deploy/providers/railway/railway.ts", {"package"}),
         ("one-click-deploy/README.md", set()),
         ("examples/demo/Dockerfile", {"demo", "agent"}),
-        ("migrations/new.up.sql", server | {"demo", "agent", "preview", "package"}),
-        ("tests/verify_upgrade.sh", {"package"}),
+        ("postgres/migrations/new.up.sql", server | {"demo", "agent", "preview", "package"}),
+        (".github/docker/verify_bootstrap.sh", {"package"}),
+        (".github/docker/verify_compose.sh", {"package"}),
+        (".github/docker/verify_upgrade.sh", {"package"}),
         ("server/myctx/src/admin_cli/mod.rs", server | {"format", "package"}),
         ("server/myctx-config/src/files.rs", server | {"format", "package"}),
-        ("tests/restore_pg.sh", {"rust", "e2e", "package"}),
-        ("tests/verify_restore.sh", {"rust", "e2e"}),
+        ("server/myctx-e2e/tests/restore_pg.sh", {"rust", "e2e", "package"}),
+        ("server/myctx-e2e/tests/verify_restore.sh", {"rust", "e2e"}),
         (".github/release.py", {"mcp", "package"}),
         ("server/myctx/src/pdf.rs", server | {"format", "package"}),
         (".github/actions/browser/action.yml", {"console", "demo", "webapp"}),
         ("server/myctx-http/ui/tests/browser.mjs", {"console", "demo", "webapp"}),
-        ("tests/verify_registry.sh", {"package"}),
-        ("tests/fixtures/persistence.sql", {"package"}),
+        (".github/docker/verify_registry.sh", {"package"}),
+        (".github/docker/fixtures/persistence.sql", {"package"}),
         ("examples/demo/records.sql", {"preview"}),
         ("server/myctx-http/ui/tests/demo.browser.mjs", {"demo"}),
         ("server/myctx-http/ui/tests/wasm.browser.mjs", {"webapp"}),
-        ("tests/permissions.sql", {"sql"}),
+        ("postgres/migrations/invalid.md", {"sql"}),
+        ("postgres/tests/permissions.sql", {"sql"}),
+        ("postgres/benchmarks/search_previews.sql", set()),
+        ("server/myctx-e2e/tests/postgres.rs", {"format", "rust", "sql"}),
+        ("server/myctx-e2e/build.rs", server | {"format"}),
+        ("server/myctx-e2e/tests/support/mod.rs", server | {"format"}),
         ("server/myctx-e2e/tests/e2e_pg18.rs", {"format", "rust", "e2e"}),
-        ("tests/verify_migrations.sh", {"sql"}),
         ("server/myctx-http/ui/tests/browser.ts", {"console"}),
         ("webapp/myctx-web/style.css", {"webapp"}),
         ("webapp/myctx-web/src/app.rs", {"format", "webapp"}),
@@ -213,35 +220,38 @@ class RepositoryChecks(unittest.TestCase):
                 release.upgrade_assets(binary)
 
     def test_applied_migrations_are_append_only(self):
-        old = {"migrations/2_original.up.sql": "first"}
-        history.check_history(old, {**old, "migrations/3_new.up.sql": "next"})
-        for tree in [{}, {"migrations/2_original.up.sql": "edited"},
-                     {"migrations/2_renamed.up.sql": "first"},
-                     {**old, "migrations/1_backdated.up.sql": "older"}]:
+        old = {"postgres/migrations/2_original.up.sql": "first"}
+        history.check_history(old, {**old, "postgres/migrations/3_new.up.sql": "next"})
+        for tree in [{}, {"postgres/migrations/2_original.up.sql": "edited"},
+                     {"postgres/migrations/2_renamed.up.sql": "first"},
+                     {**old, "postgres/migrations/1_backdated.up.sql": "older"}]:
             with self.subTest(tree=tree), self.assertRaises(SystemExit):
                 history.check_history(old, tree)
 
-    def test_pair_check_needs_no_database_and_rejects_orphans(self):
+    def test_migration_directory_move(self):
         with tempfile.TemporaryDirectory() as directory:
-            migration = Path(directory, "migrations")
-            migration.mkdir()
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
 
-            def verify():
-                return subprocess.run(["bash", ROOT / "tests/verify_migrations.sh", "--pairs-only"],
-                                      cwd=directory, capture_output=True).returncode
+            def snapshot():
+                subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+                return subprocess.check_output(["git", "write-tree"], cwd=root, text=True).strip()
 
-            self.assertNotEqual(verify(), 0)
-            up = migration / "1_example.up.sql"
-            down = migration / "1_example.down.sql"
-            up.touch()
-            self.assertNotEqual(verify(), 0)
-            down.touch()
-            self.assertEqual(verify(), 0)
-            (migration / "invalid.sql").touch()
-            self.assertNotEqual(verify(), 0)
-            (migration / "invalid.sql").unlink()
-            up.unlink()
-            self.assertNotEqual(verify(), 0)
+            (root / "migrations").mkdir()
+            (root / "migrations/1_example.up.sql").write_text("SELECT 1;")
+            base = snapshot()
+            old = history.migrations(base, allow_legacy=True, cwd=root)
+            with self.assertRaisesRegex(SystemExit, "postgres/migrations"):
+                history.migrations(base, cwd=root)
+            (root / "postgres").mkdir()
+            (root / "migrations").rename(root / "postgres/migrations")
+            self.assertEqual(history.migrations(snapshot(), cwd=root), old)
+            (root / "postgres/migrations/1_example.up.sql").write_text("SELECT 2;")
+            with self.assertRaisesRegex(SystemExit, "migration history"):
+                history.check_history(old, history.migrations(snapshot(), cwd=root))
+            (root / "postgres/migrations/invalid.sql").touch()
+            with self.assertRaisesRegex(SystemExit, "Invalid migration path"):
+                history.migrations(snapshot(), cwd=root)
 
     def test_license_check_covers_uninstalled_platform_packages(self):
         for license_id in ("MIT", "GPL-3.0-only", "MPL-2.0", None):

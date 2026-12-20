@@ -30,7 +30,7 @@ use super::harness::{
 
 pub async fn run_migrator_and_revert_e2e() -> Result<()> {
     with_test_database("e2e_migrator_and_revert", async |db| {
-        // Exercise migration before role bootstrap, as in verify_cli.sh.
+        // Exercise migration before role bootstrap, as in the CLI lifecycle test.
         let eph_admin = &db.admin;
         let ctx_url = &db.owner_url;
         let ctx_pool = myctx::connect(ctx_url).await?;
