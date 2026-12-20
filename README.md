@@ -4,7 +4,9 @@ myctx is a self-hosted MCP server for sharing notes and files across AI assistan
 
 Save a note with one assistant. Update it with another. Choose who can see the note and which secrets an assistant can read.
 
-[Try the demo](#run-the-demo) | [Install](#installation) | [Connect an assistant](docs/agent-setup.md)
+[Live preview](https://ownrun.github.io/myctx/) | [Try the demo](#run-the-demo) | [Install](#installation) | [Connect an assistant](docs/agent-setup.md)
+
+[![CI](https://github.com/ownrun/myctx/actions/workflows/ci.yml/badge.svg)](https://github.com/ownrun/myctx/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/ownrun/myctx)](https://github.com/ownrun/myctx/releases) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 ![Me, every Monday. The favorite AI assistant changes, but the same folder of notes, drafts and receipts stays in the middle.](docs/assets/models.svg)
 
@@ -57,3 +59,7 @@ Connect my agent and verify my permissions.
 ## Quick Docker Compose demo
 
 Use public test accounts and fictional data. [Start the demo](examples/integrations/rauthy-external-as/README.md), [share the directions](examples/integrations/rauthy-external-as/README.md#share-the-note) or [try a one-time approval](examples/integrations/rauthy-external-as/README.md#23-approve-one-secret-read-optional).
+
+## License
+
+`myctx` is licensed under the [Apache-2.0 license](LICENSE).
