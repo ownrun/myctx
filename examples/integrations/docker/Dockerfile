@@ -23,6 +23,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY migrations ./migrations
 COPY domain ./domain
 COPY server ./server
+COPY webapp ./webapp
 COPY --from=ui-builder /src/server/myctx-console/ui/dist ./server/myctx-console/ui/dist
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

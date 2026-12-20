@@ -3,6 +3,8 @@
 !Cargo.lock
 !domain
 !server
+!webapp
+webapp/dist
 !migrations
 **/node_modules
 **/.env
