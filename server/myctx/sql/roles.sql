@@ -1,7 +1,7 @@
 -- Static 4-role cluster bootstrap for myctx (PostgreSQL 18).
 -- Run once per cluster as a role with CREATEROLE (e.g. postgres or managed PG admin)
 -- connected to the target database (default: context).
--- Recommended order: run this file BEFORE `myctx migrate`.
+-- Recommended order: run this file BEFORE `myctx db migrate`.
 
 DO $$
 BEGIN

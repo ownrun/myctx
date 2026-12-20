@@ -23,7 +23,7 @@ sql() {
     "$engine" exec "$db" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d context -c "$1"
 }
 bootstrap() {
-    "$binary" bootstrap >result.log 2>&1
+    "$binary" db bootstrap >result.log 2>&1
 }
 expect_failure() {
     if bootstrap || ! grep -Fq "$1" result.log; then
@@ -69,6 +69,7 @@ CONTEXT_OWNER_PASSWORD=$(openssl rand -hex 32) expect_failure 'owner login faile
 printf '%s\n' "$MYCTX_MCP_PASSWORD" >runtime
 (
     unset MYCTX_MCP_PASSWORD
+    # Exercise the original top-level spelling on a retry.
     MYCTX_MCP_PASSWORD_FILE=runtime PGHOST=postgres.example PGPORT=1 \
         "$binary" bootstrap --host 127.0.0.1 --port "${address##*:}" >result.log 2>&1
 ) || { cat result.log >&2; exit 1; }

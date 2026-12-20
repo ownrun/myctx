@@ -9,8 +9,8 @@ admin() {
 }
 expect_failure() {
   local output
-  if output=$("$cli" check 2>&1); then
-    echo "Expected myctx check to fail with $1" >&2
+  if output=$("$cli" db check 2>&1); then
+    echo "Expected myctx db check to fail with $1" >&2
     exit 1
   fi
   grep -qF "$1" <<< "$output" || { echo "$output" >&2; exit 1; }
@@ -28,20 +28,22 @@ CREATE EXTENSION unaccent;
 SQL
 
 expect_failure 'missing table context.users'
-"$cli" migrate
-status=$("$cli" status)
+"$cli" db migrate
+status=$("$cli" db status)
+# Compare the old top-level spelling with the grouped command against the same database.
+test "$status" = "$("$cli" status)"
 echo "$status"
 migrations=(migrations/*.up.sql)
 test "$(grep -c '^applied ' <<< "$status")" -eq "${#migrations[@]}"
 
 # Verify migration before role bootstrap, rollback, and bootstrap idempotence.
-{ echo 'BEGIN;'; "$cli" roles-sql; echo 'ROLLBACK;'; } | admin
+{ echo 'BEGIN;'; "$cli" db roles-sql; echo 'ROLLBACK;'; } | admin
 expect_failure 'MISSING ['
-"$cli" roles-sql | admin
-"$cli" roles-sql | admin
-"$cli" check
+"$cli" db roles-sql | admin
+"$cli" db roles-sql | admin
+"$cli" db check
 
 admin -c 'ALTER VIEW mcp.users_ro RENAME TO missing_users_ro'
 expect_failure 'missing view mcp.users_ro'
 admin -c 'ALTER VIEW mcp.missing_users_ro RENAME TO users_ro'
-"$cli" check
+"$cli" db check

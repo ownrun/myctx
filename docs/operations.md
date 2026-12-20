@@ -36,7 +36,7 @@ Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](agent-setup
 
 ### 1.2 Run administration commands
 
-Run these commands as the database owner (`context`). See `myctx --help` for other commands.
+Run these commands as the database owner (`context`). See `myctx db --help` for database operations. Existing scripts using the older top-level spellings still work.
 
 With Compose, run `docker compose run --rm admin users list` to list accounts. Commands that also need `config.toml` or store credentials use a one-off service container. For example, to check encrypted file headers, run
 
@@ -105,14 +105,14 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 
    ```sh
    # Docker Compose:
-   docker compose run --rm -T myctx roles-sql | \
+   docker compose run --rm -T myctx db roles-sql | \
      docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1
 
    # Host:
-   /usr/local/bin/myctx roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
+   /usr/local/bin/myctx db roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
    ```
 
-4. As [database owner](#run-administration-commands), run `myctx status`, `myctx migrate`, `myctx check`.
+4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`.
 5. Start `myctx`; repeat the [checks](#check-the-service).
 
-On failure, keep writes paused and run `myctx revert --dry-run`; if irreversible, restore the backup with its matching release.
+On failure, keep writes paused and run `myctx db revert --dry-run`; if irreversible, restore the backup with its matching release.
