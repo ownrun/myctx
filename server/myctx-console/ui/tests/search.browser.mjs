@@ -1,23 +1,12 @@
 import assert from 'node:assert/strict';
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 
-import { chromium } from 'playwright-core';
-
-let browser;
-before(async () => {
-  browser = await chromium.launch({ channel: 'chrome' });
-});
-after(async () => browser?.close());
+import { browserPage } from './browser.mjs';
 
 // Only the API is simulated. Drive the built console with a paused clock so
 // debounce windows and response order are independent of runner load.
 async function consolePage(t) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
-  t.after(() => page.close());
-  page.setDefaultTimeout(5000);
-  const errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
-  t.after(() => assert.deepEqual(errors, []));
+  const page = await browserPage(t, 5000);
   await page.route('**/*', (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/') return route.fulfill({ path: 'dist/index.html' });

@@ -36,11 +36,13 @@ dependencies:
   - .github/ci/dependencies.sh
   - &npm 'server/myctx-console/ui/package{,-lock}.json'
 console:
+  - &browser .github/actions/browser/**
   - 'server/myctx-console/ui/**'
   - '!server/myctx-console/ui/tests/{demo,wasm}.browser.mjs'
 embedded: 'server/myctx-console/ui/dist/**'
 webapp:
-  - .github/actions/browser/**
+  - *browser
+  - server/myctx-console/ui/tests/browser.mjs
   - server/myctx-console/ui/tests/wasm.browser.mjs
   - *npm
   - 'webapp/**'
@@ -53,6 +55,7 @@ sql:
   - 'tests/**/*.sql'
   - 'tests/verify_{cli,migrations}.sh'
 upgrade:
+  - .github/release.py
   - 'migrations/**'
   - 'server/myctx/src/admin_cli/**'
   - server/myctx/sql/roles.sql
@@ -76,6 +79,7 @@ package:
   - .github/actions/setup-grype/**
   - .github/docker/**
   - '!.github/docker/scan-providers.sh'
+  - server/myctx/src/pdf.rs
   - tests/verify_compose.sh
   - tests/verify_registry.sh
   - tests/fixtures/persistence.sql
@@ -84,7 +88,8 @@ package:
   - &database ['migrations/**', 'server/myctx/sql/roles.sql']
   - '!**/*.[mM][dD]'
 demo:
-  - .github/actions/browser/**
+  - *browser
+  - server/myctx-console/ui/tests/browser.mjs
   - server/myctx-console/ui/tests/demo.browser.mjs
   - 'server/myctx-console/ui/dist/**'
   - 'server/myctx-console/src/**'
@@ -92,10 +97,16 @@ demo:
   - *database
   - *config
   - examples/demo/**
-  - examples/integrations/rauthy-external-as/**
   - '!examples/demo/preview/**'
   - '!examples/demo/run.sh'
   - '!examples/demo/records.sql'
+  - '!**/*.[mM][dD]'
+agent:
+  - *database
+  - *config
+  - examples/demo/Dockerfile
+  - examples/demo/Dockerfile.dockerignore
+  - examples/integrations/rauthy-external-as/**
   - '!**/*.[mM][dD]'
 preview:
   - *database

@@ -96,16 +96,33 @@ def preflight(tag, repo, sha):
     print(f"tag={tag}")
 
 
+def stable_tag(tags):
+    versions = [tag for tag in tags if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)]
+    return max(versions, key=lambda tag: tuple(map(int, tag[1:].split("."))), default="")
+
+
+def upgrade_asset():
+    # A Git tag may exist before the corresponding release is published.
+    published = api("releases/latest")
+    tag = published["tag_name"]
+    if published["draft"] or published["prerelease"] or not stable_tag([tag]):
+        raise SystemExit("Expected a published stable release")
+    binary = "myctx-linux-x86_64"
+    digest = next((a.get("digest") for a in published["assets"] if a["name"] == binary), None)
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
+        raise SystemExit(f"Missing {binary} or invalid digest for {tag}")
+    return tag, binary, digest
+
+
 def guard_tags(tag, sha, tags):
     if tag in tags:
         target = subprocess.check_output(["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
         if target != sha:
             raise SystemExit(f"{tag} belongs to another commit")
     if "-" not in tag:
-        for existing in tags:
-            if re.fullmatch(r"v\d+\.\d+\.\d+", existing):
-                if tuple(map(int, existing[1:].split("."))) > tuple(map(int, tag[1:].split("."))):
-                    raise SystemExit(f"Refusing to roll latest back from {existing}")
+        latest = stable_tag([tag, *tags])
+        if latest != tag:
+            raise SystemExit(f"Refusing to roll latest back from {latest}")
 
 
 def release_state(tag, sha):
@@ -162,6 +179,9 @@ def publish(tag, repo, sha, digests):
 
 
 def main(command):
+    if command == "upgrade":
+        print(*upgrade_asset())
+        return
     tag = version()
     if command == "version":
         print(tag)

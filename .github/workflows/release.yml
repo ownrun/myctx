@@ -73,11 +73,7 @@ jobs:
         with:
           subject-path: dist/*
       - name: Ensure archive copy support
-        run: |
-          if ! command -v skopeo; then
-            sudo apt-get update
-            sudo apt-get install -y skopeo
-          fi
+        run: bash .github/docker/setup-skopeo.sh
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io

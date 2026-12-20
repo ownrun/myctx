@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release
 
 JOBS = {"format", "rust", "dependencies", "webapp", "console", "mcp", "postgres", "package", "demo", "pdf"}
-SUITES = (JOBS - {"postgres"}) | {"sql", "e2e", "preview", "upgrade"}
+SUITES = (JOBS - {"postgres"}) | {"sql", "e2e", "preview", "upgrade", "agent"}
 SERVER = {"rust", "sql", "e2e"}
 
 
@@ -40,7 +40,7 @@ def check(needs):
     requested = {key for key in SUITES if flags[key] == "true"}
     if requested & {"sql", "e2e", "upgrade"}:
         requested.add("postgres")
-    if "preview" in requested and "package" not in requested:
+    if "agent" in requested or ("preview" in requested and "package" not in requested):
         requested.add("demo")
     if flags["candidate"] == "true" and not SUITES <= requested:
         raise SystemExit("Release bundles require all suites")

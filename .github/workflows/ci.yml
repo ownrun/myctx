@@ -34,11 +34,11 @@ jobs:
       console: ${{ steps.changes.outputs.console }}
       sql: ${{ steps.changes.outputs.sql }}
       upgrade: ${{ steps.changes.outputs.upgrade }}
-      baseline: ${{ steps.history.outputs.baseline }}
       e2e: ${{ steps.changes.outputs.e2e }}
       package: ${{ steps.changes.outputs.package }}
       mcp: ${{ steps.changes.outputs.mcp }}
       preview: ${{ steps.changes.outputs.preview }}
+      agent: ${{ steps.changes.outputs.agent }}
       demo: ${{ steps.changes.outputs.demo }}
       pdf: ${{ steps.changes.outputs.pdf }}
       candidate: ${{ steps.changes.outputs.candidate }}
@@ -67,11 +67,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python3 -B .github/ci/changes.py >> "$GITHUB_OUTPUT"
 
-      - name: Protect applied migrations and select the previous stable version
-        id: history
+      - name: Protect applied migrations
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 -B .github/ci/history.py >> "$GITHUB_OUTPUT"
+        run: python3 -B .github/ci/history.py
 
       - name: Prepare an isolated Git diff for routing tests
         run: python3 -B .github/ci/test_ci.py --fixtures "$RUNNER_TEMP/path-tests"
@@ -159,18 +158,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: server/myctx-console/ui/package-lock.json
+      - uses: ./.github/actions/browser
 
       - name: Check, test, and build Console UI
         working-directory: server/myctx-console/ui
         run: |
           set -euo pipefail
-          npm ci
           npm run check
           npm test
           npm run build
@@ -338,8 +331,7 @@ jobs:
         if: needs.checks.outputs.upgrade == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          BASELINE: ${{ needs.checks.outputs.baseline }}
-        run: bash tests/verify_upgrade.sh "$BASELINE"
+        run: bash tests/verify_upgrade.sh
       - name: Run live PostgreSQL 18 integration tests including pgvector
         if: needs.checks.outputs.e2e == 'true'
         env:
@@ -372,27 +364,23 @@ jobs:
 
   demo:
     needs: checks
-    if: needs.checks.outputs.demo == 'true' || (needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true')
-    runs-on: ${{ needs.checks.outputs.demo == 'true' && 'blacksmith-8vcpu-ubuntu-2604' || 'blacksmith-2vcpu-ubuntu-2604' }}
+    if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true') || (needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true')
+    runs-on: ${{ (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true') && 'blacksmith-8vcpu-ubuntu-2604' || 'blacksmith-2vcpu-ubuntu-2604' }}
     steps:
       - name: Checkout
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
-      - name: Validate demo Compose stacks
-        if: needs.checks.outputs.demo == 'true'
-        run: |
-          docker compose -f examples/demo/compose.yaml config -q
-          docker compose -f examples/integrations/rauthy-external-as/docker-compose.yml config -q
       - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
-        if: needs.checks.outputs.demo == 'true'
+        if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true')
         with:
           cache-key: myctx/demo
       - name: Build and start the agent demo with PostgreSQL and Rauthy
-        if: needs.checks.outputs.demo == 'true'
+        if: needs.checks.outputs.agent == 'true'
         working-directory: examples/integrations/rauthy-external-as
         run: |
+          docker compose config -q
           trap 'docker compose down -v' EXIT
           docker compose up -d --build --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8090/healthz
@@ -402,6 +390,7 @@ jobs:
         if: needs.checks.outputs.demo == 'true'
         working-directory: examples/demo
         run: |
+          docker compose config -q
           trap 'docker compose down -v' EXIT
           docker compose up -d --build --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8091/healthz

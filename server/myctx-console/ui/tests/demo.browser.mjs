@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { chromium } from 'playwright-core';
+import { browserPage } from './browser.mjs';
 
 const title = 'Kitchen filter test';
 const edit = 'Order a replacement cartridge before the camping trip.';
@@ -10,9 +10,8 @@ const filename = 'camping-list.txt';
 const contents = 'Water filter and tent';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 
-async function signIn(browser, name) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
-  page.setDefaultTimeout(12000);
+async function signIn(t, name) {
+  const page = await browserPage(t, 12000);
   await page.goto('http://127.0.0.1:8091/');
   await page.getByRole('link', { name: /Continue to Dex/ }).click();
   await page.getByRole('button', { name }).click();
@@ -39,10 +38,8 @@ async function openDocument(page) {
 }
 
 test('Mom edits and attaches a file, then grants Dad read access', async (t) => {
-  const browser = await chromium.launch({ channel: 'chrome' });
-  t.after(() => browser.close());
-  const mom = await signIn(browser, /^Mom/);
-  const dad = await signIn(browser, /^Dad/);
+  const mom = await signIn(t, /^Mom/);
+  const dad = await signIn(t, /^Dad/);
   const privateResults = await search(dad);
   assert.ok(!privateResults.some((doc) => doc.title === title));
   await dad.keyboard.press('Escape');

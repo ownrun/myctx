@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # Use the published executable so the old database has the real SQLx ledger.
 set -euo pipefail
-tag=${1:?stable release required}
+release=$(python3 -B .github/release.py upgrade)
+read -r tag binary digest <<< "$release"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-binary=myctx-linux-x86_64
-digest=$(gh release view "$tag" --json assets --jq '.assets[] | select(.name=="myctx-linux-x86_64") | .digest')
-[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
 gh release download "$tag" --pattern "$binary" --dir "$scratch"
 unset GH_TOKEN
 echo "${digest#sha256:}  $scratch/$binary" | sha256sum -c -

@@ -23,11 +23,7 @@ services:
   myctx:
     ports: !override ["127.0.0.1::8090"]
 YAML
-cleanup() {
-  docker compose down -v --remove-orphans
-  rm -rf "$scratch"
-}
-trap cleanup EXIT
+trap 'docker compose down -v --remove-orphans; rm -rf "$scratch"' EXIT
 docker compose up -d --wait --wait-timeout 90 postgres
 docker compose run --rm --pull never admin migrate
 docker compose run --rm --pull never admin check
@@ -50,10 +46,26 @@ persist() {
 }
 persist true
 docker compose exec -T myctx /usr/local/bin/myctx local-qualify --store local
+# Enable the worker only on the second boot. It extracts text/plain in-process,
+# so no PDF sidecar is needed and a cached page cannot mask a lost volume.
 docker compose down
+cat >> docker-compose.override.yml <<'YAML'
+    environment:
+      MYCTX_PDF_EXTRACTOR_URL: http://127.0.0.1:8092/extract
+YAML
 docker compose up -d --wait --wait-timeout 90 --pull never myctx
 docker compose run --rm --pull never admin check
 check_health
 persist false
-docker compose cp "myctx:$blob_dir/$shard/$hash" "$scratch/restored.txt"
-cmp "$scratch/poles.txt" "$scratch/restored.txt"
+# Verify the server itself resolved, read and indexed the persisted attachment.
+for _ in {1..30}; do
+  indexed=$(docker compose exec -T postgres psql -XAt -v ON_ERROR_STOP=1 -U postgres -d context -c "
+    SELECT p.body FROM vault.file_pages p JOIN vault.files f ON f.id=p.file_id AND f.checksum=p.checksum
+    WHERE f.filename='poles.txt' AND f.external_uri='blob:sha256/$hash'")
+  if [[ "$indexed" == "$(cat "$scratch/poles.txt")" ]]; then
+    exit 0
+  fi
+  sleep 1
+done
+echo "Server did not index the persisted attachment after restart" >&2
+exit 1

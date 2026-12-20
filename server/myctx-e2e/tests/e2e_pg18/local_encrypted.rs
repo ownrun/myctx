@@ -9,19 +9,21 @@ use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result, bail};
 use myctx::blobs_cli::{
     KeysInitOutcome, RecoverBlobFromStoreOptions, RotateGenReencryptOptions, VerifyBlobsOptions,
-    run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
+    build_backup_manifest_with_env, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
     run_keys_rotate_gen_reencrypt_encrypted, run_recover_blob_from_store,
     run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
-use myctx::config::{Config, StoreConfig, StoreSecrets};
+use myctx::config::{Config, StoreSecrets};
 use myctx::files::{
     GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs_with_options, run_migrate_blobs,
 };
 use myctx::types::BlobRef;
 use myctx::validated::{StoreId, StoreName};
 use myctx_blobs::MockS3Server;
-use myctx_blobs::test_helpers::TestTempDir;
-use myctx_blobs::{BlobStore as _, EncryptedStore, ParsedIdentities, StoreRegistry};
+use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
+use myctx_blobs::{
+    BlobStore, EncryptedStore, LocalEncryptedBlobStore, ParsedIdentities, StoreRegistry,
+};
 use secrecy::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -29,9 +31,8 @@ use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
 use super::harness::{
-    E2eEnv, TEST_OIDC_ISSUER, default_test_runtime_secrets, drop_ephemeral_db,
-    encryption_toml_block, insert_vault_file_owner, replace_db_and_creds, sha256_hex,
-    test_s3_creds,
+    E2eEnv, TEST_OIDC_ISSUER, default_test_runtime_secrets, encryption_toml_block,
+    insert_vault_file_owner, sha256_hex, with_test_database,
 };
 
 struct LocalEncryptedE2eCtx {
@@ -322,7 +323,7 @@ async fn setup_local_encrypted_e2e(env: &E2eEnv) -> Result<Box<LocalEncryptedE2e
     store_secrets.insert(
         s3_name.clone(),
         StoreSecrets {
-            s3: Some(test_s3_creds("AKIAE2E", "secrete2e")),
+            s3: Some(test_s3_credentials("AKIAE2E", "secrete2e")),
             identities: Some(id1_secret),
             identities_path: None,
         },
@@ -565,74 +566,101 @@ async fn restore_snapshot(
         return Ok(());
     }
 
-    let target = format!("{}_restore", env.db_name);
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "CREATE DATABASE {target} OWNER context"
-    )))
-    .execute(&env.admin_pool)
-    .await?;
-    let result = async {
-        let root = TestTempDir::uncreated("restored");
-        let status = std::process::Command::new("bash")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/verify_restore.sh"))
-            .args([&env.db_name, &target])
-            .arg(&ctx.enc_root)
-            .arg(root.path())
-            .status()?;
-        anyhow::ensure!(status.success(), "backup and restore failed: {status}");
-
-        let url = replace_db_and_creds(&env.context_url, None, None, &target)?;
-        let pool = PgPoolOptions::new().connect(&url).await?;
-        let mut cfg = ctx.full_cfg.clone();
-        let Some(StoreConfig::LocalEncrypted(local)) =
-            cfg.files.stores.get_mut(&ctx.local_enc_name)
-        else {
-            bail!("expected the local encrypted store");
+    with_test_database("restore_snapshot", async |db| {
+        let source = env.db_name.clone();
+        let target = db.name.clone();
+        let toml = build_full_toml(env, "local_enc", &ctx.stores_toml);
+        let root = tokio::task::spawn_blocking(move || backup_and_restore(&source, &target, &toml))
+            .await??;
+        let restored = |path: &Path| -> Result<PathBuf> {
+            Ok(root.join("restored").join(path.strip_prefix("/")?))
         };
-        local.blob_dir = root.path().to_owned();
-        let registry = Box::pin(StoreRegistry::open_from_config(&cfg)).await?;
-        let store = registry
-            .encrypted_store(&ctx.local_enc_name)
-            .context("restored store")?;
+        let files = Config::from_toml_files_only(&fs::read_to_string(restored(
+            &root.join("config.toml"),
+        )?)?)?;
+        let name = &ctx.local_enc_name;
+        let mut local = files
+            .local_encrypted_store(name)
+            .context("missing restored store")?
+            .clone();
+        local.blob_dir = restored(&local.blob_dir)?;
+        let identities = ctx
+            .full_cfg
+            .secrets
+            .store_identities(name)
+            .context("missing recovery identity")?;
+        let reopened =
+            LocalEncryptedBlobStore::open(name.clone(), local, &files, identities).await?;
+        let store = EncryptedStore::Local(Arc::new(reopened));
+        let pool = myctx::connect(&db.owner_url).await?;
         let report = Box::pin(run_verify_blobs_encrypted(
             &store,
             &pool,
             VerifyBlobsOptions {
-                sample: None,
-                headers_only: false,
                 forbid_gen: Some(1),
+                ..Default::default()
             },
         ))
         .await?;
         anyhow::ensure!(
             report.failed == 0 && report.verified == 3,
-            "restored blob verification failed"
+            "restored blob verification failed: {report:?}"
         );
-        let uri: String = sqlx::query_scalar(
-            "SELECT external_uri FROM vault.files WHERE id = $1 AND document_id = $2",
-        )
-        .bind(file)
-        .bind(ctx.document_id)
-        .fetch_one(&pool)
-        .await?;
-        let mut opened = registry
-            .open_range(
-                &BlobRef::parse_uri(&uri).context("restored URI")?,
-                0,
-                None,
-                Some(expected.len() as u64),
-                Some(&sha256_hex(expected)),
-            )
-            .await?;
-        let mut data = Vec::new();
-        opened.reader.read_to_end(&mut data).await?;
-        anyhow::ensure!(data == expected, "restored attachment bytes changed");
+        check_attachment(&pool, &store, ctx.document_id, file, expected).await?;
         pool.close().await;
         Ok(())
-    }
-    .await;
-    drop_ephemeral_db(&env.admin_pool, &target).await;
-    result
+    })
+    .await
+}
+
+fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTempDir> {
+    let root = TestTempDir::new("recovery")?;
+    let config = root.join("config.toml");
+    fs::write(&config, toml)?;
+    let manifest = build_backup_manifest_with_env(&config, &[])?;
+    manifest.write_null_delimited(fs::File::create(root.join("paths"))?)?;
+    let status = std::process::Command::new("bash")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/verify_restore.sh"))
+        .args([source, target])
+        .arg(
+            &manifest
+                .local_stores
+                .iter()
+                .find(|entry| entry.kind == "local_encrypted")
+                .context("no encrypted store")?
+                .root,
+        )
+        .current_dir(root.path())
+        .status()?;
+    anyhow::ensure!(status.success(), "backup and restore failed: {status}");
+    Ok(root)
+}
+
+async fn check_attachment(
+    pool: &PgPool,
+    store: &dyn BlobStore,
+    document: Uuid,
+    file: Uuid,
+    expected: &[u8],
+) -> Result<()> {
+    let uri: String = sqlx::query_scalar(
+        "SELECT external_uri FROM vault.files WHERE id = $1 AND document_id = $2",
+    )
+    .bind(file)
+    .bind(document)
+    .fetch_one(pool)
+    .await?;
+    let mut opened = store
+        .open_verified_full(
+            &BlobRef::parse_uri(&uri).context("invalid attachment URI")?,
+            Some(expected.len() as u64),
+            Some(&sha256_hex(expected)),
+        )
+        .await?;
+    let mut data = Vec::new();
+    opened.reader.read_to_end(&mut data).await?;
+    assert_eq!(data, expected);
+    Ok(())
 }
 
 async fn phase_migrate_enc_to_s3_and_verify_all(
@@ -671,26 +699,14 @@ async fn phase_migrate_enc_to_s3_and_verify_all(
     }
     assert_eq!(total_verified, 3);
 
-    // Readback check via `StoreRegistry` on migrated S3 blob
-    let s3_uri: String = sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
-        .bind(f_cas)
-        .fetch_one(&ctx.context_pool)
-        .await?;
-    let mut rb = ctx
-        .registry
-        .open_range(
-            &BlobRef::parse_uri(&s3_uri).context("parse s3 uri")?,
-            0,
-            None,
-            Some(pt_cas.len() as u64),
-            Some(&sha256_hex(pt_cas)),
-        )
-        .await?;
-    let mut rb_bytes = Vec::new();
-    rb.reader.read_to_end(&mut rb_bytes).await?;
-    assert_eq!(rb_bytes, pt_cas);
-
-    Ok(())
+    check_attachment(
+        &ctx.context_pool,
+        ctx.registry.as_ref(),
+        ctx.document_id,
+        f_cas,
+        pt_cas,
+    )
+    .await
 }
 
 async fn phase_identity_free_gc_local_enc(env: &E2eEnv, ctx: &LocalEncryptedE2eCtx) -> Result<()> {
@@ -866,10 +882,8 @@ async fn phase_gc_marker_name_mismatch_guard(
     // Confirm the unreferenced blob was untouched by the refused GC attempt.
     let mut untouched = ctx
         .local_enc_store
-        .open_range(
+        .open_verified_full(
             &orphan_for_mismatch.blob_ref,
-            0,
-            None,
             Some(orphan_for_mismatch.size_bytes),
             Some(&orphan_for_mismatch.sha256_hex),
         )

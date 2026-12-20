@@ -21,54 +21,19 @@ use myctx::{
 };
 use serde_json::json;
 use sqlx::Executor;
-use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
 use super::harness::{
-    E2eEnv, ROLE_BOOTSTRAP_LOCK, ROLES_SQL, drop_ephemeral_db, ensure_context_role,
-    extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid, pgvector_enabled,
-    replace_db_and_creds, test_admin_url,
+    E2eEnv, ROLE_BOOTSTRAP_LOCK, ROLES_SQL, extract_set_cookie_pair, header_str, json_arr,
+    json_str, json_uuid, pgvector_enabled, with_test_database,
 };
 
 pub async fn run_migrator_and_revert_e2e() -> Result<()> {
-    let Some(admin_url) = test_admin_url("e2e_migrator_and_revert")? else {
-        return Ok(());
-    };
-
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
-    let suffix = Uuid::now_v7().simple().to_string();
-    let db_name = format!("myctx_mig_{suffix}");
-    let maint_url = replace_db_and_creds(&admin_url, None, None, "postgres")?;
-    let admin_pool = PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&maint_url)
-        .await?;
-
-    ensure_context_role(&admin_pool).await?;
-    admin_pool
-        .execute(sqlx::AssertSqlSafe(format!(
-            "CREATE DATABASE {db_name} OWNER context"
-        )))
-        .await?;
-
-    let res: Result<()> = async {
-        // Exact CI order: extensions -> `myctx migrate` BEFORE `roles.sql`!
-        let eph_admin_url = replace_db_and_creds(&admin_url, None, None, &db_name)?;
-        let eph_admin = PgPoolOptions::new()
-            .max_connections(2)
-            .connect(&eph_admin_url)
-            .await?;
-        eph_admin
-            .execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
-            .await?;
-        eph_admin
-            .execute("CREATE EXTENSION IF NOT EXISTS unaccent")
-            .await?;
-
-        let ctx_url = replace_db_and_creds(&admin_url, Some("context"), Some("context"), &db_name)?;
-        let ctx_pool = myctx::connect(&ctx_url).await?;
+    with_test_database("e2e_migrator_and_revert", async |db| {
+        // Exercise migration before role bootstrap, as in verify_cli.sh.
+        let eph_admin = &db.admin;
+        let ctx_url = &db.owner_url;
+        let ctx_pool = myctx::connect(ctx_url).await?;
         cmd_migrate(&ctx_pool).await?;
 
         {
@@ -154,21 +119,16 @@ pub async fn run_migrator_and_revert_e2e() -> Result<()> {
         // A failed revert may leave the migrator session lock held. Start
         // the next CLI invocation with a fresh pool, just like the binary.
         ctx_pool.close().await;
-        let ctx_pool = myctx::connect(&ctx_url).await?;
+        let ctx_pool = myctx::connect(ctx_url).await?;
         verify_approval_migration(&ctx_pool).await?;
-        verify_document_rename(&ctx_pool, &eph_admin).await?;
+        verify_document_rename(&ctx_pool, eph_admin).await?;
         if pgvector_enabled("native embedding migrations")? {
-            verify_native_embeddings(&ctx_pool, &eph_admin).await?;
+            verify_native_embeddings(&ctx_pool, eph_admin).await?;
         }
-        eph_admin.close().await;
         ctx_pool.close().await;
         Ok(())
-    }
-    .await;
-
-    drop_ephemeral_db(&admin_pool, &db_name).await;
-    admin_pool.close().await;
-    res
+    })
+    .await
 }
 
 // Use separate transactions so a real Console denial is distinguishable

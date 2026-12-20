@@ -48,17 +48,21 @@ def path_cases():
         ("server/myctx-console/ui/package-lock.json", {"console", "dependencies", "package", "webapp", "demo"}),
         ("examples/demo/compose.yaml", {"demo"}),
         ("examples/demo/demo.toml", {"demo", "rust"}),
-        ("examples/integrations/rauthy-external-as/myctx.toml", {"demo", "rust"}),
-        ("examples/integrations/rauthy-external-as/bootstrap/scopes.json", {"demo", "rust"}),
+        ("examples/integrations/rauthy-external-as/myctx.toml", {"agent", "rust"}),
+        ("examples/integrations/rauthy-external-as/bootstrap/scopes.json", {"agent", "rust"}),
         ("examples/integrations/pdf/extract.py", {"pdf"}),
         (".github/workflows/demo.yml", {"preview"}),
         (".dockerignore", changes.SUITES),
         ("examples/integrations/docker/Dockerfile", {"package"}),
         ("examples/integrations/docker/init-db.sh", {"package"}),
-        ("examples/demo/Dockerfile", {"demo"}),
-        ("migrations/new.up.sql", server | {"demo", "preview", "package", "upgrade"}),
+        ("examples/demo/Dockerfile", {"demo", "agent"}),
+        ("migrations/new.up.sql", server | {"demo", "agent", "preview", "package", "upgrade"}),
         ("tests/verify_upgrade.sh", {"upgrade", "sql"}),
         ("tests/verify_restore.sh", {"rust", "e2e"}),
+        (".github/release.py", {"mcp", "package", "upgrade", "sql"}),
+        ("server/myctx/src/pdf.rs", server | {"format", "package"}),
+        (".github/actions/browser/action.yml", {"console", "demo", "webapp"}),
+        ("server/myctx-console/ui/tests/browser.mjs", {"console", "demo", "webapp"}),
         ("tests/verify_registry.sh", {"package"}),
         ("tests/fixtures/persistence.sql", {"upgrade", "sql", "package"}),
         ("examples/demo/records.sql", {"preview"}),
@@ -159,7 +163,8 @@ class Routing(unittest.TestCase):
         for suite in changes.SUITES:
             with self.subTest(suite=suite):
                 flags[suite] = "true"
-                job = {"sql": "postgres", "upgrade": "postgres", "e2e": "postgres", "preview": "demo"}.get(suite, suite)
+                job = {"sql": "postgres", "upgrade": "postgres", "e2e": "postgres",
+                       "preview": "demo", "agent": "demo"}.get(suite, suite)
                 with self.assertRaises(SystemExit):
                     changes.check(needs)
                 needs[job]["result"] = "success"
@@ -172,9 +177,23 @@ class Routing(unittest.TestCase):
 
 
 class RepositoryChecks(unittest.TestCase):
-    def test_stable_upgrade_baseline(self):
+    def test_latest_stable_git_tag(self):
         tags = ["v1.9.0", "v1.10.0", "v2.0.0-rc.1", "unrelated"]
-        self.assertEqual(history.stable_tag(tags), "v1.10.0")
+        self.assertEqual(release.stable_tag(tags), "v1.10.0")
+
+    @patch("release.api")
+    def test_upgrade_uses_published_binary(self, api):
+        binary, digest = "myctx-linux-x86_64", "sha256:" + "1" * 64
+        published = dict(tag_name="v1.2.3", draft=False, prerelease=False,
+                         assets=[dict(name=binary, digest=digest)])
+        api.return_value = published
+        self.assertEqual(release.upgrade_asset(), ("v1.2.3", binary, digest))
+        api.assert_called_once_with("releases/latest")
+        for invalid in [dict(draft=True), dict(prerelease=True), dict(tag_name="v2.0.0-rc"),
+                        dict(assets=[]), dict(assets=[dict(name=binary, digest=None)])]:
+            with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                api.return_value = published | invalid
+                release.upgrade_asset()
 
     def test_applied_migrations_are_append_only(self):
         old = {"migrations/2_original.up.sql": "first"}

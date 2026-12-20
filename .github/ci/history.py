@@ -1,13 +1,11 @@
-"""Protect SQLx migration checksums and select the stable upgrade baseline."""
+"""Protect SQLx migration checksums against the base and stable Git tags."""
 import os
 from pathlib import Path
-import re
 import subprocess
+import sys
 
-
-def stable_tag(tags):
-    versions = [tag for tag in tags if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)]
-    return max(versions, key=lambda tag: tuple(map(int, tag[1:].split("."))), default="")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import release
 
 
 def migrations(ref):
@@ -27,8 +25,8 @@ def check_history(old, current):
 
 
 if __name__ == "__main__":
-    tag = stable_tag(subprocess.check_output(["git", "tag"], text=True).splitlines())
+    tag = release.stable_tag(subprocess.check_output(["git", "tag"], text=True).splitlines())
     current = migrations("HEAD")
     for ref in filter(None, (os.environ.get("BASE_SHA"), tag)):
-        check_history(migrations(ref), current)
-    print(f"baseline={tag}")
+        if ref != "0" * 40:
+            check_history(migrations(ref), current)
