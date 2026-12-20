@@ -82,7 +82,7 @@ def prepare(args):
             if local.is_file():
                 data = local.read_bytes()
             else:
-                url = f"{BASE}/{args.ref}/examples/integrations/one-click/{name}"
+                url = f"{BASE}/{args.ref}/one-click-deploy/{name}"
                 with urlopen(url, timeout=30) as response:
                     data = response.read()
             (Path(tmp) / name).write_bytes(data)

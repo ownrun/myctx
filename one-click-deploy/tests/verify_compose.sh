@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Exercise the published stack (or CI's release image) with disposable local TLS.
 set -euo pipefail
-cd examples/integrations/one-click
-python3 render.py --check
+cd one-click-deploy
+python3 templates/render.py --check
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES MYCTX_IMAGE
@@ -23,10 +23,10 @@ fi
     source "$scratch/external/.env"
     unset COMPOSE_FILE
     docker compose -f "$scratch/external/compose.yaml" config -q
-    docker compose -f dokploy/blueprints/myctx/docker-compose.yml config -q
+    docker compose -f providers/dokploy/blueprints/myctx/docker-compose.yml config -q
     SERVICE_URL_MYCTX_8090=$PUBLIC_URL SERVICE_PASSWORD_64_POSTGRES=$POSTGRES_PASSWORD \
         SERVICE_PASSWORD_64_OWNER=$CONTEXT_OWNER_PASSWORD SERVICE_PASSWORD_64_RUNTIME=$MYCTX_MCP_PASSWORD \
-        docker compose -f coolify/myctx.yaml config -q
+        docker compose -f providers/coolify/myctx.yaml config -q
 )
 cd "$scratch/bundle"
 export MYCTX_IMAGE=${1:-ghcr.io/ownrun/myctx:latest}

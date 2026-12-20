@@ -1,8 +1,0 @@
-{
-  "name": "myctx",
-  "version": "latest",
-  "description_en": "Self-hosted MCP server for notes and files with OpenID Connect.",
-  "description_de": "MCP-Server fuer Notizen und Dateien mit OpenID Connect.",
-  "documentation_url": "https://github.com/ownrun/myctx/blob/main/examples/integrations/one-click/README.md",
-  "packages": [{"name": "myctx", "license": "Apache-2.0"}]
-}

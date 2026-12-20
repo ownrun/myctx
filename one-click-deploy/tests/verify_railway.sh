@@ -2,7 +2,7 @@
 # Run the Railway startup sequence offline with a local binary and disposable PG.
 set -euo pipefail
 binary=$(realpath "${1:?pass the myctx binary}")
-assets=$(realpath examples/integrations/one-click/railway)
+assets=$(realpath one-click-deploy/providers/railway)
 engine=${CONTAINER_ENGINE:-docker}
 scratch=$(mktemp -d)
 cd "$scratch"

@@ -35,7 +35,7 @@ Keep the Wi-Fi password and router PIN in separate fields on a private note. [Ap
 
 ## Install on your own server
 
-[Choose a deployment template](examples/integrations/README.md) with bundled sign-in or your own provider. A free hostname works.
+[Choose a deployment template](one-click-deploy/README.md) with bundled sign-in or your own provider. A free hostname works.
 
 Give this to a coding agent with access to your server.
 

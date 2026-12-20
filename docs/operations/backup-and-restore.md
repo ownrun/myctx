@@ -26,7 +26,7 @@ Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a b
 
 2. Back up `$backup/context.dump` and the paths from `myctx backup-manifest`. Honor its exclusions. For file-based Compose, run `docker compose exec -T myctx myctx backup-manifest` and copy the listed paths from the container mounts.
 
-   For the [standalone stack](../../examples/integrations/one-click/README.md), save the resolved public configuration in the private backup directory first. The manifest requires a real file. Keep the full Compose output private because it contains credentials.
+   For the [standalone stack](../../one-click-deploy/README.md), save the resolved public configuration in the private backup directory first. The manifest requires a real file. Keep the full Compose output private because it contains credentials.
 
    ```sh
    docker compose config --format json | python3 -c '

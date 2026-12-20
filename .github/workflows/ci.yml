@@ -104,8 +104,12 @@ jobs:
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
           shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh tests/*.sh
-          shellcheck examples/integrations/one-click/hetzner/apps/hetzner/myctx/scripts/install.sh
-          python3 examples/integrations/one-click/render.py --check
+          shellcheck one-click-deploy/tests/*.sh
+
+      - name: Check deployment templates, installer and catalog exports
+        run: |
+          python3 one-click-deploy/templates/render.py --check
+          python3 -B -m unittest discover -s one-click-deploy/tests
 
       - name: Check printable characters
         run: python3 scripts/check.py
