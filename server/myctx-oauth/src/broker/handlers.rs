@@ -242,7 +242,23 @@ struct VerifiedCallbackId {
     oidc_kid: String,
     authenticated_at: DateTime<Utc>,
     now: DateTime<Utc>,
-    email: Option<OidcEmail>,
+}
+
+impl VerifiedCallbackId {
+    // A linked user signs in by issuer and subject. Only validate email when storing it.
+    fn verified_email(&self) -> std::result::Result<Option<OidcEmail>, Response> {
+        verified_email(
+            self.claims.email.as_deref(),
+            self.claims.email_verified.as_ref(),
+        )
+        .map_err(|err| {
+            error_html_response(
+                StatusCode::BAD_REQUEST,
+                "Invalid verified email",
+                &err.to_string(),
+            )
+        })
+    }
 }
 
 async fn oauth_callback(
@@ -550,24 +566,11 @@ async fn exchange_callback_code_for_claims(
             .unwrap_or(now)
     };
 
-    let email = verified_email(
-        id_claims.email.as_deref(),
-        id_claims.email_verified.as_ref(),
-    )
-    .map_err(|err| {
-        error_html_response(
-            StatusCode::BAD_REQUEST,
-            "Invalid verified email",
-            &err.to_string(),
-        )
-    })?;
-
     Ok(VerifiedCallbackId {
         claims: id_claims,
         oidc_kid,
         authenticated_at,
         now,
-        email,
     })
 }
 
@@ -585,14 +588,15 @@ async fn complete_identity_link_callback(
             "Missing target user for identity link transaction.",
         ));
     };
+    let email = verified.verified_email()?;
     if let Err(err) = state
         .repo
         .link_identity_row(
             link_user_id,
             canonical_issuer,
             &verified.claims.sub,
-            verified.email.as_ref().map_or("", OidcEmail::as_str),
-            verified.email.is_some(),
+            email.as_ref().map_or("", OidcEmail::as_str),
+            email.is_some(),
         )
         .await
     {
@@ -654,14 +658,15 @@ async fn resolve_callback_user(
                 "Missing invite token binding.",
             ));
         };
+        let email = verified.verified_email()?;
         let redeemed = match state
             .repo
             .redeem_invite_row(
                 &invite_hash,
                 canonical_issuer,
                 &verified.claims.sub,
-                verified.email.as_ref().map_or("", OidcEmail::as_str),
-                verified.email.is_some(),
+                email.as_ref().map_or("", OidcEmail::as_str),
+                email.is_some(),
             )
             .await
         {
@@ -723,11 +728,12 @@ async fn resolve_callback_user(
                     "Your account is not registered on this server. Ask an operator for an invite link.",
                 ));
             }
+            let email = verified.verified_email()?;
             let (preferred, display) = derive_jit_username_and_display(
                 canonical_issuer,
                 &verified.claims.sub,
                 verified.claims.preferred_username.as_deref(),
-                verified.email.as_ref().map(OidcEmail::as_str),
+                email.as_ref().map(OidcEmail::as_str),
                 verified.claims.name.as_deref(),
             )
             .map_err(|err| {
@@ -742,8 +748,8 @@ async fn resolve_callback_user(
                 subject: &verified.claims.sub,
                 preferred_username: &preferred,
                 display_name: &display,
-                email: verified.email.as_ref().map_or("", OidcEmail::as_str),
-                email_verified: verified.email.is_some(),
+                email: email.as_ref().map_or("", OidcEmail::as_str),
+                email_verified: email.is_some(),
                 starter_circles: &[],
             };
             match state.repo.provision_oidc_user(&params).await {

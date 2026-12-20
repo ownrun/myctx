@@ -1324,6 +1324,20 @@ fresh_auth_ttl_secs = 300
             true,
         ),
         (
+            "linked user with blank verified email",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "email": "", "email_verified": true }),
+            true,
+        ),
+        (
+            "linked user with internal email domain",
+            "web-ed-1",
+            &ed_enc,
+            serde_json::json!({ "email": "lee@corp", "email_verified": true }),
+            true,
+        ),
+        (
             "control: multiple aud with matching azp",
             "web-ed-1",
             &ed_enc,

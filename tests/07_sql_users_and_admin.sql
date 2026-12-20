@@ -627,13 +627,15 @@ BEGIN
     PERFORM * FROM mcp.redeem_invite(v_tok_pinned, 'https://pinned.example.com', 'sub-pin',
       repeat('x', 309) || '@example.com', TRUE);
     RAISE EXCEPTION 'FAIL: accepted oversized email';
-  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  EXCEPTION WHEN invalid_parameter_value THEN
+    IF SQLERRM <> 'Invalid email' THEN RAISE; END IF;
   END;
   BEGIN
     PERFORM * FROM mcp.redeem_invite(v_tok_pinned, 'https://pinned.example.com', 'sub-pin',
       E'bad\nname@example.com', TRUE);
     RAISE EXCEPTION 'FAIL: accepted multiline email';
-  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  EXCEPTION WHEN invalid_parameter_value THEN
+    IF SQLERRM <> 'Invalid email' THEN RAISE; END IF;
   END;
 
   -- Revoked and expired invites fail with 23514/invite_invalid_or_expired
