@@ -521,6 +521,10 @@ async fn exercise_hybrid(
         assert_eq!(first["match_type"], "title+fts");
     }
     check_revocation(env, gate, article).await?;
+    // Other tests can hit the same tracing callsite on unsubscribed
+    // threads. Register both interests so tracing checks the current
+    // subscriber instead of caching whichever thread gets there first.
+    let _unobserved = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
     check_search_timing(env, &env.pools, "review repo", "ranked").await?;
     check_search_timing(env, &env.pools, "repo changes", "encoder_error").await?;
     // The test server never replies. Bound the test even if a future change
@@ -644,7 +648,8 @@ async fn check_search_timing(
         .await?;
     assert_eq!(hits.len(), 1);
     let line = std::fs::read_to_string(path)?;
-    let event: Value = serde_json::from_str(&line)?;
+    let event: Value = serde_json::from_str(&line)
+        .with_context(|| format!("expected one search timing event for {outcome}"))?;
     let fields = &event["fields"];
     assert_eq!(fields["semantic"], outcome);
     assert_eq!(fields["success"], true);
