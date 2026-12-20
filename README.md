@@ -1,4 +1,4 @@
-# myctx
+# <img src="server/myctx/assets/icon.svg" width="32" height="32" align="absmiddle" alt="" /> myctx
 
 myctx is a self-hosted MCP server for sharing notes and files across AI assistants.
 

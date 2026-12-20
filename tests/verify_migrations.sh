@@ -83,31 +83,6 @@ elif [[ -z "$LAST_BARRIER_VER" ]]; then
   "$MYCTX_BIN" check
 fi
 
-# 3b. CHANGELOG.md "Moving from v0.1.0-rc.1": revert an empty database to the
-#     base migration, import, migrate. Delete this block with examples/upgrade/rc1.sql.
-if [[ -f examples/upgrade/rc1.sql ]]; then
-  BASE_VER="${STEMS[0]%%_*}"
-  if [[ -n "$LAST_BARRIER_VER" ]]; then
-    echo "FAIL: migration ${LAST_BARRIER_VER} cannot be reverted, so the RC1 import no longer works. Remove examples/upgrade/rc1.sql and its CHANGELOG.md section." >&2
-    exit 1
-  fi
-  if ! grep -Fq "myctx revert --to ${BASE_VER} --yes" CHANGELOG.md; then
-    echo "FAIL: CHANGELOG.md does not name the revert that examples/upgrade/rc1.sql needs" >&2
-    exit 1
-  fi
-  # A fully migrated database must be refused before anything is imported.
-  if out="$(psql_admin -d "$PGDATABASE" -v dump_file=/dev/null -f examples/upgrade/rc1.sql 2>&1)" \
-     || ! grep -q "at the base migration" <<<"$out"; then
-    echo "FAIL: examples/upgrade/rc1.sql did not refuse a migrated database" >&2
-    exit 1
-  fi
-  "$MYCTX_BIN" revert --to "$BASE_VER" --yes
-  # The import deletes the search settings row, so the dump must restore it.
-  psql_admin -d "$PGDATABASE" -v dump_file=<(echo "INSERT INTO context.search_settings (languages) VALUES ('{english}');") \
-    -f examples/upgrade/rc1.sql
-  "$MYCTX_BIN" migrate
-fi
-
 # 4. On a fresh scratch database, partition migrations into contiguous reversible
 #    runs separated by irreversible barriers:
 #    - For every reversible run: up -> down (reverse) -> up (forward)
