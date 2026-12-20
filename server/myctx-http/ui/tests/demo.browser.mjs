@@ -78,3 +78,15 @@ test('Mom edits and attaches a file, then grants Dad read access', async (t) => 
   ]);
   assert.equal(await readFile(await download.path(), 'utf8'), contents);
 });
+
+test('Dad finds the household policy through semantic fallback', async (t) => {
+  const dad = await signIn(t, /^Dad/);
+  // Indexing can finish after sign-in.
+  await dad.waitForFunction(async () => {
+    const params = new URLSearchParams({ q: 'when does our coverage expire' });
+    const response = await fetch(`/api/content/documents?${params}`);
+    if (!response.ok) throw new Error(`Search failed with HTTP ${response.status}`);
+    const { documents } = await response.json();
+    return documents.some((doc) => doc.title === 'Home insurance' && doc.match_type === 'semantic');
+  }, undefined, { polling: 1000, timeout: 30000 });
+});

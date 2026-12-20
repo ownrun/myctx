@@ -1,0 +1,3 @@
+services:
+  encoder:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-arm64-1.10@sha256:87deff984691099dd5339bfb9dea0da0cd70536915fd4b7369cc6fdf01163f81

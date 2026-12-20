@@ -23,7 +23,7 @@ The chat simulates a read using a fictional password embedded in the download. O
 
 Each view comes from a [query run under that account](preview/snapshot.sql). The download contains all the fictional snapshots. Switching accounts and filtering run in your browser.
 
-Rebuild (Docker, Python 3); never publish the writable Compose demo:
+Rebuild (Docker Compose, Python 3); never publish the writable Compose demo:
 
 ```sh
 bash examples/demo/preview/render.sh > demo.html
@@ -33,15 +33,19 @@ bash examples/demo/preview/render.sh > demo.html
 
 ## 2. Compose demo
 
-You need Git and Docker Compose. Start from a fresh checkout, or run just the Compose command from the repository root. Stopping the database erases its records.
+You need Git, a POSIX shell and Docker Compose. If you already have a checkout, run the last command from the repository root.
 
 ```sh
 git clone https://github.com/ownrun/myctx.git
 cd myctx
-docker compose -f examples/demo/compose.yaml up --build --wait
+./examples/demo/compose.sh up --build --wait
 ```
 
-First run downloads a ~25 MB model (`all-MiniLM-L6-v2`). Open [http://127.0.0.1:8091](http://127.0.0.1:8091), click **Continue to Dex (demo)**, and pick from the [demo accounts](accounts.html). **Fictional data only:** anyone reaching localhost can pick any account. Compare accounts in private windows.
+[The launcher](compose.sh) selects the AMD64 or ARM64 image for the Docker engine and respects `DOCKER_DEFAULT_PLATFORM` if set. Stopping the database erases its records.
+
+The official [Hugging Face Text Embeddings Inference](https://github.com/huggingface/text-embeddings-inference) image downloads MiniLM on first startup. Docker keeps the model in a named volume for later runs. Searches run locally on the CPU.
+
+Open [http://127.0.0.1:8091](http://127.0.0.1:8091), click **Continue to Dex (demo)**, and pick from the [demo accounts](accounts.html). **Fictional data only:** anyone reaching localhost can pick any account. Compare accounts in private windows.
 
 As **Dad**, press **Ctrl+K** or **Cmd+K**, search for `insurance` and open **Home insurance**. Check the October 1 renewal date. As **Lee** in a private window, repeat the search. Lee should see no policy.
 
@@ -95,7 +99,7 @@ Only metadata is indexed; see [PDF text extraction and OCR](../../docs/operation
 From the repository root, ask the [simulated agent](approval.sql) to request a read. The demo uses a stable OAuth client ID for repeat reads.
 
 ```sh
-docker compose -f examples/demo/compose.yaml exec -T postgres \
+./examples/demo/compose.sh exec -T postgres \
   psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -f /demo/approval.sql
 ```
 
@@ -104,7 +108,7 @@ As **Dad**, open [Secrets](http://127.0.0.1:8091/?tab=secrets). Choose **Review*
 Run the retry command twice. The first read returns the fictional password. The second is denied.
 
 ```sh
-docker compose -f examples/demo/compose.yaml exec -T postgres \
+./examples/demo/compose.sh exec -T postgres \
   psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -v retry=1 -f /demo/approval.sql
 ```
 
@@ -115,10 +119,10 @@ Run the first command again and reopen **Secrets**. Choose **Review** and **Alwa
 ### 2.7 Reset
 
 ```sh
-docker compose -f examples/demo/compose.yaml down
+./examples/demo/compose.sh down
 ```
 
-Restart for a fresh database.
+Restart for a fresh database. Add `--volumes` to `down` to also delete the cached model.
 
 <a name="database-only"></a>
 

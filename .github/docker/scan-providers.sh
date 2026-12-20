@@ -4,7 +4,7 @@ grype=${GRYPE:-grype}
 
 # The demo providers are third-party images. Report their findings separately
 # from the release gate, but still fail if a scan could not run.
-dex=$(docker compose -f examples/demo/compose.yaml config --format json | jq -er '.services.login.image')
+dex=$(DOCKER_DEFAULT_PLATFORM=linux/amd64 ./examples/demo/compose.sh config --images login)
 rauthy=$(awk '/^FROM / {print $2; exit}' examples/integrations/rauthy-external-as/Dockerfile.rauthy)
 for image in "$dex" "$rauthy"; do
   echo "Scanning $image"

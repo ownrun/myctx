@@ -55,6 +55,8 @@ def path_cases():
         (".dockerignore", changes.SUITES),
         ("examples/integrations/docker/Dockerfile", {"package"}),
         ("examples/integrations/docker/init-db.sh", {"package"}),
+        ("server/myctx/src/admin_cli/provision.rs", server | {"format", "package", "agent"}),
+        ("examples/compose.postgres.yaml", server | {"demo", "agent", "preview", "package"}),
         ("examples/demo/Dockerfile", {"demo", "agent"}),
         ("migrations/new.up.sql", server | {"demo", "agent", "preview", "package"}),
         ("tests/verify_upgrade.sh", {"package"}),

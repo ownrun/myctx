@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'examples/compose.postgres.yaml'
       - 'examples/demo/preview/**'
       - 'examples/demo/run.sh'
       - 'examples/demo/records.sql'

@@ -8,6 +8,8 @@ on:
     branches: [main]
     paths:
       - examples/demo/compose.yaml
+      - examples/demo/compose.amd64.yaml
+      - examples/demo/compose.sh
       - examples/integrations/rauthy-external-as/Dockerfile.rauthy
       - .github/actions/setup-grype/**
       - .github/docker/scan-providers.sh

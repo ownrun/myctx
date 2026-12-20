@@ -20,7 +20,7 @@ ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
     find domain server migrations -type f -exec touch {} + && \
-    cargo build --locked -p myctx && cp target/debug/myctx /myctx && \
+    cargo build --locked -p myctx && install -s target/debug/myctx /myctx && \
     mkdir -p /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp
 
 FROM gcr.io/distroless/cc-debian13:nonroot AS browser

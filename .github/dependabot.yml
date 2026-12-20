@@ -41,3 +41,10 @@ updates:
     groups:
       runtime-images:
         patterns: ["*"]
+
+  - package-ecosystem: "docker-compose"
+    directory: "/examples"
+    schedule:
+      interval: "weekly"
+    allow:
+      - dependency-name: "pgvector/pgvector"

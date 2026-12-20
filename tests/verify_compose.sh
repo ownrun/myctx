@@ -8,7 +8,7 @@ COMPOSE_PROJECT_NAME="myctx-ci-$(basename "$scratch" | tr -cd 'a-z0-9')-$$"
 unset COMPOSE_FILE COMPOSE_PROFILES
 trap 'rm -rf "$scratch"' EXIT
 stack=examples/integrations/docker
-tar cf - "$stack"/{docker-compose.yml,init-db.sh,prepare.py,compose.*yaml} \
+tar cf - examples/compose.postgres.yaml "$stack"/{docker-compose.yml,init-db.sh,prepare.py,compose.*yaml,enable-vector.sql} \
   examples/config/config.toml examples/integrations/caddy/Caddyfile server/myctx/sql/roles.sql |
   tar xf - -C "$scratch"
 fixture="$PWD/tests/fixtures/persistence.sql"
@@ -33,6 +33,8 @@ trap 'docker compose down -v --remove-orphans; rm -rf "$scratch"' EXIT
 docker compose up -d --wait --wait-timeout 90 postgres
 docker compose run --rm --pull never admin db migrate
 docker compose run --rm --pull never admin db check
+docker compose exec -T postgres psql -XAt -U postgres -d context -c \
+  "SELECT installed_version IS NULL FROM pg_available_extensions WHERE name = 'vector'" | grep -qx t
 docker compose up -d --wait --wait-timeout 90 --pull never myctx
 check_health() {
   curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 5 "http://$(docker compose port myctx 8090)/healthz"

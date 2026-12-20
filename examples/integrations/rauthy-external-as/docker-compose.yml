@@ -1,26 +1,18 @@
-# Self-contained local stack: Rauthy (external OAuth 2.1 AS + OIDC IdP)
-# + PostgreSQL 18 + myctx (RFC 9728 MCP Resource Server + scoped RLS).
-#
-# LOCAL DEVELOPMENT ONLY: defaults below use plain HTTP on 127.0.0.1 and
-# throwaway credentials. Do not expose this stack outside localhost.
-#
-# Config files are layered into tiny local images (Dockerfile.*) so the stack works
-# without host bind-mount issues on both Docker and macOS Podman (even on /Volumes/*).
-#
-# Start from this directory with docker compose up -d --build --wait.
+# Local demo only. Keep the public test accounts and credentials on loopback.
+x-myctx: &myctx
+  image: myctx-agent-demo:local
+  pull_policy: never
+  networks: [internal]
 
 services:
   postgres:
-    build:
-      context: ../../..
-      dockerfile: examples/integrations/rauthy-external-as/Dockerfile.postgres
+    extends:
+      file: ../../compose.postgres.yaml
+      service: postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: context
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-postgres-dev-pass}
-      CONTEXT_OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:-local-owner-dev-pass}
-      MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:-local-mcp-dev-pass}
+      POSTGRES_PASSWORD: &postgres-password ${POSTGRES_PASSWORD:-demo-only-postgres-password}
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
@@ -31,19 +23,22 @@ services:
     networks:
       - internal
 
-  myctx-migrate:
-    image: myctx-agent-demo:local
-    pull_policy: never
-    restart: "no"
+  bootstrap:
+    <<: *myctx
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:-local-owner-dev-pass}@postgres:5432/context
-      RUST_LOG: info,myctx=info,sqlx=warn
-    command: ["db", "migrate"]
-    networks:
-      - internal
+      POSTGRES_PASSWORD: *postgres-password
+      CONTEXT_OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:-demo-only-context-password}
+      MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:-demo-only-myctx-mcp-password}
+    command: ["db", "bootstrap", "--host", "postgres"]
+
+  admin:
+    <<: *myctx
+    profiles: [admin]
+    environment:
+      DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:-demo-only-context-password}@postgres:5432/context
 
   rauthy:
     build:
@@ -70,8 +65,7 @@ services:
       - internal
 
   myctx:
-    image: myctx-agent-demo:local
-    pull_policy: never
+    <<: *myctx
     build:
       context: ../../..
       dockerfile: examples/demo/Dockerfile
@@ -83,9 +77,7 @@ services:
       retries: 30
     restart: unless-stopped
     depends_on:
-      postgres:
-        condition: service_healthy
-      myctx-migrate:
+      bootstrap:
         condition: service_completed_successfully
       rauthy:
         condition: service_started
@@ -93,7 +85,7 @@ services:
       - "127.0.0.1:8090:8090"
     environment:
       MYCTX_CONFIG: /etc/myctx/config.toml
-      MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:-local-mcp-dev-pass}@postgres:5432/context
+      MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:-demo-only-myctx-mcp-password}@postgres:5432/context
       RUST_LOG: info,myctx=info,myctx_oauth=debug,sqlx=warn
     volumes:
       - myctx_state:/var/lib/myctx
@@ -104,8 +96,6 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    networks:
-      - internal
 
 volumes:
   pgdata:
