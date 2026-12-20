@@ -20,7 +20,7 @@ server:
   - '!.github/{ci,docker,actions}/**'
   - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'
   - '!.github/release.py'
-  - '!examples/{demo,integrations/{docker,caddy,pdf,rauthy-external-as}}/**'
+  - '!examples/{demo,integrations/{docker,caddy,pdf,rauthy-external-as,one-click}}/**'
   - '!server/myctx-http/ui/**'
   - '!server/myctx-e2e/**'
   - '!tests/**/*.sql'
@@ -83,7 +83,8 @@ package:
   - tests/verify_compose.sh
   - tests/verify_registry.sh
   - tests/fixtures/persistence.sql
-  - 'examples/integrations/{docker,caddy}/**'
+  - tests/verify_one_click.sh
+  - 'examples/integrations/{docker,caddy,one-click}/**'
   - &config examples/config/config.toml
   - &database ['migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']
   - '!**/*.[mM][dD]'

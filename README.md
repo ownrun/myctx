@@ -35,7 +35,7 @@ Keep the Wi-Fi password and router PIN in separate fields on a private note. [Ap
 
 ## Install on your own server
 
-You'll need a Linux server and a compatible sign-in provider. A free hostname works.
+Use a [one-click deployment template](examples/integrations/one-click/README.md) with bundled sign-in or your own provider. A free hostname works.
 
 Give this to a coding agent with access to your server.
 

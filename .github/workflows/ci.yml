@@ -104,6 +104,8 @@ jobs:
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
           shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh tests/*.sh
+          shellcheck examples/integrations/one-click/hetzner/apps/hetzner/myctx/scripts/install.sh
+          python3 examples/integrations/one-click/render.py --check
 
       - name: Check printable characters
         run: python3 scripts/check.py

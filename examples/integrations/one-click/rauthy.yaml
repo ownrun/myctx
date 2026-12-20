@@ -1,0 +1,117 @@
+# Overlay for compose.yaml + https.yaml. Only Caddy can reach Rauthy.
+services:
+  caddy:
+    networks:
+      default:
+        aliases: ["${RAUTHY_HOST:?required}"]
+      login: {}
+
+  rauthy-init:
+    image: postgres:18
+    restart: "no"
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:?required}
+      RAUTHY_HOST: ${RAUTHY_HOST:?required}
+      OIDC_ISSUER: ${OIDC_ISSUER:?required}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?required}
+    volumes:
+      - login_config:/settings
+      - login_data:/app/data
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        [[ "$$PUBLIC_URL" =~ ^https://[a-zA-Z0-9.-]+$$ && "$$RAUTHY_HOST" =~ ^[a-zA-Z0-9.-]+$$ ]]
+        [[ "$$PUBLIC_URL" != "https://$$RAUTHY_HOST" && "$$OIDC_ISSUER" == "https://$$RAUTHY_HOST/auth/v1" && "$$OIDC_CLIENT_ID" == myctx-console ]]
+        chown 10001:10001 /app/data
+        mkdir -p /settings/bootstrap
+        cd /settings/bootstrap
+        echo '[{"name":"myctx"}]' >groups.json
+        cat >scopes.json <<'JSON'
+        [{"name":"context:read"},{"name":"context:write"},{"name":"vault:read"},{"name":"vault:write"},{"name":"sharing:write"}]
+        JSON
+        cat >clients.json <<JSON
+        [{
+          "id": "myctx-console", "name": "myctx Web Console",
+          "redirect_uris": ["$$PUBLIC_URL/oauth/callback"],
+          "allowed_origins": ["$$PUBLIC_URL"],
+          "enabled": true, "flows_enabled": ["authorization_code"],
+          "access_token_alg": "EdDSA", "id_token_alg": "EdDSA",
+          "auth_code_lifetime": 60, "access_token_lifetime": 300,
+          "scopes": ["openid", "profile", "email", "groups"],
+          "default_scopes": ["openid", "profile", "email", "groups"],
+          "challenges": ["S256"], "force_mfa": false
+        }]
+        JSON
+        cat >/settings/rauthy.toml <<TOML
+        [server]
+        listen_address = '0.0.0.0'
+        port_http = 8085
+        scheme = 'http'
+        pub_url = '$$RAUTHY_HOST'
+        proxy_mode = true
+        trusted_proxies = ['172.16.0.0/12', '10.0.0.0/8', '192.168.0.0/16']
+        metrics_enable = false
+        swagger_ui_enable = false
+
+        [access]
+        cookie_mode = 'host'
+        rfc_8252_enable = true
+        token_revoke_on_logout = true
+        token_revoke_device_tokens = true
+
+        [user_registration]
+        enable = false
+        [mfa]
+        admin_force_mfa = true
+
+        [database]
+        hiqlite = true
+        [cluster]
+        node_id = 1
+        nodes = ['1 localhost:8100 localhost:8200']
+        data_dir = '/app/data'
+
+        [bootstrap]
+        bootstrap_dir = '/settings/bootstrap'
+        reconcile = true
+
+        [webauthn]
+        rp_id = '$$RAUTHY_HOST'
+        rp_origin = 'https://$$RAUTHY_HOST:443'
+
+        [ephemeral_clients]
+        enable = true
+        allowed_flows = ['authorization_code', 'refresh_token']
+        allowed_scopes = ['openid', 'profile', 'email', 'groups', 'offline_access', 'context:read', 'context:write', 'vault:read', 'vault:write', 'sharing:write']
+        default_scopes = ['openid', 'email', 'groups']
+        allowed_resources = ['$$PUBLIC_URL/mcp']
+        ignore_unknown_auth_flows = true
+        TOML
+
+  rauthy:
+    image: ghcr.io/sebadob/rauthy:0.38.4
+    command: ["serve", "--config-file", "/settings/rauthy.toml"]
+    restart: unless-stopped
+    depends_on:
+      rauthy-init:
+        condition: service_completed_successfully
+    networks: [login]
+    environment:
+      BOOTSTRAP_ADMIN_EMAIL: ${RAUTHY_ADMIN_EMAIL:?required}
+      BOOTSTRAP_ADMIN_PASSWORD_PLAIN: ${RAUTHY_ADMIN_PASSWORD:?required}
+      ENC_KEYS: myctx1/${RAUTHY_KEY:?required}
+      ENC_KEY_ACTIVE: myctx1
+      HQL_SECRET_RAFT: ${RAUTHY_RAFT:?required}
+      HQL_SECRET_API: ${RAUTHY_API:?required}
+    volumes:
+      - login_config:/settings:ro
+      - login_data:/app/data
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  login:
+
+volumes:
+  login_config:
+  login_data:

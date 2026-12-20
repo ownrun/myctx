@@ -1,0 +1,51 @@
+# Railway canvas import. Follow the staged rollout in the deployment guide.
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: context
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes:
+      - pgdata:/var/lib/postgresql
+
+  bootstrap:
+    image: postgres:18
+    restart: "no"
+    environment:
+      PGDATABASE: context
+      PGHOST: postgres.railway.internal
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?required}
+      OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:?required}
+      RUNTIME_PASSWORD: ${MYCTX_MCP_PASSWORD:?required}
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        # Railway has no Compose health dependency during service creation.
+        for attempt in {1..60}; do
+          pg_isready -q && break
+          sleep 2
+        done
+        @BOOTSTRAP@
+
+  migrate:
+    image: ghcr.io/ownrun/myctx:latest
+    restart: "no"
+    entrypoint: []
+    command: ["/usr/local/bin/myctx", "migrate"]
+    environment:
+      DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:?required}@postgres.railway.internal:5432/context
+
+  myctx:
+    image: ghcr.io/ownrun/myctx:latest
+    environment:
+      MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:?required}@postgres.railway.internal:5432/context
+      MYCTX_CONFIG: /var/lib/myctx/config.toml
+      RAILWAY_RUN_UID: "0"
+    volumes:
+      - state:/var/lib/myctx
+
+volumes:
+  pgdata:
+  state:

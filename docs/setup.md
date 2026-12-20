@@ -2,7 +2,9 @@
 
 This guide sets up a persistent instance with Docker Compose on Linux. Start with a fresh deployment directory. For an existing installation, follow the [upgrade guide](operations.md#upgrade).
 
-**Check sign-in first.** Compose runs myctx and PostgreSQL. You supply a stable HTTPS address and an [OpenID Connect (OIDC) provider that supports MCP](#register-the-oidc-client). Confirm that your provider meets those requirements before renting a VM.
+**Prefer a deployment template?** [Install without a checkout](../examples/integrations/one-click/README.md) using published images. You can bundle Rauthy and Caddy or bring an existing sign-in provider. Follow that guide instead of the checkout and startup steps below.
+
+**Check sign-in first.** For the manual installation below, Compose runs myctx and PostgreSQL. You supply a stable HTTPS address and an [OpenID Connect (OIDC) provider that supports MCP](#register-the-oidc-client). Confirm that your provider meets those requirements before renting a VM.
 
 <!-- contents -->
 **Contents** &nbsp; [1. Prepare the host and DNS](#1-prepare-the-host-and-dns) | [2. Register the OIDC client](#2-register-the-oidc-client) | [3. Docker Compose](#3-docker-compose) | [4. Enable HTTPS](#4-enable-https) | [5. First sign-in](#5-first-sign-in) | [6. Linux with systemd](#6-linux-with-systemd) | [7. Optional features](#7-optional-features)

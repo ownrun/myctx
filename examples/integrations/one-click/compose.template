@@ -1,0 +1,79 @@
+services:
+  myctx:
+    image: ${MYCTX_IMAGE:-ghcr.io/ownrun/myctx:latest}
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+@PORTS@
+    environment:
+@DOMAIN@      MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context
+    volumes:
+      - config:/etc/myctx:ro
+      - state:/var/lib/myctx
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: context
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "context"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  bootstrap:
+    image: postgres:18
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: context
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?required}
+      OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:?required}
+      RUNTIME_PASSWORD: ${MYCTX_MCP_PASSWORD:?required}
+      PUBLIC_URL: ${PUBLIC_URL:?required}
+      OIDC_ISSUER: ${OIDC_ISSUER:?required}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?required}
+    volumes:
+      - config:/config
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        @BOOTSTRAP@
+        [[ "$$PUBLIC_URL" =~ ^https://[a-zA-Z0-9.-]+$$ && "$$OIDC_ISSUER" == https://* && -n "$$OIDC_CLIENT_ID" ]]
+        # Quote operator input as TOML strings, outside the shell program.
+        psql -XqAt -v ON_ERROR_STOP=1 > /config/config.new <<'SQL'
+        \getenv url PUBLIC_URL
+        \getenv issuer OIDC_ISSUER
+        \getenv client OIDC_CLIENT_ID
+        SELECT format('@CONFIG@', to_json(:'url'::text), to_json(:'issuer'::text), to_json(:'client'::text));
+        SQL
+        chmod 644 /config/config.new
+        mv /config/config.new /config/config.toml
+
+  migrate:
+    image: ${MYCTX_IMAGE:-ghcr.io/ownrun/myctx:latest}
+    restart: "no"
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:?required}@postgres:5432/context
+
+volumes:
+  pgdata:
+  config:
+  state:

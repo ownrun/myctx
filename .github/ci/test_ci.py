@@ -57,6 +57,8 @@ def path_cases():
         ("examples/integrations/docker/init-db.sh", {"package"}),
         ("server/myctx/src/admin_cli/provision.rs", server | {"format", "package", "agent"}),
         ("examples/compose.postgres.yaml", server | {"demo", "agent", "preview", "package"}),
+        ("examples/integrations/one-click/compose.yaml", {"package"}),
+        ("tests/verify_one_click.sh", {"package"}),
         ("examples/demo/Dockerfile", {"demo", "agent"}),
         ("migrations/new.up.sql", server | {"demo", "agent", "preview", "package"}),
         ("tests/verify_upgrade.sh", {"package"}),
