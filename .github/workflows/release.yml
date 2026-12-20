@@ -283,6 +283,7 @@ jobs:
             org.opencontainers.image.version=${{ needs.resolve-tag.outputs.tag }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=Apache-2.0
+            io.modelcontextprotocol.server.name=io.github.ownrun/myctx
 
       - name: Attest container image provenance
         if: ${{ !github.event.repository.private }}
@@ -304,3 +305,11 @@ jobs:
             echo "::error::Anonymous pull failed. Check container package visibility. Image archives are on the release."
             exit 1
           fi
+
+  publish-mcp-registry:
+    needs: [resolve-tag, publish-docker]
+    if: ${{ inputs.draft != true && needs.resolve-tag.outputs.prerelease != 'true' && !github.event.repository.private }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/publish-mcp.yml
