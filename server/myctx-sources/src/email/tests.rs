@@ -140,6 +140,17 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
         compute_external_key(id, &previous),
         compute_external_key(id, &parsed)
     );
+    // The previous key included the space when the subject was cut between words.
+    let prefix = format!("{} ", "a".repeat(199));
+    let raw = format!("Subject: {prefix}next word\r\n\r\nHello");
+    let current = parse_rfc5322(raw.as_bytes(), false, 1024).context("expected email")?;
+    let mut old = current.clone();
+    old.subject = prefix;
+    assert_eq!(
+        compute_external_key(id, &old),
+        compute_external_key(id, &current)
+    );
+
     let cfg: ImapSourceConfig = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
     let saved = prepare_email_document(id, "Inbox", "lee", "INBOX", &cfg, parsed.clone())?
         .context("expected import")?;

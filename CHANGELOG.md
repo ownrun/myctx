@@ -4,11 +4,11 @@
 
 **Compose upgrade:** The example stack now requires an explicit `MYCTX_IMAGE`. If you used the automatic `latest` fallback, [select the image](docs/setup.md#choose-an-image) for your current version in `.env` before replacing the Compose file. Follow the [upgrade guide](docs/operations.md#upgrade) when ready to change versions.
 
-Verified OIDC email addresses and invite addresses are validated before use. Oversized addresses are rejected instead of shortened. Local sign-in addresses at `localhost` remain supported.
+Registration, identity linking and invitations validate verified OIDC addresses before storing them. Existing users can still sign in by issuer and subject if their provider sends an unusable email address. Oversized addresses are rejected instead of shortened. Local sign-in addresses at `localhost` remain supported.
 
-Paperless search and connection tests now read all tag pages. An incomplete tag lookup reports an error. Email imports use the document title limit and preserve the previous matching keys for messages without a Message-ID.
+Paperless tag filters and connection tests now read the full tag catalog. Unfiltered searches skip tag lookups for untagged results and stop once all referenced tags are found. Incomplete lookups report an error. Email imports use the document title limit and preserve the previous matching keys for messages without a Message-ID.
 
-Uploads reject filenames that exceed the storage limit, including any extension required by the detected file type. External attachment imports still shorten names to fit.
+Uploads reject filenames that exceed the storage limit, including any extension required by the detected file type. Share-link uploads without a filename use "upload" with the detected extension. Supplied filenames must have a valid basename without embedded control characters. External attachment imports still shorten names to fit.
 
 Email and Paperless imports now report invalid tags and reject merged tag sets that exceed the document limit. Scheduled email sync uses the same limit and retries the affected message after the rules are corrected. Paperless requires a name for every tag on a document before importing it.
 
