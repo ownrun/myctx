@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Upload checks no longer fetch the document title. For Rust callers of `myctx-files`, `verify_upload_preflight` now returns `Result<(), AppError>`. `ParsedMultipartUpload` is now `ParsedUpload` and covers both form and raw uploads.
+
 ## v0.1.1
 
 Attachment text search now indexes extracted file pages with trigrams and defers document previews until after pagination. Embedding models can be registered and backfilled before switching semantic search over to the new model.

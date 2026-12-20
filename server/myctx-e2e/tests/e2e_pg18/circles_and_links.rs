@@ -975,6 +975,29 @@ pub async fn run_flow_11_mcp_uploads(
     )
     .await?;
 
+    // Count distinct prepared statements on the same connection. Full read scope
+    // must not add a document title lookup to the privilege and parent checks.
+    {
+        use myctx::files::upload::{ReplaceMissingBehavior, verify_upload_preflight};
+        use sqlx::Connection as _;
+
+        let mut tx = env.begin_vault_tx(env.alice_id).await?;
+        tx.clear_cached_statements().await?;
+        verify_upload_preflight(
+            &mut tx,
+            Uuid::parse_str(&up_document_id)?,
+            None,
+            ReplaceMissingBehavior::NotFound,
+        )
+        .await?;
+        let statements = tx.cached_statements_size();
+        assert!(
+            (1..=2).contains(&statements),
+            "unexpected upload preflight statement count: {statements}"
+        );
+        tx.rollback().await?;
+    }
+
     // 11.1 `upload_file` with `content_text`
     let text_payload = "Hello from MCP direct upload!\nLine 2 with UTF-8: привет.";
     let up_txt = env
@@ -1205,10 +1228,16 @@ pub async fn run_flow_11_mcp_uploads(
         "PUT /u/{{tok}}/raw with Origin header must return 403"
     );
 
+    // An empty stream fails after reserving the link. The same link must
+    // still accept a retry, with an explicit header overriding the query.
+    let retry_url = format!("{raw_put_url}?filename=fallback.pdf");
+    let empty = env.http.put(&retry_url).body("").send().await?;
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+
     let description = "x".repeat(ShortDescription::MAX_CHARS);
     let ok_raw_put = env
         .http
-        .put(&raw_put_url)
+        .put(&retry_url)
         .header("x-filename", "raw-scan.pdf")
         .header("x-description", format!("{description}extra"))
         .header(header::CONTENT_TYPE, "application/octet-stream")

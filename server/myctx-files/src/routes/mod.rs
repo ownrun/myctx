@@ -17,9 +17,9 @@ use chrono::{DateTime, Utc};
 use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
 use myctx_core::config::Config;
-use myctx_core::db::DbPools;
+use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::types::CapabilityStore;
+use myctx_core::types::{CapabilityStore, UploadCap};
 use myctx_core::validated::UserId;
 
 use self::download::{
@@ -33,6 +33,7 @@ use self::page::get_upload_page;
 use self::upload::{post_upload_file, put_upload_raw};
 use crate::FileTransfers;
 use crate::security::escape_html;
+use crate::upload::{ReplaceMissingBehavior, UploadDestination};
 
 /// Multipart framing & form field overhead added on top of `files.max_blob_bytes` (`1 MiB`).
 const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
@@ -48,6 +49,24 @@ pub struct FilesState {
 }
 
 impl FilesState {
+    async fn preflight_upload_link(&self, cap: &UploadCap) -> Result<TxContext, AppError> {
+        let ctx = TxContext::read_only(
+            cap.user_id,
+            cap.scopes.clone(),
+            cap.actor.clone(),
+            self.pools.default_statement_timeout_ms(),
+        );
+        UploadDestination::Existing(cap.document_id)
+            .preflight(
+                &self.pools,
+                &ctx,
+                cap.target.replace_file_id(),
+                ReplaceMissingBehavior::Conflict,
+            )
+            .await?;
+        Ok(ctx)
+    }
+
     pub fn new(
         config: Arc<Config>,
         pools: DbPools,
@@ -153,31 +172,36 @@ pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
 
 /// RAII guard reverting an `InFlight` upload capability back to `Idle` on ANY early return,
 /// validation error (`413`/`415`), DB failure, or dropped client connection.
-struct UploadLockGuard {
-    caps: Arc<dyn CapabilityStore>,
-    token: String,
+struct UploadLockGuard<'a> {
+    caps: &'a dyn CapabilityStore,
+    token: &'a str,
     completed: bool,
 }
 
-impl UploadLockGuard {
-    fn new(caps: Arc<dyn CapabilityStore>, token: String) -> Self {
-        Self {
-            caps,
-            token,
-            completed: false,
-        }
+impl<'a> UploadLockGuard<'a> {
+    fn begin(state: &'a FilesState, token: &'a str) -> Result<(UploadCap, Self), AppError> {
+        let caps = state.caps.as_ref();
+        let cap = caps.try_begin_upload(token)?;
+        Ok((
+            cap,
+            Self {
+                caps,
+                token,
+                completed: false,
+            },
+        ))
     }
 
     fn complete(mut self) {
         self.completed = true;
-        self.caps.complete_upload(&self.token);
+        self.caps.complete_upload(self.token);
     }
 }
 
-impl Drop for UploadLockGuard {
+impl Drop for UploadLockGuard<'_> {
     fn drop(&mut self) {
         if !self.completed {
-            self.caps.revert_upload(&self.token);
+            self.caps.revert_upload(self.token);
         }
     }
 }

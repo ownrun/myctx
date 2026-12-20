@@ -28,8 +28,8 @@ use super::types::{
 };
 use crate::security::{extract_and_validate_filename, normalize_and_validate_mime_type};
 use crate::upload::{
-    CommitUploadParams, ReplaceMissingBehavior, StagedUpload, UploadedFileResult,
-    commit_staged_upload_with_file_id, verify_upload_preflight,
+    CommitUploadParams, ReplaceMissingBehavior, StagedUpload, UploadDestination,
+    UploadedFileResult, commit_staged_upload_with_file_id,
 };
 
 impl FileTransfers {
@@ -188,20 +188,13 @@ impl FileTransfers {
         document_id: Uuid,
         replace_file_id: Option<Uuid>,
     ) -> Result<(), AppError> {
-        let tx_ctx = self.upload_context(caller);
-        self.pools
-            .with_user_tx(&tx_ctx, move |tx| {
-                Box::pin(async move {
-                    let _ = verify_upload_preflight(
-                        tx,
-                        document_id,
-                        replace_file_id,
-                        ReplaceMissingBehavior::Conflict,
-                    )
-                    .await?;
-                    Ok(())
-                })
-            })
+        UploadDestination::Existing(document_id)
+            .preflight(
+                &self.pools,
+                &self.upload_context(caller),
+                replace_file_id,
+                ReplaceMissingBehavior::Conflict,
+            )
             .await
     }
 

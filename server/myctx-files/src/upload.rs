@@ -32,14 +32,6 @@ pub const MAX_INLINE_BYTEA_BYTES: u64 = 26_214_400;
 /// Hard byte cap when reading the `description` form field or `X-Description` header (`4 KiB`).
 pub const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
 
-/// Verified active target document metadata returned by `verify_upload_preflight`.
-#[derive(Debug, Clone)]
-pub struct UploadTargetInfo {
-    /// Document title when caller also holds `context:read`; `None` for vault-only tokens.
-    pub title: Option<String>,
-    pub space: String,
-}
-
 /// Staged file payload ready to be committed into `vault.files`.
 pub enum StagedUpload {
     Blob {
@@ -127,43 +119,33 @@ pub async fn verify_upload_preflight(
     document_id: Uuid,
     replace_file_id: Option<Uuid>,
     replace_missing: ReplaceMissingBehavior,
-) -> Result<UploadTargetInfo, AppError> {
-    let privs = sqlx::query(
-        "SELECT
-           pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS has_vault,
-           pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT') AS can_insert,
-           pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE') AS can_update,
-           context.has_scope('vault:write') AS has_vault_write,
-           context.has_scope('context:read') AS has_context_read",
+) -> Result<(), AppError> {
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
+            AND pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT')
+            AND (NOT $1 OR pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE'))
+            AND context.has_scope('vault:write')",
     )
+    .bind(replace_file_id.is_some())
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
-
-    let has_vault: bool = privs.get("has_vault");
-    let can_insert: bool = privs.get("can_insert");
-    let can_update: bool = privs.get("can_update");
-    let has_vault_write: bool = privs.get("has_vault_write");
-    let has_context_read: bool = privs.get("has_context_read");
-    if !has_vault || !has_vault_write || !can_insert || (replace_file_id.is_some() && !can_update) {
+    if !allowed {
         return Err(AppError::tool(
             McpErrorCode::VaultAccessDenied,
             "Token lacks required vault write scope or permission to attach files.",
         ));
     }
 
-    let row = sqlx::query(
-        "SELECT
-           space,
-           archived_at IS NOT NULL AS is_archived
-         FROM context.vault_parent_document_meta($1, true)",
+    let archived = sqlx::query_scalar::<_, bool>(
+        "SELECT archived_at IS NOT NULL FROM context.vault_parent_document_meta($1, true)",
     )
     .bind(document_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
 
-    let Some(row) = row else {
+    let Some(archived) = archived else {
         // Distinguish read-only access (403) from missing/inaccessible document (404).
         let readable = sqlx::query("SELECT 1 FROM context.vault_parent_document_meta($1, false)")
             .bind(document_id)
@@ -181,23 +163,12 @@ pub async fn verify_upload_preflight(
         ));
     };
 
-    if row.get::<bool, _>("is_archived") {
+    if archived {
         return Err(AppError::tool(
             McpErrorCode::DocumentArchived,
             "Cannot attach files to an archived document.",
         ));
     }
-
-    let space: String = row.get("space");
-    let title: Option<String> = if has_context_read {
-        sqlx::query_scalar("SELECT title FROM context.documents WHERE id = $1")
-            .bind(document_id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-    } else {
-        None
-    };
 
     if let Some(old_id) = replace_file_id {
         let old_exists =
@@ -220,7 +191,7 @@ pub async fn verify_upload_preflight(
         }
     }
 
-    Ok(UploadTargetInfo { title, space })
+    Ok(())
 }
 
 /// Confirm the target document is active and writable (`access_level >= 2`) via
@@ -306,6 +277,25 @@ pub enum UploadDestination {
 }
 
 impl UploadDestination {
+    /// Check an existing attachment target before reading bytes. A new private
+    /// document is created together with its first file in the write transaction.
+    pub async fn preflight(
+        self,
+        pools: &DbPools,
+        ctx: &TxContext,
+        replace_file_id: Option<Uuid>,
+        missing: ReplaceMissingBehavior,
+    ) -> Result<(), AppError> {
+        let Self::Existing(id) = self else {
+            return Ok(());
+        };
+        pools
+            .with_user_tx(ctx, move |tx| {
+                Box::pin(verify_upload_preflight(tx, id, replace_file_id, missing))
+            })
+            .await
+    }
+
     async fn resolve(
         self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -599,19 +589,13 @@ async fn store_direct_upload_inner(
     .with_credential_id(auth.credential_id.clone());
     let document_id = req.document_id;
     let replace_file_id = req.replace_file_id;
-    pools
-        .with_user_tx(&preflight_ctx, move |tx| {
-            Box::pin(async move {
-                let _ = verify_upload_preflight(
-                    tx,
-                    document_id,
-                    replace_file_id,
-                    ReplaceMissingBehavior::NotFound,
-                )
-                .await?;
-                Ok(())
-            })
-        })
+    UploadDestination::Existing(document_id)
+        .preflight(
+            pools,
+            &preflight_ctx,
+            replace_file_id,
+            ReplaceMissingBehavior::NotFound,
+        )
         .await?;
 
     pools.check_file_size(&preflight_ctx, size_bytes).await?;
@@ -1019,8 +1003,8 @@ pub struct MultipartUploadOpts<'a> {
     pub delete_staged_blob_on_error: bool,
 }
 
-/// Parsed and staged multipart upload, ready for [`commit_staged_upload`].
-pub struct ParsedMultipartUpload {
+/// Parsed and staged upload, ready for [`commit_staged_upload`].
+pub struct ParsedUpload {
     pub filename: String,
     pub mime_type: String,
     pub allow_db_mime_autodetect: bool,
@@ -1095,12 +1079,12 @@ fn resolve_multipart_file_type(
 pub async fn parse_and_stage_multipart_upload(
     opts: MultipartUploadOpts<'_>,
     mut multipart: Multipart,
-) -> Result<ParsedMultipartUpload, AppError> {
+) -> Result<ParsedUpload, AppError> {
     let max_bytes = opts.budget.file_limit(opts.max_bytes);
     let mut field_count: usize = 0;
     let mut description: Option<String> = None;
     let mut reason: Option<String> = None;
-    let mut file: Option<ParsedMultipartUpload> = None;
+    let mut file: Option<ParsedUpload> = None;
 
     let loop_res: Result<(), AppError> = async {
         loop {
@@ -1193,7 +1177,7 @@ pub async fn parse_and_stage_multipart_upload(
                     )
                     .await?;
 
-                    file = Some(ParsedMultipartUpload {
+                    file = Some(ParsedUpload {
                         filename,
                         mime_type,
                         allow_db_mime_autodetect,
@@ -1216,7 +1200,7 @@ pub async fn parse_and_stage_multipart_upload(
 
     if let Err(err) = loop_res {
         if opts.delete_staged_blob_on_error
-            && let Some(ParsedMultipartUpload {
+            && let Some(ParsedUpload {
                 staged:
                     StagedUpload::Blob {
                         blob_ref: blob_ref @ BlobRef::StoreV1 { .. },
@@ -1236,7 +1220,7 @@ pub async fn parse_and_stage_multipart_upload(
         ));
     };
 
-    Ok(ParsedMultipartUpload {
+    Ok(ParsedUpload {
         description,
         reason,
         ..file

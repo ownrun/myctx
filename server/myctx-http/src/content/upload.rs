@@ -24,7 +24,7 @@ use myctx_files::multipart::{MultipartCaller, MultipartInitInput, multipart_erro
 use myctx_files::upload::{
     CommitUploadParams, MultipartUploadOpts, ReplaceMissingBehavior, StagedUpload,
     UploadDestination, UploadMimePolicy, UploadedFileResult, commit_staged_upload,
-    map_multipart_rejection, parse_and_stage_multipart_upload, verify_upload_preflight,
+    map_multipart_rejection, parse_and_stage_multipart_upload,
 };
 use myctx_oauth::WebSessionUser;
 use myctx_wire::content::MultipartInitRequest;
@@ -480,34 +480,23 @@ async fn upload_to(
         )));
     }
 
-    // Run document write authorization (`my_document_access >= 2`, vault privilege, not archived)
-    // AND replacement preflight (`ReplaceMissingBehavior::Conflict`) BEFORE reading any body bytes.
-    if let UploadDestination::Existing(document_id) = destination {
-        let preflight_ctx = state.read_tx(session.user_id);
-        if let Err(err) = state
-            .pools
-            .with_user_tx(&preflight_ctx, move |tx| {
-                Box::pin(async move {
-                    let _ = verify_upload_preflight(
-                        tx,
-                        document_id,
-                        replace_file_id,
-                        ReplaceMissingBehavior::Conflict,
-                    )
-                    .await?;
-                    Ok(())
-                })
-            })
-            .await
-        {
-            return Ok(console_multipart_err(err));
-        }
+    let ctx = state.read_tx(session.user_id);
+    if let Err(err) = destination
+        .preflight(
+            &state.pools,
+            &ctx,
+            replace_file_id,
+            ReplaceMissingBehavior::Conflict,
+        )
+        .await
+    {
+        return Ok(console_multipart_err(err));
     }
     let maximum = state.config.files.max_blob_bytes;
     let budget = match state
         .pools
         .upload_budget(
-            &state.read_tx(session.user_id),
+            &ctx,
             match destination {
                 UploadDestination::NewPrivate => UploadTarget::NewDocument,
                 UploadDestination::Existing(_) => UploadTarget::Attachment,
