@@ -5,8 +5,9 @@
 [Decision 0006](../decisions/0006-search-execution.md#24-how-matches-become-results)
 keeps the full ranking window and renders previews for the selected page.
 A fixed opening paragraph is cheap to display but can miss the only match.
-A second lexical index over passages deserves further testing if previews
-still dominate latency after pagination.
+For long notes, PostgreSQL saves a small map of the words in each block
+to narrow the text passed to the highlighter. Sections 2 through 4 describe
+the earlier experiments. Section 5 measures the implemented map.
 
 ## 2. Experiment
 
@@ -78,25 +79,45 @@ can reuse that request. Requesting only the visible rows would save
 preview work, but changing the URL for Search all would trigger another
 search. Measure both interactions together before changing the request.
 
-## 5. What would justify a passage index?
+## 5. Persisted passage maps
 
-Measure representative query latency and edit cost on mixed document
-lengths. Compare the actual highlighted text as well as hit counts.
-A fixed boundary can split a word or a quoted phrase. The first passage
-with one matching word can also be less helpful than a later passage with
-all the terms. Test these cases with multiple languages, typo expansion
-and distant matches before changing how excerpts are selected.
+The [implemented map](../../migrations/20261220000031_preview_passages.up.sql)
+uses whitespace boundaries and keeps neighboring text around matches.
+It stores character offsets and sets of words from the raw text. It
+skips short notes, possible tags, literal highlight markers, custom
+language configurations and bodies without safe breaks or enough
+context. These cases retain the original highlighting path.
 
-Any persisted passage index would need the parent document's access
-controls, invalidation on edits and rebuilding when search languages
-change. Keyword search must keep working without embedding enrollment.
+The [comparison](../../tests/benchmarks/preview_passages.sql) ranks 80
+synthetic long notes in PostgreSQL 18.7 and checks the ten returned
+snippets against the original highlighter. Each row reports the median
+of five timed runs after one warm-up. All snippets matched in this fixture.
 
-## 6. Reproduce the SQL experiment
+| Query | Where the terms occur | Original | With map |
+| --- | --- | ---: | ---: |
+| `repo review` | One area near the beginning or end | 13.36 ms | 4.12 ms |
+| `project` | Throughout the body, full fallback | 16.33 ms | 16.46 ms |
+| `engineering` | Title only, opening excerpt | 21.18 ms | 1.88 ms |
+
+The map trigger took 236 ms across 80 inserts and another 236 ms across
+80 body edits, about 3 ms per write. The map rows totaled 129,600 bytes
+before table and index overhead. These repetitive notes have small
+vocabularies. More distinct words and more languages can increase storage
+and write cost. The transactional migration builds existing maps before
+releasing its lock on document writes. Allow for that work during upgrades.
+
+The [regression suite](../../tests/25_preview_passages.sql) also checks
+phrases across boundaries, distant matches, typo expansion, accents,
+language changes and revocation. Real documents can have different
+surrounding words in a shortened excerpt.
+
+## 6. Reproduce the SQL experiments
 
 Run the following from the repository root with `psql` connected to a
-disposable, migrated test database as the test administrator. The script
-rolls back its data and settings.
+disposable, migrated test database as the test administrator. Both
+scripts roll back their data and settings.
 
 ```sh
 psql -X -f tests/benchmarks/search_previews.sql
+psql -X -f tests/benchmarks/preview_passages.sql
 ```

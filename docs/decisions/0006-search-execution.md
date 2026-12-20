@@ -231,6 +231,29 @@ check fails, omit that preview. Rows used only for tag counts or to detect
 another page get no preview. Attachment excerpts still come from the
 first matching page lookup.
 
+**Find the part to highlight.** Suppose a long note mentions `repo review`
+only near the end. When the note is saved, PostgreSQL records which words
+occur in each block of the text eligible for highlighting. When that note
+wins a place on the page, PostgreSQL can highlight just the matching area
+and nearby context. A different query can select a different area. There
+is no saved query, saved result or second copy of the body.
+
+The [passage map](../../migrations/20261220000031_preview_passages.up.sql)
+stores character boundaries and word sets for long bodies. It uses the
+original text with the configured languages and the simple dictionary.
+It works without embeddings, including for documents tagged `no-embed`.
+Only a caller who can read the parent document can read the map.
+
+The document index still decides matches and ranking. For a keyword
+preview, locate **all** blocks containing any expanded term. If the
+matches cluster together, include neighboring blocks so a boundary
+does not cut off the other half of a phrase. If no block matches, a
+title or tag can still explain the hit. Return the usual opening excerpt
+without running the highlighter. If hits are far apart, the map is
+missing or incompatible, or the shorter text yields no highlight, use
+the original headline calculation. The surrounding words can change.
+Semantic excerpts continue to use their own passage offsets.
+
 ### 2.5 When changes become searchable
 
 A committed title or filename can match immediately. Extracted text
@@ -240,8 +263,10 @@ can lag both events.
 ```mermaid
 flowchart TD
     accTitle: From a committed change to searchable text and vectors
-    accDescr: Committed text and names can match immediately. Extraction adds page text later. Workers encode eligible sources and recheck them before storing vectors.
+    accDescr: Committed text and names can match immediately. Long notes can have a passage map from the same write. Workers encode eligible sources and recheck them before storing vectors.
     W["Save document or publish file"] --> K["Keyword search of text and names"]
+    W -->|Long note| M["Map words to blocks in the same transaction"]
+    M --> H["Locate text to highlight after ranking"]
     W -->|Supported file| X["Extract text or import OCR"]
     X --> P["Keyword search of saved pages"]
     W -->|Eligible text or names| E["Encode after commit"]
@@ -325,10 +350,13 @@ builds excerpts under RLS.
   and reconcile duplicate documents themselves.
 - **One vector for a file and its name** could let protected text change
   the ranking of a name that an agent may discover.
-- **A fixed preview on save** misses hits deep in the body. In a
-  [passage experiment](../research/search-previews.md), precomputed word
-  indexes per passage reduced rendering time further, but add write cost
-  and can split phrases. Keep whole-document highlighting for now.
+- **A fixed preview on save** misses hits deep in the body. Selecting
+  only the [first matching block](../research/search-previews.md) can
+  also hide a better match later in the same document.
+- **Mapping positions in the ranking index back to the body** is unreliable.
+  It combines normalized titles, tags, aliases and body text across
+  languages. PostgreSQL also caps positions and occurrences per word.
+  A word can remain searchable after its exact location has been lost.
 - **Full-text search on pages** would lose literal fragments such as part
   of a reference number.
 - **Scanning every file in page order** makes rare matches and misses expensive.
@@ -349,6 +377,14 @@ for both rankings. A slow encoder can therefore make a large page slower
 even when PostgreSQL renders fewer headlines. Measure
 [response time across page sizes](../research/search-previews.md#4-hybrid-search)
 alongside database work.
+
+Passage maps trade storage and write time for less text to highlight.
+PostgreSQL builds them for existing long documents during migration,
+updates them when the indexed body prefix changes and rebuilds them
+when search languages change. Deleting the parent removes its map.
+The parent ID suffices for lookup because ranking already selected the
+documents. There is no separate full-text search across passage maps.
+See the [measured read and write costs](../research/search-previews.md#5-persisted-passage-maps).
 
 Exact similarity work grows with the number of eligible vectors, even
 for a short result list. Revisit the [choice of exact search](0004-search-architecture.md)

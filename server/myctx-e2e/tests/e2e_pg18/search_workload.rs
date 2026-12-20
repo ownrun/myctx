@@ -34,6 +34,7 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     tx.commit().await?;
 
     keyword_search(env).await?;
+    passage_search(env).await?;
     if !pgvector_enabled("semantic search workload")? {
         return Ok(());
     }
@@ -46,6 +47,64 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     let filtered = rank(env, 8, None, Some(vec!["needle".to_string()])).await?;
     assert_eq!(filtered, serde_json::json!([long[1]]));
     assert_eq!(rank(env, 8, Some(&space), None).await?, long);
+    Ok(())
+}
+
+// Use the application's prepared page read, including its parent version
+// guard. A long note with a title-only match needs no body highlighting.
+async fn passage_search(env: &E2eEnv) -> Result<()> {
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    tx.execute("RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL plan_cache_mode = force_generic_plan")
+        .await?;
+    tx.execute("SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes = 'context:read,context:write'")
+        .await?;
+    tx.execute(
+        "INSERT INTO context.documents(space,title,body) VALUES
+         (context.acting_user(),'Observatory',repeat('quiet garden path ',800)),
+         (context.acting_user(),'Garden',repeat('quiet garden path ',800)||'Observatory')",
+    )
+    .await?;
+    let query = SearchDocumentsQuery {
+        query: Some("observatory".into()),
+        space: None,
+        tags: None,
+        include_archived: false,
+        sql_limit: 10,
+        expiring: None,
+        origin: None,
+        source_prefix: None,
+        sort: DocumentSortOrder::Relevance,
+    };
+    let mut hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
+    assert_eq!(hits.len(), 2);
+    // The production preview batch runs after the keyword transaction ends.
+    tx.execute("RESET myctx.keyword_search").await?;
+    let mut stale = hits.clone();
+    stale[0].version -= 1;
+    load_search_previews(&mut tx, &mut stale[..1]).await?;
+    assert!(stale[0].snippet.is_none());
+    load_search_previews(&mut tx, &mut hits).await?;
+    assert_eq!(hits[0].title, "Observatory");
+    assert_eq!(
+        hits[0].snippet.as_deref(),
+        Some(&"quiet garden path ".repeat(14)[..240])
+    );
+    assert!(
+        hits[1]
+            .snippet
+            .as_deref()
+            .is_some_and(|s| s.contains("**Observatory**"))
+    );
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT pg_stat_get_xact_function_calls(
+             'context.preview_window(text,tsquery,regconfig[],context.preview_passages)'::regprocedure),
+             pg_stat_get_xact_function_calls(
+             'context.search_headline(text,tsquery,regconfig[])'::regprocedure)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(counts, (2, 1), "two visible previews, only one headline");
+    tx.rollback().await?;
     Ok(())
 }
 
