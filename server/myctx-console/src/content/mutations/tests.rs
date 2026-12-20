@@ -19,24 +19,23 @@ fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> 
 
     // Reason defaults, trims, enforces 500-char limit and blocks control chars
     assert_eq!(
-        validate_mutation_reason(None, "Archived from web console")
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        validate_reason(None, "Archived from web console").map_err(|e| anyhow::anyhow!("{e}"))?,
         "Archived from web console"
     );
     assert_eq!(
-        validate_mutation_reason(Some("   "), "Restored from web console")
+        validate_reason(Some("   "), "Restored from web console")
             .map_err(|e| anyhow::anyhow!("{e}"))?,
         "Restored from web console"
     );
     assert_eq!(
-        validate_mutation_reason(Some("  Superseded by 2026 scan  "), "default")
+        validate_reason(Some("  Superseded by 2026 scan  "), "default")
             .map_err(|e| anyhow::anyhow!("{e}"))?,
         "Superseded by 2026 scan"
     );
-    assert!(validate_mutation_reason(Some(&"a".repeat(500)), "d").is_ok());
-    assert!(validate_mutation_reason(Some(&"a".repeat(501)), "d").is_err());
-    assert!(validate_mutation_reason(Some("bad\nnewline"), "d").is_err());
-    assert!(validate_mutation_reason(Some("bad\0nul"), "d").is_err());
+    assert!(validate_reason(Some(&"a".repeat(500)), "d").is_ok());
+    assert!(validate_reason(Some(&"a".repeat(501)), "d").is_err());
+    assert!(validate_reason(Some("bad\nnewline"), "d").is_err());
+    assert!(validate_reason(Some("bad\0nul"), "d").is_err());
 
     // Bulk archive IDs validation: 1..=100, deduplicates preserving order
     assert!(validate_bulk_archive_ids(&[]).is_err());

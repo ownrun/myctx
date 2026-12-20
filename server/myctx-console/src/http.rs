@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use myctx_core::error::{AppError, BlobError, McpErrorCode};
 use myctx_core::http_util::{apply_json_security_headers, redirect_with_status};
+use myctx_core::validated::AuditReason;
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
@@ -97,6 +98,23 @@ pub fn parse_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiE
             "Invalid query parameters.",
         ))
     })
+}
+
+pub fn parse_opt_bool(raw: Option<&str>, name: &str) -> Result<bool, String> {
+    let value = raw.unwrap_or_default().trim();
+    match value {
+        "" | "0" => Ok(false),
+        "1" => Ok(true),
+        _ if value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes") => Ok(true),
+        _ if value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("no") => Ok(false),
+        _ => Err(format!("Invalid boolean for `{name}`.")),
+    }
+}
+
+pub fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<String, AppError> {
+    AuditReason::parse_or_default(raw, default)
+        .map(AuditReason::into_inner)
+        .map_err(AppError::from)
 }
 
 pub fn parse_document_id(raw: &str) -> Result<Uuid, ApiErr> {
@@ -289,6 +307,17 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
+
+    #[test]
+    fn optional_boolean_flags_accept_existing_spellings_across_routes() {
+        for value in ["1", "true", "TrUe", " yes "] {
+            assert_eq!(parse_opt_bool(Some(value), "flag"), Ok(true));
+        }
+        for value in [None, Some(""), Some("0"), Some("FaLsE"), Some(" NO ")] {
+            assert_eq!(parse_opt_bool(value, "flag"), Ok(false));
+        }
+        assert!(parse_opt_bool(Some("maybe"), "flag").is_err());
+    }
 
     #[tokio::test]
     async fn routes_in_one_group_share_permits_and_other_groups_progress() -> anyhow::Result<()> {
