@@ -122,7 +122,6 @@ async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> 
         EncryptionMode, LocalEncryptedConfig, RecipientPolicy, StoreConfig, StoreEncryptionConfig,
     };
     use myctx_core::validated::{StoreId, StoreName};
-
     use tower::ServiceExt as _;
 
     let state = Arc::new(test_state(test_config()?)?);

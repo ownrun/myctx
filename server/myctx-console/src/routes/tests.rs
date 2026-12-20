@@ -17,7 +17,6 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
 -> anyhow::Result<()> {
     use axum::body::Body;
     use myctx_sources::crypto::SourceCipher;
-
     use tower::ServiceExt as _;
 
     let mut state = test_state(test_config()?)?;
@@ -92,7 +91,6 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
 #[tokio::test]
 async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> anyhow::Result<()> {
     use axum::body::{Body, to_bytes};
-
     use tower::ServiceExt as _;
 
     let app = router(Arc::new(test_state(test_config()?)?));
@@ -200,7 +198,6 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
 async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_session()
 -> anyhow::Result<()> {
     use axum::body::{Body, to_bytes};
-
     use tower::ServiceExt as _;
 
     let mut cfg = test_config()?;
@@ -342,7 +339,6 @@ async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_sess
 async fn api_auth_providers_and_login_multi_provider_chooser_and_validation() -> anyhow::Result<()>
 {
     use axum::body::{Body, to_bytes};
-
     use tower::ServiceExt as _;
 
     let toml = r#"
@@ -463,7 +459,6 @@ blob_dir = "/tmp/myctx-console-multi-test"
 #[tokio::test]
 async fn patch_document_requires_session_before_reading_body() -> anyhow::Result<()> {
     use axum::body::{Body, to_bytes};
-
     use tower::ServiceExt as _;
 
     let state = Arc::new(test_state(test_config()?)?);

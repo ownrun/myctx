@@ -13,6 +13,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
+pub use import::query_source_import_stats;
+pub use management::{ConnectionTest, SourceChange};
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
@@ -20,6 +22,15 @@ use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, BoxFuture};
 use myctx_core::validated::{EffectiveScopes, UserId};
 use tokio::sync::Notify;
+pub use types::{
+    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
+    EmailImportStatus, EmailThreadMember, GetEmailOutcome, ImportEmailOutcome, ImportEmailRequest,
+    ImportEmailStatus, ImportEmailThreadOutcome, ImportEmailThreadRequest, ImportLink,
+    ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest, ImportThreadMessageInput,
+    MAX_THREAD_IMPORT_MESSAGES, PaperlessPreviewOutcome, PaperlessTriageOutcome, SearchEmailHit,
+    SearchEmailsOutcome, SourceImportStats, SourceImportedEmailSummary, SourcesHandle,
+    SyncAuditContext, SyncOutcome, ThreadMessages,
+};
 use uuid::Uuid;
 
 use self::cache::{
@@ -32,18 +43,6 @@ use crate::paperless::{LivePaperlessTransport, PaperlessTransport};
 use crate::store::{
     self, AuditEvent, SourceAuditAction, SourceKind, SourceRecord, get_user_source,
     insert_audit_event, undismiss_triage_key,
-};
-
-pub use import::query_source_import_stats;
-pub use management::{ConnectionTest, SourceChange};
-pub use types::{
-    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
-    EmailImportStatus, EmailThreadMember, GetEmailOutcome, ImportEmailOutcome, ImportEmailRequest,
-    ImportEmailStatus, ImportEmailThreadOutcome, ImportEmailThreadRequest, ImportLink,
-    ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest, ImportThreadMessageInput,
-    MAX_THREAD_IMPORT_MESSAGES, PaperlessPreviewOutcome, PaperlessTriageOutcome, SearchEmailHit,
-    SearchEmailsOutcome, SourceImportStats, SourceImportedEmailSummary, SourcesHandle,
-    SyncAuditContext, SyncOutcome, ThreadMessages,
 };
 
 /// Coordinates per-user connector syncing and on-demand feeds/imports (IMAP & Paperless-ngx).
