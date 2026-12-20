@@ -1,6 +1,6 @@
 # Keep server instances stateless
 
-**Proposed**
+**Accepted**
 
 <!-- contents -->
 **Contents** &nbsp; [1. Context](#1-context) | [2. Decision](#2-decision) | [3. Alternatives considered](#3-alternatives-considered) | [4. Consequences](#4-consequences)

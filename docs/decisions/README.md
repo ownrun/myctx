@@ -7,8 +7,6 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Unified, permission-aware search](0006-search-execution.md)
 
-**Proposed** &nbsp; [Keep server instances stateless](0007-stateless-server.md)
-
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions
@@ -17,6 +15,7 @@ These records explain why we chose a design. For current behavior see
 - [Delegate sign-in and token issuance](0002-external-authorization.md)
 - [Share application-level encryption across blob stores](0003-blob-encryption.md)
 - [Keep search and ranking in PostgreSQL](0004-search-architecture.md)
+- [Keep server instances stateless](0007-stateless-server.md)
 
 <a name="earlier-rfcs"></a>
 
