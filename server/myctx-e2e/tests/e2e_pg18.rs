@@ -130,3 +130,12 @@ async fn e2e_hybrid_search() -> Result<()> {
 async fn e2e_search_workload() -> Result<()> {
     run_e2e_test("e2e_search_workload", suite::search_workload::run).await
 }
+
+#[tokio::test]
+async fn e2e_filtered_search() -> Result<()> {
+    run_e2e_test(
+        "e2e_filtered_search",
+        suite::semantic_search::filtered_search,
+    )
+    .await
+}

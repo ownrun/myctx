@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
@@ -62,11 +62,12 @@ fn chunks(title: &str, body: &str) -> Vec<Chunk> {
 
 type Candidate = (Uuid, i32, String, String);
 
-/// Missing rows are the work queue. Edits invalidate derived rows in PostgreSQL.
+/// The lease identifies one parent. RLS and live writer checks still
+/// decide whether this user can read the source for indexing.
 async fn next_document(
     pools: &DbPools,
     ctx: &TxContext,
-    after: Option<Uuid>,
+    ticket: Uuid,
     model_key: String,
 ) -> Result<Option<Candidate>, AppError> {
     pools
@@ -74,16 +75,16 @@ async fn next_document(
             Box::pin(async move {
                 sqlx::query_as::<_, Candidate>(
                     "SELECT i.id, i.version, i.title, i.body FROM context.documents i
-                     WHERE context.embedding_access(i.space) >= 2
+                     WHERE i.id = (SELECT context.embedding_work_document($2))
+                       AND context.embedding_access(i.space) >= 2
                        AND context.my_document_access(i.id) >= 2
                        AND NOT ('no-embed' = ANY(i.tags))
                        AND to_regtype('public.vector') IS NOT NULL
                        AND NOT EXISTS (SELECT FROM context.document_embeddings e
-                                       WHERE e.document_id = i.id AND e.model = $1)
-                     ORDER BY (i.id > $2::uuid) DESC, i.id LIMIT 1",
+                                       WHERE e.document_id = i.id AND e.model = $1)",
                 )
                 .bind(&model_key)
-                .bind(after)
+                .bind(ticket)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)
@@ -153,12 +154,19 @@ async fn publish(
         .await
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    Complete,
+    Indexed,
+    Deferred,
+}
+
 async fn index_one(
     worker: &Worker,
     pools: &DbPools,
     user: UserId,
-    cursor: &mut Option<Uuid>,
-) -> Result<bool> {
+    ticket: Uuid,
+) -> Result<Progress> {
     let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let ctx = TxContext::read_write(
         user,
@@ -169,17 +177,16 @@ async fn index_one(
     );
     let model_key = worker.model.clone();
     let Some((id, version, title, body)) =
-        next_document(pools, &ctx, *cursor, model_key.clone()).await?
+        next_document(pools, &ctx, ticket, model_key.clone()).await?
     else {
-        return Ok(false);
+        return Ok(Progress::Complete);
     };
-    *cursor = Some(id);
     let parts = chunks(&title, &body);
     let Some(vectors) = encode_parts(worker, pools, &ctx, id, &parts).await? else {
-        return Ok(false);
+        return Ok(Progress::Deferred);
     };
     publish(pools, &ctx, id, version, parts, vectors, model_key).await?;
-    Ok(true)
+    Ok(Progress::Indexed)
 }
 
 async fn encode_parts(
@@ -191,7 +198,7 @@ async fn encode_parts(
 ) -> Result<Option<Vec<Embedding>>> {
     let bytes = parts.iter().map(|part| part.input.len()).sum();
     if !pools.reserve_embedding_bytes(ctx, Some(id), bytes).await? {
-        // Keep the cursor moving so a large document cannot block smaller ones.
+        // Let another eligible writer try, then defer only this job.
         return Ok(None);
     }
     let mut vectors = Vec::with_capacity(parts.len());
@@ -221,9 +228,9 @@ async fn index_target(
     worker: &Worker,
     pools: &DbPools,
     user: UserId,
-    cursor: &mut Option<Uuid>,
+    ticket: Uuid,
     protected: bool,
-) -> Result<bool> {
+) -> Result<Progress> {
     let ctx = TxContext::read_write(
         user,
         EffectiveScopes::console_full(),
@@ -231,16 +238,20 @@ async fn index_target(
         Some("Index searchable attachment metadata and passages".into()),
         pools.default_statement_timeout_ms(),
     );
-    let after = *cursor;
     let model = worker.model.clone();
     let target = pools
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
+                sqlx::query("SELECT set_config('myctx.embedding_ticket',$1,true)")
+                    .bind(ticket.to_string())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
                 sqlx::query_as::<_, Target>(include_str!("next_target.sql"))
                     .bind(protected)
                     .bind(crate::FILE_EXTRACTOR_VERSION)
                     .bind(model)
-                    .bind(after)
+                    .bind(ticket)
                     .bind(myctx_core::types::IMPORTED_OCR_VERSION)
                     .fetch_optional(&mut **tx)
                     .await
@@ -249,13 +260,12 @@ async fn index_target(
         })
         .await?;
     let Some((doc, file, label, page, extractor, checksum, body)) = target else {
-        return Ok(false);
+        return Ok(Progress::Complete);
     };
-    *cursor = Some(doc);
     // A filename alone should never create a page match.
     let parts = chunks(if page == 0 { &label } else { "" }, &body);
     let Some(vectors) = encode_parts(worker, pools, &ctx, doc, &parts).await? else {
-        return Ok(false);
+        return Ok(Progress::Deferred);
     };
     let model = worker.model.clone();
     pools
@@ -297,7 +307,15 @@ async fn index_target(
                     .await
                 }
                 .map_err(AppError::from_sqlx)?;
-                if live.is_none() {
+                // An edit during inference can replace a page with the same
+                // file checksum. Only publish for the still-current lease.
+                if live.is_none() || sqlx::query_scalar::<_, Option<Uuid>>(
+                    "SELECT context.embedding_work_document($1)",
+                )
+                .bind(ticket)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)? != Some(doc) {
                     return Ok(());
                 }
                 for (n, (part, vector)) in parts.into_iter().zip(vectors).enumerate() {
@@ -324,10 +342,10 @@ async fn index_target(
             })
         })
         .await?;
-    Ok(true)
+    Ok(Progress::Indexed)
 }
 
-/// Each profile has independent cursors and retry delays. Dropping the
+/// Each profile has independent leases and retry delays. Dropping the
 /// supervisor also cancels workers waiting for their next inference.
 pub async fn run_indexer(
     profiles: BTreeMap<String, EmbeddingBackend>,
@@ -366,75 +384,93 @@ async fn run_profile(
         provider,
     };
     let mut work = pools.subscribe_embedding_work();
-    let mut cursors = HashMap::new();
     loop {
         work.mark_unchanged();
-        let mut busy = false;
-        let mut failed = false;
-        // Refresh users on each pass. The worker reads articles only through
-        // with_user_tx, where enrollment and document permissions are checked live.
-        let users = match worker.enabled(&pools).await {
-            Ok(true) => pools.list_enabled_users().await,
-            Ok(false) => Ok(Vec::new()),
-            Err(error) => Err(error),
+        let pass = tokio::select! {
+            _ = shutdown.changed() => return,
+            result = process_next(&worker, &pools, protected) => result,
         };
-        let users = match users {
-            Ok(users) => users,
+        let wait = match pass {
+            Ok(Some(Progress::Complete | Progress::Deferred)) => continue,
+            Ok(Some(Progress::Indexed)) => 1,
+            Ok(None) => 15,
             Err(_) => {
-                failed = true;
-                tracing::warn!("embedding worker could not list users");
-                Vec::new()
-            }
-        };
-        let mut current = HashMap::with_capacity(users.len());
-        for entry in users {
-            let user = entry.user_id;
-            let (cursor, target_cursor) = current
-                .entry(user)
-                .or_insert_with(|| cursors.remove(&user).unwrap_or_default());
-            tokio::select! {
-                _ = shutdown.changed() => return,
-                result = index_one(&worker, &pools, user, cursor) => match result {
-                    Ok(did_work) => busy |= did_work,
-                    Err(_) => {
-                        failed = true;
-                        tracing::warn!("embedding indexer could not process an article, retrying later");
-                    }
+                tracing::warn!(profile = %worker.name, "embedding worker pass failed");
+                if sqlx::query("SELECT mcp.embedding_worker_failed($1)")
+                    .bind(&worker.model)
+                    .execute(pools.main_pool())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(profile = %worker.name, "could not record embedding worker failure");
                 }
+                60
             }
-            tokio::select! {
-                _ = shutdown.changed() => return,
-                result = index_target(&worker, &pools, user, target_cursor, protected) => match result {
-                    Ok(did_work) => busy |= did_work,
-                    Err(_) => {
-                        failed = true;
-                        tracing::warn!("Could not index a file or field name, retrying later");
-                    }
-                }
-            }
-        }
-        cursors = current;
-        let wait = if failed {
-            if sqlx::query("SELECT mcp.embedding_worker_failed($1)")
-                .bind(&worker.model)
-                .execute(pools.main_pool())
-                .await
-                .is_err()
-            {
-                tracing::warn!(profile = %worker.name, "could not record embedding worker failure");
-            }
-            60
-        } else if busy {
-            1
-        } else {
-            15
         };
         tokio::select! {
             _ = shutdown.changed() => return,
-            _ = work.changed(), if !busy && !failed => {},
+            _ = work.changed(), if wait == 15 => {},
             _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
         }
     }
+}
+
+async fn process_next(
+    worker: &Worker,
+    pools: &DbPools,
+    protected: bool,
+) -> Result<Option<Progress>> {
+    let job: Option<(Uuid, Vec<Uuid>)> =
+        sqlx::query_as("SELECT ticket,writers FROM mcp.claim_embedding_work($1,$2,$3,$4,$5)")
+            .bind(&worker.name)
+            .bind(&worker.model)
+            .bind(worker.provider.accepts_protected_inputs())
+            .bind(protected)
+            .bind([
+                crate::FILE_EXTRACTOR_VERSION,
+                myctx_core::types::IMPORTED_OCR_VERSION,
+            ])
+            .fetch_optional(pools.main_pool())
+            .await?;
+    let Some((ticket, writers)) = job else {
+        return Ok(None);
+    };
+    let result = process_document(worker, pools, protected, ticket, writers).await;
+    // Another page may be waiting. Recheck after publishing, without
+    // dropping newer edits or treating a quota refusal as completion.
+    let retry: Option<i32> = match result {
+        Ok(Progress::Complete) => None,
+        Ok(Progress::Indexed) => Some(0),
+        Ok(Progress::Deferred) | Err(_) => Some(60),
+    };
+    sqlx::query("SELECT mcp.finish_embedding_work($1,$2)")
+        .bind(ticket)
+        .bind(retry)
+        .execute(pools.main_pool())
+        .await?;
+    result.map(Some)
+}
+
+async fn process_document(
+    worker: &Worker,
+    pools: &DbPools,
+    protected: bool,
+    ticket: Uuid,
+    writers: Vec<Uuid>,
+) -> Result<Progress> {
+    let mut progress = Progress::Complete;
+    for id in writers {
+        let user = UserId::from_non_nil(id)?;
+        let body = index_one(worker, pools, user, ticket).await?;
+        let target = index_target(worker, pools, user, ticket, protected).await?;
+        if body == Progress::Indexed || target == Progress::Indexed {
+            return Ok(Progress::Indexed);
+        }
+        if body == Progress::Deferred || target == Progress::Deferred {
+            progress = Progress::Deferred;
+        }
+    }
+    Ok(progress)
 }
 
 #[cfg(test)]

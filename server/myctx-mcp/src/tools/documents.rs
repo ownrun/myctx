@@ -358,11 +358,7 @@ pub async fn search_documents(
                 space,
                 tags,
                 include_archived,
-                sql_limit: if expiring_within_days.is_some() {
-                    (((limit + 1) * 3) as i32).min(documents_domain::SEARCH_CANDIDATES)
-                } else {
-                    (limit + 1) as i32
-                },
+                sql_limit: (limit + 1) as i32,
                 expiring: expiring_within_days.map(|days| ExpiringSearchFilter::McpWindow {
                     days,
                     include_overdue,

@@ -1,5 +1,5 @@
 WITH docs AS MATERIALIZED (
-    SELECT i.id FROM context.documents i WHERE i.archived_at IS NULL
+    SELECT i.id FROM context.documents i WHERE i.id=(SELECT context.embedding_work_document($4)) AND i.archived_at IS NULL
     AND context.file_embedding_access(i.space)>=2 AND context.my_document_access(i.id)>=2
     AND NOT ('no-embed'=ANY(i.tags)) AND to_regtype('public.vector') IS NOT NULL
 ), files AS MATERIALIZED (
@@ -19,7 +19,7 @@ WITH docs AS MATERIALIZED (
     WHERE NOT EXISTS (SELECT FROM context.target_embeddings e WHERE e.document_id=t.document_id
         AND e.model=$3 AND e.file_id IS NOT DISTINCT FROM t.file_id AND e.label=t.label
         AND e.page_no=t.page_no AND e.extractor=t.extractor)
-    ORDER BY (t.document_id > $4::uuid) DESC,t.document_id,t.file_id,t.label,t.page_no LIMIT 1
+    ORDER BY t.file_id,t.label,t.extractor,t.page_no LIMIT 1
 )
 SELECT c.*,coalesce(p.body,'') FROM candidate c LEFT JOIN vault.file_pages p
 ON p.file_id=c.file_id AND p.checksum=c.checksum AND p.extractor=c.extractor AND p.page_no=c.page_no

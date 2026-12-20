@@ -499,6 +499,7 @@ pub async fn query_lexical_in_tx(
         .bind(include_secrets)
         .bind(crate::FILE_EXTRACTOR_VERSION)
         .bind(plain)
+        .bind(q.sort == DocumentSortOrder::Relevance)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;

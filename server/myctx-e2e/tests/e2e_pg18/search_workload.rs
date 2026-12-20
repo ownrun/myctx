@@ -6,6 +6,7 @@ use myctx::store::documents::{
 use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use serde_json::Value;
 use sqlx::Executor as _;
+use uuid::Uuid;
 
 use super::harness::{E2eEnv, pgvector_enabled};
 use super::semantic_search::enroll;
@@ -39,6 +40,7 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
         return Ok(());
     }
     enroll(env).await?;
+    queue_work(env).await?;
 
     // Same documents, files and top hits, with eight times as many chunks.
     let short = rank(env, 1, None, None).await?;
@@ -47,6 +49,74 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     let filtered = rank(env, 8, None, Some(vec!["needle".to_string()])).await?;
     assert_eq!(filtered, serde_json::json!([long[1]]));
     assert_eq!(rank(env, 8, Some(&space), None).await?, long);
+    Ok(())
+}
+
+// Simulate two workers and an editor without relying on scheduling or timers.
+async fn queue_work(env: &E2eEnv) -> Result<()> {
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    tx.execute("RESET ROLE; SET LOCAL track_functions='all'")
+        .await?;
+    let claim = "SELECT ticket,writers FROM mcp.claim_embedding_work(
+        'default','compatible/v1/3/workload',false,false,ARRAY[1,2])";
+    let outstanding = "SELECT count(*) FROM context.embedding_work";
+    let (_, writers): (Uuid, Vec<Uuid>) = sqlx::query_as(claim).fetch_one(&mut *tx).await?;
+    assert_eq!(writers, vec![env.alice_id.as_uuid()]);
+    let count: i64 = sqlx::query_scalar(outstanding).fetch_one(&mut *tx).await?;
+    assert_eq!(count, i64::from(DOCUMENTS));
+    tx.execute("DELETE FROM context.embedding_work").await?;
+    let calls = "SELECT coalesce(pg_stat_get_xact_function_calls(
+        'context._account_document_access(uuid,uuid)'::regprocedure),0)";
+    let before: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_none());
+    let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    assert_eq!(before, after, "idle polls should skip document permissions");
+
+    tx.execute(
+        "SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes='console:full';
+        SET LOCAL myctx.actor='embedding-worker'",
+    )
+    .await?;
+    let doc: Uuid = sqlx::query_scalar(
+        "UPDATE context.documents SET body='edit' WHERE title='Review 1' RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.execute("RESET ROLE").await?;
+    let first: Uuid = sqlx::query_scalar(claim).fetch_one(&mut *tx).await?;
+    assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_none());
+    tx.execute("UPDATE context.embedding_work SET ready_at='-infinity'")
+        .await?;
+    let second: Uuid = sqlx::query_scalar(claim).fetch_one(&mut *tx).await?;
+    assert_ne!(first, second, "a crashed worker's lease is replaced");
+    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    let parent = "SELECT context.embedding_work_document($1)";
+    let active: Option<Uuid> = sqlx::query_scalar(parent)
+        .bind(second)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(active, Some(doc));
+    sqlx::query("UPDATE vault.files SET filename='changed.txt' WHERE document_id=$1")
+        .bind(doc)
+        .execute(&mut *tx)
+        .await?;
+    let stale: Option<Uuid> = sqlx::query_scalar(parent)
+        .bind(second)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(stale, None);
+    tx.execute("RESET ROLE").await?;
+    let finish = "SELECT mcp.finish_embedding_work($1,NULL)";
+    for ticket in [first, second] {
+        sqlx::query(finish).bind(ticket).execute(&mut *tx).await?;
+    }
+    let current: Uuid = sqlx::query_scalar(claim).fetch_one(&mut *tx).await?;
+    sqlx::query(finish).bind(current).execute(&mut *tx).await?;
+    assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_none());
+    tx.execute("UPDATE context.embedding_users SET include_files=false")
+        .await?;
+    assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_some());
+    tx.rollback().await?;
     Ok(())
 }
 
@@ -156,6 +226,16 @@ async fn keyword_search(env: &E2eEnv) -> Result<()> {
     let rendered: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
     assert_eq!(rendered, 2, "render one headline per visible page row");
     tx.execute("RESET ROLE").await?;
+    let normalizations: i64 = sqlx::query_scalar(
+        "SELECT coalesce(pg_stat_get_xact_function_calls(
+        'context.search_norm(text)'::regprocedure),0)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    assert!(
+        normalizations < 20,
+        "normalized stored text {normalizations} times"
+    );
     let after = checks(&mut tx).await?;
     tx.rollback().await?;
     for hit in &hits {

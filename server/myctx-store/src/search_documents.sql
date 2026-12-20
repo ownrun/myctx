@@ -9,7 +9,7 @@ WITH title_query AS MATERIALIZED (
     WHERE $13 AND word <> ''
     HAVING count(*) BETWEEN 1 AND 24 AND max(length(word)) <= 40
 ), eligible AS MATERIALIZED (
-    SELECT i.id, i.title FROM context.documents i
+    SELECT i.id FROM context.documents i
     WHERE ($2::text IS NULL OR i.space = $2 OR EXISTS (
         SELECT FROM context.document_circles c WHERE c.document_id = i.id AND c.circle = $2
     ))
@@ -25,14 +25,16 @@ WITH title_query AS MATERIALIZED (
     AND ($10::text IS NULL OR starts_with(i.external_key, $10))
     AND ($4 OR i.archived_at IS NULL)
 ), titles AS (
-    SELECT d.id, CASE WHEN context.search_norm(d.title)=context.search_norm($1) THEN 3
+    SELECT d.id, CASE WHEN t.normalized=(SELECT context.search_norm($1)) THEN 3
                       WHEN t.words @@ q.exact THEN 2 ELSE 1 END AS title_rank
     FROM title_query q CROSS JOIN eligible d
-    CROSS JOIN LATERAL (SELECT to_tsvector('simple',context.search_norm(d.title)) AS words) t
+    JOIN context.title_terms t ON t.document_id=d.id
     WHERE t.words @@ q.prefixes
 ), lexical AS (
     SELECT id, terms, score, match_type, ordinality, title_rank
-    FROM context.search_candidates($1, $2, $3, $4, $5) WITH ORDINALITY
+    FROM context.rank_search($1, $2, $3, $4, CASE WHEN $14 THEN $5::integer END,
+        CASE WHEN $6 IS NULL AND $9 IS NULL AND $10 IS NULL
+             THEN NULL ELSE ARRAY(SELECT id FROM eligible) END) WITH ORDINALITY
     FULL JOIN titles USING (id)
 ), targets AS (
     SELECT t.*, row_number() OVER (

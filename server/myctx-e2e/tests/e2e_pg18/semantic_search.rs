@@ -322,16 +322,16 @@ async fn check_parallel_search(env: &E2eEnv, jwt: &str) -> Result<()> {
 async fn exercise_hybrid(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
     enroll(env).await?;
     let jwt = env.alice_jwt()?;
-    // Pause the worker after its empty article scan. Save during the file
-    // scan so the worker must retain the signal until it goes idle.
+    // Pause the first queue check. A save during initialization must
+    // reach the worker before the next idle poll.
     let mut tx = env.ephemeral_admin_pool.begin().await?;
-    tx.execute("LOCK TABLE context.target_embeddings IN ACCESS EXCLUSIVE MODE")
+    tx.execute("LOCK TABLE context.embedding_queue_state IN ACCESS EXCLUSIVE MODE")
         .await?;
     let save = async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-             AND relation = 'context.target_embeddings'::regclass)",
+             AND relation = 'context.embedding_queue_state'::regclass)",
         )
         .fetch_one(&mut *tx)
         .await?
@@ -776,5 +776,50 @@ async fn run_until(
             result.with_context(||format!("waiting for {count_sql} to reach {expected}"))??;
         }
     }
+    Ok(())
+}
+
+/// Body matches beyond the relevance window must still participate when
+/// another sort or a more selective filter determines the winners.
+pub async fn filtered_search(env: &E2eEnv) -> Result<()> {
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    tx.execute(
+        "INSERT INTO context.documents(space,title,body)
+        SELECT context.acting_user(),'Memo '||n,repeat('repo review ',4)
+        FROM generate_series(1,160) n",
+    )
+    .await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO context.documents(space,title,body,external_key,ends_on)
+        VALUES(context.acting_user(),'Archive','repo review '||repeat('garden ',300),
+            'email:abcdef12:1',now()+interval '1 day') RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let web = env.alice_web().await?;
+    for filter in [
+        "origin=email",
+        "source_prefix=abcdef12",
+        "expiring_days=3",
+        "sort=title",
+    ] {
+        let page = web
+            .get_json(&format!(
+                "/api/content/documents?q=repo%20review&limit=1&{filter}"
+            ))
+            .await?;
+        assert_eq!(page["documents"][0]["id"], id.to_string(), "{filter}");
+    }
+    let args = json!({"query":"repo review","limit":1,"expiring_within_days":3});
+    let found = env
+        .tool_ok(&env.alice_jwt()?, "search_documents", args.clone())
+        .await?;
+    assert_eq!(found["documents"][0]["id"], id.to_string());
+    assert_eq!(found["has_more"], false);
+    let hidden = env
+        .tool_ok(&env.bob_jwt()?, "search_documents", args)
+        .await?;
+    assert_eq!(hidden["documents"], json!([]));
     Ok(())
 }

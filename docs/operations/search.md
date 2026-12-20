@@ -164,7 +164,7 @@ WHERE e.document_id = i.id AND i.space = :'space';
 
 Changes to document text, filenames and secret field names wake the relevant local workers after commit. Updating a secret value alone leaves the workers idle. Multipart uploads wake them when the file is published. When extraction saves new pages, it wakes the embedding worker again.
 
-Workers combine rapid changes into one wake-up and scan PostgreSQL for outstanding work. They also poll to catch changes from other instances and direct SQL writes. A backlog or a retry delay can slow indexing. A title match alone does not confirm that the encoder ran.
+PostgreSQL queues changes in the same transaction as the write. Repeated edits to one document share a job per model profile. Workers poll the queue to catch changes from other instances and direct SQL writes. If a worker stops, its claim expires and another worker can retry. New profiles and changes to enrollment can trigger a backfill across enrolled spaces. A backlog or a retry delay can slow indexing. A title match alone does not confirm that the encoder ran.
 
 Vector counts per model:
 

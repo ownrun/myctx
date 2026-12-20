@@ -115,11 +115,21 @@ open the file.
 Keyword search normalizes accents and uses the configured languages to
 match word stems. A document can also carry aliases, such as a translation
 of its title, that make it searchable even with embeddings disabled.
+PostgreSQL stores normalized titles, title words, filenames and file
+descriptions when the source is written. It normalizes the incoming
+query at read time. Access to derived terms follows the live source
+permissions. Protected file descriptions stay out of keyword matches.
 
 Space and tag filters can narrow both keyword and semantic search.
 All requested tags must be present. An expiry window, an origin or source
 prefix filter, or a sort other than relevance keeps a text query on the
 keyword path. Quotes, exclusions and `OR` also disable semantic search.
+
+The web app defaults to relevance for text and recent updates for browsing.
+Apply filters before taking the highest scoring body matches. Otherwise
+an unrelated high score could displace the only matching email. An
+explicit sort such as title considers all eligible matches before taking
+the requested page.
 
 #### 2.1.2 Long-term goal for relevance
 
@@ -261,7 +271,9 @@ vectors. Purging deletes only that retired model's vectors.
 word coverage and relevance in the readable documents. Semantic search
 uses pgvector to compute exact cosine distance over eligible vectors.
 The closest qualifying passage or name determines the document's semantic
-rank.
+rank. In the [indexed retrieval experiment](../research/embedding-retrieval.md),
+a global approximate index missed readable results, especially for an
+agent with a narrow selection.
 
 **Combine by document ID.** Hybrid search uses reciprocal rank fusion.
 Each list contributes more for a higher position. A document in both
@@ -327,14 +339,23 @@ flowchart TD
     M --> H["Locate text to highlight after ranking"]
     W -->|Supported file| X["Extract text or import OCR"]
     X --> P["Keyword search of saved pages"]
-    W -->|Eligible text or names| E["Encode after commit"]
-    X -->|Eligible passages| E
+    W -->|Changed text or names| Q["Queue parent by model in the same transaction"]
+    X -->|Saved passages| Q
+    Q --> E["After commit, check access and encode missing inputs"]
     E --> V["Recheck access and source version"]
     V -->|Still current| S["Store vectors for semantic search"]
 ```
 
-Changes to indexed text invalidate affected vectors and wake local workers
-after commit. Workers also poll for pending work. Before storing results
+Changes to indexed text invalidate affected vectors. PostgreSQL groups
+pending work by document and model profile. The queue stores identifiers
+and scheduling state. A new edit replaces the claim on that document.
+After commit, local workers wake and check for missing inputs as eligible
+writers. Other instances can poll the same queue. An idle poll skips
+document scans. Expired claims can be retried after a crash.
+
+A new profile, changed extractor or broader enrollment and membership
+changes can trigger a fresh pass over enrolled spaces. Workers reuse
+current vectors and recheck permissions on each job. Before storing results
 they recheck the document version, file identity and checksum, or field
 name. If the source changed, discard the stale work.
 A keyword hit alone does not establish that indexing finished.
