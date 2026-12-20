@@ -17,7 +17,7 @@
   } from '../types';
 
   interface Props {
-    itemId: string;
+    documentId: string;
     currentVersion: number;
     mode: HistoryViewMode;
     selectedVersion: number | null;
@@ -36,7 +36,7 @@
   }
 
   let {
-    itemId,
+    documentId,
     currentVersion,
     mode,
     selectedVersion,
@@ -57,7 +57,7 @@
   let loadingMoreSnapshot = $state(false);
   let expandedCollapseIds = $state<Set<number>>(new Set());
 
-  let loadedItemId = '';
+  let loadedDocumentId = '';
   let listSeq = 0;
   let detailSeq = 0;
 
@@ -72,7 +72,7 @@
 
     try {
       const res = await request<ContentVersionsResponse>(
-        `/api/content/items/${encodeURIComponent(targetId)}/versions`,
+        `/api/content/documents/${encodeURIComponent(targetId)}/versions`,
       );
       if (seq !== listSeq) return;
       versionsData = res;
@@ -123,9 +123,9 @@
   }
 
   $effect(() => {
-    if (itemId && itemId !== loadedItemId) {
-      loadedItemId = itemId;
-      void loadVersionsList(itemId);
+    if (documentId && documentId !== loadedDocumentId) {
+      loadedDocumentId = documentId;
+      void loadVersionsList(documentId);
     }
   });
 
@@ -157,18 +157,18 @@
       const fetched = await Promise.all(
         missing.map((ver) =>
           request<ContentVersionDetail>(
-            `/api/content/items/${encodeURIComponent(targetId)}/versions/${ver}?body_offset=0&max_body_chars=50000`,
+            `/api/content/documents/${encodeURIComponent(targetId)}/versions/${ver}?body_offset=0&max_body_chars=50000`,
           ),
         ),
       );
-      if (seq !== detailSeq || targetId !== loadedItemId) return;
+      if (seq !== detailSeq || targetId !== loadedDocumentId) return;
       const next = { ...snapshotCache };
       for (const snap of fetched) {
         next[snap.version] = snap;
       }
       snapshotCache = next;
     } catch (err) {
-      if (seq !== detailSeq || targetId !== loadedItemId) return;
+      if (seq !== detailSeq || targetId !== loadedDocumentId) return;
       detailError = errorMessage(err, 'Failed to load revision content.');
     } finally {
       if (seq === detailSeq) detailLoading = false;
@@ -176,7 +176,7 @@
   }
 
   $effect(() => {
-    if (!versionsData || versionsData.item_id !== itemId) return;
+    if (!versionsData || versionsData.document_id !== documentId) return;
     const needed: number[] = [];
     if (effectiveMode === 'compare') {
       if (effectiveFrom !== null) needed.push(effectiveFrom);
@@ -185,7 +185,7 @@
       needed.push(effectiveTo);
     }
     if (needed.length > 0) {
-      void ensureVersionsLoaded(itemId, needed);
+      void ensureVersionsLoaded(documentId, needed);
     }
   });
 
@@ -252,7 +252,7 @@
 
   function versionLabel(ver: number | null, includeCurrent = false): string {
     if (ver === null) return 'Select version';
-    const v = sortedVersions.find((item) => item.version === ver);
+    const v = sortedVersions.find((document) => document.version === ver);
     if (!v) return `v${ver}`;
     const currentSuffix = includeCurrent && v.version === currentVersion ? ' (current)' : '';
     return `v${v.version}${currentSuffix} (${formatRelativePast(v.changed_at)})`;
@@ -295,15 +295,15 @@
 
   async function loadMoreSnapshotBody() {
     if (!activeSnapshot || !activeSnapshot.body_truncated || loadingMoreSnapshot) return;
-    const targetId = itemId;
+    const targetId = documentId;
     const ver = activeSnapshot.version;
     const nextOffset = activeSnapshot.next_body_offset ?? activeSnapshot.body.length;
     loadingMoreSnapshot = true;
     try {
       const chunk = await request<ContentVersionDetail>(
-        `/api/content/items/${encodeURIComponent(targetId)}/versions/${ver}?body_offset=${nextOffset}&max_body_chars=50000`,
+        `/api/content/documents/${encodeURIComponent(targetId)}/versions/${ver}?body_offset=${nextOffset}&max_body_chars=50000`,
       );
-      if (targetId !== loadedItemId) return;
+      if (targetId !== loadedDocumentId) return;
       const existing = snapshotCache[ver];
       if (existing) {
         snapshotCache = {
@@ -334,7 +334,7 @@
           <span>{listError}</span>
         </span>
       </div>
-      <button type="button" class="btn btn-sm" onclick={() => loadVersionsList(itemId)}>
+      <button type="button" class="btn btn-sm" onclick={() => loadVersionsList(documentId)}>
         <Icon name="refresh" size="sm" />
         <span>Retry</span>
       </button>
@@ -346,7 +346,7 @@
           <Icon name="lock" size="sm" />
         </span>
         <span>
-          Earlier revisions before this item was shared with you are hidden by access policy.
+          Earlier revisions before this document was shared with you are hidden by access policy.
         </span>
       </div>
     {/if}
@@ -354,7 +354,7 @@
     {#if sortedVersions.length === 0}
       <div class="flush-empty history-intro">
         <FolderMascot scene="history" />
-        <span>This item is at v{currentVersion}. No earlier revisions are visible.</span>
+        <span>This document is at v{currentVersion}. No earlier revisions are visible.</span>
       </div>
     {:else}
       <div class="history-controls-bar">

@@ -18,7 +18,7 @@ ctx.example.com {
 	# Allow the configured file size plus multipart framing on upload routes.
 	@uploads {
 		method POST PUT
-		path_regexp upload ^/(u/.+|api/content/(files|items/[^/]+/files(/multipart/[^/]+/parts/[0-9]+)?))$
+		path_regexp upload ^/(u/.+|api/content/(files|documents/[^/]+/files(/multipart/[^/]+/parts/[0-9]+)?))$
 	}
 	handle @uploads {
 		request_body {

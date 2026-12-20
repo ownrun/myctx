@@ -15,14 +15,14 @@ BEGIN
   PERFORM set_config('myctx.actor','search-test',true);
   PERFORM set_config('myctx.reason','check search visibility',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO context.items(space,title) VALUES('search_author','Home') RETURNING id INTO doc;
-  INSERT INTO context.items(space,title) VALUES('search_author','Other') RETURNING id INTO restricted;
-  INSERT INTO vault.secrets(item_id,data) VALUES
+  INSERT INTO context.documents(space,title) VALUES('search_author','Home') RETURNING id INTO doc;
+  INSERT INTO context.documents(space,title) VALUES('search_author','Other') RETURNING id INTO restricted;
+  INSERT INTO vault.secrets(document_id,data) VALUES
     (doc,'{"wifi_password":"hiddenvalue", "router":{"privatekey":"nested"}}'),
     (restricted,'{"wifi_code":"hiddenvalue"}');
-  INSERT INTO vault.files(item_id,filename,mime_type,data,is_secret) VALUES
+  INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret) VALUES
     (doc,'wifi.pdf','application/pdf','ordinary',false) RETURNING id INTO pdf;
-  INSERT INTO vault.files(item_id,filename,mime_type,data,is_secret) VALUES
+  INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret) VALUES
     (doc,'wifi.pdf','application/pdf','protected',true),
     (restricted,'wifi.pdf','application/pdf','protected',true);
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
@@ -41,7 +41,7 @@ BEGIN
     RAISE EXCEPTION 'protected page still searchable';
   END IF;
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO vault.files(item_id,filename,mime_type,data)
+  INSERT INTO vault.files(document_id,filename,mime_type,data)
     VALUES (doc,'plain.txt','text/plain','ordinary');
   PERFORM set_config('myctx.user_id',other_uid::text,true);
   IF EXISTS (SELECT FROM context.search_targets('wifi',true,1)) THEN

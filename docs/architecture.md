@@ -28,11 +28,11 @@ PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the s
 
 ## 2. From sign-in to a database transaction
 
-PostgreSQL row-level security (RLS) enforces the [record permissions and client scopes](sharing.md#two-locks) on each request.
+PostgreSQL row-level security (RLS) enforces the [document permissions and client scopes](sharing.md#two-locks) on each request.
 
 1. **Authenticate.** The console uses OpenID Connect; [`crates/myctx-oauth/`](../crates/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user.
 2. **Bind.** [`with_user_tx`](../crates/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, and `actor_app` (OAuth client ID, `web-console`, or `myctx-cli`).
-3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the record or vault schemas. `with_user_tx` switches to `myctx_user` or `myctx_vault`; role and session state reset before reuse. No identity or no scopes means no access.
+3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the `context` or `vault` schemas. `with_user_tx` switches to `myctx_user` or `myctx_vault`; role and session state reset before reuse. No identity or no scopes means no access.
 
 Roles: [`crates/myctx/sql/roles.sql`](../crates/myctx/sql/roles.sql). Policies: [`migrations/`](../migrations/).
 
@@ -40,9 +40,9 @@ Roles: [`crates/myctx/sql/roles.sql`](../crates/myctx/sql/roles.sql). Policies: 
 
 ### 2.1 OAuth scopes
 
-[Agents](sharing.md#agent-access) narrows the scopes granted at sign-in. The server binds an identifier derived from the account, verified issuer, subject and OAuth client ID to database transactions, including file capabilities. PostgreSQL intersects the selection with live record permissions. Stored scope observations inform the console only. Each request uses the permissions on its own token.
+[Agents](sharing.md#agent-access) narrows the scopes granted at sign-in. The server binds an identifier derived from the account, verified issuer, subject and OAuth client ID to database transactions, including file capabilities. PostgreSQL intersects the selection with live document permissions. Stored scope observations inform the console only. Each request uses the permissions on its own token.
 
-An assistant with `context:read` can request a field on a readable record. Existing `vault:read` clients can request by ID. The [approval function](decisions/0005-secret-read-approvals.md) runs under the vault role with the original token scopes. A successful read requires a matching decision and an audit entry. The approval adds no file permissions. Write requires read in the same domain and sharing requires context read.
+An assistant with `context:read` can request a field on a readable document. Existing `vault:read` clients can request by ID. The [approval function](decisions/0005-secret-read-approvals.md) runs under the vault role with the original token scopes. A successful read requires a matching decision and an audit entry. The approval adds no file permissions. Write requires read in the same domain and sharing requires context read.
 
 See the [scope rules](../crates/myctx-types/src/validated/auth.rs) and [advertised scopes](../crates/myctx-config/src/auth.rs).
 
@@ -70,13 +70,13 @@ sequenceDiagram
     participant B as Lee's chat assistant (claude-myctx)
     L-->>A: EXP-42 v1
     L-->>B: EXP-42 v1
-    B->>L: save_item(expected_version=1, importer dependency)
+    B->>L: save_document(expected_version=1, importer dependency)
     L-->>B: Saved v2 (actor_app=claude-myctx)
-    A->>L: save_item(expected_version=1, export decision)
+    A->>L: save_document(expected_version=1, export decision)
     L-->>A: Conflict (current version is v2)
-    A->>L: get_item(EXP-42)
+    A->>L: get_document(EXP-42)
     L-->>A: v2 with Lee's importer note
-    A->>L: save_item(expected_version=2, merged decision)
+    A->>L: save_document(expected_version=2, merged decision)
     L-->>A: Saved v3 (actor_app=codex-cli)
 ```
 
@@ -94,11 +94,11 @@ Rationale: [Decision 0004](decisions/0004-search-architecture.md). Benchmarks: [
 
 ### 5.1 Semantic search
 
-Optional [pgvector search](operations/search.md#optional-semantic-search) adds to keyword results. After commit, the [embedding worker](../crates/myctx-store/src/embeddings/index.rs) encodes passages of enrolled records, rechecking access and version before storing vectors. The [search coordinator](../crates/myctx-store/src/items.rs) encodes plain relevance queries outside the transaction, and PostgreSQL computes cosine distance under RLS. Document passages share one access rule. Filenames, file passages and top-level field names have separate vectors. PostgreSQL filters those vectors by current access before scoring and combines matches by document.
+Optional [pgvector search](operations/search.md#optional-semantic-search) adds to keyword results. After commit, the [embedding worker](../crates/myctx-store/src/embeddings/index.rs) encodes passages of enrolled documents, rechecking access and version before storing vectors. The [search coordinator](../crates/myctx-store/src/documents.rs) encodes plain relevance queries outside the transaction, and PostgreSQL computes cosine distance under RLS. Document passages share one access rule. Filenames, file passages and top-level field names have separate vectors. PostgreSQL filters those vectors by current access before scoring and combines matches by document.
 
 `fallback` mode calls the encoder only when keyword search finds nothing. For eligible queries, `hybrid` runs keyword search and semantic search concurrently in separate user transactions. Encoder failures fall back to keyword search.
 
-The console and MCP use the same [candidate limit](../crates/myctx-store/src/items.rs) for hybrid search. They combine the two rankings by [reciprocal rank fusion](../crates/myctx-store/src/embeddings/mod.rs) before taking the requested page. A full title match after normalization gets an extra first-place contribution so it stays ahead of partial matches while indexing is pending.
+The console and MCP use the same [candidate limit](../crates/myctx-store/src/documents.rs) for hybrid search. They combine the two rankings by [reciprocal rank fusion](../crates/myctx-store/src/embeddings/mod.rs) before taking the requested page. A full title match after normalization gets an extra first-place contribution so it stays ahead of partial matches while indexing is pending.
 
 <a name="where-data-lives"></a>
 
@@ -106,10 +106,10 @@ The console and MCP use the same [candidate limit](../crates/myctx-store/src/ite
 
 [`migrations/`](../migrations/) owns the schemas:
 
-- **`context`**: users, records, revisions, circles, grants, links, audit events, vectors.
+- **`context`**: users, documents, revisions, circles, grants, links, audit events, vectors.
 - **`vault`**: secrets, file metadata, extracted PDF text.
 - **`mcp`**: identities, invites, sessions, auth audit.
-- **`ingest`**: sources, encrypted connector credentials, triage items.
+- **`ingest`**: sources, encrypted connector credentials, feed triage.
 - **Blob stores**: immutable files on local disk (plaintext or [encrypted](operations/storage.md#operate-encrypted-local-blob-stores)) or in [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores).
 
 Uploads publish the blob first and commit the PostgreSQL reference second, so you can [back up PostgreSQL first and blobs second](operations/backup-and-restore.md#back-up-the-instance) without pausing uploads.
@@ -130,7 +130,7 @@ The standalone [blob engine](../crates/myctx-blobs/src/) encrypts local and S3 p
 | AI model providers | Scopes separate notes (`context:*`) from files and secrets (`vault:*`). | Providers may retain anything an MCP client receives. |
 | Encrypted blob storage | `LCB2` protects stolen disks, buckets, and backups if `age` identities are stored separately. | A running server, compromised host, or TLS-terminating proxy sees plaintext; inline DB attachments (`files.inline_threshold_bytes > 0`) skip blob encryption. |
 | PDF text and OCR | Isolated worker without DB credentials; results obey file RLS. | Extracted text is plaintext in PostgreSQL, even for encrypted blobs. |
-| Semantic search encoder | Enrollment and `no-embed` cover records and their attachments. [Provider rules](setup.md#embeddings-and-semantic-search) govern file text and secret names. Field values are excluded. | Enrolled titles, passages, and queries go to the encoder. |
+| Semantic search encoder | Enrollment and `no-embed` cover documents and their attachments. [Provider rules](setup.md#embeddings-and-semantic-search) govern file text and secret names. Field values are excluded. | Enrolled titles, passages, and queries go to the encoder. |
 | Capability and invite links | Single-purpose and short-lived. | Any holder can use one until expiry; keep URLs out of proxy logs. |
 
 Report vulnerabilities per [SECURITY.md](../SECURITY.md).

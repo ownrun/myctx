@@ -51,7 +51,7 @@ struct LocalEncryptedE2eCtx {
     full_cfg: Config,
     registry: Arc<StoreRegistry>,
     local_enc_store: EncryptedStore,
-    item_id: Uuid,
+    document_id: Uuid,
 }
 
 fn build_local_enc_toml(
@@ -330,21 +330,21 @@ async fn setup_local_encrypted_e2e(env: &E2eEnv) -> Result<Box<LocalEncryptedE2e
     let full_cfg = build_full_config(env, "local_enc", &stores_toml, store_secrets)?;
     let registry = Arc::new(Box::pin(StoreRegistry::open_from_config(&full_cfg)).await?);
 
-    // Create a parent item in `alice` space
-    let item_id = Uuid::now_v7();
+    // Create a parent document in `alice` space
+    let document_id = Uuid::now_v7();
     {
         let mut tx = context_pool.begin().await?;
         sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'e2e-local-enc', true)")
             .execute(&mut *tx)
             .await?;
-        sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'seed item', true)")
+        sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'seed document', true)")
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "INSERT INTO context.items (id, space, title, body, tags)
-             VALUES ($1, 'alice', 'Local Enc E2E Item', 'body', ARRAY['test'])",
+            "INSERT INTO context.documents (id, space, title, body, tags)
+             VALUES ($1, 'alice', 'Local Enc E2E Document', 'body', ARRAY['test'])",
         )
-        .bind(item_id)
+        .bind(document_id)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -371,7 +371,7 @@ async fn setup_local_encrypted_e2e(env: &E2eEnv) -> Result<Box<LocalEncryptedE2e
         full_cfg,
         registry,
         local_enc_store,
-        item_id,
+        document_id,
     }))
 }
 
@@ -392,7 +392,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     insert_vault_file_owner(
         &ctx.context_pool,
         f_g1_active,
-        ctx.item_id,
+        ctx.document_id,
         "g1-active.pdf",
         "application/pdf",
         &put1.blob_ref.to_uri(),
@@ -404,7 +404,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     insert_vault_file_owner(
         &ctx.context_pool,
         f_g1_arch,
-        ctx.item_id,
+        ctx.document_id,
         "g1-archived.pdf",
         "application/pdf",
         &put2.blob_ref.to_uri(),
@@ -462,7 +462,7 @@ async fn phase_migrate_local_to_enc_and_recover(
     insert_vault_file_owner(
         &ctx.context_pool,
         f_cas,
-        ctx.item_id,
+        ctx.document_id,
         "legacy-empty-sha.pdf",
         "application/pdf",
         &cas_put.blob_ref.to_uri(),
@@ -624,7 +624,7 @@ async fn phase_identity_free_gc_local_enc(env: &E2eEnv, ctx: &LocalEncryptedE2eC
     insert_vault_file_owner(
         &ctx.context_pool,
         Uuid::now_v7(),
-        ctx.item_id,
+        ctx.document_id,
         "keep-active.pdf",
         "application/pdf",
         &put_keep_active.blob_ref.to_uri(),
@@ -636,7 +636,7 @@ async fn phase_identity_free_gc_local_enc(env: &E2eEnv, ctx: &LocalEncryptedE2eC
     insert_vault_file_owner(
         &ctx.context_pool,
         Uuid::now_v7(),
-        ctx.item_id,
+        ctx.document_id,
         "keep-archived.pdf",
         "application/pdf",
         &put_keep_arch.blob_ref.to_uri(),

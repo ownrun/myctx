@@ -501,11 +501,11 @@ pub async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()
         .context("missing db_user on JIT orient")?
         .to_string();
 
-    // `save_item` requires `context:write` -> INSUFFICIENT_SCOPE.
+    // `save_document` requires `context:write` -> INSUFFICIENT_SCOPE.
     let save_denied = srv
         .call_tool(
             &jit_read,
-            "save_item",
+            "save_document",
             json!({ "title": "Denied", "body": "x", "reason": "test" }),
         )
         .await?;
@@ -526,21 +526,21 @@ pub async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()
     let saved = srv
         .call_tool(
             &jit_rw,
-            "save_item",
+            "save_document",
             json!({ "title": "Passport Record", "body": "Main doc", "reason": "create" }),
         )
         .await?;
     assert!(!saved["is_error"].as_bool().unwrap_or(true));
-    let item_id = saved["payload"]["id"]
+    let document_id = saved["payload"]["id"]
         .as_str()
-        .context("saved item id")?
+        .context("saved document id")?
         .to_string();
 
     let ask = srv
         .call_tool(
             &jit_read,
             "get_secret",
-            json!({"id":item_id,"key":"number"}),
+            json!({"id":document_id,"key":"number"}),
         )
         .await?;
     assert_eq!(ask["payload"]["status"], "pending");
@@ -560,7 +560,7 @@ pub async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()
         .call_tool(
             &jit_vault,
             "get_secret",
-            json!({"id":item_id,"key":"number"}),
+            json!({"id":document_id,"key":"number"}),
         )
         .await?;
     assert_eq!(pending["payload"]["status"], "pending");
@@ -571,7 +571,7 @@ pub async fn run_external_as_scoped_rls_and_files_e2e(env: &E2eEnv) -> Result<()
         .call_tool(
             &jit_vault,
             "create_upload_link",
-            json!({ "item_id": item_id }),
+            json!({ "document_id": document_id }),
         )
         .await?;
     let upload_url = up_link["payload"]["upload_url"]

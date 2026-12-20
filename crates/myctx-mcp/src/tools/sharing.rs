@@ -3,22 +3,23 @@ use myctx_core::types::AuthUser;
 use myctx_core::validated::AuthScope;
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
-    self as circles_domain, AddItemMemberParams, CircleDetail, CircleDetailOptions,
-    LinkItemCircleParams,
+    self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
+    LinkDocumentCircleParams,
 };
-use myctx_store::items as items_domain;
+use myctx_store::documents as documents_domain;
 use rmcp::model::CallToolResult;
 
 use super::{
-    ToolDeps, invalid_input, json_success, map_item_circles_mcp, map_item_members_mcp, reject_if,
-    require_field, require_scopes, ro_ctx, rw_ctx,
+    ToolDeps, invalid_input, json_success, map_document_circles_mcp, map_document_members_mcp,
+    reject_if, require_field, require_scopes, ro_ctx, rw_ctx,
 };
 use crate::schema::{
     CircleLinkAccess, CircleMemberSummary, CircleSummary, MAX_DESCRIPTION_CHARS,
     MAX_LINK_NOTE_CHARS, ManageCircleAction, ManageCircleInput, ManageCircleListOutput,
-    ManageCircleOutput, ManageItemAccessAction, ManageItemAccessInput, ManageItemAccessOutput,
-    ManageItemLinksAction, ManageItemLinksInput, ManageItemLinksOutput, normalize_link_relation,
-    normalize_member_role, normalize_space, parse_uuid, validate_opt_reason, validate_reason,
+    ManageCircleOutput, ManageDocumentAccessAction, ManageDocumentAccessInput,
+    ManageDocumentAccessOutput, ManageDocumentLinksAction, ManageDocumentLinksInput,
+    ManageDocumentLinksOutput, normalize_link_relation, normalize_member_role, normalize_space,
+    parse_uuid, validate_opt_reason, validate_reason,
 };
 
 const MCP_CIRCLE_DETAIL: CircleDetailOptions =
@@ -27,7 +28,7 @@ const MCP_CIRCLE_DETAIL: CircleDetailOptions =
 fn circle_detail_to_output(
     c: CircleDetail,
     action: &'static str,
-    detached_item_count: Option<i64>,
+    detached_document_count: Option<i64>,
 ) -> ManageCircleOutput {
     ManageCircleOutput {
         circle: c.name,
@@ -44,7 +45,7 @@ fn circle_detail_to_output(
                 role: m.role,
             })
             .collect(),
-        detached_item_count,
+        detached_document_count,
     }
 }
 
@@ -102,7 +103,7 @@ pub async fn manage_circle(
             my_role: c.my_role.unwrap_or_default(),
             auto_co_own: c.auto_co_own,
             member_count: c.member_count,
-            item_count: c.item_count.unwrap_or(0),
+            document_count: c.document_count.unwrap_or(0),
             members: c
                 .members
                 .into_iter()
@@ -283,7 +284,7 @@ pub async fn manage_circle(
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
-            circle_detail_to_output(removed.circle, act, Some(removed.detached_item_count))
+            circle_detail_to_output(removed.circle, act, Some(removed.detached_document_count))
         }
         ManageCircleAction::Leave => {
             reject_if(
@@ -303,7 +304,7 @@ pub async fn manage_circle(
                 archived_at: left.archived_at,
                 my_role: None,
                 members: Vec::new(),
-                detached_item_count: Some(left.detached_item_count),
+                detached_document_count: Some(left.detached_document_count),
             }
         }
     };
@@ -311,13 +312,13 @@ pub async fn manage_circle(
     json_success(&output)
 }
 
-pub async fn manage_item_access(
+pub async fn manage_document_access(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ManageItemAccessInput,
+    input: ManageDocumentAccessInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
-    let item_id = parse_uuid(&input.id, "id")?;
+    let document_id = parse_uuid(&input.id, "id")?;
     let reason = validate_reason(&input.reason)?;
     let action = input.action;
     let act = action.as_str();
@@ -336,7 +337,7 @@ pub async fn manage_item_access(
     let ctx = rw_ctx(deps, auth, reason);
 
     let acl = match action {
-        ManageItemAccessAction::AddMember => {
+        ManageDocumentAccessAction::AddMember => {
             reject_if(
                 target_circle.is_some() || access.is_some(),
                 "`circle` and `access` are not valid for `action: \"add_member\"`.",
@@ -346,11 +347,11 @@ pub async fn manage_item_access(
                     "`member` and `role` are required for `action: \"add_member\"`.",
                 ));
             };
-            circles_domain::add_item_member(
+            circles_domain::add_document_member(
                 &deps.pools,
                 &ctx,
-                AddItemMemberParams {
-                    item_id,
+                AddDocumentMemberParams {
+                    document_id,
                     member,
                     role: new_role.as_str(),
                     confirm_share_secret,
@@ -360,7 +361,7 @@ pub async fn manage_item_access(
             )
             .await?
         }
-        ManageItemAccessAction::SetMemberRole => {
+        ManageDocumentAccessAction::SetMemberRole => {
             reject_if(
                 target_circle.is_some() || access.is_some() || input.confirm_share_secret.is_some(),
                 "`circle`, `access`, and `confirm_share_secret` are not valid for `action: \"set_member_role\"`.",
@@ -370,18 +371,18 @@ pub async fn manage_item_access(
                     "`member` and `role` are required for `action: \"set_member_role\"`.",
                 ));
             };
-            circles_domain::set_item_member_role(
+            circles_domain::set_document_member_role(
                 &deps.pools,
                 &ctx,
                 caller_user_id,
-                item_id,
+                document_id,
                 member,
                 new_role.as_str(),
                 MemberOrder::UsernameAsc,
             )
             .await?
         }
-        ManageItemAccessAction::RemoveMember => {
+        ManageDocumentAccessAction::RemoveMember => {
             reject_if(
                 role.is_some()
                     || target_circle.is_some()
@@ -395,18 +396,18 @@ pub async fn manage_item_access(
             )?;
             reject_if(
                 member == caller_role,
-                "Use `action: \"leave\"` to leave an item yourself.",
+                "Use `action: \"leave\"` to leave a document yourself.",
             )?;
-            circles_domain::remove_item_member(
+            circles_domain::remove_document_member(
                 &deps.pools,
                 &ctx,
-                item_id,
+                document_id,
                 member,
                 MemberOrder::UsernameAsc,
             )
             .await?
         }
-        ManageItemAccessAction::Leave => {
+        ManageDocumentAccessAction::Leave => {
             reject_if(
                 target_member.is_some()
                     || role.is_some()
@@ -415,9 +416,10 @@ pub async fn manage_item_access(
                     || input.confirm_share_secret.is_some(),
                 "Omit `member`, `role`, `circle`, `access`, and `confirm_share_secret` for `action: \"leave\"`.",
             )?;
-            circles_domain::leave_item(&deps.pools, &ctx, item_id, MemberOrder::UsernameAsc).await?
+            circles_domain::leave_document(&deps.pools, &ctx, document_id, MemberOrder::UsernameAsc)
+                .await?
         }
-        ManageItemAccessAction::LinkCircle => {
+        ManageDocumentAccessAction::LinkCircle => {
             reject_if(
                 target_member.is_some() || role.is_some(),
                 "`member` and `role` are not valid for `action: \"link_circle\"`.",
@@ -427,11 +429,11 @@ pub async fn manage_item_access(
                 "`circle` is required for `action: \"link_circle\"`.",
             )?;
             let link_access = access.unwrap_or(CircleLinkAccess::Write);
-            circles_domain::link_item_circle(
+            circles_domain::link_document_circle(
                 &deps.pools,
                 &ctx,
-                LinkItemCircleParams {
-                    item_id,
+                LinkDocumentCircleParams {
+                    document_id,
                     circle,
                     access: link_access.as_str(),
                     confirm_share_secret,
@@ -442,7 +444,7 @@ pub async fn manage_item_access(
             )
             .await?
         }
-        ManageItemAccessAction::SetCircleAccess => {
+        ManageDocumentAccessAction::SetCircleAccess => {
             reject_if(
                 target_member.is_some() || role.is_some() || input.confirm_share_secret.is_some(),
                 "`member`, `role`, and `confirm_share_secret` are not valid for `action: \"set_circle_access\"`.",
@@ -452,17 +454,17 @@ pub async fn manage_item_access(
                     "`circle` and `access` are required for `action: \"set_circle_access\"`.",
                 ));
             };
-            circles_domain::set_item_circle_access(
+            circles_domain::set_document_circle_access(
                 &deps.pools,
                 &ctx,
-                item_id,
+                document_id,
                 circle,
                 link_access.as_str(),
                 MemberOrder::UsernameAsc,
             )
             .await?
         }
-        ManageItemAccessAction::UnlinkCircle => {
+        ManageDocumentAccessAction::UnlinkCircle => {
             reject_if(
                 target_member.is_some()
                     || role.is_some()
@@ -474,10 +476,10 @@ pub async fn manage_item_access(
                 target_circle,
                 "`circle` is required for `action: \"unlink_circle\"`.",
             )?;
-            circles_domain::unlink_item_circle(
+            circles_domain::unlink_document_circle(
                 &deps.pools,
                 &ctx,
-                item_id,
+                document_id,
                 circle,
                 MemberOrder::UsernameAsc,
             )
@@ -485,20 +487,20 @@ pub async fn manage_item_access(
         }
     };
 
-    json_success(&ManageItemAccessOutput {
-        item_id: acl.item_id,
+    json_success(&ManageDocumentAccessOutput {
+        document_id: acl.document_id,
         action: act,
         my_access: acl.my_access,
-        members: map_item_members_mcp(acl.members),
-        circles: map_item_circles_mcp(acl.circles),
+        members: map_document_members_mcp(acl.members),
+        circles: map_document_circles_mcp(acl.circles),
         has_attached_secret: acl.has_attached_secret,
     })
 }
 
-pub async fn manage_item_links(
+pub async fn manage_document_links(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ManageItemLinksInput,
+    input: ManageDocumentLinksInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let from_id = parse_uuid(&input.from_id, "from_id")?;
@@ -506,7 +508,7 @@ pub async fn manage_item_links(
     if from_id == to_id {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
-            "`from_id` and `to_id` must refer to different items.",
+            "`from_id` and `to_id` must refer to different documents.",
         ));
     }
     let relation = normalize_link_relation(&input.relation)?;
@@ -514,7 +516,7 @@ pub async fn manage_item_links(
     let action = input.action;
 
     let note = match action {
-        ManageItemLinksAction::Link => {
+        ManageDocumentLinksAction::Link => {
             let trimmed = input.note.unwrap_or_default().trim().to_string();
             if trimmed.chars().count() > MAX_LINK_NOTE_CHARS {
                 return Err(AppError::tool(
@@ -524,7 +526,7 @@ pub async fn manage_item_links(
             }
             trimmed
         }
-        ManageItemLinksAction::Unlink => {
+        ManageDocumentLinksAction::Unlink => {
             if input.note.is_some() {
                 return Err(AppError::tool(
                     McpErrorCode::InvalidInput,
@@ -538,8 +540,8 @@ pub async fn manage_item_links(
     let ctx = rw_ctx(deps, auth, reason);
 
     let output = match action {
-        ManageItemLinksAction::Link => {
-            let saved = items_domain::upsert_item_link(
+        ManageDocumentLinksAction::Link => {
+            let saved = documents_domain::upsert_document_link(
                 &deps.pools,
                 &ctx,
                 from_id,
@@ -549,7 +551,7 @@ pub async fn manage_item_links(
                 false,
             )
             .await?;
-            ManageItemLinksOutput {
+            ManageDocumentLinksOutput {
                 action: action.as_str(),
                 from_id: saved.from_id,
                 to_id: saved.to_id,
@@ -558,8 +560,8 @@ pub async fn manage_item_links(
                 changed: saved.changed,
             }
         }
-        ManageItemLinksAction::Unlink => {
-            items_domain::delete_item_link(
+        ManageDocumentLinksAction::Unlink => {
+            documents_domain::delete_document_link(
                 &deps.pools,
                 &ctx,
                 from_id,
@@ -569,7 +571,7 @@ pub async fn manage_item_links(
                 true,
             )
             .await?;
-            ManageItemLinksOutput {
+            ManageDocumentLinksOutput {
                 action: action.as_str(),
                 from_id,
                 to_id,

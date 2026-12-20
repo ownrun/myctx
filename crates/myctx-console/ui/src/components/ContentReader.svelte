@@ -34,15 +34,15 @@
     formatRelationLabel,
     formatRelativePast,
     formatShortDate,
-    isEmailItem,
-    resolveItemSource,
+    isEmailDocument,
+    resolveDocumentSource,
     type CircleView,
     type ConfirmModalState,
     type ContentFile,
-    type ContentItemDetail,
+    type ContentDocumentDetail,
     type ContentRelationsResponse,
     type HistoryViewMode,
-    type ItemAclMutationResponse,
+    type DocumentAclMutationResponse,
     type MoveSpaceResponse,
     type MultipartCompleteResponse,
     type PutSecretResponse,
@@ -59,7 +59,7 @@
   const INSPECTOR_LINKS_CAP = 3;
 
   interface Props {
-    item: ContentItemDetail | null;
+    document: ContentDocumentDetail | null;
     loading: boolean;
     switching: boolean;
     loadingMoreBody: boolean;
@@ -86,7 +86,7 @@
     circles: CircleView[];
     onRequestConfirm: (modal: ConfirmModalState) => void;
     onFlash: (kind: 'ok' | 'err', text: string) => void;
-    onAclUpdated: (resp: ItemAclMutationResponse) => Promise<void>;
+    onAclUpdated: (resp: DocumentAclMutationResponse) => Promise<void>;
     onSpaceMoved: (resp: MoveSpaceResponse) => Promise<void>;
     onSecretSaved: (resp: PutSecretResponse) => void;
     onExpandRail: () => void;
@@ -114,10 +114,10 @@
     onRetry: () => void;
     onImportAndLink: (target: { id: string; title: string; space: string }) => void;
     onCopyError: () => void;
-    mutatingItem: boolean;
+    mutatingDocument: boolean;
     mutationError: string | null;
-    onArchiveItem: (item: ContentItemDetail, reason?: string) => Promise<boolean>;
-    onRestoreItem: (item: ContentItemDetail, reason?: string) => Promise<boolean>;
+    onArchiveDocument: (document: ContentDocumentDetail, reason?: string) => Promise<boolean>;
+    onRestoreDocument: (document: ContentDocumentDetail, reason?: string) => Promise<boolean>;
     onClearMutationError: () => void;
     onLightboxChange?: (open: boolean) => void;
     onCopyMenuChange?: (open: boolean) => void;
@@ -129,7 +129,7 @@
   }
 
   let {
-    item,
+    document,
     loading,
     switching,
     loadingMoreBody,
@@ -174,10 +174,10 @@
     onRetry,
     onImportAndLink,
     onCopyError,
-    mutatingItem,
+    mutatingDocument,
     mutationError,
-    onArchiveItem,
-    onRestoreItem,
+    onArchiveDocument,
+    onRestoreDocument,
     onClearMutationError,
     onLightboxChange,
     onCopyMenuChange,
@@ -213,9 +213,9 @@
   let activeHeadingId = $state<string | null>(null);
   let copiedFeedback = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastItemId = '';
+  let lastDocumentId = '';
   let lastRelationsReloadNonce = 0;
-  let lastItemArchivedState = '';
+  let lastDocumentArchivedState = '';
   let confirmAction = $state<'archive' | 'restore' | null>(null);
   let reasonInput = $state('');
   let moreMenuOpen = $state(false);
@@ -330,18 +330,18 @@
   });
 
   async function handleRevealSecret(version?: number): Promise<SecretRevealResponse | null> {
-    if (!item || revealingSecret) return null;
-    const targetId = item.id;
+    if (!document || revealingSecret) return null;
+    const targetId = document.id;
     const seq = ++secretRevealSeq;
     revealingSecret = true;
     revealSecretError = null;
     try {
       const body = version !== undefined ? { version } : {};
       const res = await request<SecretRevealResponse>(
-        `/api/content/items/${encodeURIComponent(targetId)}/secret/reveal`,
+        `/api/content/documents/${encodeURIComponent(targetId)}/secret/reveal`,
         { method: 'POST', body },
       );
-      if (seq !== secretRevealSeq || item?.id !== targetId) return null;
+      if (seq !== secretRevealSeq || document?.id !== targetId) return null;
       revealedSecret = res;
       unmaskedSecretKeys = new Set();
       showAllSecretFields = false;
@@ -401,21 +401,21 @@
     relationsError = null;
     try {
       const res = await request<ContentRelationsResponse>(
-        `/api/content/items/${encodeURIComponent(targetId)}/relations`,
+        `/api/content/documents/${encodeURIComponent(targetId)}/relations`,
       );
       if (seq !== relationsFetchSeq) return;
       relationsData = res;
     } catch (err) {
       if (seq !== relationsFetchSeq) return;
-      relationsError = errorMessage(err, 'Failed to load item relations.');
+      relationsError = errorMessage(err, 'Failed to load document relations.');
     } finally {
       if (seq === relationsFetchSeq) relationsLoading = false;
     }
   }
 
   function openPreviewModal(file: ContentFile) {
-    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-      lastFocusedBeforePreview = document.activeElement;
+    if (typeof window !== 'undefined' && window.document.activeElement instanceof HTMLElement) {
+      lastFocusedBeforePreview = window.document.activeElement;
     }
     previewFile = file;
     onLightboxChange?.(true);
@@ -431,15 +431,15 @@
   }
 
   $effect(() => {
-    const id = item?.id ?? '';
-    const archKey = `${id}:${item?.archived_at ?? ''}`;
-    if (archKey !== lastItemArchivedState) {
-      lastItemArchivedState = archKey;
+    const id = document?.id ?? '';
+    const archKey = `${id}:${document?.archived_at ?? ''}`;
+    if (archKey !== lastDocumentArchivedState) {
+      lastDocumentArchivedState = archKey;
       confirmAction = null;
       reasonInput = '';
     }
-    if (id && id !== lastItemId) {
-      lastItemId = id;
+    if (id && id !== lastDocumentId) {
+      lastDocumentId = id;
       clearRevealedSecret();
       closePreviewModal();
       overlayInspectorOpen = false;
@@ -449,8 +449,8 @@
       savedReadScrollY = 0;
       void loadRelations(id);
       window.scrollTo({ top: 0 });
-    } else if (!id && lastItemId) {
-      lastItemId = '';
+    } else if (!id && lastDocumentId) {
+      lastDocumentId = '';
       clearRevealedSecret();
       closePreviewModal();
       overlayInspectorOpen = false;
@@ -483,15 +483,15 @@
     if (
       relationsReloadNonce > 0 &&
       relationsReloadNonce !== lastRelationsReloadNonce &&
-      item?.id
+      document?.id
     ) {
       lastRelationsReloadNonce = relationsReloadNonce;
-      void loadRelations(item.id);
+      void loadRelations(document.id);
     }
   });
 
   const canRevealSecret = $derived(
-    item ? (item.can_reveal_secret ?? item.has_secret) : false,
+    document ? (document.can_reveal_secret ?? document.has_secret) : false,
   );
   let grants = $state<Approval[]>([]);
   let grantError = $state(false);
@@ -501,12 +501,12 @@
 
   // Refresh document badges without reading the vault or loading other documents.
   $effect(() => {
-    const id = item?.id;
-    const protectedFile = item?.files.some(f => f.is_secret);
+    const id = document?.id;
+    const protectedFile = document?.files.some(f => f.is_secret);
     grants = [];
     grantError = false;
     if (!id || (!protectedFile && !canRevealSecret)) return;
-    const path = '/api/secret-approvals?item_id=' + encodeURIComponent(id);
+    const path = '/api/secret-approvals?document_id=' + encodeURIComponent(id);
     let active = true;
     let loading = false;
     async function refresh() {
@@ -515,7 +515,7 @@
       try {
         const rows = await request<Approval[]>(path);
         if (active) {
-          grants = rows.filter((row) => row.item_id === id);
+          grants = rows.filter((row) => row.document_id === id);
           grantError = false;
         }
       } catch {
@@ -535,49 +535,49 @@
   $effect(() => expireApprovals(grants, (live) => { grants = live; }));
 
   const canManageSecret = $derived(
-    item
-      ? (item.can_manage_secret ??
-          (item.archived_at === null &&
-            (item.my_access === 'owner' || item.my_access === 'write')))
+    document
+      ? (document.can_manage_secret ??
+          (document.archived_at === null &&
+            (document.my_access === 'owner' || document.my_access === 'write')))
       : false,
   );
   const showSecretView = $derived(
-    item ? !!item.secret_version || canManageSecret : false,
+    document ? !!document.secret_version || canManageSecret : false,
   );
 
   $effect(() => {
-    if (item && subTab === 'secret' && !showSecretView) {
+    if (document && subTab === 'secret' && !showSecretView) {
       onSubTabChange('read');
     }
   });
 
-  const canUploadItem = $derived(
-    item
-      ? !item.archived_at &&
-          (item.my_access === 'owner' || item.my_access === 'write')
+  const canUploadDocument = $derived(
+    document
+      ? !document.archived_at &&
+          (document.my_access === 'owner' || document.my_access === 'write')
       : false,
   );
   const showUploadAction = $derived(
-    canShowAttachmentUploader(canUploadItem, canAccessVault, uploadCapabilities),
+    canShowAttachmentUploader(canUploadDocument, canAccessVault, uploadCapabilities),
   );
 
   const currentRelations = $derived(
-    relationsData && item && relationsData.item_id === item.id
+    relationsData && document && relationsData.document_id === document.id
       ? relationsData
       : null,
   );
 
   const inspectorLinks = $derived.by(() => {
     if (!currentRelations) return [];
-    const items: Array<{ id: string; title: string; subtitle: string }> = [];
+    const documents: Array<{ id: string; title: string; subtitle: string }> = [];
     const seen = new Set<string>();
     for (const link of currentRelations.links ?? []) {
-      if (seen.has(link.item.id)) continue;
-      seen.add(link.item.id);
-      items.push({
-        id: link.item.id,
-        title: link.item.title,
-        subtitle: `${formatRelationLabel(link.relation)} \u00B7 ${link.item.space}`,
+      if (seen.has(link.document.id)) continue;
+      seen.add(link.document.id);
+      documents.push({
+        id: link.document.id,
+        title: link.document.title,
+        subtitle: `${formatRelationLabel(link.relation)} \u00B7 ${link.document.space}`,
       });
     }
     for (const rel of currentRelations.related ?? []) {
@@ -591,19 +591,19 @@
               ? 'referenced by'
               : 'references'
             : 'shared tags';
-      items.push({
+      documents.push({
         id: rel.id,
         title: rel.title,
         subtitle: `${kindLabel} \u00B7 ${rel.space}`,
       });
     }
-    return items;
+    return documents;
   });
 
   const accessSummary = $derived.by(() => {
-    if (!item) return { label: 'Private', initials: [] as string[] };
-    const ms = item.members ?? [];
-    const cs = item.circles ?? [];
+    if (!document) return { label: 'Private', initials: [] as string[] };
+    const ms = document.members ?? [];
+    const cs = document.circles ?? [];
     const owners = ms.filter((m) => m.role === 'owner').length;
     const initials = ms
       .slice(0, 4)
@@ -619,8 +619,8 @@
   });
 
   const emailParsed = $derived(
-    item
-      ? extractEmailEnvelope(item.body, item.external_key)
+    document
+      ? extractEmailEnvelope(document.body, document.external_key)
       : { envelope: null, body: '' },
   );
   const emailEnvelope = $derived(emailParsed.envelope);
@@ -642,7 +642,7 @@
   );
 
   const parsed = $derived(
-    item ? parseMarkdown(renderBodyText) : { blocks: [], headings: [] },
+    document ? parseMarkdown(renderBodyText) : { blocks: [], headings: [] },
   );
   const baseSections = $derived(groupBlocksIntoSections(parsed.blocks));
   const collapsibleIds = $derived(collectCollapsibleSectionIds(baseSections));
@@ -657,12 +657,12 @@
     traversalStack.length > 0 ? traversalStack[traversalStack.length - 1] : null,
   );
 
-  const exp = $derived(item ? formatExpirationCue(item.days_left) : null);
-  const startLabel = $derived(item ? formatShortDate(item.starts_on) : null);
-  const endLabel = $derived(item ? formatShortDate(item.ends_on) : null);
-  const matchedSource = $derived(item ? resolveItemSource(item, sources) : null);
-  const fromEmail = $derived(item ? isEmailItem(item) : false);
-  const sourcePrefix = $derived(item ? extractSourcePrefix(item.external_key) : null);
+  const exp = $derived(document ? formatExpirationCue(document.days_left) : null);
+  const startLabel = $derived(document ? formatShortDate(document.starts_on) : null);
+  const endLabel = $derived(document ? formatShortDate(document.ends_on) : null);
+  const matchedSource = $derived(document ? resolveDocumentSource(document, sources) : null);
+  const fromEmail = $derived(document ? isEmailDocument(document) : false);
+  const sourcePrefix = $derived(document ? extractSourcePrefix(document.external_key) : null);
 
   const subViewTitle = $derived.by(() => {
     switch (subTab) {
@@ -688,7 +688,7 @@
   ];
 
   const overflowOptions = $derived.by<DropdownOption[]>(() => {
-    if (!item) return [];
+    if (!document) return [];
     const opts: DropdownOption[] = [];
     if (subTab !== 'read') {
       opts.push({
@@ -698,12 +698,12 @@
         group: 'Views',
       });
     }
-    if (item.files.length > 0 || showUploadAction) {
+    if (document.files.length > 0 || showUploadAction) {
       opts.push({
-        value: item.files.length > 0 ? 'view:files' : 'action:upload',
-        label: item.files.length > 0 ? 'Attached files' : 'Attach file',
-        detail: item.files.length > 0 ? String(item.files.length) : undefined,
-        icon: item.files.length > 0 ? 'paperclip' : 'upload',
+        value: document.files.length > 0 ? 'view:files' : 'action:upload',
+        label: document.files.length > 0 ? 'Attached files' : 'Attach file',
+        detail: document.files.length > 0 ? String(document.files.length) : undefined,
+        icon: document.files.length > 0 ? 'paperclip' : 'upload',
         checked: subTab === 'files',
         group: 'Views',
       });
@@ -711,7 +711,7 @@
     opts.push({
       value: 'view:history',
       label: 'History',
-      detail: `v${item.version}`,
+      detail: `v${document.version}`,
       icon: 'history',
       checked: subTab === 'history',
       group: 'Views',
@@ -735,15 +735,15 @@
     if (showSecretView) {
       opts.push({
         value: 'view:secret',
-        label: item.secret_version ? 'Vault secret' : 'Add vault secret',
-        detail: item.has_secret && item.secret_version ? `v${item.secret_version}` : undefined,
+        label: document.secret_version ? 'Vault secret' : 'Add vault secret',
+        detail: document.has_secret && document.secret_version ? `v${document.secret_version}` : undefined,
         icon: 'lock',
         checked: subTab === 'secret',
         group: 'Views',
       });
     }
-    if (item.my_access === 'owner') {
-      if (item.archived_at) {
+    if (document.my_access === 'owner') {
+      if (document.archived_at) {
         opts.push({
           value: 'action:restore',
           label: 'Restore document',
@@ -801,7 +801,7 @@
     );
 
     for (const id of ids) {
-      const el = document.getElementById(id);
+      const el = window.document.getElementById(id);
       if (el) observer.observe(el);
     }
 
@@ -859,7 +859,7 @@
     activeHeadingId = id;
     if (!inspectorDocked) overlayInspectorOpen = false;
     await tick();
-    const el = document.getElementById(id);
+    const el = window.document.getElementById(id);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
@@ -884,7 +884,7 @@
       return;
     }
     if (file.downloadable) {
-      const a = document.createElement('a');
+      const a = window.document.createElement('a');
       a.href = `/api/content/files/${encodeURIComponent(file.id)}`;
       a.download = file.filename;
       a.click();
@@ -920,8 +920,8 @@
       ok = await onCopyLink();
     } else if (kind === 'md') {
       ok = await onCopyMarkdownLink();
-    } else if (kind === 'body' && item) {
-      ok = await copyValue(item.body);
+    } else if (kind === 'body' && document) {
+      ok = await copyValue(document.body);
       if (!ok) onCopyError();
     }
     if (ok) flashCopied();
@@ -940,7 +940,7 @@
   }
 
   function restoreVersion(file: ContentFile, older: ContentFile) {
-    const id = item?.id;
+    const id = document?.id;
     if (!id) return;
     onRequestConfirm({
       kind: 'custom',
@@ -959,7 +959,7 @@
   }
 
   function changeProtection(file: ContentFile) {
-    const id = item?.id;
+    const id = document?.id;
     if (!id) return;
     const protect = !file.is_secret;
     onRequestConfirm({
@@ -999,12 +999,12 @@
 
   async function submitConfirmAction(event: SubmitEvent) {
     event.preventDefault();
-    if (!item || !confirmAction || mutatingItem) return;
+    if (!document || !confirmAction || mutatingDocument) return;
     const trimmedReason = reasonInput.trim() || undefined;
     const ok =
       confirmAction === 'archive'
-        ? await onArchiveItem(item, trimmedReason)
-        : await onRestoreItem(item, trimmedReason);
+        ? await onArchiveDocument(document, trimmedReason)
+        : await onRestoreDocument(document, trimmedReason);
     if (ok) {
       confirmAction = null;
       reasonInput = '';
@@ -1052,15 +1052,15 @@
             <Icon name="arrow-left" size="sm" />
             <span class="traversal-back-label">Back to {prevCrumb.title}</span>
           </button>
-        {:else if item}
+        {:else if document}
           <nav class="topbar-breadcrumbs" aria-label="Document location">
             <button
               type="button"
               class="topbar-crumb-btn"
-              onclick={() => onSelectSpace(item.space)}
-              title="View all documents in {item.space}"
+              onclick={() => onSelectSpace(document.space)}
+              title="View all documents in {document.space}"
             >
-              {item.space}
+              {document.space}
             </button>
             {#if subTab !== 'read'}
               <span class="topbar-crumb-sep" aria-hidden="true">/</span>
@@ -1068,15 +1068,15 @@
                 type="button"
                 class="topbar-crumb-btn topbar-crumb-doc-btn"
                 onclick={() => navigateSubTab('read')}
-                title="Back to {item.title}"
+                title="Back to {document.title}"
               >
-                {item.title}
+                {document.title}
               </button>
               <span class="topbar-crumb-sep" aria-hidden="true">/</span>
               <span class="topbar-crumb-title">{subViewTitle}</span>
             {:else if titleScrolledOut}
               <span class="topbar-crumb-sep" aria-hidden="true">/</span>
-              <span class="topbar-crumb-title" title={item.title}>{item.title}</span>
+              <span class="topbar-crumb-title" title={document.title}>{document.title}</span>
             {/if}
           </nav>
         {:else}
@@ -1092,17 +1092,17 @@
       </div>
 
       <div class="canvas-topbar-right">
-        {#if item}
-          {#if item.files.length > 0}
+        {#if document}
+          {#if document.files.length > 0}
             <button
               type="button"
               class="topbar-files-chip tabular {subTab === 'files' ? 'topbar-files-chip-active' : ''}"
               aria-pressed={subTab === 'files'}
-              title={subTab === 'files' ? 'Back to document' : `View ${item.files.length} attached files`}
+              title={subTab === 'files' ? 'Back to document' : `View ${document.files.length} attached files`}
               onclick={() => navigateSubTab(subTab === 'files' ? 'read' : 'files')}
             >
               <Icon name="paperclip" size="sm" />
-              <span>{item.files.length}</span>
+              <span>{document.files.length}</span>
             </button>
           {/if}
 
@@ -1160,7 +1160,7 @@
     </div>
   </div>
 
-  {#if item && item.my_access === 'owner' && (confirmAction !== null || mutationError)}
+  {#if document && document.my_access === 'owner' && (confirmAction !== null || mutationError)}
     <div
       class="reader-confirm-bar"
       role="region"
@@ -1172,7 +1172,7 @@
             <span class="reader-confirm-label">
               {confirmAction === 'archive'
                 ? 'Archive this document?'
-                : 'Restore this document to active items?'}
+                : 'Restore this document to active documents?'}
             </span>
             <input
               type="text"
@@ -1181,13 +1181,13 @@
               bind:value={reasonInput}
               placeholder="Optional reason..."
               aria-label="Audit reason (optional)"
-              disabled={mutatingItem}
+              disabled={mutatingDocument}
             />
             <div class="reader-confirm-actions">
               <button
                 type="button"
                 class="btn btn-sm"
-                disabled={mutatingItem}
+                disabled={mutatingDocument}
                 onclick={cancelConfirmAction}
               >
                 Cancel
@@ -1195,9 +1195,9 @@
               <button
                 type="submit"
                 class="btn btn-sm {confirmAction === 'archive' ? 'btn-danger' : 'btn-primary'}"
-                disabled={mutatingItem}
+                disabled={mutatingDocument}
               >
-                {#if mutatingItem}
+                {#if mutatingDocument}
                   {confirmAction === 'archive' ? 'Archiving...' : 'Restoring...'}
                 {:else}
                   {confirmAction === 'archive' ? 'Confirm archive' : 'Confirm restore'}
@@ -1241,9 +1241,9 @@
 
   <div class="reader-split">
     <div class="reader-canvas {switching ? 'reader-paper-switching' : ''}">
-      {#if loading && !item}
-        <div class="loading-box" role="status">Loading item...</div>
-      {:else if error && !item}
+      {#if loading && !document}
+        <div class="loading-box" role="status">Loading document...</div>
+      {:else if error && !document}
         <div class="reader-measure">
           <div class="flash flash-err" role="alert">
             <span class="flash-content">
@@ -1256,7 +1256,7 @@
             <span>Retry</span>
           </button>
         </div>
-      {:else if item}
+      {:else if document}
         <div class="{subTab === 'read' ? 'reader-measure' : 'reader-subview-measure'}">
           {#if error}
             <div class="flash flash-err reader-inline-flash" role="alert">
@@ -1267,17 +1267,17 @@
             </div>
           {/if}
 
-          {#if item.archived_at}
+          {#if document.archived_at}
             <div class="reader-archived-banner" role="status">
               <span class="reader-archived-copy">
                 <Icon name="archive" size="sm" />
                 <span>This document is archived.</span>
               </span>
-              {#if item.my_access === 'owner'}
+              {#if document.my_access === 'owner'}
                 <button
                   type="button"
                   class="btn btn-sm"
-                  disabled={mutatingItem}
+                  disabled={mutatingDocument}
                   onclick={() => toggleConfirmAction('restore')}
                 >
                   <Icon name="refresh" size="sm" />
@@ -1290,7 +1290,7 @@
           {#if subTab === 'read'}
             <header class="reader-doc-header">
               <div class="reader-title-row">
-                <h1 bind:this={titleEl}>{item.title}</h1>
+                <h1 bind:this={titleEl}>{document.title}</h1>
                 {#if exp && (exp.tone === 'danger' || exp.tone === 'warn')}
                   <span
                     class="reader-status-pill tabular {exp.tone === 'danger'
@@ -1336,8 +1336,8 @@
               </div>
             {/if}
 
-            {#if item.secret_version}
-              {#if revealedSecret && revealedSecret.item_id === item.id && !revealedSecret.is_historical}
+            {#if document.secret_version}
+              {#if revealedSecret && revealedSecret.document_id === document.id && !revealedSecret.is_historical}
                 <section class="vault-card-v2" aria-label="Vault secret">
                   <div class="vault-card-v2-head">
                     <span class="vault-v2-title">
@@ -1438,8 +1438,8 @@
                     </span>
                     <span class="vault-bar-v2-text">
                       <strong>Vault secret</strong>
-                      {#if item.secret_version}
-                        <span class="vault-v2-ver tabular">v{item.secret_version}</span>
+                      {#if document.secret_version}
+                        <span class="vault-v2-ver tabular">v{document.secret_version}</span>
                       {/if}
                       <span class="vault-bar-v2-sub">
                         &middot; {canRevealSecret ? 'Read audited' : 'Reveal unavailable'}
@@ -1483,14 +1483,14 @@
                   {onCopyError}
                 />
               {:else}
-                <p class="hint">This item has no body text.</p>
+                <p class="hint">This document has no body text.</p>
               {/if}
 
-              {#if item.body_truncated}
+              {#if document.body_truncated}
                 <div class="reader-more">
                   <span class="hint tabular">
-                    Showing {item.body.length.toLocaleString()} of
-                    {item.body_total_chars.toLocaleString()} characters
+                    Showing {document.body.length.toLocaleString()} of
+                    {document.body_total_chars.toLocaleString()} characters
                   </span>
                   <button
                     type="button"
@@ -1517,15 +1517,15 @@
 
             {#if subTab === 'files'}
               <AttachmentPreviews
-                itemId={item.id}
-                files={item.files}
+                documentId={document.id}
+                files={document.files}
                 {sharedAccess}
                 {request}
                 onRestore={restoreVersion}
-                onProtect={item.my_access === 'owner' && !item.archived_at ? changeProtection : undefined}
+                onProtect={document.my_access === 'owner' && !document.archived_at ? changeProtection : undefined}
                 onPreviewFile={openPreviewModal}
                 {onCopyError}
-                canUpload={canUploadItem}
+                canUpload={canUploadDocument}
                 {canAccessVault}
                 {csrfToken}
                 {uploadCapabilities}
@@ -1539,7 +1539,7 @@
             {:else if subTab === 'secret' && showSecretView}
               <SecretPanel
                 {sharedAccess}
-                {item}
+                {document}
                 {revealedSecret}
                 {revealingSecret}
                 {revealSecretError}
@@ -1555,8 +1555,8 @@
               />
             {:else if subTab === 'history'}
               <ContentHistory
-                itemId={item.id}
-                currentVersion={item.version}
+                documentId={document.id}
+                currentVersion={document.version}
                 mode={historyMode}
                 selectedVersion={historyVersion}
                 compareFrom={historyCompareFrom}
@@ -1567,7 +1567,7 @@
               />
             {:else if subTab === 'access'}
               <AccessPanel
-                {item}
+                {document}
                 {currentUser}
                 {knownUsers}
                 {circles}
@@ -1579,24 +1579,24 @@
               />
             {:else}
               <ContentRelations
-                itemId={item.id}
+                documentId={document.id}
                 data={currentRelations}
                 loading={relationsLoading && !currentRelations}
                 error={relationsError}
                 {canImport}
-                canEditLinks={item.my_access !== 'read' && item.archived_at === null}
+                canEditLinks={document.my_access !== 'read' && document.archived_at === null}
                 {request}
                 onRetry={() => {
-                  if (item) void loadRelations(item.id);
+                  if (document) void loadRelations(document.id);
                 }}
                 {onOpenRelated}
                 onImportAndLink={() =>
                   onImportAndLink({
-                    id: item.id,
-                    title: item.title,
-                    space: item.space,
+                    id: document.id,
+                    title: document.title,
+                    space: document.space,
                   })}
-                onLinksMutated={() => loadRelations(item.id)}
+                onLinksMutated={() => loadRelations(document.id)}
                 {onFlash}
                 {onRequestConfirm}
               />
@@ -1606,10 +1606,10 @@
       {/if}
     </div>
 
-    {#if item && inspectorOpen}
+    {#if document && inspectorOpen}
       {#if inspectorDocked}
         <aside class="reader-inspector" aria-label="Document details">
-          {@render inspectorBody(item)}
+          {@render inspectorBody(document)}
         </aside>
       {:else}
         <div class="inspector-drawer-layer">
@@ -1632,7 +1632,7 @@
                 <Icon name="close" size="sm" />
               </button>
             </div>
-            {@render inspectorBody(item)}
+            {@render inspectorBody(document)}
           </aside>
         </div>
       {/if}
@@ -1642,14 +1642,14 @@
 
 <FilePreviewModal
   file={previewFile}
-  files={item?.files ?? []}
+  files={document?.files ?? []}
   {request}
   onSelectFile={(next) => (previewFile = next)}
   onClose={closePreviewModal}
   {onCopyError}
 />
 
-{#snippet inspectorBody(doc: ContentItemDetail)}
+{#snippet inspectorBody(doc: ContentDocumentDetail)}
   <div class="inspector-scroll">
     {#if parsed.headings.length >= 2}
       <section class="insp-section" aria-label="On this page">
@@ -1750,7 +1750,7 @@
               type="button"
               class="space-chip space-chip-btn"
               onclick={() => onSelectSpace(doc.space)}
-              title="Filter items to {doc.space}"
+              title="Filter documents to {doc.space}"
             >
               <code>{doc.space}</code>
             </button>
@@ -1847,7 +1847,7 @@
           </div>
         {:else if doc.external_key}
           <div class="insp-prop-row">
-            <span class="insp-prop-key">Item key</span>
+            <span class="insp-prop-key">Document key</span>
             <span class="insp-prop-val">
               <code class="insp-mono-key" title={doc.external_key}>{doc.external_key}</code>
             </span>

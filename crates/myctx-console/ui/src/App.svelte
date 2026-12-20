@@ -45,10 +45,10 @@
     type ConfirmModalState,
     type ConsoleTab,
     type ContentBulkArchiveResponse,
-    type ContentItemDetail,
-    type ContentItemMutationResponse,
-    type ContentItemSummary,
-    type ContentItemsResponse,
+    type ContentDocumentDetail,
+    type ContentDocumentMutationResponse,
+    type ContentDocumentSummary,
+    type ContentDocumentsResponse,
     type ContentMode,
     type ContentOriginFilter,
     type ContentOverviewResponse,
@@ -61,7 +61,7 @@
     type HistoryViewMode,
     type ImportEmailOutcome,
     type ImporterLinkTarget,
-    type ItemAclMutationResponse,
+    type DocumentAclMutationResponse,
     type LinkIdentityResponse,
     type LogoutAllResponse,
     type LogoutResponse,
@@ -136,7 +136,7 @@
 
   let fileFilters = $state({ q: '', kind: '', space: '' });
   let fileSearch = $state<HTMLInputElement>();
-  let activeTab = $state<ConsoleTab>('items');
+  let activeTab = $state<ConsoleTab>('documents');
   let settingsReturnPermalink = $state<PermalinkState | null>(null);
   let mobileSettingsRoot = $state(false);
   let selectedCircleSlug = $state<string | null>(null);
@@ -181,13 +181,13 @@
 
   // Workspace overview stats & urgent <=30d expiry strip data
   let contentOverview = $state<ContentOverviewResponse | null>(null);
-  let urgentExpiringItems = $state<ContentItemSummary[]>([]);
-  let paletteFallbackRecent = $state<ContentItemSummary[]>([]);
+  let urgentExpiringDocuments = $state<ContentDocumentSummary[]>([]);
+  let paletteFallbackRecent = $state<ContentDocumentSummary[]>([]);
   let overviewFetchSeq = 0;
   let urgentExpiringSeq = 0;
 
   // Content Collection Table state
-  let contentItems = $state<ContentItemSummary[]>([]);
+  let contentDocuments = $state<ContentDocumentSummary[]>([]);
   let contentRelatedTags = $state<ContentTagStat[]>([]);
   let contentMode = $state<ContentMode>('browse');
   let contentLoading = $state(false);
@@ -208,24 +208,24 @@
   let contentFetchSeq = 0;
 
   // Content Reader controlled state
-  let activeItemId = $state<string | null>(null);
-  let activeItem = $state<ContentItemDetail | null>(null);
-  let activeItemLoading = $state(false);
-  let activeItemSlow = $state(false);
-  let activeItemLoadingMore = $state(false);
-  let activeItemError = $state<string | null>(null);
-  let activeItemMutating = $state(false);
-  let activeItemMutationError = $state<string | null>(null);
+  let activeDocumentId = $state<string | null>(null);
+  let activeDocument = $state<ContentDocumentDetail | null>(null);
+  let activeDocumentLoading = $state(false);
+  let activeDocumentSlow = $state(false);
+  let activeDocumentLoadingMore = $state(false);
+  let activeDocumentError = $state<string | null>(null);
+  let activeDocumentMutating = $state(false);
+  let activeDocumentMutationError = $state<string | null>(null);
   let bulkArchiving = $state(false);
   let readerSubTab = $state<ReaderSubTab>('read');
   let historyMode = $state<HistoryViewMode>('compare');
   let historyVersion = $state<number | null>(null);
   let historyCompareFrom = $state<number | null>(null);
   let traversalStack = $state<TraversalCrumb[]>([]);
-  let itemFetchSeq = 0;
-  let itemSlowTimer: ReturnType<typeof setTimeout> | null = null;
-  const MAX_ITEM_CACHE = 24;
-  const itemDetailCache = new Map<string, ContentItemDetail>();
+  let documentFetchSeq = 0;
+  let documentSlowTimer: ReturnType<typeof setTimeout> | null = null;
+  const MAX_DOCUMENT_CACHE = 24;
+  const documentDetailCache = new Map<string, ContentDocumentDetail>();
 
   // Auth tab state
   let authData = $state<AuthInfoResponse | null>(null);
@@ -299,23 +299,23 @@
     return activeNames.length > 3 ? `${shown}, ...` : shown;
   });
 
-  const scopedUrgentItems = $derived.by(() =>
+  const scopedUrgentDocuments = $derived.by(() =>
     contentSpace
-      ? urgentExpiringItems.filter((item) => item.space === contentSpace)
-      : urgentExpiringItems,
+      ? urgentExpiringDocuments.filter((document) => document.space === contentSpace)
+      : urgentExpiringDocuments,
   );
 
   const expiredCount = $derived(
-    scopedUrgentItems.filter((item) => item.days_left !== null && item.days_left < 0).length,
+    scopedUrgentDocuments.filter((document) => document.days_left !== null && document.days_left < 0).length,
   );
 
   const expiringSoon30Count = $derived(
-    scopedUrgentItems.filter((item) => item.days_left !== null && item.days_left >= 0).length,
+    scopedUrgentDocuments.filter((document) => document.days_left !== null && document.days_left >= 0).length,
   );
 
-  const paletteRecentItems = $derived(
-    contentItems.length > 0
-      ? contentItems.slice(0, 5)
+  const paletteRecentDocuments = $derived(
+    contentDocuments.length > 0
+      ? contentDocuments.slice(0, 5)
       : paletteFallbackRecent,
   );
 
@@ -332,7 +332,7 @@
       expiring: contentExpiring,
       archived: contentIncludeArchived,
       sort: contentSort,
-      item: activeTab === 'items' ? activeItemId : null,
+      document: activeTab === 'documents' ? activeDocumentId : null,
       mode: 'split',
       view: readerSubTab,
       v: historyVersion,
@@ -376,20 +376,20 @@
     return matched ? matched.name : 'Email source';
   }
 
-  function clearActiveItemState() {
-    itemFetchSeq++;
-    activeItemId = null;
-    activeItem = null;
-    activeItemError = null;
-    activeItemMutationError = null;
-    activeItemLoading = false;
-    activeItemSlow = false;
-    activeItemLoadingMore = false;
-    if (itemSlowTimer !== null) {
-      clearTimeout(itemSlowTimer);
-      itemSlowTimer = null;
+  function clearActiveDocumentState() {
+    documentFetchSeq++;
+    activeDocumentId = null;
+    activeDocument = null;
+    activeDocumentError = null;
+    activeDocumentMutationError = null;
+    activeDocumentLoading = false;
+    activeDocumentSlow = false;
+    activeDocumentLoadingMore = false;
+    if (documentSlowTimer !== null) {
+      clearTimeout(documentSlowTimer);
+      documentSlowTimer = null;
     }
-    resetReaderLocalForNewItem();
+    resetReaderLocalForNewDocument();
     traversalStack = [];
     lightboxOpen = false;
     copyMenuOpen = false;
@@ -403,7 +403,7 @@
     try {
       const targetTab: ConsoleTab =
         (st.tab === 'sources' || st.tab === 'feed') && !sourcesEnabled
-          ? 'items'
+          ? 'documents'
           : st.tab;
       const prevFiltersKey = JSON.stringify([
         contentSpace,
@@ -423,7 +423,7 @@
         drawerSourceId = null;
         feedLinkTarget = null;
         traversalStack = [];
-        clearActiveItemState();
+        clearActiveDocumentState();
         fileFilters = { q: st.q, kind: st.fileKind, space: st.space };
         if (!contentOverview) void loadContentOverview('', []);
         return;
@@ -452,7 +452,7 @@
       if (targetTab === 'feed') {
         drawerMode = null;
         drawerSourceId = null;
-        clearActiveItemState();
+        clearActiveDocumentState();
         feedSourceId =
           st.source && st.source !== 'new' && sources.some((s) => s.id.toLowerCase() === st.source)
             ? sources.find((s) => s.id.toLowerCase() === st.source)?.id ?? null
@@ -470,7 +470,7 @@
           feedLinkTarget = null;
         }
         if (!contentOverview) void loadContentOverview('', []);
-      } else if (targetTab === 'items') {
+      } else if (targetTab === 'documents') {
         drawerMode = null;
         drawerSourceId = null;
         const nextFiltersKey = JSON.stringify([
@@ -484,21 +484,21 @@
           contentSort,
         ]);
 
-        if (st.item) {
-          if (st.item !== activeItemId || !activeItem) {
-            void openContentItem(st.item);
+        if (st.document) {
+          if (st.document !== activeDocumentId || !activeDocument) {
+            void openContentDocument(st.document);
           }
           if (!contentOverview) {
             void loadContentOverview('', []);
           }
         } else {
-          if (activeItemId !== null) {
-            clearActiveItemState();
+          if (activeDocumentId !== null) {
+            clearActiveDocumentState();
           }
           if (!contentLoaded || prevFiltersKey !== nextFiltersKey) {
             void Promise.all([
               loadContentOverview(contentSpace, contentTags),
-              loadContentItems(true),
+              loadContentDocuments(true),
             ]);
           } else if (!contentOverview) {
             void loadContentOverview(contentSpace, contentTags);
@@ -510,13 +510,13 @@
         drawerSourceId = null;
         feedLinkTarget = null;
         selectedCircleSlug = st.circle;
-        clearActiveItemState();
+        clearActiveDocumentState();
         if (!contentOverview) void loadContentOverview('', []);
         void loadCircles(circlesIncludeArchived);
       } else if (targetTab === 'sources') {
         mobileSettingsRoot = false;
         selectedCircleSlug = null;
-        clearActiveItemState();
+        clearActiveDocumentState();
         if (!contentOverview) void loadContentOverview('', []);
         if (st.source === 'new') {
           drawerMode = 'pick';
@@ -546,7 +546,7 @@
       } else if (targetTab === 'auth' || targetTab === 'secrets' || targetTab === 'agents') {
         mobileSettingsRoot = false;
         selectedCircleSlug = null;
-        clearActiveItemState();
+        clearActiveDocumentState();
         if (!contentOverview) void loadContentOverview('', []);
         drawerMode = null;
         drawerSourceId = null;
@@ -637,7 +637,7 @@
     !isDesktopRail &&
       !isSettingsTab &&
       activeTab !== 'feed' &&
-      !(activeTab === 'items' && activeItemId !== null),
+      !(activeTab === 'documents' && activeDocumentId !== null),
   );
 
   const mobileBarTitle = $derived.by(() => {
@@ -684,7 +684,7 @@
     sources = [];
     discoveredBySource = {};
     contentOverview = null;
-    urgentExpiringItems = [];
+    urgentExpiringDocuments = [];
     paletteFallbackRecent = [];
     settingsReturnPermalink = null;
     mobileSettingsRoot = false;
@@ -698,7 +698,7 @@
     spaceTagsBySpace = {};
     loadingSpaceTags = new Set();
     sessionEpoch++;
-    contentItems = [];
+    contentDocuments = [];
     contentRelatedTags = [];
     contentMode = 'browse';
     contentLoading = false;
@@ -717,10 +717,10 @@
     contentIncludeArchived = false;
     contentSort = '';
     contentFetchSeq++;
-    clearActiveItemState();
-    activeItemMutating = false;
+    clearActiveDocumentState();
+    activeDocumentMutating = false;
     bulkArchiving = false;
-    itemDetailCache.clear();
+    documentDetailCache.clear();
     railCollapsed = false;
     mobileDrawerOpen = false;
     commandPaletteOpen = false;
@@ -749,7 +749,7 @@
     drawerDraft = null;
     drawerDraftNotice = null;
     drawerError = null;
-    activeTab = 'items';
+    activeTab = 'documents';
     document.title = 'myctx';
     if (clearUrl && typeof window !== 'undefined') {
       window.history.replaceState(null, '', '/');
@@ -833,11 +833,11 @@
   async function loadUrgentExpiring() {
     const seq = ++urgentExpiringSeq;
     try {
-      const res = await request<ContentItemsResponse>(
-        '/api/content/items?expiring_days=30&sort=expiring&limit=20',
+      const res = await request<ContentDocumentsResponse>(
+        '/api/content/documents?expiring_days=30&sort=expiring&limit=20',
       );
       if (seq !== urgentExpiringSeq) return;
-      urgentExpiringItems = res.items;
+      urgentExpiringDocuments = res.documents;
     } catch {
       // Non-fatal; passive strip simply stays hidden on failure
     }
@@ -879,7 +879,7 @@
     }
   }
 
-  function buildContentItemsUrl(offset = 0): string {
+  function buildContentDocumentsUrl(offset = 0): string {
     const params = new URLSearchParams();
     const q = contentQuery.trim();
     if (q) params.set('q', q);
@@ -892,10 +892,10 @@
     if (contentSort) params.set('sort', contentSort);
     params.set('limit', '30');
     params.set('offset', String(offset));
-    return `/api/content/items?${params.toString()}`;
+    return `/api/content/documents?${params.toString()}`;
   }
 
-  async function loadContentItems(reset = true) {
+  async function loadContentDocuments(reset = true) {
     const seq = ++contentFetchSeq;
     if (reset) {
       contentLoading = true;
@@ -904,11 +904,11 @@
       contentLoadingMore = true;
     }
     try {
-      const offset = reset ? 0 : (contentNextOffset ?? contentItems.length);
-      const res = await request<ContentItemsResponse>(buildContentItemsUrl(offset));
+      const offset = reset ? 0 : (contentNextOffset ?? contentDocuments.length);
+      const res = await request<ContentDocumentsResponse>(buildContentDocumentsUrl(offset));
       if (seq !== contentFetchSeq) return;
       contentMode = res.mode;
-      contentItems = reset ? res.items : [...contentItems, ...res.items];
+      contentDocuments = reset ? res.documents : [...contentDocuments, ...res.documents];
       contentRelatedTags = res.related_tags ?? [];
       contentHasMore = res.has_more;
       contentNextOffset = res.next_offset;
@@ -927,41 +927,41 @@
   async function loadContentInitial() {
     await Promise.all([
       loadContentOverview(contentSpace, contentTags),
-      loadContentItems(true),
+      loadContentDocuments(true),
     ]);
   }
 
-  function cacheItemDetail(detail: ContentItemDetail) {
-    if (itemDetailCache.has(detail.id)) {
-      itemDetailCache.delete(detail.id);
+  function cacheDocumentDetail(detail: ContentDocumentDetail) {
+    if (documentDetailCache.has(detail.id)) {
+      documentDetailCache.delete(detail.id);
     }
-    itemDetailCache.set(detail.id, detail);
-    if (itemDetailCache.size > MAX_ITEM_CACHE) {
-      const oldestKey = itemDetailCache.keys().next().value;
-      if (oldestKey !== undefined) itemDetailCache.delete(oldestKey);
+    documentDetailCache.set(detail.id, detail);
+    if (documentDetailCache.size > MAX_DOCUMENT_CACHE) {
+      const oldestKey = documentDetailCache.keys().next().value;
+      if (oldestKey !== undefined) documentDetailCache.delete(oldestKey);
     }
   }
 
-  async function openContentItem(id: string, focusFile?: string) {
-    const seq = ++itemFetchSeq;
-    activeItemId = id;
-    activeItemError = null;
-    activeItemMutationError = null;
-    if (itemSlowTimer !== null) {
-      clearTimeout(itemSlowTimer);
-      itemSlowTimer = null;
+  async function openContentDocument(id: string, focusFile?: string) {
+    const seq = ++documentFetchSeq;
+    activeDocumentId = id;
+    activeDocumentError = null;
+    activeDocumentMutationError = null;
+    if (documentSlowTimer !== null) {
+      clearTimeout(documentSlowTimer);
+      documentSlowTimer = null;
     }
-    activeItemSlow = false;
+    activeDocumentSlow = false;
 
-    const cached = focusFile ? undefined : itemDetailCache.get(id);
+    const cached = focusFile ? undefined : documentDetailCache.get(id);
     if (cached) {
-      activeItem = cached;
-      activeItemLoading = false;
+      activeDocument = cached;
+      activeDocumentLoading = false;
       if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
     } else {
-      activeItemLoading = true;
-      itemSlowTimer = setTimeout(() => {
-        if (seq === itemFetchSeq) activeItemSlow = true;
+      activeDocumentLoading = true;
+      documentSlowTimer = setTimeout(() => {
+        if (seq === documentFetchSeq) activeDocumentSlow = true;
       }, 150);
     }
 
@@ -970,35 +970,35 @@
         void loadCircles(circlesIncludeArchived);
       }
       const focus = focusFile ? '&focus_file=' + encodeURIComponent(focusFile) : '';
-      const detail = await request<ContentItemDetail>(
-        `/api/content/items/${encodeURIComponent(id)}?body_offset=0&max_body_chars=50000&include_archived=true${focus}`,
+      const detail = await request<ContentDocumentDetail>(
+        `/api/content/documents/${encodeURIComponent(id)}?body_offset=0&max_body_chars=50000&include_archived=true${focus}`,
       );
-      if (seq !== itemFetchSeq) return;
-      if (!focusFile) cacheItemDetail(detail);
-      activeItem = detail;
+      if (seq !== documentFetchSeq) return;
+      if (!focusFile) cacheDocumentDetail(detail);
+      activeDocument = detail;
       if (!cached && typeof window !== 'undefined') {
         window.scrollTo({ top: 0 });
       }
     } catch (err) {
-      if (seq !== itemFetchSeq) return;
+      if (seq !== documentFetchSeq) return;
       if (!cached || (err instanceof ApiError && err.status === 404)) {
-        itemDetailCache.delete(id);
-        activeItem = null;
+        documentDetailCache.delete(id);
+        activeDocument = null;
       }
-      activeItemError = errorMessage(err, 'Failed to load document.');
+      activeDocumentError = errorMessage(err, 'Failed to load document.');
     } finally {
-      if (seq === itemFetchSeq) {
-        if (itemSlowTimer !== null) {
-          clearTimeout(itemSlowTimer);
-          itemSlowTimer = null;
+      if (seq === documentFetchSeq) {
+        if (documentSlowTimer !== null) {
+          clearTimeout(documentSlowTimer);
+          documentSlowTimer = null;
         }
-        activeItemLoading = false;
-        activeItemSlow = false;
+        activeDocumentLoading = false;
+        activeDocumentSlow = false;
       }
     }
   }
 
-  function resetReaderLocalForNewItem() {
+  function resetReaderLocalForNewDocument() {
     readerSubTab = 'read';
     historyMode = 'compare';
     historyVersion = null;
@@ -1008,8 +1008,8 @@
   async function hydrateFeedLinkTarget(docId: string) {
     const epoch = sessionEpoch;
     try {
-      const detail = await request<ContentItemDetail>(
-        `/api/content/items/${encodeURIComponent(docId)}?body_offset=0&max_body_chars=1000&include_archived=true`,
+      const detail = await request<ContentDocumentDetail>(
+        `/api/content/documents/${encodeURIComponent(docId)}?body_offset=0&max_body_chars=1000&include_archived=true`,
       );
       if (epoch !== sessionEpoch || !authenticated) return;
       feedLinkTarget = { id: detail.id, title: detail.title, space: detail.space };
@@ -1029,7 +1029,7 @@
     mobileDrawerOpen = false;
     commandPaletteOpen = false;
     if (drawerMode !== null) closeDrawer(false);
-    clearActiveItemState();
+    clearActiveDocumentState();
     activeTab = 'feed';
     feedSourceId = options.sourceId ?? null;
     if (feedSourceId !== null) {
@@ -1050,7 +1050,7 @@
     if (target) {
       handleOpenDocument(target.id);
     } else {
-      handleRailAllItems();
+      handleRailAllDocuments();
     }
   }
 
@@ -1085,7 +1085,7 @@
     spaceTagsBySpace = {};
     void loadContentOverview(contentSpace, contentTags);
     void loadUrgentExpiring();
-    if (linked && activeItemId === linked.id) {
+    if (linked && activeDocumentId === linked.id) {
       relationsReloadNonce++;
     }
   }
@@ -1094,19 +1094,19 @@
     mobileDrawerOpen = false;
     feedLinkTarget = null;
     if (drawerMode !== null) closeDrawer(false);
-    activeTab = 'items';
+    activeTab = 'documents';
     traversalStack = [];
-    resetReaderLocalForNewItem();
+    resetReaderLocalForNewDocument();
     if (hit) {
-      if (activeItem?.id !== id) activeItem = null;
+      if (activeDocument?.id !== id) activeDocument = null;
       readerSubTab = hit.kind === 'secret_field' ? 'secret' : 'files';
     }
-    const opened = openContentItem(id, hit && hit.kind !== 'secret_field' ? hit.file_id : undefined);
+    const opened = openContentDocument(id, hit && hit.kind !== 'secret_field' ? hit.file_id : undefined);
     syncUrl('push');
     if (hit && hit.kind !== 'secret_field') {
       void opened.then(async () => {
         await tick();
-        if (activeItemId !== id || readerSubTab !== 'files') return;
+        if (activeDocumentId !== id || readerSubTab !== 'files') return;
         const row = document.getElementById('attachment-' + hit.file_id);
         row?.scrollIntoView({ block: 'center' });
         row?.querySelector('button')?.focus({ preventScroll: true });
@@ -1114,20 +1114,20 @@
     }
   }
 
-  function handleOpenRelatedItem(id: string) {
-    if (activeItem && activeItem.id !== id) {
+  function handleOpenRelatedDocument(id: string) {
+    if (activeDocument && activeDocument.id !== id) {
       const next = [
         ...traversalStack,
-        { id: activeItem.id, title: activeItem.title },
+        { id: activeDocument.id, title: activeDocument.title },
       ];
       traversalStack =
         next.length > MAX_TRAVERSAL_DEPTH
           ? next.slice(next.length - MAX_TRAVERSAL_DEPTH)
           : next;
     }
-    activeTab = 'items';
-    resetReaderLocalForNewItem();
-    void openContentItem(id);
+    activeTab = 'documents';
+    resetReaderLocalForNewDocument();
+    void openContentDocument(id);
     syncUrl('push');
   }
 
@@ -1137,14 +1137,14 @@
     const next = parsePermalink(href.slice(qIdx));
     next.draft = null;
     const preserveTraversal =
-      next.tab === 'items' &&
-      next.item !== null &&
-      activeItem !== null &&
-      next.item !== activeItem.id;
-    if (preserveTraversal && activeItem) {
+      next.tab === 'documents' &&
+      next.document !== null &&
+      activeDocument !== null &&
+      next.document !== activeDocument.id;
+    if (preserveTraversal && activeDocument) {
       const stack = [
         ...traversalStack,
-        { id: activeItem.id, title: activeItem.title },
+        { id: activeDocument.id, title: activeDocument.title },
       ];
       traversalStack =
         stack.length > MAX_TRAVERSAL_DEPTH
@@ -1159,71 +1159,71 @@
     const prev = traversalStack[traversalStack.length - 1];
     if (!prev) return;
     traversalStack = traversalStack.slice(0, -1);
-    resetReaderLocalForNewItem();
-    void openContentItem(prev.id);
+    resetReaderLocalForNewDocument();
+    void openContentDocument(prev.id);
     syncUrl('push');
   }
 
-  async function loadMoreItemBody() {
-    if (!activeItem || !activeItem.body_truncated || activeItemLoadingMore) return;
-    const targetId = activeItem.id;
-    const nextOffset = activeItem.next_body_offset ?? activeItem.body.length;
-    activeItemLoadingMore = true;
-    activeItemError = null;
+  async function loadMoreDocumentBody() {
+    if (!activeDocument || !activeDocument.body_truncated || activeDocumentLoadingMore) return;
+    const targetId = activeDocument.id;
+    const nextOffset = activeDocument.next_body_offset ?? activeDocument.body.length;
+    activeDocumentLoadingMore = true;
+    activeDocumentError = null;
     try {
-      const chunk = await request<ContentItemDetail>(
-        `/api/content/items/${encodeURIComponent(targetId)}?body_offset=${nextOffset}&max_body_chars=50000&include_archived=true`,
+      const chunk = await request<ContentDocumentDetail>(
+        `/api/content/documents/${encodeURIComponent(targetId)}?body_offset=${nextOffset}&max_body_chars=50000&include_archived=true`,
       );
-      if (activeItem && activeItem.id === targetId) {
-        activeItem = {
+      if (activeDocument && activeDocument.id === targetId) {
+        activeDocument = {
           ...chunk,
-          body: `${activeItem.body}${chunk.body}`,
+          body: `${activeDocument.body}${chunk.body}`,
           body_offset: 0,
         };
       }
     } catch (err) {
-      activeItemError = errorMessage(err, 'Failed to load remaining content.');
+      activeDocumentError = errorMessage(err, 'Failed to load remaining content.');
     } finally {
-      activeItemLoadingMore = false;
+      activeDocumentLoadingMore = false;
     }
   }
 
   function closeContentReader(pushHistory = true) {
-    clearActiveItemState();
+    clearActiveDocumentState();
     if (pushHistory) syncUrl('push');
-    if (activeTab === 'items' && !contentLoaded && !contentLoading) {
+    if (activeTab === 'documents' && !contentLoaded && !contentLoading) {
       void loadContentInitial();
     }
   }
 
-  async function mutateItemArchiveState(
-    target: ContentItemDetail,
+  async function mutateDocumentArchiveState(
+    target: ContentDocumentDetail,
     action: 'archive' | 'restore',
     reason?: string,
   ): Promise<boolean> {
-    if (activeItemMutating) return false;
-    activeItemMutating = true;
-    activeItemMutationError = null;
+    if (activeDocumentMutating) return false;
+    activeDocumentMutating = true;
+    activeDocumentMutationError = null;
     try {
       const body: Record<string, unknown> = { expected_version: target.version };
       if (reason) body.reason = reason;
-      const res = await request<ContentItemMutationResponse>(
-        `/api/content/items/${encodeURIComponent(target.id)}/${action}`,
+      const res = await request<ContentDocumentMutationResponse>(
+        `/api/content/documents/${encodeURIComponent(target.id)}/${action}`,
         { method: 'POST', body },
       );
-      itemDetailCache.delete(target.id);
-      if (activeItem && activeItem.id === target.id) {
-        activeItem = {
-          ...activeItem,
+      documentDetailCache.delete(target.id);
+      if (activeDocument && activeDocument.id === target.id) {
+        activeDocument = {
+          ...activeDocument,
           version: res.version,
           archived_at: res.archived_at,
         };
-        cacheItemDetail(activeItem);
+        cacheDocumentDetail(activeDocument);
       }
       spaceTagsBySpace = {};
       await Promise.all([
         loadContentOverview(contentSpace, contentTags),
-        loadContentItems(true),
+        loadContentDocuments(true),
         loadUrgentExpiring(),
       ]);
       const okMsg =
@@ -1237,24 +1237,24 @@
       showFlash('ok', okMsg);
       return true;
     } catch (err) {
-      const msg = errorMessage(err, `Failed to ${action} item.`);
+      const msg = errorMessage(err, `Failed to ${action} document.`);
       if (err instanceof ApiError && err.status === 409) {
-        itemDetailCache.delete(target.id);
-        await openContentItem(target.id);
+        documentDetailCache.delete(target.id);
+        await openContentDocument(target.id);
       }
-      activeItemMutationError = msg;
+      activeDocumentMutationError = msg;
       return false;
     } finally {
-      activeItemMutating = false;
+      activeDocumentMutating = false;
     }
   }
 
-  function handleArchiveItem(target: ContentItemDetail, reason?: string): Promise<boolean> {
-    return mutateItemArchiveState(target, 'archive', reason);
+  function handleArchiveDocument(target: ContentDocumentDetail, reason?: string): Promise<boolean> {
+    return mutateDocumentArchiveState(target, 'archive', reason);
   }
 
-  function handleRestoreItem(target: ContentItemDetail, reason?: string): Promise<boolean> {
-    return mutateItemArchiveState(target, 'restore', reason);
+  function handleRestoreDocument(target: ContentDocumentDetail, reason?: string): Promise<boolean> {
+    return mutateDocumentArchiveState(target, 'restore', reason);
   }
 
   async function handleBulkArchive(
@@ -1267,27 +1267,27 @@
       const body: Record<string, unknown> = { ids };
       if (reason) body.reason = reason;
       const res = await request<ContentBulkArchiveResponse>(
-        '/api/content/items/bulk-archive',
+        '/api/content/documents/bulk-archive',
         { method: 'POST', body },
       );
       for (const id of res.archived_ids) {
-        itemDetailCache.delete(id);
+        documentDetailCache.delete(id);
       }
       spaceTagsBySpace = {};
       const refreshes: Promise<unknown>[] = [
         loadContentOverview(contentSpace, contentTags),
-        loadContentItems(true),
+        loadContentDocuments(true),
         loadUrgentExpiring(),
       ];
-      if (activeItemId && res.archived_ids.includes(activeItemId)) {
-        refreshes.push(openContentItem(activeItemId));
+      if (activeDocumentId && res.archived_ids.includes(activeDocumentId)) {
+        refreshes.push(openContentDocument(activeDocumentId));
       }
       await Promise.all(refreshes);
 
       const parts: string[] = [];
       if (res.archived_ids.length > 0) {
         parts.push(
-          `Archived ${res.archived_ids.length} ${res.archived_ids.length === 1 ? 'item' : 'items'}`,
+          `Archived ${res.archived_ids.length} ${res.archived_ids.length === 1 ? 'document' : 'documents'}`,
         );
       }
       if (res.already_archived_ids.length > 0) {
@@ -1298,7 +1298,7 @@
       }
       showFlash(
         'ok',
-        parts.length > 0 ? `${parts.join(' \u00B7 ')}.` : 'No items changed.',
+        parts.length > 0 ? `${parts.join(' \u00B7 ')}.` : 'No documents changed.',
       );
       return res;
     } finally {
@@ -1311,8 +1311,8 @@
     mobileDrawerOpen = false;
     feedLinkTarget = null;
     if (drawerMode !== null) closeDrawer(false);
-    clearActiveItemState();
-    activeTab = 'items';
+    clearActiveDocumentState();
+    activeTab = 'documents';
   }
 
   function applyCollectionScope(
@@ -1340,11 +1340,11 @@
     syncUrl(opts.urlMode ?? 'push');
     void Promise.all([
       loadContentOverview(contentSpace, contentTags),
-      loadContentItems(true),
+      loadContentDocuments(true),
     ]);
   }
 
-  function handleRailAllItems() {
+  function handleRailAllDocuments() {
     applyCollectionScope();
   }
 
@@ -1372,11 +1372,11 @@
     mobileDrawerOpen = false;
     shortcutsOpen = false;
     commandPaletteOpen = true;
-    if (paletteFallbackRecent.length === 0 && contentItems.length === 0) {
-      void request<ContentItemsResponse>('/api/content/items?sort=updated&limit=6')
+    if (paletteFallbackRecent.length === 0 && contentDocuments.length === 0) {
+      void request<ContentDocumentsResponse>('/api/content/documents?sort=updated&limit=6')
         .then((res) => {
           if (authenticated && paletteFallbackRecent.length === 0) {
-            paletteFallbackRecent = res.items;
+            paletteFallbackRecent = res.documents;
           }
         })
         .catch(() => {});
@@ -1387,7 +1387,7 @@
     contentQuery = value;
     if (value.trim()) contentExpiring = false;
     syncUrl('replace');
-    void loadContentItems(true);
+    void loadContentDocuments(true);
   }
 
   function handleAddTag(tag: string) {
@@ -1399,7 +1399,7 @@
     syncUrl('replace');
     void Promise.all([
       loadContentOverview(contentSpace, contentTags),
-      loadContentItems(true),
+      loadContentDocuments(true),
     ]);
   }
 
@@ -1408,7 +1408,7 @@
     syncUrl('replace');
     void Promise.all([
       loadContentOverview(contentSpace, contentTags),
-      loadContentItems(true),
+      loadContentDocuments(true),
     ]);
   }
 
@@ -1417,7 +1417,7 @@
     syncUrl('replace');
     void Promise.all([
       loadContentOverview(contentSpace, contentTags),
-      loadContentItems(true),
+      loadContentDocuments(true),
     ]);
   }
 
@@ -1431,7 +1431,7 @@
     syncUrl('replace');
     void Promise.all([
       loadContentOverview(contentSpace, []),
-      loadContentItems(true),
+      loadContentDocuments(true),
     ]);
   }
 
@@ -1456,7 +1456,7 @@
       }
     }
     syncUrl('replace');
-    void loadContentItems(true);
+    void loadContentDocuments(true);
   }
 
   function handleToggleExpiring() {
@@ -1466,13 +1466,13 @@
       contentQuery = '';
     }
     syncUrl('replace');
-    void loadContentItems(true);
+    void loadContentDocuments(true);
   }
 
   function handleOriginChange(nextOrigin: ContentOriginFilter) {
     contentOrigin = nextOrigin;
     syncUrl('replace');
-    void loadContentItems(true);
+    void loadContentDocuments(true);
   }
 
   function handleToggleArchived() {
@@ -1481,7 +1481,7 @@
       contentExpiring = false;
     }
     syncUrl('replace');
-    void loadContentItems(true);
+    void loadContentDocuments(true);
   }
 
   function handleSortChange(nextSort: ContentSort) {
@@ -1491,14 +1491,14 @@
       !contentQuery.trim() && contentExpiring && nextSort === 'expiring';
     contentSort = isDefaultBrowse || isDefaultExpiring ? '' : nextSort;
     syncUrl('replace');
-    void loadContentItems(true);
+    void loadContentDocuments(true);
   }
 
   function handleClearSourcePrefix() {
     contentSourcePrefix = '';
     contentSourceLabel = '';
     syncUrl('replace');
-    void loadContentItems(true);
+    void loadContentDocuments(true);
   }
 
   function handleClearContentFilters() {
@@ -1519,7 +1519,7 @@
     syncUrl('push');
     void Promise.all([
       loadContentOverview(contentSpace, contentTags),
-      loadContentItems(true),
+      loadContentDocuments(true),
     ]);
   }
 
@@ -1530,7 +1530,7 @@
     contentOrigin = '';
     contentExpiring = false;
     syncUrl('push');
-    void loadContentItems(true);
+    void loadContentDocuments(true);
   }
 
   function handleReaderSubTabChange(tab: ReaderSubTab) {
@@ -1569,11 +1569,11 @@
   }
 
   async function handleCopyMarkdownLink(): Promise<boolean> {
-    if (!activeItem) return false;
+    if (!activeDocument) return false;
     const rel = buildPermalink({
       ...defaultPermalinkState(),
-      tab: 'items',
-      item: activeItem.id,
+      tab: 'documents',
+      document: activeDocument.id,
       view: readerSubTab,
       hmode: historyMode,
       v: readerSubTab === 'history' ? historyVersion : null,
@@ -1582,7 +1582,7 @@
           ? historyCompareFrom
           : null,
     });
-    const safeTitle = activeItem.title.replace(/\[/g, '\\[').replace(/\]/g, '\\]');
+    const safeTitle = activeDocument.title.replace(/\[/g, '\\[').replace(/\]/g, '\\]');
     const ok = await copyValue(`[${safeTitle}](${rel})`);
     if (!ok) showFlash('err', 'Unable to copy Markdown link to clipboard.');
     return ok;
@@ -1605,7 +1605,7 @@
       const isPaperlessDraft = existing
         ? getSourceKind(existing) === 'paperless'
         : draft.kind === 'paperless';
-      clearActiveItemState();
+      clearActiveDocumentState();
       activeTab = 'sources';
       drawerMode = existing
         ? 'edit'
@@ -1736,7 +1736,7 @@
       applyPermalinkState(target);
       syncUrl('push');
     } else {
-      handleRailAllItems();
+      handleRailAllDocuments();
     }
   }
 
@@ -1745,7 +1745,7 @@
     mobileDrawerOpen = false;
     feedLinkTarget = null;
     if (drawerMode !== null) closeDrawer(false);
-    clearActiveItemState();
+    clearActiveDocumentState();
     activeTab = 'auth';
     mobileSettingsRoot = !isDesktopRail;
     selectedCircleSlug = null;
@@ -1757,7 +1757,7 @@
   function openConnectorPicker() {
     captureSettingsReturnIfNeeded();
     mobileSettingsRoot = false;
-    clearActiveItemState();
+    clearActiveDocumentState();
     activeTab = 'sources';
     drawerMode = 'pick';
     drawerSourceId = null;
@@ -1771,7 +1771,7 @@
   function openAddPaperlessDrawer() {
     captureSettingsReturnIfNeeded();
     mobileSettingsRoot = false;
-    clearActiveItemState();
+    clearActiveDocumentState();
     activeTab = 'sources';
     drawerMode = 'add-paperless';
     drawerSourceId = null;
@@ -1785,7 +1785,7 @@
   function openAddDrawer(preset: PresetId = 'gmail') {
     captureSettingsReturnIfNeeded();
     mobileSettingsRoot = false;
-    clearActiveItemState();
+    clearActiveDocumentState();
     activeTab = 'sources';
     drawerMode = 'add';
     drawerSourceId = null;
@@ -1800,7 +1800,7 @@
   function openEditDrawer(src: Source, focusPw = false) {
     captureSettingsReturnIfNeeded();
     mobileSettingsRoot = false;
-    clearActiveItemState();
+    clearActiveDocumentState();
     activeTab = 'sources';
     drawerMode = 'edit';
     drawerSourceId = src.id;
@@ -1925,14 +1925,14 @@
       if (res.source) {
         sources = sources.map((s) => (s.id === res.source.id ? res.source : s));
       }
-      if (res.outcome.imported_items > 0) {
+      if (res.outcome.imported_documents > 0) {
         contentLoaded = false;
         void loadUrgentExpiring();
       }
       const o = res.outcome;
       const parts = [
         `${o.fetched_messages} fetched`,
-        `${o.imported_items} imported`,
+        `${o.imported_documents} imported`,
       ];
       if (o.attached_files > 0) {
         parts.push(
@@ -2117,31 +2117,31 @@
       loadUrgentExpiring(),
     ];
     if (contentLoaded) {
-      tasks.push(loadContentItems(true));
+      tasks.push(loadContentDocuments(true));
     }
     await Promise.all(tasks);
   }
 
-  async function applyItemAclUpdate(
-    resp: ItemAclMutationResponse,
-    extraPatch?: Partial<ContentItemDetail>,
+  async function applyDocumentAclUpdate(
+    resp: DocumentAclMutationResponse,
+    extraPatch?: Partial<ContentDocumentDetail>,
     clearSpaceTags = false,
   ) {
-    itemDetailCache.delete(resp.item_id);
+    documentDetailCache.delete(resp.document_id);
     if (resp.my_access === null) {
-      if (activeItemId === resp.item_id) {
+      if (activeDocumentId === resp.document_id) {
         closeContentReader(true);
       }
-    } else if (activeItem && activeItem.id === resp.item_id) {
-      activeItem = {
-        ...activeItem,
+    } else if (activeDocument && activeDocument.id === resp.document_id) {
+      activeDocument = {
+        ...activeDocument,
         ...extraPatch,
         my_access: resp.my_access,
         members: resp.members,
         circles: resp.circles,
         has_secret: resp.has_secret,
       };
-      cacheItemDetail(activeItem);
+      cacheDocumentDetail(activeDocument);
       relationsReloadNonce++;
     }
     if (clearSpaceTags) spaceTagsBySpace = {};
@@ -2151,17 +2151,17 @@
       loadUrgentExpiring(),
     ];
     if (contentLoaded) {
-      tasks.push(loadContentItems(true));
+      tasks.push(loadContentDocuments(true));
     }
     await Promise.all(tasks);
   }
 
-  function handleItemAclUpdated(resp: ItemAclMutationResponse) {
-    return applyItemAclUpdate(resp);
+  function handleDocumentAclUpdated(resp: DocumentAclMutationResponse) {
+    return applyDocumentAclUpdate(resp);
   }
 
   function handleSpaceMoved(resp: MoveSpaceResponse) {
-    return applyItemAclUpdate(
+    return applyDocumentAclUpdate(
       resp,
       { space: resp.space, version: resp.version, updated_at: resp.updated_at },
       true,
@@ -2169,33 +2169,33 @@
   }
 
   function handleSecretSaved(resp: PutSecretResponse) {
-    itemDetailCache.delete(resp.item_id);
-    if (activeItem && activeItem.id === resp.item_id) {
-      activeItem = {
-        ...activeItem,
+    documentDetailCache.delete(resp.document_id);
+    if (activeDocument && activeDocument.id === resp.document_id) {
+      activeDocument = {
+        ...activeDocument,
         has_secret: true,
         secret_version: resp.version,
         can_reveal_secret: true,
       };
-      cacheItemDetail(activeItem);
+      cacheDocumentDetail(activeDocument);
     }
     if (contentLoaded) {
-      contentItems = contentItems.map((it) =>
-        it.id === resp.item_id ? { ...it, has_secret: true } : it,
+      contentDocuments = contentDocuments.map((it) =>
+        it.id === resp.document_id ? { ...it, has_secret: true } : it,
       );
     }
   }
 
-  async function refreshAttachments(itemId: string) {
-    itemDetailCache.delete(itemId);
-    if (activeItemId !== itemId) return;
-    const detail = await request<ContentItemDetail>(
-      `/api/content/items/${encodeURIComponent(itemId)}?body_offset=0&max_body_chars=50000&include_archived=true`,
+  async function refreshAttachments(documentId: string) {
+    documentDetailCache.delete(documentId);
+    if (activeDocumentId !== documentId) return;
+    const detail = await request<ContentDocumentDetail>(
+      `/api/content/documents/${encodeURIComponent(documentId)}?body_offset=0&max_body_chars=50000&include_archived=true`,
     );
-    if (activeItemId !== itemId) return;
-    cacheItemDetail(detail);
-    activeItem = detail;
-    contentItems = contentItems.map(it => it.id === itemId ? { ...it, has_secret: detail.has_secret } : it);
+    if (activeDocumentId !== documentId) return;
+    cacheDocumentDetail(detail);
+    activeDocument = detail;
+    contentDocuments = contentDocuments.map(it => it.id === documentId ? { ...it, has_secret: detail.has_secret } : it);
   }
 
   async function handleFileUploaded(result: MultipartCompleteResponse) {
@@ -2204,12 +2204,12 @@
       void loadContentOverview('', []);
     }
     if (contentLoaded && !result.replaced_file_id) {
-      contentItems = contentItems.map((it) =>
-        it.id === result.item_id ? { ...it, file_count: it.file_count + 1 } : it,
+      contentDocuments = contentDocuments.map((it) =>
+        it.id === result.document_id ? { ...it, file_count: it.file_count + 1 } : it,
       );
     }
     try {
-      await refreshAttachments(result.item_id);
+      await refreshAttachments(result.document_id);
     } catch {
       showFlash('err', 'File saved. Refresh the document to see the updated attachments.');
     }
@@ -2240,7 +2240,7 @@
     if (tab !== 'circles') {
       selectedCircleSlug = null;
     }
-    clearActiveItemState();
+    clearActiveDocumentState();
     activeTab = tab;
     syncUrl('push');
     if (tab === 'auth' && !authData && !authLoading) {
@@ -2436,7 +2436,7 @@
             exitSettings();
           }
         }
-      } else if (activeTab === 'items' && activeItemId !== null) {
+      } else if (activeTab === 'documents' && activeDocumentId !== null) {
         event.preventDefault();
         if (traversalStack.length > 0) {
           handlePopTraversal();
@@ -2485,7 +2485,7 @@
         fileSearch?.focus();
         return;
       }
-      if (activeTab === 'items' && activeItemId === null) {
+      if (activeTab === 'documents' && activeDocumentId === null) {
         tableFilterFocusNonce += 1;
         return;
       }
@@ -2505,7 +2505,7 @@
       return;
     }
 
-    if (activeTab === 'items' && activeItemId !== null) {
+    if (activeTab === 'documents' && activeDocumentId !== null) {
       if (event.key === ']') {
         event.preventDefault();
         inspectorToggleNonce += 1;
@@ -2771,7 +2771,7 @@
               filters={fileFilters}
               bind:searchInput={fileSearch}
               onFilters={(next) => { fileFilters = next; syncUrl('replace'); }}
-              onOpenItem={handleOpenDocument}
+              onOpenDocument={handleOpenDocument}
               onFlash={showFlash}
               onUploaded={handleFileUploaded}
               onLightboxChange={(open) => (lightboxOpen = open)}
@@ -2803,22 +2803,22 @@
               onStatusChange={handleFeedStatusChange}
               onQueryChange={handleFeedQueryChange}
               onFeedStatsChange={handleFeedStatsChange}
-              onOpenItem={handleOpenDocument}
+              onOpenDocument={handleOpenDocument}
               onNavigatePermalink={handleNavigatePermalink}
               onImported={handleEmailImported}
               onCopyError={() => showFlash('err', 'Unable to copy to clipboard.')}
               onNavigateSources={() => selectUtilityTab('sources')}
             />
           </main>
-        {:else if activeTab === 'items'}
-          {#if activeItemId !== null}
+        {:else if activeTab === 'documents'}
+          {#if activeDocumentId !== null}
             <main class="canvas-pane" aria-label="Document reader">
               <ContentReader
-                item={activeItem}
-                loading={activeItemLoading}
-                switching={activeItemSlow}
-                loadingMoreBody={activeItemLoadingMore}
-                error={activeItemError}
+                document={activeDocument}
+                loading={activeDocumentLoading}
+                switching={activeDocumentSlow}
+                loadingMoreBody={activeDocumentLoadingMore}
+                error={activeDocumentError}
                 {sources}
                 canImport={canImportFromEmail}
                 {relationsReloadNonce}
@@ -2838,7 +2838,7 @@
                 circles={circlesList}
                 onRequestConfirm={(modal) => (confirmModal = modal)}
                 onFlash={showFlash}
-                onAclUpdated={handleItemAclUpdated}
+                onAclUpdated={handleDocumentAclUpdated}
                 onSpaceMoved={handleSpaceMoved}
                 onSecretSaved={handleSecretSaved}
                 onExpandRail={() => (railCollapsed = false)}
@@ -2848,24 +2848,24 @@
                 onSubTabChange={handleReaderSubTabChange}
                 onHistoryStateChange={handleHistoryStateChange}
                 onPopTraversal={handlePopTraversal}
-                onOpenRelated={handleOpenRelatedItem}
+                onOpenRelated={handleOpenRelatedDocument}
                 onNavigatePermalink={handleNavigatePermalink}
                 onSelectSpace={handleReaderSelectSpace}
                 onSelectTag={handleReaderSelectTag}
                 onFilterSourcePrefix={handleReaderFilterSourcePrefix}
                 onCopyLink={handleCopyCurrentViewLink}
                 onCopyMarkdownLink={handleCopyMarkdownLink}
-                onLoadMoreBody={loadMoreItemBody}
+                onLoadMoreBody={loadMoreDocumentBody}
                 onRetry={() => {
-                  if (activeItemId) void openContentItem(activeItemId);
+                  if (activeDocumentId) void openContentDocument(activeDocumentId);
                 }}
                 onImportAndLink={(target) => openEmailFeed({ linkTarget: target })}
                 onCopyError={() => showFlash('err', 'Unable to copy to clipboard.')}
-                mutatingItem={activeItemMutating}
-                mutationError={activeItemMutationError}
-                onArchiveItem={handleArchiveItem}
-                onRestoreItem={handleRestoreItem}
-                onClearMutationError={() => (activeItemMutationError = null)}
+                mutatingDocument={activeDocumentMutating}
+                mutationError={activeDocumentMutationError}
+                onArchiveDocument={handleArchiveDocument}
+                onRestoreDocument={handleRestoreDocument}
+                onClearMutationError={() => (activeDocumentMutationError = null)}
                 onLightboxChange={(open) => (lightboxOpen = open)}
                 onCopyMenuChange={(open) => (copyMenuOpen = open)}
                 {csrfToken}
@@ -2879,7 +2879,7 @@
             <main class="canvas-pane" aria-label="Documents collection">
               <ContentTable
                 overview={contentOverview}
-                items={contentItems}
+                documents={contentDocuments}
                 relatedTags={contentRelatedTags}
                 mode={contentMode}
                 {sourcesEnabled}
@@ -2908,7 +2908,7 @@
                 onPopToTagIndex={handlePopToTagIndex}
                 onPopToSpace={handlePopToSpace}
                 onSelectSpace={handleRailSpace}
-                onSelectAllDocuments={handleRailAllItems}
+                onSelectAllDocuments={handleRailAllDocuments}
                 onSelectStatus={handleSelectStatus}
                 onToggleExpiring={handleToggleExpiring}
                 onOriginChange={handleOriginChange}
@@ -2916,8 +2916,8 @@
                 onSortChange={handleSortChange}
                 onClearSourcePrefix={handleClearSourcePrefix}
                 onClearFilters={handleClearContentFilters}
-                onLoadMore={() => loadContentItems(false)}
-                onOpenItem={handleOpenDocument}
+                onLoadMore={() => loadContentDocuments(false)}
+                onOpenDocument={handleOpenDocument}
                 onRetry={loadContentInitial}
                 onNavigateTab={selectUtilityTab}
                 {bulkArchiving}
@@ -3313,7 +3313,7 @@
                           <strong>No connectors configured yet</strong>
                           <p>
                             Connect an email mailbox or Paperless-ngx server to browse and
-                            selectively import items into your spaces.
+                            selectively import documents into your spaces.
                           </p>
                         </div>
                         <button
@@ -3477,16 +3477,16 @@
     <CommandPalette
       open={commandPaletteOpen}
       overview={contentOverview}
-      recentItems={paletteRecentItems}
+      recentDocuments={paletteRecentDocuments}
       {sourcesEnabled}
       canImport={canImportFromEmail}
       {request}
       onClose={() => (commandPaletteOpen = false)}
-      onOpenItem={handleOpenDocument}
+      onOpenDocument={handleOpenDocument}
       onSearchAll={handlePaletteSearchAll}
       onSearchEmail={(q) => openEmailFeed({ query: q, status: 'all' })}
       onOpenImporter={() => openEmailFeed()}
-      onSelectAllItems={handleRailAllItems}
+      onSelectAllDocuments={handleRailAllDocuments}
       onSelectExpiring={handleRailExpiring}
       onSelectArchived={handleRailArchived}
       onSelectSpace={handleRailSpace}
@@ -3550,7 +3550,7 @@
     {user}
     {targetSpace}
     {drawerMode}
-    onSelectAllItems={handleRailAllItems}
+    onSelectAllDocuments={handleRailAllDocuments}
     {secretsEnabled}
     onSelectSecrets={() => {
       mobileDrawerOpen = false;

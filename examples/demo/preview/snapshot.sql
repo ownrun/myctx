@@ -9,12 +9,12 @@ SET LOCAL myctx.scopes = 'console:full';
 PREPARE snapshot(text) AS
 SELECT json_build_object('account', $1, 'docs', json_agg(json_build_object(
     'title', i.title, 'space', i.space, 'body', i.body, 'aliases', i.search_aliases,
-    'files', ARRAY(SELECT filename FROM vault.active_files f WHERE f.item_id = i.id ORDER BY filename),
-    'history', ARRAY(SELECT body FROM context.item_versions v WHERE v.item_id = i.id ORDER BY version),
-    'evidence', ARRAY(SELECT a.title FROM context.item_links l JOIN context.items a ON l.from_id = a.id
+    'files', ARRAY(SELECT filename FROM vault.active_files f WHERE f.document_id = i.id ORDER BY filename),
+    'history', ARRAY(SELECT body FROM context.document_versions v WHERE v.document_id = i.id ORDER BY version),
+    'evidence', ARRAY(SELECT a.title FROM context.document_links l JOIN context.documents a ON l.from_id = a.id
                       WHERE l.to_id = i.id AND l.relation = 'evidence_for')
   ) ORDER BY i.title))
-FROM context.items i;
+FROM context.documents i;
 SET LOCAL myctx.user_id = :'mom';
 EXECUTE snapshot('Mom');
 SET LOCAL myctx.user_id = :'dad';
@@ -24,8 +24,8 @@ EXECUTE snapshot('Lee');
 SET LOCAL myctx.user_id = :'harvey';
 EXECUTE snapshot('Harvey');
 SET LOCAL myctx.user_id = :'mom';
-INSERT INTO context.item_members (item_id, user_id, role)
-SELECT id, :'dad'::uuid, 'read' FROM context.items WHERE title = 'Kitchen filter test';
+INSERT INTO context.document_members (document_id, user_id, role)
+SELECT id, :'dad'::uuid, 'read' FROM context.documents WHERE title = 'Kitchen filter test';
 SET LOCAL myctx.user_id = :'dad';
 EXECUTE snapshot('Dad after sharing');
 
@@ -36,11 +36,11 @@ SET LOCAL myctx.scopes = 'console:full';
 SELECT vault.decide_secret_request((:'response'::jsonb->>'review_id')::uuid, 'once') AS allowed \gset
 SET LOCAL myctx.scopes = 'vault:read';
 SELECT (:'response'::jsonb->>'request_id')::uuid AS retry_id \gset
-SELECT vault.request_secret_key(:'wifi_item', 'wifi_password', :'retry_id') AS answer \gset
+SELECT vault.request_secret_key(:'wifi_document', 'wifi_password', :'retry_id') AS answer \gset
 SELECT json_build_object(
     'pending', :'response'::jsonb->>'status' = 'pending' AND NOT (:'response'::jsonb ? 'value'),
     'allowed', :'allowed'::boolean,
     'answer', :'answer'::jsonb,
-    'replay', vault.request_secret_key(:'wifi_item', 'wifi_password', :'retry_id')
+    'replay', vault.request_secret_key(:'wifi_document', 'wifi_password', :'retry_id')
 );
 ROLLBACK;

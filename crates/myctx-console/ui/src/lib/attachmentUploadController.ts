@@ -10,7 +10,7 @@ import {
   isRetryableHttpStatus,
   isTerminalUploadHttpStatus,
   isValidMultipartInitResponse,
-  listStoredMultipartSessionsForItem,
+  listStoredMultipartSessionsForDocument,
   removeStoredMultipartSession,
   resolveAttachmentUploadMode,
   saveStoredMultipartSession,
@@ -51,7 +51,7 @@ export interface AttachmentUploadState {
 }
 
 export interface AttachmentUploadContext {
-  itemId: string;
+  documentId: string;
   csrfToken: string;
   uploads: UploadCapabilities;
   replaceFileId?: string | null;
@@ -93,8 +93,8 @@ export function createInitialUploadState(): AttachmentUploadState {
   };
 }
 
-function multipartBase(targetItemId: string): string {
-  return `/api/content/items/${encodeURIComponent(targetItemId)}/files/multipart`;
+function multipartBase(targetDocumentId: string): string {
+  return `/api/content/documents/${encodeURIComponent(targetDocumentId)}/files/multipart`;
 }
 
 function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
@@ -123,15 +123,15 @@ export function createAttachmentUploadController(
   opts: AttachmentUploadControllerOptions,
 ): AttachmentUploadController {
   let state: AttachmentUploadState = createInitialUploadState();
-  let lastItemId = '';
+  let lastDocumentId = '';
   const runTracker = createUploadRunTracker();
 
   const getFetch = (): typeof fetch => opts.fetchFn ?? fetch;
 
-  const listSessions = (itemId: string): StoredMultipartSession[] =>
+  const listSessions = (documentId: string): StoredMultipartSession[] =>
     opts.storage !== undefined
-      ? listStoredMultipartSessionsForItem(itemId, opts.storage)
-      : listStoredMultipartSessionsForItem(itemId);
+      ? listStoredMultipartSessionsForDocument(documentId, opts.storage)
+      : listStoredMultipartSessionsForDocument(documentId);
 
   const saveSession = (session: StoredMultipartSession): void => {
     if (opts.storage !== undefined) {
@@ -166,7 +166,7 @@ export function createAttachmentUploadController(
     const ctx = opts.getContext();
     const mode = resolveAttachmentUploadMode(ctx.uploads);
     setState({
-      savedSessions: mode === 'multipart' ? listSessions(ctx.itemId) : [],
+      savedSessions: mode === 'multipart' ? listSessions(ctx.documentId) : [],
     });
   }
 
@@ -197,12 +197,12 @@ export function createAttachmentUploadController(
   function syncContext(): void {
     const ctx = opts.getContext();
     const mode = resolveAttachmentUploadMode(ctx.uploads);
-    if (ctx.itemId !== lastItemId) {
-      lastItemId = ctx.itemId;
-      // Abort any in-flight request for the previous item while keeping its sessionStorage entry.
+    if (ctx.documentId !== lastDocumentId) {
+      lastDocumentId = ctx.documentId;
+      // Abort any in-flight request for the previous document while keeping its sessionStorage entry.
       const { wasSingleShotInFlight } = runTracker.abort('cancel');
       resetIdle({
-        savedSessions: mode === 'multipart' ? listSessions(ctx.itemId) : [],
+        savedSessions: mode === 'multipart' ? listSessions(ctx.documentId) : [],
       });
       if (wasSingleShotInFlight) {
         opts.onFlash('err', SINGLE_SHOT_CANCEL_WARNING);
@@ -213,12 +213,12 @@ export function createAttachmentUploadController(
   }
 
   function fetchStatus(
-    targetItemId: string,
+    targetDocumentId: string,
     uploadId: string,
     signal: AbortSignal,
   ) {
     return fetchJson<MultipartStatusResponse>(
-      `${multipartBase(targetItemId)}/${encodeURIComponent(uploadId)}/status`,
+      `${multipartBase(targetDocumentId)}/${encodeURIComponent(uploadId)}/status`,
       {
         method: 'GET',
         credentials: 'same-origin',
@@ -229,14 +229,14 @@ export function createAttachmentUploadController(
   }
 
   async function pollStatusUntilIdle(
-    targetItemId: string,
+    targetDocumentId: string,
     uploadId: string,
     run: UploadRunHandle,
   ): Promise<MultipartStatusResponse | null> {
     for (let poll = 0; poll < 6; poll++) {
       if (!run.isCurrent() || run.abortReason() !== null) return null;
       try {
-        const res = await fetchStatus(targetItemId, uploadId, run.signal);
+        const res = await fetchStatus(targetDocumentId, uploadId, run.signal);
         if (!run.isCurrent() || run.abortReason() !== null) return null;
         if (!res.ok) return null;
         if (res.data.in_flight_part === null) {
@@ -278,7 +278,7 @@ export function createAttachmentUploadController(
   }
 
   async function initSession(
-    targetItemId: string,
+    targetDocumentId: string,
     file: File,
     csrfToken: string,
     replaceFileId: string | null | undefined,
@@ -286,7 +286,7 @@ export function createAttachmentUploadController(
     run: UploadRunHandle,
   ): Promise<StoredMultipartSession | null> {
     const res = await fetchJson<MultipartInitResponse>(
-      `${multipartBase(targetItemId)}/init`,
+      `${multipartBase(targetDocumentId)}/init`,
       {
         method: 'POST',
         credentials: 'same-origin',
@@ -320,7 +320,7 @@ export function createAttachmentUploadController(
       isSecret,
       replaceFileId: replaceFileId ?? undefined,
       upload_id: res.data.upload_id,
-      item_id: targetItemId,
+      document_id: targetDocumentId,
       filename: file.name,
       size: file.size,
       lastModified: file.lastModified,
@@ -335,7 +335,7 @@ export function createAttachmentUploadController(
 
   async function startSingleShotUpload(file: File): Promise<void> {
     const ctx = opts.getContext();
-    const targetItemId = ctx.itemId;
+    const targetDocumentId = ctx.documentId;
     const run = runTracker.start('single_shot');
 
     setState({
@@ -348,7 +348,7 @@ export function createAttachmentUploadController(
 
     try {
       const completed = await uploadFileSingleShot({
-        itemId: targetItemId,
+        documentId: targetDocumentId,
         file,
         filename: file.name,
         csrfToken: ctx.csrfToken,
@@ -382,7 +382,7 @@ export function createAttachmentUploadController(
     isManualResume: boolean,
   ): Promise<void> {
     const ctx = opts.getContext();
-    const targetItemId = ctx.itemId;
+    const targetDocumentId = ctx.documentId;
     const run = runTracker.start('multipart');
 
     setState({ errorText: null, phase: 'initializing' });
@@ -391,7 +391,7 @@ export function createAttachmentUploadController(
       const isChunked = shouldUseChunkedMultipart(ctx.uploads, file.size);
       let session =
         (isManualResume ? state.activeSession : null) ??
-        findStoredMultipartSession(targetItemId, file, opts.storage, ctx.replaceFileId, !!ctx.isSecret);
+        findStoredMultipartSession(targetDocumentId, file, opts.storage, ctx.replaceFileId, !!ctx.isSecret);
       // A matching filename and size cannot identify the attachment being replaced.
       if (session && (!!session.isSecret !== !!ctx.isSecret ||
           session.replaceFileId !== (ctx.replaceFileId ?? undefined))) session = null;
@@ -401,7 +401,7 @@ export function createAttachmentUploadController(
         let statusRes;
         try {
           statusRes = await fetchStatus(
-            targetItemId,
+            targetDocumentId,
             session.upload_id,
             run.signal,
           );
@@ -430,7 +430,7 @@ export function createAttachmentUploadController(
             await opts.onUploaded({
               file_id: st.file_id,
               replaced_file_id: session.replaceFileId,
-              item_id: targetItemId,
+              document_id: targetDocumentId,
               filename: st.filename,
               mime_type: st.resolved_mime_type ?? 'application/octet-stream',
               size_bytes: st.total_size_bytes,
@@ -487,7 +487,7 @@ export function createAttachmentUploadController(
             : 'Starting encrypted upload...',
         });
         session = await initSession(
-          targetItemId,
+          targetDocumentId,
           file,
           ctx.csrfToken,
           ctx.replaceFileId,
@@ -543,7 +543,7 @@ export function createAttachmentUploadController(
           let res: JsonFetchResult<MultipartPartResponse>;
           try {
             res = await fetchJson<MultipartPartResponse>(
-              `${multipartBase(targetItemId)}/${encodeURIComponent(session.upload_id)}/parts/${partNum}`,
+              `${multipartBase(targetDocumentId)}/${encodeURIComponent(session.upload_id)}/parts/${partNum}`,
               {
                 method: 'PUT',
                 credentials: 'same-origin',
@@ -656,7 +656,7 @@ export function createAttachmentUploadController(
             }
             if (leaseRetry) {
               const synced = await pollStatusUntilIdle(
-                targetItemId,
+                targetDocumentId,
                 session.upload_id,
                 run,
               );
@@ -716,7 +716,7 @@ export function createAttachmentUploadController(
         let res: JsonFetchResult<MultipartCompleteResponse>;
         try {
           res = await fetchJson<MultipartCompleteResponse>(
-            `${multipartBase(targetItemId)}/${encodeURIComponent(session.upload_id)}/complete`,
+            `${multipartBase(targetDocumentId)}/${encodeURIComponent(session.upload_id)}/complete`,
             {
               method: 'POST',
               credentials: 'same-origin',
@@ -893,7 +893,7 @@ export function createAttachmentUploadController(
       refreshSavedSessions();
       try {
         await getFetch()(
-          `${multipartBase(ctx.itemId)}/${encodeURIComponent(sessionToAbort.upload_id)}`,
+          `${multipartBase(ctx.documentId)}/${encodeURIComponent(sessionToAbort.upload_id)}`,
           {
             method: 'DELETE',
             credentials: 'same-origin',

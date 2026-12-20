@@ -182,11 +182,11 @@ pub struct AuthAuditRow {
     pub details: serde_json::Value,
 }
 
-/// Safe metadata summary for a file attached to a `context.items` row (never contains raw bytes).
+/// Safe metadata summary for a file attached to a `context.documents` row (never contains raw bytes).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileLinkInfo {
     pub id: Uuid,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub filename: String,
     pub description: String,
     pub mime_type: String,
@@ -256,8 +256,8 @@ impl UploadTarget {
 /// Parameters required to mint a new short-lived upload capability (`/u/<tok>`).
 #[derive(Debug, Clone)]
 pub struct MintUploadRequest {
-    pub item_id: Uuid,
-    pub item_title: String,
+    pub document_id: Uuid,
+    pub document_title: String,
     pub space: String,
     pub user_id: UserId,
     pub db_role: DbRole,
@@ -271,8 +271,8 @@ pub struct MintUploadRequest {
 /// Active upload capability stored in memory (`/u/<tok>`).
 #[derive(Debug, Clone)]
 pub struct UploadCap {
-    pub item_id: Uuid,
-    pub item_title: String,
+    pub document_id: Uuid,
+    pub document_title: String,
     pub space: String,
     pub user_id: UserId,
     pub db_role: DbRole,

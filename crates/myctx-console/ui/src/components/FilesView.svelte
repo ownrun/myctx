@@ -19,7 +19,7 @@
     searchInput?: HTMLInputElement;
     onFilters: (next: Filters) => void;
     onFlash: (kind: 'ok' | 'err', text: string) => void;
-    onOpenItem: (id: string) => void;
+    onOpenDocument: (id: string) => void;
     onUploaded: (result: MultipartCompleteResponse) => Promise<void>;
     onLightboxChange: (open: boolean) => void;
     showRailExpand: boolean;
@@ -28,7 +28,7 @@
 
   let {
     request, csrfToken, uploadCapabilities, overview, filters, searchInput = $bindable(),
-    onFilters, onFlash, onOpenItem, onUploaded, onLightboxChange, showRailExpand, onExpandRail,
+    onFilters, onFlash, onOpenDocument, onUploaded, onLightboxChange, showRailExpand, onExpandRail,
   }: Props = $props();
   let files = $state<FileListEntry[]>([]);
   let cursor = $state<string | null>(null);
@@ -154,7 +154,7 @@
             {#if file.page}
               <span class="excerpt">Page {file.page} &middot; {file.excerpt}</span>
             {/if}
-            <button type="button" class="parent" onclick={() => onOpenItem(file.item_id)}>{file.space} / {file.title}</button>
+            <button type="button" class="parent" onclick={() => onOpenDocument(file.document_id)}>{file.space} / {file.title}</button>
           </div>
           <div class="meta">
             <span>{file.size_bytes === null ? '' : formatBytes(file.size_bytes)}</span>

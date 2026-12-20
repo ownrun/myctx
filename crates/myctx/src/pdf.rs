@@ -133,12 +133,12 @@ impl Extractor {
                     sqlx::query_as::<_, FileCandidate>(
                     "SELECT f.id, f.checksum, f.has_data, f.external_uri, f.external_size_bytes, f.mime_type
                      FROM vault.active_files f
-                     CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, true) m
+                     CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, true) m
                      WHERE m.archived_at IS NULL
                        AND (($4 AND f.mime_type='application/pdf') OR (
                          (f.mime_type LIKE 'text/%' OR f.mime_type='application/json')
                          AND COALESCE(f.size_bytes,f.external_size_bytes,0)<=$5
-                         AND ($4 OR EXISTS (SELECT FROM context.items i WHERE i.id=f.item_id
+                         AND ($4 OR EXISTS (SELECT FROM context.documents i WHERE i.id=f.document_id
                            AND context.file_embedding_access(i.space)>=2 AND NOT ('no-embed'=ANY(i.tags))))
                        ))
                        AND ($1::uuid IS NULL OR f.id > $1)
@@ -201,10 +201,10 @@ impl Extractor {
                     let result = sqlx::query(
                         "WITH source AS (
                     SELECT f.id, f.checksum FROM vault.files f
-                    CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, true) m
+                    CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, true) m
                     WHERE f.id = $1 AND f.checksum = $2 AND f.archived_at IS NULL
                       AND m.archived_at IS NULL AND f.mime_type = $5
-                      AND ($6 OR EXISTS (SELECT FROM context.items i WHERE i.id=f.item_id
+                      AND ($6 OR EXISTS (SELECT FROM context.documents i WHERE i.id=f.document_id
                            AND context.file_embedding_access(i.space)>=2 AND NOT ('no-embed'=ANY(i.tags))))
                     FOR SHARE OF f
                  )

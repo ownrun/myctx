@@ -22,7 +22,7 @@ export const AclRole = {
   Read: 'read',
 } as const;
 export type AclRole = (typeof AclRole)[keyof typeof AclRole];
-export type ItemAccessLevel = AclRole;
+export type DocumentAccessLevel = AclRole;
 
 export const CircleLinkAccess = {
   Write: 'write',
@@ -46,7 +46,7 @@ export const SettingsTab = {
 export type SettingsTab = (typeof SettingsTab)[keyof typeof SettingsTab];
 
 export const ConsoleTab = {
-  Items: 'items',
+  Documents: 'documents',
   Feed: 'feed',
   Files: 'files',
   Agents: 'agents',
@@ -165,19 +165,19 @@ export const FileStorageKind = {
 export type FileStorageKind =
   (typeof FileStorageKind)[keyof typeof FileStorageKind];
 
-export const RelatedItemKind = {
+export const RelatedDocumentKind = {
   Predecessor: 'predecessor',
   Reference: 'reference',
   SharedTags: 'shared_tags',
 } as const;
-export type RelatedItemKind = (typeof RelatedItemKind)[keyof typeof RelatedItemKind];
+export type RelatedDocumentKind = (typeof RelatedDocumentKind)[keyof typeof RelatedDocumentKind];
 
-export const RelatedItemDirection = {
+export const RelatedDocumentDirection = {
   Outgoing: 'outgoing',
   Incoming: 'incoming',
 } as const;
-export type RelatedItemDirection =
-  (typeof RelatedItemDirection)[keyof typeof RelatedItemDirection];
+export type RelatedDocumentDirection =
+  (typeof RelatedDocumentDirection)[keyof typeof RelatedDocumentDirection];
 
 export const EmailImportStatus = {
   New: 'new',
@@ -222,8 +222,8 @@ export const isContentSort = createEnumGuard(ContentSort);
 export const isContentMatchType = createEnumGuard(ContentMatchType);
 export const isReaderSubTab = createEnumGuard(ReaderSubTab);
 export const isHistoryViewMode = createEnumGuard(HistoryViewMode);
-export const isRelatedItemKind = createEnumGuard(RelatedItemKind);
-export const isRelatedItemDirection = createEnumGuard(RelatedItemDirection);
+export const isRelatedDocumentKind = createEnumGuard(RelatedDocumentKind);
+export const isRelatedDocumentDirection = createEnumGuard(RelatedDocumentDirection);
 export const isEmailImportStatus = createEnumGuard(EmailImportStatus);
 export const isImportEmailOutcomeKind = createEnumGuard(ImportEmailOutcomeKind);
 export const isFileStorageKind = createEnumGuard(FileStorageKind);
@@ -239,7 +239,7 @@ export interface TraversalCrumb {
 
 export interface ContentSpaceStat {
   space: string;
-  item_count: number;
+  document_count: number;
   latest_updated_at: string | null;
 }
 
@@ -249,18 +249,18 @@ export interface ContentCircleSummary {
   auto_co_own: boolean;
   description: string | null;
   member_count: number;
-  item_count: number;
+  document_count: number;
 }
 
 export interface ContentTagStat {
   tag: string;
-  item_count: number;
+  document_count: number;
 }
 
 export interface ContentOverviewResponse {
   allowed_spaces: string[];
   can_access_vault?: boolean;
-  total_items: number;
+  total_documents: number;
   expiring_soon_count: number;
   email_count?: number;
   archived_count?: number;
@@ -285,7 +285,7 @@ export function matchLabel(hit: SearchMatch) {
   return prefix + hit.filename + (hit.page ? ' (page ' + hit.page + ')' : '');
 }
 
-export interface ContentItemSummary {
+export interface ContentDocumentSummary {
   matches?: SearchMatch[];
   id: string;
   space: string;
@@ -302,15 +302,15 @@ export interface ContentItemSummary {
   archived_at: string | null;
   file_count: number;
   has_secret: boolean;
-  my_access?: ItemAccessLevel;
+  my_access?: DocumentAccessLevel;
   score: number | null;
   match_type: ContentMatchType | null;
 }
 
-export interface ContentItemsResponse {
+export interface ContentDocumentsResponse {
   mode: ContentMode;
   sort?: ContentSort | 'relevance';
-  items: ContentItemSummary[];
+  documents: ContentDocumentSummary[];
   related_tags?: ContentTagStat[];
   has_more: boolean;
   next_offset: number | null;
@@ -333,7 +333,7 @@ export interface ContentFile {
 
 export interface FileListEntry extends ContentFile {
   excerpt?: string | null;
-  item_id: string;
+  document_id: string;
   title: string;
   space: string;
 }
@@ -352,7 +352,7 @@ export interface ContentFileTextResponse {
   total_bytes: number;
 }
 
-export interface ContentItemDetail {
+export interface ContentDocumentDetail {
   id: string;
   space: string;
   title: string;
@@ -374,7 +374,7 @@ export interface ContentItemDetail {
   secret_version?: number | null;
   can_reveal_secret?: boolean;
   can_manage_secret?: boolean;
-  my_access?: ItemAccessLevel;
+  my_access?: DocumentAccessLevel;
   members?: ContentAccessMember[];
   circles?: ContentAccessCircle[];
   files: ContentFile[];
@@ -391,7 +391,7 @@ export interface CircleView {
   description: string;
   auto_co_own: boolean;
   my_role: AclRole | '';
-  item_count: number;
+  document_count: number;
   members: CircleMemberView[];
   created_at: string;
   archived_at: string | null;
@@ -408,20 +408,20 @@ export interface CircleEnvelope {
 
 export interface RemoveCircleMemberResponse {
   removed: boolean;
-  detached_item_count: number;
+  detached_document_count: number;
   circle?: CircleView | null;
 }
 
-export interface ItemAclMutationResponse {
-  item_id: string;
-  my_access: ItemAccessLevel | null;
+export interface DocumentAclMutationResponse {
+  document_id: string;
+  my_access: DocumentAccessLevel | null;
   members: ContentAccessMember[];
   circles: ContentAccessCircle[];
   has_secret: boolean;
 }
 
 export interface SecretRevealResponse {
-  item_id: string;
+  document_id: string;
   space: string;
   version: number;
   latest_version: number;
@@ -438,30 +438,30 @@ export interface SecretVersionMeta {
 }
 
 export interface SecretVersionsResponse {
-  item_id: string;
+  document_id: string;
   latest_version: number | null;
   versions: SecretVersionMeta[];
 }
 
 export interface PutSecretResponse {
-  item_id: string;
+  document_id: string;
   version: number;
   updated_by: string;
   updated_at: string;
 }
 
 export interface MoveSpaceResponse {
-  item_id: string;
+  document_id: string;
   space: string;
   version: number;
   updated_at: string;
-  my_access: ItemAccessLevel | null;
+  my_access: DocumentAccessLevel | null;
   members: ContentAccessMember[];
   circles: ContentAccessCircle[];
   has_secret: boolean;
 }
 
-export interface ContentItemMutationResponse {
+export interface ContentDocumentMutationResponse {
   id: string;
   version: number;
   archived_at: string | null;
@@ -502,7 +502,7 @@ export interface PaperlessPreviewOutcome {
   external_key: string;
   external_uri: string;
   import_status: EmailImportStatus;
-  existing_item_id: string | null;
+  existing_document_id: string | null;
   existing_space: string | null;
   content: string;
   content_total_chars: number;
@@ -565,7 +565,7 @@ export interface EmailThreadMember {
   has_attachments: boolean;
   external_key: string | null;
   import_status: EmailImportStatus;
-  existing_item_id: string | null;
+  existing_document_id: string | null;
   existing_space: string | null;
   matched?: boolean;
 }
@@ -582,7 +582,7 @@ export interface SearchEmailHit {
   has_attachments: boolean;
   external_key: string | null;
   import_status: EmailImportStatus;
-  existing_item_id: string | null;
+  existing_document_id: string | null;
   existing_space: string | null;
   thread_id?: string | null;
   thread_count?: number;
@@ -613,7 +613,7 @@ export interface GetEmailOutcome {
   message_id: string | null;
   external_key: string;
   import_status: EmailImportStatus;
-  existing_item_id: string | null;
+  existing_document_id: string | null;
   existing_space: string | null;
   body: string;
   body_total_chars: number;
@@ -623,7 +623,7 @@ export interface GetEmailOutcome {
 
 export interface ImportEmailOutcome {
   outcome: ImportEmailOutcomeKind;
-  item_id: string;
+  document_id: string;
   space: string;
   title: string;
   external_key: string;
@@ -658,14 +658,14 @@ export interface ContentVersionSummary {
 }
 
 export interface ContentVersionsResponse {
-  item_id: string;
+  document_id: string;
   current_version: number;
   hidden_earlier_versions: boolean;
   versions: ContentVersionSummary[];
 }
 
 export interface ContentVersionDetail {
-  item_id: string;
+  document_id: string;
   version: number;
   changed_at: string;
   changed_by: string;
@@ -697,7 +697,7 @@ export interface ContentAccessCircle {
   from_version: number;
 }
 
-export interface RelatedItemSummary {
+export interface RelatedDocumentSummary {
   id: string;
   space: string;
   title: string;
@@ -705,12 +705,12 @@ export interface RelatedItemSummary {
   archived_at: string | null;
   version: number;
   external_key: string | null;
-  relation_kind: RelatedItemKind;
-  direction?: RelatedItemDirection | null;
+  relation_kind: RelatedDocumentKind;
+  direction?: RelatedDocumentDirection | null;
   shared_tags: string[];
 }
 
-export interface ContentItemLinkTarget {
+export interface ContentDocumentLinkTarget {
   id: string;
   space: string;
   title: string;
@@ -720,23 +720,23 @@ export interface ContentItemLinkTarget {
   archived_at: string | null;
 }
 
-export interface ContentItemLink {
-  direction: RelatedItemDirection;
+export interface ContentDocumentLink {
+  direction: RelatedDocumentDirection;
   relation: LinkRelation | (string & {});
   note: string;
   created_by: string;
   created_at: string;
-  item: ContentItemLinkTarget;
+  document: ContentDocumentLinkTarget;
 }
 
 export interface ContentRelationsResponse {
-  item_id: string;
+  document_id: string;
   access: {
     members: ContentAccessMember[];
     circles: ContentAccessCircle[];
   };
-  links?: ContentItemLink[];
-  related: RelatedItemSummary[];
+  links?: ContentDocumentLink[];
+  related: RelatedDocumentSummary[];
 }
 
 export interface SourceDefaults {
@@ -790,7 +790,7 @@ export interface UploadCapabilities {
 export interface MultipartInitResponse {
   upload_id: string;
   file_id: string;
-  item_id: string;
+  document_id: string;
   store_name: string;
   filename: string;
   total_size_bytes: number;
@@ -817,7 +817,7 @@ export interface MultipartPartResponse {
 export interface MultipartStatusResponse {
   upload_id: string;
   file_id: string;
-  item_id: string;
+  document_id: string;
   store_name: string;
   filename: string;
   status: string;
@@ -837,7 +837,7 @@ export interface MultipartStatusResponse {
 
 export interface MultipartCompleteResponse {
   file_id: string;
-  item_id: string;
+  document_id: string;
   filename: string;
   mime_type: string;
   size_bytes: number;
@@ -874,7 +874,7 @@ export interface SyncOutcome {
   source_name: string;
   owner_role: string;
   fetched_messages: number;
-  imported_items: number;
+  imported_documents: number;
   attached_files: number;
   skipped_filtered: number;
   skipped_oversized: number;
@@ -1598,13 +1598,13 @@ export function formatShortDate(isoDate: string | null): string | null {
   });
 }
 
-export function isEmailItem(item: {
+export function isEmailDocument(document: {
   external_key: string | null;
   tags: string[];
 }): boolean {
   return (
-    (item.external_key?.startsWith('email:') ?? false) ||
-    item.tags.includes('email')
+    (document.external_key?.startsWith('email:') ?? false) ||
+    document.tags.includes('email')
   );
 }
 
@@ -1618,22 +1618,22 @@ export function extractSourcePrefix(externalKey: string | null): string | null {
   return null;
 }
 
-export function resolveItemSource(
-  item: { external_key: string | null; body?: string },
+export function resolveDocumentSource(
+  document: { external_key: string | null; body?: string },
   sources: Source[],
 ): Source | null {
-  if (!item.external_key?.startsWith('email:')) {
+  if (!document.external_key?.startsWith('email:')) {
     return null;
   }
-  const prefix = item.external_key.slice('email:'.length).split(':')[0]?.toLowerCase();
+  const prefix = document.external_key.slice('email:'.length).split(':')[0]?.toLowerCase();
   if (prefix && prefix.length >= 8) {
     const found = sources.find((s) =>
       s.id.replace(/-/g, '').toLowerCase().startsWith(prefix),
     );
     if (found) return found;
   }
-  if (item.body) {
-    const m = /\*\*Source-ID:\*\*\s*`([0-9a-fA-F-]{36})`/.exec(item.body);
+  if (document.body) {
+    const m = /\*\*Source-ID:\*\*\s*`([0-9a-fA-F-]{36})`/.exec(document.body);
     const matchedId = m?.[1];
     if (matchedId) {
       const found = sources.find((s) => s.id.toLowerCase() === matchedId.toLowerCase());

@@ -4,7 +4,7 @@
   import AttachmentUploader from './AttachmentUploader.svelte';
   import SecretFileOption from './SecretFileOption.svelte';
   import {
-    errorMessage, type ContentItemSummary, type ContentItemsResponse,
+    errorMessage, type ContentDocumentSummary, type ContentDocumentsResponse,
     type MultipartCompleteResponse, type UploadCapabilities,
   } from '../types';
 
@@ -44,7 +44,7 @@
     onBusyChange(true);
     try {
       const result = await uploadFileSingleShot({
-        itemId: null, isSecret, file: pending, filename: filename.trim(), csrfToken, signal: abort.signal,
+        documentId: null, isSecret, file: pending, filename: filename.trim(), csrfToken, signal: abort.signal,
       });
       if (abort.signal.aborted) return;
       onFlash('ok', `Saved ${result.filename} as a private document.`);
@@ -58,8 +58,8 @@
       }
     }
   }
-  let page = $state<ContentItemsResponse | null>(null);
-  let selected = $state<ContentItemSummary | null>(null);
+  let page = $state<ContentDocumentsResponse | null>(null);
+  let selected = $state<ContentDocumentSummary | null>(null);
   let busy = $state(false);
   let error = $state('');
 
@@ -72,7 +72,7 @@
     let stale = false;
     const timer = setTimeout(async () => {
       try {
-        const res = await request<ContentItemsResponse>(`/api/content/items?${params}`);
+        const res = await request<ContentDocumentsResponse>(`/api/content/documents?${params}`);
         if (!stale) page = res;
       } catch (err) {
         if (!stale) error = errorMessage(err, 'Unable to load documents.');
@@ -93,7 +93,7 @@
     </div>
     <p>People with access to this document and its attachments can open the file.</p>
     <AttachmentUploader
-      itemId={selected.id} {csrfToken} {uploads} {onFlash} {onUploaded}
+      documentId={selected.id} {csrfToken} {uploads} {onFlash} {onUploaded}
       onBusyChange={(value) => { busy = value; onBusyChange(value); }}
     />
   {:else if pending}
@@ -135,7 +135,7 @@
     {#if error}
       <p role="alert">{error}</p>
     {:else if page}
-      {#each page.items as doc (doc.id)}
+      {#each page.documents as doc (doc.id)}
         {@const writable = !doc.archived_at && (doc.my_access === 'write' || doc.my_access === 'owner')}
         <button type="button" class="choice" disabled={!writable || busy} onclick={() => (selected = doc)}>
           <span>{doc.title}</span>

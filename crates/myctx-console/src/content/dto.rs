@@ -1,13 +1,13 @@
 use std::fmt;
 
-use myctx_store::items::ItemSortOrder as SortOrder;
+use myctx_store::documents::DocumentSortOrder as SortOrder;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const DEFAULT_ITEMS_LIMIT: i64 = 30;
-pub const MIN_ITEMS_LIMIT: i64 = 1;
-pub const MAX_ITEMS_LIMIT: i64 = 50;
-pub const MAX_ITEMS_OFFSET: i64 = 5_000;
+pub const DEFAULT_DOCUMENTS_LIMIT: i64 = 30;
+pub const MIN_DOCUMENTS_LIMIT: i64 = 1;
+pub const MAX_DOCUMENTS_LIMIT: i64 = 50;
+pub const MAX_DOCUMENTS_OFFSET: i64 = 5_000;
 pub const MAX_FILTER_TAGS_COUNT: usize = 10;
 pub const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
 pub const RELATED_TAGS_LIMIT: i64 = 20;
@@ -24,12 +24,12 @@ pub const MAX_DETAIL_FILES: i64 = 50;
 
 pub const MAX_TEXT_PREVIEW_BYTES: usize = 65_536;
 pub const MAX_VERSIONS_LIST_LIMIT: i64 = 100;
-pub const MAX_ITEM_LINKS_PER_DIR: i64 = 50;
+pub const MAX_DOCUMENT_LINKS_PER_DIR: i64 = 50;
 #[cfg(test)]
-pub const MAX_ITEM_LINK_RELATION_CHARS: usize = myctx_core::validated::MAX_LINK_RELATION_CHARS;
+pub const MAX_DOCUMENT_LINK_RELATION_CHARS: usize = myctx_core::validated::MAX_LINK_RELATION_CHARS;
 #[cfg(test)]
-pub const MAX_ITEM_LINK_NOTE_CHARS: usize = myctx_core::validated::MAX_SHORT_DESCRIPTION_CHARS;
-pub const MAX_RELATED_ITEMS: usize = 12;
+pub const MAX_DOCUMENT_LINK_NOTE_CHARS: usize = myctx_core::validated::MAX_SHORT_DESCRIPTION_CHARS;
+pub const MAX_RELATED_DOCUMENTS: usize = 12;
 pub const MAX_PREDECESSOR_LIMIT: i64 = 5;
 pub const MAX_REFERENCE_LIMIT: i64 = 5;
 pub const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
@@ -67,7 +67,7 @@ pub struct OverviewQuery {
 }
 
 #[derive(Debug, Deserialize, Default)]
-pub struct ItemsQuery {
+pub struct DocumentsQuery {
     #[serde(default)]
     pub q: Option<String>,
     #[serde(default)]
@@ -93,7 +93,7 @@ pub struct ItemsQuery {
 }
 
 #[derive(Debug, Deserialize, Default)]
-pub struct ItemDetailQuery {
+pub struct DocumentDetailQuery {
     pub focus_file: Option<Uuid>,
     #[serde(default)]
     pub body_offset: Option<String>,
@@ -126,7 +126,7 @@ pub struct VersionDetailQuery {
 pub struct ContentOverviewResponse {
     pub allowed_spaces: Vec<String>,
     pub can_access_vault: bool,
-    pub total_items: i64,
+    pub total_documents: i64,
     pub email_count: i64,
     pub archived_count: i64,
     pub expiring_soon_count: i64,
@@ -142,20 +142,20 @@ pub struct CircleSummary {
     pub auto_co_own: bool,
     pub description: String,
     pub member_count: i64,
-    pub item_count: i64,
+    pub document_count: i64,
 }
 
 #[derive(Debug, Serialize)]
 pub struct SpaceSummary {
     pub space: String,
-    pub item_count: i64,
+    pub document_count: i64,
     pub latest_updated_at: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct TagSummary {
     pub tag: String,
-    pub item_count: i64,
+    pub document_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -165,17 +165,17 @@ pub struct SnippetSegment {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ContentItemsResponse {
+pub struct ContentDocumentsResponse {
     pub mode: &'static str,
     pub sort: String,
-    pub items: Vec<ContentItemSummary>,
+    pub documents: Vec<ContentDocumentSummary>,
     pub related_tags: Vec<TagSummary>,
     pub has_more: bool,
     pub next_offset: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ContentItemSummary {
+pub struct ContentDocumentSummary {
     pub id: Uuid,
     pub space: String,
     pub title: String,
@@ -199,7 +199,7 @@ pub struct ContentItemSummary {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ContentItemDetailResponse {
+pub struct ContentDocumentDetailResponse {
     pub id: Uuid,
     pub space: String,
     pub title: String,
@@ -222,21 +222,21 @@ pub struct ContentItemDetailResponse {
     pub can_reveal_secret: bool,
     pub can_manage_secret: bool,
     pub my_access: &'static str,
-    pub members: Vec<ItemMemberAccess>,
-    pub circles: Vec<ItemCircleAccess>,
+    pub members: Vec<DocumentMemberAccess>,
+    pub circles: Vec<DocumentCircleAccess>,
     pub files: Vec<ContentFileView>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ContentItemMutationRequest {
+pub struct ContentDocumentMutationRequest {
     pub expected_version: i32,
     #[serde(default)]
     pub reason: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ContentItemMutationResponse {
+pub struct ContentDocumentMutationResponse {
     pub id: Uuid,
     pub version: i32,
     pub archived_at: Option<String>,
@@ -260,7 +260,7 @@ pub struct ContentBulkArchiveResponse {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CreateItemLinkRequest {
+pub struct CreateDocumentLinkRequest {
     pub to_id: Uuid,
     pub relation: String,
     #[serde(default)]
@@ -270,7 +270,7 @@ pub struct CreateItemLinkRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ContentItemLinkMutationResponse {
+pub struct ContentDocumentLinkMutationResponse {
     pub from_id: Uuid,
     pub to_id: Uuid,
     pub relation: String,
@@ -281,7 +281,7 @@ pub struct ContentItemLinkMutationResponse {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DeleteItemLinkRequest {
+pub struct DeleteDocumentLinkRequest {
     pub to_id: Uuid,
     pub relation: String,
     #[serde(default)]
@@ -291,7 +291,7 @@ pub struct DeleteItemLinkRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub struct DeleteItemLinkResponse {
+pub struct DeleteDocumentLinkResponse {
     pub deleted: bool,
 }
 
@@ -306,7 +306,7 @@ pub struct SecretRevealRequest {
 
 #[derive(Serialize)]
 pub struct SecretRevealResponse {
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub space: String,
     pub version: i32,
     pub latest_version: i32,
@@ -319,7 +319,7 @@ pub struct SecretRevealResponse {
 impl fmt::Debug for SecretRevealResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SecretRevealResponse")
-            .field("item_id", &self.item_id)
+            .field("document_id", &self.document_id)
             .field("space", &self.space)
             .field("version", &self.version)
             .field("latest_version", &self.latest_version)
@@ -340,7 +340,7 @@ pub struct SecretVersionSummary {
 
 #[derive(Debug, Serialize)]
 pub struct SecretVersionsResponse {
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub latest_version: Option<i32>,
     pub versions: Vec<SecretVersionSummary>,
 }
@@ -367,7 +367,7 @@ impl fmt::Debug for PutSecretRequest {
 
 #[derive(Debug, Serialize)]
 pub struct PutSecretResponse {
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub version: i32,
     pub updated_by: String,
     pub updated_at: String,
@@ -403,7 +403,7 @@ pub struct FileListEntry {
     pub excerpt: Option<String>,
     #[serde(flatten)]
     pub file: ContentFileView,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub title: String,
     pub space: String,
 }
@@ -425,8 +425,8 @@ pub struct ContentFileTextResponse {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ContentItemVersionsResponse {
-    pub item_id: Uuid,
+pub struct ContentDocumentVersionsResponse {
+    pub document_id: Uuid,
     pub current_version: i32,
     pub hidden_earlier_versions: bool,
     pub versions: Vec<ContentVersionSummary>,
@@ -451,7 +451,7 @@ pub struct ContentVersionSummary {
 
 #[derive(Debug, Serialize)]
 pub struct ContentVersionDetailResponse {
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub version: i32,
     pub changed_at: String,
     pub changed_by: String,
@@ -472,25 +472,25 @@ pub struct ContentVersionDetailResponse {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ContentItemRelationsResponse {
-    pub item_id: Uuid,
-    pub access: ItemAccessSummary,
-    pub links: Vec<ContentItemLinkView>,
-    pub related: Vec<RelatedItemView>,
+pub struct ContentDocumentRelationsResponse {
+    pub document_id: Uuid,
+    pub access: DocumentAccessSummary,
+    pub links: Vec<ContentDocumentLinkView>,
+    pub related: Vec<RelatedDocumentView>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ContentItemLinkView {
+pub struct ContentDocumentLinkView {
     pub direction: &'static str,
     pub relation: String,
     pub note: String,
     pub created_by: String,
     pub created_at: String,
-    pub item: ContentItemLinkTarget,
+    pub document: ContentDocumentLinkTarget,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ContentItemLinkTarget {
+pub struct ContentDocumentLinkTarget {
     pub id: Uuid,
     pub space: String,
     pub title: String,
@@ -501,27 +501,27 @@ pub struct ContentItemLinkTarget {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ItemAccessSummary {
-    pub members: Vec<ItemMemberAccess>,
-    pub circles: Vec<ItemCircleAccess>,
+pub struct DocumentAccessSummary {
+    pub members: Vec<DocumentMemberAccess>,
+    pub circles: Vec<DocumentCircleAccess>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ItemMemberAccess {
+pub struct DocumentMemberAccess {
     pub member: String,
     pub role: String,
     pub from_version: i32,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ItemCircleAccess {
+pub struct DocumentCircleAccess {
     pub circle: String,
     pub access: String,
     pub from_version: i32,
 }
 
 #[derive(Debug, Serialize)]
-pub struct RelatedItemView {
+pub struct RelatedDocumentView {
     pub id: Uuid,
     pub space: String,
     pub title: String,
@@ -565,7 +565,7 @@ pub enum ContentFileDisposition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedItemsParams {
+pub struct ParsedDocumentsParams {
     pub query: Option<String>,
     pub space: Option<String>,
     pub tags: Vec<String>,

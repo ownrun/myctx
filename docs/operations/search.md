@@ -17,7 +17,7 @@ myctx search-languages
 myctx search-languages --set english,german
 ```
 
-`--set` reindexes every record in one transaction.
+`--set` reindexes every document in one transaction.
 
 If `SELECT context.search_norm('滤芯');` returns empty, the database locale (e.g. plain `C`) strips non-ASCII letters; restore into a Unicode-aware database.
 
@@ -25,7 +25,7 @@ If `SELECT context.search_norm('滤芯');` returns empty, the database locale (e
 
 ## 2. Add multilingual search terms
 
-Agents pass `search_aliases` to `save_item` ([workflow](../using.md#find-a-source), [research](../research/search-quality.md)). Aliases are unstemmed, so any language works.
+Agents pass `search_aliases` to `save_document` ([workflow](../using.md#find-a-source), [research](../research/search-quality.md)). Aliases are unstemmed, so any language works.
 
 - Never include vault secrets or private chat context; every reader can search aliases.
 - A list replaces aliases; `[]` clears. Omitting keeps them on metadata-only edits and drops them on title or body changes.
@@ -111,17 +111,17 @@ myctx embeddings upgrade --user alice
 myctx embeddings upgrade --circle family
 ```
 
-Indexing circle passages needs an enrolled writer of both circle and record; readers need live access. Direct grants on personal records never expose another user's vectors.
+Indexing circle passages needs an enrolled writer of both circle and document; readers need live access. Direct grants on personal documents never expose another user's vectors.
 
 Disabling keeps stored vectors. Purge with `psql -v space=<personal-space-or-circle-name>`:
 
 ```sql
 DELETE FROM context.target_embeddings e
-USING context.items i
-WHERE e.item_id = i.id AND i.space = :'space';
-DELETE FROM context.item_embeddings e
-USING context.items i
-WHERE e.item_id = i.id AND i.space = :'space';
+USING context.documents i
+WHERE e.document_id = i.id AND i.space = :'space';
+DELETE FROM context.document_embeddings e
+USING context.documents i
+WHERE e.document_id = i.id AND i.space = :'space';
 ```
 
 <a name="check-indexing"></a>
@@ -135,14 +135,14 @@ Workers combine rapid changes into one wake-up and scan PostgreSQL for outstandi
 Vector counts per model:
 
 ```sql
-SELECT model, count(DISTINCT item_id) AS records, count(*) AS passages
+SELECT model, count(DISTINCT document_id) AS documents, count(*) AS passages
 FROM (
-  SELECT model, item_id FROM context.item_embeddings
+  SELECT model, document_id FROM context.document_embeddings
   UNION ALL
-  SELECT model, item_id FROM context.target_embeddings
+  SELECT model, document_id FROM context.target_embeddings
 ) indexed
 GROUP BY model
 ORDER BY model;
 ```
 
-If a model is missing, check `SELECT to_regtype('public.vector');`, provider variables, enrollments, writer permissions, and worker logs (`doctor` does not call the encoder). Test `fallback` with a paraphrase sharing no words or aliases with a record.
+If a model is missing, check `SELECT to_regtype('public.vector');`, provider variables, enrollments, writer permissions, and worker logs (`doctor` does not call the encoder). Test `fallback` with a paraphrase sharing no words or aliases with a document.

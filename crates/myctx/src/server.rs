@@ -918,7 +918,7 @@ blob_dir = "{}"
             "/api/auth/identities",
             "/api/auth/activity",
             "/api/content/overview",
-            "/api/content/items",
+            "/api/content/documents",
         ] {
             let resp = app
                 .clone()

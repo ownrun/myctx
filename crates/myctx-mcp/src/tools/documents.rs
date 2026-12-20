@@ -8,14 +8,16 @@ use myctx_core::validated::AuthScope;
 use myctx_files::resolve_file_size;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
-use myctx_store::circles::{self as circles_domain, MoveItemSpaceParams, load_members_by_circle};
-use myctx_store::items::{
-    self as items_domain, ExpiringItemsQuery, ExpiringSearchFilter, GetItemParams, ItemLookup,
-    ItemSortOrder, SearchItemsQuery,
+use myctx_store::circles::{
+    self as circles_domain, MoveDocumentSpaceParams, load_members_by_circle,
+};
+use myctx_store::documents::{
+    self as documents_domain, DocumentLookup, DocumentSortOrder, ExpiringDocumentsQuery,
+    ExpiringSearchFilter, GetDocumentParams, SearchDocumentsQuery,
 };
 use myctx_store::{
     MemberOrder, access_level_str, classify_file_storage, load_my_circles, load_whoami,
-    lock_active_item_for_share, require_vault_usage,
+    lock_active_document_for_share, require_vault_usage,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -24,21 +26,22 @@ use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use super::{
-    ToolDeps, json_success, map_item_circles_mcp, map_item_members_mcp, reject_if, require_field,
-    require_scopes, ro_ctx, rw_ctx,
+    ToolDeps, json_success, map_document_circles_mcp, map_document_members_mcp, reject_if,
+    require_field, require_scopes, ro_ctx, rw_ctx,
 };
 use crate::schema::{
-    ArchiveItemInput, ArchiveItemOutput, BulkArchiveOutput, CatalogEntry, CircleLinkAccess,
-    CircleMemberSummary, CircleSummary, ClearableField, DEFAULT_GET_BODY_CHARS,
-    ExpiringItemSummary, GetItemInput, GetItemOutput, ItemLinkEntry, ItemLinks, MAX_BODY_CHARS,
+    ArchiveDocumentInput, ArchiveDocumentOutput, BulkArchiveOutput, CatalogEntry, CircleLinkAccess,
+    CircleMemberSummary, CircleSummary, ClearableField, DEFAULT_GET_BODY_CHARS, DocumentLinkEntry,
+    DocumentLinks, ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_BODY_CHARS,
     MAX_BULK_ARCHIVE_IDS, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS,
     MAX_QUERY_CHARS, MAX_SEARCH_TAGS_COUNT, MAX_TAGS_COUNT, MAX_TITLE_CHARS, MIN_GET_BODY_CHARS,
-    ManageItemAction, ManageItemInput, MoveItemSpaceInput, MoveItemSpaceOutput, OrientInput,
-    OrientOutput, OrientSourceSummary, RecentItemSummary, RestoreItemInput, RestoreItemOutput,
-    SaveItemCircleLink, SaveItemInput, SaveItemOutput, SearchHit, SearchItemsInput,
-    SearchItemsOutput, normalize_member_role, normalize_opt_space, normalize_search_aliases,
-    normalize_space, normalize_tags, parse_opt_timestamp, parse_opt_uuid, parse_uuid,
-    validate_body_offset, validate_external_key, validate_reason,
+    ManageDocumentAction, ManageDocumentInput, MoveDocumentSpaceInput, MoveDocumentSpaceOutput,
+    OrientInput, OrientOutput, OrientSourceSummary, RecentDocumentSummary, RestoreDocumentInput,
+    RestoreDocumentOutput, SaveDocumentCircleLink, SaveDocumentInput, SaveDocumentOutput,
+    SearchDocumentsInput, SearchDocumentsOutput, SearchHit, normalize_member_role,
+    normalize_opt_space, normalize_search_aliases, normalize_space, normalize_tags,
+    parse_opt_timestamp, parse_opt_uuid, parse_uuid, validate_body_offset, validate_external_key,
+    validate_reason,
 };
 
 // ============================================================================
@@ -103,7 +106,7 @@ pub async fn orient(
                             my_role: r.role,
                             auto_co_own: r.auto_co_own,
                             member_count: r.member_count,
-                            item_count: r.item_count,
+                            document_count: r.document_count,
                             members,
                             archived_at: None,
                         }
@@ -111,10 +114,10 @@ pub async fn orient(
                     .collect();
 
                 let cat_rows = sqlx::query(
-                    "SELECT space, tag, item_count, latest_update, next_expiry
+                    "SELECT space, tag, document_count, latest_update, next_expiry
                      FROM context.catalog
                      WHERE ($1::text IS NULL OR space = $1)
-                     ORDER BY space, item_count DESC, tag
+                     ORDER BY space, document_count DESC, tag
                      LIMIT $2",
                 )
                 .bind(space.as_deref())
@@ -130,22 +133,22 @@ pub async fn orient(
                     .map(|r| CatalogEntry {
                         space: r.get("space"),
                         tag: r.get("tag"),
-                        item_count: r.get("item_count"),
+                        document_count: r.get("document_count"),
                         latest_update: r.get("latest_update"),
                         next_expiry: r.get("next_expiry"),
                     })
                     .collect();
 
-                let recent_items = if recent_limit > 0 {
+                let recent_documents = if recent_limit > 0 {
                     sqlx::query(
                         "SELECT id, space, title, tags, external_key, ends_on, version, updated_at
-                         FROM context.active_items
+                         FROM context.active_documents
                          WHERE (
                            $1::text IS NULL
                            OR space = $1
                            OR EXISTS (
-                             SELECT 1 FROM context.item_circles ic
-                             WHERE ic.item_id = context.active_items.id AND ic.circle = $1
+                             SELECT 1 FROM context.document_circles ic
+                             WHERE ic.document_id = context.active_documents.id AND ic.circle = $1
                            )
                          )
                          ORDER BY updated_at DESC
@@ -157,7 +160,7 @@ pub async fn orient(
                     .await
                     .map_err(AppError::from_sqlx)?
                     .into_iter()
-                    .map(|r| RecentItemSummary {
+                    .map(|r| RecentDocumentSummary {
                         id: r.get("id"),
                         space: r.get("space"),
                         title: r.get("title"),
@@ -180,8 +183,8 @@ pub async fn orient(
                          $2::text IS NULL
                          OR space = $2
                          OR EXISTS (
-                           SELECT 1 FROM context.item_circles ic
-                           WHERE ic.item_id = context.expiring_soon.id AND ic.circle = $2
+                           SELECT 1 FROM context.document_circles ic
+                           WHERE ic.document_id = context.expiring_soon.id AND ic.circle = $2
                          )
                        )
                      ORDER BY ends_on ASC
@@ -194,10 +197,10 @@ pub async fn orient(
                 .map_err(AppError::from_sqlx)?;
 
                 let expiring_has_more = exp_rows.len() > 10;
-                let expiring_soon: Vec<ExpiringItemSummary> = exp_rows
+                let expiring_soon: Vec<ExpiringDocumentSummary> = exp_rows
                     .into_iter()
                     .take(10)
-                    .map(|r| ExpiringItemSummary {
+                    .map(|r| ExpiringDocumentSummary {
                         id: r.get("id"),
                         space: r.get("space"),
                         title: r.get("title"),
@@ -218,7 +221,7 @@ pub async fn orient(
                     can_write_vault,
                     catalog,
                     catalog_truncated,
-                    recent_items,
+                    recent_documents,
                     expiring_soon,
                     expiring_has_more,
                     sources: None,
@@ -265,13 +268,13 @@ pub async fn orient(
 }
 
 // ============================================================================
-// 2. search_items
+// 2. search_documents
 // ============================================================================
 
-pub async fn search_items(
+pub async fn search_documents(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: SearchItemsInput,
+    input: SearchDocumentsInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let query = input
@@ -326,9 +329,9 @@ pub async fn search_items(
         deps.pools
             .with_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
-                    items_domain::query_expiring_items(
+                    documents_domain::query_expiring_documents(
                         tx,
-                        &ExpiringItemsQuery {
+                        &ExpiringDocumentsQuery {
                             days,
                             include_overdue,
                             include_snippet: false,
@@ -336,7 +339,7 @@ pub async fn search_items(
                             tags: tags.as_deref(),
                             origin: None,
                             source_prefix: None,
-                            sort: ItemSortOrder::Expiring,
+                            sort: DocumentSortOrder::Expiring,
                             limit: i64::from(limit) + 1,
                             offset: 0,
                         },
@@ -346,17 +349,17 @@ pub async fn search_items(
             })
             .await?
     } else {
-        items_domain::query_search_items(
+        documents_domain::query_search_documents(
             &deps.pools,
             &ctx,
             &deps.config,
-            SearchItemsQuery {
+            SearchDocumentsQuery {
                 query,
                 space,
                 tags,
                 include_archived,
                 sql_limit: if expiring_within_days.is_some() {
-                    (((limit + 1) * 3) as i32).min(items_domain::SEARCH_CANDIDATES)
+                    (((limit + 1) * 3) as i32).min(documents_domain::SEARCH_CANDIDATES)
                 } else {
                     (limit + 1) as i32
                 },
@@ -366,13 +369,13 @@ pub async fn search_items(
                 }),
                 origin: None,
                 source_prefix: None,
-                sort: ItemSortOrder::Relevance,
+                sort: DocumentSortOrder::Relevance,
             },
         )
         .await?
     };
     let has_more = rows.len() > limit as usize;
-    let items: Vec<SearchHit> = rows
+    let documents: Vec<SearchHit> = rows
         .into_iter()
         .take(limit as usize)
         .map(|r| {
@@ -401,22 +404,22 @@ pub async fn search_items(
             }
         })
         .collect();
-    let output = SearchItemsOutput {
-        returned: items.len(),
-        items,
+    let output = SearchDocumentsOutput {
+        returned: documents.len(),
+        documents,
         has_more,
     };
     json_success(&output)
 }
 
 // ============================================================================
-// 3. get_item
+// 3. get_document
 // ============================================================================
 
-pub async fn get_item(
+pub async fn get_document(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: GetItemInput,
+    input: GetDocumentInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let parsed_id = parse_opt_uuid(input.id.as_deref(), "id")?;
@@ -425,7 +428,7 @@ pub async fn get_item(
         input.space.as_deref(),
         input.external_key.as_deref(),
     ) {
-        (Some(id), None, None) => ItemLookup::ById {
+        (Some(id), None, None) => DocumentLookup::ById {
             id,
             include_archived: input.include_archived.unwrap_or(false),
         },
@@ -436,7 +439,7 @@ pub async fn get_item(
                     "`include_archived` is only supported when looking up by `id`.",
                 ));
             }
-            ItemLookup::ByExternalKey {
+            DocumentLookup::ByExternalKey {
                 space: normalize_space(sp)?,
                 external_key: validate_external_key(ext)?,
             }
@@ -472,10 +475,10 @@ pub async fn get_item(
 
     let ctx = ro_ctx(deps, auth);
 
-    let rec = items_domain::get_item_detail(
+    let rec = documents_domain::get_document_detail(
         &deps.pools,
         &ctx,
-        GetItemParams {
+        GetDocumentParams {
             lookup,
             body_offset: body_offset_i32,
             max_body_chars: max_body_chars as i32,
@@ -504,7 +507,7 @@ pub async fn get_item(
         .await;
         files.push(FileLinkInfo {
             id: rf.id,
-            item_id: rf.item_id,
+            document_id: rf.document_id,
             filename: rf.filename,
             description: rf.description,
             mime_type: rf.mime_type,
@@ -522,8 +525,8 @@ pub async fn get_item(
     let body_truncated = (end_pos as i64) < i64::from(rec.body_total_chars);
     let next_body_offset = body_truncated.then_some(end_pos);
 
-    let map_link = |l: myctx_store::items::ItemLinkDetailRow| ItemLinkEntry {
-        item_id: l.item_id,
+    let map_link = |l: myctx_store::documents::DocumentLinkDetailRow| DocumentLinkEntry {
+        document_id: l.document_id,
         title: l.title,
         space: l.space,
         external_key: l.external_key,
@@ -531,16 +534,16 @@ pub async fn get_item(
         relation: l.relation,
         note: l.note,
     };
-    let outgoing: Vec<ItemLinkEntry> = rec.outgoing_links.into_iter().map(map_link).collect();
-    let incoming: Vec<ItemLinkEntry> = rec.incoming_links.into_iter().map(map_link).collect();
+    let outgoing: Vec<DocumentLinkEntry> = rec.outgoing_links.into_iter().map(map_link).collect();
+    let incoming: Vec<DocumentLinkEntry> = rec.incoming_links.into_iter().map(map_link).collect();
     let links = if outgoing.is_empty() && incoming.is_empty() {
         None
     } else {
-        Some(ItemLinks { outgoing, incoming })
+        Some(DocumentLinks { outgoing, incoming })
     };
 
     let my_access = access_level_str(rec.my_access_level).to_string();
-    let item = GetItemOutput {
+    let document = GetDocumentOutput {
         id: rec.id,
         space: rec.space,
         my_access,
@@ -576,16 +579,16 @@ pub async fn get_item(
                 .as_array()
                 .is_some_and(|files| !files.is_empty()))
         .then_some(rec.secret_files),
-        members: map_item_members_mcp(rec.members),
-        circles: map_item_circles_mcp(rec.circles),
+        members: map_document_members_mcp(rec.members),
+        circles: map_document_circles_mcp(rec.circles),
         links,
     };
 
-    json_success(&item)
+    json_success(&document)
 }
 
 // ============================================================================
-// 4. save_item
+// 4. save_document
 // ============================================================================
 
 struct ValidatedSaveFields {
@@ -607,7 +610,7 @@ async fn save_search_aliases(
         return Ok(false);
     };
     let result = sqlx::query(
-        "UPDATE context.items SET search_aliases = $2
+        "UPDATE context.documents SET search_aliases = $2
          WHERE id = $1 AND search_aliases IS DISTINCT FROM $2",
     )
     .bind(id)
@@ -618,10 +621,10 @@ async fn save_search_aliases(
     Ok(result.rows_affected() > 0)
 }
 
-pub async fn save_item(
+pub async fn save_document(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: SaveItemInput,
+    input: SaveDocumentInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let reason = validate_reason(&input.reason)?;
@@ -665,15 +668,15 @@ pub async fn save_item(
     let ctx = rw_ctx(deps, auth, reason);
 
     if let Some(id) = parse_opt_uuid(input.id.as_deref(), "id")? {
-        return update_existing_item(deps, &ctx, id, input, fields).await;
+        return update_existing_document(deps, &ctx, id, input, fields).await;
     }
 
-    create_or_upsert_item(deps, auth, &ctx, input, fields).await
+    create_or_upsert_document(deps, auth, &ctx, input, fields).await
 }
 
 // Match the embedding invalidation triggers using the rows actually written,
 // including the conflict branch of an external-key upsert.
-macro_rules! returning_saved_item {
+macro_rules! returning_saved_document {
     ($statement:literal) => {
         concat!(
             $statement,
@@ -687,7 +690,7 @@ macro_rules! returning_saved_item {
     };
 }
 
-fn saved_item(
+fn saved_document(
     deps: &ToolDeps,
     (row, aliases_changed): (PgRow, bool),
 ) -> Result<CallToolResult, AppError> {
@@ -700,7 +703,7 @@ fn saved_item(
         }
     }
     let changed = row.get::<bool, _>("modified") || aliases_changed;
-    json_success(&SaveItemOutput {
+    json_success(&SaveDocumentOutput {
         id: row.get("id"),
         space: row.get("space"),
         title: row.get("title"),
@@ -723,29 +726,29 @@ fn saved_item(
     })
 }
 
-async fn update_existing_item(
+async fn update_existing_document(
     deps: &ToolDeps,
     ctx: &TxContext,
     id: Uuid,
-    input: SaveItemInput,
+    input: SaveDocumentInput,
     fields: ValidatedSaveFields,
 ) -> Result<CallToolResult, AppError> {
     if input.space.is_some() {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
-            "`space` cannot be changed via `save_item`; call `manage_item` with `action: \"move_space\"` instead.",
+            "`space` cannot be changed via `save_document`; call `manage_document` with `action: \"move_space\"` instead.",
         ));
     }
     if input.circles.is_some() || input.co_owners.is_some() {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
-            "`circles` and `co_owners` are only valid when creating a new item; use `manage_item_access` to modify sharing on an existing item.",
+            "`circles` and `co_owners` are only valid when creating a new document; use `manage_document_access` to modify sharing on an existing document.",
         ));
     }
     let expected_version = input.expected_version.ok_or_else(|| {
         AppError::tool(
             McpErrorCode::InvalidInput,
-            "`expected_version` is required when updating an existing item (call `get_item` first).",
+            "`expected_version` is required when updating an existing document (call `get_document` first).",
         )
     })?;
     if expected_version < 1 {
@@ -799,8 +802,8 @@ async fn update_existing_item(
         .pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let updated = sqlx::query(returning_saved_item!(
-                    "UPDATE context.items
+                let updated = sqlx::query(returning_saved_document!(
+                    "UPDATE context.documents
                      SET
                        title        = COALESCE($3::text, title),
                        body         = COALESCE($4::text, body),
@@ -835,8 +838,8 @@ async fn update_existing_item(
                 // Diagnostic lookup inside the same transaction
                 let diag = sqlx::query(
                     "SELECT version, archived_at, updated_at, updated_by,
-                            context.my_item_access(id) AS my_access
-                     FROM context.items
+                            context.my_document_access(id) AS my_access
+                     FROM context.documents
                      WHERE id = $1::uuid",
                 )
                 .bind(id)
@@ -845,20 +848,20 @@ async fn update_existing_item(
                 .map_err(AppError::from_sqlx)?;
 
                 match diag {
-                    None => Err(AppError::tool(McpErrorCode::NotFound, "Item not found.")),
+                    None => Err(AppError::tool(McpErrorCode::NotFound, "Document not found.")),
                     Some(r) => {
                         let my_access: i16 = r.get("my_access");
                         if my_access < 2 {
                             return Err(AppError::tool(
                                 McpErrorCode::WriteAccessDenied,
-                                "You only have read access to this item and cannot edit it.",
+                                "You only have read access to this document and cannot edit it.",
                             ));
                         }
                         let archived_at: Option<DateTime<Utc>> = r.get("archived_at");
                         if archived_at.is_some() {
                             return Err(AppError::tool(
-                                McpErrorCode::ItemArchived,
-                                "Item is archived and cannot be edited directly.",
+                                McpErrorCode::DocumentArchived,
+                                "Document is archived and cannot be edited directly.",
                             ));
                         }
                         let current_version: i32 = r.get("version");
@@ -867,7 +870,7 @@ async fn update_existing_item(
                         Err(AppError::tool_with_details(
                             McpErrorCode::VersionConflict,
                             format!(
-                                "Item was modified concurrently (expected v{expected_version}, current v{current_version}). Call `get_item` to reload before retrying."
+                                "Document was modified concurrently (expected v{expected_version}, current v{current_version}). Call `get_document` to reload before retrying."
                             ),
                             json!({
                                 "expected_version": expected_version,
@@ -882,11 +885,11 @@ async fn update_existing_item(
         })
         .await?;
 
-    saved_item(deps, out)
+    saved_document(deps, out)
 }
 
 fn parse_create_circles(
-    raw: Option<Vec<SaveItemCircleLink>>,
+    raw: Option<Vec<SaveDocumentCircleLink>>,
 ) -> Result<Vec<(String, CircleLinkAccess)>, AppError> {
     let Some(raw) = raw else {
         return Ok(Vec::new());
@@ -941,7 +944,7 @@ fn parse_create_co_owners(
 
 async fn apply_create_only_acls(
     tx: &mut sqlx::PgConnection,
-    item_id: Uuid,
+    document_id: Uuid,
     create_co_owners: &[String],
     create_circles: &[(String, CircleLinkAccess)],
 ) -> Result<(), AppError> {
@@ -958,11 +961,11 @@ async fn apply_create_only_acls(
             ));
         };
         sqlx::query(
-            "INSERT INTO context.item_members (item_id, user_id, role)
+            "INSERT INTO context.document_members (document_id, user_id, role)
              VALUES ($1::uuid, $2, 'owner')
-             ON CONFLICT (item_id, user_id) DO NOTHING",
+             ON CONFLICT (document_id, user_id) DO NOTHING",
         )
-        .bind(item_id)
+        .bind(document_id)
         .bind(co_owner_id)
         .execute(&mut *tx)
         .await
@@ -971,13 +974,13 @@ async fn apply_create_only_acls(
 
     for (circle_name, access) in create_circles {
         sqlx::query(
-            "INSERT INTO context.item_circles (item_id, circle, access)
+            "INSERT INTO context.document_circles (document_id, circle, access)
              VALUES ($1::uuid, $2, $3)
-             ON CONFLICT (item_id, circle) DO UPDATE
+             ON CONFLICT (document_id, circle) DO UPDATE
                SET access = EXCLUDED.access
-               WHERE context.item_circles.access IS DISTINCT FROM EXCLUDED.access",
+               WHERE context.document_circles.access IS DISTINCT FROM EXCLUDED.access",
         )
-        .bind(item_id)
+        .bind(document_id)
         .bind(circle_name)
         .bind(access.as_str())
         .execute(&mut *tx)
@@ -987,11 +990,11 @@ async fn apply_create_only_acls(
     Ok(())
 }
 
-async fn create_or_upsert_item(
+async fn create_or_upsert_document(
     deps: &ToolDeps,
     auth: &AuthUser,
     ctx: &TxContext,
-    input: SaveItemInput,
+    input: SaveDocumentInput,
     fields: ValidatedSaveFields,
 ) -> Result<CallToolResult, AppError> {
     if input.expected_version.is_some() {
@@ -1030,7 +1033,7 @@ async fn create_or_upsert_item(
     let Some(title) = input.title else {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
-            "`title` is required when creating a new item.",
+            "`title` is required when creating a new document.",
         ));
     };
     let body = input.body.unwrap_or_default();
@@ -1048,8 +1051,8 @@ async fn create_or_upsert_item(
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 // NULL external keys never conflict with the partial unique index.
-                let row = sqlx::query(returning_saved_item!(
-                    "INSERT INTO context.items (space, title, body, tags, starts_on, ends_on, external_key)
+                let row = sqlx::query(returning_saved_document!(
+                    "INSERT INTO context.documents (space, title, body, tags, starts_on, ends_on, external_key)
                      VALUES ($1, $2, $3, $4, $5, $6, $7)
                      ON CONFLICT (space, external_key)
                        WHERE external_key IS NOT NULL AND archived_at IS NULL
@@ -1071,32 +1074,32 @@ async fn create_or_upsert_item(
                 .await
                 .map_err(AppError::from_sqlx)?;
 
-                let item_id: Uuid = row.get("id");
-                let aliases_changed = save_search_aliases(tx, item_id, aliases.as_deref()).await?;
+                let document_id: Uuid = row.get("id");
+                let aliases_changed = save_search_aliases(tx, document_id, aliases.as_deref()).await?;
                 if row.get("created") {
-                    apply_create_only_acls(tx, item_id, &create_co_owners, &create_circles).await?;
+                    apply_create_only_acls(tx, document_id, &create_co_owners, &create_circles).await?;
                 }
                 Ok((row, aliases_changed))
             })
         })
         .await?;
 
-    saved_item(deps, out)
+    saved_document(deps, out)
 }
 
 // ============================================================================
-// 5. manage_item (unified archive / restore / move_space)
+// 5. manage_document (unified archive / restore / move_space)
 // ============================================================================
 
-pub async fn manage_item(
+pub async fn manage_document(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ManageItemInput,
+    input: ManageDocumentInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     if matches!(
         input.action,
-        ManageItemAction::Archive | ManageItemAction::Restore
+        ManageDocumentAction::Archive | ManageDocumentAction::Restore
     ) && input.file_id.is_some()
     {
         require_scopes(
@@ -1110,15 +1113,15 @@ pub async fn manage_item(
         )?;
     }
     match input.action {
-        ManageItemAction::Archive => {
+        ManageDocumentAction::Archive => {
             reject_if(
                 input.target_space.is_some() || input.confirm_share_secret.is_some(),
                 "`target_space` and `confirm_share_secret` are only valid for `action: \"move_space\"`.",
             )?;
-            archive_item(
+            archive_document(
                 deps,
                 auth,
-                ArchiveItemInput {
+                ArchiveDocumentInput {
                     id: input.id,
                     expected_version: input.expected_version,
                     file_id: input.file_id,
@@ -1128,17 +1131,17 @@ pub async fn manage_item(
             )
             .await
         }
-        ManageItemAction::Restore => {
+        ManageDocumentAction::Restore => {
             reject_if(
                 input.ids.is_some()
                     || input.target_space.is_some()
                     || input.confirm_share_secret.is_some(),
                 "`ids`, `target_space`, and `confirm_share_secret` are not valid for `action: \"restore\"`.",
             )?;
-            restore_item(
+            restore_document(
                 deps,
                 auth,
-                RestoreItemInput {
+                RestoreDocumentInput {
                     id: input.id,
                     expected_version: input.expected_version,
                     file_id: input.file_id,
@@ -1147,8 +1150,8 @@ pub async fn manage_item(
             )
             .await
         }
-        ManageItemAction::MoveSpace => {
-            // Mirrors trg_items_guard_sharing_space_move: a space change is a sharing change.
+        ManageDocumentAction::MoveSpace => {
+            // Mirrors trg_documents_guard_sharing_space_move: a space change is a sharing change.
             require_scopes(
                 auth,
                 &[
@@ -1170,10 +1173,10 @@ pub async fn manage_item(
                 input.target_space,
                 "`target_space` is required for `action: \"move_space\"`.",
             )?;
-            move_item_space(
+            move_document_space(
                 deps,
                 auth,
-                MoveItemSpaceInput {
+                MoveDocumentSpaceInput {
                     id,
                     expected_version,
                     target_space,
@@ -1186,10 +1189,10 @@ pub async fn manage_item(
     }
 }
 
-async fn move_item_space(
+async fn move_document_space(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: MoveItemSpaceInput,
+    input: MoveDocumentSpaceInput,
 ) -> Result<CallToolResult, AppError> {
     if input.expected_version < 1 {
         return Err(AppError::tool(
@@ -1200,15 +1203,15 @@ async fn move_item_space(
     let target_space = normalize_space(&input.target_space)?;
     let reason = validate_reason(&input.reason)?;
     let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
-    let item_id = parse_uuid(&input.id, "id")?;
+    let document_id = parse_uuid(&input.id, "id")?;
 
     let ctx = rw_ctx(deps, auth, reason);
 
-    let moved = circles_domain::move_item_space(
+    let moved = circles_domain::move_document_space(
         &deps.pools,
         &ctx,
-        MoveItemSpaceParams {
-            item_id,
+        MoveDocumentSpaceParams {
+            document_id,
             target_space,
             expected_version: Some(input.expected_version),
             confirm_share_secret,
@@ -1219,10 +1222,10 @@ async fn move_item_space(
         },
     )
     .await
-    .map_err(|e| e.into_app_error("Call `get_item` to reload before retrying."))?;
+    .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
 
-    json_success(&MoveItemSpaceOutput {
-        id: moved.item_id,
+    json_success(&MoveDocumentSpaceOutput {
+        id: moved.document_id,
         title: moved.title,
         from_space: moved.from_space,
         to_space: moved.to_space,
@@ -1235,16 +1238,16 @@ async fn move_item_space(
     })
 }
 
-async fn archive_item(
+async fn archive_document(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ArchiveItemInput,
+    input: ArchiveDocumentInput,
 ) -> Result<CallToolResult, AppError> {
     let reason = validate_reason(&input.reason)?;
 
     let ctx = rw_ctx(deps, auth, reason);
 
-    // Bulk item archive path (`ids` provided; mutually exclusive with `id`, `file_id`, `expected_version`)
+    // Bulk document archive path (`ids` provided; mutually exclusive with `id`, `file_id`, `expected_version`)
     if let Some(raw_ids) = input.ids {
         if input.id.is_some() || input.file_id.is_some() || input.expected_version.is_some() {
             return Err(AppError::tool(
@@ -1255,7 +1258,7 @@ async fn archive_item(
         if raw_ids.is_empty() || raw_ids.len() > MAX_BULK_ARCHIVE_IDS {
             return Err(AppError::tool(
                 McpErrorCode::InvalidInput,
-                format!("`ids` must contain between 1 and {MAX_BULK_ARCHIVE_IDS} item UUIDs."),
+                format!("`ids` must contain between 1 and {MAX_BULK_ARCHIVE_IDS} document UUIDs."),
             ));
         }
         let mut requested_ids = Vec::with_capacity(raw_ids.len());
@@ -1265,7 +1268,8 @@ async fn archive_item(
         requested_ids.sort();
         requested_ids.dedup();
 
-        let res = items_domain::bulk_archive_items(&deps.pools, &ctx, requested_ids, true).await?;
+        let res = documents_domain::bulk_archive_documents(&deps.pools, &ctx, requested_ids, true)
+            .await?;
         return json_success(&BulkArchiveOutput {
             outcome: "bulk_archived",
             archived_ids: res.archived_ids,
@@ -1282,7 +1286,7 @@ async fn archive_item(
                 "Omit `expected_version` when archiving a file via `file_id`.",
             ));
         }
-        let opt_item_id = parse_opt_uuid(input.id.as_deref(), "id")?;
+        let opt_document_id = parse_opt_uuid(input.id.as_deref(), "id")?;
 
         let out = deps
             .pools
@@ -1298,21 +1302,21 @@ async fn archive_item(
                         "UPDATE vault.files
                          SET archived_at = now()
                          WHERE id = $1::uuid
-                           AND ($2::uuid IS NULL OR item_id = $2::uuid)
+                           AND ($2::uuid IS NULL OR document_id = $2::uuid)
                            AND archived_at IS NULL
-                         RETURNING id, item_id, filename, archived_at",
+                         RETURNING id, document_id, filename, archived_at",
                     )
                     .bind(file_id)
-                    .bind(opt_item_id)
+                    .bind(opt_document_id)
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
 
                     if let Some(row) = updated {
-                        return Ok(ArchiveItemOutput {
+                        return Ok(ArchiveDocumentOutput {
                             target: "file",
                             id: row.get("id"),
-                            item_id: Some(row.get("item_id")),
+                            document_id: Some(row.get("document_id")),
                             space: None,
                             title: None,
                             filename: Some(row.get("filename")),
@@ -1324,14 +1328,14 @@ async fn archive_item(
                     }
 
                     let existing = sqlx::query(
-                        "SELECT id, item_id, filename, archived_at,
-                                context.my_item_access(item_id) AS my_access
+                        "SELECT id, document_id, filename, archived_at,
+                                context.my_document_access(document_id) AS my_access
                          FROM vault.files
                          WHERE id = $1::uuid
-                           AND ($2::uuid IS NULL OR item_id = $2::uuid)",
+                           AND ($2::uuid IS NULL OR document_id = $2::uuid)",
                     )
                     .bind(file_id)
-                    .bind(opt_item_id)
+                    .bind(opt_document_id)
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -1342,15 +1346,15 @@ async fn archive_item(
                             if my_access < 2 {
                                 return Err(AppError::tool(
                                     McpErrorCode::WriteAccessDenied,
-                                    "You only have read access to this item and cannot archive its files.",
+                                    "You only have read access to this document and cannot archive its files.",
                                 ));
                             }
                             let archived_at: Option<DateTime<Utc>> = row.get("archived_at");
                             if let Some(ts) = archived_at {
-                                Ok(ArchiveItemOutput {
+                                Ok(ArchiveDocumentOutput {
                                     target: "file",
                                     id: row.get("id"),
-                                    item_id: Some(row.get("item_id")),
+                                    document_id: Some(row.get("document_id")),
                                     space: None,
                                     title: None,
                                     filename: Some(row.get("filename")),
@@ -1372,17 +1376,17 @@ async fn archive_item(
         return json_success(&out);
     }
 
-    // Item archive path (`id` + `expected_version` required)
-    let item_id = parse_opt_uuid(input.id.as_deref(), "id")?.ok_or_else(|| {
+    // Document archive path (`id` + `expected_version` required)
+    let document_id = parse_opt_uuid(input.id.as_deref(), "id")?.ok_or_else(|| {
         AppError::tool(
             McpErrorCode::InvalidInput,
-            "Provide (`id` + `expected_version`), `ids` (1..=50 item UUIDs), or `file_id`.",
+            "Provide (`id` + `expected_version`), `ids` (1..=50 document UUIDs), or `file_id`.",
         )
     })?;
     let expected_version = input.expected_version.ok_or_else(|| {
         AppError::tool(
             McpErrorCode::InvalidInput,
-            "`expected_version` is required when archiving an item.",
+            "`expected_version` is required when archiving a document.",
         )
     })?;
     if expected_version < 1 {
@@ -1392,14 +1396,20 @@ async fn archive_item(
         ));
     }
 
-    let res = items_domain::set_item_archived(&deps.pools, &ctx, item_id, expected_version, true)
-        .await
-        .map_err(|e| e.into_app_error("Call `get_item` to reload before retrying."))?;
+    let res = documents_domain::set_document_archived(
+        &deps.pools,
+        &ctx,
+        document_id,
+        expected_version,
+        true,
+    )
+    .await
+    .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
     let archived_at = res.archived_at.unwrap_or_else(Utc::now);
-    json_success(&ArchiveItemOutput {
-        target: "item",
+    json_success(&ArchiveDocumentOutput {
+        target: "document",
         id: res.id,
-        item_id: None,
+        document_id: None,
         space: Some(res.space),
         title: Some(res.title),
         filename: None,
@@ -1410,21 +1420,21 @@ async fn archive_item(
     })
 }
 
-async fn restore_item(
+async fn restore_document(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: RestoreItemInput,
+    input: RestoreDocumentInput,
 ) -> Result<CallToolResult, AppError> {
     let reason = validate_reason(&input.reason)?;
-    let opt_item_id = parse_opt_uuid(input.id.as_deref(), "id")?;
+    let opt_document_id = parse_opt_uuid(input.id.as_deref(), "id")?;
     let opt_file_id = parse_opt_uuid(input.file_id.as_deref(), "file_id")?;
 
     let ctx = rw_ctx(deps, auth, reason);
 
-    match (opt_item_id, opt_file_id) {
+    match (opt_document_id, opt_file_id) {
         (Some(_), Some(_)) | (None, None) => Err(AppError::tool(
             McpErrorCode::InvalidInput,
-            "Provide either (`id` + `expected_version`) to restore an item, or `file_id` to restore a file (not both).",
+            "Provide either (`id` + `expected_version`) to restore a document, or `file_id` to restore a file (not both).",
         )),
         (None, Some(file_id)) => {
             if input.expected_version.is_some() {
@@ -1459,11 +1469,11 @@ async fn restore_item(
 
                         // Plain SELECT first so read-only callers get WriteAccessDenied instead of NotFound.
                         let existing = sqlx::query(
-                            "SELECT f.id, f.item_id, f.filename, f.archived_at,
-                                    (i.archived_at IS NOT NULL) AS item_archived,
-                                    context.my_item_access(f.item_id) AS my_access
+                            "SELECT f.id, f.document_id, f.filename, f.archived_at,
+                                    (i.archived_at IS NOT NULL) AS document_archived,
+                                    context.my_document_access(f.document_id) AS my_access
                              FROM vault.files f
-                             JOIN context.items i ON i.id = f.item_id
+                             JOIN context.documents i ON i.id = f.document_id
                              WHERE f.id = $1::uuid AND NOT f.superseded",
                         )
                         .bind(file_id)
@@ -1476,25 +1486,25 @@ async fn restore_item(
                         if my_access < 2 {
                             return Err(AppError::tool(
                                 McpErrorCode::WriteAccessDenied,
-                                "You only have read access to this item and cannot restore its files.",
+                                "You only have read access to this document and cannot restore its files.",
                             ));
                         }
-                        let item_archived: bool = existing.get("item_archived");
-                        if item_archived {
+                        let document_archived: bool = existing.get("document_archived");
+                        if document_archived {
                             return Err(AppError::tool(
-                                McpErrorCode::ItemArchived,
-                                "Cannot restore a file while its parent item is archived; restore the item first.",
+                                McpErrorCode::DocumentArchived,
+                                "Cannot restore a file while its parent document is archived; restore the document first.",
                             ));
                         }
 
-                        let item_id: Uuid = existing.get("item_id");
+                        let document_id: Uuid = existing.get("document_id");
                         let filename: String = existing.get("filename");
                         let file_archived_at: Option<DateTime<Utc>> = existing.get("archived_at");
                         if file_archived_at.is_none() {
-                            return Ok(RestoreItemOutput {
+                            return Ok(RestoreDocumentOutput {
                                 target: "file",
                                 id: file_id,
-                                item_id: Some(item_id),
+                                document_id: Some(document_id),
                                 space: None,
                                 title: None,
                                 filename: Some(filename),
@@ -1504,11 +1514,11 @@ async fn restore_item(
                             });
                         }
 
-                        // Lock parent item FOR SHARE (write access confirmed) to serialize against concurrent item archive.
-                        lock_active_item_for_share(
+                        // Lock parent document FOR SHARE (write access confirmed) to serialize against concurrent document archive.
+                        lock_active_document_for_share(
                             tx,
-                            item_id,
-                            "Cannot restore a file while its parent item is archived; restore the item first.",
+                            document_id,
+                            "Cannot restore a file while its parent document is archived; restore the document first.",
                         )
                         .await?;
 
@@ -1517,7 +1527,7 @@ async fn restore_item(
                              SET archived_at = NULL
                              WHERE id = $1::uuid
                                AND archived_at IS NOT NULL AND NOT superseded
-                             RETURNING id, item_id, filename",
+                             RETURNING id, document_id, filename",
                         )
                         .bind(file_id)
                         .fetch_optional(&mut **tx)
@@ -1525,10 +1535,10 @@ async fn restore_item(
                         .map_err(AppError::from_sqlx)?;
 
                         match updated {
-                            Some(row) => Ok(RestoreItemOutput {
+                            Some(row) => Ok(RestoreDocumentOutput {
                                 target: "file",
                                 id: row.get("id"),
-                                item_id: Some(row.get("item_id")),
+                                document_id: Some(row.get("document_id")),
                                 space: None,
                                 title: None,
                                 filename: Some(row.get("filename")),
@@ -1536,10 +1546,10 @@ async fn restore_item(
                                 archived: false,
                                 changed: true,
                             }),
-                            None => Ok(RestoreItemOutput {
+                            None => Ok(RestoreDocumentOutput {
                                 target: "file",
                                 id: file_id,
-                                item_id: Some(item_id),
+                                document_id: Some(document_id),
                                 space: None,
                                 title: None,
                                 filename: Some(filename),
@@ -1557,11 +1567,11 @@ async fn restore_item(
             }
             json_success(&out)
         }
-        (Some(item_id), None) => {
+        (Some(document_id), None) => {
             let expected_version = input.expected_version.ok_or_else(|| {
                 AppError::tool(
                     McpErrorCode::InvalidInput,
-                    "`expected_version` is required when restoring an item.",
+                    "`expected_version` is required when restoring a document.",
                 )
             })?;
             if expected_version < 1 {
@@ -1571,23 +1581,23 @@ async fn restore_item(
                 ));
             }
 
-            let res = items_domain::set_item_archived(
+            let res = documents_domain::set_document_archived(
                 &deps.pools,
                 &ctx,
-                item_id,
+                document_id,
                 expected_version,
                 false,
             )
             .await
             .map_err(|e| {
                 e.into_app_error(
-                    "Call `get_item(include_archived=true)` to reload before retrying.",
+                    "Call `get_document(include_archived=true)` to reload before retrying.",
                 )
             })?;
-            json_success(&RestoreItemOutput {
-                target: "item",
+            json_success(&RestoreDocumentOutput {
+                target: "document",
                 id: res.id,
-                item_id: None,
+                document_id: None,
                 space: Some(res.space),
                 title: Some(res.title),
                 filename: None,

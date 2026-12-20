@@ -457,7 +457,7 @@ pub struct SyncOutcomeView {
     pub source_name: String,
     pub owner_role: String,
     pub fetched_messages: u32,
-    pub imported_items: u32,
+    pub imported_documents: u32,
     pub attached_files: u32,
     pub skipped_filtered: u32,
     pub skipped_oversized: u32,
@@ -469,7 +469,7 @@ impl From<&SyncOutcome> for SyncOutcomeView {
             source_name: o.source_name.clone(),
             owner_role: o.owner_role.clone(),
             fetched_messages: o.fetched_messages,
-            imported_items: o.imported_items,
+            imported_documents: o.imported_documents,
             attached_files: o.attached_files,
             skipped_filtered: o.skipped_filtered,
             skipped_oversized: o.skipped_oversized,
@@ -1637,38 +1637,38 @@ pub fn parse_email_thread_import_payload(
     let mut seen_pair: std::collections::HashMap<(String, u32), u32> =
         std::collections::HashMap::with_capacity(payload.messages.len());
     let mut messages = Vec::with_capacity(payload.messages.len());
-    for item in &payload.messages {
-        let folder = validate_email_folder(&item.folder)?;
+    for message in &payload.messages {
+        let folder = validate_email_folder(&message.folder)?;
         let folder = if folder.eq_ignore_ascii_case("INBOX") {
             "INBOX".to_string()
         } else {
             folder
         };
-        if item.uid == 0 {
+        if message.uid == 0 {
             return Err(AppError::BadRequest(
                 "Each message `uid` must be >= 1.".to_string(),
             ));
         }
-        if item.uidvalidity == 0 {
+        if message.uidvalidity == 0 {
             return Err(AppError::BadRequest(
                 "Each message `uidvalidity` must be >= 1.".to_string(),
             ));
         }
-        let key = (folder.clone(), item.uid);
+        let key = (folder.clone(), message.uid);
         if let Some(&prev_uv) = seen_pair.get(&key) {
-            if prev_uv != item.uidvalidity {
+            if prev_uv != message.uidvalidity {
                 return Err(AppError::BadRequest(format!(
                     "Conflicting `uidvalidity` for folder {folder:?} UID {}.",
-                    item.uid
+                    message.uid
                 )));
             }
             continue;
         }
-        seen_pair.insert(key, item.uidvalidity);
+        seen_pair.insert(key, message.uidvalidity);
         messages.push(ImportThreadMessageRef {
             folder,
-            uid: item.uid,
-            uidvalidity: item.uidvalidity,
+            uid: message.uid,
+            uidvalidity: message.uidvalidity,
         });
     }
 

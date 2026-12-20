@@ -9,7 +9,7 @@ use myctx_core::validated::UserId;
 use uuid::Uuid;
 
 use super::cache::{
-    CachedFeedPayload, ExistingItemInfo, FeedCacheKey, FeedHeaderCache, RawFeedHit,
+    CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedHeaderCache, RawFeedHit,
     RawFeedHitPayload, RawImapMember,
 };
 use super::feed::{
@@ -316,12 +316,12 @@ fn compute_feed_pagination_advances_strictly_and_prevents_loops() -> Result<()> 
 
 #[test]
 fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() {
-    let item_id = Uuid::now_v7();
+    let document_id = Uuid::now_v7();
     let mut existing = HashMap::new();
     existing.insert(
         "k_imp".to_string(),
-        ExistingItemInfo {
-            id: item_id,
+        ExistingDocumentInfo {
+            id: document_id,
             space: "alice".to_string(),
             archived: false,
             covered_keys: HashSet::new(),
@@ -329,8 +329,8 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() {
     );
     existing.insert(
         "k_arch".to_string(),
-        ExistingItemInfo {
-            id: item_id,
+        ExistingDocumentInfo {
+            id: document_id,
             space: "family".to_string(),
             archived: true,
             covered_keys: HashSet::new(),
@@ -345,16 +345,16 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() {
     // Imported overrides Dismissed
     let (st, id, sp) = classify_email_status(Some("k_imp"), &existing, &dismissed);
     assert_eq!(st, EmailImportStatus::Imported);
-    assert_eq!(id, Some(item_id));
+    assert_eq!(id, Some(document_id));
     assert_eq!(sp.as_deref(), Some("alice"));
 
     // Archived overrides Dismissed
     let (st, id, sp) = classify_email_status(Some("k_arch"), &existing, &dismissed);
     assert_eq!(st, EmailImportStatus::Archived);
-    assert_eq!(id, Some(item_id));
+    assert_eq!(id, Some(document_id));
     assert_eq!(sp.as_deref(), Some("family"));
 
-    // Dismissed when not in context.items
+    // Dismissed when not in context.documents
     let (st, id, sp) = classify_email_status(Some("k_dis"), &existing, &dismissed);
     assert_eq!(st, EmailImportStatus::Dismissed);
     assert!(id.is_none());
@@ -499,7 +499,7 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
     let mut existing = HashMap::new();
     existing.insert(
         "noisy-30".to_string(),
-        ExistingItemInfo {
+        ExistingDocumentInfo {
             id: Uuid::now_v7(),
             space: "alice".to_string(),
             archived: false,
@@ -946,7 +946,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         &[],
     )?;
 
-    // 4. Paperless item with matching title -> NEVER grouped!
+    // 4. Paperless document with matching title -> NEVER grouped!
     let pl_hit = RawFeedHit {
         source_id: pl_id,
         source_name: "Paperless".to_string(),
@@ -1298,14 +1298,14 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         RawFeedHitPayload::ImapThread { thread_id, .. } => thread_id.clone(),
         _ => anyhow::bail!("expected grouped ImapThread"),
     };
-    let item_id = Uuid::now_v7();
+    let document_id = Uuid::now_v7();
 
     // 1. M1 individually imported, M2 is New -> thread bubbles back to New!
     let mut existing = HashMap::new();
     existing.insert(
         k1.clone(),
-        ExistingItemInfo {
-            id: item_id,
+        ExistingDocumentInfo {
+            id: document_id,
             space: "family".to_string(),
             archived: false,
             covered_keys: HashSet::new(),
@@ -1328,15 +1328,15 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
     dismissed.insert(k2.clone());
     let (_, _, res2) = annotate_feed_payload(vec![], grouped_two.clone(), &existing, &dismissed);
     assert_eq!(res2[0].import_status, EmailImportStatus::Imported);
-    assert_eq!(res2[0].existing_item_id, Some(item_id));
+    assert_eq!(res2[0].existing_document_id, Some(document_id));
 
     // 3. Thread imported as ONE doc (`thread:<src32>:<hash24>`) covering {k1, k2}:
     //    a) With [M1, M2] -> Imported!
     let mut thread_existing = HashMap::new();
     thread_existing.insert(
         thread_id.clone(),
-        ExistingItemInfo {
-            id: item_id,
+        ExistingDocumentInfo {
+            id: document_id,
             space: "family".to_string(),
             archived: false,
             covered_keys: [k1.clone(), k2.clone()].into_iter().collect(),
@@ -1349,7 +1349,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         &HashSet::new(),
     );
     assert_eq!(res3a[0].import_status, EmailImportStatus::Imported);
-    assert_eq!(res3a[0].existing_item_id, Some(item_id));
+    assert_eq!(res3a[0].existing_document_id, Some(document_id));
     assert!(
         res3a[0]
             .thread_messages
@@ -1385,8 +1385,8 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
     let mut archived_map = HashMap::new();
     archived_map.insert(
         k1,
-        ExistingItemInfo {
-            id: item_id,
+        ExistingDocumentInfo {
+            id: document_id,
             space: "family".to_string(),
             archived: true,
             covered_keys: HashSet::new(),
@@ -1394,7 +1394,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
     );
     let (_, _, res5) = annotate_feed_payload(vec![], grouped_two, &archived_map, &dismissed);
     assert_eq!(res5[0].import_status, EmailImportStatus::Archived);
-    assert_eq!(res5[0].existing_item_id, Some(item_id));
+    assert_eq!(res5[0].existing_document_id, Some(document_id));
     // Silence unused k3 warning
     assert!(k3.starts_with("email:"));
     Ok(())

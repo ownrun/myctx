@@ -303,7 +303,7 @@ impl DbPools {
                  JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                  WHERE (n.nspname, c.relname, t.tgname) IN
-                    (('context','items','track_document_quota'),('vault','files','track_file_quota'))
+                    (('context','documents','track_document_quota'),('vault','files','track_file_quota'))
                    AND t.tgenabled IN ('O','A')",
             )
             .fetch_one(&main)
@@ -401,7 +401,7 @@ impl DbPools {
     pub async fn reserve_embedding_bytes(
         &self,
         ctx: &TxContext,
-        item: Option<Uuid>,
+        document: Option<Uuid>,
         bytes: usize,
     ) -> Result<bool, AppError> {
         if !self.limit_embeddings {
@@ -416,7 +416,7 @@ impl DbPools {
                 Box::pin(async move {
                     sqlx::query("SELECT context.reserve_embedding_bytes($1, $2)")
                         .bind(bytes)
-                        .bind(item)
+                        .bind(document)
                         .execute(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -1506,7 +1506,7 @@ impl DbPools {
         }
 
         // Verify `myctx_user` table grants (OID overloads).
-        for tbl in ["items", "circles"] {
+        for tbl in ["documents", "circles"] {
             let rw = self
                 .role_has_table_priv_oid("myctx_user", "context", tbl, "SELECT, INSERT, UPDATE")
                 .await?;
@@ -1521,9 +1521,9 @@ impl DbPools {
         }
         for tbl in [
             "circle_members",
-            "item_members",
-            "item_circles",
-            "item_links",
+            "document_members",
+            "document_circles",
+            "document_links",
         ] {
             let rw = self
                 .role_has_table_priv_oid(
@@ -1728,7 +1728,7 @@ impl DbPools {
             let counts = sqlx::query(
                 "SELECT
                    (SELECT count(*)::bigint FROM context.user_directory) AS dir_cnt,
-                   (SELECT count(*)::bigint FROM context.items)          AS items_cnt,
+                   (SELECT count(*)::bigint FROM context.documents)          AS documents_cnt,
                    (SELECT count(*)::bigint FROM context.circles)        AS circles_cnt,
                    (SELECT count(*)::bigint FROM context.audit_log)      AS audit_cnt",
             )
@@ -1736,13 +1736,13 @@ impl DbPools {
             .await
             .context("boot self-check empty-GUC probe failed counting context.* rows")?;
             let dir_cnt: i64 = counts.get("dir_cnt");
-            let items_cnt: i64 = counts.get("items_cnt");
+            let documents_cnt: i64 = counts.get("documents_cnt");
             let circles_cnt: i64 = counts.get("circles_cnt");
             let audit_cnt: i64 = counts.get("audit_cnt");
-            if dir_cnt != 0 || items_cnt != 0 || circles_cnt != 0 || audit_cnt != 0 {
+            if dir_cnt != 0 || documents_cnt != 0 || circles_cnt != 0 || audit_cnt != 0 {
                 let _ = tx.rollback().await;
                 bail!(
-                    "boot self-check failed: empty-GUC SELECT as myctx_user leaked rows (user_directory={dir_cnt}, items={items_cnt}, circles={circles_cnt}, audit_log={audit_cnt})"
+                    "boot self-check failed: empty-GUC SELECT as myctx_user leaked rows (user_directory={dir_cnt}, documents={documents_cnt}, circles={circles_cnt}, audit_log={audit_cnt})"
                 );
             }
 
@@ -1765,7 +1765,7 @@ impl DbPools {
                    context.acting_user()    AS uname,
                    context.has_scope('context:read') AS has_read,
                    (SELECT count(*)::bigint FROM context.user_directory) AS dir_cnt,
-                   (SELECT count(*)::bigint FROM context.items)          AS items_cnt",
+                   (SELECT count(*)::bigint FROM context.documents)          AS documents_cnt",
             )
             .fetch_one(&mut *tx)
             .await
@@ -1774,16 +1774,16 @@ impl DbPools {
             let cleared_uname: Option<String> = cleared.get("uname");
             let cleared_has_read: bool = cleared.get("has_read");
             let cleared_dir: i64 = cleared.get("dir_cnt");
-            let cleared_items: i64 = cleared.get("items_cnt");
+            let cleared_documents: i64 = cleared.get("documents_cnt");
             if cleared_uid.is_some()
                 || cleared_uname.is_some()
                 || cleared_has_read
                 || cleared_dir != 0
-                || cleared_items != 0
+                || cleared_documents != 0
             {
                 let _ = tx.rollback().await;
                 bail!(
-                    "boot self-check failed: cleared GUC must fail closed (uid={cleared_uid:?}, uname={cleared_uname:?}, has_read={cleared_has_read}, user_directory={cleared_dir}, items={cleared_items})"
+                    "boot self-check failed: cleared GUC must fail closed (uid={cleared_uid:?}, uname={cleared_uname:?}, has_read={cleared_has_read}, user_directory={cleared_dir}, documents={cleared_documents})"
                 );
             }
 
@@ -1798,7 +1798,7 @@ impl DbPools {
                    context.acting_user_id() AS uid,
                    context.acting_user()    AS uname,
                    (SELECT count(*)::bigint FROM context.user_directory) AS dir_cnt,
-                   (SELECT count(*)::bigint FROM context.items)          AS items_cnt",
+                   (SELECT count(*)::bigint FROM context.documents)          AS documents_cnt",
             )
             .fetch_one(&mut *tx)
             .await
@@ -1806,22 +1806,22 @@ impl DbPools {
             let invalid_uid: Option<Uuid> = invalid.get("uid");
             let invalid_uname: Option<String> = invalid.get("uname");
             let invalid_dir: i64 = invalid.get("dir_cnt");
-            let invalid_items: i64 = invalid.get("items_cnt");
+            let invalid_documents: i64 = invalid.get("documents_cnt");
             let _ = tx.rollback().await;
             if invalid_uid.is_some()
                 || invalid_uname.is_some()
                 || invalid_dir != 0
-                || invalid_items != 0
+                || invalid_documents != 0
             {
                 bail!(
-                    "boot self-check failed: invalid myctx.user_id GUC must fail closed (uid={invalid_uid:?}, uname={invalid_uname:?}, user_directory={invalid_dir}, items={invalid_items})"
+                    "boot self-check failed: invalid myctx.user_id GUC must fail closed (uid={invalid_uid:?}, uname={invalid_uname:?}, user_directory={invalid_dir}, documents={invalid_documents})"
                 );
             }
         }
 
         // 3b. READ ONLY probe as `myctx_vault`:
         //     - empty/invalid `myctx.user_id` sees 0 rows across context.* and vault.*
-        //     - `myctx.scopes = 'vault:read'` cannot read `context.items` or `context.user_directory`.
+        //     - `myctx.scopes = 'vault:read'` cannot read `context.documents` or `context.user_directory`.
         for (bad_guc, scopes_val) in [("", ""), ("not-a-uuid", ""), ("", "vault:read")] {
             let mut tx = self
                 .main
@@ -1858,7 +1858,7 @@ impl DbPools {
             let counts = sqlx::query(
                 "SELECT
                    (SELECT count(*)::bigint FROM context.user_directory) AS dir_cnt,
-                   (SELECT count(*)::bigint FROM context.items)          AS items_cnt,
+                   (SELECT count(*)::bigint FROM context.documents)          AS documents_cnt,
                    (SELECT count(*)::bigint FROM vault.secrets)          AS secrets_cnt,
                    (SELECT count(*)::bigint FROM vault.files)            AS files_cnt,
                    (SELECT count(*)::bigint FROM vault.secret_versions)  AS secret_versions_cnt",
@@ -1867,25 +1867,30 @@ impl DbPools {
             .await
             .context("boot self-check empty-GUC probe failed counting vault.* rows")?;
             let dir_cnt: i64 = counts.get("dir_cnt");
-            let items_cnt: i64 = counts.get("items_cnt");
+            let documents_cnt: i64 = counts.get("documents_cnt");
             let secrets_cnt: i64 = counts.get("secrets_cnt");
             let files_cnt: i64 = counts.get("files_cnt");
             let sv_cnt: i64 = counts.get("secret_versions_cnt");
             let _ = tx.rollback().await;
-            if dir_cnt != 0 || items_cnt != 0 || secrets_cnt != 0 || files_cnt != 0 || sv_cnt != 0 {
+            if dir_cnt != 0
+                || documents_cnt != 0
+                || secrets_cnt != 0
+                || files_cnt != 0
+                || sv_cnt != 0
+            {
                 bail!(
-                    "boot self-check failed: probe ({bad_guc:?}, scopes={scopes_val:?}) SELECT as myctx_vault leaked rows (user_directory={dir_cnt}, items={items_cnt}, secrets={secrets_cnt}, files={files_cnt}, secret_versions={sv_cnt})"
+                    "boot self-check failed: probe ({bad_guc:?}, scopes={scopes_val:?}) SELECT as myctx_vault leaked rows (user_directory={dir_cnt}, documents={documents_cnt}, secrets={secrets_cnt}, files={files_cnt}, secret_versions={sv_cnt})"
                 );
             }
         }
 
-        // 3c. READ WRITE probe as `myctx_vault` with empty/invalid GUC: INSERT into context.items MUST fail with 42501.
+        // 3c. READ WRITE probe as `myctx_vault` with empty/invalid GUC: INSERT into context.documents MUST fail with 42501.
         for bad_guc in ["", "not-a-uuid"] {
             let mut tx = self
                 .main
                 .begin_with("BEGIN TRANSACTION READ WRITE")
                 .await
-                .context("boot self-check empty-GUC write probe failed to begin tx (items)")?;
+                .context("boot self-check empty-GUC write probe failed to begin tx (documents)")?;
 
             sqlx::query(
                 "SELECT
@@ -1900,7 +1905,7 @@ impl DbPools {
             .context("boot self-check empty-GUC write probe failed switching to myctx_vault")?;
 
             let insert_res = sqlx::query(
-                "INSERT INTO context.items (space, title, body) VALUES ('__lc_probe_empty_guc', 'probe', 'probe')",
+                "INSERT INTO context.documents (space, title, body) VALUES ('__lc_probe_empty_guc', 'probe', 'probe')",
             )
             .execute(&mut *tx)
             .await;
@@ -1908,12 +1913,12 @@ impl DbPools {
 
             match insert_res {
                 Ok(_) => bail!(
-                    "boot self-check failed: bad-GUC ({bad_guc:?}) INSERT into context.items unexpectedly succeeded"
+                    "boot self-check failed: bad-GUC ({bad_guc:?}) INSERT into context.documents unexpectedly succeeded"
                 ),
                 Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("42501") => {
                 }
                 Err(err) => bail!(
-                    "boot self-check failed: bad-GUC ({bad_guc:?}) INSERT into context.items returned unexpected error: {err}"
+                    "boot self-check failed: bad-GUC ({bad_guc:?}) INSERT into context.documents returned unexpected error: {err}"
                 ),
             }
         }

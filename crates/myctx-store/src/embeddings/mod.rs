@@ -13,7 +13,7 @@ use tokio::sync::Semaphore;
 
 pub use self::index::run_indexer;
 use self::provider::EmbeddingProvider;
-use crate::items::{ItemListRow, SearchItemsQuery, map_item_list_row};
+use crate::documents::{DocumentListRow, SearchDocumentsQuery, map_document_list_row};
 
 const QUERY_TIMEOUT: Duration = Duration::from_millis(900);
 static QUERY_SLOTS: Semaphore = Semaphore::const_new(4);
@@ -32,8 +32,8 @@ pub(crate) async fn search(
     cfg: &Config,
     pools: &DbPools,
     ctx: &TxContext,
-    q: SearchItemsQuery,
-) -> Vec<ItemListRow> {
+    q: SearchDocumentsQuery,
+) -> Vec<DocumentListRow> {
     try_search(cfg, pools, ctx, q).await.unwrap_or_default()
 }
 
@@ -41,8 +41,8 @@ async fn try_search(
     cfg: &Config,
     pools: &DbPools,
     ctx: &TxContext,
-    q: SearchItemsQuery,
-) -> Option<Vec<ItemListRow>> {
+    q: SearchDocumentsQuery,
+) -> Option<Vec<DocumentListRow>> {
     let query = q.query.as_deref()?;
     let provider = cfg.secrets.embedding_backend.as_ref()?;
     let model_key = provider.model_key();
@@ -56,18 +56,18 @@ async fn try_search(
             Box::pin(async move {
                 sqlx::query_scalar::<_, bool>(
                     "WITH eligible AS MATERIALIZED (
-                        SELECT i.id FROM context.items i
+                        SELECT i.id FROM context.documents i
                         WHERE ($2::text IS NULL OR i.space=$2 OR EXISTS (
-                            SELECT FROM context.item_circles c WHERE c.item_id=i.id AND c.circle=$2))
+                            SELECT FROM context.document_circles c WHERE c.document_id=i.id AND c.circle=$2))
                           AND ($3::text[] IS NULL OR i.tags @> $3)
                           AND ($4 OR i.archived_at IS NULL)
                      )
                      SELECT to_regtype('public.vector') IS NOT NULL
                       AND EXISTS (SELECT FROM eligible i WHERE
-                          EXISTS (SELECT FROM context.item_embeddings e WHERE e.item_id=i.id AND e.model=$1)
+                          EXISTS (SELECT FROM context.document_embeddings e WHERE e.document_id=i.id AND e.model=$1)
                           OR EXISTS (SELECT FROM context.target_embeddings t
-                              WHERE t.item_id=i.id AND t.model=$1 AND t.extractor IN (0,$5,$6)
-                              AND ($7 OR context.search_target_kind(t.item_id,t.file_id,t.label,t.page_no)='file')))",
+                              WHERE t.document_id=i.id AND t.model=$1 AND t.extractor IN (0,$5,$6)
+                              AND ($7 OR context.search_target_kind(t.document_id,t.file_id,t.label,t.page_no)='file')))",
                 )
                 .bind(search_key)
                 .bind(space)
@@ -123,13 +123,13 @@ async fn try_search(
         .ok()?;
     Some(
         rows.into_iter()
-            .map(|r| map_item_list_row(r, true))
+            .map(|r| map_document_list_row(r, true))
             .collect(),
     )
 }
 
 // A document can match keywords in its body and semantics on an attachment.
-fn merge_matches(hit: &mut ItemListRow, other: ItemListRow) {
+fn merge_matches(hit: &mut DocumentListRow, other: DocumentListRow) {
     if hit.snippet.is_none() {
         hit.snippet = other.snippet;
     }
@@ -164,10 +164,10 @@ fn merge_matches(hit: &mut ItemListRow, other: ItemListRow) {
 }
 
 pub(crate) fn fuse(
-    mut lexical: Vec<ItemListRow>,
-    mut dense: Vec<ItemListRow>,
+    mut lexical: Vec<DocumentListRow>,
+    mut dense: Vec<DocumentListRow>,
     limit: usize,
-) -> Vec<ItemListRow> {
+) -> Vec<DocumentListRow> {
     if dense.is_empty() {
         lexical.truncate(limit);
         return lexical;
@@ -179,7 +179,7 @@ pub(crate) fn fuse(
     // Reciprocal rank fusion. Prefer lexical snippets when both branches hit.
     let reciprocal_rank = |pos: usize| 1.0 / (11 + pos) as f64;
     let mut indices = HashMap::new();
-    let mut hits: Vec<(f64, ItemListRow)> = Vec::new();
+    let mut hits: Vec<(f64, DocumentListRow)> = Vec::new();
     for arm in [lexical, dense] {
         for (pos, row) in arm.into_iter().enumerate() {
             let idx = match indices.entry(row.id) {
@@ -220,8 +220,8 @@ pub(crate) fn fuse(
 mod tests {
     use super::*;
 
-    fn hit(id: u128, source: &str) -> ItemListRow {
-        ItemListRow {
+    fn hit(id: u128, source: &str) -> DocumentListRow {
+        DocumentListRow {
             id: uuid::Uuid::from_u128(id),
             space: "example".into(),
             title: "example".into(),

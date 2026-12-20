@@ -64,7 +64,7 @@ describe('extractEmailEnvelope', () => {
     );
   });
 
-  it('handles non-email bodies, empty inputs, and email-key items without From', () => {
+  it('handles non-email bodies, empty inputs, and email-key documents without From', () => {
     assert.deepEqual(extractEmailEnvelope('', null), { envelope: null, body: '' });
 
     const plain = 'Just a normal note\n\n- **NotAHeader:** value';

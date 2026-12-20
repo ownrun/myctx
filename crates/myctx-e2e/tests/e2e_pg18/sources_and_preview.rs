@@ -321,7 +321,7 @@ pub async fn run_flow_9_sources_ui_and_sync(
         )
         .await?;
     assert_eq!(sync_body["outcome"]["fetched_messages"], 1);
-    assert_eq!(sync_body["outcome"]["imported_items"], 1);
+    assert_eq!(sync_body["outcome"]["imported_documents"], 1);
     assert_eq!(sync_body["outcome"]["attached_files"], 1);
     assert_eq!(sync_body["source"]["last_sync_count"], 1);
     assert!(sync_body["source"]["last_sync_at"].is_string());
@@ -333,23 +333,27 @@ pub async fn run_flow_9_sources_ui_and_sync(
     let search_school = env
         .tool_ok(
             &alice_jwt,
-            "search_items",
+            "search_documents",
             json!({ "query": "Field Trip Permission", "space": env.alice_role, "tags": ["school"] }),
         )
         .await?;
-    let hits = json_arr(&search_school, "items")?;
+    let hits = json_arr(&search_school, "documents")?;
     assert_eq!(
         hits.len(),
         1,
         "expected 1 synced school email in alice userspace"
     );
-    let synced_item_id = json_str(&hits[0], "id")?.to_string();
+    let synced_document_id = json_str(&hits[0], "id")?.to_string();
 
-    let synced_item = env
-        .tool_ok(&alice_jwt, "get_item", json!({ "id": synced_item_id }))
+    let synced_document = env
+        .tool_ok(
+            &alice_jwt,
+            "get_document",
+            json!({ "id": synced_document_id }),
+        )
         .await?;
-    assert_eq!(synced_item["space"], env.alice_role);
-    let synced_files = json_arr(&synced_item, "files")?;
+    assert_eq!(synced_document["space"], env.alice_role);
+    let synced_files = json_arr(&synced_document, "files")?;
     assert_eq!(
         synced_files.len(),
         1,
@@ -362,11 +366,11 @@ pub async fn run_flow_9_sources_ui_and_sync(
     let bob_search_school = env
         .tool_ok(
             bob_jwt,
-            "search_items",
+            "search_documents",
             json!({ "query": "Field Trip Permission" }),
         )
         .await?;
-    assert_eq!(json_arr(&bob_search_school, "items")?.len(), 0);
+    assert_eq!(json_arr(&bob_search_school, "documents")?.len(), 0);
 
     // Re-sync is incremental & idempotent
     let sync_again_body = alice_web
@@ -376,7 +380,7 @@ pub async fn run_flow_9_sources_ui_and_sync(
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(sync_again_body["outcome"]["imported_items"], 0);
+    assert_eq!(sync_again_body["outcome"]["imported_documents"], 0);
     assert_eq!(sync_again_body["outcome"]["fetched_messages"], 0);
 
     // PUT leaving password blank MUST FAIL if host changes
@@ -536,7 +540,7 @@ pub async fn run_flow_9_sources_ui_and_sync(
     for (tool_name, args) in [
         ("search_sources", json!({ "query": "school" })),
         (
-            "get_source_item",
+            "get_source_document",
             json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1 }),
         ),
         (
@@ -567,7 +571,7 @@ pub async fn run_flow_9_sources_ui_and_sync(
             json!({ "query": "school" }),
         )
         .await?;
-    assert!(src_read_search["items"].is_array());
+    assert!(src_read_search["documents"].is_array());
     env.tool_err(
         &alice_src_read,
         "manage_source",
@@ -577,7 +581,7 @@ pub async fn run_flow_9_sources_ui_and_sync(
     .await?;
     env.tool_err(
         &alice_src_read,
-        "import_source_item",
+        "import_source_document",
         json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
         "INSUFFICIENT_SCOPE",
     )
@@ -596,7 +600,7 @@ pub async fn run_flow_9_sources_ui_and_sync(
     assert_eq!(src_rw_sync["action"], "sync");
     env.tool_err(
         &alice_src_rw,
-        "import_source_item",
+        "import_source_document",
         json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
         "INSUFFICIENT_SCOPE",
     )
@@ -685,13 +689,17 @@ pub async fn run_flow_9_sources_ui_and_sync(
     alice_jwt = env.alice_jwt()?;
     alice_web = env.alice_web().await?;
 
-    // Deleting source removes it cleanly without deleting already-imported items
+    // Deleting source removes it cleanly without deleting already-imported documents
     let del_json = alice_web
         .delete_json(&format!("/api/sources/{source_id}"), None, StatusCode::OK)
         .await?;
     assert_eq!(del_json["deleted"], true);
     let still_there = env
-        .tool_ok(&alice_jwt, "get_item", json!({ "id": synced_item_id }))
+        .tool_ok(
+            &alice_jwt,
+            "get_document",
+            json!({ "id": synced_document_id }),
+        )
         .await?;
     assert_eq!(still_there["title"], "Field Trip Permission Slip");
 
@@ -701,7 +709,7 @@ pub async fn run_flow_9_sources_ui_and_sync(
         &alice_web,
         &bob_web,
         &alice_jwt,
-        &synced_item_id,
+        &synced_document_id,
     ))
     .await?;
 
@@ -828,8 +836,8 @@ pub async fn run_flow_9_sources_ui_and_sync(
 }
 
 struct PreviewFixtures {
-    fam_item_id: Uuid,
-    archived_item_id: Uuid,
+    fam_document_id: Uuid,
+    archived_document_id: Uuid,
     inline_file_id: Uuid,
     paperless_file_id: Uuid,
     inline_pdf_bytes: &'static [u8],
@@ -851,11 +859,11 @@ async fn verify_content_preview_api(
     for path in [
         "/api/content/overview",
         "/api/content/files",
-        "/api/content/items",
-        &format!("/api/content/items/{alice_private_email_id}"),
-        &format!("/api/content/items/{alice_private_email_id}/versions"),
-        &format!("/api/content/items/{alice_private_email_id}/versions/1"),
-        &format!("/api/content/items/{alice_private_email_id}/relations"),
+        "/api/content/documents",
+        &format!("/api/content/documents/{alice_private_email_id}"),
+        &format!("/api/content/documents/{alice_private_email_id}/versions"),
+        &format!("/api/content/documents/{alice_private_email_id}/versions/1"),
+        &format!("/api/content/documents/{alice_private_email_id}/relations"),
         &format!("/api/content/files/{random_file_id}"),
         &format!("/api/content/files/{random_file_id}/text"),
     ] {
@@ -877,20 +885,22 @@ async fn verify_content_preview_api(
         ("sensitive", "secret_field"),
     ] {
         let web = alice
-            .get_json(&format!("/api/content/items?q={query}&tag=preview-test"))
+            .get_json(&format!(
+                "/api/content/documents?q={query}&tag=preview-test"
+            ))
             .await?;
         let mcp = env
             .tool_ok(
                 alice_jwt,
-                "search_items",
+                "search_documents",
                 json!({"query":query,"tags":["preview-test"]}),
             )
             .await?;
         for result in [web, mcp] {
-            let items = json_arr(&result, "items")?;
-            let hits: Vec<_> = items
+            let documents = json_arr(&result, "documents")?;
+            let hits: Vec<_> = documents
                 .iter()
-                .filter(|r| r["id"] == fx.fam_item_id.to_string())
+                .filter(|r| r["id"] == fx.fam_document_id.to_string())
                 .collect();
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0]["matches"][0]["kind"], kind);
@@ -923,8 +933,8 @@ async fn verify_content_preview_api(
     assert!(hidden.files.is_empty());
     tx.rollback().await?;
 
-    // 2. Overview + 3. Items browse/search/expiring/pagination + 4. Item detail
-    let (alice_blob_file_id, blob_size) = verify_preview_overview_items_and_detail(
+    // 2. Overview + 3. Documents browse/search/expiring/pagination + 4. Document detail
+    let (alice_blob_file_id, blob_size) = verify_preview_overview_documents_and_detail(
         env,
         alice,
         bob,
@@ -939,7 +949,7 @@ async fn verify_content_preview_api(
         .await?;
 
     // 5c. Facets, 5d. Versions, 5e. Relations + sorting
-    let (ver_item_id, shared_tag_item_id) = verify_preview_facets_versions_and_relations(
+    let (ver_document_id, shared_tag_document_id) = verify_preview_facets_versions_and_relations(
         env,
         alice,
         bob,
@@ -949,7 +959,13 @@ async fn verify_content_preview_api(
     )
     .await?;
 
-    verify_preview_sorting(alice, fx.fam_item_id, ver_item_id, shared_tag_item_id).await?;
+    verify_preview_sorting(
+        alice,
+        fx.fam_document_id,
+        ver_document_id,
+        shared_tag_document_id,
+    )
+    .await?;
 
     // 6. Verify root Console `/` + `/api/content/*` + `/api/auth` work when `[sources] enabled = false`
     verify_preview_disabled_sources_and_triage_check(env, &alice.cookie).await?;
@@ -977,8 +993,10 @@ async fn verify_content_preview_api(
             .status()
             .is_client_error()
     );
-    let missing = alice.get_json("/api/content/items?q=solo-proof").await?;
-    assert!(json_arr(&missing, "items")?.is_empty());
+    let missing = alice
+        .get_json("/api/content/documents?q=solo-proof")
+        .await?;
+    assert!(json_arr(&missing, "documents")?.is_empty());
     let res = upload(fx.inline_pdf_bytes, "/api/content/files")
         .send()
         .await?;
@@ -987,8 +1005,8 @@ async fn verify_content_preview_api(
     let file_id = json_uuid(&uploaded, "file_id")?;
     let doc = alice
         .get_json(&format!(
-            "/api/content/items/{}",
-            json_uuid(&uploaded, "item_id")?
+            "/api/content/documents/{}",
+            json_uuid(&uploaded, "document_id")?
         ))
         .await?;
     assert_eq!(doc["title"], "solo-proof.pdf");
@@ -999,22 +1017,22 @@ async fn verify_content_preview_api(
                  SELECT id, checksum, $2, 2, 'A rare verificationphrase here' FROM vault.active_files WHERE id = $1")
         .bind(file_id).bind(myctx::store::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
     tx.commit().await?;
-    let page_query = "/api/content/items?q=verificationphrase";
+    let page_query = "/api/content/documents?q=verificationphrase";
     for result in [
         alice.get_json(page_query).await?,
         env.tool_ok(
             alice_jwt,
-            "search_items",
+            "search_documents",
             json!({"query":"verificationphrase"}),
         )
         .await?,
     ] {
-        let hit = &result["items"][0]["matches"][0];
+        let hit = &result["documents"][0]["matches"][0];
         assert_eq!(hit["file_id"], file_id.to_string());
         assert_eq!(hit["page"], 2);
         assert_eq!(hit["excerpt"], "A rare verificationphrase here");
     }
-    assert!(json_arr(&bob.get_json(page_query).await?, "items")?.is_empty());
+    assert!(json_arr(&bob.get_json(page_query).await?, "documents")?.is_empty());
     let url = "/api/content/files?q=verificationphrase";
     let hits = alice.get_json(url).await?;
     assert_eq!(hits["files"][0]["page"], 2);
@@ -1049,22 +1067,22 @@ async fn verify_content_preview_api(
         .await?;
     assert_eq!(protected["files"], json!([]));
     let console = alice.get_json(page_query).await?;
-    let page = &console["items"][0]["matches"][0];
+    let page = &console["documents"][0]["matches"][0];
     assert_eq!(page["kind"], "secret_file");
     assert_eq!(page["page"], 2);
     assert!(page.get("excerpt").is_none());
     let search = || {
         env.tool_ok(
             alice_jwt,
-            "search_items",
+            "search_documents",
             json!({"query":"verificationphrase"}),
         )
     };
-    assert_eq!(search().await?["items"], json!([]));
-    let args = json!({"id":uploaded["item_id"],"file_id":file_id});
+    assert_eq!(search().await?["documents"], json!([]));
+    let args = json!({"id":uploaded["document_id"],"file_id":file_id});
     let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     alice.decide_secret(&pending, "once").await?;
-    assert_eq!(search().await?["items"], json!([]));
+    assert_eq!(search().await?["documents"], json!([]));
     let mut retry = args.clone();
     retry["request_id"] = pending["request_id"].clone();
     let download = env.tool_ok(alice_jwt, "get_secret", retry).await?;
@@ -1077,7 +1095,7 @@ async fn verify_content_preview_api(
     let pending = env.tool_ok(alice_jwt, "get_secret", args).await?;
     alice.decide_secret(&pending, "always").await?;
     let approved = search().await?;
-    assert_eq!(&approved["items"][0]["matches"][0], page);
+    assert_eq!(&approved["documents"][0]["matches"][0], page);
     assert!(!approved.to_string().contains("verificationphrase"));
     let id = json_str(&pending, "approval_url")?
         .split_once("#approval-")
@@ -1090,12 +1108,16 @@ async fn verify_content_preview_api(
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(search().await?["items"], json!([]));
+    assert_eq!(search().await?["documents"], json!([]));
     assert!(json_arr(&alice.get_json(url).await?, "files")?.is_empty());
     let by_name = env
-        .tool_ok(alice_jwt, "search_items", json!({"query":"solo-proof.pdf"}))
+        .tool_ok(
+            alice_jwt,
+            "search_documents",
+            json!({"query":"solo-proof.pdf"}),
+        )
         .await?;
-    let hit = &by_name["items"][0]["matches"][0];
+    let hit = &by_name["documents"][0]["matches"][0];
     assert_eq!(hit["kind"], "secret_file");
     assert_eq!(hit["file_id"], file_id.to_string());
     assert!(hit.get("excerpt").is_none());
@@ -1106,23 +1128,23 @@ async fn verify_content_preview_api(
     let private: Value = private.json().await?;
     let detail = alice
         .get_json(&format!(
-            "/api/content/items/{}",
-            json_uuid(&private, "item_id")?
+            "/api/content/documents/{}",
+            json_uuid(&private, "document_id")?
         ))
         .await?;
     assert_eq!(detail["files"][0]["is_secret"], true);
     assert_eq!(detail["has_secret"], true);
     assert_eq!(detail["can_reveal_secret"], false);
     // An ordinary replacement inherits protection but never inherits the old approval.
-    let item = json_uuid(&private, "item_id")?;
+    let document = json_uuid(&private, "document_id")?;
     let old = json_uuid(&private, "file_id")?;
-    let args = json!({"id":item,"file_id":old});
+    let args = json!({"id":document,"file_id":old});
     let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     alice.decide_secret(&pending, "always").await?;
     let approved = env.tool_ok(alice_jwt, "get_secret", args).await?;
     let replacement = upload(
         fx.inline_pdf_bytes,
-        &format!("/api/content/items/{item}/files?replace_file_id={old}"),
+        &format!("/api/content/documents/{document}/files?replace_file_id={old}"),
     )
     .send()
     .await?;
@@ -1131,7 +1153,7 @@ async fn verify_content_preview_api(
     let new = json_uuid(&replacement, "file_id")?;
     assert_ne!(old, new);
     let doc = alice
-        .get_json(&format!("/api/content/items/{item}"))
+        .get_json(&format!("/api/content/documents/{document}"))
         .await?;
     assert_eq!(doc["files"].as_array().map(Vec::len), Some(1));
     assert_eq!(doc["files"][0]["is_secret"], true);
@@ -1144,12 +1166,20 @@ async fn verify_content_preview_api(
         StatusCode::NOT_FOUND
     );
     let fresh = env
-        .tool_ok(alice_jwt, "get_secret", json!({"id":item,"file_id":new}))
+        .tool_ok(
+            alice_jwt,
+            "get_secret",
+            json!({"id":document,"file_id":new}),
+        )
         .await?;
     assert_eq!(fresh["status"], "pending");
     alice.decide_secret(&fresh, "always").await?;
     let replacement_link = env
-        .tool_ok(alice_jwt, "get_secret", json!({"id":item,"file_id":new}))
+        .tool_ok(
+            alice_jwt,
+            "get_secret",
+            json!({"id":document,"file_id":new}),
+        )
         .await?;
     assert_eq!(doc["files"][0]["revision"], 2);
     let versions = alice
@@ -1176,7 +1206,7 @@ async fn verify_content_preview_api(
         .post_json(&restore, json!({}), StatusCode::CONFLICT)
         .await?;
     let doc = alice
-        .get_json(&format!("/api/content/items/{item}"))
+        .get_json(&format!("/api/content/documents/{document}"))
         .await?;
     assert_eq!(doc["files"].as_array().map(Vec::len), Some(1));
     assert_eq!(doc["files"][0]["revision"], 3);
@@ -1193,7 +1223,7 @@ async fn verify_content_preview_api(
         .tool_ok(
             alice_jwt,
             "get_secret",
-            json!({"id":item,"file_id":restored_id}),
+            json!({"id":document,"file_id":restored_id}),
         )
         .await?;
     assert_eq!(fresh["status"], "pending");
@@ -1205,34 +1235,34 @@ async fn verify_content_preview_api(
         .await?;
     tx.commit().await?;
     assert!(json_arr(&alice.get_json(url).await?, "files")?.is_empty());
-    verify_many_file_matches(env, alice, alice_jwt, json_uuid(&uploaded, "item_id")?).await
+    verify_many_file_matches(env, alice, alice_jwt, json_uuid(&uploaded, "document_id")?).await
 }
 
 async fn verify_many_file_matches(
     env: &E2eEnv,
     alice: &WebClient<'_>,
     alice_jwt: &str,
-    item: Uuid,
+    document: Uuid,
 ) -> Result<()> {
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     sqlx::query(
-        "INSERT INTO vault.files(item_id,filename,mime_type,data)
+        "INSERT INTO vault.files(document_id,filename,mime_type,data)
          SELECT $1, 'manyhits-'||n||'.txt','text/plain',('sample'||n)::bytea
          FROM generate_series(1,60) n",
     )
-    .bind(item)
+    .bind(document)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    let all = alice.get_json("/api/content/items?q=manyhits").await?;
-    let matches = json_arr(&all["items"][0], "matches")?;
+    let all = alice.get_json("/api/content/documents?q=manyhits").await?;
+    let matches = json_arr(&all["documents"][0], "matches")?;
     assert_eq!(matches.len(), 60);
     let mcp = env
-        .tool_ok(alice_jwt, "search_items", json!({"query":"manyhits"}))
+        .tool_ok(alice_jwt, "search_documents", json!({"query":"manyhits"}))
         .await?;
-    assert_eq!(json_arr(&mcp["items"][0], "matches")?, matches);
+    assert_eq!(json_arr(&mcp["documents"][0], "matches")?, matches);
     let detail = alice
-        .get_json(&format!("/api/content/items/{item}"))
+        .get_json(&format!("/api/content/documents/{document}"))
         .await?;
     let files = json_arr(&detail, "files")?;
     let target = matches
@@ -1241,7 +1271,9 @@ async fn verify_many_file_matches(
         .context("a match outside the first page")?;
     let id = json_uuid(target, "file_id")?;
     let focused = alice
-        .get_json(&format!("/api/content/items/{item}?focus_file={id}"))
+        .get_json(&format!(
+            "/api/content/documents/{document}?focus_file={id}"
+        ))
         .await?;
     assert_eq!(focused["files"][0]["id"], id.to_string());
     assert_eq!(json_arr(&focused, "files")?.len(), files.len());
@@ -1263,7 +1295,7 @@ async fn seed_preview_fixtures(env: &E2eEnv, alice_jwt: &str) -> Result<PreviewF
     let fam_saved = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "space": "family",
                 "title": "Content Preview Expiring Dossier",
@@ -1275,12 +1307,12 @@ async fn seed_preview_fixtures(env: &E2eEnv, alice_jwt: &str) -> Result<PreviewF
             }),
         )
         .await?;
-    let fam_item_id = json_uuid(&fam_saved, "id")?;
+    let fam_document_id = json_uuid(&fam_saved, "id")?;
 
     env.alice_web()
         .await?
         .put_secret(
-            &fam_item_id.to_string(),
+            &fam_document_id.to_string(),
             0,
             json!({secret_key_name:secret_value}),
         )
@@ -1290,20 +1322,20 @@ async fn seed_preview_fixtures(env: &E2eEnv, alice_jwt: &str) -> Result<PreviewF
     let (inline_file_id, paperless_file_id) = {
         let mut tx = env.begin_vault_tx(env.alice_id).await?;
         let inline_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
+            "INSERT INTO vault.files (document_id, filename, description, mime_type, data)
              VALUES ($1, 'family-dossier.pdf', 'Legacy inline scan', 'application/pdf', $2)
              RETURNING id",
         )
-        .bind(fam_item_id)
+        .bind(fam_document_id)
         .bind(inline_pdf_bytes)
         .fetch_one(&mut *tx)
         .await?;
         let paperless_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, checksum)
+            "INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, checksum)
              VALUES ($1, 'paperless-archive.pdf', 'External Paperless ref', 'application/pdf', 'paperless:doc/999', 'd41d8cd98f00b204e9800998ecf8427e')
              RETURNING id",
         )
-        .bind(fam_item_id)
+        .bind(fam_document_id)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -1313,7 +1345,7 @@ async fn seed_preview_fixtures(env: &E2eEnv, alice_jwt: &str) -> Result<PreviewF
     let arch_saved = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "space": env.alice_space,
                 "title": "Archived Preview Fixture",
@@ -1323,13 +1355,13 @@ async fn seed_preview_fixtures(env: &E2eEnv, alice_jwt: &str) -> Result<PreviewF
             }),
         )
         .await?;
-    let archived_item_id = json_uuid(&arch_saved, "id")?;
+    let archived_document_id = json_uuid(&arch_saved, "id")?;
     env.tool_ok(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "archive",
-            "id": archived_item_id.to_string(),
+            "id": archived_document_id.to_string(),
             "expected_version": 1,
             "reason": "Archive for preview test"
         }),
@@ -1337,8 +1369,8 @@ async fn seed_preview_fixtures(env: &E2eEnv, alice_jwt: &str) -> Result<PreviewF
     .await?;
 
     Ok(PreviewFixtures {
-        fam_item_id,
-        archived_item_id,
+        fam_document_id,
+        archived_document_id,
         inline_file_id,
         paperless_file_id,
         inline_pdf_bytes,
@@ -1349,7 +1381,7 @@ async fn seed_preview_fixtures(env: &E2eEnv, alice_jwt: &str) -> Result<PreviewF
     })
 }
 
-async fn verify_preview_overview_items_and_detail(
+async fn verify_preview_overview_documents_and_detail(
     env: &E2eEnv,
     alice: &WebClient<'_>,
     bob: &WebClient<'_>,
@@ -1374,7 +1406,12 @@ async fn verify_preview_overview_items_and_detail(
     assert!(alice_spaces.contains(&"family"));
     assert!(alice_spaces.contains(&env.alice_space.as_str()));
     assert!(!alice_spaces.contains(&env.bob_role.as_str()));
-    assert!(alice_ov["total_items"].as_i64().context("total_items")? >= 2);
+    assert!(
+        alice_ov["total_documents"]
+            .as_i64()
+            .context("total_documents")?
+            >= 2
+    );
     assert!(alice_ov["email_count"].as_i64().context("email_count")? >= 1);
     assert!(
         alice_ov["archived_count"]
@@ -1398,7 +1435,12 @@ async fn verify_preview_overview_items_and_detail(
             .context("member_count")?
             >= 2
     );
-    assert!(fam_circle["item_count"].as_i64().context("item_count")? >= 1);
+    assert!(
+        fam_circle["document_count"]
+            .as_i64()
+            .context("document_count")?
+            >= 1
+    );
     let alice_tags = json_arr(&alice_ov, "tags")?;
     assert!(alice_tags.iter().any(|t| t["tag"] == "passport-renewal"));
     assert!(
@@ -1430,12 +1472,17 @@ async fn verify_preview_overview_items_and_detail(
     assert!(kid_spaces.contains(&env.kid_role.as_str()));
     assert!(!kid_spaces.contains(&env.alice_space.as_str()));
     assert!(!kid_spaces.contains(&env.bob_role.as_str()));
-    assert!(kid_ov["total_items"].as_i64().context("kid total_items")? >= 1);
+    assert!(
+        kid_ov["total_documents"]
+            .as_i64()
+            .context("kid total_documents")?
+            >= 1
+    );
 
-    // 3. GET /api/content/items
+    // 3. GET /api/content/documents
     let alice_browse_text = alice
         .get_status(
-            "/api/content/items?q=&space=&tag=preview-test&expiring_days=&include_archived=false&limit=30&offset=0",
+            "/api/content/documents?q=&space=&tag=preview-test&expiring_days=&include_archived=false&limit=30&offset=0",
             StatusCode::OK,
         )
         .await?
@@ -1444,30 +1491,35 @@ async fn verify_preview_overview_items_and_detail(
     assert!(
         !alice_browse_text.contains(fx.secret_value)
             && !alice_browse_text.contains(fx.secret_key_name),
-        "items list MUST NEVER leak vault.secrets values or key names"
+        "documents list MUST NEVER leak vault.secrets values or key names"
     );
     let alice_browse: Value = serde_json::from_str(&alice_browse_text)?;
     assert_eq!(alice_browse["mode"], "browse");
     assert_eq!(alice_browse["sort"], "updated");
     assert_eq!(alice_browse["has_more"], false);
     assert!(alice_browse["next_offset"].is_null());
-    let browse_items = json_arr(&alice_browse, "items")?;
-    assert_eq!(browse_items.len(), 1);
-    assert_eq!(browse_items[0]["id"], fx.fam_item_id.to_string());
-    assert_eq!(browse_items[0]["has_secret"], true);
-    assert_eq!(browse_items[0]["file_count"], 2);
-    assert!(browse_items[0]["days_left"].as_i64().context("days_left")? <= 21);
-    assert!(browse_items[0]["snippet_segments"].is_null());
+    let browse_documents = json_arr(&alice_browse, "documents")?;
+    assert_eq!(browse_documents.len(), 1);
+    assert_eq!(browse_documents[0]["id"], fx.fam_document_id.to_string());
+    assert_eq!(browse_documents[0]["has_secret"], true);
+    assert_eq!(browse_documents[0]["file_count"], 2);
+    assert!(
+        browse_documents[0]["days_left"]
+            .as_i64()
+            .context("days_left")?
+            <= 21
+    );
+    assert!(browse_documents[0]["snippet_segments"].is_null());
 
     // Search mode returns snippet_segments with highlight: true and strips `**`
     let search_body = alice
-        .get_json("/api/content/items?q=dossier+checklist&space=family")
+        .get_json("/api/content/documents?q=dossier+checklist&space=family")
         .await?;
     assert_eq!(search_body["mode"], "search");
     assert_eq!(search_body["sort"], "relevance");
-    let dossier_hit = json_arr(&search_body, "items")?
+    let dossier_hit = json_arr(&search_body, "documents")?
         .iter()
-        .find(|i| i["id"] == fx.fam_item_id.to_string())
+        .find(|i| i["id"] == fx.fam_document_id.to_string())
         .context("expected family dossier in search results")?;
     assert!(dossier_hit["score"].as_f64().is_some());
     assert!(dossier_hit["match_type"].as_str().is_some());
@@ -1485,61 +1537,63 @@ async fn verify_preview_overview_items_and_detail(
     let long_q = "x".repeat(501);
     alice
         .get_status(
-            &format!("/api/content/items?q={long_q}"),
+            &format!("/api/content/documents?q={long_q}"),
             StatusCode::BAD_REQUEST,
         )
         .await?;
 
     // Expiring mode
     let exp_resp = alice
-        .get_json("/api/content/items?expiring_days=45&tag=preview-test")
+        .get_json("/api/content/documents?expiring_days=45&tag=preview-test")
         .await?;
     assert_eq!(exp_resp["mode"], "expiring");
     assert_eq!(exp_resp["sort"], "expiring");
-    let exp_items = json_arr(&exp_resp, "items")?;
-    assert_eq!(exp_items.len(), 1);
-    assert_eq!(exp_items[0]["id"], fx.fam_item_id.to_string());
-    assert_eq!(exp_items[0]["has_secret"], true);
+    let exp_documents = json_arr(&exp_resp, "documents")?;
+    assert_eq!(exp_documents.len(), 1);
+    assert_eq!(exp_documents[0]["id"], fx.fam_document_id.to_string());
+    assert_eq!(exp_documents[0]["has_secret"], true);
 
     // Pagination
     let page1 = alice
-        .get_json("/api/content/items?limit=1&offset=0")
+        .get_json("/api/content/documents?limit=1&offset=0")
         .await?;
-    assert_eq!(json_arr(&page1, "items")?.len(), 1);
+    assert_eq!(json_arr(&page1, "documents")?.len(), 1);
     assert_eq!(page1["has_more"], true);
     assert_eq!(page1["next_offset"], 1);
     let page2 = alice
-        .get_json("/api/content/items?limit=1&offset=1")
+        .get_json("/api/content/documents?limit=1&offset=1")
         .await?;
-    assert_eq!(json_arr(&page2, "items")?.len(), 1);
-    assert_ne!(page1["items"][0]["id"], page2["items"][0]["id"]);
+    assert_eq!(json_arr(&page2, "documents")?.len(), 1);
+    assert_ne!(page1["documents"][0]["id"], page2["documents"][0]["id"]);
 
     // RLS isolation: Bob never sees Alice's private space or synced email
     let bob_alice_space = bob
-        .get_json(&format!("/api/content/items?space={}", env.alice_space))
+        .get_json(&format!("/api/content/documents?space={}", env.alice_space))
         .await?;
-    assert_eq!(json_arr(&bob_alice_space, "items")?.len(), 0);
+    assert_eq!(json_arr(&bob_alice_space, "documents")?.len(), 0);
     let bob_search_private = bob
-        .get_json("/api/content/items?q=Field+Trip+Permission")
+        .get_json("/api/content/documents?q=Field+Trip+Permission")
         .await?;
-    assert_eq!(json_arr(&bob_search_private, "items")?.len(), 0);
+    assert_eq!(json_arr(&bob_search_private, "documents")?.len(), 0);
 
-    // Flat-peer `kid` lists family items in Console (with vault metadata, never secret values)
-    let kid_items = kid.get_json("/api/content/items?tag=preview-test").await?;
-    assert_eq!(json_arr(&kid_items, "items")?.len(), 1);
-    assert_eq!(kid_items["items"][0]["file_count"], 2);
-    assert_eq!(kid_items["items"][0]["has_secret"], true);
+    // Flat-peer `kid` lists family documents in Console (with vault metadata, never secret values)
+    let kid_documents = kid
+        .get_json("/api/content/documents?tag=preview-test")
+        .await?;
+    assert_eq!(json_arr(&kid_documents, "documents")?.len(), 1);
+    assert_eq!(kid_documents["documents"][0]["file_count"], 2);
+    assert_eq!(kid_documents["documents"][0]["has_secret"], true);
 
-    // 4. GET /api/content/items/{id}
+    // 4. GET /api/content/documents/{id}
     alice
-        .get_status("/api/content/items/not-a-uuid", StatusCode::BAD_REQUEST)
+        .get_status("/api/content/documents/not-a-uuid", StatusCode::BAD_REQUEST)
         .await?;
 
     let chunk1_text = alice
         .get_status(
             &format!(
-                "/api/content/items/{}?body_offset=0&max_body_chars=1000",
-                fx.fam_item_id
+                "/api/content/documents/{}?body_offset=0&max_body_chars=1000",
+                fx.fam_document_id
             ),
             StatusCode::OK,
         )
@@ -1548,10 +1602,10 @@ async fn verify_preview_overview_items_and_detail(
         .await?;
     assert!(
         !chunk1_text.contains(fx.secret_value) && !chunk1_text.contains(fx.secret_key_name),
-        "item detail MUST NEVER leak vault.secrets values or key names"
+        "document detail MUST NEVER leak vault.secrets values or key names"
     );
     let chunk1: Value = serde_json::from_str(&chunk1_text)?;
-    assert_eq!(chunk1["id"], fx.fam_item_id.to_string());
+    assert_eq!(chunk1["id"], fx.fam_document_id.to_string());
     assert_eq!(chunk1["has_secret"], true);
     assert_eq!(chunk1["body_offset"], 0);
     assert_eq!(chunk1["body_total_chars"], fx.total_expected_chars);
@@ -1564,7 +1618,7 @@ async fn verify_preview_overview_items_and_detail(
     let inline_f = files
         .iter()
         .find(|f| f["id"] == fx.inline_file_id.to_string())
-        .context("expected inline file in item detail")?;
+        .context("expected inline file in document detail")?;
     assert_eq!(inline_f["downloadable"], true);
     assert_eq!(inline_f["preview_kind"], "pdf");
     assert!(inline_f["external_uri"].is_null());
@@ -1573,15 +1627,15 @@ async fn verify_preview_overview_items_and_detail(
     let paperless_f = files
         .iter()
         .find(|f| f["id"] == fx.paperless_file_id.to_string())
-        .context("expected paperless ref in item detail")?;
+        .context("expected paperless ref in document detail")?;
     assert_eq!(paperless_f["downloadable"], false);
     assert!(paperless_f["preview_kind"].is_null());
     assert_eq!(paperless_f["external_uri"], "paperless:doc/999");
 
     let chunk2 = alice
         .get_json(&format!(
-            "/api/content/items/{}?body_offset=1000&max_body_chars=10000",
-            fx.fam_item_id
+            "/api/content/documents/{}?body_offset=1000&max_body_chars=10000",
+            fx.fam_document_id
         ))
         .await?;
     assert_eq!(chunk2["body_offset"], 1000);
@@ -1597,7 +1651,7 @@ async fn verify_preview_overview_items_and_detail(
     );
 
     let alice_email_detail = alice
-        .get_json(&format!("/api/content/items/{alice_private_email_id}"))
+        .get_json(&format!("/api/content/documents/{alice_private_email_id}"))
         .await?;
     let blob_files = json_arr(&alice_email_detail, "files")?;
     assert_eq!(blob_files.len(), 1);
@@ -1614,12 +1668,12 @@ async fn verify_preview_overview_items_and_detail(
     let alice_blob_file_id = json_str(&blob_files[0], "id")?.to_string();
 
     let kid_detail = kid
-        .get_json(&format!("/api/content/items/{}", fx.fam_item_id))
+        .get_json(&format!("/api/content/documents/{}", fx.fam_document_id))
         .await?;
     assert_eq!(kid_detail["has_secret"], true);
     assert_eq!(json_arr(&kid_detail, "files")?.len(), 2);
 
-    // List through the same RLS boundary as item detail. Both PDFs have the
+    // List through the same RLS boundary as document detail. Both PDFs have the
     // same created_at, so paginating by timestamp alone would skip a row.
     let filter = "/api/content/files?space=family&kind=pdf&q=Expiring%20DOSSIER&limit=1";
     let first = kid.get_json(filter).await?;
@@ -1631,7 +1685,7 @@ async fn verify_preview_overview_items_and_detail(
     for page in [&first, &second] {
         let entries = json_arr(page, "files")?;
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0]["item_id"], fx.fam_item_id.to_string());
+        assert_eq!(entries[0]["document_id"], fx.fam_document_id.to_string());
         ids.push(json_uuid(&entries[0], "id")?);
     }
     assert!(ids.contains(&fx.inline_file_id) && ids.contains(&fx.paperless_file_id));
@@ -1660,10 +1714,10 @@ async fn verify_preview_overview_items_and_detail(
             .await?;
     }
 
-    // Uniform 404 across nonexistent UUID, Bob reading Alice's private item, and archived item
+    // Uniform 404 across nonexistent UUID, Bob reading Alice's private document, and archived document
     let nonexistent_body: Value = alice
         .get_status(
-            &format!("/api/content/items/{}", Uuid::now_v7()),
+            &format!("/api/content/documents/{}", Uuid::now_v7()),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -1671,7 +1725,7 @@ async fn verify_preview_overview_items_and_detail(
         .await?;
     let bob_private_body: Value = bob
         .get_status(
-            &format!("/api/content/items/{alice_private_email_id}"),
+            &format!("/api/content/documents/{alice_private_email_id}"),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -1680,7 +1734,7 @@ async fn verify_preview_overview_items_and_detail(
     assert_eq!(bob_private_body, nonexistent_body);
     let archived_default_body: Value = alice
         .get_status(
-            &format!("/api/content/items/{}", fx.archived_item_id),
+            &format!("/api/content/documents/{}", fx.archived_document_id),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -1883,10 +1937,10 @@ async fn verify_preview_files_and_inline(
             ),
         ] {
             let id: Uuid = sqlx::query_scalar(
-                "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
+                "INSERT INTO vault.files (document_id, filename, description, mime_type, data)
                  VALUES ($1, $2, $3, $4, $5) RETURNING id",
             )
-            .bind(fx.fam_item_id)
+            .bind(fx.fam_document_id)
             .bind(fname)
             .bind(desc)
             .bind(mime)
@@ -1985,13 +2039,13 @@ async fn verify_preview_facets_versions_and_relations(
 ) -> Result<(Uuid, Uuid)> {
     // 5c. Hierarchy: multi-tag facets, related_tags, origin=email|note, source_prefix
     let facet_resp = alice
-        .get_json("/api/content/items?tags=preview-test")
+        .get_json("/api/content/documents?tags=preview-test")
         .await?;
     let related_tags = json_arr(&facet_resp, "related_tags")?;
     assert!(
         related_tags
             .iter()
-            .any(|t| t["tag"] == "passport-renewal" && t["item_count"] == 1),
+            .any(|t| t["tag"] == "passport-renewal" && t["document_count"] == 1),
         "expected co-occurring passport-renewal tag in related_tags: {related_tags:?}"
     );
     assert!(
@@ -1999,24 +2053,29 @@ async fn verify_preview_facets_versions_and_relations(
         "selected tag must be excluded from related_tags"
     );
 
-    let origin_email = alice.get_json("/api/content/items?origin=email").await?;
-    let email_items = json_arr(&origin_email, "items")?;
-    assert!(!email_items.is_empty());
+    let origin_email = alice
+        .get_json("/api/content/documents?origin=email")
+        .await?;
+    let email_documents = json_arr(&origin_email, "documents")?;
+    assert!(!email_documents.is_empty());
     assert!(
-        email_items.iter().all(|i| {
+        email_documents.iter().all(|i| {
             i["external_key"]
                 .as_str()
                 .is_some_and(|k| k.starts_with("email:"))
         }),
-        "origin=email must return only email:* items"
+        "origin=email must return only email:* documents"
     );
 
     alice
-        .get_status("/api/content/items?origin=invalid", StatusCode::BAD_REQUEST)
+        .get_status(
+            "/api/content/documents?origin=invalid",
+            StatusCode::BAD_REQUEST,
+        )
         .await?;
     alice
         .get_status(
-            "/api/content/items?source_prefix=not-hex",
+            "/api/content/documents?source_prefix=not-hex",
             StatusCode::BAD_REQUEST,
         )
         .await?;
@@ -2026,7 +2085,7 @@ async fn verify_preview_facets_versions_and_relations(
     let ver_saved = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "space": env.alice_space,
                 "title": "Shared Roadmap Draft",
@@ -2037,13 +2096,13 @@ async fn verify_preview_facets_versions_and_relations(
             }),
         )
         .await?;
-    let ver_item_id = json_uuid(&ver_saved, "id")?;
+    let ver_document_id = json_uuid(&ver_saved, "id")?;
 
     env.tool_ok(
         alice_jwt,
-        "save_item",
+        "save_document",
         json!({
-            "id": ver_item_id.to_string(),
+            "id": ver_document_id.to_string(),
             "expected_version": 1,
             "title": "Shared Roadmap v2",
             "body": "Version 2 cleaned up for sharing with Bob.",
@@ -2056,43 +2115,43 @@ async fn verify_preview_facets_versions_and_relations(
     {
         let mut tx = env.begin_vault_tx(env.alice_id).await?;
         sqlx::query(
-            "INSERT INTO context.item_members (item_id, user_id, role, from_version)
+            "INSERT INTO context.document_members (document_id, user_id, role, from_version)
              VALUES ($1, $2, 'read', 2)",
         )
-        .bind(ver_item_id)
+        .bind(ver_document_id)
         .bind(env.bob_id.as_uuid())
         .execute(&mut *tx)
         .await?;
         sqlx::query(
-            "INSERT INTO context.item_circles (item_id, circle, access, from_version)
+            "INSERT INTO context.document_circles (document_id, circle, access, from_version)
              VALUES ($1, 'family', 'read', 2)",
         )
-        .bind(ver_item_id)
+        .bind(ver_document_id)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
     }
 
     // Circle-aware space filter
-    let fam_circle_items = bob
-        .get_json("/api/content/items?space=family&tags=roadmap,rel-test")
+    let fam_circle_documents = bob
+        .get_json("/api/content/documents?space=family&tags=roadmap,rel-test")
         .await?;
     assert!(
-        json_arr(&fam_circle_items, "items")?
+        json_arr(&fam_circle_documents, "documents")?
             .iter()
-            .any(|i| i["id"] == ver_item_id.to_string()),
-        "circle-linked item must appear under ?space=family for circle members"
+            .any(|i| i["id"] == ver_document_id.to_string()),
+        "circle-linked document must appear under ?space=family for circle members"
     );
 
-    // Edit to v3 (referencing fam_item_id in body)
+    // Edit to v3 (referencing fam_document_id in body)
     env.tool_ok(
         alice_jwt,
-        "save_item",
+        "save_document",
         json!({
-            "id": ver_item_id.to_string(),
+            "id": ver_document_id.to_string(),
             "expected_version": 2,
             "title": "Shared Roadmap v3",
-            "body": format!("Version 3 post-share revision. See related dossier {}.", fx.fam_item_id),
+            "body": format!("Version 3 post-share revision. See related dossier {}.", fx.fam_document_id),
             "tags": ["roadmap", "rel-test"],
             "reason": "Post-share update"
         }),
@@ -2101,7 +2160,7 @@ async fn verify_preview_facets_versions_and_relations(
 
     let alice_vers_txt = alice
         .get_status(
-            &format!("/api/content/items/{ver_item_id}/versions"),
+            &format!("/api/content/documents/{ver_document_id}/versions"),
             StatusCode::OK,
         )
         .await?
@@ -2123,7 +2182,7 @@ async fn verify_preview_facets_versions_and_relations(
     // Bob (shared at v2) gets hidden_earlier_versions=true and uniform 404 on v1
     let bob_vers_txt = bob
         .get_status(
-            &format!("/api/content/items/{ver_item_id}/versions"),
+            &format!("/api/content/documents/{ver_document_id}/versions"),
             StatusCode::OK,
         )
         .await?
@@ -2145,7 +2204,7 @@ async fn verify_preview_facets_versions_and_relations(
 
     let bob_v1_body: Value = bob
         .get_status(
-            &format!("/api/content/items/{ver_item_id}/versions/1"),
+            &format!("/api/content/documents/{ver_document_id}/versions/1"),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -2153,7 +2212,7 @@ async fn verify_preview_facets_versions_and_relations(
         .await?;
     let bob_missing_ver_body: Value = bob
         .get_status(
-            &format!("/api/content/items/{}/versions/1", Uuid::now_v7()),
+            &format!("/api/content/documents/{}/versions/1", Uuid::now_v7()),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -2161,13 +2220,13 @@ async fn verify_preview_facets_versions_and_relations(
         .await?;
     assert_eq!(
         bob_v1_body, bob_missing_ver_body,
-        "hidden pre-share version 404 must be uniform with missing item 404"
+        "hidden pre-share version 404 must be uniform with missing document 404"
     );
 
     let bob_v3_txt = bob
         .get_status(
             &format!(
-                "/api/content/items/{ver_item_id}/versions/3?body_offset=0&max_body_chars=1000"
+                "/api/content/documents/{ver_document_id}/versions/3?body_offset=0&max_body_chars=1000"
             ),
             StatusCode::OK,
         )
@@ -2183,7 +2242,7 @@ async fn verify_preview_facets_versions_and_relations(
     let pred_saved = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "space": "family",
                 "title": "Old Roadmap Predecessor",
@@ -2194,13 +2253,13 @@ async fn verify_preview_facets_versions_and_relations(
             }),
         )
         .await?;
-    let pred_item_id = json_uuid(&pred_saved, "id")?;
+    let pred_document_id = json_uuid(&pred_saved, "id")?;
     env.tool_ok(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "archive",
-            "id": pred_item_id.to_string(),
+            "id": pred_document_id.to_string(),
             "expected_version": 1,
             "reason": "Archive predecessor"
         }),
@@ -2210,67 +2269,67 @@ async fn verify_preview_facets_versions_and_relations(
     let incoming_saved = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "space": "family",
                 "title": "Meeting Notes Mentioning Roadmap",
-                "body": format!("Follow up on roadmap {ver_item_id} next Tuesday."),
+                "body": format!("Follow up on roadmap {ver_document_id} next Tuesday."),
                 "tags": ["notes"],
                 "reason": "Seed incoming reference"
             }),
         )
         .await?;
-    let incoming_item_id = json_uuid(&incoming_saved, "id")?;
+    let incoming_document_id = json_uuid(&incoming_saved, "id")?;
 
     let shared_tag_saved = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "space": "family",
                 "title": "Related Roadmap Checklist",
                 "body": "Independent checklist sharing tags.",
                 "tags": ["roadmap", "rel-test"],
-                "reason": "Seed shared tag item"
+                "reason": "Seed shared tag document"
             }),
         )
         .await?;
-    let shared_tag_item_id = json_uuid(&shared_tag_saved, "id")?;
+    let shared_tag_document_id = json_uuid(&shared_tag_saved, "id")?;
 
     for (from_id, to_id, relation, note) in [
         (
-            ver_item_id.to_string(),
-            pred_item_id.to_string(),
+            ver_document_id.to_string(),
+            pred_document_id.to_string(),
             "supersedes",
             Some("Replaced v1 roadmap"),
         ),
         (
-            ver_item_id.to_string(),
-            fx.fam_item_id.to_string(),
+            ver_document_id.to_string(),
+            fx.fam_document_id.to_string(),
             "part_of",
             Some("Family passport roadmap track"),
         ),
         (
-            incoming_item_id.to_string(),
-            ver_item_id.to_string(),
+            incoming_document_id.to_string(),
+            ver_document_id.to_string(),
             "evidence_for",
             Some("Meeting notes exhibit"),
         ),
         (
-            shared_tag_item_id.to_string(),
-            ver_item_id.to_string(),
+            shared_tag_document_id.to_string(),
+            ver_document_id.to_string(),
             "related_to",
             None,
         ),
         (
-            fx.fam_item_id.to_string(),
+            fx.fam_document_id.to_string(),
             alice_private_email_id.to_string(),
             "evidence_for",
             Some("PRIVATE-ONLY-ALICE-LINK-NOTE"),
         ),
         (
             alice_private_email_id.to_string(),
-            fx.fam_item_id.to_string(),
+            fx.fam_document_id.to_string(),
             "part_of",
             Some("PRIVATE-INCOMING-ALICE-NOTE"),
         ),
@@ -2280,17 +2339,18 @@ async fn verify_preview_facets_versions_and_relations(
             "from_id": from_id,
             "to_id": to_id,
             "relation": relation,
-            "reason": "Seed explicit item_links for /relations E2E"
+            "reason": "Seed explicit document_links for /relations E2E"
         });
         if let Some(n) = note {
             args["note"] = json!(n);
         }
-        env.tool_ok(alice_jwt, "manage_item_links", args).await?;
+        env.tool_ok(alice_jwt, "manage_document_links", args)
+            .await?;
     }
 
     let rel_txt = bob
         .get_status(
-            &format!("/api/content/items/{ver_item_id}/relations"),
+            &format!("/api/content/documents/{ver_document_id}/relations"),
             StatusCode::OK,
         )
         .await?
@@ -2301,7 +2361,7 @@ async fn verify_preview_facets_versions_and_relations(
         "/relations MUST NEVER expose from_secret_version"
     );
     let rel: Value = serde_json::from_str(&rel_txt)?;
-    assert_eq!(rel["item_id"], ver_item_id.to_string());
+    assert_eq!(rel["document_id"], ver_document_id.to_string());
     assert!(
         json_arr(&rel["access"], "members")?
             .iter()
@@ -2317,16 +2377,16 @@ async fn verify_preview_facets_versions_and_relations(
     assert_eq!(
         links.len(),
         4,
-        "expected 2 outgoing + 2 incoming explicit links on ver_item_id: {links:?}"
+        "expected 2 outgoing + 2 incoming explicit links on ver_document_id: {links:?}"
     );
     let supersedes_link = links
         .iter()
         .find(|l| {
             l["direction"] == "outgoing"
                 && l["relation"] == "supersedes"
-                && l["item"]["id"] == pred_item_id.to_string()
+                && l["document"]["id"] == pred_document_id.to_string()
         })
-        .context("expected outgoing supersedes link to archived pred_item_id")?;
+        .context("expected outgoing supersedes link to archived pred_document_id")?;
     assert_eq!(supersedes_link["note"], "Replaced v1 roadmap");
     assert_eq!(supersedes_link["created_by"], env.alice_role);
     assert!(
@@ -2334,25 +2394,28 @@ async fn verify_preview_facets_versions_and_relations(
             .as_str()
             .is_some_and(|s| !s.is_empty())
     );
-    assert_eq!(supersedes_link["item"]["space"], "family");
-    assert_eq!(supersedes_link["item"]["title"], "Old Roadmap Predecessor");
+    assert_eq!(supersedes_link["document"]["space"], "family");
     assert_eq!(
-        supersedes_link["item"]["external_key"],
+        supersedes_link["document"]["title"],
+        "Old Roadmap Predecessor"
+    );
+    assert_eq!(
+        supersedes_link["document"]["external_key"],
         "shared-roadmap-key"
     );
     assert!(
-        supersedes_link["item"]["version"]
+        supersedes_link["document"]["version"]
             .as_i64()
             .context("supersedes version")?
             >= 1
     );
     assert!(
-        supersedes_link["item"]["updated_at"]
+        supersedes_link["document"]["updated_at"]
             .as_str()
             .is_some_and(|s| !s.is_empty())
     );
     assert!(
-        supersedes_link["item"]["archived_at"].is_string(),
+        supersedes_link["document"]["archived_at"].is_string(),
         "archived target must expose non-null archived_at"
     );
 
@@ -2361,46 +2424,49 @@ async fn verify_preview_facets_versions_and_relations(
         .find(|l| {
             l["direction"] == "outgoing"
                 && l["relation"] == "part_of"
-                && l["item"]["id"] == fx.fam_item_id.to_string()
+                && l["document"]["id"] == fx.fam_document_id.to_string()
         })
-        .context("expected outgoing part_of link to fam_item_id")?;
+        .context("expected outgoing part_of link to fam_document_id")?;
     assert_eq!(part_of_link["note"], "Family passport roadmap track");
     assert_eq!(part_of_link["created_by"], env.alice_role);
-    assert_eq!(part_of_link["item"]["space"], "family");
-    assert!(part_of_link["item"]["archived_at"].is_null());
+    assert_eq!(part_of_link["document"]["space"], "family");
+    assert!(part_of_link["document"]["archived_at"].is_null());
 
     let evidence_link = links
         .iter()
         .find(|l| {
             l["direction"] == "incoming"
                 && l["relation"] == "evidence_for"
-                && l["item"]["id"] == incoming_item_id.to_string()
+                && l["document"]["id"] == incoming_document_id.to_string()
         })
-        .context("expected incoming evidence_for link from incoming_item_id")?;
+        .context("expected incoming evidence_for link from incoming_document_id")?;
     assert_eq!(evidence_link["note"], "Meeting notes exhibit");
     assert_eq!(evidence_link["created_by"], env.alice_role);
     assert_eq!(
-        evidence_link["item"]["title"],
+        evidence_link["document"]["title"],
         "Meeting Notes Mentioning Roadmap"
     );
-    assert!(evidence_link["item"]["archived_at"].is_null());
+    assert!(evidence_link["document"]["archived_at"].is_null());
 
     let empty_note_link = links
         .iter()
         .find(|l| {
             l["direction"] == "incoming"
                 && l["relation"] == "related_to"
-                && l["item"]["id"] == shared_tag_item_id.to_string()
+                && l["document"]["id"] == shared_tag_document_id.to_string()
         })
-        .context("expected incoming related_to link from shared_tag_item_id")?;
+        .context("expected incoming related_to link from shared_tag_document_id")?;
     assert_eq!(
         empty_note_link["note"], "",
         "omitted note must serialize as empty string matching NOT NULL DEFAULT ''"
     );
 
-    // Two-sided privacy-safe RLS on `context.item_links`
+    // Two-sided privacy-safe RLS on `context.document_links`
     let alice_fam_rel = alice
-        .get_json(&format!("/api/content/items/{}/relations", fx.fam_item_id))
+        .get_json(&format!(
+            "/api/content/documents/{}/relations",
+            fx.fam_document_id
+        ))
         .await?;
     let alice_fam_links = json_arr(&alice_fam_rel, "links")?;
     assert!(
@@ -2408,25 +2474,25 @@ async fn verify_preview_facets_versions_and_relations(
             l["direction"] == "outgoing"
                 && l["relation"] == "evidence_for"
                 && l["note"] == "PRIVATE-ONLY-ALICE-LINK-NOTE"
-                && l["item"]["id"] == alice_private_email_id
-                && l["item"]["space"] == env.alice_space
+                && l["document"]["id"] == alice_private_email_id
+                && l["document"]["space"] == env.alice_space
         }),
-        "Alice must see outgoing link from family item to her private item: {alice_fam_links:?}"
+        "Alice must see outgoing link from family document to her private document: {alice_fam_links:?}"
     );
     assert!(
         alice_fam_links.iter().any(|l| {
             l["direction"] == "incoming"
                 && l["relation"] == "part_of"
                 && l["note"] == "PRIVATE-INCOMING-ALICE-NOTE"
-                && l["item"]["id"] == alice_private_email_id
-                && l["item"]["space"] == env.alice_space
+                && l["document"]["id"] == alice_private_email_id
+                && l["document"]["space"] == env.alice_space
         }),
-        "Alice must see incoming link from her private item to family item: {alice_fam_links:?}"
+        "Alice must see incoming link from her private document to family document: {alice_fam_links:?}"
     );
 
     let bob_fam_rel_txt = bob
         .get_status(
-            &format!("/api/content/items/{}/relations", fx.fam_item_id),
+            &format!("/api/content/documents/{}/relations", fx.fam_document_id),
             StatusCode::OK,
         )
         .await?
@@ -2434,34 +2500,37 @@ async fn verify_preview_facets_versions_and_relations(
         .await?;
     assert!(
         !bob_fam_rel_txt.contains(alice_private_email_id),
-        "Bob MUST NOT see Alice's private item ID in /relations"
+        "Bob MUST NOT see Alice's private document ID in /relations"
     );
     assert!(
         !bob_fam_rel_txt.contains("PRIVATE-ONLY-ALICE-LINK-NOTE")
             && !bob_fam_rel_txt.contains("PRIVATE-INCOMING-ALICE-NOTE"),
-        "Bob MUST NOT see link notes pointing to/from Alice's private item"
+        "Bob MUST NOT see link notes pointing to/from Alice's private document"
     );
     let bob_fam_rel: Value = serde_json::from_str(&bob_fam_rel_txt)?;
     let bob_fam_links = json_arr(&bob_fam_rel, "links")?;
     assert_eq!(
         bob_fam_links.len(),
         1,
-        "Bob should only see the shared incoming part_of link on fam_item_id: {bob_fam_links:?}"
+        "Bob should only see the shared incoming part_of link on fam_document_id: {bob_fam_links:?}"
     );
     assert_eq!(bob_fam_links[0]["direction"], "incoming");
     assert_eq!(bob_fam_links[0]["relation"], "part_of");
-    assert_eq!(bob_fam_links[0]["item"]["id"], ver_item_id.to_string());
+    assert_eq!(
+        bob_fam_links[0]["document"]["id"],
+        ver_document_id.to_string()
+    );
 
     let related = json_arr(&rel, "related")?;
     assert!(
         related
             .iter()
-            .any(|r| r["id"] == pred_item_id.to_string() && r["relation_kind"] == "predecessor"),
+            .any(|r| r["id"] == pred_document_id.to_string() && r["relation_kind"] == "predecessor"),
         "expected archived predecessor in related: {related:?}"
     );
     assert!(
         related.iter().any(|r| {
-            r["id"] == fx.fam_item_id.to_string()
+            r["id"] == fx.fam_document_id.to_string()
                 && r["relation_kind"] == "reference"
                 && r["direction"] == "outgoing"
         }),
@@ -2469,7 +2538,7 @@ async fn verify_preview_facets_versions_and_relations(
     );
     assert!(
         related.iter().any(|r| {
-            r["id"] == incoming_item_id.to_string()
+            r["id"] == incoming_document_id.to_string()
                 && r["relation_kind"] == "reference"
                 && r["direction"] == "incoming"
         }),
@@ -2477,7 +2546,9 @@ async fn verify_preview_facets_versions_and_relations(
     );
     let shared_hit = related
         .iter()
-        .find(|r| r["id"] == shared_tag_item_id.to_string() && r["relation_kind"] == "shared_tags")
+        .find(|r| {
+            r["id"] == shared_tag_document_id.to_string() && r["relation_kind"] == "shared_tags"
+        })
         .context("expected shared_tags relation")?;
     let overlap: Vec<&str> = json_arr(shared_hit, "shared_tags")?
         .iter()
@@ -2490,24 +2561,24 @@ async fn verify_preview_facets_versions_and_relations(
         json_arr(&bob_ov_after, "spaces")?
             .iter()
             .any(|s| s["space"] == env.alice_space),
-        "overview.spaces must include extra space from directly shared active item"
+        "overview.spaces must include extra space from directly shared active document"
     );
 
-    Ok((ver_item_id, shared_tag_item_id))
+    Ok((ver_document_id, shared_tag_document_id))
 }
 
 async fn verify_preview_sorting(
     alice: &WebClient<'_>,
-    fam_item_id: Uuid,
-    ver_item_id: Uuid,
-    shared_tag_item_id: Uuid,
+    fam_document_id: Uuid,
+    ver_document_id: Uuid,
+    shared_tag_document_id: Uuid,
 ) -> Result<()> {
-    let sort_title = alice.get_json("/api/content/items?sort=title").await?;
+    let sort_title = alice.get_json("/api/content/documents?sort=title").await?;
     assert_eq!(sort_title["mode"], "browse");
     assert_eq!(sort_title["sort"], "title");
-    let title_items = json_arr(&sort_title, "items")?;
-    assert!(title_items.len() >= 3);
-    let titles_lower: Vec<String> = title_items
+    let title_documents = json_arr(&sort_title, "documents")?;
+    assert!(title_documents.len() >= 3);
+    let titles_lower: Vec<String> = title_documents
         .iter()
         .map(|i| Ok(json_str(i, "title")?.to_lowercase()))
         .collect::<Result<_>>()?;
@@ -2515,16 +2586,18 @@ async fn verify_preview_sorting(
     expected_titles.sort();
     assert_eq!(
         titles_lower, expected_titles,
-        "?sort=title must order items by lower(title) ASC"
+        "?sort=title must order documents by lower(title) ASC"
     );
 
-    let sort_version = alice.get_json("/api/content/items?sort=version").await?;
+    let sort_version = alice
+        .get_json("/api/content/documents?sort=version")
+        .await?;
     assert_eq!(sort_version["mode"], "browse");
     assert_eq!(sort_version["sort"], "version");
-    let version_items = json_arr(&sort_version, "items")?;
-    assert!(version_items.len() >= 3);
-    assert!(version_items[0]["version"].as_i64().context("v0")? >= 3);
-    for pair in version_items.windows(2) {
+    let version_documents = json_arr(&sort_version, "documents")?;
+    assert!(version_documents.len() >= 3);
+    assert!(version_documents[0]["version"].as_i64().context("v0")? >= 3);
+    for pair in version_documents.windows(2) {
         assert!(
             pair[0]["version"].as_i64().context("pair[0]")?
                 >= pair[1]["version"].as_i64().context("pair[1]")?,
@@ -2533,32 +2606,37 @@ async fn verify_preview_sorting(
     }
 
     let sort_version_scoped = alice
-        .get_json("/api/content/items?tags=rel-test&sort=version")
+        .get_json("/api/content/documents?tags=rel-test&sort=version")
         .await?;
     assert_eq!(sort_version_scoped["sort"], "version");
-    let scoped_ver_items = json_arr(&sort_version_scoped, "items")?;
-    assert_eq!(scoped_ver_items.len(), 2);
-    assert_eq!(scoped_ver_items[0]["id"], ver_item_id.to_string());
-    assert_eq!(scoped_ver_items[0]["version"], 3);
-    assert_eq!(scoped_ver_items[1]["id"], shared_tag_item_id.to_string());
-    assert_eq!(scoped_ver_items[1]["version"], 1);
+    let scoped_ver_documents = json_arr(&sort_version_scoped, "documents")?;
+    assert_eq!(scoped_ver_documents.len(), 2);
+    assert_eq!(scoped_ver_documents[0]["id"], ver_document_id.to_string());
+    assert_eq!(scoped_ver_documents[0]["version"], 3);
+    assert_eq!(
+        scoped_ver_documents[1]["id"],
+        shared_tag_document_id.to_string()
+    );
+    assert_eq!(scoped_ver_documents[1]["version"], 1);
 
-    let sort_expiring = alice.get_json("/api/content/items?sort=expiring").await?;
+    let sort_expiring = alice
+        .get_json("/api/content/documents?sort=expiring")
+        .await?;
     assert_eq!(sort_expiring["mode"], "browse");
     assert_eq!(sort_expiring["sort"], "expiring");
-    let expiring_items = json_arr(&sort_expiring, "items")?;
-    assert!(expiring_items.len() >= 3);
+    let expiring_documents = json_arr(&sort_expiring, "documents")?;
+    assert!(expiring_documents.len() >= 3);
     assert!(
-        expiring_items
+        expiring_documents
             .iter()
             .take_while(|i| !i["ends_on"].is_null())
-            .any(|i| i["id"] == fam_item_id.to_string()),
-        "?sort=expiring must place fam_item_id among non-null ends_on items before NULLs"
+            .any(|i| i["id"] == fam_document_id.to_string()),
+        "?sort=expiring must place fam_document_id among non-null ends_on documents before NULLs"
     );
     let mut prev_ends: Option<&str> = None;
     let mut seen_null_ends = false;
-    for item in expiring_items {
-        if let Some(ends) = item["ends_on"].as_str() {
+    for document in expiring_documents {
+        if let Some(ends) = document["ends_on"].as_str() {
             assert!(
                 !seen_null_ends,
                 "?sort=expiring must order ends_on NULLS LAST"
@@ -2576,23 +2654,27 @@ async fn verify_preview_sorting(
     }
     assert!(
         seen_null_ends,
-        "expected at least one NULL ends_on item to exercise NULLS LAST"
+        "expected at least one NULL ends_on document to exercise NULLS LAST"
     );
 
-    let sort_created = alice.get_json("/api/content/items?sort=created").await?;
+    let sort_created = alice
+        .get_json("/api/content/documents?sort=created")
+        .await?;
     assert_eq!(sort_created["sort"], "created");
-    assert!(!json_arr(&sort_created, "items")?.is_empty());
+    assert!(!json_arr(&sort_created, "documents")?.is_empty());
 
-    let sort_relevance_browse = alice.get_json("/api/content/items?sort=relevance").await?;
+    let sort_relevance_browse = alice
+        .get_json("/api/content/documents?sort=relevance")
+        .await?;
     assert_eq!(sort_relevance_browse["mode"], "browse");
     assert_eq!(sort_relevance_browse["sort"], "updated");
 
     let sort_search_title = alice
-        .get_json("/api/content/items?q=roadmap&sort=title")
+        .get_json("/api/content/documents?q=roadmap&sort=title")
         .await?;
     assert_eq!(sort_search_title["mode"], "search");
     assert_eq!(sort_search_title["sort"], "title");
-    let search_titles: Vec<String> = json_arr(&sort_search_title, "items")?
+    let search_titles: Vec<String> = json_arr(&sort_search_title, "documents")?
         .iter()
         .map(|i| Ok(json_str(i, "title")?.to_lowercase()))
         .collect::<Result<_>>()?;
@@ -2601,14 +2683,14 @@ async fn verify_preview_sorting(
     assert_eq!(search_titles, expected_search_titles);
 
     let sort_expiring_mode_title = alice
-        .get_json("/api/content/items?expiring_days=45&sort=title")
+        .get_json("/api/content/documents?expiring_days=45&sort=title")
         .await?;
     assert_eq!(sort_expiring_mode_title["mode"], "expiring");
     assert_eq!(sort_expiring_mode_title["sort"], "title");
 
     let bad_sort_body: Value = alice
         .get_status(
-            "/api/content/items?sort=drop_table",
+            "/api/content/documents?sort=drop_table",
             StatusCode::BAD_REQUEST,
         )
         .await?
@@ -2680,7 +2762,12 @@ async fn verify_preview_disabled_sources_and_triage_check(
     let ov_resp = oneshot_get("/api/content/overview".to_string(), true).await?;
     assert_eq!(ov_resp.status(), StatusCode::OK);
     let ov_json: Value = serde_json::from_slice(&to_bytes(ov_resp.into_body(), 16384).await?)?;
-    assert!(ov_json["total_items"].as_i64().context("ov total_items")? >= 2);
+    assert!(
+        ov_json["total_documents"]
+            .as_i64()
+            .context("ov total_documents")?
+            >= 2
+    );
 
     let dummy_source_id = Uuid::now_v7();
     let mut disabled_post_paths = vec!["/api/sources".to_string(), "/api/sources/feed".to_string()];

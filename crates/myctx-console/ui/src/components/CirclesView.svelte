@@ -334,8 +334,8 @@
       if (isSelf) {
         onSelectCircle(null);
         const detached =
-          res.detached_item_count > 0
-            ? ` (${res.detached_item_count} sole-owned ${res.detached_item_count === 1 ? 'item' : 'items'} detached back to your personal space)`
+          res.detached_document_count > 0
+            ? ` (${res.detached_document_count} sole-owned ${res.detached_document_count === 1 ? 'document' : 'documents'} detached back to your personal space)`
             : '';
         onFlash('ok', `Left circle "${circleName}"${detached}.`);
       } else {
@@ -354,7 +354,7 @@
     onRequestConfirm({
       kind: 'custom',
       title: `Remove ${member.member} from "${targetCircle}"?`,
-      body: `${member.member} will immediately lose access to items shared exclusively through "${targetCircle}".`,
+      body: `${member.member} will immediately lose access to documents shared exclusively through "${targetCircle}".`,
       confirmLabel: 'Remove Member',
       danger: true,
       onConfirm: () => executeRemoveMember(targetCircle, member.member, false),
@@ -365,7 +365,7 @@
     onRequestConfirm({
       kind: 'custom',
       title: `Leave circle "${circle.name}"?`,
-      body: `You will lose access to items shared exclusively through "${circle.name}". Any items you solely own will be detached from this circle and remain in your personal space.`,
+      body: `You will lose access to documents shared exclusively through "${circle.name}". Any documents you solely own will be detached from this circle and remain in your personal space.`,
       confirmLabel: 'Leave Circle',
       danger: true,
       onConfirm: () => executeRemoveMember(circle.name, currentUser, true),

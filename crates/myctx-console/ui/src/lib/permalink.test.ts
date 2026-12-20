@@ -22,6 +22,14 @@ const SAMPLE_UUID = '0194f0a0-1111-7222-8333-444455556666';
 const SECOND_UUID = '0194f0a0-aaaa-7bbb-8ccc-ddddeeeeffff';
 
 describe('parsePermalink and buildPermalink', () => {
+  it('reads old bookmarks and gives an explicit document parameter precedence', () => {
+    const old = parsePermalink(`?tab=items&item=${SAMPLE_UUID}&view=files`);
+    assert.equal(buildPermalink(old), `/?document=${SAMPLE_UUID}&view=files`);
+    assert.equal(parsePermalink(`?item=${SAMPLE_UUID}&document=${SECOND_UUID}`).document, SECOND_UUID);
+    assert.equal(parsePermalink(`?item=${SAMPLE_UUID}&document=bad`).document, null);
+    assert.equal(parsePermalink('?item=bad').document, null);
+  });
+
   it('keeps agent limits separate from approval links', () => {
     const id = '1'.repeat(64);
     const path = '/?tab=agents&agent=' + id;
@@ -38,15 +46,15 @@ describe('parsePermalink and buildPermalink', () => {
 
   it('keeps file filters on back navigation without leaking document filters', () => {
     const state = { ...defaultPermalinkState(), tab: ConsoleTab.Files, space: 'home', q: 'policy', fileKind: 'pdf' };
-    const url = buildPermalink({ ...state, tags: ['ignored'], item: SAMPLE_UUID });
+    const url = buildPermalink({ ...state, tags: ['ignored'], document: SAMPLE_UUID });
     assert.deepEqual(parsePermalink(url.slice(1)), state);
     assert.equal(parsePermalink('?tab=files&kind=unknown').fileKind, '');
   });
 
-  it('roundtrips items filters, sorting, and document history comparison', () => {
+  it('roundtrips documents filters, sorting, and document history comparison', () => {
     const url = buildPermalink({
       ...defaultPermalinkState(),
-      tab: ConsoleTab.Items,
+      tab: ConsoleTab.Documents,
       space: 'family',
       tags: ['passport', 'travel'],
       q: 'renewal',
@@ -54,7 +62,7 @@ describe('parsePermalink and buildPermalink', () => {
       src: '0194f0a01111',
       archived: true,
       sort: ContentSort.Updated,
-      item: SAMPLE_UUID,
+      document: SAMPLE_UUID,
       view: ReaderSubTab.History,
       hmode: HistoryViewMode.Compare,
       v: 4,
@@ -62,7 +70,7 @@ describe('parsePermalink and buildPermalink', () => {
     });
 
     const parsed = parsePermalink(url.slice(1));
-    assert.equal(parsed.tab, ConsoleTab.Items);
+    assert.equal(parsed.tab, ConsoleTab.Documents);
     assert.equal(parsed.space, 'family');
     assert.deepEqual(parsed.tags, ['passport', 'travel']);
     assert.equal(parsed.q, 'renewal');
@@ -70,7 +78,7 @@ describe('parsePermalink and buildPermalink', () => {
     assert.equal(parsed.src, '0194f0a01111');
     assert.equal(parsed.archived, true);
     assert.equal(parsed.sort, ContentSort.Updated);
-    assert.equal(parsed.item, SAMPLE_UUID);
+    assert.equal(parsed.document, SAMPLE_UUID);
     assert.equal(parsed.view, ReaderSubTab.History);
     assert.equal(parsed.hmode, HistoryViewMode.Compare);
     assert.equal(parsed.v, 4);
@@ -83,7 +91,7 @@ describe('parsePermalink and buildPermalink', () => {
       ...defaultPermalinkState(),
       q: 'lease',
       expiring: true,
-      item: SAMPLE_UUID,
+      document: SAMPLE_UUID,
       view: ReaderSubTab.History,
       hmode: HistoryViewMode.Snapshot,
       v: 3,
@@ -91,7 +99,7 @@ describe('parsePermalink and buildPermalink', () => {
     });
     assert.equal(
       url,
-      `/?q=lease&item=${SAMPLE_UUID}&view=history&hmode=snapshot&v=3`,
+      `/?q=lease&document=${SAMPLE_UUID}&view=history&hmode=snapshot&v=3`,
     );
   });
 
@@ -190,35 +198,35 @@ describe('parsePermalink and buildPermalink', () => {
     assert.equal(legacyAi.tab, ConsoleTab.Auth);
 
     const legacyPeople = parsePermalink('?tab=people');
-    assert.equal(legacyPeople.tab, ConsoleTab.Items);
+    assert.equal(legacyPeople.tab, ConsoleTab.Documents);
 
-    const legacyLinks = parsePermalink(`?tab=overview&item=${SAMPLE_UUID}&view=links&mode=focus`);
-    assert.equal(legacyLinks.tab, ConsoleTab.Items);
+    const legacyLinks = parsePermalink(`?tab=overview&document=${SAMPLE_UUID}&view=links&mode=focus`);
+    assert.equal(legacyLinks.tab, ConsoleTab.Documents);
     assert.equal(legacyLinks.view, ReaderSubTab.Relations);
     assert.equal(legacyLinks.mode, 'focus');
 
     const filesUrl = buildPermalink({
       ...defaultPermalinkState(),
-      tab: ConsoleTab.Items,
-      item: SAMPLE_UUID,
+      tab: ConsoleTab.Documents,
+      document: SAMPLE_UUID,
       view: ReaderSubTab.Files,
     });
-    assert.equal(filesUrl, `/?item=${SAMPLE_UUID}&view=files`);
+    assert.equal(filesUrl, `/?document=${SAMPLE_UUID}&view=files`);
     assert.equal(parsePermalink(filesUrl.slice(1)).view, ReaderSubTab.Files);
 
     const invalid = parsePermalink(
       '?tab=nonexistent&sort=bogus&origin=sms&status=deleted&view=admin&hmode=raw' +
-        '&audit=unknown&item=not-a-uuid&v=0&cmp=999999&src=xyz&circle=BAD!' +
+        '&audit=unknown&document=not-a-uuid&v=0&cmp=999999&src=xyz&circle=BAD!' +
         '&tags=a,b,c,d,e,f,g,h,i,j,k,a',
     );
-    assert.equal(invalid.tab, ConsoleTab.Items);
+    assert.equal(invalid.tab, ConsoleTab.Documents);
     assert.equal(invalid.sort, ContentSort.Default);
     assert.equal(invalid.origin, ContentOriginFilter.All);
     assert.equal(invalid.feedStatus, FeedStatusFilter.New);
     assert.equal(invalid.view, ReaderSubTab.Read);
     assert.equal(invalid.hmode, HistoryViewMode.Compare);
     assert.equal(invalid.audit, AuditFilter.All);
-    assert.equal(invalid.item, null);
+    assert.equal(invalid.document, null);
     assert.equal(invalid.v, null);
     assert.equal(invalid.cmp, null);
     assert.equal(invalid.src, '');
@@ -230,8 +238,8 @@ describe('parsePermalink and buildPermalink', () => {
     assert.equal(buildLoginReturnTo(''), '/');
     assert.equal(buildLoginReturnTo('?err=denied&msg=hi'), '/');
     assert.equal(
-      buildLoginReturnTo(`?tab=items&item=${SAMPLE_UUID}&err=expired`),
-      `/?tab=items&item=${SAMPLE_UUID}`,
+      buildLoginReturnTo(`?tab=documents&document=${SAMPLE_UUID}&err=expired`),
+      `/?tab=documents&document=${SAMPLE_UUID}`,
     );
     assert.equal(buildLoginReturnTo(`?q=${'x'.repeat(1200)}`), '/');
   });

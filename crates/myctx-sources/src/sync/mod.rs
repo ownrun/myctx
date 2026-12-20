@@ -24,7 +24,7 @@ use uuid::Uuid;
 use self::cache::{
     FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
 };
-use self::import::{LinkSpec, upsert_item_link_in_tx};
+use self::import::{LinkSpec, upsert_document_link_in_tx};
 use crate::crypto::{ImapCredentials, SourceCipher};
 use crate::imap::{ImapTransport, LiveImapTransport};
 use crate::paperless::{LivePaperlessTransport, PaperlessTransport};
@@ -219,10 +219,10 @@ impl SourceSyncEngine {
         }
     }
 
-    async fn upsert_item_link_if_requested(
+    async fn upsert_document_link_if_requested(
         &self,
         auth: &AuthUser,
-        item_id: Uuid,
+        document_id: Uuid,
         link: Option<LinkSpec>,
         reason: String,
     ) -> Result<bool, AppError> {
@@ -236,7 +236,9 @@ impl SourceSyncEngine {
             auth.credential_id.clone(),
             reason,
             false,
-            move |tx| Box::pin(async move { upsert_item_link_in_tx(tx, item_id, &link).await }),
+            move |tx| {
+                Box::pin(async move { upsert_document_link_in_tx(tx, document_id, &link).await })
+            },
         )
         .await
     }

@@ -25,7 +25,7 @@ pub struct SearchLanguagesArgs {
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     pub database_url: Option<String>,
     /// Replace the search languages with this comma-separated list of PostgreSQL text search
-    /// configurations and reindex every item (pass an empty value for unstemmed matching only)
+    /// configurations and reindex every document (pass an empty value for unstemmed matching only)
     #[arg(long, value_delimiter = ',')]
     pub set: Option<Vec<String>>,
 }
@@ -128,7 +128,7 @@ pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
     cmd_status(pool).await
 }
 
-/// Show the deployment's search languages, or with `--set` replace them and reindex every item.
+/// Show the deployment's search languages, or with `--set` replace them and reindex every document.
 pub async fn cmd_search_languages(pool: &PgPool, args: &SearchLanguagesArgs) -> Result<()> {
     if let Some(set) = &args.set {
         let names: Vec<String> = set
@@ -136,7 +136,7 @@ pub async fn cmd_search_languages(pool: &PgPool, args: &SearchLanguagesArgs) -> 
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty())
             .collect();
-        let items: i64 = sqlx::query_scalar(
+        let documents: i64 = sqlx::query_scalar(
             "SELECT context.search_set_languages($1::text[]::regconfig[])",
         )
         .bind(&names)
@@ -149,7 +149,7 @@ pub async fn cmd_search_languages(pool: &PgPool, args: &SearchLanguagesArgs) -> 
             .execute(pool)
             .await
             .context("failed to analyze context.search_vocab")?;
-        println!("Reindexed {items} items.");
+        println!("Reindexed {documents} documents.");
     }
 
     let current: Vec<String> = sqlx::query_scalar(

@@ -18,14 +18,14 @@ BEGIN
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.reason','test passage visibility',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO context.items(space,title) VALUES('target_owner','Travel') RETURNING id INTO doc;
-  INSERT INTO vault.secrets(item_id,data) VALUES(doc,'{"pin":"never-index-this"}');
-  INSERT INTO vault.files(item_id,filename,mime_type,data)
+  INSERT INTO context.documents(space,title) VALUES('target_owner','Travel') RETURNING id INTO doc;
+  INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"never-index-this"}');
+  INSERT INTO vault.files(document_id,filename,mime_type,data)
     VALUES(doc,'travel.txt','text/plain','boarding') RETURNING id INTO attachment;
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT id,checksum,1,1,'boarding' FROM vault.files WHERE id=attachment;
   INSERT INTO context.target_embeddings
-    (item_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     SELECT doc,'compatible/v1/3/test',fid,label,page,page,0,0,page,ARRAY[1,0,0]::real[]
     FROM (VALUES (NULL::uuid,'pin',0),(attachment,'travel.txt',0),(attachment,'travel.txt',1))
       AS inputs(fid,label,page);
@@ -108,15 +108,15 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  UPDATE vault.secrets SET data='{"other":"value"}' WHERE item_id=doc;
+  UPDATE vault.secrets SET data='{"other":"value"}' WHERE document_id=doc;
   RESET ROLE;
-  IF EXISTS (SELECT FROM context.target_embeddings WHERE item_id=doc AND file_id IS NULL) THEN
+  IF EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc AND file_id IS NULL) THEN
     RAISE EXCEPTION 'removed key still indexed';
   END IF;
   SET LOCAL ROLE myctx_vault;
-  UPDATE context.items SET tags=ARRAY['no-embed'] WHERE id=doc;
+  UPDATE context.documents SET tags=ARRAY['no-embed'] WHERE id=doc;
   RESET ROLE;
-  IF EXISTS (SELECT FROM context.target_embeddings WHERE item_id=doc) THEN
+  IF EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc) THEN
     RAISE EXCEPTION 'stale vectors after exclusion';
   END IF;
 END;

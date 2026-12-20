@@ -29,7 +29,7 @@
     onSelectFiles: () => void;
     onSelectSecrets: () => void;
     secretsEnabled: boolean;
-    onSelectAllItems: () => void;
+    onSelectAllDocuments: () => void;
     onSelectFeed: () => void;
     onSelectFeedSource: (sourceId: string) => void;
     onToggleFeedExpand: () => void;
@@ -60,7 +60,7 @@
     onSelectFiles,
     onSelectSecrets,
     secretsEnabled,
-    onSelectAllItems,
+    onSelectAllDocuments,
     onSelectFeed,
     onSelectFeedSource,
     onToggleFeedExpand,
@@ -118,7 +118,7 @@
       type="button"
       class="rail-brand-trigger"
       title="All spaces"
-      onclick={onSelectAllItems}
+      onclick={onSelectAllDocuments}
     >
       <Icon name="brand" size="brand" />
       <span class="brand-name">myctx</span>
@@ -139,7 +139,7 @@
 
   <nav class="rail-nav-scroll" aria-label="Library, spaces and connectors">
     <div class="rail-group">
-      <button type="button" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'items' && !selectedSpace} onclick={onSelectAllItems}>
+      <button type="button" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'documents' && !selectedSpace} onclick={onSelectAllDocuments}>
         <span class="rail-nav-left"><Icon name="file-text" size="sm" /><span class="rail-nav-label">All documents</span></span>
       </button>
       {#if overview?.can_access_vault !== false}
@@ -172,7 +172,7 @@
           {@const isLoadingTags = loadingSpaceTags.has(sp.space)}
           {@const childTags = topTagsForSpace(sp.space)}
           {@const spaceActive =
-            activeTab === 'items' &&
+            activeTab === 'documents' &&
             selectedSpace === sp.space &&
             selectedTags.length === 0}
           <div class="rail-space-node">
@@ -209,7 +209,7 @@
                 {:else}
                   {#each childTags as t (t.tag)}
                     {@const tagActive =
-                      activeTab === 'items' &&
+                      activeTab === 'documents' &&
                       selectedSpace === sp.space &&
                       selectedTags.length === 1 &&
                       selectedTags[0] === t.tag}

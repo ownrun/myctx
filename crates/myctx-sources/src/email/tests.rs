@@ -74,7 +74,7 @@ fn parses_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
     };
 
     let src_id = Uuid::now_v7();
-    let item = prepare_email_item(
+    let document = prepare_email_document(
         src_id,
         "Personal Gmail",
         "alice@example.com",
@@ -82,25 +82,28 @@ fn parses_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
         &cfg,
         parsed,
     )
-    .context("expected prepared email item")?;
-    assert!(item.tags.contains(&"school".to_string()));
-    assert!(item.tags.contains(&"email".to_string()));
-    assert!(item.tags.contains(&"personal".to_string()));
-    assert!(item.external_key.starts_with("email:"));
-    assert!(item.body.contains("**Attachments:** 1"));
-    assert!(!item.body.contains("permission.pdf"));
+    .context("expected prepared email document")?;
+    assert!(document.tags.contains(&"school".to_string()));
+    assert!(document.tags.contains(&"email".to_string()));
+    assert!(document.tags.contains(&"personal".to_string()));
+    assert!(document.external_key.starts_with("email:"));
+    assert!(document.body.contains("**Attachments:** 1"));
+    assert!(!document.body.contains("permission.pdf"));
     assert!(
-        item.body
+        document
+            .body
             .contains("**Reply-To:** Ms. Smith <smith@school.edu>")
     );
-    assert!(item.body.contains("**Cc:** Bob <bob@example.com>"));
-    assert!(item.body.contains("**Account:** `alice@example.com`"));
+    assert!(document.body.contains("**Cc:** Bob <bob@example.com>"));
+    assert!(document.body.contains("**Account:** `alice@example.com`"));
     assert!(
-        item.body
+        document
+            .body
             .contains("**In-Reply-To:** `<thread-root@school.edu>`")
     );
     assert!(
-        item.body
+        document
+            .body
             .contains("**References:** `<thread-root@school.edu> <prior-1@school.edu>`")
     );
     Ok(())
@@ -149,7 +152,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
         sync_mode: crate::store::SyncMode::Auto,
     };
     assert!(
-        prepare_email_item(
+        prepare_email_document(
             Uuid::now_v7(),
             "Gmail",
             "alice@example.com",
@@ -344,7 +347,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         subject_contains: Some("invoice".to_string()),
         tags: vec!["finance".to_string()],
     }]);
-    let item_subj = prepare_email_item(
+    let document_subj = prepare_email_document(
         Uuid::now_v7(),
         "Work",
         "u@example.com",
@@ -353,7 +356,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         parsed_subj,
     )
     .context("subject-only rule should match")?;
-    assert!(item_subj.tags.contains(&"finance".to_string()));
+    assert!(document_subj.tags.contains(&"finance".to_string()));
 
     // 2. Cyrillic case-insensitive sender + subject rule and Unicode tag
     let raw_cyr = concat!(
@@ -370,7 +373,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         subject_contains: Some("расписание".to_string()),
         tags: vec!["Школа".to_string()],
     }]);
-    let item_cyr = prepare_email_item(
+    let document_cyr = prepare_email_document(
         Uuid::now_v7(),
         "Mail",
         "u@example.ru",
@@ -379,7 +382,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         parsed_cyr,
     )
     .context("Cyrillic rule should match case-insensitively")?;
-    assert!(item_cyr.tags.contains(&"школа".to_string()));
+    assert!(document_cyr.tags.contains(&"школа".to_string()));
 
     // 3. List-Id matching
     let raw_list = concat!(
@@ -397,7 +400,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         subject_contains: None,
         tags: vec!["pta".to_string()],
     }]);
-    let item_list = prepare_email_item(
+    let document_list = prepare_email_document(
         Uuid::now_v7(),
         "Personal",
         "u@example.com",
@@ -406,7 +409,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         parsed_list,
     )
     .context("List-Id rule should match")?;
-    assert!(item_list.tags.contains(&"pta".to_string()));
+    assert!(document_list.tags.contains(&"pta".to_string()));
 
     // 4. Untrusted From display-name spoofing a trusted domain MUST NOT bypass domain rules.
     let raw_spoof = concat!(
@@ -423,7 +426,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         tags: vec!["school".to_string()],
     }]);
     assert!(
-        prepare_email_item(
+        prepare_email_document(
             Uuid::now_v7(),
             "Personal",
             "u@example.com",
@@ -524,7 +527,7 @@ fn filters_oversized_disallowed_and_excess_attachments_and_truncates_80k_body() 
         poll_interval_secs: 300,
         sync_mode: crate::store::SyncMode::Auto,
     };
-    let item = prepare_email_item(
+    let document = prepare_email_document(
         Uuid::now_v7(),
         "Gmail",
         "a@example.com",
@@ -532,9 +535,9 @@ fn filters_oversized_disallowed_and_excess_attachments_and_truncates_80k_body() 
         &cfg,
         parsed_long,
     )
-    .context("expected prepared long email item")?;
-    assert!(item.body.ends_with("\n\n[... truncated ...]"));
-    assert!(item.body.chars().count() <= MAX_BODY_CHARS);
+    .context("expected prepared long email document")?;
+    assert!(document.body.ends_with("\n\n[... truncated ...]"));
+    assert!(document.body.chars().count() <= MAX_BODY_CHARS);
     Ok(())
 }
 
@@ -944,7 +947,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         "immunizations.pdf",
     )?;
 
-    let prepared = prepare_email_thread_item_for_import(
+    let prepared = prepare_email_thread_document_for_import(
         src_id,
         "Personal Gmail",
         "yuri@example.com",
@@ -960,44 +963,44 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
 
     assert_eq!(prepared.message_count, 3);
     assert_eq!(prepared.member_external_keys.len(), 3);
-    assert!(prepared.item.external_key.starts_with("thread:"));
-    assert_eq!(prepared.item.title, "Annual Pediatric Well-Visit");
-    assert!(prepared.item.tags.contains(&"email".to_string()));
-    assert!(prepared.item.tags.contains(&"medical".to_string()));
-    assert!(prepared.item.tags.contains(&"pediatrics".to_string()));
+    assert!(prepared.document.external_key.starts_with("thread:"));
+    assert_eq!(prepared.document.title, "Annual Pediatric Well-Visit");
+    assert!(prepared.document.tags.contains(&"email".to_string()));
+    assert!(prepared.document.tags.contains(&"medical".to_string()));
+    assert!(prepared.document.tags.contains(&"pediatrics".to_string()));
 
     // Deduplicated attachments: summary.pdf + immunizations.pdf (summary-copy.pdf deduped!)
     let att_names: Vec<&str> = prepared
-        .item
+        .document
         .attachments
         .iter()
         .map(|a| a.filename.as_str())
         .collect();
     assert_eq!(att_names, vec!["summary.pdf", "immunizations.pdf"]);
-    assert!(!prepared.item.body.contains(".pdf"));
+    assert!(!prepared.document.body.contains(".pdf"));
 
     // Chronological sections + crisp summary header + roundtrip Message-Keys parsing
-    assert!(prepared.item.body.starts_with(
+    assert!(prepared.document.body.starts_with(
         "Email thread (3 messages) between Dr. Elena Rossi, Yuri - Annual Pediatric Well-Visit"
     ));
     let idx_m1 = prepared
-        .item
+        .document
         .body
         .find("## Dr. Elena Rossi (2026-12-10 09:00 UTC)")
         .context("missing m1 section")?;
     let idx_m2 = prepared
-        .item
+        .document
         .body
         .find("## Yuri (2026-12-11 11:30 UTC)")
         .context("missing m2 section")?;
     let idx_m3 = prepared
-        .item
+        .document
         .body
         .find("## Dr. Elena Rossi (2026-12-12 14:15 UTC)")
         .context("missing m3 section")?;
     assert!(idx_m1 < idx_m2 && idx_m2 < idx_m3);
 
-    let parsed_keys = parse_thread_message_keys_from_header(&prepared.item.body);
+    let parsed_keys = parse_thread_message_keys_from_header(&prepared.document.body);
     assert_eq!(parsed_keys.len(), 3);
     for key in &prepared.member_external_keys {
         assert!(parsed_keys.contains(key));
@@ -1034,7 +1037,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
             },
         ));
     }
-    let capped = prepare_email_thread_item_for_import(
+    let capped = prepare_email_thread_document_for_import(
         src_id,
         "Personal Gmail",
         "yuri@example.com",
@@ -1043,7 +1046,10 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         None,
         &[],
     );
-    assert_eq!(capped.item.attachments.len(), MAX_ATTACHMENTS_PER_THREAD);
+    assert_eq!(
+        capped.document.attachments.len(),
+        MAX_ATTACHMENTS_PER_THREAD
+    );
     Ok(())
 }
 

@@ -12,7 +12,8 @@ use uuid::Uuid;
 
 use super::SourceSyncEngine;
 use super::cache::{
-    CachedFeedPayload, ExistingItemInfo, FeedCacheKey, RawFeedHit, RawFeedHitPayload, RawImapMember,
+    CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, RawFeedHit, RawFeedHitPayload,
+    RawImapMember,
 };
 use super::types::{
     EmailAttachmentInfo, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest,
@@ -110,13 +111,13 @@ enum FeedSourceSelection {
     Sources(Vec<SourceRecord>),
 }
 
-/// Batch-lookup caller-visible `context.items` (1 `with_user_tx`) and per-user
+/// Batch-lookup caller-visible `context.documents` (1 `with_user_tx`) and per-user
 /// `ingest.email_triage` (1 indexed query) for status annotation.
 pub async fn resolve_email_statuses(
     engine: &SourceSyncEngine,
     auth: &AuthUser,
     unique_keys: &[String],
-) -> Result<(HashMap<String, ExistingItemInfo>, HashSet<String>), AppError> {
+) -> Result<(HashMap<String, ExistingDocumentInfo>, HashSet<String>), AppError> {
     if unique_keys.is_empty() {
         return Ok((HashMap::new(), HashSet::new()));
     }
@@ -134,7 +135,7 @@ pub async fn resolve_email_statuses(
             .with_user_tx(&tx_ctx, move |tx| {
                 Box::pin(async move {
                     // Not scoped by space on purpose: only the source owner can set these keys
-                    // (context.trg_items_source_key_guard).
+                    // (context.trg_documents_source_key_guard).
                     let rows = sqlx::query(
                         "SELECT
                            id,
@@ -142,7 +143,7 @@ pub async fn resolve_email_statuses(
                            external_key,
                            (archived_at IS NOT NULL) AS archived,
                            CASE WHEN external_key LIKE 'thread:%' THEN left(body, 4096) ELSE NULL END AS thread_header
-                         FROM context.items
+                         FROM context.documents
                          WHERE external_key = ANY($1)
                          ORDER BY archived_at NULLS FIRST, updated_at DESC",
                     )
@@ -151,7 +152,7 @@ pub async fn resolve_email_statuses(
                     .await
                     .map_err(AppError::from_sqlx)?;
 
-                    let mut map: HashMap<String, ExistingItemInfo> = HashMap::new();
+                    let mut map: HashMap<String, ExistingDocumentInfo> = HashMap::new();
                     for row in rows {
                         let ek: String = row.get("external_key");
                         map.entry(ek).or_insert_with(|| {
@@ -160,7 +161,7 @@ pub async fn resolve_email_statuses(
                                 .as_deref()
                                 .map(parse_thread_message_keys_from_header)
                                 .unwrap_or_default();
-                            ExistingItemInfo {
+                            ExistingDocumentInfo {
                                 id: row.get::<Uuid, _>("id"),
                                 space: row.get::<String, _>("space"),
                                 archived: row.get::<bool, _>("archived"),
@@ -279,7 +280,7 @@ impl SourceSyncEngine {
     ///
     /// - Caches **raw headers/summaries only** in a bounded, tenant-isolated 45s TTL cache
     ///   (skipped on partial source failure; bypassed when `req.refresh == true`).
-    /// - Always runs fresh batch annotation from Postgres (`context.items` + `ingest.email_triage`)
+    /// - Always runs fresh batch annotation from Postgres (`context.documents` + `ingest.email_triage`)
     ///   on every call (cache hit or miss) so imports, archives, and dismiss/undismiss
     ///   are reflected with zero staleness.
     /// - Performs ZERO database writes.
@@ -691,7 +692,7 @@ impl SourceSyncEngine {
     }
 
     /// Read-only on-demand IMAP search (`EXAMINE` + `BODY.PEEK[HEADER]`), cross-referenced against
-    /// caller-visible `context.items` and per-user `ingest.email_triage` to annotate each hit with
+    /// caller-visible `context.documents` and per-user `ingest.email_triage` to annotate each hit with
     /// `new` / `imported` / `archived` / `dismissed`.
     pub async fn search_source_emails(
         &self,
@@ -809,7 +810,7 @@ impl SourceSyncEngine {
         let external_key = compute_external_key(source.id, &parsed);
         let keys = [external_key.clone()];
         let (existing_map, dismissed_set) = resolve_email_statuses(self, auth, &keys).await?;
-        let (import_status, existing_item_id, existing_space) =
+        let (import_status, existing_document_id, existing_space) =
             classify_email_status(Some(&external_key), &existing_map, &dismissed_set);
 
         let limit_chars = max_body_chars.clamp(100, 50_000);
@@ -842,7 +843,7 @@ impl SourceSyncEngine {
             message_id: parsed.message_id,
             external_key,
             import_status,
-            existing_item_id,
+            existing_document_id,
             existing_space,
             body,
             body_total_chars,
@@ -892,10 +893,10 @@ pub fn resolve_search_folder(requested: &str, configured_folders: &[String]) -> 
 }
 
 /// Classify email import status with strict precedence:
-/// `context.items` active -> `Imported` > archived -> `Archived` > `ingest.email_triage` -> `Dismissed` > `New`.
+/// `context.documents` active -> `Imported` > archived -> `Archived` > `ingest.email_triage` -> `Dismissed` > `New`.
 pub fn classify_email_status(
     ext_key: Option<&str>,
-    existing_map: &HashMap<String, ExistingItemInfo>,
+    existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
 ) -> (EmailImportStatus, Option<Uuid>, Option<String>) {
     let Some(key) = ext_key else {
@@ -1167,7 +1168,7 @@ pub fn group_source_imap_members(
 }
 
 /// Group a mixed batch of `RawFeedHit`s strictly within each `source_id`.
-/// Paperless items are NEVER grouped; IMAP messages from different sources are NEVER merged.
+/// Paperless documents are NEVER grouped; IMAP messages from different sources are NEVER merged.
 /// When `query` is non-empty, builds threads FIRST and retains any thread where at least one
 /// member matches (preserving sibling context messages with `matched: false`).
 #[allow(dead_code)]
@@ -1219,27 +1220,27 @@ pub fn group_email_threads(hits: Vec<RawFeedHit>, query: Option<&str>) -> Vec<Ra
 
 struct AnnotatedThread {
     import_status: EmailImportStatus,
-    existing_item_id: Option<Uuid>,
+    existing_document_id: Option<Uuid>,
     existing_space: Option<String>,
     members: Vec<EmailThreadMember>,
 }
 
 /// Annotate every member of a thread and compute thread-aware aggregate `import_status`:
 /// - `New` if any member is `New` (new replies bubble back to `New`!),
-/// - else `Imported` if any member is `Imported` (or the thread's `thread_id` exists active in `context.items`),
+/// - else `Imported` if any member is `Imported` (or the thread's `thread_id` exists active in `context.documents`),
 /// - else `Dismissed` if all members are `Dismissed`,
 /// - else `Archived`.
 fn annotate_thread_members(
     thread_id: &str,
     members: &[RawImapMember],
-    existing_map: &HashMap<String, ExistingItemInfo>,
+    existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
 ) -> AnnotatedThread {
     let thread_info = existing_map.get(thread_id);
     let mut annotated_members = Vec::with_capacity(members.len());
 
     for m in members {
-        let (mut m_status, mut m_item_id, mut m_space) =
+        let (mut m_status, mut m_document_id, mut m_space) =
             classify_email_status(m.external_key.as_deref(), existing_map, dismissed_set);
 
         if matches!(
@@ -1257,7 +1258,7 @@ fn annotate_thread_members(
                 } else {
                     EmailImportStatus::Imported
                 };
-                m_item_id = Some(t_info.id);
+                m_document_id = Some(t_info.id);
                 m_space = Some(t_info.space.clone());
             }
         }
@@ -1272,7 +1273,7 @@ fn annotate_thread_members(
             has_attachments: m.hit.has_attachments,
             external_key: m.external_key.clone(),
             import_status: m_status,
-            existing_item_id: m_item_id,
+            existing_document_id: m_document_id,
             existing_space: m_space,
             matched: m.matched,
         });
@@ -1289,7 +1290,7 @@ fn annotate_thread_members(
             .iter()
             .all(|m| m.import_status == EmailImportStatus::Dismissed);
 
-    let (import_status, existing_item_id, existing_space) = if any_new {
+    let (import_status, existing_document_id, existing_space) = if any_new {
         (EmailImportStatus::New, None, None)
     } else if any_imported || thread_info.is_some_and(|t| !t.archived) {
         let (id, space) = if let Some(t) = thread_info.filter(|t| !t.archived) {
@@ -1299,7 +1300,7 @@ fn annotate_thread_members(
                 .iter()
                 .rev()
                 .find(|m| m.import_status == EmailImportStatus::Imported)
-                .map(|m| (m.existing_item_id, m.existing_space.clone()))
+                .map(|m| (m.existing_document_id, m.existing_space.clone()))
                 .unwrap_or((None, None))
         };
         (EmailImportStatus::Imported, id, space)
@@ -1313,7 +1314,7 @@ fn annotate_thread_members(
                 .iter()
                 .rev()
                 .find(|m| m.import_status == EmailImportStatus::Archived)
-                .map(|m| (m.existing_item_id, m.existing_space.clone()))
+                .map(|m| (m.existing_document_id, m.existing_space.clone()))
                 .unwrap_or((None, None))
         };
         (EmailImportStatus::Archived, id, space)
@@ -1321,7 +1322,7 @@ fn annotate_thread_members(
 
     AnnotatedThread {
         import_status,
-        existing_item_id,
+        existing_document_id,
         existing_space,
         members: annotated_members,
     }
@@ -1411,7 +1412,7 @@ pub fn merge_feed_hits_with_fair_quota(
 fn annotate_imap_hit(
     payload: RawFeedHitPayload,
     external_key: Option<String>,
-    existing_map: &HashMap<String, ExistingItemInfo>,
+    existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
 ) -> Option<(String, u32, SearchEmailHit)> {
     match payload {
@@ -1420,7 +1421,7 @@ fn annotate_imap_hit(
             uidvalidity,
             hit,
         } => {
-            let (import_status, existing_item_id, existing_space) =
+            let (import_status, existing_document_id, existing_space) =
                 classify_email_status(external_key.as_deref(), existing_map, dismissed_set);
             Some((
                 folder,
@@ -1437,7 +1438,7 @@ fn annotate_imap_hit(
                     has_attachments: hit.has_attachments,
                     external_key,
                     import_status,
-                    existing_item_id,
+                    existing_document_id,
                     existing_space,
                     thread_id: None,
                     thread_count: 1,
@@ -1472,7 +1473,7 @@ fn annotate_imap_hit(
                     has_attachments: any_attachments,
                     external_key: lead.external_key.clone(),
                     import_status: annotated.import_status,
-                    existing_item_id: annotated.existing_item_id,
+                    existing_document_id: annotated.existing_document_id,
                     existing_space: annotated.existing_space,
                     thread_id: Some(thread_id),
                     thread_count,
@@ -1490,7 +1491,7 @@ fn annotate_imap_hit(
 pub fn annotate_feed_payload(
     mut sources: Vec<EmailFeedSourceStatus>,
     hits: Vec<RawFeedHit>,
-    existing_map: &HashMap<String, ExistingItemInfo>,
+    existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
 ) -> (
     Vec<EmailFeedSourceStatus>,
@@ -1505,7 +1506,7 @@ pub fn annotate_feed_payload(
     for raw in hits {
         let hit = match raw.payload {
             RawFeedHitPayload::Paperless(doc) => {
-                let (import_status, existing_item_id, existing_space) =
+                let (import_status, existing_document_id, existing_space) =
                     classify_email_status(raw.external_key.as_deref(), existing_map, dismissed_set);
                 let external_uri = format_paperless_external_uri(doc.doc_id);
                 EmailFeedHit {
@@ -1525,7 +1526,7 @@ pub fn annotate_feed_payload(
                     has_attachments: true,
                     external_key: raw.external_key,
                     import_status,
-                    existing_item_id,
+                    existing_document_id,
                     existing_space,
                     doc_id: Some(doc.doc_id),
                     correspondent: doc.correspondent,
@@ -1563,7 +1564,7 @@ pub fn annotate_feed_payload(
                     has_attachments: hit.has_attachments,
                     external_key: hit.external_key,
                     import_status: hit.import_status,
-                    existing_item_id: hit.existing_item_id,
+                    existing_document_id: hit.existing_document_id,
                     existing_space: hit.existing_space,
                     doc_id: None,
                     correspondent: None,

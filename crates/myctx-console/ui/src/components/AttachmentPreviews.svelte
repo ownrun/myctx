@@ -21,7 +21,7 @@
   } from '../types';
 
   interface Props {
-    itemId: string;
+    documentId: string;
     files: ContentFile[];
     sharedAccess: Snippet<[target: { fileId: string }]>;
     request: <T>(path: string) => Promise<T>;
@@ -40,7 +40,7 @@
   }
 
   let {
-    itemId,
+    documentId,
     files, sharedAccess, onProtect, request, onRestore,
     onPreviewFile,
     onCopyError,
@@ -96,12 +96,12 @@
     }
   }
 
-  let lastItemId = '';
+  let lastDocumentId = '';
   let lastUploadNonce = 0;
 
   $effect(() => {
-    if (itemId !== lastItemId) {
-      lastItemId = itemId;
+    if (documentId !== lastDocumentId) {
+      lastDocumentId = documentId;
       historyId = '';
       versions = [];
       sequence++;
@@ -261,7 +261,7 @@
   {#if showUploader && uploadCapabilities}
     <AttachmentUploader
       bind:this={uploaderRef}
-      {itemId}
+      {documentId}
       {csrfToken}
       uploads={uploadCapabilities}
       hideButton={true}

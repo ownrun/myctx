@@ -4,6 +4,7 @@ use chrono::{NaiveDate, Utc};
 use myctx_core::config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
+use myctx_core::types::AuthAuditRow;
 use myctx_core::validated::UserId;
 use myctx_files::multipart::MultipartUploadService;
 use myctx_oauth::{OAuthState, WebSessionUser};
@@ -14,6 +15,7 @@ use myctx_sources::store::{
 };
 use myctx_sources::sync::SourceSyncEngine;
 use secrecy::SecretString;
+use serde_json::json;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -21,6 +23,37 @@ use super::assets::*;
 use super::auth::*;
 use super::sources::*;
 use super::*;
+
+#[test]
+fn activity_uses_document_keys_for_old_and_current_events() {
+    let details = |action: &str, details| {
+        AuthAuditEntryView::from(AuthAuditRow {
+            id: 1,
+            occurred_at: Utc::now(),
+            user_id: None,
+            action: action.into(),
+            actor: "console".into(),
+            provider_id: None,
+            session_id: None,
+            details,
+        })
+        .details
+    };
+    let id = Uuid::now_v7();
+    let old = json!({"item_id": id, "key": "item_id"});
+    let current = json!({"document_id": id, "key": "item_id"});
+    assert_eq!(details("secret.request", old.clone()), current);
+    assert_eq!(details("secret.read", current.clone()), current);
+    assert_eq!(
+        details("agent.access", json!({"items": [id], "circles": []})),
+        json!({"documents": [id], "circles": []})
+    );
+    assert_eq!(
+        details("secret.deny", json!({"item_id": "old", "document_id": id})),
+        json!({"document_id": id})
+    );
+    assert_eq!(details("session.login", old.clone()), old);
+}
 
 fn test_config() -> anyhow::Result<Config> {
     let toml = r#"
@@ -1078,49 +1111,49 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
         multipart: Arc::new(MultipartUploadService::new(cfg, pools, None, sem)),
     });
     let app = router(state);
-    let item_id = Uuid::now_v7();
+    let document_id = Uuid::now_v7();
     let upload_id = Uuid::now_v7();
 
     for (method, path) in [
         (
             axum::http::Method::POST,
-            format!("/api/content/items/{item_id}/files/multipart/init"),
+            format!("/api/content/documents/{document_id}/files/multipart/init"),
         ),
         (
             axum::http::Method::PUT,
-            format!("/api/content/items/{item_id}/files/multipart/{upload_id}/parts/1"),
+            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/parts/1"),
         ),
         (
             axum::http::Method::GET,
-            format!("/api/content/items/{item_id}/files/multipart/{upload_id}/status"),
+            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/status"),
         ),
         (
             axum::http::Method::POST,
-            format!("/api/content/items/{item_id}/files/multipart/{upload_id}/complete"),
+            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/complete"),
         ),
         (
             axum::http::Method::DELETE,
-            format!("/api/content/items/{item_id}/files/multipart/{upload_id}"),
+            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}"),
         ),
         (
             axum::http::Method::GET,
-            format!("/api/content/items/{item_id}/secret/versions"),
+            format!("/api/content/documents/{document_id}/secret/versions"),
         ),
         (
             axum::http::Method::PUT,
-            format!("/api/content/items/{item_id}/secret"),
+            format!("/api/content/documents/{document_id}/secret"),
         ),
         (
             axum::http::Method::PUT,
-            format!("/api/content/items/{item_id}/space"),
+            format!("/api/content/documents/{document_id}/space"),
         ),
         (
             axum::http::Method::POST,
-            format!("/api/content/items/{item_id}/links"),
+            format!("/api/content/documents/{document_id}/links"),
         ),
         (
             axum::http::Method::DELETE,
-            format!("/api/content/items/{item_id}/links"),
+            format!("/api/content/documents/{document_id}/links"),
         ),
     ] {
         let resp = app
@@ -1145,7 +1178,7 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
         McpErrorCode::SecretShareConfirmationRequired,
         "Confirm sharing secret.",
         serde_json::json!({
-            "item_id": item_id,
+            "document_id": document_id,
             "space": "family",
             "has_secret": true,
         }),
@@ -1728,14 +1761,14 @@ async fn single_shot_upload_route_auth_csrf_same_origin_and_capabilities() -> an
     assert!(!ro_caps.multipart_enabled);
     assert!(!ro_caps.single_shot_enabled);
 
-    // 2. Unauthenticated POST /api/content/items/{id}/files (with and without ?replace_file_id)
+    // 2. Unauthenticated POST /api/content/documents/{id}/files (with and without ?replace_file_id)
     //    fails fast with 401 + security headers + JSON error envelope.
     let app = router(state.clone());
-    let item_id = Uuid::now_v7();
+    let document_id = Uuid::now_v7();
     let replace_id = Uuid::now_v7();
     for uri in [
-        format!("/api/content/items/{item_id}/files"),
-        format!("/api/content/items/{item_id}/files?replace_file_id={replace_id}"),
+        format!("/api/content/documents/{document_id}/files"),
+        format!("/api/content/documents/{document_id}/files?replace_file_id={replace_id}"),
     ] {
         let resp = app
             .clone()
@@ -1757,7 +1790,7 @@ async fn single_shot_upload_route_auth_csrf_same_origin_and_capabilities() -> an
         assert!(json["error"]["message"].as_str().is_some());
     }
 
-    // 3. Same-origin & CSRF write guards used by POST /api/content/items/{id}/files.
+    // 3. Same-origin & CSRF write guards used by POST /api/content/documents/{id}/files.
     let now = chrono::Utc::now();
     let fake_session = WebSessionUser {
         session_id: Uuid::now_v7(),

@@ -7,39 +7,41 @@ use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use myctx_core::error::AppError;
 use myctx_files::upload::resolve_file_size;
-use myctx_store::items::{
-    self as items_domain, BrowseItemsQuery, ExpiringItemsQuery, ExpiringSearchFilter,
-    GetItemParams, ItemListRow, ItemLookup, ItemSortOrder as SortOrder, SearchItemsQuery,
-    load_item_links_by_dir, load_item_version_detail, load_items_vault_counts,
+use myctx_store::documents::{
+    self as documents_domain, BrowseDocumentsQuery, DocumentListRow, DocumentLookup,
+    DocumentSortOrder as SortOrder, ExpiringDocumentsQuery, ExpiringSearchFilter,
+    GetDocumentParams, SearchDocumentsQuery, load_document_links_by_dir,
+    load_document_version_detail, load_documents_vault_counts,
 };
 use myctx_store::{
     FileSearch, MemberOrder, RawFileRow, access_level_str, browse_files, can_read_vault,
-    compute_body_pagination, format_opt_ts, format_ts, load_item_acl_rows, load_my_circles,
+    compute_body_pagination, format_opt_ts, format_ts, load_document_acl_rows, load_my_circles,
     load_whoami,
 };
 use sqlx::Row;
 use uuid::Uuid;
 
 use super::dto::{
-    CircleSummary, ContentFileView, ContentItemDetailResponse, ContentItemLinkTarget,
-    ContentItemLinkView, ContentItemRelationsResponse, ContentItemSummary,
-    ContentItemVersionsResponse, ContentItemsResponse, ContentOverviewResponse,
-    ContentVersionDetailResponse, ContentVersionSummary, DEFAULT_ITEMS_LIMIT, FileListEntry,
-    FilesQuery, FilesResponse, ItemAccessSummary, ItemDetailQuery, ItemsQuery, MAX_DETAIL_FILES,
-    MAX_ITEM_LINKS_PER_DIR, MAX_ITEMS_OFFSET, MAX_PREDECESSOR_LIMIT, MAX_REFERENCE_LIMIT,
-    MAX_RELATED_ITEMS, MAX_SHARED_TAGS_CANDIDATES, MAX_VERSIONS_LIST_LIMIT, OVERVIEW_EXPIRING_DAYS,
+    CircleSummary, ContentDocumentDetailResponse, ContentDocumentLinkTarget,
+    ContentDocumentLinkView, ContentDocumentRelationsResponse, ContentDocumentSummary,
+    ContentDocumentVersionsResponse, ContentDocumentsResponse, ContentFileView,
+    ContentOverviewResponse, ContentVersionDetailResponse, ContentVersionSummary,
+    DEFAULT_DOCUMENTS_LIMIT, DocumentAccessSummary, DocumentDetailQuery, DocumentsQuery,
+    FileListEntry, FilesQuery, FilesResponse, MAX_DETAIL_FILES, MAX_DOCUMENT_LINKS_PER_DIR,
+    MAX_DOCUMENTS_OFFSET, MAX_PREDECESSOR_LIMIT, MAX_REFERENCE_LIMIT, MAX_RELATED_DOCUMENTS,
+    MAX_SHARED_TAGS_CANDIDATES, MAX_VERSIONS_LIST_LIMIT, OVERVIEW_EXPIRING_DAYS,
     OVERVIEW_TAGS_LIMIT, OriginFilter, OverviewQuery, RELATED_TAGS_LIMIT, RELATED_TAGS_SLICE_LIMIT,
-    RelatedItemView, SpaceSummary, TagSummary, VersionDetailQuery,
+    RelatedDocumentView, SpaceSummary, TagSummary, VersionDetailQuery,
 };
 use super::mutations::compute_secret_capabilities;
 use super::parsing::{
     classify_file_for_ui, classify_preview_kind, clean_browse_snippet, extract_body_uuids,
-    normalize_opt_filter, parse_detail_params, parse_items_params, parse_search_snippet,
+    normalize_opt_filter, parse_detail_params, parse_documents_params, parse_search_snippet,
     parse_tags_filter, parse_version_detail_params,
 };
 use crate::circles::{
-    ApiErr, ApiResult, bad_request, map_item_circles, map_item_members, parse_item_id, parse_query,
-    require_session, ui_ro_tx,
+    ApiErr, ApiResult, bad_request, map_document_circles, map_document_members, parse_document_id,
+    parse_query, require_session, ui_ro_tx,
 };
 use crate::routes::{SourcesState, api_error, api_json};
 
@@ -56,11 +58,11 @@ pub async fn load_related_tags(
         "WITH matched AS (
            SELECT e.tags
            FROM context.expiring_soon e
-           JOIN context.items i ON i.id = e.id
+           JOIN context.documents i ON i.id = e.id
            WHERE e.days_left <= $1
              AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
-                   SELECT 1 FROM context.item_circles ic
-                   WHERE ic.item_id = e.id AND ic.circle = $2
+                   SELECT 1 FROM context.document_circles ic
+                   WHERE ic.document_id = e.id AND ic.circle = $2
                  ))
              AND ($3::text[] IS NULL OR e.tags @> $3::text[])
              AND (
@@ -75,22 +77,22 @@ pub async fn load_related_tags(
            ORDER BY e.ends_on ASC, e.id ASC
            LIMIT $6
          )
-         SELECT t.tag, COUNT(*)::bigint AS item_count
+         SELECT t.tag, COUNT(*)::bigint AS document_count
          FROM matched m
          CROSS JOIN LATERAL unnest(m.tags) AS t(tag)
          WHERE t.tag <> '(untagged)'
            AND ($3::text[] IS NULL OR NOT (t.tag = ANY($3::text[])))
          GROUP BY t.tag
-         ORDER BY item_count DESC, t.tag ASC
+         ORDER BY document_count DESC, t.tag ASC
          LIMIT $7"
     } else {
         "WITH matched AS (
            SELECT i.tags
-           FROM context.items i
+           FROM context.documents i
            WHERE ($1::boolean OR i.archived_at IS NULL)
              AND ($2::text IS NULL OR i.space = $2 OR EXISTS (
-                   SELECT 1 FROM context.item_circles ic
-                   WHERE ic.item_id = i.id AND ic.circle = $2
+                   SELECT 1 FROM context.document_circles ic
+                   WHERE ic.document_id = i.id AND ic.circle = $2
                  ))
              AND ($3::text[] IS NULL OR i.tags @> $3::text[])
              AND (
@@ -105,13 +107,13 @@ pub async fn load_related_tags(
            ORDER BY i.updated_at DESC, i.id DESC
            LIMIT $6
          )
-         SELECT t.tag, COUNT(*)::bigint AS item_count
+         SELECT t.tag, COUNT(*)::bigint AS document_count
          FROM matched m
          CROSS JOIN LATERAL unnest(m.tags) AS t(tag)
          WHERE t.tag <> '(untagged)'
            AND ($3::text[] IS NULL OR NOT (t.tag = ANY($3::text[])))
          GROUP BY t.tag
-         ORDER BY item_count DESC, t.tag ASC
+         ORDER BY document_count DESC, t.tag ASC
          LIMIT $7"
     };
 
@@ -136,7 +138,7 @@ pub async fn load_related_tags(
         .into_iter()
         .map(|r| TagSummary {
             tag: r.get("tag"),
-            item_count: r.get("item_count"),
+            document_count: r.get("document_count"),
         })
         .collect())
 }
@@ -174,38 +176,38 @@ pub async fn get_api_content_overview(
                         auto_co_own: c.auto_co_own,
                         description: c.description,
                         member_count: c.member_count,
-                        item_count: c.item_count,
+                        document_count: c.document_count,
                     })
                     .collect();
 
                 let counts_row = sqlx::query(
                     "SELECT
-                       COUNT(*) FILTER (WHERE archived_at IS NULL)::bigint AS total_items,
+                       COUNT(*) FILTER (WHERE archived_at IS NULL)::bigint AS total_documents,
                        COUNT(*) FILTER (
                          WHERE archived_at IS NULL
                            AND external_key IS NOT NULL
                            AND starts_with(external_key, 'email:')
                        )::bigint AS email_count,
                        COUNT(*) FILTER (WHERE archived_at IS NOT NULL)::bigint AS archived_count
-                     FROM context.items",
+                     FROM context.documents",
                 )
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
 
-                let total_items: i64 = counts_row.get("total_items");
+                let total_documents: i64 = counts_row.get("total_documents");
                 let email_count: i64 = counts_row.get("email_count");
                 let archived_count: i64 = counts_row.get("archived_count");
 
-                // Circle-aware space counts covering primary `i.space` and `context.item_circles`.
+                // Circle-aware space counts covering primary `i.space` and `context.document_circles`.
                 let space_rows = sqlx::query(
                     "WITH memberships AS (
                        SELECT i.id, i.space AS sp, i.updated_at, TRUE AS is_primary
-                       FROM context.active_items i
+                       FROM context.active_documents i
                        UNION ALL
                        SELECT i.id, ic.circle AS sp, i.updated_at, FALSE AS is_primary
-                       FROM context.active_items i
-                       JOIN context.item_circles ic ON ic.item_id = i.id
+                       FROM context.active_documents i
+                       JOIN context.document_circles ic ON ic.document_id = i.id
                      ),
                      dedup AS (
                        SELECT id, sp, MAX(updated_at) AS updated_at, BOOL_OR(is_primary) AS has_primary
@@ -213,7 +215,7 @@ pub async fn get_api_content_overview(
                        GROUP BY id, sp
                      )
                      SELECT sp AS space,
-                            COUNT(*)::bigint AS item_count,
+                            COUNT(*)::bigint AS document_count,
                             MAX(updated_at) AS latest_updated_at,
                             BOOL_OR(has_primary) AS has_primary
                      FROM dedup
@@ -234,7 +236,7 @@ pub async fn get_api_content_overview(
                 }
                 for r in space_rows {
                     let sp: String = r.get("space");
-                    let cnt: i64 = r.get("item_count");
+                    let cnt: i64 = r.get("document_count");
                     let latest: Option<DateTime<Utc>> = r.get("latest_updated_at");
                     let has_primary: bool = r.get("has_primary");
                     if has_primary {
@@ -246,34 +248,34 @@ pub async fn get_api_content_overview(
                 let mut spaces: Vec<SpaceSummary> = candidate_spaces
                     .into_iter()
                     .map(|sp| {
-                        let (item_count, latest) = space_stats.get(&sp).copied().unwrap_or((0, None));
+                        let (document_count, latest) = space_stats.get(&sp).copied().unwrap_or((0, None));
                         SpaceSummary {
                             space: sp,
-                            item_count,
+                            document_count,
                             latest_updated_at: format_opt_ts(latest),
                         }
                     })
                     .collect();
                 spaces.sort_by(|a, b| {
-                    b.item_count
-                        .cmp(&a.item_count)
+                    b.document_count
+                        .cmp(&a.document_count)
                         .then_with(|| a.space.cmp(&b.space))
                 });
 
                 let tags_arr: Option<Vec<String>> = (!tags_filter.is_empty()).then_some(tags_filter);
 
                 let tag_rows = sqlx::query(
-                    "SELECT t.tag, COUNT(*)::bigint AS item_count
-                     FROM context.active_items i
+                    "SELECT t.tag, COUNT(*)::bigint AS document_count
+                     FROM context.active_documents i
                      CROSS JOIN LATERAL unnest(i.tags) AS t(tag)
                      WHERE ($1::text IS NULL OR i.space = $1 OR EXISTS (
-                             SELECT 1 FROM context.item_circles ic
-                             WHERE ic.item_id = i.id AND ic.circle = $1
+                             SELECT 1 FROM context.document_circles ic
+                             WHERE ic.document_id = i.id AND ic.circle = $1
                            ))
                        AND ($2::text[] IS NULL OR i.tags @> $2::text[])
                        AND t.tag <> '(untagged)'
                      GROUP BY t.tag
-                     ORDER BY item_count DESC, t.tag ASC
+                     ORDER BY document_count DESC, t.tag ASC
                      LIMIT $3",
                 )
                 .bind(space_filter.as_deref())
@@ -287,7 +289,7 @@ pub async fn get_api_content_overview(
                     .into_iter()
                     .map(|r| TagSummary {
                         tag: r.get("tag"),
-                        item_count: r.get("item_count"),
+                        document_count: r.get("document_count"),
                     })
                     .collect();
 
@@ -296,8 +298,8 @@ pub async fn get_api_content_overview(
                      FROM context.expiring_soon e
                      WHERE e.days_left <= $1
                        AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
-                             SELECT 1 FROM context.item_circles ic
-                             WHERE ic.item_id = e.id AND ic.circle = $2
+                             SELECT 1 FROM context.document_circles ic
+                             WHERE ic.document_id = e.id AND ic.circle = $2
                            ))
                        AND ($3::text[] IS NULL OR e.tags @> $3::text[])",
                 )
@@ -311,7 +313,7 @@ pub async fn get_api_content_overview(
                 Ok(ContentOverviewResponse {
                     allowed_spaces,
                     can_access_vault,
-                    total_items,
+                    total_documents,
                     email_count,
                     archived_count,
                     expiring_soon_count,
@@ -327,10 +329,13 @@ pub async fn get_api_content_overview(
 }
 
 // ============================================================================
-// 2. GET /api/content/items
+// 2. GET /api/content/documents
 // ============================================================================
 
-pub fn item_list_row_to_summary(row: ItemListRow, is_search: bool) -> ContentItemSummary {
+pub fn document_list_row_to_summary(
+    row: DocumentListRow,
+    is_search: bool,
+) -> ContentDocumentSummary {
     let raw_snippet = row.snippet.as_deref().unwrap_or_default();
     let (snippet, snippet_segments) = if is_search {
         let (plain, segments) = parse_search_snippet(raw_snippet);
@@ -338,7 +343,7 @@ pub fn item_list_row_to_summary(row: ItemListRow, is_search: bool) -> ContentIte
     } else {
         (clean_browse_snippet(raw_snippet), None)
     };
-    ContentItemSummary {
+    ContentDocumentSummary {
         id: row.id,
         space: row.space,
         title: row.title,
@@ -361,28 +366,28 @@ pub fn item_list_row_to_summary(row: ItemListRow, is_search: bool) -> ContentIte
     }
 }
 
-pub async fn get_api_content_items(
+pub async fn get_api_content_documents(
     State(state): State<Arc<SourcesState>>,
-    query: Result<Query<ItemsQuery>, QueryRejection>,
+    query: Result<Query<DocumentsQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> ApiResult {
     let session = require_session(&state, &headers).await?;
     let query = parse_query(query)?;
-    let params = parse_items_params(&query).map_err(bad_request)?;
+    let params = parse_documents_params(&query).map_err(bad_request)?;
     let tx_ctx = ui_ro_tx(&state, session.user_id);
 
     let search_rows = if let Some(query) = &params.query {
         Some(
-            items_domain::query_search_items(
+            documents_domain::query_search_documents(
                 &state.pools,
                 &tx_ctx,
                 &state.config,
-                SearchItemsQuery {
+                SearchDocumentsQuery {
                     query: Some(query.clone()),
                     space: params.space.clone(),
                     tags: (!params.tags.is_empty()).then(|| params.tags.clone()),
                     include_archived: params.include_archived,
-                    sql_limit: items_domain::SEARCH_CANDIDATES,
+                    sql_limit: documents_domain::SEARCH_CANDIDATES,
                     expiring: params
                         .expiring_days
                         .map(|days| ExpiringSearchFilter::ConsoleWindow { days }),
@@ -407,7 +412,7 @@ pub async fn get_api_content_items(
                 let source_prefix_str: Option<&str> = params.source_prefix.as_deref();
                 let limit_usize = params.limit as usize;
 
-                let (mode, effective_sort, mut items, related_tags, has_more) =
+                let (mode, effective_sort, mut documents, related_tags, has_more) =
                     if let Some(search_hits) = search_rows {
                         let effective_sort = params.sort.unwrap_or(SortOrder::Relevance);
                         let selected_set: HashSet<&str> =
@@ -422,11 +427,14 @@ pub async fn get_api_content_items(
                         }
                         let mut related: Vec<TagSummary> = tag_counts
                             .into_iter()
-                            .map(|(tag, item_count)| TagSummary { tag, item_count })
+                            .map(|(tag, document_count)| TagSummary {
+                                tag,
+                                document_count,
+                            })
                             .collect();
                         related.sort_by(|a, b| {
-                            b.item_count
-                                .cmp(&a.item_count)
+                            b.document_count
+                                .cmp(&a.document_count)
                                 .then_with(|| a.tag.cmp(&b.tag))
                         });
                         related.truncate(RELATED_TAGS_LIMIT as usize);
@@ -436,10 +444,10 @@ pub async fn get_api_content_items(
                             .skip(params.offset as usize)
                             .collect();
                         let has_more = sliced.len() > limit_usize;
-                        let page: Vec<ContentItemSummary> = sliced
+                        let page: Vec<ContentDocumentSummary> = sliced
                             .into_iter()
                             .take(limit_usize)
-                            .map(|r| item_list_row_to_summary(r, true))
+                            .map(|r| document_list_row_to_summary(r, true))
                             .collect();
 
                         ("search", effective_sort, page, related, has_more)
@@ -450,9 +458,9 @@ pub async fn get_api_content_items(
                             }
                             Some(other) => other,
                         };
-                        let rows = items_domain::query_expiring_items(
+                        let rows = documents_domain::query_expiring_documents(
                             tx,
-                            &ExpiringItemsQuery {
+                            &ExpiringDocumentsQuery {
                                 days,
                                 include_overdue: true,
                                 include_snippet: true,
@@ -481,7 +489,7 @@ pub async fn get_api_content_items(
                         let page = rows
                             .into_iter()
                             .take(limit_usize)
-                            .map(|r| item_list_row_to_summary(r, false))
+                            .map(|r| document_list_row_to_summary(r, false))
                             .collect();
 
                         ("expiring", effective_sort, page, related, has_more)
@@ -492,9 +500,9 @@ pub async fn get_api_content_items(
                             }
                             Some(other) => other,
                         };
-                        let rows = items_domain::query_browse_items(
+                        let rows = documents_domain::query_browse_documents(
                             tx,
-                            &BrowseItemsQuery {
+                            &BrowseDocumentsQuery {
                                 include_archived: params.include_archived,
                                 space: params.space.as_deref(),
                                 tags: tags_arr.as_deref(),
@@ -521,29 +529,30 @@ pub async fn get_api_content_items(
                         let page = rows
                             .into_iter()
                             .take(limit_usize)
-                            .map(|r| item_list_row_to_summary(r, false))
+                            .map(|r| document_list_row_to_summary(r, false))
                             .collect();
 
                         ("browse", effective_sort, page, related, has_more)
                     };
 
-                if !items.is_empty() {
-                    let ids: Vec<Uuid> = items.iter().map(|i| i.id).collect();
-                    let counts = load_items_vault_counts(tx, &ids).await?;
-                    for item in &mut items {
-                        item.file_count = counts.file_counts.get(&item.id).copied().unwrap_or(0);
-                        item.has_secret = counts.secret_ids.contains(&item.id);
+                if !documents.is_empty() {
+                    let ids: Vec<Uuid> = documents.iter().map(|i| i.id).collect();
+                    let counts = load_documents_vault_counts(tx, &ids).await?;
+                    for document in &mut documents {
+                        document.file_count =
+                            counts.file_counts.get(&document.id).copied().unwrap_or(0);
+                        document.has_secret = counts.secret_ids.contains(&document.id);
                     }
                 }
 
                 let has_more =
-                    has_more && params.offset.saturating_add(params.limit) <= MAX_ITEMS_OFFSET;
+                    has_more && params.offset.saturating_add(params.limit) <= MAX_DOCUMENTS_OFFSET;
                 let next_offset = has_more.then(|| params.offset.saturating_add(params.limit));
 
-                Ok(ContentItemsResponse {
+                Ok(ContentDocumentsResponse {
                     mode,
                     sort: effective_sort.as_str().to_string(),
-                    items,
+                    documents,
                     related_tags,
                     has_more,
                     next_offset,
@@ -616,7 +625,7 @@ pub async fn get_api_content_files(
 ) -> ApiResult {
     let session = require_session(&state, &headers).await?;
     let query = parse_query(query)?;
-    let limit = query.limit.unwrap_or(DEFAULT_ITEMS_LIMIT);
+    let limit = query.limit.unwrap_or(DEFAULT_DOCUMENTS_LIMIT);
     let search = FileSearch::new(query.q, query.kind, query.space, query.before, limit)
         .map_err(bad_request)?;
     let tx_ctx = ui_ro_tx(&state, session.user_id);
@@ -635,7 +644,7 @@ pub async fn get_api_content_files(
                 .or(f.external_size_bytes)
                 .and_then(|s| u64::try_from(s).ok());
             FileListEntry {
-                item_id: f.item_id,
+                document_id: f.document_id,
                 title: hit.title.unwrap_or_default(),
                 space: hit.space,
                 page: hit.page,
@@ -651,27 +660,27 @@ pub async fn get_api_content_files(
 }
 
 // ============================================================================
-// 3. GET /sources/api/content/items/{id}?body_offset=0&max_body_chars=50000
+// 3. GET /sources/api/content/documents/{id}?body_offset=0&max_body_chars=50000
 // ============================================================================
 
-pub async fn get_api_content_item(
+pub async fn get_api_content_document(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
-    query: Result<Query<ItemDetailQuery>, QueryRejection>,
+    query: Result<Query<DocumentDetailQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> ApiResult {
     let session = require_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let query = parse_query(query)?;
     let params = parse_detail_params(&query).map_err(bad_request)?;
 
     let tx_ctx = ui_ro_tx(&state, session.user_id);
-    let raw = match items_domain::get_item_detail(
+    let raw = match documents_domain::get_document_detail(
         &state.pools,
         &tx_ctx,
-        GetItemParams {
-            lookup: ItemLookup::ById {
-                id: item_id,
+        GetDocumentParams {
+            lookup: DocumentLookup::ById {
+                id: document_id,
                 include_archived: params.include_archived,
             },
             body_offset: params.body_offset,
@@ -688,12 +697,12 @@ pub async fn get_api_content_item(
     )
     .await
     {
-        Ok(item) => item,
+        Ok(document) => document,
         // Uniform 404 across nonexistent IDs, archived rows, and other users' private spaces.
         Err(AppError::Tool { .. }) => {
             return Err(ApiErr::from(api_error(
                 StatusCode::NOT_FOUND,
-                "Item not found.",
+                "Document not found.",
             )));
         }
         Err(err) => return Err(ApiErr::from(err)),
@@ -728,7 +737,7 @@ pub async fn get_api_content_item(
 
     Ok(api_json(
         StatusCode::OK,
-        &ContentItemDetailResponse {
+        &ContentDocumentDetailResponse {
             id: raw.id,
             space: raw.space,
             title: raw.title,
@@ -751,24 +760,24 @@ pub async fn get_api_content_item(
             can_reveal_secret,
             can_manage_secret,
             my_access: access_level_str(raw.my_access_level),
-            members: map_item_members(raw.members),
-            circles: map_item_circles(raw.circles),
+            members: map_document_members(raw.members),
+            circles: map_document_circles(raw.circles),
             files,
         },
     ))
 }
 
 // ============================================================================
-// 6. GET /api/content/items/{id}/versions
+// 6. GET /api/content/documents/{id}/versions
 // ============================================================================
 
-pub async fn get_api_content_item_versions(
+pub async fn get_api_content_document_versions(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult {
     let session = require_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let tx_ctx = ui_ro_tx(&state, session.user_id);
 
     let res = state
@@ -776,8 +785,8 @@ pub async fn get_api_content_item_versions(
         .with_user_tx(&tx_ctx, move |tx| {
             Box::pin(async move {
                 let current_version: Option<i32> =
-                    sqlx::query_scalar("SELECT version FROM context.items WHERE id = $1::uuid")
-                        .bind(item_id)
+                    sqlx::query_scalar("SELECT version FROM context.documents WHERE id = $1::uuid")
+                        .bind(document_id)
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -802,13 +811,13 @@ pub async fn get_api_content_item_versions(
                        ends_on,
                        archived_at,
                        char_length(COALESCE(body, ''))::integer AS body_chars
-                     FROM context.item_versions
-                     WHERE item_id = $1::uuid
+                     FROM context.document_versions
+                     WHERE document_id = $1::uuid
                        AND version IS NOT NULL
                      ORDER BY version DESC, changed_at DESC
                      LIMIT $2",
                 )
-                .bind(item_id)
+                .bind(document_id)
                 .bind(MAX_VERSIONS_LIST_LIMIT)
                 .fetch_all(&mut **tx)
                 .await
@@ -838,8 +847,8 @@ pub async fn get_api_content_item_versions(
                     .map(|v| v.version > 1)
                     .unwrap_or(current_version >= 1);
 
-                Ok(Some(ContentItemVersionsResponse {
-                    item_id,
+                Ok(Some(ContentDocumentVersionsResponse {
+                    document_id,
                     current_version,
                     hidden_earlier_versions,
                     versions,
@@ -852,24 +861,24 @@ pub async fn get_api_content_item_versions(
         Ok(Some(payload)) => Ok(api_json(StatusCode::OK, &payload)),
         Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
             StatusCode::NOT_FOUND,
-            "Item not found.",
+            "Document not found.",
         ))),
         Err(err) => Err(ApiErr::from(err)),
     }
 }
 
 // ============================================================================
-// 7. GET /api/content/items/{id}/versions/{version}
+// 7. GET /api/content/documents/{id}/versions/{version}
 // ============================================================================
 
-pub async fn get_api_content_item_version(
+pub async fn get_api_content_document_version(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_version)): Path<(String, String)>,
     query: Result<Query<VersionDetailQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> ApiResult {
     let session = require_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let version = raw_version
         .parse::<i32>()
         .ok()
@@ -884,8 +893,8 @@ pub async fn get_api_content_item_version(
         .with_user_tx(&tx_ctx, move |tx| {
             Box::pin(async move {
                 let exists: Option<i32> =
-                    sqlx::query_scalar("SELECT 1 FROM context.items WHERE id = $1::uuid")
-                        .bind(item_id)
+                    sqlx::query_scalar("SELECT 1 FROM context.documents WHERE id = $1::uuid")
+                        .bind(document_id)
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -895,9 +904,9 @@ pub async fn get_api_content_item_version(
                 }
 
                 // Strictly omit `changed_from` (`old_data`); rely on RLS + `from_version` redaction.
-                let Some(ver) = load_item_version_detail(
+                let Some(ver) = load_document_version_detail(
                     tx,
-                    item_id,
+                    document_id,
                     version,
                     params.body_offset,
                     params.max_body_chars,
@@ -916,7 +925,7 @@ pub async fn get_api_content_item_version(
                     );
 
                 Ok(Some(ContentVersionDetailResponse {
-                    item_id,
+                    document_id,
                     version: ver.version,
                     changed_at: format_ts(ver.changed_at),
                     changed_by: ver.changed_by,
@@ -941,7 +950,7 @@ pub async fn get_api_content_item_version(
 
     match res {
         Ok(Some(payload)) => Ok(api_json(StatusCode::OK, &payload)),
-        // Uniform 404 whether the item is forbidden, version doesn't exist, or is hidden by from_version.
+        // Uniform 404 whether the document is forbidden, version doesn't exist, or is hidden by from_version.
         Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
             StatusCode::NOT_FOUND,
             "Version not found.",
@@ -951,16 +960,16 @@ pub async fn get_api_content_item_version(
 }
 
 // ============================================================================
-// 8. GET /api/content/items/{id}/relations
+// 8. GET /api/content/documents/{id}/relations
 // ============================================================================
 
-pub async fn get_api_content_item_relations(
+pub async fn get_api_content_document_relations(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult {
     let session = require_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let tx_ctx = ui_ro_tx(&state, session.user_id);
 
     let res = state
@@ -969,10 +978,10 @@ pub async fn get_api_content_item_relations(
             Box::pin(async move {
                 let target = sqlx::query(
                     "SELECT id, space, body, tags, external_key
-                     FROM context.items
+                     FROM context.documents
                      WHERE id = $1::uuid",
                 )
-                .bind(item_id)
+                .bind(document_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -987,28 +996,28 @@ pub async fn get_api_content_item_relations(
                 let target_external_key: Option<String> = target.get("external_key");
 
                 let (member_rows, circle_rows) =
-                    load_item_acl_rows(tx, item_id, MemberOrder::RoleAlphaThenUsername).await?;
-                let members = map_item_members(member_rows);
-                let circles = map_item_circles(circle_rows);
+                    load_document_acl_rows(tx, document_id, MemberOrder::RoleAlphaThenUsername).await?;
+                let members = map_document_members(member_rows);
+                let circles = map_document_circles(circle_rows);
 
-                // Explicit typed directional links (`context.item_links` two-sided RLS).
+                // Explicit typed directional links (`context.document_links` two-sided RLS).
                 let (outgoing_links, incoming_links) =
-                    load_item_links_by_dir(tx, item_id, true, MAX_ITEM_LINKS_PER_DIR).await?;
-                let mut links: Vec<ContentItemLinkView> =
+                    load_document_links_by_dir(tx, document_id, true, MAX_DOCUMENT_LINKS_PER_DIR).await?;
+                let mut links: Vec<ContentDocumentLinkView> =
                     Vec::with_capacity(outgoing_links.len() + incoming_links.len());
                 for (direction, rows) in [
                     ("outgoing", outgoing_links),
                     ("incoming", incoming_links),
                 ] {
                     for l in rows {
-                        links.push(ContentItemLinkView {
+                        links.push(ContentDocumentLinkView {
                             direction,
                             relation: l.relation,
                             note: l.note,
                             created_by: l.created_by,
                             created_at: format_ts(l.created_at),
-                            item: ContentItemLinkTarget {
-                                id: l.item_id,
+                            document: ContentDocumentLinkTarget {
+                                id: l.document_id,
                                 space: l.space,
                                 title: l.title,
                                 external_key: l.external_key,
@@ -1021,22 +1030,22 @@ pub async fn get_api_content_item_relations(
                 }
 
                 let mut seen: HashSet<Uuid> = HashSet::new();
-                seen.insert(item_id);
-                let mut related: Vec<RelatedItemView> = Vec::with_capacity(MAX_RELATED_ITEMS);
+                seen.insert(document_id);
+                let mut related: Vec<RelatedDocumentView> = Vec::with_capacity(MAX_RELATED_DOCUMENTS);
 
                 let push_related = |rows: Vec<sqlx::postgres::PgRow>,
-                                    related: &mut Vec<RelatedItemView>,
+                                    related: &mut Vec<RelatedDocumentView>,
                                     seen: &mut HashSet<Uuid>,
                                     relation_kind: &'static str,
                                     direction: Option<&'static str>,
                                     has_shared_tags: bool| {
                     for r in rows {
                         let id: Uuid = r.get("id");
-                        if related.len() >= MAX_RELATED_ITEMS {
+                        if related.len() >= MAX_RELATED_DOCUMENTS {
                             break;
                         }
                         if seen.insert(id) {
-                            related.push(RelatedItemView {
+                            related.push(RelatedDocumentView {
                                 id,
                                 space: r.get("space"),
                                 title: r.get("title"),
@@ -1063,13 +1072,13 @@ pub async fn get_api_content_item_relations(
                 {
                     let pred_rows = sqlx::query(
                         "SELECT id, space, title, tags, external_key, version, updated_at, archived_at
-                         FROM context.items
+                         FROM context.documents
                          WHERE id <> $1::uuid
                            AND external_key = $2::text
                          ORDER BY archived_at NULLS FIRST, updated_at DESC, id DESC
                          LIMIT $3",
                     )
-                    .bind(item_id)
+                    .bind(document_id)
                     .bind(ext_key)
                     .bind(MAX_PREDECESSOR_LIMIT)
                     .fetch_all(&mut **tx)
@@ -1079,20 +1088,20 @@ pub async fn get_api_content_item_relations(
                 }
 
                 // Priority 2a: Outgoing UUID references extracted from target body (PK lookup).
-                if related.len() < MAX_RELATED_ITEMS {
+                if related.len() < MAX_RELATED_DOCUMENTS {
                     let outgoing_uuids =
-                        extract_body_uuids(&target_body, item_id, MAX_REFERENCE_LIMIT as usize);
+                        extract_body_uuids(&target_body, document_id, MAX_REFERENCE_LIMIT as usize);
                     if !outgoing_uuids.is_empty() {
                         let out_rows = sqlx::query(
                             "SELECT id, space, title, tags, external_key, version, updated_at, archived_at
-                             FROM context.items
+                             FROM context.documents
                              WHERE id = ANY($1::uuid[])
                                AND id <> $2::uuid
                              ORDER BY updated_at DESC, id DESC
                              LIMIT $3",
                         )
                         .bind(&outgoing_uuids)
-                        .bind(item_id)
+                        .bind(document_id)
                         .bind(MAX_REFERENCE_LIMIT)
                         .fetch_all(&mut **tx)
                         .await
@@ -1109,19 +1118,19 @@ pub async fn get_api_content_item_relations(
                 }
 
                 // Priority 2b: Incoming UUID references via GIN-indexed `search_tsv`.
-                if related.len() < MAX_RELATED_ITEMS {
-                    let item_id_str = item_id.to_string();
+                if related.len() < MAX_RELATED_DOCUMENTS {
+                    let document_id_str = document_id.to_string();
                     let in_rows = sqlx::query(
                         "SELECT id, space, title, tags, external_key, version, updated_at, archived_at
-                         FROM context.items
+                         FROM context.documents
                          WHERE id <> $1::uuid
                            AND archived_at IS NULL
                            AND search_tsv @@ phraseto_tsquery('simple', context.search_norm($2::text))
                          ORDER BY updated_at DESC, id DESC
                          LIMIT $3",
                     )
-                    .bind(item_id)
-                    .bind(&item_id_str)
+                    .bind(document_id)
+                    .bind(&document_id_str)
                     .bind(MAX_REFERENCE_LIMIT)
                     .fetch_all(&mut **tx)
                     .await
@@ -1137,7 +1146,7 @@ pub async fn get_api_content_item_relations(
                 }
 
                 // Priority 3: Shared meaningful tags (excluding generic `"email"`).
-                if related.len() < MAX_RELATED_ITEMS {
+                if related.len() < MAX_RELATED_DOCUMENTS {
                     let meaningful_tags: Vec<String> = target_tags
                         .into_iter()
                         .filter(|t| t != "email" && t != "(untagged)")
@@ -1152,7 +1161,7 @@ pub async fn get_api_content_item_relations(
                                  WHERE t = ANY($2::text[])
                                  ORDER BY t
                                ) AS shared_tags
-                             FROM context.items i
+                             FROM context.documents i
                              WHERE i.id <> $1::uuid
                                AND i.archived_at IS NULL
                                AND i.tags && $2::text[]
@@ -1163,7 +1172,7 @@ pub async fn get_api_content_item_relations(
                                i.id DESC
                              LIMIT $4",
                         )
-                        .bind(item_id)
+                        .bind(document_id)
                         .bind(&meaningful_tags)
                         .bind(&target_space)
                         .bind(MAX_SHARED_TAGS_CANDIDATES)
@@ -1174,9 +1183,9 @@ pub async fn get_api_content_item_relations(
                     }
                 }
 
-                Ok(Some(ContentItemRelationsResponse {
-                    item_id,
-                    access: ItemAccessSummary { members, circles },
+                Ok(Some(ContentDocumentRelationsResponse {
+                    document_id,
+                    access: DocumentAccessSummary { members, circles },
                     links,
                     related,
                 }))
@@ -1188,7 +1197,7 @@ pub async fn get_api_content_item_relations(
         Ok(Some(payload)) => Ok(api_json(StatusCode::OK, &payload)),
         Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
             StatusCode::NOT_FOUND,
-            "Item not found.",
+            "Document not found.",
         ))),
         Err(err) => Err(ApiErr::from(err)),
     }

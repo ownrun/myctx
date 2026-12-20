@@ -110,7 +110,7 @@ pub async fn post_upload_file(
         );
     }
 
-    // Pre-flight RLS, item write access (`my_item_access >= 2`), and vault privilege check
+    // Pre-flight RLS, document write access (`my_document_access >= 2`), and vault privilege check
     // BEFORE reading multipart bytes or writing to BlobStore::put (prevents orphan blobs on demotion).
     let preflight_ctx = TxContext::read_only(
         cap.user_id,
@@ -118,7 +118,7 @@ pub async fn post_upload_file(
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
-    let item_id = cap.item_id;
+    let document_id = cap.document_id;
     let replace_file_id = cap.target.replace_file_id();
     let preflight = state
         .pools
@@ -126,7 +126,7 @@ pub async fn post_upload_file(
             Box::pin(async move {
                 let _ = verify_upload_preflight(
                     tx,
-                    item_id,
+                    document_id,
                     replace_file_id,
                     ReplaceMissingBehavior::Conflict,
                 )
@@ -199,7 +199,7 @@ pub async fn post_upload_file(
         &write_ctx,
         CommitUploadParams {
             is_secret: false,
-            destination: crate::upload::UploadDestination::Existing(item_id),
+            destination: crate::upload::UploadDestination::Existing(document_id),
             filename: filename.clone(),
             description: final_description,
             mime_type,
@@ -219,7 +219,7 @@ pub async fn post_upload_file(
 
     tracing::info!(
         file_id = %result.file_id,
-        item_id = %result.item_id,
+        document_id = %result.document_id,
         db_role = %cap.db_role,
         mime_type = %result.mime_type,
         size_bytes = result.size_bytes,
@@ -229,10 +229,10 @@ pub async fn post_upload_file(
 
     let escaped_name = escape_html(&result.filename);
     let escaped_mime = escape_html(&result.mime_type);
-    let attached_target_html = if cap.item_title.trim().is_empty() {
-        format!("item <code>{}</code>", result.item_id)
+    let attached_target_html = if cap.document_title.trim().is_empty() {
+        format!("document <code>{}</code>", result.document_id)
     } else {
-        format!("<strong>{}</strong>", escape_html(&cap.item_title))
+        format!("<strong>{}</strong>", escape_html(&cap.document_title))
     };
     let size_label = format_bytes(result.size_bytes);
     let short_sha: String = result.checksum.chars().take(12).collect();
@@ -383,7 +383,7 @@ pub async fn put_upload_raw(
             .into_response();
     }
 
-    // Pre-flight RLS, item write access (`my_item_access >= 2`), vault privileges, and
+    // Pre-flight RLS, document write access (`my_document_access >= 2`), vault privileges, and
     // optional `replace_file_id` check BEFORE reading request bytes or writing to BlobStore::put.
     let preflight_ctx = TxContext::read_only(
         cap.user_id,
@@ -391,7 +391,7 @@ pub async fn put_upload_raw(
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
-    let item_id = cap.item_id;
+    let document_id = cap.document_id;
     let replace_file_id = cap.target.replace_file_id();
     let preflight = state
         .pools
@@ -399,7 +399,7 @@ pub async fn put_upload_raw(
             Box::pin(async move {
                 let _ = verify_upload_preflight(
                     tx,
-                    item_id,
+                    document_id,
                     replace_file_id,
                     ReplaceMissingBehavior::Conflict,
                 )
@@ -475,7 +475,7 @@ pub async fn put_upload_raw(
         &write_ctx,
         CommitUploadParams {
             is_secret: false,
-            destination: crate::upload::UploadDestination::Existing(item_id),
+            destination: crate::upload::UploadDestination::Existing(document_id),
             filename,
             description: final_description,
             mime_type: resolved_mime,
@@ -495,7 +495,7 @@ pub async fn put_upload_raw(
 
     tracing::info!(
         file_id = %result.file_id,
-        item_id = %result.item_id,
+        document_id = %result.document_id,
         db_role = %cap.db_role,
         mime_type = %result.mime_type,
         size_bytes = result.size_bytes,
@@ -661,8 +661,8 @@ async fn spill_raw_stream_to_blob_store(
         head_chunks.push(Ok(chunk));
     }
 
-    let tail = stream.map(move |item| {
-        item.map_err(|axum_err| {
+    let tail = stream.map(move |chunk| {
+        chunk.map_err(|axum_err| {
             let mapped = map_body_stream_error(axum_err, max_bytes);
             let kind = match &mapped {
                 AppError::PayloadTooLarge(_) => std::io::ErrorKind::InvalidData,

@@ -28,7 +28,7 @@ const MAX_PAPERLESS_URL_CHARS: usize = 512;
 const MAX_PAPERLESS_LIST_LIMIT: usize = 50;
 const MAX_PAPERLESS_OCR_IMPORT_CHARS: usize = 200_000;
 const MAX_PAPERLESS_TITLE_CHARS: usize = 300;
-const MAX_PAPERLESS_ITEM_TAGS: usize = 50;
+const MAX_PAPERLESS_DOCUMENT_TAGS: usize = 50;
 
 /// Result of `PaperlessTransport::test_connection`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,9 +79,9 @@ pub struct PaperlessDownloadedPdf {
     pub bytes: Vec<u8>,
 }
 
-/// Prepared `context.items` + `vault.files` payload for importing a Paperless-ngx document.
+/// Prepared `context.documents` + `vault.files` payload for importing a Paperless-ngx document.
 #[derive(Debug, Clone)]
-pub struct PreparedPaperlessItem {
+pub struct PreparedPaperlessDocument {
     pub ocr: String,
     pub title: String,
     pub body: String,
@@ -791,14 +791,14 @@ pub fn sanitize_pdf_filename(raw: Option<&str>, doc_id: u64) -> String {
 }
 
 /// Build clean Markdown body, normalized tags, title, and metadata for importing a Paperless document.
-pub fn prepare_paperless_item_for_import(
+pub fn prepare_paperless_document_for_import(
     source_id: Uuid,
     source_name: &str,
     cfg: &PaperlessSourceConfig,
     doc: &PaperlessDocumentDetail,
     title_override: Option<&str>,
     extra_tags: &[String],
-) -> PreparedPaperlessItem {
+) -> PreparedPaperlessDocument {
     let external_key = format_paperless_external_key(source_id, doc.doc_id);
     let external_uri = format_paperless_external_uri(doc.doc_id);
 
@@ -823,7 +823,7 @@ pub fn prepare_paperless_item_for_import(
     all_tags.extend(cfg.default_tags.iter().cloned());
     all_tags.extend(doc.tags.iter().cloned());
     all_tags.extend(extra_tags.iter().cloned());
-    let tags = normalize_tag_list(&all_tags, MAX_PAPERLESS_ITEM_TAGS).unwrap_or_else(|_| {
+    let tags = normalize_tag_list(&all_tags, MAX_PAPERLESS_DOCUMENT_TAGS).unwrap_or_else(|_| {
         let mut fallback: Vec<String> = all_tags
             .into_iter()
             .map(|t| t.trim().to_lowercase())
@@ -833,7 +833,7 @@ pub fn prepare_paperless_item_for_import(
             .collect();
         fallback.sort();
         fallback.dedup();
-        fallback.truncate(MAX_PAPERLESS_ITEM_TAGS);
+        fallback.truncate(MAX_PAPERLESS_DOCUMENT_TAGS);
         fallback
     });
 
@@ -881,7 +881,7 @@ pub fn prepare_paperless_item_for_import(
 
     let filename = sanitize_pdf_filename(doc.original_file_name.as_deref(), doc.doc_id);
 
-    PreparedPaperlessItem {
+    PreparedPaperlessDocument {
         ocr,
         title,
         body,
@@ -1111,7 +1111,7 @@ mod tests {
         assert_eq!(detail.content, "Form 1040 OCR text body");
 
         let prepared =
-            prepare_paperless_item_for_import(Uuid::nil(), "test", &cfg, &detail, None, &[]);
+            prepare_paperless_document_for_import(Uuid::nil(), "test", &cfg, &detail, None, &[]);
         assert_eq!(prepared.ocr, detail.content);
         assert!(!prepared.body.contains("OCR text"));
         assert!(!prepared.body.contains("2025_form_1040.pdf"));

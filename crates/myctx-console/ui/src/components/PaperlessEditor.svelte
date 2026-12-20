@@ -185,7 +185,7 @@
     <div class="settings-d2-pane-copy">
       <h1>{mode === 'add' ? 'Add Paperless-ngx' : source?.name || 'Edit Paperless-ngx'}</h1>
       <p class="settings-d2-pane-sub">
-        Browse OCR documents from your Paperless-ngx instance and import selected items
+        Browse OCR documents from your Paperless-ngx instance and import selected documents
         with zero-copy <code>paperless:doc/&lt;id&gt;</code> references.
       </p>
     </div>

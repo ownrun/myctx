@@ -4,15 +4,16 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use myctx_core::types::{BlobRef, MAX_QUERY_CHARS};
 use myctx_files::security::is_inline_preview_allowed;
-use myctx_store::items::ItemSortOrder as SortOrder;
+use myctx_store::documents::DocumentSortOrder as SortOrder;
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::dto::{
-    DEFAULT_BODY_CHARS, DEFAULT_ITEMS_LIMIT, ItemDetailQuery, ItemsQuery, MAX_BODY_CHARS,
-    MAX_EXPIRING_DAYS, MAX_FILTER_TAGS_COUNT, MAX_ITEMS_LIMIT, MAX_ITEMS_OFFSET, MIN_BODY_CHARS,
-    MIN_EXPIRING_DAYS, MIN_ITEMS_LIMIT, OriginFilter, ParsedDetailParams, ParsedItemsParams,
-    ParsedVersionDetailParams, SnippetSegment, TEXT_PREVIEW_MIMES, VersionDetailQuery,
+    DEFAULT_BODY_CHARS, DEFAULT_DOCUMENTS_LIMIT, DocumentDetailQuery, DocumentsQuery,
+    MAX_BODY_CHARS, MAX_DOCUMENTS_LIMIT, MAX_DOCUMENTS_OFFSET, MAX_EXPIRING_DAYS,
+    MAX_FILTER_TAGS_COUNT, MIN_BODY_CHARS, MIN_DOCUMENTS_LIMIT, MIN_EXPIRING_DAYS, OriginFilter,
+    ParsedDetailParams, ParsedDocumentsParams, ParsedVersionDetailParams, SnippetSegment,
+    TEXT_PREVIEW_MIMES, VersionDetailQuery,
 };
 use crate::circles::{ApiErr, bad_request};
 use crate::routes::{SourcesState, api_error_with_code, api_json};
@@ -118,7 +119,7 @@ pub fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, String> 
     }
 }
 
-pub fn parse_items_params(q: &ItemsQuery) -> Result<ParsedItemsParams, String> {
+pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ParsedDocumentsParams, String> {
     let query =
         q.q.as_deref()
             .map(str::trim)
@@ -143,13 +144,13 @@ pub fn parse_items_params(q: &ItemsQuery) -> Result<ParsedItemsParams, String> {
     let include_archived = parse_opt_bool(q.include_archived.as_deref(), "include_archived")?;
     let sort = parse_sort_param(q.sort.as_deref())?;
     let limit = parse_opt_i64(q.limit.as_deref(), "limit")?
-        .unwrap_or(DEFAULT_ITEMS_LIMIT)
-        .clamp(MIN_ITEMS_LIMIT, MAX_ITEMS_LIMIT);
+        .unwrap_or(DEFAULT_DOCUMENTS_LIMIT)
+        .clamp(MIN_DOCUMENTS_LIMIT, MAX_DOCUMENTS_LIMIT);
     let offset = parse_opt_i64(q.offset.as_deref(), "offset")?
         .unwrap_or(0)
-        .clamp(0, MAX_ITEMS_OFFSET);
+        .clamp(0, MAX_DOCUMENTS_OFFSET);
 
-    Ok(ParsedItemsParams {
+    Ok(ParsedDocumentsParams {
         query,
         space,
         tags,
@@ -163,7 +164,7 @@ pub fn parse_items_params(q: &ItemsQuery) -> Result<ParsedItemsParams, String> {
     })
 }
 
-pub fn parse_detail_params(q: &ItemDetailQuery) -> Result<ParsedDetailParams, String> {
+pub fn parse_detail_params(q: &DocumentDetailQuery) -> Result<ParsedDetailParams, String> {
     let body_offset = parse_opt_i64(q.body_offset.as_deref(), "body_offset")?
         .unwrap_or(0)
         .clamp(0, i64::from(i32::MAX - 1)) as i32;

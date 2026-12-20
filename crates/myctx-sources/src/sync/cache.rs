@@ -30,7 +30,7 @@ pub struct FeedCacheKey {
 }
 
 #[derive(Debug, Clone)]
-pub struct ExistingItemInfo {
+pub struct ExistingDocumentInfo {
     pub id: Uuid,
     pub space: String,
     pub archived: bool,

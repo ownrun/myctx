@@ -19,7 +19,7 @@ Share the studio directions with Alex. When the entrance changes, update the not
 
 *Two agent sessions with fictional accounts. Replay edited for timing and branding.*
 
-Alex can open files attached to the shared note. Keep the lease on a [separate private record](docs/sharing.md#links-and-visibility). You can link the two without revealing the lease or the link to Alex.
+Alex can open files attached to the shared note. Keep the lease on a [separate private document](docs/sharing.md#links-and-visibility). You can link the two without revealing the lease or the link to Alex.
 
 ## Let your assistant read one secret
 

@@ -64,9 +64,10 @@ pub async fn run_flow_13_on_demand_email(
     assert_eq!(manual_src_summary["sync_mode"], "manual");
     assert_eq!(manual_src_summary["imported_count"], 0);
 
-    let items_before_search: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.items")
-        .fetch_one(&env.ephemeral_admin_pool)
-        .await?;
+    let documents_before_search: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.documents")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
 
     // 13.1 `search_sources` returns matching header with `import_status: "new"` and ZERO DB writes
     let searched = env
@@ -80,7 +81,7 @@ pub async fn run_flow_13_on_demand_email(
     assert_eq!(searched["uidvalidity"], 9001);
     assert_eq!(searched["total_matches"], 1);
     assert_eq!(searched["returned"], 1);
-    let hit0 = &searched["items"][0];
+    let hit0 = &searched["documents"][0];
     assert_eq!(hit0["source_id"], manual_source_id);
     assert_eq!(hit0["kind"], "imap");
     assert_eq!(hit0["folder"], "INBOX");
@@ -89,7 +90,7 @@ pub async fn run_flow_13_on_demand_email(
     assert_eq!(hit0["subject"], "I-485 Receipt Notice");
     assert_eq!(hit0["has_attachments"], true);
     assert_eq!(hit0["import_status"], "new");
-    assert!(hit0.get("existing_item_id").is_none());
+    assert!(hit0.get("existing_document_id").is_none());
     let imap_ext_key = json_str(hit0, "external_key")?.to_string();
     assert_eq!(searched["sources"][0]["source_id"], manual_source_id);
     assert_eq!(searched["sources"][0]["hit_count"], 1);
@@ -136,11 +137,11 @@ pub async fn run_flow_13_on_demand_email(
     assert_eq!(undis_res["action"], "undismiss");
     assert_eq!(undis_res["import_status"], "new");
 
-    // 13.2 `get_source_item` reads full body + attachment summary with ZERO DB writes
+    // 13.2 `get_source_document` reads full body + attachment summary with ZERO DB writes
     let got_email = env
         .tool_ok(
             alice_jwt,
-            "get_source_item",
+            "get_source_document",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -154,7 +155,7 @@ pub async fn run_flow_13_on_demand_email(
     assert_eq!(got_email["uidvalidity"], 9001);
     assert_eq!(got_email["subject"], "I-485 Receipt Notice");
     assert_eq!(got_email["import_status"], "new");
-    assert!(got_email.get("existing_item_id").is_none());
+    assert!(got_email.get("existing_document_id").is_none());
     assert!(json_str(&got_email, "body")?.contains("Form I-485 receipt notice"));
     let email_atts = json_arr(&got_email, "attachments")?;
     assert_eq!(email_atts.len(), 1);
@@ -162,19 +163,20 @@ pub async fn run_flow_13_on_demand_email(
     assert_eq!(email_atts[0]["mime_type"], "application/pdf");
     assert_eq!(email_atts[0]["importable"], true);
 
-    let items_after_preview: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.items")
-        .fetch_one(&env.ephemeral_admin_pool)
-        .await?;
+    let documents_after_preview: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.documents")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
     assert_eq!(
-        items_after_preview, items_before_search,
-        "search_sources and get_source_item must be strictly read-only"
+        documents_after_preview, documents_before_search,
+        "search_sources and get_source_document must be strictly read-only"
     );
 
-    // 13.3 `import_source_item` imports email + PDF attachment + links `evidence_for` -> `dossier_id`
+    // 13.3 `import_source_document` imports email + PDF attachment + links `evidence_for` -> `dossier_id`
     let imp1 = env
         .tool_ok(
             alice_jwt,
-            "import_source_item",
+            "import_source_document",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -193,20 +195,20 @@ pub async fn run_flow_13_on_demand_email(
     assert_eq!(imp1["space"], env.alice_space);
     assert_eq!(imp1["attachments_saved"], 1);
     assert_eq!(imp1["link_added"], true);
-    let imported_email_item_id = json_str(&imp1, "item_id")?.to_string();
+    let imported_email_document_id = json_str(&imp1, "document_id")?.to_string();
 
     let imp_got = env
         .tool_ok(
             alice_jwt,
-            "get_item",
-            json!({ "id": imported_email_item_id }),
+            "get_document",
+            json!({ "id": imported_email_document_id }),
         )
         .await?;
     assert_eq!(json_arr(&imp_got, "files")?.len(), 1);
     assert_eq!(imp_got["files"][0]["filename"], "receipt-i485.pdf");
     let imp_out_links = json_arr(&imp_got["links"], "outgoing")?;
     assert_eq!(imp_out_links.len(), 1);
-    assert_eq!(imp_out_links[0]["item_id"], dossier_id);
+    assert_eq!(imp_out_links[0]["document_id"], dossier_id);
     assert_eq!(imp_out_links[0]["relation"], "evidence_for");
     assert_eq!(imp_out_links[0]["note"], "USCIS I-485 receipt");
 
@@ -217,11 +219,11 @@ pub async fn run_flow_13_on_demand_email(
         .context("manual source missing from ls_after")?;
     assert_eq!(src_after["imported_count"], 1);
 
-    // 13.3b `import_source_item(thread_messages: [...])`
+    // 13.3b `import_source_document(thread_messages: [...])`
     let imp_thread = env
         .tool_ok(
             alice_jwt,
-            "import_source_item",
+            "import_source_document",
             json!({
                 "source_id": manual_source_id,
                 "thread_messages": [
@@ -252,14 +254,14 @@ pub async fn run_flow_13_on_demand_email(
     let bob_note = env
         .tool_ok(
             bob_jwt,
-            "save_item",
+            "save_document",
             json!({ "title": "Flow 13 Relabel Target", "body": "plain", "reason": "relabel target" }),
         )
         .await?;
     let relabel_err = env
         .tool_err(
             bob_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "id": bob_note["id"],
                 "expected_version": 1,
@@ -273,7 +275,7 @@ pub async fn run_flow_13_on_demand_email(
     let owner_keyed = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "title": "Flow 13 Owner Key",
                 "body": "plain",
@@ -292,17 +294,17 @@ pub async fn run_flow_13_on_demand_email(
             json!({ "source_id": manual_source_id, "query": "I-485" }),
         )
         .await?;
-    assert_eq!(searched2["items"][0]["import_status"], "imported");
+    assert_eq!(searched2["documents"][0]["import_status"], "imported");
     assert_eq!(
-        searched2["items"][0]["existing_item_id"],
-        imported_email_item_id
+        searched2["documents"][0]["existing_document_id"],
+        imported_email_document_id
     );
-    assert_eq!(searched2["items"][0]["existing_space"], env.alice_space);
+    assert_eq!(searched2["documents"][0]["existing_space"], env.alice_space);
 
     let imp2 = env
         .tool_ok(
             alice_jwt,
-            "import_source_item",
+            "import_source_document",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -316,20 +318,20 @@ pub async fn run_flow_13_on_demand_email(
         )
         .await?;
     assert_eq!(imp2["outcome"], "existing");
-    assert_eq!(imp2["item_id"], imported_email_item_id);
+    assert_eq!(imp2["document_id"], imported_email_document_id);
     assert_eq!(imp2["attachments_saved"], 0);
     assert_eq!(imp2["link_added"], true);
 
     let imp_got2 = env
         .tool_ok(
             alice_jwt,
-            "get_item",
-            json!({ "id": imported_email_item_id }),
+            "get_document",
+            json!({ "id": imported_email_document_id }),
         )
         .await?;
     assert_eq!(
         imp_got2["version"], 1,
-        "re-import must not overwrite existing item"
+        "re-import must not overwrite existing document"
     );
     assert_eq!(json_arr(&imp_got2, "files")?.len(), 1);
     assert_eq!(json_arr(&imp_got2["links"], "outgoing")?.len(), 2);
@@ -337,10 +339,10 @@ pub async fn run_flow_13_on_demand_email(
     // 13.5 Archived skip
     env.tool_ok(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "archive",
-            "id": imported_email_item_id,
+            "id": imported_email_document_id,
             "expected_version": 1,
             "reason": "archive imported email"
         }),
@@ -354,12 +356,12 @@ pub async fn run_flow_13_on_demand_email(
             json!({ "source_id": manual_source_id, "query": "I-485" }),
         )
         .await?;
-    assert_eq!(searched_arch["items"][0]["import_status"], "archived");
+    assert_eq!(searched_arch["documents"][0]["import_status"], "archived");
 
     let imp_arch = env
         .tool_ok(
             alice_jwt,
-            "import_source_item",
+            "import_source_document",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -370,14 +372,14 @@ pub async fn run_flow_13_on_demand_email(
         )
         .await?;
     assert_eq!(imp_arch["outcome"], "archived_skip");
-    assert_eq!(imp_arch["item_id"], imported_email_item_id);
+    assert_eq!(imp_arch["document_id"], imported_email_document_id);
     assert_eq!(imp_arch["attachments_saved"], 0);
 
     // 13.6 UIDVALIDITY mismatch returns clean conflict error
     let bad_uv_get = env
         .tool_err(
             alice_jwt,
-            "get_source_item",
+            "get_source_document",
             json!({
                 "source_id": manual_source_id,
                 "folder": "INBOX",
@@ -391,7 +393,7 @@ pub async fn run_flow_13_on_demand_email(
 
     env.tool_err(
         alice_jwt,
-        "import_source_item",
+        "import_source_document",
         json!({
             "source_id": manual_source_id,
             "folder": "INBOX",
@@ -413,7 +415,7 @@ pub async fn run_flow_13_on_demand_email(
     .await?;
     env.tool_err(
         bob_jwt,
-        "get_source_item",
+        "get_source_document",
         json!({
             "source_id": manual_source_id,
             "folder": "INBOX",
@@ -425,7 +427,7 @@ pub async fn run_flow_13_on_demand_email(
     .await?;
     env.tool_err(
         bob_jwt,
-        "import_source_item",
+        "import_source_document",
         json!({
             "source_id": manual_source_id,
             "folder": "INBOX",
@@ -492,9 +494,9 @@ pub async fn run_flow_13_on_demand_email(
         )
         .await?;
     assert_eq!(pl_searched["returned"], 1);
-    let pl_hit = &pl_searched["items"][0];
+    let pl_hit = &pl_searched["documents"][0];
     assert_eq!(pl_hit["kind"], "paperless");
-    assert_eq!(pl_hit["document_id"], 418);
+    assert_eq!(pl_hit["paperless_document_id"], 418);
     assert_eq!(pl_hit["title"], "2026 Lease Agreement");
     assert_eq!(pl_hit["correspondent"], "Oakwood Realty");
     assert_eq!(pl_hit["import_status"], "new");
@@ -551,12 +553,12 @@ pub async fn run_flow_13_on_demand_email(
     let pl_preview = env
         .tool_ok(
             alice_jwt,
-            "get_source_item",
-            json!({ "source_id": pl_source_id, "document_id": 418 }),
+            "get_source_document",
+            json!({ "source_id": pl_source_id, "paperless_document_id": 418 }),
         )
         .await?;
     assert_eq!(pl_preview["kind"], "paperless");
-    assert_eq!(pl_preview["document_id"], 418);
+    assert_eq!(pl_preview["paperless_document_id"], 418);
     assert_eq!(pl_preview["title"], "2026 Lease Agreement");
     assert!(
         pl_preview["body"]
@@ -568,10 +570,10 @@ pub async fn run_flow_13_on_demand_email(
     let pl_imp = env
         .tool_ok(
             alice_jwt,
-            "import_source_item",
+            "import_source_document",
             json!({
                 "source_id": pl_source_id,
-                "document_id": 418,
+                "paperless_document_id": 418,
                 "tags": ["lease"],
                 "save_attachments": true,
                 "link_to_id": dossier_id,
@@ -732,8 +734,8 @@ pub async fn run_flow_13_on_demand_email(
     }
 
     // Alice search + preview via Console HTTP -> 200 and ZERO DB writes
-    let items_before_http_preview: i64 =
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.items")
+    let documents_before_http_preview: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.documents")
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
 
@@ -772,13 +774,13 @@ pub async fn run_flow_13_on_demand_email(
         "receipt-i485.pdf"
     );
 
-    let items_after_http_preview: i64 =
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.items")
+    let documents_after_http_preview: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.documents")
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
     assert_eq!(
-        items_after_http_preview, items_before_http_preview,
-        "Console HTTP search + preview must perform ZERO context.items writes"
+        documents_after_http_preview, documents_before_http_preview,
+        "Console HTTP search + preview must perform ZERO context.documents writes"
     );
 
     // Unified Live Email Feed + TTL Cache + Persistent Hash-Only Dismiss/Undismiss Triage
@@ -822,7 +824,7 @@ pub async fn run_flow_13_on_demand_email(
     assert_eq!(unified_console_src["ok"], true);
     assert_eq!(unified_console_src["hit_count"], 1);
     assert_eq!(unified_console_src["new_count"], 1);
-    for hit in json_arr(&unified_all, "items")? {
+    for hit in json_arr(&unified_all, "documents")? {
         assert!(hit["source_id"].is_string());
         assert!(hit["source_name"].is_string());
         assert_eq!(hit["folder"], "INBOX");
@@ -837,7 +839,7 @@ pub async fn run_flow_13_on_demand_email(
         )
         .await?;
     assert_eq!(unified_new["returned"], 1);
-    let new_hit = &unified_new["items"][0];
+    let new_hit = &unified_new["documents"][0];
     assert_eq!(new_hit["source_id"], console_source_id);
     assert_eq!(new_hit["import_status"], "new");
     assert_eq!(new_hit["folder"], "INBOX");
@@ -1019,7 +1021,7 @@ pub async fn run_flow_13_on_demand_email(
     assert_eq!(http_import["space"], env.alice_space);
     assert_eq!(http_import["attachments_saved"], 1);
     assert_eq!(http_import["link_added"], true);
-    let console_imported_id = json_str(&http_import, "item_id")?.to_string();
+    let console_imported_id = json_str(&http_import, "document_id")?.to_string();
 
     let (audit_actor, audit_jti, audit_kid): (String, Option<String>, Option<String>) =
         sqlx::query_as(
@@ -1088,7 +1090,7 @@ pub async fn run_flow_13_on_demand_email(
         )
         .await?;
     assert_eq!(http_reimport["outcome"], "existing");
-    assert_eq!(http_reimport["item_id"], console_imported_id);
+    assert_eq!(http_reimport["document_id"], console_imported_id);
     assert_eq!(http_reimport["attachments_saved"], 0);
     assert_eq!(http_reimport["link_added"], false);
 
@@ -1099,7 +1101,7 @@ pub async fn run_flow_13_on_demand_email(
     );
 
     // 13.9 Thread merge only when every reader of the record can read the destination
-    let thread_id = json_str(&imp_thread, "item_id")?.to_string();
+    let thread_id = json_str(&imp_thread, "document_id")?.to_string();
     let thread_msgs = |uids: &[u32]| -> Value {
         uids.iter()
             .map(|uid| json!({ "folder": "INBOX", "uid": uid, "uidvalidity": 9001 }))
@@ -1109,7 +1111,9 @@ pub async fn run_flow_13_on_demand_email(
         let jwt = jwt.to_string();
         let id = thread_id.clone();
         async move {
-            let got = env.tool_ok(&jwt, "get_item", json!({ "id": id })).await?;
+            let got = env
+                .tool_ok(&jwt, "get_document", json!({ "id": id }))
+                .await?;
             Ok::<_, anyhow::Error>((json_str(&got, "body")?.to_string(), got["version"].clone()))
         }
     };
@@ -1117,7 +1121,7 @@ pub async fn run_flow_13_on_demand_email(
     let merged = env
         .tool_ok(
             alice_jwt,
-            "import_source_item",
+            "import_source_document",
             json!({
                 "source_id": manual_source_id,
                 "thread_messages": thread_msgs(&[202, 203, 204]),
@@ -1126,12 +1130,12 @@ pub async fn run_flow_13_on_demand_email(
         )
         .await?;
     assert_eq!(merged["outcome"], "existing");
-    assert_eq!(merged["item_id"], thread_id);
+    assert_eq!(merged["document_id"], thread_id);
     assert!(thread_body(alice_jwt).await?.0.contains("REPLY-204"));
 
     env.tool_ok(
         alice_jwt,
-        "manage_item_access",
+        "manage_document_access",
         json!({
             "id": thread_id,
             "action": "add_member",
@@ -1145,7 +1149,7 @@ pub async fn run_flow_13_on_demand_email(
     let refused = env
         .tool_err(
             alice_jwt,
-            "import_source_item",
+            "import_source_document",
             json!({
                 "source_id": manual_source_id,
                 "thread_messages": thread_msgs(&[202, 203, 204, 205]),
@@ -1161,7 +1165,7 @@ pub async fn run_flow_13_on_demand_email(
 
     env.tool_ok(
         alice_jwt,
-        "manage_item_access",
+        "manage_document_access",
         json!({
             "id": thread_id,
             "action": "remove_member",
@@ -1173,7 +1177,7 @@ pub async fn run_flow_13_on_demand_email(
     let (_, version_unshared) = thread_body(alice_jwt).await?;
     env.tool_ok(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "move_space",
             "id": thread_id,
@@ -1186,7 +1190,7 @@ pub async fn run_flow_13_on_demand_email(
     // The family circle link is a reader outside the personal space, so the default destination is refused.
     env.tool_err(
         alice_jwt,
-        "import_source_item",
+        "import_source_document",
         json!({
             "source_id": manual_source_id,
             "thread_messages": thread_msgs(&[202, 203, 204, 205]),
@@ -1198,7 +1202,7 @@ pub async fn run_flow_13_on_demand_email(
     let merged_family = env
         .tool_ok(
             alice_jwt,
-            "import_source_item",
+            "import_source_document",
             json!({
                 "source_id": manual_source_id,
                 "thread_messages": thread_msgs(&[202, 203, 204, 205]),
@@ -1214,7 +1218,7 @@ pub async fn run_flow_13_on_demand_email(
     // Restore the thread to Alice's space for later flows.
     env.tool_ok(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "move_space",
             "id": thread_id,
@@ -1238,37 +1242,37 @@ pub async fn run_flow_14_archive_restore(
     let alice = env.alice_web().await?;
     let bob = env.bob_web().await?;
 
-    let web_item = env
+    let web_document = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "title": "Flow 14 Web Archive Target",
                 "body": "Owned by Alice, shared with Bob for archive/restore testing.",
                 "tags": ["flow14"],
                 "external_key": "f14-web-key",
-                "reason": "create web archive test item"
+                "reason": "create web archive test document"
             }),
         )
         .await?;
-    let web_item_id = json_str(&web_item, "id")?.to_string();
+    let web_document_id = json_str(&web_document, "id")?.to_string();
 
     env.tool_ok(
         alice_jwt,
-        "manage_item_access",
+        "manage_document_access",
         json!({
-            "id": web_item_id,
+            "id": web_document_id,
             "action": "add_member",
             "member": env.bob_role,
             "role": "read",
-            "reason": "share web_item read-only with bob"
+            "reason": "share web_document read-only with bob"
         }),
     )
     .await?;
 
     // 14.1 Web Content API CSRF & Origin guards -> 403
-    let arch_path = format!("/api/content/items/{web_item_id}/archive");
-    let restore_path = format!("/api/content/items/{web_item_id}/restore");
+    let arch_path = format!("/api/content/documents/{web_document_id}/archive");
+    let restore_path = format!("/api/content/documents/{web_document_id}/restore");
     for (path, csrf, body) in [
         (
             arch_path.as_str(),
@@ -1282,9 +1286,9 @@ pub async fn run_flow_14_archive_restore(
             json!({ "expected_version": 1 }),
         ),
         (
-            "/api/content/items/bulk-archive",
+            "/api/content/documents/bulk-archive",
             Some("forged-csrf-token"),
-            json!({ "ids": [web_item_id] }),
+            json!({ "ids": [web_document_id] }),
         ),
     ] {
         assert_eq!(
@@ -1312,9 +1316,9 @@ pub async fn run_flow_14_archive_restore(
 
     env.tool_ok(
         alice_jwt,
-        "manage_item_access",
+        "manage_document_access",
         json!({
-            "id": web_item_id,
+            "id": web_document_id,
             "action": "set_member_role",
             "member": env.bob_role,
             "role": "write",
@@ -1344,7 +1348,7 @@ pub async fn run_flow_14_archive_restore(
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(arch_json["id"], web_item_id);
+    assert_eq!(arch_json["id"], web_document_id);
     assert_eq!(arch_json["changed"], true);
     assert!(arch_json["archived_at"].is_string());
     let web_archived_ver = arch_json["version"]
@@ -1366,9 +1370,9 @@ pub async fn run_flow_14_archive_restore(
     .await?;
     env.tool_ok(
         alice_jwt,
-        "manage_item_access",
+        "manage_document_access",
         json!({
-            "id": web_item_id,
+            "id": web_document_id,
             "action": "set_member_role",
             "member": env.bob_role,
             "role": "read",
@@ -1394,10 +1398,10 @@ pub async fn run_flow_14_archive_restore(
     let dup_web = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
-                "title": "Active Duplicate Key Item",
-                "body": "Occupies f14-web-key while web_item is archived.",
+                "title": "Active Duplicate Key Document",
+                "body": "Occupies f14-web-key while web_document is archived.",
                 "tags": ["flow14"],
                 "external_key": "f14-web-key",
                 "reason": "occupy external_key for restore conflict check"
@@ -1416,7 +1420,7 @@ pub async fn run_flow_14_archive_restore(
 
     env.tool_ok(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({ "action": "archive", "id": dup_web_id, "expected_version": 1, "reason": "clear duplicate key" }),
     )
     .await?;
@@ -1428,7 +1432,7 @@ pub async fn run_flow_14_archive_restore(
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(res_json["id"], web_item_id);
+    assert_eq!(res_json["id"], web_document_id);
     assert_eq!(res_json["changed"], true);
     assert!(res_json["archived_at"].is_null());
 
@@ -1443,11 +1447,11 @@ pub async fn run_flow_14_archive_restore(
         false
     );
 
-    // 14.3 Web Content API `POST /api/content/items/bulk-archive` (zero existence oracle)
+    // 14.3 Web Content API `POST /api/content/documents/bulk-archive` (zero existence oracle)
     let bulk_a_id = json_str(
         &env.tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({ "title": "Web Bulk A", "body": "a", "tags": ["flow14"], "reason": "bulk a" }),
         )
         .await?,
@@ -1457,7 +1461,7 @@ pub async fn run_flow_14_archive_restore(
     let bulk_b_id = json_str(
         &env.tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({ "title": "Web Bulk B", "body": "b", "tags": ["flow14"], "reason": "bulk b" }),
         )
         .await?,
@@ -1467,7 +1471,7 @@ pub async fn run_flow_14_archive_restore(
     let bob_priv_id = json_str(
         &env.tool_ok(
             bob_jwt,
-            "save_item",
+            "save_document",
             json!({ "title": "Bob Private Bulk", "body": "priv", "tags": ["flow14"], "reason": "bob priv" }),
         )
         .await?,
@@ -1477,7 +1481,7 @@ pub async fn run_flow_14_archive_restore(
     let bob_shared_ro_id = json_str(
         &env.tool_ok(
             bob_jwt,
-            "save_item",
+            "save_document",
             json!({ "title": "Bob Shared Read Bulk", "body": "ro", "tags": ["flow14"], "reason": "bob shared ro" }),
         )
         .await?,
@@ -1487,7 +1491,7 @@ pub async fn run_flow_14_archive_restore(
 
     env.tool_ok(
         bob_jwt,
-        "manage_item_access",
+        "manage_document_access",
         json!({
             "id": bob_shared_ro_id,
             "action": "add_member",
@@ -1501,7 +1505,7 @@ pub async fn run_flow_14_archive_restore(
 
     let wb = alice
         .post_json(
-            "/api/content/items/bulk-archive",
+            "/api/content/documents/bulk-archive",
             json!({
                 "ids": [
                     bulk_a_id,
@@ -1538,11 +1542,11 @@ pub async fn run_flow_14_archive_restore(
     assert!(wb_skipped.contains(&bob_priv_id.as_str()));
     assert!(wb_skipped.contains(&nonexistent_id.as_str()));
 
-    // 14.4 MCP `manage_item(archive, ids: [...])` bulk mode
+    // 14.4 MCP `manage_document(archive, ids: [...])` bulk mode
     let mb1_id = json_str(
         &env.tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({ "title": "MCP Bulk 1", "body": "1", "tags": ["flow14"], "reason": "mb1" }),
         )
         .await?,
@@ -1552,7 +1556,7 @@ pub async fn run_flow_14_archive_restore(
     let mb2_id = json_str(
         &env.tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({ "title": "MCP Bulk 2", "body": "2", "tags": ["flow14"], "reason": "mb2" }),
         )
         .await?,
@@ -1563,7 +1567,7 @@ pub async fn run_flow_14_archive_restore(
     let mcp_bulk = env
         .tool_ok(
             alice_jwt,
-            "manage_item",
+            "manage_document",
             json!({
                 "action": "archive",
                 "ids": [mb1_id, mb2_id, bulk_a_id, bob_shared_ro_id, bob_priv_id],
@@ -1576,14 +1580,14 @@ pub async fn run_flow_14_archive_restore(
     assert_eq!(mcp_bulk["already_archived_ids"], json!([bulk_a_id]));
     assert_eq!(json_arr(&mcp_bulk, "skipped_ids")?.len(), 2);
 
-    // 14.5 MCP `manage_item(restore)` (item mode) + 14.6 (file mode)
+    // 14.5 MCP `manage_document(restore)` (document mode) + 14.6 (file mode)
     let mcp_res_id = json_str(
         &env.tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
-                "title": "MCP Restore Item",
-                "body": "Item for MCP restore_item tests.",
+                "title": "MCP Restore Document",
+                "body": "Document for MCP restore_document tests.",
                 "tags": ["flow14"],
                 "external_key": "f14-mcp-key",
                 "reason": "create mcp restore target"
@@ -1596,7 +1600,7 @@ pub async fn run_flow_14_archive_restore(
 
     env.tool_ok(
         alice_jwt,
-        "manage_item_access",
+        "manage_document_access",
         json!({
             "id": mcp_res_id,
             "action": "add_member",
@@ -1608,7 +1612,7 @@ pub async fn run_flow_14_archive_restore(
     .await?;
     env.tool_ok(
         alice_jwt,
-        "manage_item_access",
+        "manage_document_access",
         json!({
             "id": mcp_res_id,
             "action": "add_member",
@@ -1625,10 +1629,10 @@ pub async fn run_flow_14_archive_restore(
             alice_jwt,
             "upload_file",
             json!({
-                "item_id": mcp_res_id,
+                "document_id": mcp_res_id,
                 "filename": "f14-scan.pdf",
                 "content_base64": B64_STD.encode(f14_pdf),
-                "reason": "attach pdf for restore_item(file_id)"
+                "reason": "attach pdf for restore_document(file_id)"
             }),
         )
         .await?,
@@ -1639,7 +1643,7 @@ pub async fn run_flow_14_archive_restore(
     let mcp_arch_res = env
         .tool_ok(
             alice_jwt,
-            "manage_item",
+            "manage_document",
             json!({
                 "action": "archive",
                 "id": mcp_res_id,
@@ -1654,7 +1658,7 @@ pub async fn run_flow_14_archive_restore(
 
     env.tool_err(
         bob_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "restore",
             "id": mcp_res_id,
@@ -1667,7 +1671,7 @@ pub async fn run_flow_14_archive_restore(
 
     env.tool_ok(
         alice_jwt,
-        "manage_item_access",
+        "manage_document_access",
         json!({
             "id": mcp_res_id,
             "action": "set_member_role",
@@ -1679,7 +1683,7 @@ pub async fn run_flow_14_archive_restore(
     .await?;
     env.tool_err(
         bob_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "restore",
             "id": mcp_res_id,
@@ -1692,7 +1696,7 @@ pub async fn run_flow_14_archive_restore(
 
     env.tool_err(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "restore",
             "id": mcp_res_id,
@@ -1706,7 +1710,7 @@ pub async fn run_flow_14_archive_restore(
     let mcp_dup_id = json_str(
         &env.tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "title": "MCP Duplicate Key",
                 "body": "Occupies f14-mcp-key.",
@@ -1722,7 +1726,7 @@ pub async fn run_flow_14_archive_restore(
 
     env.tool_err(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "restore",
             "id": mcp_res_id,
@@ -1735,50 +1739,50 @@ pub async fn run_flow_14_archive_restore(
 
     env.tool_ok(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({ "action": "archive", "id": mcp_dup_id, "expected_version": 1, "reason": "clear duplicate" }),
     )
     .await?;
 
-    // 14.6 MCP `manage_item(restore)` (file mode)
+    // 14.6 MCP `manage_document(restore)` (file mode)
     env.tool_ok(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({ "action": "archive", "file_id": f14_file_id, "reason": "archive file before restore checks" }),
     )
     .await?;
     env.tool_err(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "restore",
             "file_id": f14_file_id,
-            "reason": "cannot restore file on archived parent item"
+            "reason": "cannot restore file on archived parent document"
         }),
-        "ITEM_ARCHIVED",
+        "DOCUMENT_ARCHIVED",
     )
     .await?;
 
-    let restored_item = env
+    let restored_document = env
         .tool_ok(
             alice_jwt,
-            "manage_item",
+            "manage_document",
             json!({
                 "action": "restore",
                 "id": mcp_res_id,
                 "expected_version": mcp_arch_ver,
-                "reason": "restore mcp_res_item"
+                "reason": "restore mcp_res_document"
             }),
         )
         .await?;
-    assert_eq!(restored_item["target"], "item");
-    assert_eq!(restored_item["archived"], false);
-    assert_eq!(restored_item["changed"], true);
+    assert_eq!(restored_document["target"], "document");
+    assert_eq!(restored_document["archived"], false);
+    assert_eq!(restored_document["changed"], true);
 
-    let restored_item_idem = env
+    let restored_document_idem = env
         .tool_ok(
             alice_jwt,
-            "manage_item",
+            "manage_document",
             json!({
                 "action": "restore",
                 "id": mcp_res_id,
@@ -1787,12 +1791,12 @@ pub async fn run_flow_14_archive_restore(
             }),
         )
         .await?;
-    assert_eq!(restored_item_idem["archived"], false);
-    assert_eq!(restored_item_idem["changed"], false);
+    assert_eq!(restored_document_idem["archived"], false);
+    assert_eq!(restored_document_idem["changed"], false);
 
     env.tool_err(
         bob_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "restore",
             "file_id": f14_file_id,
@@ -1803,7 +1807,7 @@ pub async fn run_flow_14_archive_restore(
     .await?;
     env.tool_err(
         kid_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "restore",
             "file_id": f14_file_id,
@@ -1818,7 +1822,7 @@ pub async fn run_flow_14_archive_restore(
             alice_jwt,
             "upload_file",
             json!({
-                "item_id": mcp_res_id,
+                "document_id": mcp_res_id,
                 "filename": "f14-scan-dup.pdf",
                 "content_base64": B64_STD.encode(f14_pdf),
                 "reason": "attach duplicate blob uri"
@@ -1831,7 +1835,7 @@ pub async fn run_flow_14_archive_restore(
 
     env.tool_err(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "restore",
             "file_id": f14_file_id,
@@ -1843,7 +1847,7 @@ pub async fn run_flow_14_archive_restore(
 
     env.tool_ok(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({ "action": "archive", "file_id": dup_f14_file_id, "reason": "clear duplicate file uri" }),
     )
     .await?;
@@ -1851,7 +1855,7 @@ pub async fn run_flow_14_archive_restore(
     let file_restored = env
         .tool_ok(
             alice_jwt,
-            "manage_item",
+            "manage_document",
             json!({
                 "action": "restore",
                 "file_id": f14_file_id,
@@ -1866,7 +1870,7 @@ pub async fn run_flow_14_archive_restore(
     let file_restored_idem = env
         .tool_ok(
             alice_jwt,
-            "manage_item",
+            "manage_document",
             json!({
                 "action": "restore",
                 "file_id": f14_file_id,

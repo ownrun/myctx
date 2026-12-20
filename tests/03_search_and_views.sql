@@ -25,7 +25,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   -- Dedicated short doc whose title matches "Widget Benchmarking"
-  INSERT INTO context.items (space, title, body, tags)
+  INSERT INTO context.documents (space, title, body, tags)
   VALUES (
     's_family',
     'Widget Benchmarking Platform',
@@ -34,7 +34,7 @@ BEGIN
   );
 
   -- Much longer doc that casually mentions widget/benchmark/perf once
-  INSERT INTO context.items (space, title, body, tags)
+  INSERT INTO context.documents (space, title, body, tags)
   VALUES (
     's_family',
     'General Annual Summary 2026',
@@ -44,7 +44,7 @@ BEGIN
   );
 
   -- Bilingual Russian + accented Latin + passport metadata
-  INSERT INTO context.items (space, title, body, tags, starts_on, ends_on)
+  INSERT INTO context.documents (space, title, body, tags, starts_on, ends_on)
   VALUES (
     's_family',
     'Alice US Passport - José',
@@ -55,7 +55,7 @@ BEGIN
   );
 
   -- Completed past travel trip (must NOT appear in expiring_soon)
-  INSERT INTO context.items (space, title, body, tags, starts_on, ends_on)
+  INSERT INTO context.documents (space, title, body, tags, starts_on, ends_on)
   VALUES (
     's_family',
     'Summer Trip 2025',
@@ -66,7 +66,7 @@ BEGIN
   );
 
   -- Overdue non-travel document (MUST appear in expiring_soon with negative days_left)
-  INSERT INTO context.items (space, title, body, tags, ends_on)
+  INSERT INTO context.documents (space, title, body, tags, ends_on)
   VALUES (
     's_family',
     'Expired Car Insurance',
@@ -75,11 +75,11 @@ BEGIN
     now() - interval '5 days'
   );
 
-  -- Untagged item + archived item
-  INSERT INTO context.items (space, title, body)
+  -- Untagged document + archived document
+  INSERT INTO context.documents (space, title, body)
   VALUES ('s_family', 'Quick Scratchpad', 'Unlabeled reminder');
 
-  INSERT INTO context.items (space, title, body, archived_at)
+  INSERT INTO context.documents (space, title, body, archived_at)
   VALUES ('s_family', 'Archived Secret Keyword XYZ987', 'Old archived text XYZ987', now());
 
   -- 1. Title + FTS relevance: dedicated Widget doc must rank #1
@@ -110,27 +110,27 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.search('quantum_banana_nonexistent', p_space => 's_family');
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: unrelated query returned % false positive(s)', v_cnt; END IF;
 
-  -- 4. Archived items excluded by default, included when p_include_archived => TRUE
+  -- 4. Archived documents excluded by default, included when p_include_archived => TRUE
   SELECT count(*) INTO v_cnt FROM context.search('XYZ987', p_space => 's_family');
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: archived item appeared in default search'; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: archived document appeared in default search'; END IF;
 
   SELECT count(*) INTO v_cnt FROM context.search('XYZ987', p_space => 's_family', p_include_archived => TRUE);
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: archived item missing when p_include_archived=TRUE'; END IF;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: archived document missing when p_include_archived=TRUE'; END IF;
 
   -- 5. Browse mode (p_query => NULL) with tag filter
   SELECT count(*) INTO v_cnt FROM context.search(p_space => 's_family', p_tags => ARRAY['passport']);
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: browse mode with tag filter expected 1, got %', v_cnt; END IF;
 
   -- 6. Catalog includes tag counts AND (untagged) bucket
-  SELECT count(*) INTO v_cnt FROM context.catalog WHERE space = 's_family' AND tag = 'passport' AND item_count = 1;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: catalog missing passport tag or wrong item count'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.catalog WHERE space = 's_family' AND tag = 'passport' AND document_count = 1;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: catalog missing passport tag or wrong document count'; END IF;
 
   SELECT count(*) INTO v_cnt FROM context.catalog WHERE space = 's_family' AND tag = '(untagged)';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: catalog missing (untagged) bucket'; END IF;
 
   -- 7. expiring_soon includes upcoming passport + overdue insurance, excludes completed travel trip
   SELECT count(*) INTO v_cnt FROM context.expiring_soon WHERE space = 's_family';
-  IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: expiring_soon expected 2 items (passport + overdue insurance), got %', v_cnt; END IF;
+  IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: expiring_soon expected 2 documents (passport + overdue insurance), got %', v_cnt; END IF;
 
   SELECT count(*) INTO v_cnt FROM context.expiring_soon WHERE space = 's_family' AND title = 'Summer Trip 2025';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: completed travel trip appeared in expiring_soon'; END IF;
@@ -139,25 +139,25 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: overdue insurance missing negative days_left'; END IF;
 
   -- 8. Reordering tags during an ON CONFLICT upsert is a no-op
-  INSERT INTO context.items (space, tags, title, body, external_key)
+  INSERT INTO context.documents (space, tags, title, body, external_key)
   VALUES ('s_family', ARRAY['google_doc', 'travel'], 'Doc A', 'Body 1', 'google_doc:doc-a')
   RETURNING id INTO v_doc_id;
 
-  SELECT count(*) INTO v_audit_before FROM context.audit_log WHERE item_id = v_doc_id;
-  INSERT INTO context.items (space, tags, title, body, external_key)
+  SELECT count(*) INTO v_audit_before FROM context.audit_log WHERE document_id = v_doc_id;
+  INSERT INTO context.documents (space, tags, title, body, external_key)
   VALUES ('s_family', ARRAY['travel', 'google_doc'], 'Doc A', 'Body 1', 'google_doc:doc-a')
   ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL
   DO UPDATE SET tags = EXCLUDED.tags, title = EXCLUDED.title, body = EXCLUDED.body;
-  SELECT count(*) INTO v_audit_after FROM context.audit_log WHERE item_id = v_doc_id;
+  SELECT count(*) INTO v_audit_after FROM context.audit_log WHERE document_id = v_doc_id;
   IF v_audit_after <> v_audit_before THEN
     RAISE EXCEPTION 'FAIL: reordering tags during upsert wrote spurious audit row';
   END IF;
 
-  INSERT INTO context.items (space, tags, title, body, external_key)
+  INSERT INTO context.documents (space, tags, title, body, external_key)
   VALUES ('s_family', ARRAY['google_doc', 'travel'], 'Doc A', 'Body 2', 'google_doc:doc-a')
   ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL
   DO UPDATE SET tags = EXCLUDED.tags, title = EXCLUDED.title, body = EXCLUDED.body;
-  SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_doc_id AND version = 2 AND body = 'Body 2';
+  SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_doc_id AND version = 2 AND body = 'Body 2';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: modified ON CONFLICT upsert did not bump to v2'; END IF;
 
   RAISE NOTICE 'PASS: 03_search_and_views.sql';

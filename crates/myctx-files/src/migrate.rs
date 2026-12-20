@@ -98,47 +98,47 @@ pub struct MigrateBlobsReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrateCandidateRow {
     pub file_id: Uuid,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub external_uri: String,
     pub external_size_bytes: Option<u64>,
     pub checksum: String,
     pub is_archived: bool,
 }
 
-/// Conflict detected during `--to local` `uq_vault_files_item_uri` preflight validation
+/// Conflict detected during `--to local` `uq_vault_files_document_uri` preflight validation
 /// (RFC 0006 Section 7.3 step 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalPreflightConflict {
     /// Active source row lacks a valid 64-hex SHA-256 checksum required for `blob:sha256/<hex>`.
     InvalidChecksum {
         file_id: Uuid,
-        item_id: Uuid,
+        document_id: Uuid,
         checksum: String,
     },
-    /// Two or more active source rows on the same item share a checksum and would violate
-    /// `uq_vault_files_item_uri` once rewritten to `blob:sha256/<checksum>`.
+    /// Two or more active source rows on the same document share a checksum and would violate
+    /// `uq_vault_files_document_uri` once rewritten to `blob:sha256/<checksum>`.
     DuplicateActiveSource {
-        item_id: Uuid,
+        document_id: Uuid,
         target_uri: String,
         file_ids: Vec<Uuid>,
     },
-    /// An active source row would collide with an already-existing active local row on the same item.
+    /// An active source row would collide with an already-existing active local row on the same document.
     ExistingActiveLocalCollision {
-        item_id: Uuid,
+        document_id: Uuid,
         target_uri: String,
         source_file_id: Uuid,
         existing_file_id: Uuid,
     },
 }
 
-/// Pure preflight validator for `--to local` migrations against `uq_vault_files_item_uri`
-/// (`UNIQUE (item_id, external_uri) WHERE external_uri IS NOT NULL AND archived_at IS NULL`).
+/// Pure preflight validator for `--to local` migrations against `uq_vault_files_document_uri`
+/// (`UNIQUE (document_id, external_uri) WHERE external_uri IS NOT NULL AND archived_at IS NULL`).
 ///
 /// Checks ALL active (`!is_archived`) source rows for:
 /// 1. Missing or invalid 64-hex SHA-256 `checksum`.
-/// 2. Duplicate `(item_id, lower(checksum))` pairs among active source rows.
+/// 2. Duplicate `(document_id, lower(checksum))` pairs among active source rows.
 /// 3. Collisions with already-existing active destination-local rows (`existing_active_local`,
-///    supplied as `(file_id, item_id, external_uri)` tuples).
+///    supplied as `(file_id, document_id, external_uri)` tuples).
 pub fn check_local_destination_preflight(
     candidates: &[MigrateCandidateRow],
     existing_active_local: &[(Uuid, Uuid, String)],
@@ -155,23 +155,23 @@ pub fn check_local_destination_preflight(
         if !is_valid_sha256_hex(&norm_checksum) {
             conflicts.push(LocalPreflightConflict::InvalidChecksum {
                 file_id: row.file_id,
-                item_id: row.item_id,
+                document_id: row.document_id,
                 checksum: row.checksum.clone(),
             });
             continue;
         }
         let target_uri = format!("blob:sha256/{norm_checksum}");
         active_by_target
-            .entry((row.item_id, target_uri.clone()))
+            .entry((row.document_id, target_uri.clone()))
             .or_default()
             .push(row.file_id);
-        active_valid_targets.push((row.file_id, row.item_id, target_uri));
+        active_valid_targets.push((row.file_id, row.document_id, target_uri));
     }
 
-    for ((item_id, target_uri), file_ids) in active_by_target {
+    for ((document_id, target_uri), file_ids) in active_by_target {
         if file_ids.len() > 1 {
             conflicts.push(LocalPreflightConflict::DuplicateActiveSource {
-                item_id,
+                document_id,
                 target_uri,
                 file_ids,
             });
@@ -180,16 +180,16 @@ pub fn check_local_destination_preflight(
 
     let mut existing_map: HashMap<(Uuid, String), Uuid> =
         HashMap::with_capacity(existing_active_local.len());
-    for (existing_file_id, item_id, external_uri) in existing_active_local {
-        existing_map.insert((*item_id, external_uri.clone()), *existing_file_id);
+    for (existing_file_id, document_id, external_uri) in existing_active_local {
+        existing_map.insert((*document_id, external_uri.clone()), *existing_file_id);
     }
 
-    for (source_file_id, item_id, target_uri) in active_valid_targets {
-        if let Some(&existing_file_id) = existing_map.get(&(item_id, target_uri.clone()))
+    for (source_file_id, document_id, target_uri) in active_valid_targets {
+        if let Some(&existing_file_id) = existing_map.get(&(document_id, target_uri.clone()))
             && existing_file_id != source_file_id
         {
             conflicts.push(LocalPreflightConflict::ExistingActiveLocalCollision {
-                item_id,
+                document_id,
                 target_uri,
                 source_file_id,
                 existing_file_id,
@@ -212,32 +212,32 @@ pub fn format_local_preflight_conflicts(conflicts: &[LocalPreflightConflict]) ->
         match conflict {
             LocalPreflightConflict::InvalidChecksum {
                 file_id,
-                item_id,
+                document_id,
                 checksum,
             } => {
                 lines.push(format!(
-                    "  - invalid/missing SHA-256 checksum for active file_id={file_id} (item_id={item_id}, checksum={checksum:?})"
+                    "  - invalid/missing SHA-256 checksum for active file_id={file_id} (document_id={document_id}, checksum={checksum:?})"
                 ));
             }
             LocalPreflightConflict::DuplicateActiveSource {
-                item_id,
+                document_id,
                 target_uri,
                 file_ids,
             } => {
                 let ids: Vec<String> = file_ids.iter().map(Uuid::to_string).collect();
                 lines.push(format!(
-                    "  - duplicate active source rows on item_id={item_id} targeting {target_uri}: file_ids=[{}]",
+                    "  - duplicate active source rows on document_id={document_id} targeting {target_uri}: file_ids=[{}]",
                     ids.join(", ")
                 ));
             }
             LocalPreflightConflict::ExistingActiveLocalCollision {
-                item_id,
+                document_id,
                 target_uri,
                 source_file_id,
                 existing_file_id,
             } => {
                 lines.push(format!(
-                    "  - active source file_id={source_file_id} collides with existing active local file_id={existing_file_id} on item_id={item_id} ({target_uri})"
+                    "  - active source file_id={source_file_id} collides with existing active local file_id={existing_file_id} on document_id={document_id} ({target_uri})"
                 ));
             }
         }
@@ -406,7 +406,7 @@ enum RowMigrateOutcome {
 /// **Safety invariants:**
 /// 1. Asserts PostgreSQL `current_user == "context"` (table owner) before querying or writing.
 /// 2. Rejects `from_store == to_store`, missing stores, and `legacy-read-only` S3 destinations.
-/// 3. Runs complete `uq_vault_files_item_uri` preflight validation for `--to local` BEFORE
+/// 3. Runs complete `uq_vault_files_document_uri` preflight validation for `--to local` BEFORE
 ///    copying any blob or modifying any row.
 /// 4. Processes per `vault.files.id` row with bounded concurrency (zero cross-user dedup: S3
 ///    destinations always mint a fresh `BlobId` and fresh `per_blob_dek` per row).
@@ -501,7 +501,7 @@ pub async fn run_migrate_blobs(
 
     // Query ALL matching rows (active AND soft-archived) in deterministic order.
     let raw_rows = sqlx::query(
-        "SELECT id, item_id, external_uri, external_size_bytes, checksum, (archived_at IS NOT NULL) AS is_archived
+        "SELECT id, document_id, external_uri, external_size_bytes, checksum, (archived_at IS NOT NULL) AS is_archived
          FROM vault.files
          WHERE external_uri IS NOT NULL
            AND starts_with(external_uri, $1)
@@ -515,7 +515,7 @@ pub async fn run_migrate_blobs(
     let mut candidates = Vec::with_capacity(raw_rows.len());
     for r in raw_rows {
         let file_id: Uuid = r.try_get("id")?;
-        let item_id: Uuid = r.try_get("item_id")?;
+        let document_id: Uuid = r.try_get("document_id")?;
         let external_uri: String = r.try_get("external_uri")?;
         let raw_size: Option<i64> = r.try_get("external_size_bytes")?;
         let external_size_bytes = match raw_size {
@@ -528,7 +528,7 @@ pub async fn run_migrate_blobs(
         let is_archived: bool = r.try_get("is_archived")?;
         candidates.push(MigrateCandidateRow {
             file_id,
-            item_id,
+            document_id,
             external_uri,
             external_size_bytes,
             checksum,
@@ -536,28 +536,28 @@ pub async fn run_migrate_blobs(
         });
     }
 
-    // Complete `uq_vault_files_item_uri` preflight ONLY when destination uses legacy CAS (`blob:sha256/*`).
+    // Complete `uq_vault_files_document_uri` preflight ONLY when destination uses legacy CAS (`blob:sha256/*`).
     if to_uses_cas {
-        let active_item_ids: Vec<Uuid> = candidates
+        let active_document_ids: Vec<Uuid> = candidates
             .iter()
             .filter(|c| !c.is_archived)
-            .map(|c| c.item_id)
+            .map(|c| c.document_id)
             .collect::<HashSet<Uuid>>()
             .into_iter()
             .collect();
 
-        let existing_active_local: Vec<(Uuid, Uuid, String)> = if active_item_ids.is_empty() {
+        let existing_active_local: Vec<(Uuid, Uuid, String)> = if active_document_ids.is_empty() {
             Vec::new()
         } else {
             let existing_rows = sqlx::query(
-                "SELECT id, item_id, external_uri
+                "SELECT id, document_id, external_uri
                  FROM vault.files
-                 WHERE item_id = ANY($1)
+                 WHERE document_id = ANY($1)
                    AND archived_at IS NULL
                    AND external_uri IS NOT NULL
                    AND starts_with(external_uri, 'blob:sha256/')",
             )
-            .bind(&active_item_ids)
+            .bind(&active_document_ids)
             .fetch_all(pool)
             .await
             .context("migrate-blobs failed querying existing active local vault.files rows")?;
@@ -566,7 +566,7 @@ pub async fn run_migrate_blobs(
             for er in existing_rows {
                 out.push((
                     er.try_get("id")?,
-                    er.try_get("item_id")?,
+                    er.try_get("document_id")?,
                     er.try_get("external_uri")?,
                 ));
             }
@@ -862,8 +862,8 @@ mod tests {
 
     #[test]
     fn preflight_local_detects_invalid_checksum_active_dupes_and_existing_local_collisions() {
-        let item_a = Uuid::now_v7();
-        let item_b = Uuid::now_v7();
+        let document_a = Uuid::now_v7();
+        let document_b = Uuid::now_v7();
         let sha1 = "a".repeat(64);
         let sha1_upper = "A".repeat(64);
         let sha2 = "b".repeat(64);
@@ -873,7 +873,7 @@ mod tests {
         let f_dup_1 = Uuid::now_v7();
         let f_dup_2 = Uuid::now_v7();
         let f_archived_same = Uuid::now_v7();
-        let f_other_item_same = Uuid::now_v7();
+        let f_other_document_same = Uuid::now_v7();
         let f_collides_existing = Uuid::now_v7();
         let f_existing_local = Uuid::now_v7();
         let f_clean = Uuid::now_v7();
@@ -882,16 +882,16 @@ mod tests {
             // 1. Missing/invalid checksum on active row -> InvalidChecksum
             MigrateCandidateRow {
                 file_id: f_bad_sha,
-                item_id: item_a,
+                document_id: document_a,
                 external_uri: format!("store:myb2/v1/{}", Uuid::now_v7()),
                 external_size_bytes: Some(10),
                 checksum: "not-hex".to_string(),
                 is_archived: false,
             },
-            // 2. Duplicate active source rows on same item (case-insensitive checksum match)
+            // 2. Duplicate active source rows on same document (case-insensitive checksum match)
             MigrateCandidateRow {
                 file_id: f_dup_1,
-                item_id: item_a,
+                document_id: document_a,
                 external_uri: format!("store:myb2/v1/{}", Uuid::now_v7()),
                 external_size_bytes: Some(20),
                 checksum: sha1.clone(),
@@ -899,34 +899,34 @@ mod tests {
             },
             MigrateCandidateRow {
                 file_id: f_dup_2,
-                item_id: item_a,
+                document_id: document_a,
                 external_uri: format!("store:myb2/v1/{}", Uuid::now_v7()),
                 external_size_bytes: Some(20),
                 checksum: sha1_upper,
                 is_archived: false,
             },
-            // 3. Soft-archived row with same checksum on same item -> NOT a conflict!
+            // 3. Soft-archived row with same checksum on same document -> NOT a conflict!
             MigrateCandidateRow {
                 file_id: f_archived_same,
-                item_id: item_a,
+                document_id: document_a,
                 external_uri: format!("store:myb2/v1/{}", Uuid::now_v7()),
                 external_size_bytes: Some(20),
                 checksum: sha1.clone(),
                 is_archived: true,
             },
-            // 4. Same checksum on DIFFERENT item -> NOT a conflict!
+            // 4. Same checksum on DIFFERENT document -> NOT a conflict!
             MigrateCandidateRow {
-                file_id: f_other_item_same,
-                item_id: item_b,
+                file_id: f_other_document_same,
+                document_id: document_b,
                 external_uri: format!("store:myb2/v1/{}", Uuid::now_v7()),
                 external_size_bytes: Some(20),
                 checksum: sha1.clone(),
                 is_archived: false,
             },
-            // 5. Collides with existing active destination-local row on item_b
+            // 5. Collides with existing active destination-local row on document_b
             MigrateCandidateRow {
                 file_id: f_collides_existing,
-                item_id: item_b,
+                document_id: document_b,
                 external_uri: format!("store:myb2/v1/{}", Uuid::now_v7()),
                 external_size_bytes: Some(30),
                 checksum: sha2.clone(),
@@ -935,7 +935,7 @@ mod tests {
             // 6. Clean active row with no conflict
             MigrateCandidateRow {
                 file_id: f_clean,
-                item_id: item_b,
+                document_id: document_b,
                 external_uri: format!("store:myb2/v1/{}", Uuid::now_v7()),
                 external_size_bytes: Some(40),
                 checksum: sha3,
@@ -943,27 +943,28 @@ mod tests {
             },
         ];
 
-        let existing_active_local = vec![(f_existing_local, item_b, format!("blob:sha256/{sha2}"))];
+        let existing_active_local =
+            vec![(f_existing_local, document_b, format!("blob:sha256/{sha2}"))];
 
         let conflicts = check_local_destination_preflight(&candidates, &existing_active_local);
         assert_eq!(conflicts.len(), 3);
         assert!(
             conflicts.contains(&LocalPreflightConflict::InvalidChecksum {
                 file_id: f_bad_sha,
-                item_id: item_a,
+                document_id: document_a,
                 checksum: "not-hex".to_string(),
             })
         );
         assert!(
             conflicts.contains(&LocalPreflightConflict::DuplicateActiveSource {
-                item_id: item_a,
+                document_id: document_a,
                 target_uri: format!("blob:sha256/{sha1}"),
                 file_ids: vec![f_dup_1, f_dup_2],
             })
         );
         assert!(
             conflicts.contains(&LocalPreflightConflict::ExistingActiveLocalCollision {
-                item_id: item_b,
+                document_id: document_b,
                 target_uri: format!("blob:sha256/{sha2}"),
                 source_file_id: f_collides_existing,
                 existing_file_id: f_existing_local,
@@ -977,19 +978,19 @@ mod tests {
         assert!(msg.contains(&f_collides_existing.to_string()));
         assert!(msg.contains(&f_existing_local.to_string()));
         assert!(!msg.contains(&f_archived_same.to_string()));
-        assert!(!msg.contains(&f_other_item_same.to_string()));
+        assert!(!msg.contains(&f_other_document_same.to_string()));
         assert!(!msg.contains(&f_clean.to_string()));
     }
 
     #[test]
-    fn preflight_local_passes_when_only_archived_rows_share_checksum_or_distinct_items() {
-        let item_a = Uuid::now_v7();
-        let item_b = Uuid::now_v7();
+    fn preflight_local_passes_when_only_archived_rows_share_checksum_or_distinct_documents() {
+        let document_a = Uuid::now_v7();
+        let document_b = Uuid::now_v7();
         let sha = "d".repeat(64);
         let candidates = vec![
             MigrateCandidateRow {
                 file_id: Uuid::now_v7(),
-                item_id: item_a,
+                document_id: document_a,
                 external_uri: format!("store:myb2/v1/{}", Uuid::now_v7()),
                 external_size_bytes: Some(12),
                 checksum: sha.clone(),
@@ -997,7 +998,7 @@ mod tests {
             },
             MigrateCandidateRow {
                 file_id: Uuid::now_v7(),
-                item_id: item_a,
+                document_id: document_a,
                 external_uri: format!("store:myb2/v1/{}", Uuid::now_v7()),
                 external_size_bytes: Some(12),
                 checksum: sha.clone(),
@@ -1005,17 +1006,17 @@ mod tests {
             },
             MigrateCandidateRow {
                 file_id: Uuid::now_v7(),
-                item_id: item_b,
+                document_id: document_b,
                 external_uri: format!("store:myb2/v1/{}", Uuid::now_v7()),
                 external_size_bytes: Some(12),
                 checksum: sha.clone(),
                 is_archived: false,
             },
         ];
-        // Existing active local row on item_a has a different hash -> no collision
+        // Existing active local row on document_a has a different hash -> no collision
         let existing = vec![(
             Uuid::now_v7(),
-            item_a,
+            document_a,
             format!("blob:sha256/{}", "e".repeat(64)),
         )];
         let conflicts = check_local_destination_preflight(&candidates, &existing);

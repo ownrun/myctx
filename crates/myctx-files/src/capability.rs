@@ -264,8 +264,8 @@ impl CapabilityStore for InMemoryCapabilityStore {
         inner.uploads.insert(
             token.clone(),
             UploadCap {
-                item_id: req.item_id,
-                item_title: req.item_title,
+                document_id: req.document_id,
+                document_title: req.document_title,
                 space: req.space,
                 user_id: req.user_id,
                 db_role: req.db_role,
@@ -402,8 +402,8 @@ mod tests {
 
     fn sample_upload_req(role: &str) -> anyhow::Result<MintUploadRequest> {
         Ok(MintUploadRequest {
-            item_id: Uuid::now_v7(),
-            item_title: "Alice Passport".to_string(),
+            document_id: Uuid::now_v7(),
+            document_title: "Alice Passport".to_string(),
             space: "family".to_string(),
             user_id: test_user_id(role)?,
             db_role: DbRole::parse(role)?,

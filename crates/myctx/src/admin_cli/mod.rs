@@ -18,11 +18,12 @@ pub use bootstrap::{
 };
 pub use embeddings::{EmbeddingsArgs, cmd_embeddings};
 pub use users::{
-    InspectItemSummary, MergePersonalItemsPolicy, MergeReport, OrphanCircleEntry, OrphanItemEntry,
-    OrphansReport, OwnershipArgs, OwnershipCommand, OwnershipInspectArgs, OwnershipInspectReport,
-    OwnershipOrphansArgs, OwnershipTransferCircleArgs, OwnershipTransferItemArgs, RoleUpgrade,
-    TransferOutcome, UserListItem, UsersAddArgs, UsersArgs, UsersCommand, UsersListArgs,
-    UsersMergeArgs, UsersUpdateArgs, UsersUserArg, add_user, disable_user, enable_user, list_users,
-    merge_users, ownership_inspect, ownership_orphans, ownership_transfer_circle,
-    ownership_transfer_item, run_ownership_cmd, run_users_cmd, update_user, validate_username,
+    InspectDocumentSummary, MergePersonalDocumentsPolicy, MergeReport, OrphanCircleEntry,
+    OrphanDocumentEntry, OrphansReport, OwnershipArgs, OwnershipCommand, OwnershipInspectArgs,
+    OwnershipInspectReport, OwnershipOrphansArgs, OwnershipTransferCircleArgs,
+    OwnershipTransferDocumentArgs, RoleUpgrade, TransferOutcome, UserListItem, UsersAddArgs,
+    UsersArgs, UsersCommand, UsersListArgs, UsersMergeArgs, UsersUpdateArgs, UsersUserArg,
+    add_user, disable_user, enable_user, list_users, merge_users, ownership_inspect,
+    ownership_orphans, ownership_transfer_circle, ownership_transfer_document, run_ownership_cmd,
+    run_users_cmd, update_user, validate_username,
 };

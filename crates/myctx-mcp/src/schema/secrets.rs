@@ -8,11 +8,11 @@ use super::parse_uuid;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetSecretInput {
-    /// Record ID.
+    /// Document ID.
     pub id: String,
-    /// Exact top-level field name from search_items.matches. Provide either key or file_id.
+    /// Exact top-level field name from search_documents.matches. Provide either key or file_id.
     pub key: Option<String>,
-    /// Protected file ID from search_items.matches or get_item.secret_files.
+    /// Protected file ID from search_documents.matches or get_document.secret_files.
     pub file_id: Option<String>,
     /// Use only to retry the original request after approval. Omit for later reads, even with remembered access.
     pub request_id: Option<String>,

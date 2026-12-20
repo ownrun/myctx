@@ -1,7 +1,7 @@
 export type Approval = {
   file_id?: string | null;
   id: string;
-  item_id: string;
+  document_id: string;
   title: string | null;
   space: string | null;
   key: string;
@@ -86,7 +86,7 @@ export function relatedAccess(rows: Approval[], byAgent: boolean) {
 }
 
 function matches(row: Approval, query: string) {
-  return !query || [row.title, row.space, row.key, row.issuer, row.reported_name, row.client_id, row.default_name, agentLabel(row), row.item_id]
+  return !query || [row.title, row.space, row.key, row.issuer, row.reported_name, row.client_id, row.default_name, agentLabel(row), row.document_id]
     .some((value) => value?.toLowerCase().includes(query));
 }
 

@@ -28,17 +28,17 @@ BEGIN
   PERFORM set_config('myctx.actor','agent-test',true);
   PERFORM set_config('myctx.reason','exercise agent limits',true);
   PERFORM set_config('myctx.user_id',other_uid::text,true);
-  INSERT INTO context.items(space,title) VALUES('limit_other','Other') RETURNING id INTO foreign_doc;
+  INSERT INTO context.documents(space,title) VALUES('limit_other','Other') RETURNING id INTO foreign_doc;
   PERFORM set_config('myctx.user_id',uid::text,true);
   INSERT INTO context.circles(name) VALUES('agent_selected'),('agent_hidden');
-  INSERT INTO context.items(space,title) VALUES('limit_owner','Direct') RETURNING id INTO direct;
-  INSERT INTO context.items(space,title) VALUES('limit_owner','Group note') RETURNING id INTO shared;
-  INSERT INTO context.items(space,title) VALUES('limit_owner','Concealed') RETURNING id INTO hidden;
-  INSERT INTO context.item_circles(item_id,circle,access) VALUES
+  INSERT INTO context.documents(space,title) VALUES('limit_owner','Direct') RETURNING id INTO direct;
+  INSERT INTO context.documents(space,title) VALUES('limit_owner','Group note') RETURNING id INTO shared;
+  INSERT INTO context.documents(space,title) VALUES('limit_owner','Concealed') RETURNING id INTO hidden;
+  INSERT INTO context.document_circles(document_id,circle,access) VALUES
     (shared,'agent_selected','read'),(shared,'agent_hidden','read'),(hidden,'agent_hidden','read');
-  INSERT INTO context.item_links(from_id,to_id,relation) VALUES(direct,hidden,'evidence_for');
-  INSERT INTO vault.secrets(item_id,data) VALUES(direct,'{"pin":"123","sibling":"abc"}'),(hidden,'{"pin":"456"}'),(shared,'{"pin":"789"}');
-  INSERT INTO vault.files(item_id,filename,mime_type,data) VALUES
+  INSERT INTO context.document_links(from_id,to_id,relation) VALUES(direct,hidden,'evidence_for');
+  INSERT INTO vault.secrets(document_id,data) VALUES(direct,'{"pin":"123","sibling":"abc"}'),(hidden,'{"pin":"456"}'),(shared,'{"pin":"789"}');
+  INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES
     (direct,'visible.txt','text/plain','visible'),(hidden,'hidden.txt','text/plain','hidden');
 
   SET LOCAL ROLE myctx_user;
@@ -59,20 +59,20 @@ BEGIN
 
   PERFORM set_config('myctx.agent_id',aid,true);
   PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
-  IF (SELECT count(*) FROM context.items) <> 2
-     OR context.my_item_access(hidden) <> 0 OR context.item_has_secret(hidden)
-     OR EXISTS (SELECT FROM context.search('Concealed')) OR EXISTS (SELECT FROM context.item_links)
-     OR EXISTS (SELECT FROM context.item_versions WHERE item_id = hidden)
-     OR EXISTS (SELECT FROM context.audit_log WHERE item_id = hidden)
+  IF (SELECT count(*) FROM context.documents) <> 2
+     OR context.my_document_access(hidden) <> 0 OR context.document_has_secret(hidden)
+     OR EXISTS (SELECT FROM context.search('Concealed')) OR EXISTS (SELECT FROM context.document_links)
+     OR EXISTS (SELECT FROM context.document_versions WHERE document_id = hidden)
+     OR EXISTS (SELECT FROM context.audit_log WHERE document_id = hidden)
      OR EXISTS (SELECT FROM context.my_circles() WHERE circle='agent_hidden')
-     OR EXISTS (SELECT FROM context.item_circles WHERE circle='agent_hidden') THEN
+     OR EXISTS (SELECT FROM context.document_circles WHERE circle='agent_hidden') THEN
      RAISE EXCEPTION 'record or circle outside selection'; END IF;
   IF context.has_scope('sharing:write') OR context.has_scope('sources:read')
     OR context.has_scope('vault:read') OR context.has_scope('vault:write')
-    OR EXISTS (SELECT FROM vault.files) OR EXISTS(SELECT FROM context.vault_parent_item_meta(direct,false))
+    OR EXISTS (SELECT FROM vault.files) OR EXISTS(SELECT FROM context.vault_parent_document_meta(direct,false))
     THEN RAISE EXCEPTION 'agent exceeded scope limit'; END IF;
   BEGIN
-    INSERT INTO context.items(space,title) VALUES('limit_owner','Unselected');
+    INSERT INTO context.documents(space,title) VALUES('limit_owner','Unselected');
     RAISE EXCEPTION 'limited agent created record';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
@@ -81,7 +81,7 @@ BEGIN
   PERFORM set_config('myctx.secret_client',(client || jsonb_build_object(
      'binding','token','connection_until',extract(epoch FROM now())::bigint+600))::text,true);
   IF EXISTS (SELECT FROM vault.files) OR EXISTS (SELECT FROM vault.secrets)
-     OR (SELECT count(*) FROM context.items) <> 2 OR context.has_scope('vault:read')
+     OR (SELECT count(*) FROM context.documents) <> 2 OR context.has_scope('vault:read')
      OR vault.request_secret_key(hidden,'pin',NULL)->>'status' <> 'denied' THEN
     RAISE EXCEPTION 'secret request widened access'; END IF;
   PERFORM set_config('myctx.scopes','sources:read',true);
@@ -105,42 +105,42 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   IF NOT vault.decide_secret_request((pending->>'review_id')::uuid,'always') THEN
     RAISE EXCEPTION 'circle grant'; END IF;
-  DELETE FROM context.item_circles WHERE circle='agent_selected' AND item_id=shared;
-  IF EXISTS (SELECT FROM vault.secret_approvals WHERE agent_id=aid AND item_id=shared)
-    OR NOT EXISTS (SELECT FROM vault.secret_approvals WHERE agent_id=aid AND item_id=direct)
+  DELETE FROM context.document_circles WHERE circle='agent_selected' AND document_id=shared;
+  IF EXISTS (SELECT FROM vault.secret_approvals WHERE agent_id=aid AND document_id=shared)
+    OR NOT EXISTS (SELECT FROM vault.secret_approvals WHERE agent_id=aid AND document_id=direct)
     THEN RAISE EXCEPTION 'lost circle did not retire precisely the affected grant'; END IF;
   IF vault.agent_includes(aid,shared) OR NOT vault.set_agent_access(aid,1,true,true,'{}',ARRAY['agent_selected'])
     THEN RAISE EXCEPTION 'selection ignored circle removal'; END IF;
   IF EXISTS (SELECT FROM vault.secret_approvals WHERE agent_id = aid) OR vault.forget_agent(aid)
     THEN RAISE EXCEPTION 'grants survived exclusion or limits forgotten'; END IF;
-  INSERT INTO context.item_circles(item_id,circle,access) VALUES(shared,'agent_selected','read');
+  INSERT INTO context.document_circles(document_id,circle,access) VALUES(shared,'agent_selected','read');
   PERFORM set_config('myctx.agent_id',aid,true);
   PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
-  IF (SELECT count(*) FROM context.items) <> 1 OR context.my_item_access(shared) < 1
+  IF (SELECT count(*) FROM context.documents) <> 1 OR context.my_document_access(shared) < 1
      OR EXISTS(SELECT FROM vault.files) THEN RAISE EXCEPTION 'dynamic circle selection'; END IF;
   -- Files are enabled here, so the vault guard passes and only the sharing scope stops the move.
   BEGIN
-    UPDATE context.items SET space = 'agent_hidden' WHERE id = shared;
+    UPDATE context.documents SET space = 'agent_hidden' WHERE id = shared;
   EXCEPTION WHEN insufficient_privilege THEN
     GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
   END;
   IF detail IS DISTINCT FROM 'sharing_scope_required' THEN
     RAISE EXCEPTION 'limited agent moved a record outside its selection (%)', detail; END IF;
   PERFORM set_config('myctx.agent_id',other,true);
-  IF (SELECT count(*) FROM context.items) <> 3 OR (SELECT count(*) FROM vault.files) <> 2
+  IF (SELECT count(*) FROM context.documents) <> 3 OR (SELECT count(*) FROM vault.files) <> 2
      THEN RAISE EXCEPTION 'sibling registration restricted'; END IF;
 
   -- With files disabled the vault guard stops only a record with a secret or file.
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO context.items(space,title) VALUES('limit_owner','Plain') RETURNING id INTO plain;
+  INSERT INTO context.documents(space,title) VALUES('limit_owner','Plain') RETURNING id INTO plain;
   IF NOT vault.set_agent_access(aid,2,true,false,ARRAY[plain],'{}') THEN
     RAISE EXCEPTION 'plain selection'; END IF;
   PERFORM set_config('myctx.agent_id',aid,true);
   PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
   detail := NULL;
   BEGIN
-    UPDATE context.items SET space = 'agent_hidden' WHERE id = plain;
+    UPDATE context.documents SET space = 'agent_hidden' WHERE id = plain;
   EXCEPTION WHEN insufficient_privilege THEN
     GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
   END;

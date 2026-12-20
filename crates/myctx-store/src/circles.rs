@@ -9,9 +9,9 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    ItemCircleRow, ItemMemberRow, MemberOrder, VersionConflictDetails, VersionedMutationError,
-    check_item_has_secret, check_item_has_secret_strict, load_item_acl_rows,
-    resolve_enabled_user_id, role_rank,
+    DocumentCircleRow, DocumentMemberRow, MemberOrder, VersionConflictDetails,
+    VersionedMutationError, check_document_has_secret, check_document_has_secret_strict,
+    load_document_acl_rows, resolve_enabled_user_id, role_rank,
 };
 
 #[derive(Debug, Clone)]
@@ -25,15 +25,15 @@ pub struct CircleMemberRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CircleDetailOptions {
     pub member_order: MemberOrder,
-    /// When false (MCP mutations), skip counting linked active items while holding mutation locks.
-    pub include_item_count: bool,
+    /// When false (MCP mutations), skip counting linked active documents while holding mutation locks.
+    pub include_document_count: bool,
 }
 
 impl CircleDetailOptions {
-    pub const fn new(member_order: MemberOrder, include_item_count: bool) -> Self {
+    pub const fn new(member_order: MemberOrder, include_document_count: bool) -> Self {
         Self {
             member_order,
-            include_item_count,
+            include_document_count,
         }
     }
 }
@@ -45,7 +45,7 @@ pub struct CircleDetail {
     pub auto_co_own: bool,
     pub my_role: Option<String>,
     pub member_count: i64,
-    pub item_count: Option<i64>,
+    pub document_count: Option<i64>,
     pub members: Vec<CircleMemberRow>,
     pub created_at: DateTime<Utc>,
     pub archived_at: Option<DateTime<Utc>>,
@@ -54,7 +54,7 @@ pub struct CircleDetail {
 #[derive(Debug, Clone)]
 pub struct RemoveCircleMemberResult {
     pub circle: CircleDetail,
-    pub detached_item_count: i64,
+    pub detached_document_count: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -63,22 +63,22 @@ pub struct LeaveCircleResult {
     pub description: String,
     pub auto_co_own: bool,
     pub archived_at: Option<DateTime<Utc>>,
-    pub detached_item_count: i64,
+    pub detached_document_count: i64,
 }
 
 #[derive(Debug, Clone)]
-pub struct ItemAclResult {
-    pub item_id: Uuid,
+pub struct DocumentAclResult {
+    pub document_id: Uuid,
     pub my_access: Option<String>,
-    pub members: Vec<ItemMemberRow>,
-    pub circles: Vec<ItemCircleRow>,
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
     /// `Some(bool)` when caller had vault privilege during the tx, `None` otherwise.
     pub has_attached_secret: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
-pub struct AddItemMemberParams {
-    pub item_id: Uuid,
+pub struct AddDocumentMemberParams {
+    pub document_id: Uuid,
     pub member: String,
     pub role: &'static str,
     pub confirm_share_secret: bool,
@@ -87,8 +87,8 @@ pub struct AddItemMemberParams {
 }
 
 #[derive(Debug, Clone)]
-pub struct LinkItemCircleParams {
-    pub item_id: Uuid,
+pub struct LinkDocumentCircleParams {
+    pub document_id: Uuid,
     pub circle: String,
     pub access: &'static str,
     pub confirm_share_secret: bool,
@@ -98,14 +98,14 @@ pub struct LinkItemCircleParams {
 }
 
 #[derive(Debug, Clone)]
-pub struct MoveItemSpaceParams {
-    pub item_id: Uuid,
+pub struct MoveDocumentSpaceParams {
+    pub document_id: Uuid,
     pub target_space: String,
     pub expected_version: Option<i32>,
     pub confirm_share_secret: bool,
     /// When set (Console), moving to this personal space bypasses secret-share confirmation.
     pub skip_secret_confirm_space: Option<String>,
-    /// When true (Console), reload full item ACL after move.
+    /// When true (Console), reload full document ACL after move.
     pub include_acl: bool,
     /// When true (MCP), compute `attached_file_count` and `audit_redaction` on an actual move.
     pub include_move_summary: bool,
@@ -113,8 +113,8 @@ pub struct MoveItemSpaceParams {
 }
 
 #[derive(Debug, Clone)]
-pub struct MoveItemSpaceResult {
-    pub item_id: Uuid,
+pub struct MoveDocumentSpaceResult {
+    pub document_id: Uuid,
     pub title: String,
     pub from_space: String,
     pub to_space: String,
@@ -125,21 +125,21 @@ pub struct MoveItemSpaceResult {
     pub has_attached_secret: Option<bool>,
     pub updated_at: DateTime<Utc>,
     pub my_access: Option<String>,
-    pub members: Vec<ItemMemberRow>,
-    pub circles: Vec<ItemCircleRow>,
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
 }
 
 #[derive(Clone, Copy)]
 enum MemberScope<'a> {
     Circle(&'a str),
-    Item(Uuid),
+    Document(Uuid),
 }
 
 impl MemberScope<'_> {
     fn not_found_msg(self) -> &'static str {
         match self {
             Self::Circle(_) => "Member not found in circle.",
-            Self::Item(_) => "Member does not have direct access to this item.",
+            Self::Document(_) => "Member does not have direct access to this document.",
         }
     }
 }
@@ -244,12 +244,12 @@ pub async fn load_circle_detail(
             .await?;
     let members = by_circle.remove(circle).unwrap_or_default();
 
-    let item_count = if options.include_item_count {
+    let document_count = if options.include_document_count {
         Some(
             sqlx::query_scalar(
                 "SELECT COUNT(*)::bigint
-                 FROM context.item_circles ic
-                 JOIN context.items i ON i.id = ic.item_id
+                 FROM context.document_circles ic
+                 JOIN context.documents i ON i.id = ic.document_id
                  WHERE ic.circle = $1 AND i.archived_at IS NULL",
             )
             .bind(circle)
@@ -267,26 +267,26 @@ pub async fn load_circle_detail(
         auto_co_own: row.get("auto_co_own"),
         my_role: my_roles.remove(circle),
         member_count: members.len() as i64,
-        item_count,
+        document_count,
         members,
         created_at: row.get("created_at"),
         archived_at: row.get("archived_at"),
     })
 }
 
-async fn count_detached_items_for_departure(
+async fn count_detached_documents_for_departure(
     tx: &mut Transaction<'_, Postgres>,
     circle: &str,
     departing_user_id: Uuid,
 ) -> Result<i64, AppError> {
     sqlx::query_scalar(
         "SELECT COUNT(*)::bigint
-         FROM context.item_circles ic
+         FROM context.document_circles ic
          WHERE ic.circle = $1
            AND NOT EXISTS (
-             SELECT 1 FROM context.item_members im
+             SELECT 1 FROM context.document_members im
              JOIN context.circle_members cm ON cm.circle = $1 AND cm.user_id = im.user_id
-             WHERE im.item_id = ic.item_id AND im.role = 'owner' AND im.user_id <> $2
+             WHERE im.document_id = ic.document_id AND im.role = 'owner' AND im.user_id <> $2
            )",
     )
     .bind(circle)
@@ -357,12 +357,12 @@ async fn load_scoped_member(
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?,
-        MemberScope::Item(item_id) => sqlx::query(
-            "SELECT im.user_id, im.role FROM context.item_members im
+        MemberScope::Document(document_id) => sqlx::query(
+            "SELECT im.user_id, im.role FROM context.document_members im
              JOIN context.user_directory u ON u.id = im.user_id
-             WHERE im.item_id = $1::uuid AND u.username = $2",
+             WHERE im.document_id = $1::uuid AND u.username = $2",
         )
-        .bind(item_id)
+        .bind(document_id)
         .bind(member)
         .fetch_optional(&mut **tx)
         .await
@@ -389,10 +389,10 @@ async fn scoped_member_recheck_err(
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx),
-        MemberScope::Item(item_id) => sqlx::query_scalar(
-            "SELECT role FROM context.item_members WHERE item_id = $1::uuid AND user_id = $2",
+        MemberScope::Document(document_id) => sqlx::query_scalar(
+            "SELECT role FROM context.document_members WHERE document_id = $1::uuid AND user_id = $2",
         )
-        .bind(item_id)
+        .bind(document_id)
         .bind(target_user_id)
         .fetch_optional(&mut **tx)
         .await
@@ -437,10 +437,10 @@ async fn mutate_scoped_member_role(
             .execute(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?,
-            MemberScope::Item(item_id) => sqlx::query(
-                "UPDATE context.item_members SET role = $3 WHERE item_id = $1::uuid AND user_id = $2",
+            MemberScope::Document(document_id) => sqlx::query(
+                "UPDATE context.document_members SET role = $3 WHERE document_id = $1::uuid AND user_id = $2",
             )
-            .bind(item_id)
+            .bind(document_id)
             .bind(target_user_id)
             .bind(new_role)
             .execute(&mut **tx)
@@ -462,7 +462,7 @@ async fn mutate_scoped_member_role(
     Ok(())
 }
 
-/// List circles visible to the caller, with member rosters and active item counts.
+/// List circles visible to the caller, with member rosters and active document counts.
 pub async fn list_circles(
     pools: &DbPools,
     ctx: &TxContext,
@@ -503,8 +503,8 @@ pub async fn list_circles(
                     load_members_by_circle(tx, Some(&names), Some(caller_user_id), order).await?;
                 let counts: HashMap<String, i64> = sqlx::query(
                     "SELECT ic.circle, COUNT(*)::bigint AS cnt
-                     FROM context.item_circles ic
-                     JOIN context.items i ON i.id = ic.item_id
+                     FROM context.document_circles ic
+                     JOIN context.documents i ON i.id = ic.document_id
                      WHERE ic.circle = ANY($1::text[]) AND i.archived_at IS NULL
                      GROUP BY ic.circle",
                 )
@@ -527,7 +527,7 @@ pub async fn list_circles(
                         Some(CircleDetail {
                             my_role: Some(my_role),
                             member_count: members.len() as i64,
-                            item_count: Some(counts.get(&name).copied().unwrap_or(0)),
+                            document_count: Some(counts.get(&name).copied().unwrap_or(0)),
                             name,
                             description: r.get("description"),
                             auto_co_own: r.get("auto_co_own"),
@@ -788,8 +788,8 @@ pub async fn remove_circle_member(
                     ));
                 }
 
-                let detached_item_count =
-                    count_detached_items_for_departure(tx, &circle, target_user_id).await?;
+                let detached_document_count =
+                    count_detached_documents_for_departure(tx, &circle, target_user_id).await?;
                 let del = sqlx::query(
                     "DELETE FROM context.circle_members WHERE circle = $1 AND user_id = $2",
                 )
@@ -814,7 +814,7 @@ pub async fn remove_circle_member(
                     load_circle_detail(tx, &circle, caller_user_id, detail_options).await?;
                 Ok(RemoveCircleMemberResult {
                     circle: detail,
-                    detached_item_count,
+                    detached_document_count,
                 })
             })
         })
@@ -853,8 +853,8 @@ pub async fn leave_circle(
                             })?;
                 }
 
-                let detached_item_count =
-                    count_detached_items_for_departure(tx, &circle, caller_user_id.as_uuid())
+                let detached_document_count =
+                    count_detached_documents_for_departure(tx, &circle, caller_user_id.as_uuid())
                         .await?;
                 let del = sqlx::query(
                     "DELETE FROM context.circle_members
@@ -876,7 +876,7 @@ pub async fn leave_circle(
                     description: circle_row.get("description"),
                     auto_co_own: circle_row.get("auto_co_own"),
                     archived_at: circle_row.get("archived_at"),
-                    detached_item_count,
+                    detached_document_count,
                 })
             })
         })
@@ -884,25 +884,25 @@ pub async fn leave_circle(
 }
 
 // ============================================================================
-// Item Access (item_members & item_circles)
+// Document Access (document_members & document_circles)
 // ============================================================================
 
-async fn fetch_item_access_meta(
+async fn fetch_document_access_meta(
     tx: &mut Transaction<'_, Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
 ) -> Result<(Option<DateTime<Utc>>, i16, bool), AppError> {
     let row = sqlx::query(
         "SELECT archived_at,
-                context.my_item_access(id) AS my_access,
+                context.my_document_access(id) AS my_access,
                 (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
                  AND context.has_scope('vault:read')) AS can_access_vault
-         FROM context.items WHERE id = $1::uuid",
+         FROM context.documents WHERE id = $1::uuid",
     )
-    .bind(item_id)
+    .bind(document_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
-    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
+    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
     Ok((
         row.get("archived_at"),
         row.get("my_access"),
@@ -910,48 +910,48 @@ async fn fetch_item_access_meta(
     ))
 }
 
-async fn require_item_owner(
+async fn require_document_owner(
     tx: &mut Transaction<'_, Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
     owner_msg: &'static str,
     archived_msg: Option<&'static str>,
 ) -> Result<(), AppError> {
-    let (archived_at, my_access, _) = fetch_item_access_meta(tx, item_id).await?;
+    let (archived_at, my_access, _) = fetch_document_access_meta(tx, document_id).await?;
     if my_access < 3 {
         return Err(AppError::tool(McpErrorCode::OwnerAccessRequired, owner_msg));
     }
     if let Some(msg) = archived_msg
         && archived_at.is_some()
     {
-        return Err(AppError::tool(McpErrorCode::ItemArchived, msg));
+        return Err(AppError::tool(McpErrorCode::DocumentArchived, msg));
     }
     Ok(())
 }
 
-async fn finish_item_acl(
+async fn finish_document_acl(
     tx: &mut Transaction<'_, Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
     order: MemberOrder,
     has_attached_secret: Option<bool>,
-) -> Result<ItemAclResult, AppError> {
+) -> Result<DocumentAclResult, AppError> {
     let my_access: Option<String> =
-        sqlx::query_scalar("SELECT context.my_item_access_name($1::uuid)")
-            .bind(item_id)
+        sqlx::query_scalar("SELECT context.my_document_access_name($1::uuid)")
+            .bind(document_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
     if my_access.is_none() {
-        return Ok(ItemAclResult {
-            item_id,
+        return Ok(DocumentAclResult {
+            document_id,
             my_access: None,
             members: Vec::new(),
             circles: Vec::new(),
             has_attached_secret,
         });
     }
-    let (members, circles) = load_item_acl_rows(tx, item_id, order).await?;
-    Ok(ItemAclResult {
-        item_id,
+    let (members, circles) = load_document_acl_rows(tx, document_id, order).await?;
+    Ok(DocumentAclResult {
+        document_id,
         my_access,
         members,
         circles,
@@ -959,15 +959,15 @@ async fn finish_item_acl(
     })
 }
 
-async fn item_circle_exists(
+async fn document_circle_exists(
     tx: &mut Transaction<'_, Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
     circle: &str,
 ) -> Result<bool, AppError> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM context.item_circles WHERE item_id = $1::uuid AND circle = $2)",
+        "SELECT EXISTS (SELECT 1 FROM context.document_circles WHERE document_id = $1::uuid AND circle = $2)",
     )
-    .bind(item_id)
+    .bind(document_id)
     .bind(circle)
     .fetch_one(&mut **tx)
     .await
@@ -983,23 +983,23 @@ fn secret_confirm_err(msg: String, mut details: Value, action: Option<&'static s
     AppError::tool_with_details(McpErrorCode::SecretShareConfirmationRequired, msg, details)
 }
 
-pub async fn add_item_member(
+pub async fn add_document_member(
     pools: &DbPools,
     ctx: &TxContext,
-    params: AddItemMemberParams,
-) -> Result<ItemAclResult, AppError> {
+    params: AddDocumentMemberParams,
+) -> Result<DocumentAclResult, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_item_owner(
+                require_document_owner(
                     tx,
-                    params.item_id,
-                    "Only a document owner can share an item with another user.",
-                    Some("Archived items cannot be shared; restore the item first."),
+                    params.document_id,
+                    "Only a document owner can share a document with another user.",
+                    Some("Archived documents cannot be shared; restore the document first."),
                 )
                 .await?;
                 let has_secret =
-                    check_item_has_secret_strict(tx, params.item_id).await?;
+                    check_document_has_secret_strict(tx, params.document_id).await?;
                 let target_user_id = resolve_enabled_user_id(
                     tx,
                     &params.member,
@@ -1010,11 +1010,11 @@ pub async fn add_item_member(
                 if has_secret == Some(true) && !params.confirm_share_secret {
                     return Err(secret_confirm_err(
                         format!(
-                            "This item has an attached vault secret. Granting `{}` `{}` access will expose its secret (subject to their vault privilege). Confirm with the user and retry with `confirm_share_secret: true`.",
+                            "This document has an attached vault secret. Granting `{}` `{}` access will expose its secret (subject to their vault privilege). Confirm with the user and retry with `confirm_share_secret: true`.",
                             params.member, params.role
                         ),
                         json!({
-                            "item_id": params.item_id,
+                            "document_id": params.document_id,
                             "member": params.member,
                             "role": params.role,
                             "has_secret": true,
@@ -1024,77 +1024,77 @@ pub async fn add_item_member(
                 }
 
                 sqlx::query(
-                    "INSERT INTO context.item_members (item_id, user_id, role) VALUES ($1::uuid, $2, $3)",
+                    "INSERT INTO context.document_members (document_id, user_id, role) VALUES ($1::uuid, $2, $3)",
                 )
-                .bind(params.item_id)
+                .bind(params.document_id)
                 .bind(target_user_id)
                 .bind(params.role)
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
 
-                finish_item_acl(tx, params.item_id, params.member_order, has_secret).await
+                finish_document_acl(tx, params.document_id, params.member_order, has_secret).await
             })
         })
         .await
 }
 
-pub async fn set_item_member_role(
+pub async fn set_document_member_role(
     pools: &DbPools,
     ctx: &TxContext,
     caller_user_id: UserId,
-    item_id: Uuid,
+    document_id: Uuid,
     member: String,
     new_role: &'static str,
     order: MemberOrder,
-) -> Result<ItemAclResult, AppError> {
+) -> Result<DocumentAclResult, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_item_owner(
+                require_document_owner(
                     tx,
-                    item_id,
-                    "Only a document owner can change item member roles.",
+                    document_id,
+                    "Only a document owner can change document member roles.",
                     None,
                 )
                 .await?;
                 mutate_scoped_member_role(
                     tx,
-                    MemberScope::Item(item_id),
+                    MemberScope::Document(document_id),
                     caller_user_id,
                     &member,
                     new_role,
                     "Cannot demote another document owner; owners can only self-demote.",
-                    "Only a document owner can change item member roles.",
+                    "Only a document owner can change document member roles.",
                 )
                 .await?;
-                let has_secret = check_item_has_secret(tx, item_id).await?;
-                finish_item_acl(tx, item_id, order, has_secret).await
+                let has_secret = check_document_has_secret(tx, document_id).await?;
+                finish_document_acl(tx, document_id, order, has_secret).await
             })
         })
         .await
 }
 
-pub async fn remove_item_member(
+pub async fn remove_document_member(
     pools: &DbPools,
     ctx: &TxContext,
-    item_id: Uuid,
+    document_id: Uuid,
     member: String,
     order: MemberOrder,
-) -> Result<ItemAclResult, AppError> {
+) -> Result<DocumentAclResult, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_item_owner(
+                require_document_owner(
                     tx,
-                    item_id,
-                    "Only a document owner can remove item members.",
+                    document_id,
+                    "Only a document owner can remove document members.",
                     None,
                 )
                 .await?;
-                let has_secret = check_item_has_secret(tx, item_id).await?;
+                let has_secret = check_document_has_secret(tx, document_id).await?;
 
-                let scope = MemberScope::Item(item_id);
+                let scope = MemberScope::Document(document_id);
                 let (target_user_id, current_role) = load_scoped_member(tx, scope, &member).await?;
                 if current_role == "owner" {
                     return Err(AppError::tool(
@@ -1104,9 +1104,9 @@ pub async fn remove_item_member(
                 }
 
                 let del = sqlx::query(
-                    "DELETE FROM context.item_members WHERE item_id = $1::uuid AND user_id = $2",
+                    "DELETE FROM context.document_members WHERE document_id = $1::uuid AND user_id = $2",
                 )
-                .bind(item_id)
+                .bind(document_id)
                 .bind(target_user_id)
                 .execute(&mut **tx)
                 .await
@@ -1118,63 +1118,63 @@ pub async fn remove_item_member(
                         target_user_id,
                         None,
                         "Cannot remove another document owner; owners can only leave voluntarily.",
-                        "Only a document owner can remove item members.",
+                        "Only a document owner can remove document members.",
                     )
                     .await);
                 }
 
-                finish_item_acl(tx, item_id, order, has_secret).await
+                finish_document_acl(tx, document_id, order, has_secret).await
             })
         })
         .await
 }
 
-pub async fn leave_item(
+pub async fn leave_document(
     pools: &DbPools,
     ctx: &TxContext,
-    item_id: Uuid,
+    document_id: Uuid,
     order: MemberOrder,
-) -> Result<ItemAclResult, AppError> {
+) -> Result<DocumentAclResult, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let (_, _, _) = fetch_item_access_meta(tx, item_id).await?;
-                let has_secret = check_item_has_secret(tx, item_id).await?;
+                let (_, _, _) = fetch_document_access_meta(tx, document_id).await?;
+                let has_secret = check_document_has_secret(tx, document_id).await?;
 
                 let del = sqlx::query(
-                    "DELETE FROM context.item_members
-                     WHERE item_id = $1::uuid AND user_id = context.acting_user_id()",
+                    "DELETE FROM context.document_members
+                     WHERE document_id = $1::uuid AND user_id = context.acting_user_id()",
                 )
-                .bind(item_id)
+                .bind(document_id)
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
                 if del.rows_affected() == 0 {
                     return Err(AppError::tool(
                         McpErrorCode::NotFound,
-                        "You do not have a direct membership row on this item.",
+                        "You do not have a direct membership row on this document.",
                     ));
                 }
 
-                finish_item_acl(tx, item_id, order, has_secret).await
+                finish_document_acl(tx, document_id, order, has_secret).await
             })
         })
         .await
 }
 
-pub async fn link_item_circle(
+pub async fn link_document_circle(
     pools: &DbPools,
     ctx: &TxContext,
-    params: LinkItemCircleParams,
-) -> Result<ItemAclResult, AppError> {
+    params: LinkDocumentCircleParams,
+) -> Result<DocumentAclResult, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_item_owner(
+                require_document_owner(
                     tx,
-                    params.item_id,
-                    "Only a document owner can link an item to a circle.",
-                    Some("Archived items cannot be linked to circles; restore the item first."),
+                    params.document_id,
+                    "Only a document owner can link a document to a circle.",
+                    Some("Archived documents cannot be linked to circles; restore the document first."),
                 )
                 .await?;
 
@@ -1199,29 +1199,29 @@ pub async fn link_item_circle(
                 if circle_row.get::<Option<DateTime<Utc>>, _>("archived_at").is_some() {
                     return Err(AppError::tool(
                         params.archived_circle_code,
-                        format!("Cannot link item to archived circle `{}`.", params.circle),
+                        format!("Cannot link document to archived circle `{}`.", params.circle),
                     ));
                 }
                 if circle_row.get::<i16, _>("circle_access") < 2 {
                     return Err(AppError::tool(
                         McpErrorCode::WriteAccessDenied,
                         format!(
-                            "You need write or owner access in circle `{}` to link items to it.",
+                            "You need write or owner access in circle `{}` to link documents to it.",
                             params.circle
                         ),
                     ));
                 }
 
                 let has_secret =
-                    check_item_has_secret_strict(tx, params.item_id).await?;
+                    check_document_has_secret_strict(tx, params.document_id).await?;
                 if has_secret == Some(true) && !params.confirm_share_secret {
                     return Err(secret_confirm_err(
                         format!(
-                            "This item has an attached vault secret. Linking it to circle `{}` (`{}`) will expose its secret to vault-enabled members of `{}`. Confirm with the user and retry with `confirm_share_secret: true`.",
+                            "This document has an attached vault secret. Linking it to circle `{}` (`{}`) will expose its secret to vault-enabled members of `{}`. Confirm with the user and retry with `confirm_share_secret: true`.",
                             params.circle, params.access, params.circle
                         ),
                         json!({
-                            "item_id": params.item_id,
+                            "document_id": params.document_id,
                             "circle": params.circle,
                             "access": params.access,
                             "has_secret": true,
@@ -1231,44 +1231,44 @@ pub async fn link_item_circle(
                 }
 
                 sqlx::query(
-                    "INSERT INTO context.item_circles (item_id, circle, access) VALUES ($1::uuid, $2, $3)",
+                    "INSERT INTO context.document_circles (document_id, circle, access) VALUES ($1::uuid, $2, $3)",
                 )
-                .bind(params.item_id)
+                .bind(params.document_id)
                 .bind(&params.circle)
                 .bind(params.access)
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
 
-                finish_item_acl(tx, params.item_id, params.member_order, has_secret).await
+                finish_document_acl(tx, params.document_id, params.member_order, has_secret).await
             })
         })
         .await
 }
 
-pub async fn set_item_circle_access(
+pub async fn set_document_circle_access(
     pools: &DbPools,
     ctx: &TxContext,
-    item_id: Uuid,
+    document_id: Uuid,
     circle: String,
     access: &'static str,
     order: MemberOrder,
-) -> Result<ItemAclResult, AppError> {
+) -> Result<DocumentAclResult, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_item_owner(
+                require_document_owner(
                     tx,
-                    item_id,
+                    document_id,
                     "Only a document owner can update a circle link's access level.",
                     None,
                 )
                 .await?;
 
                 let upd = sqlx::query(
-                    "UPDATE context.item_circles SET access = $3 WHERE item_id = $1::uuid AND circle = $2",
+                    "UPDATE context.document_circles SET access = $3 WHERE document_id = $1::uuid AND circle = $2",
                 )
-                .bind(item_id)
+                .bind(document_id)
                 .bind(&circle)
                 .bind(access)
                 .execute(&mut **tx)
@@ -1276,7 +1276,7 @@ pub async fn set_item_circle_access(
                 .map_err(AppError::from_sqlx)?;
 
                 if upd.rows_affected() == 0 {
-                    return if item_circle_exists(tx, item_id, &circle).await? {
+                    return if document_circle_exists(tx, document_id, &circle).await? {
                         Err(AppError::tool(
                             McpErrorCode::OwnerAccessRequired,
                             "Only a document owner can update a circle link's access level.",
@@ -1284,35 +1284,35 @@ pub async fn set_item_circle_access(
                     } else {
                         Err(AppError::tool(
                             McpErrorCode::NotFound,
-                            format!("Item is not linked to circle `{circle}`."),
+                            format!("Document is not linked to circle `{circle}`."),
                         ))
                     };
                 }
 
-                let has_secret = check_item_has_secret(tx, item_id).await?;
-                finish_item_acl(tx, item_id, order, has_secret).await
+                let has_secret = check_document_has_secret(tx, document_id).await?;
+                finish_document_acl(tx, document_id, order, has_secret).await
             })
         })
         .await
 }
 
-pub async fn unlink_item_circle(
+pub async fn unlink_document_circle(
     pools: &DbPools,
     ctx: &TxContext,
-    item_id: Uuid,
+    document_id: Uuid,
     circle: String,
     order: MemberOrder,
-) -> Result<ItemAclResult, AppError> {
+) -> Result<DocumentAclResult, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let (_, my_access, _) = fetch_item_access_meta(tx, item_id).await?;
-                let has_secret = check_item_has_secret(tx, item_id).await?;
+                let (_, my_access, _) = fetch_document_access_meta(tx, document_id).await?;
+                let has_secret = check_document_has_secret(tx, document_id).await?;
 
-                if !item_circle_exists(tx, item_id, &circle).await? {
+                if !document_circle_exists(tx, document_id, &circle).await? {
                     return Err(AppError::tool(
                         McpErrorCode::NotFound,
-                        format!("Item is not linked to circle `{circle}`."),
+                        format!("Document is not linked to circle `{circle}`."),
                     ));
                 }
 
@@ -1326,7 +1326,7 @@ pub async fn unlink_item_circle(
                     AppError::tool(
                         McpErrorCode::OwnerAccessRequired,
                         format!(
-                            "Only a document owner or an owner of circle `{circle}` can unlink this item from `{circle}`."
+                            "Only a document owner or an owner of circle `{circle}` can unlink this document from `{circle}`."
                         ),
                     )
                 };
@@ -1335,39 +1335,39 @@ pub async fn unlink_item_circle(
                 }
 
                 let del = sqlx::query(
-                    "DELETE FROM context.item_circles WHERE item_id = $1::uuid AND circle = $2",
+                    "DELETE FROM context.document_circles WHERE document_id = $1::uuid AND circle = $2",
                 )
-                .bind(item_id)
+                .bind(document_id)
                 .bind(&circle)
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
                 if del.rows_affected() == 0 {
-                    return if item_circle_exists(tx, item_id, &circle).await? {
+                    return if document_circle_exists(tx, document_id, &circle).await? {
                         Err(owner_err())
                     } else {
                         Err(AppError::tool(
                             McpErrorCode::NotFound,
-                            format!("Item is not linked to circle `{circle}`."),
+                            format!("Document is not linked to circle `{circle}`."),
                         ))
                     };
                 }
 
-                finish_item_acl(tx, item_id, order, has_secret).await
+                finish_document_acl(tx, document_id, order, has_secret).await
             })
         })
         .await
 }
 
 // ============================================================================
-// Move Item Space
+// Move Document Space
 // ============================================================================
 
-pub async fn move_item_space(
+pub async fn move_document_space(
     pools: &DbPools,
     ctx: &TxContext,
-    params: MoveItemSpaceParams,
-) -> Result<MoveItemSpaceResult, VersionedMutationError> {
+    params: MoveDocumentSpaceParams,
+) -> Result<MoveDocumentSpaceResult, VersionedMutationError> {
     let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -1375,21 +1375,21 @@ pub async fn move_item_space(
                 // and no-op moves (`target_space == current_space`) skip acquiring any locks.
                 let preflight = sqlx::query(
                     "SELECT space, title, version, archived_at, updated_at, updated_by,
-                            context.my_item_access(id) AS my_access,
+                            context.my_document_access(id) AS my_access,
                             (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
                              AND context.has_scope('vault:read')) AS can_access_vault
-                     FROM context.items WHERE id = $1::uuid",
+                     FROM context.documents WHERE id = $1::uuid",
                 )
-                .bind(params.item_id)
+                .bind(params.document_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
+                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
 
                 if preflight.get::<i16, _>("my_access") < 3 {
                     return Err(AppError::tool(
                         McpErrorCode::OwnerAccessRequired,
-                        "Only a document owner can move an item to another space.",
+                        "Only a document owner can move a document to another space.",
                     ));
                 }
                 if preflight
@@ -1397,8 +1397,8 @@ pub async fn move_item_space(
                     .is_some()
                 {
                     return Err(AppError::tool(
-                        McpErrorCode::ItemArchived,
-                        "Archived items cannot be moved; restore the item first.",
+                        McpErrorCode::DocumentArchived,
+                        "Archived documents cannot be moved; restore the document first.",
                     ));
                 }
 
@@ -1423,7 +1423,7 @@ pub async fn move_item_space(
 
                 let mut is_move = params.target_space != from_space;
                 if is_move {
-                    // Canonical lock order: lock target circle FOR SHARE before locking item FOR UPDATE.
+                    // Canonical lock order: lock target circle FOR SHARE before locking document FOR UPDATE.
                     let _ = sqlx::query("SELECT 1 FROM context.circles WHERE name = $1 FOR SHARE")
                         .bind(&params.target_space)
                         .fetch_optional(&mut **tx)
@@ -1432,18 +1432,18 @@ pub async fn move_item_space(
 
                     let row = sqlx::query(
                         "SELECT space, title, version, archived_at, updated_at, updated_by
-                         FROM context.items WHERE id = $1::uuid FOR UPDATE",
+                         FROM context.documents WHERE id = $1::uuid FOR UPDATE",
                     )
-                    .bind(params.item_id)
+                    .bind(params.document_id)
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?
-                    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
+                    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
 
                     if row.get::<Option<DateTime<Utc>>, _>("archived_at").is_some() {
                         return Err(AppError::tool(
-                            McpErrorCode::ItemArchived,
-                            "Archived items cannot be moved; restore the item first.",
+                            McpErrorCode::DocumentArchived,
+                            "Archived documents cannot be moved; restore the document first.",
                         ));
                     }
 
@@ -1469,9 +1469,9 @@ pub async fn move_item_space(
                 }
 
                 let has_secret = if is_move {
-                    check_item_has_secret_strict(tx, params.item_id).await?
+                    check_document_has_secret_strict(tx, params.document_id).await?
                 } else if params.include_acl {
-                    check_item_has_secret(tx, params.item_id).await?
+                    check_document_has_secret(tx, params.document_id).await?
                 } else {
                     None
                 };
@@ -1494,20 +1494,20 @@ pub async fn move_item_space(
                             .map_err(AppError::from_sqlx)?;
                             let msg = if target_is_active_circle {
                                 format!(
-                                    "This item has an attached vault secret. Moving it from `{from_space}` to circle `{}` will expose its secret to vault-enabled members of `{}`. Confirm with the user and retry with `confirm_share_secret: true`.",
+                                    "This document has an attached vault secret. Moving it from `{from_space}` to circle `{}` will expose its secret to vault-enabled members of `{}`. Confirm with the user and retry with `confirm_share_secret: true`.",
                                     params.target_space, params.target_space
                                 )
                             } else {
                                 format!(
-                                    "This item has an attached vault secret. Moving it from `{from_space}` to `{}` will change visibility of its secret. Confirm with the user and retry with `confirm_share_secret: true`.",
+                                    "This document has an attached vault secret. Moving it from `{from_space}` to `{}` will change visibility of its secret. Confirm with the user and retry with `confirm_share_secret: true`.",
                                     params.target_space
                                 )
                             };
                             return Err(secret_confirm_err(
                                 msg,
                                 json!({
-                                    "id": params.item_id,
-                                    "item_id": params.item_id,
+                                    "id": params.document_id,
+                                    "document_id": params.document_id,
                                     "from_space": from_space,
                                     "to_space": params.target_space,
                                     "space": params.target_space,
@@ -1520,9 +1520,9 @@ pub async fn move_item_space(
                         let file_cnt = if params.include_move_summary && can_access_vault {
                             Some(
                                 sqlx::query_scalar::<_, i32>(
-                                    "SELECT COUNT(*)::integer FROM vault.active_files WHERE item_id = $1::uuid",
+                                    "SELECT COUNT(*)::integer FROM vault.active_files WHERE document_id = $1::uuid",
                                 )
-                                .bind(params.item_id)
+                                .bind(params.document_id)
                                 .fetch_one(&mut **tx)
                                 .await
                                 .map_err(AppError::from_sqlx)?,
@@ -1532,13 +1532,13 @@ pub async fn move_item_space(
                         };
 
                         let moved = sqlx::query(
-                            "UPDATE context.items SET space = $2
+                            "UPDATE context.documents SET space = $2
                              WHERE id = $1::uuid
                                AND ($3::integer IS NULL OR version = $3::integer)
                                AND archived_at IS NULL
                              RETURNING space, title, version, updated_at",
                         )
-                        .bind(params.item_id)
+                        .bind(params.document_id)
                         .bind(&params.target_space)
                         .bind(params.expected_version)
                         .fetch_one(&mut **tx)
@@ -1584,15 +1584,15 @@ pub async fn move_item_space(
 
                 let (my_access, members, circles) = if params.include_acl {
                     let acl =
-                        finish_item_acl(tx, params.item_id, params.member_order, has_secret)
+                        finish_document_acl(tx, params.document_id, params.member_order, has_secret)
                             .await?;
                     (acl.my_access, acl.members, acl.circles)
                 } else {
                     (None, Vec::new(), Vec::new())
                 };
 
-                Ok(MoveItemSpaceResult {
-                    item_id: params.item_id,
+                Ok(MoveDocumentSpaceResult {
+                    document_id: params.document_id,
                     title,
                     from_space,
                     to_space,

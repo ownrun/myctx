@@ -182,20 +182,20 @@ pub fn router(state: Arc<SourcesState>) -> Router {
     // Resumable multipart upload control routes (init, status, complete, abort).
     let multipart_control_api = Router::new()
         .route(
-            "/api/content/items/{id}/files/multipart/init",
-            post(content::post_api_content_item_file_multipart_init),
+            "/api/content/documents/{id}/files/multipart/init",
+            post(content::post_api_content_document_file_multipart_init),
         )
         .route(
-            "/api/content/items/{id}/files/multipart/{upload_id}/status",
-            get(content::get_api_content_item_file_multipart_status),
+            "/api/content/documents/{id}/files/multipart/{upload_id}/status",
+            get(content::get_api_content_document_file_multipart_status),
         )
         .route(
-            "/api/content/items/{id}/files/multipart/{upload_id}/complete",
-            post(content::post_api_content_item_file_multipart_complete),
+            "/api/content/documents/{id}/files/multipart/{upload_id}/complete",
+            post(content::post_api_content_document_file_multipart_complete),
         )
         .route(
-            "/api/content/items/{id}/files/multipart/{upload_id}",
-            delete(content::delete_api_content_item_file_multipart_abort),
+            "/api/content/documents/{id}/files/multipart/{upload_id}",
+            delete(content::delete_api_content_document_file_multipart_abort),
         )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -215,8 +215,8 @@ pub fn router(state: Arc<SourcesState>) -> Router {
     let part_timeout = Duration::from_secs(state.config.server.file_request_timeout_secs.max(360));
     let multipart_part_api = Router::new()
         .route(
-            "/api/content/items/{id}/files/multipart/{upload_id}/parts/{part_number}",
-            put(content::put_api_content_item_file_multipart_part),
+            "/api/content/documents/{id}/files/multipart/{upload_id}/parts/{part_number}",
+            put(content::put_api_content_document_file_multipart_part),
         )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -235,8 +235,8 @@ pub fn router(state: Arc<SourcesState>) -> Router {
     let single_shot_upload_api = Router::new()
         .route("/api/content/files", post(content::post_api_private_file))
         .route(
-            "/api/content/items/{id}/files",
-            post(content::post_api_content_item_file_upload),
+            "/api/content/documents/{id}/files",
+            post(content::post_api_content_document_file_upload),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -272,7 +272,7 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         .route("/api/agents", get(content::get_agents))
         .route(
             "/api/agents/{agent}",
-            get(content::get_agent_records).put(content::put_agent_access),
+            get(content::get_agent_documents).put(content::put_agent_access),
         )
         .route(
             "/api/content/files/{id}/versions",
@@ -328,72 +328,76 @@ pub fn router(state: Arc<SourcesState>) -> Router {
             get(content::get_api_content_overview),
         )
         .route("/api/content/files", get(content::get_api_content_files))
-        .route("/api/content/items", get(content::get_api_content_items))
         .route(
-            "/api/content/items/bulk-archive",
+            "/api/content/documents",
+            get(content::get_api_content_documents),
+        )
+        .route(
+            "/api/content/documents/bulk-archive",
             post(content::post_api_content_bulk_archive),
         )
         .route(
-            "/api/content/items/{id}",
-            get(content::get_api_content_item),
+            "/api/content/documents/{id}",
+            get(content::get_api_content_document),
         )
         .route(
-            "/api/content/items/{id}/archive",
-            post(content::post_api_content_item_archive),
+            "/api/content/documents/{id}/archive",
+            post(content::post_api_content_document_archive),
         )
         .route(
-            "/api/content/items/{id}/restore",
-            post(content::post_api_content_item_restore),
+            "/api/content/documents/{id}/restore",
+            post(content::post_api_content_document_restore),
         )
         .route(
-            "/api/content/items/{id}/secret",
-            put(content::put_api_content_item_secret).layer(DefaultBodyLimit::max(128 * 1024)),
+            "/api/content/documents/{id}/secret",
+            put(content::put_api_content_document_secret).layer(DefaultBodyLimit::max(128 * 1024)),
         )
         .route(
-            "/api/content/items/{id}/secret/versions",
-            get(content::get_api_content_item_secret_versions),
+            "/api/content/documents/{id}/secret/versions",
+            get(content::get_api_content_document_secret_versions),
         )
         .route(
-            "/api/content/items/{id}/secret/reveal",
-            post(content::post_api_content_item_secret_reveal),
+            "/api/content/documents/{id}/secret/reveal",
+            post(content::post_api_content_document_secret_reveal),
         )
         .route(
-            "/api/content/items/{id}/space",
-            put(circles::put_api_move_item_space),
+            "/api/content/documents/{id}/space",
+            put(circles::put_api_move_document_space),
         )
         .route(
-            "/api/content/items/{id}/members",
-            post(circles::post_api_add_item_member),
+            "/api/content/documents/{id}/members",
+            post(circles::post_api_add_document_member),
         )
         .route(
-            "/api/content/items/{id}/members/{member}",
-            put(circles::put_api_set_item_member_role)
-                .delete(circles::delete_api_remove_item_member),
+            "/api/content/documents/{id}/members/{member}",
+            put(circles::put_api_set_document_member_role)
+                .delete(circles::delete_api_remove_document_member),
         )
         .route(
-            "/api/content/items/{id}/circles",
-            post(circles::post_api_link_item_circle),
+            "/api/content/documents/{id}/circles",
+            post(circles::post_api_link_document_circle),
         )
         .route(
-            "/api/content/items/{id}/circles/{circle}",
-            put(circles::put_api_set_item_circle_access)
-                .delete(circles::delete_api_unlink_item_circle),
+            "/api/content/documents/{id}/circles/{circle}",
+            put(circles::put_api_set_document_circle_access)
+                .delete(circles::delete_api_unlink_document_circle),
         )
         .route(
-            "/api/content/items/{id}/versions",
-            get(content::get_api_content_item_versions),
+            "/api/content/documents/{id}/versions",
+            get(content::get_api_content_document_versions),
         )
         .route(
-            "/api/content/items/{id}/versions/{version}",
-            get(content::get_api_content_item_version),
+            "/api/content/documents/{id}/versions/{version}",
+            get(content::get_api_content_document_version),
         )
         .route(
-            "/api/content/items/{id}/relations",
-            get(content::get_api_content_item_relations),
+            "/api/content/documents/{id}/relations",
+            get(content::get_api_content_document_relations),
         )
         .route(
-            "/api/content/items/{id}/links",
-            post(content::post_api_content_item_link).delete(content::delete_api_content_item_link),
+            "/api/content/documents/{id}/links",
+            post(content::post_api_content_document_link)
+                .delete(content::delete_api_content_document_link),
         )
         .route(
             "/api/content/files/{id}/text",
@@ -554,7 +558,7 @@ fn api_reauth_error(
 }
 
 /// Request timeout wrapper for single-shot Console attachment uploads returning a Console
-/// JSON error envelope (`408 Request Timeout`). Note that `post_api_content_item_file_upload`
+/// JSON error envelope (`408 Request Timeout`). Note that `post_api_content_document_file_upload`
 /// spawns its PostgreSQL commit together with the `.maintenance.lock` shared write guard onto
 /// an independent task so timeout-driven cancellation mid-`COMMIT` cannot release the write
 /// lock while the database commit outcome is unresolved.
@@ -594,7 +598,7 @@ fn mcp_error_code_slug(code: McpErrorCode) -> &'static str {
         McpErrorCode::VerifiedEmailExists => "verified_email_exists",
         McpErrorCode::LastIdentityProtected => "last_identity_protected",
         McpErrorCode::VersionConflict => "version_conflict",
-        McpErrorCode::ItemArchived => "item_archived",
+        McpErrorCode::DocumentArchived => "document_archived",
         McpErrorCode::ExternalKeyConflict => "external_key_conflict",
         McpErrorCode::SecretShareConfirmationRequired => "secret_share_confirmation_required",
         McpErrorCode::InvalidInput => "invalid_input",

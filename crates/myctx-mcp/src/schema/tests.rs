@@ -105,21 +105,21 @@ fn validate_body_offset_cases(
 fn all_tool_input_schemas_are_flat_objects() -> anyhow::Result<()> {
     let schemas = [
         serde_json::to_value(schema_for!(OrientInput))?,
-        serde_json::to_value(schema_for!(SearchItemsInput))?,
-        serde_json::to_value(schema_for!(GetItemInput))?,
-        serde_json::to_value(schema_for!(SaveItemInput))?,
-        serde_json::to_value(schema_for!(ManageItemInput))?,
+        serde_json::to_value(schema_for!(SearchDocumentsInput))?,
+        serde_json::to_value(schema_for!(GetDocumentInput))?,
+        serde_json::to_value(schema_for!(SaveDocumentInput))?,
+        serde_json::to_value(schema_for!(ManageDocumentInput))?,
         serde_json::to_value(schema_for!(GetFileInput))?,
         serde_json::to_value(schema_for!(CreateUploadLinkInput))?,
         serde_json::to_value(schema_for!(UploadFileInput))?,
         serde_json::to_value(schema_for!(GetSecretInput))?,
         serde_json::to_value(schema_for!(SearchSourcesInput))?,
-        serde_json::to_value(schema_for!(GetSourceItemInput))?,
-        serde_json::to_value(schema_for!(ImportSourceItemInput))?,
+        serde_json::to_value(schema_for!(GetSourceDocumentInput))?,
+        serde_json::to_value(schema_for!(ImportSourceDocumentInput))?,
         serde_json::to_value(schema_for!(ManageSourceInput))?,
         serde_json::to_value(schema_for!(ManageCircleInput))?,
-        serde_json::to_value(schema_for!(ManageItemAccessInput))?,
-        serde_json::to_value(schema_for!(ManageItemLinksInput))?,
+        serde_json::to_value(schema_for!(ManageDocumentAccessInput))?,
+        serde_json::to_value(schema_for!(ManageDocumentLinksInput))?,
     ];
     assert_eq!(schemas.len(), 16);
 
@@ -162,7 +162,7 @@ fn normalize_member_role_cases(#[case] raw: &str, #[case] expected: Option<&str>
 }
 
 #[test]
-fn manage_circle_and_item_access_inputs_reject_unknown_fields() -> anyhow::Result<()> {
+fn manage_circle_and_document_access_inputs_reject_unknown_fields() -> anyhow::Result<()> {
     let valid_circle: ManageCircleInput = serde_json::from_value(serde_json::json!({
         "action": "create",
         "circle": "trips",
@@ -192,7 +192,7 @@ fn manage_circle_and_item_access_inputs_reject_unknown_fields() -> anyhow::Resul
         .is_err()
     );
 
-    let valid_acl: ManageItemAccessInput = serde_json::from_value(serde_json::json!({
+    let valid_acl: ManageDocumentAccessInput = serde_json::from_value(serde_json::json!({
         "id": "00000000-0000-0000-0000-000000000001",
         "action": "link_circle",
         "circle": "family",
@@ -200,11 +200,11 @@ fn manage_circle_and_item_access_inputs_reject_unknown_fields() -> anyhow::Resul
         "confirm_share_secret": true,
         "reason": "share itinerary"
     }))?;
-    assert_eq!(valid_acl.action, ManageItemAccessAction::LinkCircle);
+    assert_eq!(valid_acl.action, ManageDocumentAccessAction::LinkCircle);
     assert_eq!(valid_acl.access, Some(CircleLinkAccess::Read));
 
     assert!(
-        serde_json::from_value::<ManageItemAccessInput>(serde_json::json!({
+        serde_json::from_value::<ManageDocumentAccessInput>(serde_json::json!({
             "id": "00000000-0000-0000-0000-000000000001",
             "action": "leave",
             "reason": "test",
@@ -218,7 +218,7 @@ fn manage_circle_and_item_access_inputs_reject_unknown_fields() -> anyhow::Resul
 #[test]
 fn upload_file_input_rejects_unknown_fields_and_redacts_debug() -> anyhow::Result<()> {
     let valid: UploadFileInput = serde_json::from_value(serde_json::json!({
-        "item_id": "00000000-0000-0000-0000-000000000001",
+        "document_id": "00000000-0000-0000-0000-000000000001",
         "filename": "notes.txt",
         "content_text": "super-secret-body",
         "mime_type": "text/plain",
@@ -231,7 +231,7 @@ fn upload_file_input_rejects_unknown_fields_and_redacts_debug() -> anyhow::Resul
 
     assert!(
         serde_json::from_value::<UploadFileInput>(serde_json::json!({
-            "item_id": "00000000-0000-0000-0000-000000000001",
+            "document_id": "00000000-0000-0000-0000-000000000001",
             "filename": "notes.txt",
             "content_text": "hi",
             "reason": "test",
@@ -296,8 +296,8 @@ fn normalize_link_relation_rejects_overlong() {
 }
 
 #[test]
-fn manage_item_links_input_rejects_unknown_fields() -> anyhow::Result<()> {
-    let valid: ManageItemLinksInput = serde_json::from_value(serde_json::json!({
+fn manage_document_links_input_rejects_unknown_fields() -> anyhow::Result<()> {
+    let valid: ManageDocumentLinksInput = serde_json::from_value(serde_json::json!({
         "action": "link",
         "from_id": "00000000-0000-0000-0000-000000000001",
         "to_id": "00000000-0000-0000-0000-000000000002",
@@ -305,11 +305,11 @@ fn manage_item_links_input_rejects_unknown_fields() -> anyhow::Result<()> {
         "note": "Lease exhibit A",
         "reason": "link lease to dossier"
     }))?;
-    assert_eq!(valid.action, ManageItemLinksAction::Link);
+    assert_eq!(valid.action, ManageDocumentLinksAction::Link);
     assert_eq!(valid.relation, "evidence_for");
 
     assert!(
-        serde_json::from_value::<ManageItemLinksInput>(serde_json::json!({
+        serde_json::from_value::<ManageDocumentLinksInput>(serde_json::json!({
             "action": "unlink",
             "from_id": "00000000-0000-0000-0000-000000000001",
             "to_id": "00000000-0000-0000-0000-000000000002",
@@ -404,7 +404,7 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         .is_err()
     );
 
-    let get_imap: GetSourceItemInput = serde_json::from_value(serde_json::json!({
+    let get_imap: GetSourceDocumentInput = serde_json::from_value(serde_json::json!({
         "source_id": "00000000-0000-0000-0000-000000000001",
         "folder": "INBOX",
         "uid": 42,
@@ -412,21 +412,21 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         "max_body_chars": 8000
     }))?;
     assert_eq!(get_imap.uid, Some(42));
-    let get_pl: GetSourceItemInput = serde_json::from_value(serde_json::json!({
+    let get_pl: GetSourceDocumentInput = serde_json::from_value(serde_json::json!({
         "source_id": "00000000-0000-0000-0000-000000000001",
-        "document_id": 77
+        "paperless_document_id": 77
     }))?;
-    assert_eq!(get_pl.document_id, Some(77));
+    assert_eq!(get_pl.paperless_document_id, Some(77));
     assert!(
-        serde_json::from_value::<GetSourceItemInput>(serde_json::json!({
+        serde_json::from_value::<GetSourceDocumentInput>(serde_json::json!({
             "source_id": "00000000-0000-0000-0000-000000000001",
-            "document_id": 77,
+            "paperless_document_id": 77,
             "unknown": 1
         }))
         .is_err()
     );
 
-    let imp_thread: ImportSourceItemInput = serde_json::from_value(serde_json::json!({
+    let imp_thread: ImportSourceDocumentInput = serde_json::from_value(serde_json::json!({
         "source_id": "00000000-0000-0000-0000-000000000001",
         "thread_messages": [
             { "folder": "INBOX", "uid": 10, "uidvalidity": 1001 },
@@ -443,9 +443,9 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
     assert_eq!(imp_thread.thread_messages.as_ref().map(Vec::len), Some(2));
     assert_eq!(imp_thread.link_relation.as_deref(), Some("evidence_for"));
     assert!(
-        serde_json::from_value::<ImportSourceItemInput>(serde_json::json!({
+        serde_json::from_value::<ImportSourceDocumentInput>(serde_json::json!({
             "source_id": "00000000-0000-0000-0000-000000000001",
-            "document_id": 42,
+            "paperless_document_id": 42,
             "reason": "test",
             "bogus": "nope"
         }))
@@ -482,8 +482,8 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
 }
 
 #[test]
-fn manage_item_input_accepts_all_actions_and_rejects_unknown_fields() -> anyhow::Result<()> {
-    let bulk: ManageItemInput = serde_json::from_value(serde_json::json!({
+fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> anyhow::Result<()> {
+    let bulk: ManageDocumentInput = serde_json::from_value(serde_json::json!({
         "action": "archive",
         "ids": [
             "00000000-0000-0000-0000-000000000001",
@@ -491,20 +491,20 @@ fn manage_item_input_accepts_all_actions_and_rejects_unknown_fields() -> anyhow:
         ],
         "reason": "clean up duplicates"
     }))?;
-    assert_eq!(bulk.action, ManageItemAction::Archive);
+    assert_eq!(bulk.action, ManageDocumentAction::Archive);
     assert_eq!(bulk.ids.as_ref().map(Vec::len), Some(2));
     assert!(bulk.id.is_none());
 
-    let restore_item: ManageItemInput = serde_json::from_value(serde_json::json!({
+    let restore_document: ManageDocumentInput = serde_json::from_value(serde_json::json!({
         "action": "restore",
         "id": "00000000-0000-0000-0000-000000000001",
         "expected_version": 3,
         "reason": "restore mistakenly archived note"
     }))?;
-    assert_eq!(restore_item.action, ManageItemAction::Restore);
-    assert_eq!(restore_item.expected_version, Some(3));
+    assert_eq!(restore_document.action, ManageDocumentAction::Restore);
+    assert_eq!(restore_document.expected_version, Some(3));
 
-    let move_space: ManageItemInput = serde_json::from_value(serde_json::json!({
+    let move_space: ManageDocumentInput = serde_json::from_value(serde_json::json!({
         "action": "move_space",
         "id": "00000000-0000-0000-0000-000000000001",
         "expected_version": 2,
@@ -512,11 +512,11 @@ fn manage_item_input_accepts_all_actions_and_rejects_unknown_fields() -> anyhow:
         "confirm_share_secret": true,
         "reason": "promote to family"
     }))?;
-    assert_eq!(move_space.action, ManageItemAction::MoveSpace);
+    assert_eq!(move_space.action, ManageDocumentAction::MoveSpace);
     assert_eq!(move_space.target_space.as_deref(), Some("family"));
 
     assert!(
-        serde_json::from_value::<ManageItemInput>(serde_json::json!({
+        serde_json::from_value::<ManageDocumentInput>(serde_json::json!({
             "action": "restore",
             "id": "00000000-0000-0000-0000-000000000001",
             "expected_version": 1,
@@ -540,7 +540,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
             src_id.simple()
         )),
         import_status: "new",
-        existing_item_id: None,
+        existing_document_id: None,
         existing_space: None,
         date: Some("2026-12-12T10:00:00Z".to_string()),
         folder: Some("INBOX".to_string()),
@@ -556,7 +556,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
         thread_count: Some(1),
         thread_participants: Vec::new(),
         thread_messages: Vec::new(),
-        document_id: None,
+        paperless_document_id: None,
         title: None,
         correspondent: None,
         document_type: None,
@@ -569,7 +569,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
     assert_eq!(standalone_json["kind"], "imap");
     assert_eq!(standalone_json["thread_count"], 1);
     assert!(standalone_json.get("thread_id").is_none());
-    assert!(standalone_json.get("document_id").is_none());
+    assert!(standalone_json.get("paperless_document_id").is_none());
 
     let chain = SourceSearchHit {
         thread_id: Some(format!(
@@ -592,7 +592,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                     src_id.simple()
                 )),
                 import_status: "imported",
-                existing_item_id: Some(Uuid::now_v7()),
+                existing_document_id: Some(Uuid::now_v7()),
                 existing_space: Some("family".to_string()),
                 matched: false,
             },
@@ -609,7 +609,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                     src_id.simple()
                 )),
                 import_status: "new",
-                existing_item_id: None,
+                existing_document_id: None,
                 existing_space: None,
                 matched: true,
             },

@@ -118,7 +118,7 @@ pub async fn post_cap_multipart_init(
             &caller,
             MultipartInitInput {
                 is_secret: false,
-                item_id: cap.item_id,
+                document_id: cap.document_id,
                 filename: req.filename,
                 description,
                 declared_mime_type: req.mime_type,

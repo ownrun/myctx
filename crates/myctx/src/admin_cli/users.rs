@@ -98,7 +98,7 @@ pub struct UsersUserArg {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MergePersonalItemsPolicy {
+pub enum MergePersonalDocumentsPolicy {
     Move,
     Archive,
 }
@@ -111,9 +111,9 @@ pub struct UsersMergeArgs {
     /// Destination enabled user (username or UUID) receiving merged data and identities
     #[arg(long)]
     pub into: String,
-    /// How to handle source user's personal-space items (`move` or `archive`)
-    #[arg(long, value_enum, default_value_t = MergePersonalItemsPolicy::Move)]
-    pub personal_items: MergePersonalItemsPolicy,
+    /// How to handle source user's personal-space documents (`move` or `archive`)
+    #[arg(long, value_enum, default_value_t = MergePersonalDocumentsPolicy::Move)]
+    pub personal_documents: MergePersonalDocumentsPolicy,
     /// Preflight and print planned changes without modifying the database
     #[arg(long)]
     pub dry_run: bool,
@@ -131,14 +131,14 @@ pub struct OwnershipArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum OwnershipCommand {
-    /// List active circles and items with zero reachable enabled owners
+    /// List active circles and documents with zero reachable enabled owners
     Orphans(OwnershipOrphansArgs),
-    /// Inspect personal items, owned circles, owned shared items, and identities for a user
+    /// Inspect personal documents, owned circles, owned shared documents, and identities for a user
     Inspect(OwnershipInspectArgs),
     /// Atomically add or promote a target user to circle owner
     TransferCircle(OwnershipTransferCircleArgs),
-    /// Atomically add or promote a target user to item owner
-    TransferItem(OwnershipTransferItemArgs),
+    /// Atomically add or promote a target user to document owner
+    TransferDocument(OwnershipTransferDocumentArgs),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -170,9 +170,9 @@ pub struct OwnershipTransferCircleArgs {
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct OwnershipTransferItemArgs {
-    /// Active item UUID
-    pub item_id: Uuid,
+pub struct OwnershipTransferDocumentArgs {
+    /// Active document UUID
+    pub document_id: Uuid,
     /// Destination enabled username slug or UUID
     #[arg(long)]
     pub to: String,
@@ -210,12 +210,12 @@ pub struct MergeReport {
     pub from_username: String,
     pub into_user_id: UserId,
     pub into_username: String,
-    pub personal_items_policy: MergePersonalItemsPolicy,
-    pub personal_items_affected: usize,
+    pub personal_documents_policy: MergePersonalDocumentsPolicy,
+    pub personal_documents_affected: usize,
     pub circle_memberships_reconciled: usize,
-    pub item_memberships_reconciled: usize,
+    pub document_memberships_reconciled: usize,
     pub circle_role_upgrades: Vec<RoleUpgrade>,
-    pub item_role_upgrades: Vec<RoleUpgrade>,
+    pub document_role_upgrades: Vec<RoleUpgrade>,
     pub sources_reassigned: usize,
     pub sources_verified_decryptable: usize,
     pub identities_reparented: usize,
@@ -232,8 +232,8 @@ pub struct OrphanCircleEntry {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct OrphanItemEntry {
-    pub item_id: Uuid,
+pub struct OrphanDocumentEntry {
+    pub document_id: Uuid,
     pub space: String,
     pub title: String,
     pub total_owners: i64,
@@ -244,11 +244,11 @@ pub struct OrphanItemEntry {
 #[derive(Debug, Clone, Serialize)]
 pub struct OrphansReport {
     pub circles: Vec<OrphanCircleEntry>,
-    pub items: Vec<OrphanItemEntry>,
+    pub documents: Vec<OrphanDocumentEntry>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct InspectItemSummary {
+pub struct InspectDocumentSummary {
     pub id: Uuid,
     pub space: String,
     pub title: String,
@@ -262,9 +262,9 @@ pub struct OwnershipInspectReport {
     pub enabled: bool,
     pub merged_into_user_id: Option<UserId>,
     pub identities: Vec<UserIdentityListItem>,
-    pub personal_items: Vec<InspectItemSummary>,
+    pub personal_documents: Vec<InspectDocumentSummary>,
     pub owned_circles: Vec<String>,
-    pub owned_shared_items: Vec<InspectItemSummary>,
+    pub owned_shared_documents: Vec<InspectDocumentSummary>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -490,7 +490,7 @@ pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
 
         sqlx::query(
             "INSERT INTO context.audit_log (
-               table_name, action, item_id, item_version, space,
+               table_name, action, document_id, document_version, space,
                changed_by, actor_app, change_reason, changed_fields, old_data, new_data
              )
              VALUES (
@@ -550,7 +550,7 @@ pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
     let final_username = new_username.as_deref().unwrap_or(&target.username);
     let new_display = display_name.unwrap_or(target.display_name);
 
-    // Updating `username` fires `trg_users_after_rename_space_sync` to sync personal `context.items.space`.
+    // Updating `username` fires `trg_users_after_rename_space_sync` to sync personal `context.documents.space`.
     sqlx::query(
         "UPDATE context.users
          SET username = $2, display_name = $3
@@ -629,7 +629,7 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
         let expires_at: DateTime<Utc> = inv.get("expires_at");
         sqlx::query(
             "INSERT INTO context.audit_log (
-               table_name, action, item_id, item_version, space,
+               table_name, action, document_id, document_version, space,
                changed_by, actor_app, change_reason, changed_fields, old_data, new_data
              )
              VALUES (
@@ -728,8 +728,8 @@ struct SrcCircleMembership {
     joined_at: DateTime<Utc>,
 }
 
-struct SrcItemMembership {
-    item_id: Uuid,
+struct SrcDocumentMembership {
+    document_id: Uuid,
     role: String,
     from_version: i32,
     from_secret_version: i32,
@@ -737,13 +737,13 @@ struct SrcItemMembership {
 }
 
 struct MergeMembershipPlan {
-    personal_items_affected: i64,
+    personal_documents_affected: i64,
     src_circles: Vec<SrcCircleMembership>,
     dst_circle_roles: HashMap<String, (String, DateTime<Utc>)>,
     circle_role_upgrades: Vec<RoleUpgrade>,
-    src_items: Vec<SrcItemMembership>,
-    dst_item_roles: HashMap<Uuid, (String, i32, i32, DateTime<Utc>)>,
-    item_role_upgrades: Vec<RoleUpgrade>,
+    src_documents: Vec<SrcDocumentMembership>,
+    dst_document_roles: HashMap<Uuid, (String, i32, i32, DateTime<Utc>)>,
+    document_role_upgrades: Vec<RoleUpgrade>,
     identities_count: i64,
     active_web_sessions_count: i64,
     pending_invites_count: i64,
@@ -830,15 +830,15 @@ async fn preflight_merge_collisions(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     src: &ResolvedUser,
     dst: &ResolvedUser,
-    personal_items_policy: MergePersonalItemsPolicy,
+    personal_documents_policy: MergePersonalDocumentsPolicy,
     cipher: Option<&SourceCipher>,
 ) -> Result<(Vec<Uuid>, usize)> {
-    // 1. Preflight external_key collisions when moving personal items.
-    if personal_items_policy == MergePersonalItemsPolicy::Move {
+    // 1. Preflight external_key collisions when moving personal documents.
+    if personal_documents_policy == MergePersonalDocumentsPolicy::Move {
         let collisions: Vec<String> = sqlx::query_scalar(
             "SELECT s.external_key
-             FROM context.items s
-             JOIN context.items d
+             FROM context.documents s
+             JOIN context.documents d
                ON d.space = $2
               AND d.external_key = s.external_key
               AND d.archived_at IS NULL
@@ -853,7 +853,7 @@ async fn preflight_merge_collisions(
         .await?;
         if !collisions.is_empty() {
             bail!(
-                "merge aborted: {} active personal item external_key collision(s) between {:?} and {:?}: [{}]; resolve collisions or pass --personal-items archive",
+                "merge aborted: {} active personal document external_key collision(s) between {:?} and {:?}: [{}]; resolve collisions or pass --personal-documents archive",
                 collisions.len(),
                 src.username,
                 dst.username,
@@ -918,16 +918,18 @@ async fn load_merge_membership_plan(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     src: &ResolvedUser,
     dst: &ResolvedUser,
-    personal_items_policy: MergePersonalItemsPolicy,
+    personal_documents_policy: MergePersonalDocumentsPolicy,
 ) -> Result<MergeMembershipPlan> {
-    let personal_items_affected: i64 = if personal_items_policy == MergePersonalItemsPolicy::Move {
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.items WHERE space = $1")
+    let personal_documents_affected: i64 = if personal_documents_policy
+        == MergePersonalDocumentsPolicy::Move
+    {
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.documents WHERE space = $1")
             .bind(&src.username)
             .fetch_one(&mut **tx)
             .await?
     } else {
         sqlx::query_scalar(
-            "SELECT COUNT(*)::bigint FROM context.items WHERE space = $1 AND archived_at IS NULL",
+            "SELECT COUNT(*)::bigint FROM context.documents WHERE space = $1 AND archived_at IS NULL",
         )
         .bind(&src.username)
         .fetch_one(&mut **tx)
@@ -982,18 +984,18 @@ async fn load_merge_membership_plan(
         }
     }
 
-    let src_items: Vec<SrcItemMembership> = sqlx::query(
-        "SELECT item_id, role, from_version, from_secret_version, added_at
-         FROM context.item_members
+    let src_documents: Vec<SrcDocumentMembership> = sqlx::query(
+        "SELECT document_id, role, from_version, from_secret_version, added_at
+         FROM context.document_members
          WHERE user_id = $1
-         ORDER BY item_id ASC",
+         ORDER BY document_id ASC",
     )
     .bind(src.id.as_uuid())
     .fetch_all(&mut **tx)
     .await?
     .into_iter()
-    .map(|r| SrcItemMembership {
-        item_id: r.get("item_id"),
+    .map(|r| SrcDocumentMembership {
+        document_id: r.get("document_id"),
         role: r.get("role"),
         from_version: r.get("from_version"),
         from_secret_version: r.get("from_secret_version"),
@@ -1001,9 +1003,9 @@ async fn load_merge_membership_plan(
     })
     .collect();
 
-    let dst_item_roles: HashMap<Uuid, (String, i32, i32, DateTime<Utc>)> = sqlx::query(
-        "SELECT item_id, role, from_version, from_secret_version, added_at
-         FROM context.item_members
+    let dst_document_roles: HashMap<Uuid, (String, i32, i32, DateTime<Utc>)> = sqlx::query(
+        "SELECT document_id, role, from_version, from_secret_version, added_at
+         FROM context.document_members
          WHERE user_id = $1",
     )
     .bind(dst.id.as_uuid())
@@ -1012,7 +1014,7 @@ async fn load_merge_membership_plan(
     .into_iter()
     .map(|r| {
         (
-            r.get("item_id"),
+            r.get("document_id"),
             (
                 r.get("role"),
                 r.get("from_version"),
@@ -1023,19 +1025,19 @@ async fn load_merge_membership_plan(
     })
     .collect();
 
-    let mut item_role_upgrades = Vec::new();
-    for m in &src_items {
-        match dst_item_roles.get(&m.item_id) {
+    let mut document_role_upgrades = Vec::new();
+    for m in &src_documents {
+        match dst_document_roles.get(&m.document_id) {
             Some((d_role, _, _, _)) if role_rank(&m.role) > role_rank(d_role) => {
-                item_role_upgrades.push(RoleUpgrade {
-                    target: m.item_id.to_string(),
+                document_role_upgrades.push(RoleUpgrade {
+                    target: m.document_id.to_string(),
                     previous_role: Some(d_role.clone()),
                     new_role: m.role.clone(),
                 });
             }
             None => {
-                item_role_upgrades.push(RoleUpgrade {
-                    target: m.item_id.to_string(),
+                document_role_upgrades.push(RoleUpgrade {
+                    target: m.document_id.to_string(),
                     previous_role: None,
                     new_role: m.role.clone(),
                 });
@@ -1075,13 +1077,13 @@ async fn load_merge_membership_plan(
     .await?;
 
     Ok(MergeMembershipPlan {
-        personal_items_affected,
+        personal_documents_affected,
         src_circles,
         dst_circle_roles,
         circle_role_upgrades,
-        src_items,
-        dst_item_roles,
-        item_role_upgrades,
+        src_documents,
+        dst_document_roles,
+        document_role_upgrades,
         identities_count,
         active_web_sessions_count,
         pending_invites_count,
@@ -1095,34 +1097,36 @@ async fn reconcile_merge_memberships(
     owner: &str,
     plan: &MergeMembershipPlan,
 ) -> Result<()> {
-    // Temporarily disable only the runtime before-write ACL guards on item_members and
+    // Temporarily disable only the runtime before-write ACL guards on document_members and
     // circle_members inside this atomic owner transaction (keeping audit triggers and
     // `trg_circle_members_after_delete_detach` active) so owner merge works for disabled
     // source accounts and accurately preserves earliest `from_version` / `added_at` / `joined_at`.
-    sqlx::query("ALTER TABLE context.item_members DISABLE TRIGGER trg_item_members_before_write")
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(
+        "ALTER TABLE context.document_members DISABLE TRIGGER trg_document_members_before_write",
+    )
+    .execute(&mut **tx)
+    .await?;
     sqlx::query(
         "ALTER TABLE context.circle_members DISABLE TRIGGER trg_circle_members_before_write",
     )
     .execute(&mut **tx)
     .await?;
 
-    // Reconcile `context.item_members` FIRST (ensuring dst already owns all src-owned items
+    // Reconcile `context.document_members` FIRST (ensuring dst already owns all src-owned documents
     // before we touch `circle_members`, preventing `trg_circle_members_after_delete_detach`!).
-    for m in &plan.src_items {
-        if let Some((d_role, d_fv, d_fsv, d_added)) = plan.dst_item_roles.get(&m.item_id) {
+    for m in &plan.src_documents {
+        if let Some((d_role, d_fv, d_fsv, d_added)) = plan.dst_document_roles.get(&m.document_id) {
             let best_role = if role_rank(&m.role) > role_rank(d_role) {
                 m.role.as_str()
             } else {
                 d_role.as_str()
             };
             sqlx::query(
-                "UPDATE context.item_members
+                "UPDATE context.document_members
                  SET role = $3, from_version = $4, from_secret_version = $5, added_at = $6
-                 WHERE item_id = $1 AND user_id = $2",
+                 WHERE document_id = $1 AND user_id = $2",
             )
-            .bind(m.item_id)
+            .bind(m.document_id)
             .bind(dst.id.as_uuid())
             .bind(best_role)
             .bind(m.from_version.min(*d_fv))
@@ -1132,11 +1136,11 @@ async fn reconcile_merge_memberships(
             .await?;
         } else {
             sqlx::query(
-                "INSERT INTO context.item_members
-                   (item_id, user_id, role, from_version, from_secret_version, added_by, added_at)
+                "INSERT INTO context.document_members
+                   (document_id, user_id, role, from_version, from_secret_version, added_by, added_at)
                  VALUES ($1, $2, $3, $4, $5, $6, $7)",
             )
-            .bind(m.item_id)
+            .bind(m.document_id)
             .bind(dst.id.as_uuid())
             .bind(&m.role)
             .bind(m.from_version)
@@ -1148,7 +1152,7 @@ async fn reconcile_merge_memberships(
         }
     }
 
-    // Reconcile `context.circle_members`, then remove `src` from circle_members & item_members.
+    // Reconcile `context.circle_members`, then remove `src` from circle_members & document_members.
     for m in &plan.src_circles {
         if let Some((d_role, d_joined)) = plan.dst_circle_roles.get(&m.circle) {
             let best_role = if role_rank(&m.role) > role_rank(d_role) {
@@ -1186,7 +1190,7 @@ async fn reconcile_merge_memberships(
         .bind(src.id.as_uuid())
         .execute(&mut **tx)
         .await?;
-    sqlx::query("DELETE FROM context.item_members WHERE user_id = $1")
+    sqlx::query("DELETE FROM context.document_members WHERE user_id = $1")
         .bind(src.id.as_uuid())
         .execute(&mut **tx)
         .await?;
@@ -1196,32 +1200,34 @@ async fn reconcile_merge_memberships(
     )
     .execute(&mut **tx)
     .await?;
-    sqlx::query("ALTER TABLE context.item_members ENABLE TRIGGER trg_item_members_before_write")
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(
+        "ALTER TABLE context.document_members ENABLE TRIGGER trg_document_members_before_write",
+    )
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
-async fn apply_merge_items_sources_and_identities(
+async fn apply_merge_documents_sources_and_identities(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     src: &ResolvedUser,
     dst: &ResolvedUser,
-    personal_items_policy: MergePersonalItemsPolicy,
+    personal_documents_policy: MergePersonalDocumentsPolicy,
     src_source_ids: &[Uuid],
     cipher: Option<&SourceCipher>,
 ) -> Result<()> {
-    // Move or archive `src`'s personal-space items.
-    match personal_items_policy {
-        MergePersonalItemsPolicy::Move => {
-            sqlx::query("UPDATE context.items SET space = $2 WHERE space = $1")
+    // Move or archive `src`'s personal-space documents.
+    match personal_documents_policy {
+        MergePersonalDocumentsPolicy::Move => {
+            sqlx::query("UPDATE context.documents SET space = $2 WHERE space = $1")
                 .bind(&src.username)
                 .bind(&dst.username)
                 .execute(&mut **tx)
                 .await?;
         }
-        MergePersonalItemsPolicy::Archive => {
+        MergePersonalDocumentsPolicy::Archive => {
             sqlx::query(
-                "UPDATE context.items
+                "UPDATE context.documents
                  SET archived_at = COALESCE(archived_at, now())
                  WHERE space = $1 AND archived_at IS NULL",
             )
@@ -1289,8 +1295,8 @@ async fn retire_merged_source_user_and_audit(
     src: &ResolvedUser,
     dst: &ResolvedUser,
     owner: &str,
-    personal_items_policy: MergePersonalItemsPolicy,
-    personal_items_affected: i64,
+    personal_documents_policy: MergePersonalDocumentsPolicy,
+    personal_documents_affected: i64,
     sources_reassigned: usize,
     identities_count: i64,
 ) -> Result<(u64, usize)> {
@@ -1344,7 +1350,7 @@ async fn retire_merged_source_user_and_audit(
     // Record explicit merge audit event (preserving all historical audit_log rows intact).
     sqlx::query(
         "INSERT INTO context.audit_log (
-           table_name, action, item_id, item_version, space,
+           table_name, action, document_id, document_version, space,
            changed_by, actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (
@@ -1356,8 +1362,8 @@ async fn retire_merged_source_user_and_audit(
              'from_user_id', $3,
              'into_user_id', $5,
              'into_username', $1,
-             'personal_items_policy', $6,
-             'personal_items_affected', $7,
+             'personal_documents_policy', $6,
+             'personal_documents_affected', $7,
              'sources_reassigned', $8,
              'identities_reparented', $9
            )
@@ -1368,11 +1374,11 @@ async fn retire_merged_source_user_and_audit(
     .bind(src.id.as_uuid())
     .bind(&src.username)
     .bind(dst.id.as_uuid())
-    .bind(match personal_items_policy {
-        MergePersonalItemsPolicy::Move => "move",
-        MergePersonalItemsPolicy::Archive => "archive",
+    .bind(match personal_documents_policy {
+        MergePersonalDocumentsPolicy::Move => "move",
+        MergePersonalDocumentsPolicy::Archive => "archive",
     })
-    .bind(personal_items_affected)
+    .bind(personal_documents_affected)
     .bind(sources_reassigned as i64)
     .bind(identities_count)
     .execute(&mut **tx)
@@ -1411,8 +1417,8 @@ pub async fn merge_users(
 
     let (src, dst) = lock_merge_users_pair(&mut tx, &args.from, &args.into).await?;
     let (src_source_ids, sources_verified_decryptable) =
-        preflight_merge_collisions(&mut tx, &src, &dst, args.personal_items, cipher).await?;
-    let plan = load_merge_membership_plan(&mut tx, &src, &dst, args.personal_items).await?;
+        preflight_merge_collisions(&mut tx, &src, &dst, args.personal_documents, cipher).await?;
+    let plan = load_merge_membership_plan(&mut tx, &src, &dst, args.personal_documents).await?;
 
     if args.dry_run {
         tx.rollback().await?;
@@ -1422,12 +1428,12 @@ pub async fn merge_users(
             from_username: src.username,
             into_user_id: dst.id,
             into_username: dst.username,
-            personal_items_policy: args.personal_items,
-            personal_items_affected: plan.personal_items_affected.max(0) as usize,
+            personal_documents_policy: args.personal_documents,
+            personal_documents_affected: plan.personal_documents_affected.max(0) as usize,
             circle_memberships_reconciled: plan.src_circles.len(),
-            item_memberships_reconciled: plan.src_items.len(),
+            document_memberships_reconciled: plan.src_documents.len(),
             circle_role_upgrades: plan.circle_role_upgrades,
-            item_role_upgrades: plan.item_role_upgrades,
+            document_role_upgrades: plan.document_role_upgrades,
             sources_reassigned: src_source_ids.len(),
             sources_verified_decryptable,
             identities_reparented: plan.identities_count.max(0) as usize,
@@ -1437,11 +1443,11 @@ pub async fn merge_users(
     }
 
     reconcile_merge_memberships(&mut tx, &src, &dst, &owner, &plan).await?;
-    apply_merge_items_sources_and_identities(
+    apply_merge_documents_sources_and_identities(
         &mut tx,
         &src,
         &dst,
-        args.personal_items,
+        args.personal_documents,
         &src_source_ids,
         cipher,
     )
@@ -1451,8 +1457,8 @@ pub async fn merge_users(
         &src,
         &dst,
         &owner,
-        args.personal_items,
-        plan.personal_items_affected,
+        args.personal_documents,
+        plan.personal_documents_affected,
         src_source_ids.len(),
         plan.identities_count,
     )
@@ -1466,12 +1472,12 @@ pub async fn merge_users(
         from_username: src.username,
         into_user_id: dst.id,
         into_username: dst.username,
-        personal_items_policy: args.personal_items,
-        personal_items_affected: plan.personal_items_affected.max(0) as usize,
+        personal_documents_policy: args.personal_documents,
+        personal_documents_affected: plan.personal_documents_affected.max(0) as usize,
         circle_memberships_reconciled: plan.src_circles.len(),
-        item_memberships_reconciled: plan.src_items.len(),
+        document_memberships_reconciled: plan.src_documents.len(),
         circle_role_upgrades: plan.circle_role_upgrades,
-        item_role_upgrades: plan.item_role_upgrades,
+        document_role_upgrades: plan.document_role_upgrades,
         sources_reassigned: src_source_ids.len(),
         sources_verified_decryptable,
         identities_reparented: plan.identities_count.max(0) as usize,
@@ -1526,9 +1532,9 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
         })
         .collect();
 
-    let item_rows = sqlx::query(
+    let document_rows = sqlx::query(
         "SELECT
-           i.id AS item_id,
+           i.id AS document_id,
            i.space,
            i.title,
            COUNT(im.user_id) FILTER (WHERE im.role = 'owner')::bigint AS total_owners,
@@ -1537,8 +1543,8 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
                AND u.enabled = TRUE
                AND EXISTS (SELECT 1 FROM mcp.user_identities ui WHERE ui.user_id = u.id)
            )::bigint AS reachable_owners
-         FROM context.items i
-         LEFT JOIN context.item_members im ON im.item_id = i.id
+         FROM context.documents i
+         LEFT JOIN context.document_members im ON im.document_id = i.id
          LEFT JOIN context.users u ON u.id = im.user_id
          WHERE i.archived_at IS NULL
          GROUP BY i.id, i.space, i.title
@@ -1552,7 +1558,7 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
     .fetch_all(pool)
     .await?;
 
-    let items = item_rows
+    let documents = document_rows
         .into_iter()
         .map(|r| {
             let total_owners: i64 = r.get("total_owners");
@@ -1562,8 +1568,8 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
             } else {
                 "owners_disabled_or_unlinked".to_string()
             };
-            OrphanItemEntry {
-                item_id: r.get("item_id"),
+            OrphanDocumentEntry {
+                document_id: r.get("document_id"),
                 space: r.get("space"),
                 title: r.get("title"),
                 total_owners,
@@ -1573,7 +1579,7 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
         })
         .collect();
 
-    Ok(OrphansReport { circles, items })
+    Ok(OrphansReport { circles, documents })
 }
 
 pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<OwnershipInspectReport> {
@@ -1581,9 +1587,9 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
     let user = resolve_user(pool, raw_user, false).await?;
     let (_, _, identities) = list_user_identities(pool, &user.id.to_string()).await?;
 
-    let personal_items = sqlx::query(
+    let personal_documents = sqlx::query(
         "SELECT id, space, title, archived_at IS NOT NULL AS archived
-         FROM context.items
+         FROM context.documents
          WHERE space = $1
          ORDER BY updated_at DESC, id ASC",
     )
@@ -1591,7 +1597,7 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
     .fetch_all(pool)
     .await?
     .into_iter()
-    .map(|r| InspectItemSummary {
+    .map(|r| InspectDocumentSummary {
         id: r.get("id"),
         space: r.get("space"),
         title: r.get("title"),
@@ -1610,10 +1616,10 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
     .fetch_all(pool)
     .await?;
 
-    let owned_shared_items = sqlx::query(
+    let owned_shared_documents = sqlx::query(
         "SELECT i.id, i.space, i.title, i.archived_at IS NOT NULL AS archived
-         FROM context.item_members im
-         JOIN context.items i ON i.id = im.item_id
+         FROM context.document_members im
+         JOIN context.documents i ON i.id = im.document_id
          WHERE im.user_id = $1 AND im.role = 'owner' AND i.space <> $2
          ORDER BY i.space ASC, i.id ASC",
     )
@@ -1622,7 +1628,7 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
     .fetch_all(pool)
     .await?
     .into_iter()
-    .map(|r| InspectItemSummary {
+    .map(|r| InspectDocumentSummary {
         id: r.get("id"),
         space: r.get("space"),
         title: r.get("title"),
@@ -1636,9 +1642,9 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
         enabled: user.enabled,
         merged_into_user_id: user.merged_into_user_id,
         identities,
-        personal_items,
+        personal_documents,
         owned_circles,
-        owned_shared_items,
+        owned_shared_documents,
     })
 }
 
@@ -1732,9 +1738,9 @@ pub async fn ownership_transfer_circle(
     })
 }
 
-pub async fn ownership_transfer_item(
+pub async fn ownership_transfer_document(
     pool: &PgPool,
-    args: &OwnershipTransferItemArgs,
+    args: &OwnershipTransferDocumentArgs,
 ) -> Result<TransferOutcome> {
     let owner = assert_owner_role(pool).await?;
 
@@ -1743,26 +1749,26 @@ pub async fn ownership_transfer_item(
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "SELECT pg_catalog.set_config('myctx.reason', 'CLI ownership transfer-item', true)",
+        "SELECT pg_catalog.set_config('myctx.reason', 'CLI ownership transfer-document', true)",
     )
     .execute(&mut *tx)
     .await?;
 
-    let item_row = sqlx::query(
+    let document_row = sqlx::query(
         "SELECT archived_at IS NULL AS active
-         FROM context.items
+         FROM context.documents
          WHERE id = $1
          FOR UPDATE",
     )
-    .bind(args.item_id)
+    .bind(args.document_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(item_row) = item_row else {
-        bail!("item {} not found", args.item_id);
+    let Some(document_row) = document_row else {
+        bail!("document {} not found", args.document_id);
     };
-    let active: bool = item_row.get("active");
+    let active: bool = document_row.get("active");
     if !active {
-        bail!("item {} is archived", args.item_id);
+        bail!("document {} is archived", args.document_id);
     }
 
     let target = resolve_user(&mut *tx, &args.to, true).await?;
@@ -1780,9 +1786,9 @@ pub async fn ownership_transfer_item(
     }
 
     let previous_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM context.item_members WHERE item_id = $1 AND user_id = $2",
+        "SELECT role FROM context.document_members WHERE document_id = $1 AND user_id = $2",
     )
-    .bind(args.item_id)
+    .bind(args.document_id)
     .bind(target.id.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
@@ -1791,8 +1797,8 @@ pub async fn ownership_transfer_item(
         tx.rollback().await?;
         return Ok(TransferOutcome {
             dry_run: true,
-            resource_kind: "item",
-            resource_id: args.item_id.to_string(),
+            resource_kind: "document",
+            resource_id: args.document_id.to_string(),
             target_user_id: target.id,
             target_username: target.username,
             previous_role,
@@ -1801,16 +1807,16 @@ pub async fn ownership_transfer_item(
     }
 
     if previous_role.as_deref() != Some("owner") {
-        // `trg_item_members_before_write` preserves original version bounds on updates,
+        // `trg_document_members_before_write` preserves original version bounds on updates,
         // and `trg_audit_acl()` automatically records the exact INSERT or UPDATE in `context.audit_log`.
         sqlx::query(
-            "INSERT INTO context.item_members
-               (item_id, user_id, role, from_version, from_secret_version, added_by)
+            "INSERT INTO context.document_members
+               (document_id, user_id, role, from_version, from_secret_version, added_by)
              VALUES ($1, $2, 'owner', 1, 1, $3)
-             ON CONFLICT (item_id, user_id)
+             ON CONFLICT (document_id, user_id)
              DO UPDATE SET role = 'owner'",
         )
-        .bind(args.item_id)
+        .bind(args.document_id)
         .bind(target.id.as_uuid())
         .bind(&owner)
         .execute(&mut *tx)
@@ -1820,8 +1826,8 @@ pub async fn ownership_transfer_item(
     tx.commit().await?;
     Ok(TransferOutcome {
         dry_run: false,
-        resource_kind: "item",
-        resource_id: args.item_id.to_string(),
+        resource_kind: "document",
+        resource_id: args.document_id.to_string(),
         target_user_id: target.id,
         target_username: target.username,
         previous_role,
@@ -1933,24 +1939,24 @@ pub async fn run_users_cmd(args: UsersArgs, fallback_url: Option<&str>) -> Resul
             Ok(())
         }
         UsersCommand::Identities(id_args) => {
-            let (uid, username, items) = list_user_identities(&pool, &id_args.user).await?;
+            let (uid, username, documents) = list_user_identities(&pool, &id_args.user).await?;
             if id_args.json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "user_id": uid,
                         "username": username,
-                        "identities": items,
+                        "identities": documents,
                     }))?
                 );
-            } else if items.is_empty() {
+            } else if documents.is_empty() {
                 println!("No OIDC identities linked to {username} ({uid}).");
             } else {
                 println!(
                     "{:<44} {:<28} {:<26} {:<8}",
                     "ISSUER", "SUBJECT", "EMAIL", "VERIFIED"
                 );
-                for it in items {
+                for it in documents {
                     println!(
                         "{:<44} {:<28} {:<26} {:<8}",
                         it.issuer, it.subject, it.email, it.email_verified
@@ -1994,8 +2000,8 @@ pub async fn run_ownership_cmd(args: OwnershipArgs, fallback_url: Option<&str>) 
             if o_args.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
-                if report.circles.is_empty() && report.items.is_empty() {
-                    println!("No orphaned circles or items found.");
+                if report.circles.is_empty() && report.documents.is_empty() {
+                    println!("No orphaned circles or documents found.");
                 } else {
                     for c in &report.circles {
                         println!(
@@ -2003,10 +2009,10 @@ pub async fn run_ownership_cmd(args: OwnershipArgs, fallback_url: Option<&str>) 
                             c.circle, c.total_owners, c.reachable_owners, c.reason
                         );
                     }
-                    for i in &report.items {
+                    for i in &report.documents {
                         println!(
-                            "[item]   {} space={} title={:?} (owners={}, reachable={}, reason={})",
-                            i.item_id,
+                            "[document]   {} space={} title={:?} (owners={}, reachable={}, reason={})",
+                            i.document_id,
                             i.space,
                             i.title,
                             i.total_owners,
@@ -2028,7 +2034,10 @@ pub async fn run_ownership_cmd(args: OwnershipArgs, fallback_url: Option<&str>) 
                     report.username, report.user_id, report.enabled
                 );
                 println!("Identities:         {}", report.identities.len());
-                println!("Personal items:     {}", report.personal_items.len());
+                println!(
+                    "Personal documents:     {}",
+                    report.personal_documents.len()
+                );
                 println!(
                     "Owned circles:      {}",
                     if report.owned_circles.is_empty() {
@@ -2037,7 +2046,10 @@ pub async fn run_ownership_cmd(args: OwnershipArgs, fallback_url: Option<&str>) 
                         report.owned_circles.join(", ")
                     }
                 );
-                println!("Owned shared items: {}", report.owned_shared_items.len());
+                println!(
+                    "Owned shared documents: {}",
+                    report.owned_shared_documents.len()
+                );
             }
             Ok(())
         }
@@ -2046,8 +2058,8 @@ pub async fn run_ownership_cmd(args: OwnershipArgs, fallback_url: Option<&str>) 
             println!("{}", serde_json::to_string_pretty(&outcome)?);
             Ok(())
         }
-        OwnershipCommand::TransferItem(ti_args) => {
-            let outcome = ownership_transfer_item(&pool, &ti_args).await?;
+        OwnershipCommand::TransferDocument(ti_args) => {
+            let outcome = ownership_transfer_document(&pool, &ti_args).await?;
             println!("{}", serde_json::to_string_pretty(&outcome)?);
             Ok(())
         }

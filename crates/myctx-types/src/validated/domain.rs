@@ -249,7 +249,7 @@ fn validate_external_key(s: &str) -> Result<(), ExternalKeyError> {
     Ok(())
 }
 
-/// Stable idempotent item key (`1..=200` chars, trimmed, no control chars).
+/// Stable idempotent document key (`1..=200` chars, trimmed, no control chars).
 #[nutype(
     sanitize(trim),
     validate(with = validate_external_key, error = ExternalKeyError),
@@ -445,7 +445,7 @@ fn validate_link_relation(s: &str) -> Result<(), LinkRelationError> {
     Ok(())
 }
 
-/// Typed item-link relation slug (`^[a-z][a-z0-9_]{0,31}$`, trimmed and ASCII-lowercased).
+/// Typed document-link relation slug (`^[a-z][a-z0-9_]{0,31}$`, trimmed and ASCII-lowercased).
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
     validate(with = validate_link_relation, error = LinkRelationError),
@@ -664,7 +664,7 @@ impl UploadFilename {
 }
 
 // ============================================================================
-// 13. ShortDescription (Circle description & Item link note)
+// 13. ShortDescription (Circle description & Document link note)
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

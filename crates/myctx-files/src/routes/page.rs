@@ -85,7 +85,7 @@ pub async fn get_upload_page(
         );
     }
 
-    // Re-verify active parent item, write access (`access_level >= 2`), and vault privileges
+    // Re-verify active parent document, write access (`access_level >= 2`), and vault privileges
     // under SET LOCAL ROLE (`run_user_tx` also enforces `mcp.users_ro.enabled = TRUE`; omit private
     // title/space/description from unauthenticated GET HTML so link unfurlers learn nothing).
     let tx_ctx = TxContext::read_only(
@@ -94,15 +94,15 @@ pub async fn get_upload_page(
         cap.actor.clone(),
         state.pools.default_statement_timeout_ms(),
     );
-    let item_id = cap.item_id;
+    let document_id = cap.document_id;
     let replace_file_id = cap.target.replace_file_id();
-    let item_res = state
+    let document_res = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
             Box::pin(async move {
                 verify_upload_preflight(
                     tx,
-                    item_id,
+                    document_id,
                     replace_file_id,
                     ReplaceMissingBehavior::Conflict,
                 )
@@ -111,13 +111,13 @@ pub async fn get_upload_page(
         })
         .await;
 
-    match item_res {
+    match document_res {
         Ok(_) => {}
         Err(AppError::NotFound(_)) => {
             return html_error_page(
                 StatusCode::NOT_FOUND,
-                "Item unavailable",
-                "The target item is archived or no longer accessible.",
+                "Document unavailable",
+                "The target document is archived or no longer accessible.",
             );
         }
         Err(err) => return upload_error_response(err),

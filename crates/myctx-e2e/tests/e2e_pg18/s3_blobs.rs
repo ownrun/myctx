@@ -38,10 +38,10 @@ use super::harness::{
 /// - Single-shot `PutObject` (MCP `upload_file` + `POST /u/{tok}`) AND multi-part encrypted upload
 ///   (`PUT /u/{tok}/raw`, 10.5 MiB with `upload_cutoff_bytes = 2 MiB`, `multipart_chunks_per_part = 5` -> R2 equal non-final parts)
 /// - `vault.files` / `vault.active_files` persist `store:myb2/v1/<uuidv7>` & exact `external_size_bytes`;
-///   Console `GET /api/content/items/{id}` hides both `blob:sha256/*` and `store:*`
+///   Console `GET /api/content/documents/{id}` hides both `blob:sha256/*` and `store:*`
 /// - Full `GET`, interior `Range 206`, full-span `206` (`bytes=0-`), Console `?inline=1`, and zero-call `HEAD`
 ///   (`mock_s3.request_count()` delta == 0) on BOTH `/f/{tok}/raw` AND Console `/api/content/files/{id}`
-/// - Permanent coexistence: downloading pre-existing `blob:sha256/...` + new `store:myb2/v1/...` from same item
+/// - Permanent coexistence: downloading pre-existing `blob:sha256/...` + new `store:myb2/v1/...` from same document
 /// - `keys rewrap` PQ rotation (`id1` -> `id2`) with `If-Match` CAS; reopening with ONLY `id2` works & `id1` fails
 /// - `verify-blobs` passes intact, fails on 1-byte tamper, and streaming full `GET` aborts short of `Content-Length`
 /// - Standalone offline `recover-blob` decrypts raw S3 ciphertext + `gen-1.age` + offline recovery key with zero DB/S3
@@ -123,13 +123,13 @@ recipients = ["{pub1}", "{pub_recovery}"]
     );
 
     // ------------------------------------------------------------------------
-    // 2. Seed a pre-existing local `blob:sha256/...` file on an item (for permanent coexistence)
+    // 2. Seed a pre-existing local `blob:sha256/...` file on a document (for permanent coexistence)
     // ------------------------------------------------------------------------
     let alice_jwt_local = env.alice_jwt()?;
-    let (is_err, created_item, _) = env
+    let (is_err, created_document, _) = env
         .call_tool(
             &alice_jwt_local,
-            "save_item",
+            "save_document",
             json!({
                 "space": env.alice_space,
                 "title": "S3 Phase 1 Coexistence Dossier",
@@ -139,12 +139,12 @@ recipients = ["{pub1}", "{pub_recovery}"]
             }),
         )
         .await?;
-    assert!(!is_err, "save_item failed: {created_item}");
-    let item_id_str = created_item["id"]
+    assert!(!is_err, "save_document failed: {created_document}");
+    let document_id_str = created_document["id"]
         .as_str()
-        .context("missing item id")?
+        .context("missing document id")?
         .to_string();
-    let _ = Uuid::parse_str(&item_id_str)?;
+    let _ = Uuid::parse_str(&document_id_str)?;
 
     let local_payload = b"%PDF-1.4\nLegacy local blob coexistence test payload!\n%%EOF\n";
     let (is_err, local_up, _) = env
@@ -152,7 +152,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
             &alice_jwt_local,
             "upload_file",
             json!({
-                "item_id": item_id_str,
+                "document_id": document_id_str,
                 "filename": "legacy-local.pdf",
                 "description": "Pre-existing local blob",
                 "mime_type": "application/pdf",
@@ -436,7 +436,7 @@ recipients = [{recipients_toml}]
     let (is_err, png_up, _) = mcp_call_s3(
         "upload_file",
         json!({
-            "item_id": item_id_str,
+            "document_id": document_id_str,
             "filename": "tiny-s3.png",
             "description": "Small PNG via MCP upload_file",
             "mime_type": "image/png",
@@ -473,7 +473,7 @@ recipients = [{recipients_toml}]
     let (is_err, form_cap, _) = mcp_call_s3(
         "create_upload_link",
         json!({
-            "item_id": item_id_str,
+            "document_id": document_id_str,
             "description": "Small PDF via browser form POST /u/{tok}",
             "reason": "e2e s3 form upload"
         }),
@@ -511,7 +511,7 @@ recipients = [{recipients_toml}]
     let (is_err, raw_cap, _) = mcp_call_s3(
         "create_upload_link",
         json!({
-            "item_id": item_id_str,
+            "document_id": document_id_str,
             "description": "10.5 MiB multipart encrypted PDF",
             "reason": "e2e s3 multipart raw upload"
         }),
@@ -577,25 +577,27 @@ recipients = [{recipients_toml}]
         other => anyhow::bail!("expected store:myb2/v1/<uuidv7>, got {large_uri:?} ({other:?})"),
     };
 
-    // Console `GET /api/content/items/{id}` MUST return exact `size_bytes` with 0 S3 calls
+    // Console `GET /api/content/documents/{id}` MUST return exact `size_bytes` with 0 S3 calls
     // AND hide BOTH `blob:sha256/*` and `store:myb2/v1/*` (`external_uri == null`)!
     let reqs_before_list = mock_s3.request_count();
-    let console_item_resp = env
+    let console_document_resp = env
         .http
-        .get(format!("{s3_base_url}/api/content/items/{item_id_str}"))
+        .get(format!(
+            "{s3_base_url}/api/content/documents/{document_id_str}"
+        ))
         .header(header::COOKIE, &alice_cookie)
         .send()
         .await?;
-    assert_eq!(console_item_resp.status(), StatusCode::OK);
+    assert_eq!(console_document_resp.status(), StatusCode::OK);
     assert_eq!(
         mock_s3.request_count(),
         reqs_before_list,
-        "Console GET /api/content/items/{{id}} must make 0 S3 calls when external_size_bytes is persisted"
+        "Console GET /api/content/documents/{{id}} must make 0 S3 calls when external_size_bytes is persisted"
     );
-    let console_item_json: Value = console_item_resp.json().await?;
-    let console_files = console_item_json["files"]
+    let console_document_json: Value = console_document_resp.json().await?;
+    let console_files = console_document_json["files"]
         .as_array()
-        .context("missing files array in Console item detail")?;
+        .context("missing files array in Console document detail")?;
     assert_eq!(console_files.len(), 4);
     for f in console_files {
         assert!(

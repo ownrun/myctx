@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::harness::{E2eEnv, WebClient, json_arr, json_str};
 
-/// Flow 15: Circles & Document Access Web Console API + Secrets + Item Links API
+/// Flow 15: Circles & Document Access Web Console API + Secrets + Document Links API
 pub async fn run_flow_15_circles_and_access_ui(
     env: &E2eEnv,
     alice_jwt: &str,
@@ -30,10 +30,10 @@ pub async fn run_flow_15_circles_and_access_ui(
     )
     .await?;
 
-    let sec_item_id =
+    let sec_document_id =
         run_flow_15b_document_access(env, alice_jwt, &alice, &bob, &kid, circle_name).await?;
 
-    run_flow_15c_secret_reveal(env, &alice, &kid, &sec_item_id).await?;
+    run_flow_15c_secret_reveal(env, &alice, &kid, &sec_document_id).await?;
 
     run_flow_15d_secret_manage_and_space_move(
         env,
@@ -42,11 +42,11 @@ pub async fn run_flow_15_circles_and_access_ui(
         &bob,
         &kid,
         circle_name,
-        &sec_item_id,
+        &sec_document_id,
     )
     .await?;
 
-    run_flow_15e_item_links_api(env, alice_jwt, bob_jwt, &alice, &bob).await?;
+    run_flow_15e_document_links_api(env, alice_jwt, bob_jwt, &alice, &bob).await?;
 
     Ok(())
 }
@@ -129,7 +129,7 @@ async fn run_flow_15a_circles_api(
     );
     assert_eq!(created_body["circle"]["auto_co_own"], false);
     assert_eq!(created_body["circle"]["my_role"], "owner");
-    assert_eq!(created_body["circle"]["item_count"], 0);
+    assert_eq!(created_body["circle"]["document_count"], 0);
     assert!(created_body["circle"]["archived_at"].is_null());
 
     let updated_body = alice
@@ -216,27 +216,27 @@ async fn run_flow_15a_circles_api(
         )
         .await?;
 
-    // Seed Kid item linked to circle so removing Kid detaches 1 item
-    let kid_item = env
+    // Seed Kid document linked to circle so removing Kid detaches 1 document
+    let kid_document = env
         .tool_ok(
             kid_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "title": "Flow 15 Kid Linked Note",
                 "body": "Owned solely by kid and linked to flow15-circle.",
                 "tags": ["flow15"],
-                "reason": "seed kid item for detach count"
+                "reason": "seed kid document for detach count"
             }),
         )
         .await?;
-    let kid_item_id = json_str(&kid_item, "id")?.to_string();
+    let kid_document_id = json_str(&kid_document, "id")?.to_string();
 
     kid.post_status(
-        &format!("/api/content/items/{kid_item_id}/circles"),
+        &format!("/api/content/documents/{kid_document_id}/circles"),
         json!({
             "circle": circle_name,
             "access": "read",
-            "reason": "kid links own item to flow15-circle"
+            "reason": "kid links own document to flow15-circle"
         }),
         StatusCode::CREATED,
     )
@@ -250,7 +250,7 @@ async fn run_flow_15a_circles_api(
         )
         .await?;
     assert_eq!(remove_kid_json["removed"], true);
-    assert_eq!(remove_kid_json["detached_item_count"], 1);
+    assert_eq!(remove_kid_json["detached_document_count"], 1);
     assert!(remove_kid_json["circle"].is_object());
 
     // Self-leave by co-owner Bob
@@ -416,29 +416,29 @@ async fn run_flow_15b_document_access(
     kid: &WebClient<'_>,
     circle_name: &str,
 ) -> Result<String> {
-    let sec_item = env
+    let sec_document = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "title": "Flow 15 Secret Sharing Target",
                 "body": "Contains a vault secret for testing share confirmation.",
                 "tags": ["flow15", "secret-share"],
-                "reason": "create flow15 secret item"
+                "reason": "create flow15 secret document"
             }),
         )
         .await?;
-    let sec_item_id = json_str(&sec_item, "id")?.to_string();
+    let sec_document_id = json_str(&sec_document, "id")?.to_string();
 
     alice
         .put_secret(
-            &sec_item_id,
+            &sec_document_id,
             0,
             json!({"passport_number":"FLOW15-SECRET-9999"}),
         )
         .await?;
     let detail = alice
-        .get_json(&format!("/api/content/items/{sec_item_id}"))
+        .get_json(&format!("/api/content/documents/{sec_document_id}"))
         .await?;
     assert_eq!(detail["my_access"], "owner");
     assert_eq!(detail["has_secret"], true);
@@ -449,9 +449,9 @@ async fn run_flow_15b_document_access(
     assert_eq!(detail_members[0]["from_version"], 1);
     assert_eq!(json_arr(&detail, "circles")?.len(), 0);
 
-    // CSRF + bad Origin guard on `/api/content/items/{id}/members`
-    let members_path = format!("/api/content/items/{sec_item_id}/members");
-    let circles_path = format!("/api/content/items/{sec_item_id}/circles");
+    // CSRF + bad Origin guard on `/api/content/documents/{id}/members`
+    let members_path = format!("/api/content/documents/{sec_document_id}/members");
+    let circles_path = format!("/api/content/documents/{sec_document_id}/circles");
     assert_eq!(
         env.sources_api(
             Method::POST,
@@ -513,7 +513,7 @@ async fn run_flow_15b_document_access(
             .any(|m| m["member"] == env.bob_role && m["role"] == "read")
     );
 
-    // Non-owner Bob cannot mutate item ACL
+    // Non-owner Bob cannot mutate document ACL
     bob.expect_err(
         Method::POST,
         &members_path,
@@ -559,14 +559,14 @@ async fn run_flow_15b_document_access(
         )
         .await?;
 
-    let bob_leave_item_json = bob
+    let bob_leave_document_json = bob
         .delete_json(
             &format!("{members_path}/{}", env.bob_role),
-            Some(json!({ "reason": "bob leaves item" })),
+            Some(json!({ "reason": "bob leaves document" })),
             StatusCode::OK,
         )
         .await?;
-    assert!(bob_leave_item_json["my_access"].is_null());
+    assert!(bob_leave_document_json["my_access"].is_null());
 
     alice
         .expect_err(
@@ -620,10 +620,10 @@ async fn run_flow_15b_document_access(
             .any(|c| c["circle"] == circle_name && c["access"] == "read")
     );
 
-    let circle_item_path = format!("{circles_path}/{circle_name}");
+    let circle_document_path = format!("{circles_path}/{circle_name}");
     let cap_write_json = alice
         .put_json(
-            &circle_item_path,
+            &circle_document_path,
             json!({ "access": "write", "reason": "raise circle cap to write" }),
             StatusCode::OK,
         )
@@ -636,7 +636,7 @@ async fn run_flow_15b_document_access(
 
     kid.expect_err(
         Method::PUT,
-        &circle_item_path,
+        &circle_document_path,
         Some(json!({ "access": "read" })),
         StatusCode::FORBIDDEN,
         "owner_access_required",
@@ -644,7 +644,7 @@ async fn run_flow_15b_document_access(
     .await?;
     kid.expect_err(
         Method::DELETE,
-        &circle_item_path,
+        &circle_document_path,
         Some(json!({ "reason": "non-owner unlink must fail" })),
         StatusCode::FORBIDDEN,
         "owner_access_required",
@@ -654,14 +654,14 @@ async fn run_flow_15b_document_access(
     // Circle owner (Bob) CAN unlink
     let bob_unlink_json = bob
         .delete_json(
-            &circle_item_path,
-            Some(json!({ "reason": "circle owner unlinks item" })),
+            &circle_document_path,
+            Some(json!({ "reason": "circle owner unlinks document" })),
             StatusCode::OK,
         )
         .await?;
     assert!(bob_unlink_json["my_access"].is_null());
 
-    // Re-link and verify item owner (Alice) can also unlink
+    // Re-link and verify document owner (Alice) can also unlink
     alice
         .post_status(
             &circles_path,
@@ -669,88 +669,91 @@ async fn run_flow_15b_document_access(
                 "circle": circle_name,
                 "access": "write",
                 "confirm_share_secret": true,
-                "reason": "re-link for item owner unlink test"
+                "reason": "re-link for document owner unlink test"
             }),
             StatusCode::CREATED,
         )
         .await?;
     let alice_unlink_json = alice
         .delete_json(
-            &circle_item_path,
-            Some(json!({ "reason": "item owner unlinks circle" })),
+            &circle_document_path,
+            Some(json!({ "reason": "document owner unlinks circle" })),
             StatusCode::OK,
         )
         .await?;
     assert_eq!(json_arr(&alice_unlink_json, "circles")?.len(), 0);
 
-    // Archived item share rejected (`409 item_archived`)
-    let arch_item = env
+    // Archived document share rejected (`409 document_archived`)
+    let arch_document = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "title": "Flow 15 Archived Share Guard",
-                "body": "Archived items must reject sharing.",
+                "body": "Archived documents must reject sharing.",
                 "tags": ["flow15"],
-                "reason": "create archived item share test"
+                "reason": "create archived document share test"
             }),
         )
         .await?;
-    let arch_item_id = json_str(&arch_item, "id")?.to_string();
+    let arch_document_id = json_str(&arch_document, "id")?.to_string();
     env.tool_ok(
         alice_jwt,
-        "manage_item",
-        json!({ "action": "archive", "id": arch_item_id, "expected_version": 1, "reason": "archive before share" }),
+        "manage_document",
+        json!({ "action": "archive", "id": arch_document_id, "expected_version": 1, "reason": "archive before share" }),
     )
     .await?;
 
     alice
         .expect_err(
             Method::POST,
-            &format!("/api/content/items/{arch_item_id}/members"),
+            &format!("/api/content/documents/{arch_document_id}/members"),
             Some(json!({ "member": env.bob_role, "role": "read" })),
             StatusCode::CONFLICT,
-            "item_archived",
+            "document_archived",
         )
         .await?;
     alice
         .expect_err(
             Method::POST,
-            &format!("/api/content/items/{arch_item_id}/circles"),
+            &format!("/api/content/documents/{arch_document_id}/circles"),
             Some(json!({ "circle": circle_name, "access": "read" })),
             StatusCode::CONFLICT,
-            "item_archived",
+            "document_archived",
         )
         .await?;
 
-    Ok(sec_item_id)
+    Ok(sec_document_id)
 }
 
 async fn run_flow_15c_secret_reveal(
     env: &E2eEnv,
     alice: &WebClient<'_>,
     kid: &WebClient<'_>,
-    sec_item_id: &str,
+    sec_document_id: &str,
 ) -> Result<()> {
-    // 1. `GET /api/content/items/{id}` remains existence-only
-    let item_detail_txt = alice
-        .get_status(&format!("/api/content/items/{sec_item_id}"), StatusCode::OK)
+    // 1. `GET /api/content/documents/{id}` remains existence-only
+    let document_detail_txt = alice
+        .get_status(
+            &format!("/api/content/documents/{sec_document_id}"),
+            StatusCode::OK,
+        )
         .await?
         .text()
         .await?;
     assert!(
-        !item_detail_txt.contains("FLOW15-SECRET-9999"),
-        "GET /api/content/items/{{id}} MUST NEVER leak secret values"
+        !document_detail_txt.contains("FLOW15-SECRET-9999"),
+        "GET /api/content/documents/{{id}} MUST NEVER leak secret values"
     );
     assert!(
-        !item_detail_txt.contains("passport_number"),
-        "GET /api/content/items/{{id}} MUST NEVER leak secret key names"
+        !document_detail_txt.contains("passport_number"),
+        "GET /api/content/documents/{{id}} MUST NEVER leak secret key names"
     );
-    let item_detail_json: Value = serde_json::from_str(&item_detail_txt)?;
-    assert_eq!(item_detail_json["has_secret"], true);
+    let document_detail_json: Value = serde_json::from_str(&document_detail_txt)?;
+    assert_eq!(document_detail_json["has_secret"], true);
 
     // 2. Unauthenticated, missing CSRF, bad Origin -> 401 / 403
-    let reveal_path = format!("/api/content/items/{sec_item_id}/secret/reveal");
+    let reveal_path = format!("/api/content/documents/{sec_document_id}/secret/reveal");
     assert_eq!(
         env.http.post(env.url(&reveal_path)).send().await?.status(),
         StatusCode::UNAUTHORIZED
@@ -778,7 +781,7 @@ async fn run_flow_15c_secret_reveal(
     // 3. Flat-peer Kid granted `read` with `confirm_share_secret: true` can reveal current secret in Console
     alice
         .post_status(
-            &format!("/api/content/items/{sec_item_id}/members"),
+            &format!("/api/content/documents/{sec_document_id}/members"),
             json!({
                 "member": env.kid_role,
                 "role": "read",
@@ -830,19 +833,19 @@ async fn run_flow_15c_secret_reveal(
         Some("nosniff")
     );
     let reveal_json: Value = reveal_resp.json().await?;
-    assert_eq!(reveal_json["item_id"], sec_item_id);
+    assert_eq!(reveal_json["document_id"], sec_document_id);
     assert_eq!(reveal_json["version"], 1);
     assert_eq!(reveal_json["latest_version"], 1);
     assert_eq!(reveal_json["is_historical"], false);
     assert_eq!(reveal_json["data"]["passport_number"], "FLOW15-SECRET-9999");
 
-    let sec_uuid = Uuid::parse_str(sec_item_id)?;
+    let sec_uuid = Uuid::parse_str(sec_document_id)?;
     let audit_row = sqlx::query(
         "SELECT changed_by, actor_app, change_reason, changed_fields,
                 COALESCE(old_data::text, '') AS old_txt,
                 COALESCE(new_data::text, '') AS new_txt
          FROM context.audit_log
-         WHERE item_id = $1::uuid
+         WHERE document_id = $1::uuid
            AND table_name = 'vault.secrets'
            AND action = 'READ'
            AND actor_app = $2
@@ -875,7 +878,7 @@ async fn run_flow_15c_secret_reveal(
     // 5. Historical secret version reveal
     alice
         .put_secret(
-            sec_item_id,
+            sec_document_id,
             1,
             json!({"passport_number":"FLOW15-SECRET-V2"}),
         )
@@ -902,11 +905,14 @@ async fn run_flow_15d_secret_manage_and_space_move(
     bob: &WebClient<'_>,
     kid: &WebClient<'_>,
     circle_name: &str,
-    sec_item_id: &str,
+    sec_document_id: &str,
 ) -> Result<()> {
-    // 1. Enriched GET /api/content/items/{id} metadata
+    // 1. Enriched GET /api/content/documents/{id} metadata
     let alice_detail_txt = alice
-        .get_status(&format!("/api/content/items/{sec_item_id}"), StatusCode::OK)
+        .get_status(
+            &format!("/api/content/documents/{sec_document_id}"),
+            StatusCode::OK,
+        )
         .await?
         .text()
         .await?;
@@ -919,17 +925,17 @@ async fn run_flow_15d_secret_manage_and_space_move(
     assert_eq!(alice_detail["can_manage_secret"], true);
 
     let kid_detail = kid
-        .get_json(&format!("/api/content/items/{sec_item_id}"))
+        .get_json(&format!("/api/content/documents/{sec_document_id}"))
         .await?;
     assert_eq!(kid_detail["has_secret"], true);
     assert_eq!(kid_detail["secret_version"], 2);
     assert_eq!(kid_detail["can_reveal_secret"], true);
     assert_eq!(kid_detail["can_manage_secret"], false);
 
-    // 2. GET /api/content/items/{id}/secret/versions
+    // 2. GET /api/content/documents/{id}/secret/versions
     let ver_resp = alice
         .get_status(
-            &format!("/api/content/items/{sec_item_id}/secret/versions"),
+            &format!("/api/content/documents/{sec_document_id}/secret/versions"),
             StatusCode::OK,
         )
         .await?;
@@ -945,7 +951,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
     assert!(!ver_txt.contains("FLOW15-SECRET"));
     assert!(!ver_txt.contains("passport_number"));
     let ver_json: Value = serde_json::from_str(&ver_txt)?;
-    assert_eq!(ver_json["item_id"], sec_item_id);
+    assert_eq!(ver_json["document_id"], sec_document_id);
     assert_eq!(ver_json["latest_version"], 2);
     let versions = json_arr(&ver_json, "versions")?;
     assert_eq!(versions.len(), 2);
@@ -954,36 +960,38 @@ async fn run_flow_15d_secret_manage_and_space_move(
     assert!(versions[0].get("data").is_none());
 
     let kid_ver = kid
-        .get_json(&format!("/api/content/items/{sec_item_id}/secret/versions"))
+        .get_json(&format!(
+            "/api/content/documents/{sec_document_id}/secret/versions"
+        ))
         .await?;
-    assert_eq!(kid_ver["item_id"], sec_item_id);
+    assert_eq!(kid_ver["document_id"], sec_document_id);
 
     alice
         .get_status(
-            &format!("/api/content/items/{}/secret/versions", Uuid::now_v7()),
+            &format!("/api/content/documents/{}/secret/versions", Uuid::now_v7()),
             StatusCode::NOT_FOUND,
         )
         .await?;
 
-    // 3. Create fresh item for PUT /secret and PUT /space lifecycle
-    let new_item = env
+    // 3. Create fresh document for PUT /secret and PUT /space lifecycle
+    let new_document = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "title": "Flow 15d Secret & Space Move Target",
                 "body": "Testing web console secret CRUD and space move.",
                 "tags": ["flow15d"],
-                "reason": "create flow15d item"
+                "reason": "create flow15d document"
             }),
         )
         .await?;
-    let item_id = json_str(&new_item, "id")?.to_string();
-    let secret_path = format!("/api/content/items/{item_id}/secret");
-    let space_path = format!("/api/content/items/{item_id}/space");
+    let document_id = json_str(&new_document, "id")?.to_string();
+    let secret_path = format!("/api/content/documents/{document_id}/secret");
+    let space_path = format!("/api/content/documents/{document_id}/space");
 
     let empty_detail = alice
-        .get_json(&format!("/api/content/items/{item_id}"))
+        .get_json(&format!("/api/content/documents/{document_id}"))
         .await?;
     assert_eq!(empty_detail["has_secret"], false);
     assert!(empty_detail["secret_version"].is_null());
@@ -1039,7 +1047,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
     assert!(!put_v1_txt.contains("TOP-SECRET-123"));
     assert!(!put_v1_txt.contains("api_key"));
     let put_v1_json: Value = serde_json::from_str(&put_v1_txt)?;
-    assert_eq!(put_v1_json["item_id"], item_id);
+    assert_eq!(put_v1_json["document_id"], document_id);
     assert_eq!(put_v1_json["version"], 1);
     assert_eq!(put_v1_json["updated_by"], env.alice_role);
 
@@ -1071,14 +1079,14 @@ async fn run_flow_15d_secret_manage_and_space_move(
     // Share with Bob as read -> can reveal, cannot manage
     alice
         .post_status(
-            &format!("/api/content/items/{item_id}/members"),
+            &format!("/api/content/documents/{document_id}/members"),
             json!({ "member": env.bob_role, "role": "read", "confirm_share_secret": true }),
             StatusCode::CREATED,
         )
         .await?;
 
     let bob_detail = bob
-        .get_json(&format!("/api/content/items/{item_id}"))
+        .get_json(&format!("/api/content/documents/{document_id}"))
         .await?;
     assert_eq!(bob_detail["has_secret"], true);
     assert_eq!(bob_detail["secret_version"], 2);
@@ -1102,7 +1110,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
     )
     .await?;
 
-    // 4. PUT /api/content/items/{id}/space
+    // 4. PUT /api/content/documents/{id}/space
     bob.expect_err(
         Method::PUT,
         &space_path,
@@ -1134,7 +1142,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(moved_json["item_id"], item_id);
+    assert_eq!(moved_json["document_id"], document_id);
     assert_eq!(moved_json["space"], circle_name);
     assert_eq!(moved_json["has_secret"], true);
     assert_eq!(moved_json["my_access"], "owner");
@@ -1175,10 +1183,10 @@ async fn run_flow_15d_secret_manage_and_space_move(
             .any(|c| c["circle"] == circle_name)
     );
 
-    // Archive item -> can_manage_secret=false, PUT /secret & PUT /space return 409 item_archived
+    // Archive document -> can_manage_secret=false, PUT /secret & PUT /space return 409 document_archived
     alice
         .post_status(
-            &format!("/api/content/items/{item_id}/archive"),
+            &format!("/api/content/documents/{document_id}/archive"),
             json!({ "expected_version": back_ver }),
             StatusCode::OK,
         )
@@ -1186,7 +1194,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
 
     let arch_detail = alice
         .get_json(&format!(
-            "/api/content/items/{item_id}?include_archived=true"
+            "/api/content/documents/{document_id}?include_archived=true"
         ))
         .await?;
     assert_eq!(arch_detail["can_reveal_secret"], true);
@@ -1198,7 +1206,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
             &secret_path,
             Some(json!({ "data": { "api_key": "ARCHIVED-EDIT" } })),
             StatusCode::CONFLICT,
-            "item_archived",
+            "document_archived",
         )
         .await?;
     alice
@@ -1207,22 +1215,22 @@ async fn run_flow_15d_secret_manage_and_space_move(
             &space_path,
             Some(json!({ "space": circle_name, "confirm_share_secret": true })),
             StatusCode::CONFLICT,
-            "item_archived",
+            "document_archived",
         )
         .await?;
 
     Ok(())
 }
 
-async fn run_flow_15e_item_links_api(
+async fn run_flow_15e_document_links_api(
     env: &E2eEnv,
     alice_jwt: &str,
     bob_jwt: &str,
     alice: &WebClient<'_>,
     bob: &WebClient<'_>,
 ) -> Result<()> {
-    // 1. Seed items
-    let save_item = |jwt: &str, title: &str, space: &str| {
+    // 1. Seed documents
+    let save_document = |jwt: &str, title: &str, space: &str| {
         let jwt = jwt.to_string();
         let title = title.to_string();
         let space = space.to_string();
@@ -1230,13 +1238,13 @@ async fn run_flow_15e_item_links_api(
             let res = env
                 .tool_ok(
                     &jwt,
-                    "save_item",
+                    "save_document",
                     json!({
                         "space": space,
                         "title": title,
                         "body": format!("Summary for {title}."),
                         "tags": ["flow15e"],
-                        "reason": "seed item for console item_links E2E"
+                        "reason": "seed document for console document_links E2E"
                     }),
                 )
                 .await?;
@@ -1244,16 +1252,16 @@ async fn run_flow_15e_item_links_api(
         }
     };
 
-    let src_id = save_item(alice_jwt, "Flow15e Source Doc", &env.alice_space).await?;
-    let dst_id = save_item(alice_jwt, "Flow15e Target Doc", &env.alice_space).await?;
-    let arch_id = save_item(alice_jwt, "Flow15e Archived Doc", &env.alice_space).await?;
-    let priv_id = save_item(alice_jwt, "Flow15e Alice Private Doc", &env.alice_space).await?;
-    let bob_id = save_item(bob_jwt, "Flow15e Bob Personal Doc", &env.bob_role).await?;
+    let src_id = save_document(alice_jwt, "Flow15e Source Doc", &env.alice_space).await?;
+    let dst_id = save_document(alice_jwt, "Flow15e Target Doc", &env.alice_space).await?;
+    let arch_id = save_document(alice_jwt, "Flow15e Archived Doc", &env.alice_space).await?;
+    let priv_id = save_document(alice_jwt, "Flow15e Alice Private Doc", &env.alice_space).await?;
+    let bob_id = save_document(bob_jwt, "Flow15e Bob Personal Doc", &env.bob_role).await?;
 
     for shared_id in [&src_id, &dst_id] {
         alice
             .post_status(
-                &format!("/api/content/items/{shared_id}/members"),
+                &format!("/api/content/documents/{shared_id}/members"),
                 json!({ "member": env.bob_role, "role": "read" }),
                 StatusCode::CREATED,
             )
@@ -1261,13 +1269,13 @@ async fn run_flow_15e_item_links_api(
     }
     alice
         .post_status(
-            &format!("/api/content/items/{arch_id}/archive"),
+            &format!("/api/content/documents/{arch_id}/archive"),
             json!({ "expected_version": 1 }),
             StatusCode::OK,
         )
         .await?;
 
-    let src_links_path = format!("/api/content/items/{src_id}/links");
+    let src_links_path = format!("/api/content/documents/{src_id}/links");
 
     // 2. Unauthenticated 401 & missing-CSRF 403 guards
     for method in [Method::POST, Method::DELETE] {
@@ -1347,13 +1355,13 @@ async fn run_flow_15e_item_links_api(
     assert_eq!(upsert_json["note"], "Updated exhibit note");
 
     let rel_after_upsert = alice
-        .get_json(&format!("/api/content/items/{src_id}/relations"))
+        .get_json(&format!("/api/content/documents/{src_id}/relations"))
         .await?;
     assert!(json_arr(&rel_after_upsert, "links")?.iter().any(|l| {
         l["direction"] == "outgoing"
             && l["relation"] == "evidence_for"
             && l["note"] == "Updated exhibit note"
-            && l["item"]["id"] == dst_id
+            && l["document"]["id"] == dst_id
     }));
 
     // 6. Read-only denial (403 write_access_denied) on POST and DELETE
@@ -1374,19 +1382,19 @@ async fn run_flow_15e_item_links_api(
     )
     .await?;
 
-    // 7. Archived source item -> 409 item_archived; hidden target -> 404 not_found
+    // 7. Archived source document -> 409 document_archived; hidden target -> 404 not_found
     alice
         .expect_err(
             Method::POST,
-            &format!("/api/content/items/{arch_id}/links"),
+            &format!("/api/content/documents/{arch_id}/links"),
             Some(json!({ "to_id": dst_id, "relation": "related_to" })),
             StatusCode::CONFLICT,
-            "item_archived",
+            "document_archived",
         )
         .await?;
     bob.expect_err(
         Method::POST,
-        &format!("/api/content/items/{bob_id}/links"),
+        &format!("/api/content/documents/{bob_id}/links"),
         Some(json!({ "to_id": priv_id, "relation": "related_to" })),
         StatusCode::NOT_FOUND,
         "not_found",
@@ -1425,7 +1433,7 @@ async fn run_flow_15e_item_links_api(
     assert_eq!(
         alice
             .delete_json(
-                &format!("/api/content/items/{dst_id}/links"),
+                &format!("/api/content/documents/{dst_id}/links"),
                 Some(json!({
                     "to_id": src_id,
                     "relation": "part_of",
@@ -1438,7 +1446,7 @@ async fn run_flow_15e_item_links_api(
     );
 
     let rel_after_del = alice
-        .get_json(&format!("/api/content/items/{src_id}/relations"))
+        .get_json(&format!("/api/content/documents/{src_id}/relations"))
         .await?;
     assert_eq!(json_arr(&rel_after_del, "links")?.len(), 0);
 

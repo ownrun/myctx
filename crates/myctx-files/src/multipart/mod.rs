@@ -6,7 +6,7 @@ macro_rules! session_select_sql {
                file_id,
                user_id,
                actor,
-               item_id,
+               document_id,
                replace_file_id, is_secret,
                capability_token_hash,
                store_name,
@@ -77,7 +77,7 @@ pub use self::types::{
 /// Durable resumable S3 multipart upload engine & background sweeper (RFC 0006 Phase 2).
 ///
 /// Designed to be shared across `/u/{tok}/multipart/*` (`myctx-files`),
-/// `/api/content/items/{id}/files/multipart/*` (`myctx-console`), and the background
+/// `/api/content/documents/{id}/files/multipart/*` (`myctx-console`), and the background
 /// sweeper task (`crates/myctx/src/server.rs`).
 pub struct MultipartUploadService {
     config: Arc<Config>,

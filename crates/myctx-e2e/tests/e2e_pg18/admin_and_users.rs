@@ -12,12 +12,12 @@ use myctx::sources::{
 };
 use myctx::validated::UserId;
 use myctx::{
-    MergePersonalItemsPolicy, OwnershipTransferCircleArgs, OwnershipTransferItemArgs, RevertArgs,
-    SearchLanguagesArgs, UsersAddArgs, UsersInviteArgs, UsersLinkArgs, UsersMergeArgs,
+    MergePersonalDocumentsPolicy, OwnershipTransferCircleArgs, OwnershipTransferDocumentArgs,
+    RevertArgs, SearchLanguagesArgs, UsersAddArgs, UsersInviteArgs, UsersLinkArgs, UsersMergeArgs,
     UsersUnlinkArgs, UsersUpdateArgs, add_user, cmd_migrate, cmd_revert, cmd_search_languages,
     create_user_invite, disable_user, enable_user, link_user_identity, list_user_identities,
     list_users, merge_users, ownership_inspect, ownership_orphans, ownership_transfer_circle,
-    ownership_transfer_item, revoke_user_sessions, unlink_user_identity, update_user,
+    ownership_transfer_document, revoke_user_sessions, unlink_user_identity, update_user,
 };
 use serde_json::json;
 use sqlx::Executor;
@@ -157,6 +157,7 @@ pub async fn run_migrator_and_revert_e2e() -> Result<()> {
         ctx_pool.close().await;
         let ctx_pool = myctx::connect(&ctx_url).await?;
         verify_approval_migration(&ctx_pool).await?;
+        verify_document_rename(&ctx_pool).await?;
         ctx_pool.close().await;
         Ok(())
     }
@@ -240,7 +241,7 @@ async fn verify_approval_migration(pool: &sqlx::PgPool) -> Result<()> {
           PERFORM set_config('myctx.user_id',context.resolve_user_id('migration_test')::text,true);
           SET LOCAL myctx.scopes = 'vault:read';
           SET LOCAL myctx.secret_client = '{"issuer":"test","subject":"demo","client_id":"app","binding":"fixture"}';
-          PERFORM vault.request_secret_key(id,'pending',NULL) FROM context.items WHERE space = 'migration_test';
+          PERFORM vault.request_secret_key(id,'pending',NULL) FROM context.documents WHERE space = 'migration_test';
         END $$"#,
     ).await?;
     cmd_revert(pool, &before_agents).await?;
@@ -259,6 +260,84 @@ async fn verify_approval_migration(pool: &sqlx::PgPool) -> Result<()> {
     .fetch_one(pool)
     .await?;
     assert!(!residue);
+    Ok(())
+}
+
+// Exercise both spellings against the version where each is valid. The
+// pre-rename schema must still serve changes made after the upgrade.
+async fn verify_document_rename(pool: &sqlx::PgPool) -> Result<()> {
+    let before_rename = RevertArgs {
+        database_url: None,
+        steps: None,
+        to: Some(20261220000022),
+        dry_run: false,
+        yes: true,
+    };
+    cmd_migrate(pool).await?;
+    cmd_revert(pool, &before_rename).await?;
+    pool.execute("INSERT INTO context.users(username) VALUES ('rename_test')")
+        .await?;
+    let mut tx = pool.begin().await?;
+    let identity =
+        "SELECT set_config('myctx.user_id',context.resolve_user_id('rename_test')::text,true),
+                           set_config('myctx.scopes','console:full',true)";
+    tx.execute(identity).await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO context.items(space,title,body) VALUES ('rename_test','Before','item_id') RETURNING id"
+    ).fetch_one(&mut *tx).await?;
+    sqlx::query(r#"INSERT INTO vault.secrets(item_id,data) VALUES ($1,'{"item_id":"kept"}')"#)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let file: Uuid = sqlx::query_scalar(
+        "INSERT INTO vault.files(item_id,filename,mime_type,data) VALUES ($1,'item.txt','text/plain','text') RETURNING id"
+    ).bind(id).fetch_one(&mut *tx).await?;
+    sqlx::query("INSERT INTO context.item_embeddings VALUES ($1,'compatible/v1/2/test',0,0,7,ARRAY[1,0]::real[])")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    cmd_migrate(pool).await?;
+    let mut tx = pool.begin().await?;
+    tx.execute(identity).await?;
+    let preserved: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM context.document_versions v
+         JOIN vault.files f USING (document_id)
+         JOIN vault.secrets s USING (document_id)
+         JOIN context.document_embeddings e USING (document_id)
+         JOIN context.document_members m USING (document_id)
+         WHERE v.document_id=$1 AND v.version=1 AND v.body='item_id' AND v.title='Before'
+           AND f.id=$2 AND f.filename='item.txt' AND s.data->>'item_id'='kept'
+           AND m.user_id=context.acting_user_id() AND m.role='owner' AND e.model='compatible/v1/2/test')",
+    )
+    .bind(id)
+    .bind(file)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert!(preserved);
+    sqlx::query("UPDATE context.documents SET title='After' WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    cmd_revert(pool, &before_rename).await?;
+    let history: Vec<String> = sqlx::query_scalar(
+        "SELECT title FROM context.item_versions WHERE item_id=$1 ORDER BY version",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(history, ["Before", "After"]);
+    cmd_migrate(pool).await?;
+    let history: Vec<String> = sqlx::query_scalar(
+        "SELECT title FROM context.document_versions WHERE document_id=$1 ORDER BY version",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(history, ["Before", "After"]);
     Ok(())
 }
 
@@ -352,7 +431,7 @@ pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result
             .any(|u| u.username == "dave" && u.display_name == "Dave Primary")
     );
 
-    // 2. Seed circle, items, colliding external_key, and encrypted IMAP source on `dave_old`.
+    // 2. Seed circle, documents, colliding external_key, and encrypted IMAP source on `dave_old`.
     let mut tx = ctx_pool.begin().await?;
     sqlx::query(
         "SELECT pg_catalog.set_config('myctx.user_id', $1, true),
@@ -376,31 +455,31 @@ pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result
     .execute(&mut *tx)
     .await?;
 
-    let src_item_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.items (space, title, body, external_key, created_by, updated_by)
+    let src_document_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO context.documents (space, title, body, external_key, created_by, updated_by)
          VALUES ('dave_old', 'Src Note', 'body', 'ext:dup', 'dave_old', 'dave_old')
          RETURNING id",
     )
     .fetch_one(&mut *tx)
     .await?;
-    let shared_item_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.items (space, title, body, created_by, updated_by)
+    let shared_document_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO context.documents (space, title, body, created_by, updated_by)
          VALUES ('shared_circle', 'Circle Doc', 'body', 'dave_old', 'dave_old')
          RETURNING id",
     )
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO context.item_members (item_id, user_id, role, from_version, from_secret_version, added_by)
+        "INSERT INTO context.document_members (document_id, user_id, role, from_version, from_secret_version, added_by)
          VALUES ($1, $2, 'read', 2, 2, 'dave_old')",
     )
-    .bind(shared_item_id)
+    .bind(shared_document_id)
     .bind(dst_uid.as_uuid())
     .execute(&mut *tx)
     .await?;
 
     let dst_dup_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.items (space, title, body, external_key, created_by, updated_by)
+        "INSERT INTO context.documents (space, title, body, external_key, created_by, updated_by)
          VALUES ('dave', 'Dst Dup', 'body', 'ext:dup', 'dave', 'dave')
          RETURNING id",
     )
@@ -495,11 +574,16 @@ pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result
     // 4. Ownership orphans & transfer + [M-2] single trigger audit row & idempotent no-op!
     let orphans = ownership_orphans(&ctx_pool).await?;
     assert!(orphans.circles.iter().any(|c| c.circle == "shared_circle"));
-    assert!(orphans.items.iter().any(|i| i.item_id == shared_item_id));
+    assert!(
+        orphans
+            .documents
+            .iter()
+            .any(|i| i.document_id == shared_document_id)
+    );
 
     let inspected = ownership_inspect(&ctx_pool, "dave_old").await?;
     assert_eq!(inspected.owned_circles, vec!["shared_circle".to_string()]);
-    assert!(!inspected.personal_items.is_empty());
+    assert!(!inspected.personal_documents.is_empty());
 
     let circle_audit_before: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.circle_members'",
@@ -547,52 +631,52 @@ pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result
         "[M-2] idempotent ownership transfer-circle must emit 0 new audit rows"
     );
 
-    let item_audit_before: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.item_members' AND item_id = $1",
+    let document_audit_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.document_members' AND document_id = $1",
     )
-    .bind(shared_item_id)
+    .bind(shared_document_id)
     .fetch_one(&ctx_pool)
     .await?;
-    let ti = ownership_transfer_item(
+    let ti = ownership_transfer_document(
         &ctx_pool,
-        &OwnershipTransferItemArgs {
-            item_id: shared_item_id,
+        &OwnershipTransferDocumentArgs {
+            document_id: shared_document_id,
             to: "erin".to_string(),
             dry_run: false,
         },
     )
     .await?;
     assert_eq!(ti.new_role, "owner");
-    let item_audit_after_1: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.item_members' AND item_id = $1",
+    let document_audit_after_1: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.document_members' AND document_id = $1",
     )
-    .bind(shared_item_id)
+    .bind(shared_document_id)
     .fetch_one(&ctx_pool)
     .await?;
     assert_eq!(
-        item_audit_after_1 - item_audit_before,
+        document_audit_after_1 - document_audit_before,
         1,
-        "[M-2] ownership transfer-item must emit exactly 1 trigger audit row (no duplicate)"
+        "[M-2] ownership transfer-document must emit exactly 1 trigger audit row (no duplicate)"
     );
-    let ti_noop = ownership_transfer_item(
+    let ti_noop = ownership_transfer_document(
         &ctx_pool,
-        &OwnershipTransferItemArgs {
-            item_id: shared_item_id,
+        &OwnershipTransferDocumentArgs {
+            document_id: shared_document_id,
             to: "erin".to_string(),
             dry_run: false,
         },
     )
     .await?;
     assert_eq!(ti_noop.previous_role.as_deref(), Some("owner"));
-    let item_audit_after_2: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.item_members' AND item_id = $1",
+    let document_audit_after_2: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.document_members' AND document_id = $1",
     )
-    .bind(shared_item_id)
+    .bind(shared_document_id)
     .fetch_one(&ctx_pool)
     .await?;
     assert_eq!(
-        item_audit_after_2, item_audit_after_1,
-        "[M-2] idempotent ownership transfer-item must emit 0 new audit rows"
+        document_audit_after_2, document_audit_after_1,
+        "[M-2] idempotent ownership transfer-document must emit 0 new audit rows"
     );
 
     let orphans_after = ownership_orphans(&ctx_pool).await?;
@@ -604,9 +688,9 @@ pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result
     );
     assert!(
         !orphans_after
-            .items
+            .documents
             .iter()
-            .any(|i| i.item_id == shared_item_id)
+            .any(|i| i.document_id == shared_document_id)
     );
 
     // Re-enable `dave_old` and verify [M-5] on `revoke_user_sessions`.
@@ -634,7 +718,7 @@ pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result
         &UsersMergeArgs {
             from: "dave_old".to_string(),
             into: "dave".to_string(),
-            personal_items: MergePersonalItemsPolicy::Move,
+            personal_documents: MergePersonalDocumentsPolicy::Move,
             dry_run: false,
         },
         Some(&cipher),
@@ -645,8 +729,8 @@ pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result
         "expected external_key collision abort"
     );
 
-    // Archive colliding dst item so merge can proceed.
-    sqlx::query("UPDATE context.items SET archived_at = now() WHERE id = $1")
+    // Archive colliding dst document so merge can proceed.
+    sqlx::query("UPDATE context.documents SET archived_at = now() WHERE id = $1")
         .bind(dst_dup_id)
         .execute(&ctx_pool)
         .await?;
@@ -683,7 +767,7 @@ pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result
         &UsersMergeArgs {
             from: "dave_old".to_string(),
             into: "dave".to_string(),
-            personal_items: MergePersonalItemsPolicy::Move,
+            personal_documents: MergePersonalDocumentsPolicy::Move,
             dry_run: true,
         },
         Some(&cipher),
@@ -707,7 +791,7 @@ pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result
         &UsersMergeArgs {
             from: "dave_old".to_string(),
             into: "dave".to_string(),
-            personal_items: MergePersonalItemsPolicy::Move,
+            personal_documents: MergePersonalDocumentsPolicy::Move,
             dry_run: false,
         },
         Some(&cipher),
@@ -720,16 +804,17 @@ pub async fn run_cli_users_merge_ownership_and_astra_e2e(env: &E2eEnv) -> Result
     assert_eq!(merged.web_sessions_revoked, 1);
     assert_eq!(merged.invites_revoked, 1);
 
-    let moved_space: String = sqlx::query_scalar("SELECT space FROM context.items WHERE id = $1")
-        .bind(src_item_id)
-        .fetch_one(&ctx_pool)
-        .await?;
+    let moved_space: String =
+        sqlx::query_scalar("SELECT space FROM context.documents WHERE id = $1")
+            .bind(src_document_id)
+            .fetch_one(&ctx_pool)
+            .await?;
     assert_eq!(moved_space, "dave");
 
     let circle_still_linked: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM context.item_circles WHERE item_id = $1 AND circle = 'shared_circle')",
+        "SELECT EXISTS (SELECT 1 FROM context.document_circles WHERE document_id = $1 AND circle = 'shared_circle')",
     )
-    .bind(shared_item_id)
+    .bind(shared_document_id)
     .fetch_one(&ctx_pool)
     .await?;
     assert!(circle_still_linked);
@@ -758,21 +843,21 @@ pub async fn run_user_rename_e2e(env: &E2eEnv) -> Result<()> {
     let alice = env.alice_web().await?;
     let alice_jwt = env.alice_jwt()?;
 
-    // 1. Seed a personal item for Alice
+    // 1. Seed a personal document for Alice
     let created = env
         .tool_ok(
             &alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "space": env.alice_space,
                 "title": "Alice Pre-Rename Note",
                 "body": "Must survive username rename cleanly.",
                 "tags": ["rename-e2e"],
-                "reason": "Seed item before rename"
+                "reason": "Seed document before rename"
             }),
         )
         .await?;
-    let item_id = json_str(&created, "id")?.to_string();
+    let document_id = json_str(&created, "id")?.to_string();
 
     // 2. Create 1 UUID-AAD source via Console API + 2 legacy-username-AAD sources (IMAP + Paperless)
     let new_src_json = alice
@@ -886,7 +971,7 @@ pub async fn run_user_rename_e2e(env: &E2eEnv) -> Result<()> {
             &alice_jwt,
             "upload_file",
             json!({
-                "item_id": item_id,
+                "document_id": document_id,
                 "filename": "pre-rename.pdf",
                 "mime_type": "application/pdf",
                 "content_base64": B64_STD.encode(pre_rename_file_bytes),
@@ -906,7 +991,7 @@ pub async fn run_user_rename_e2e(env: &E2eEnv) -> Result<()> {
             &alice_jwt,
             "create_upload_link",
             json!({
-                "item_id": item_id,
+                "document_id": document_id,
                 "description": "Uploaded via pre-rename link",
                 "reason": "Mint upload cap before rename"
             }),

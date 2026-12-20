@@ -1,5 +1,5 @@
+mod documents;
 mod files;
-mod items;
 mod secrets;
 mod sharing;
 mod sources;
@@ -15,15 +15,17 @@ use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, CapabilityStore};
 use myctx_core::validated::AuthScope;
 use myctx_sources::SourcesHandle;
-use myctx_store::{ItemCircleRow, ItemMemberRow};
+use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use rmcp::model::{CallToolResult, ContentBlock};
 
+pub use self::documents::{get_document, manage_document, orient, save_document, search_documents};
 pub use self::files::{create_upload_link, get_file, search_files, upload_file};
-pub use self::items::{get_item, manage_item, orient, save_item, search_items};
 pub use self::secrets::get_secret;
-pub use self::sharing::{manage_circle, manage_item_access, manage_item_links};
-pub use self::sources::{get_source_item, import_source_item, manage_source, search_sources};
-use crate::schema::{ItemCircleInfo, ItemMemberInfo};
+pub use self::sharing::{manage_circle, manage_document_access, manage_document_links};
+pub use self::sources::{
+    get_source_document, import_source_document, manage_source, search_sources,
+};
+use crate::schema::{DocumentCircleInfo, DocumentMemberInfo};
 
 #[derive(Clone)]
 pub struct ToolDeps {
@@ -85,9 +87,9 @@ fn require_field<T>(opt: Option<T>, msg: impl Into<String>) -> Result<T, AppErro
     opt.ok_or_else(|| invalid_input(msg))
 }
 
-fn map_item_members_mcp(rows: Vec<ItemMemberRow>) -> Vec<ItemMemberInfo> {
+fn map_document_members_mcp(rows: Vec<DocumentMemberRow>) -> Vec<DocumentMemberInfo> {
     rows.into_iter()
-        .map(|m| ItemMemberInfo {
+        .map(|m| DocumentMemberInfo {
             member: m.member,
             role: m.role,
             from_version: m.from_version,
@@ -95,9 +97,9 @@ fn map_item_members_mcp(rows: Vec<ItemMemberRow>) -> Vec<ItemMemberInfo> {
         .collect()
 }
 
-fn map_item_circles_mcp(rows: Vec<ItemCircleRow>) -> Vec<ItemCircleInfo> {
+fn map_document_circles_mcp(rows: Vec<DocumentCircleRow>) -> Vec<DocumentCircleInfo> {
     rows.into_iter()
-        .map(|c| ItemCircleInfo {
+        .map(|c| DocumentCircleInfo {
             circle: c.circle,
             access: c.access,
             from_version: c.from_version,

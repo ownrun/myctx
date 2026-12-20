@@ -16,7 +16,7 @@ use super::import::{
 };
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
-use crate::email::{PreparedEmailItem, parse_rfc5322, prepare_email_item};
+use crate::email::{PreparedEmailDocument, parse_rfc5322, prepare_email_document};
 use crate::store::{
     SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord, get_enabled_source_for_sync,
     get_imap_cursor, list_all_enabled_sources, list_due_sources, record_sync_error,
@@ -24,7 +24,7 @@ use crate::store::{
 };
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
-/// reads/writes context items, attaches vault files, and tracks source state
+/// reads/writes context documents, attaches vault files, and tracks source state
 /// (never `sharing:write` or `console:full`).
 fn background_sync_scopes() -> EffectiveScopes {
     EffectiveScopes::from_scopes([
@@ -263,7 +263,7 @@ impl SourceSyncEngine {
                     let _ = record_sync_success(
                         self.pools.main_pool(),
                         source.id,
-                        outcome.imported_items,
+                        outcome.imported_documents,
                         source.config.poll_interval_secs(),
                     )
                     .await;
@@ -276,7 +276,7 @@ impl SourceSyncEngine {
                     audit,
                     serde_json::json!({
                         "fetched_messages": outcome.fetched_messages,
-                        "imported_items": outcome.imported_items,
+                        "imported_documents": outcome.imported_documents,
                         "attached_files": outcome.attached_files,
                         "skipped_filtered": outcome.skipped_filtered,
                         "skipped_oversized": outcome.skipped_oversized,
@@ -345,7 +345,7 @@ impl SourceSyncEngine {
             owner_user_id: source.owner_user_id,
             owner_role: owner_username.to_string(),
             fetched_messages: 0,
-            imported_items: 0,
+            imported_documents: 0,
             attached_files: 0,
             skipped_filtered: 0,
             skipped_oversized: 0,
@@ -416,7 +416,7 @@ impl SourceSyncEngine {
                 .context("email parser task failed")?;
 
                 if let Some(parsed) = parsed {
-                    if let Some(prepared) = prepare_email_item(
+                    if let Some(prepared) = prepare_email_document(
                         source.id,
                         &source.name,
                         &creds.username,
@@ -425,7 +425,7 @@ impl SourceSyncEngine {
                         parsed,
                     ) {
                         let upsert = self
-                            .upsert_email_item(source, owner_username, folder, prepared)
+                            .upsert_email_document(source, owner_username, folder, prepared)
                             .await
                             .with_context(|| {
                                 format!(
@@ -434,7 +434,8 @@ impl SourceSyncEngine {
                                 )
                             })?;
                         if upsert.inserted {
-                            outcome.imported_items = outcome.imported_items.saturating_add(1);
+                            outcome.imported_documents =
+                                outcome.imported_documents.saturating_add(1);
                         }
                         outcome.attached_files =
                             outcome.attached_files.saturating_add(upsert.attached_files);
@@ -488,7 +489,7 @@ impl SourceSyncEngine {
             source_id = %outcome.source_id,
             owner_role = %outcome.owner_role,
             fetched = outcome.fetched_messages,
-            imported = outcome.imported_items,
+            imported = outcome.imported_documents,
             attached_files = outcome.attached_files,
             skipped_filtered = outcome.skipped_filtered,
             skipped_oversized = outcome.skipped_oversized,
@@ -505,18 +506,18 @@ impl SourceSyncEngine {
     /// - Read-only preflight checks whether `(space, external_key)` already exists (active or
     ///   soft-archived) and verifies `vault` schema privilege BEFORE writing any blobs to `blob_dir`.
     /// - Blobs are fsynced to `blob_dir` before opening the write transaction.
-    /// - `context.items` + all `vault.files` rows commit together in ONE transaction (closing both
+    /// - `context.documents` + all `vault.files` rows commit together in ONE transaction (closing both
     ///   spoofed `Message-ID` attachment poisoning AND mid-sync crash attachment loss).
-    async fn upsert_email_item(
+    async fn upsert_email_document(
         &self,
         source: &SourceRecord,
         owner_username: &str,
         folder: &str,
-        mut item: PreparedEmailItem,
+        mut document: PreparedEmailDocument,
     ) -> Result<UpsertEmailResult> {
         let target_space = owner_username.to_string();
         let reason = format!("Synced email from {} ({folder})", source.name);
-        let has_attachments = !item.attachments.is_empty();
+        let has_attachments = !document.attachments.is_empty();
 
         let sync_scopes = background_sync_scopes();
         let preflight_ctx = TxContext::read_only(
@@ -526,7 +527,7 @@ impl SourceSyncEngine {
             self.pools.default_statement_timeout_ms(),
         );
         let preflight_space = target_space.clone();
-        let preflight_key = item.external_key.clone();
+        let preflight_key = document.external_key.clone();
         let preflight = self
             .pools
             .with_user_tx(&preflight_ctx, move |tx| {
@@ -534,7 +535,7 @@ impl SourceSyncEngine {
                     let exists: bool = sqlx::query_scalar(
                         "SELECT EXISTS (
                            SELECT 1
-                           FROM context.items
+                           FROM context.documents
                            WHERE space = $1 AND external_key = $2
                          )",
                     )
@@ -576,21 +577,21 @@ impl SourceSyncEngine {
         let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
             self,
             &preflight_ctx,
-            &mut item,
+            &mut document,
             myctx_core::db::UploadTarget::NewDocument,
             can_access_vault,
         )
         .await
         .map_err(|e| anyhow!("failed writing attachment blob: {e}"))?;
 
-        let triage_clear_key = item.external_key.clone();
+        let triage_clear_key = document.external_key.clone();
         let payload = AtomicEmailInsert {
             target_space,
-            title: item.title,
-            body: item.body,
-            tags: item.tags,
-            starts_on: item.starts_on,
-            external_key: item.external_key,
+            title: document.title,
+            body: document.body,
+            tags: document.tags,
+            starts_on: document.starts_on,
+            external_key: document.external_key,
             attachments: staged,
         };
 
@@ -636,11 +637,11 @@ async fn insert_email_and_attachments_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     payload: AtomicEmailInsert,
 ) -> Result<UpsertEmailResult, AppError> {
-    // Re-check archived rows inside the write tx in case an item was archived concurrently.
+    // Re-check archived rows inside the write tx in case a document was archived concurrently.
     let archived_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS (
            SELECT 1
-           FROM context.items
+           FROM context.documents
            WHERE space = $1 AND external_key = $2 AND archived_at IS NOT NULL
          )",
     )
@@ -657,7 +658,7 @@ async fn insert_email_and_attachments_in_tx(
     }
 
     let inserted_row = sqlx::query(
-        "INSERT INTO context.items (space, title, body, tags, starts_on, external_key)
+        "INSERT INTO context.documents (space, title, body, tags, starts_on, external_key)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (space, external_key)
            WHERE external_key IS NOT NULL AND archived_at IS NULL
@@ -681,8 +682,9 @@ async fn insert_email_and_attachments_in_tx(
             attached_files: 0,
         });
     };
-    let item_id: Uuid = row.get("id");
-    let attached_files = insert_staged_attachments_in_tx(tx, item_id, payload.attachments).await?;
+    let document_id: Uuid = row.get("id");
+    let attached_files =
+        insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
 
     Ok(UpsertEmailResult {
         inserted: true,

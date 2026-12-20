@@ -34,13 +34,13 @@ pub struct SyncOutcome {
     pub owner_user_id: UserId,
     pub owner_role: String,
     pub fetched_messages: u32,
-    pub imported_items: u32,
+    pub imported_documents: u32,
     pub attached_files: u32,
     pub skipped_filtered: u32,
     pub skipped_oversized: u32,
 }
 
-/// Import status of an IMAP message relative to the caller's visible `context.items`
+/// Import status of an IMAP message relative to the caller's visible `context.documents`
 /// and per-user `ingest.email_triage` (`Imported > Archived > Dismissed > New`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,7 +74,7 @@ pub struct EmailThreadMember {
     pub has_attachments: bool,
     pub external_key: Option<String>,
     pub import_status: EmailImportStatus,
-    pub existing_item_id: Option<Uuid>,
+    pub existing_document_id: Option<Uuid>,
     pub existing_space: Option<String>,
     pub matched: bool,
 }
@@ -93,7 +93,7 @@ pub struct SearchEmailHit {
     pub has_attachments: bool,
     pub external_key: Option<String>,
     pub import_status: EmailImportStatus,
-    pub existing_item_id: Option<Uuid>,
+    pub existing_document_id: Option<Uuid>,
     pub existing_space: Option<String>,
     pub thread_id: Option<String>,
     pub thread_count: usize,
@@ -233,7 +233,7 @@ pub struct EmailFeedHit {
     pub has_attachments: bool,
     pub external_key: Option<String>,
     pub import_status: EmailImportStatus,
-    pub existing_item_id: Option<Uuid>,
+    pub existing_document_id: Option<Uuid>,
     pub existing_space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_id: Option<u64>,
@@ -307,7 +307,7 @@ pub struct GetEmailOutcome {
     pub message_id: Option<String>,
     pub external_key: String,
     pub import_status: EmailImportStatus,
-    pub existing_item_id: Option<Uuid>,
+    pub existing_document_id: Option<Uuid>,
     pub existing_space: Option<String>,
     pub body: String,
     pub body_total_chars: usize,
@@ -334,7 +334,7 @@ pub struct ImportEmailRequest {
     /// When `Some`, imports only the attachments at those indices (`Some(vec![])` imports none);
     /// when `None`, preserves existing `save_attachments` behavior.
     pub attachment_indices: Option<Vec<usize>>,
-    /// Optional target item UUID to link via `context.item_links` (`from_id = email_item, to_id = link_to_id`).
+    /// Optional target document UUID to link via `context.document_links` (`from_id = email_document, to_id = link_to_id`).
     pub link_to_id: Option<Uuid>,
     /// Link relation slug when `link_to_id` is set (defaults to `"related_to"`).
     pub link_relation: Option<String>,
@@ -367,7 +367,7 @@ impl ImportEmailStatus {
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportEmailOutcome {
     pub outcome: ImportEmailStatus,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub space: String,
     pub title: String,
     pub external_key: String,
@@ -396,7 +396,7 @@ pub struct ImportEmailThreadRequest {
     pub tags: Vec<String>,
     /// Whether to save safe PDF/image attachments into `vault.files` (defaults to `true` if `None`).
     pub save_attachments: Option<bool>,
-    /// Optional target item UUID to link via `context.item_links`.
+    /// Optional target document UUID to link via `context.document_links`.
     pub link_to_id: Option<Uuid>,
     /// Link relation slug when `link_to_id` is set (defaults to `"related_to"`).
     pub link_relation: Option<String>,
@@ -410,7 +410,7 @@ pub struct ImportEmailThreadRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportEmailThreadOutcome {
     pub outcome: ImportEmailStatus,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub space: String,
     pub title: String,
     pub external_key: String,
@@ -436,7 +436,7 @@ pub struct PaperlessPreviewOutcome {
     pub external_uri: String,
     pub default_save_pdf: bool,
     pub import_status: EmailImportStatus,
-    pub existing_item_id: Option<Uuid>,
+    pub existing_document_id: Option<Uuid>,
     pub existing_space: Option<String>,
     pub content: String,
     pub content_total_chars: usize,
@@ -462,7 +462,7 @@ pub struct ImportPaperlessRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportPaperlessOutcome {
     pub outcome: ImportEmailStatus,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub space: String,
     pub title: String,
     pub external_key: String,
@@ -491,7 +491,7 @@ pub struct SourceImportedEmailSummary {
     pub link_count: i64,
 }
 
-/// Per-source import counts and recent items returned by `query_source_import_stats`.
+/// Per-source import counts and recent documents returned by `query_source_import_stats`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SourceImportStats {
     pub imported_count: i64,

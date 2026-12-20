@@ -332,7 +332,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
 
     sqlx::query(
         "INSERT INTO context.audit_log (
-           table_name, action, item_id, item_version, space,
+           table_name, action, document_id, document_version, space,
            changed_by, actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (
@@ -393,7 +393,7 @@ pub async fn list_user_identities(
     .fetch_all(pool)
     .await?;
 
-    let items = rows
+    let documents = rows
         .into_iter()
         .map(|r| UserIdentityListItem {
             issuer: r.get("issuer"),
@@ -405,7 +405,7 @@ pub async fn list_user_identities(
             last_login_at: r.get("last_login_at"),
         })
         .collect();
-    Ok((target.id, target.username, items))
+    Ok((target.id, target.username, documents))
 }
 
 pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<()> {
@@ -478,7 +478,7 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
 
     sqlx::query(
         "INSERT INTO context.audit_log (
-           table_name, action, item_id, item_version, space,
+           table_name, action, document_id, document_version, space,
            changed_by, actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (
@@ -562,7 +562,7 @@ pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Resu
 
     sqlx::query(
         "INSERT INTO context.audit_log (
-           table_name, action, item_id, item_version, space,
+           table_name, action, document_id, document_version, space,
            changed_by, actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (

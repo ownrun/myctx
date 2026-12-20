@@ -12,7 +12,7 @@ DECLARE
   v_alice_uid   UUID := context.resolve_user_id('u_alice');
   v_bob_uid     UUID := context.resolve_user_id('u_bob');
   v_store_id    UUID := uuidv7();
-  v_item_id     UUID;
+  v_document_id     UUID;
   v_upload_id   UUID;
   v_file_id     UUID;
   v_blob_id     UUID := uuidv7();
@@ -65,16 +65,16 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- 2. Create a real item for u_alice as myctx_vault so we can publish a vault.files row later
+  -- 2. Create a real document for u_alice as myctx_vault so we can publish a vault.files row later
   SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'p2-sql-test', true);
-  PERFORM pg_catalog.set_config('myctx.reason', 'seed item for upload test', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'seed document for upload test', true);
 
-  INSERT INTO context.items (space, title, body, tags)
-  VALUES ('u_alice', 'Multipart Test Item', 'Phase 2 upload lifecycle test.', ARRAY['test'])
-  RETURNING id INTO v_item_id;
+  INSERT INTO context.documents (space, title, body, tags)
+  VALUES ('u_alice', 'Multipart Test Document', 'Phase 2 upload lifecycle test.', ARRAY['test'])
+  RETURNING id INTO v_document_id;
 
   -- Verify myctx_vault gets 42501 calling mcp.check_file_published and touching mcp.blob_uploads
   v_blocked := FALSE;
@@ -136,7 +136,7 @@ BEGIN
   -- 4. Full valid lifecycle: initializing -> open -> part 1 lease/commit -> part 2 lease/commit
   --    -> completing -> object_committed -> published
   INSERT INTO mcp.blob_uploads (
-    user_id, actor, item_id, capability_token_hash,
+    user_id, actor, document_id, capability_token_hash,
     store_name, store_id, blob_id, s3_key,
     upload_mode, encryption_mode, chunks_per_part,
     gen_id, gen_commitment, encrypted_dek,
@@ -144,7 +144,7 @@ BEGIN
     total_size_bytes, part_size_bytes, total_parts,
     expires_at
   ) VALUES (
-    v_alice_uid, 'claude-mcp', v_item_id, v_cap_hash,
+    v_alice_uid, 'claude-mcp', v_document_id, v_cap_hash,
     'myb2', v_store_id, v_blob_id, v_s3_key,
     'proxied', 'encrypted', 16,
     1, v_commitment, v_dek_72,
@@ -157,13 +157,13 @@ BEGIN
   v_blocked := FALSE;
   BEGIN
     INSERT INTO mcp.blob_uploads (
-      user_id, actor, item_id, capability_token_hash,
+      user_id, actor, document_id, capability_token_hash,
       store_name, store_id, blob_id, s3_key,
       upload_mode, encryption_mode, chunks_per_part,
       gen_id, gen_commitment, encrypted_dek,
       filename, total_size_bytes, part_size_bytes, total_parts, expires_at
     ) VALUES (
-      v_alice_uid, 'claude-mcp', v_item_id, v_cap_hash,
+      v_alice_uid, 'claude-mcp', v_document_id, v_cap_hash,
       'myb2', v_store_id, uuidv7(), 'prod/blobs/00/01/dup',
       'proxied', 'encrypted', 16,
       1, v_commitment, v_dek_72,
@@ -388,9 +388,9 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.reason', 'publish multipart upload', true);
 
   INSERT INTO vault.files (
-    id, item_id, filename, mime_type, external_uri, checksum, external_size_bytes
+    id, document_id, filename, mime_type, external_uri, checksum, external_size_bytes
   ) VALUES (
-    v_file_id, v_item_id, 'archive.pdf', 'application/pdf', v_ext_uri, v_sha256, 25000000
+    v_file_id, v_document_id, 'archive.pdf', 'application/pdf', v_ext_uri, v_sha256, 25000000
   );
 
   -- Check active row as myctx_mcp (no user GUC, bypassing user RLS)
@@ -449,13 +449,13 @@ BEGIN
   v_blocked := FALSE;
   BEGIN
     INSERT INTO mcp.blob_uploads (
-      user_id, actor, item_id,
+      user_id, actor, document_id,
       store_name, store_id, blob_id, s3_key,
       upload_mode, encryption_mode, chunks_per_part,
       gen_id, gen_commitment, encrypted_dek,
       filename, total_size_bytes, part_size_bytes, total_parts, expires_at
     ) VALUES (
-      v_alice_uid, 'console-ui', v_item_id,
+      v_alice_uid, 'console-ui', v_document_id,
       'myb2', v_store_id, uuidv7(), 'prod/blobs/00/02/baddek',
       'proxied', 'encrypted', 16,
       1, v_commitment, v_dek_71,
@@ -472,13 +472,13 @@ BEGIN
   v_blocked := FALSE;
   BEGIN
     INSERT INTO mcp.blob_uploads (
-      user_id, actor, item_id,
+      user_id, actor, document_id,
       store_name, store_id, blob_id, s3_key,
       upload_mode, encryption_mode, chunks_per_part,
       gen_id, gen_commitment, encrypted_dek,
       filename, total_size_bytes, part_size_bytes, total_parts, expires_at
     ) VALUES (
-      v_alice_uid, 'console-ui', v_item_id,
+      v_alice_uid, 'console-ui', v_document_id,
       'myb2', v_store_id, uuidv7(), 'prod/blobs/00/03/badmath',
       'proxied', 'encrypted', 16,
       1, v_commitment, v_dek_72,
@@ -493,13 +493,13 @@ BEGIN
 
   -- 8c. Create a session with a fresh capability_token_hash, abort it, and verify retry succeeds
   INSERT INTO mcp.blob_uploads (
-    user_id, actor, item_id, capability_token_hash,
+    user_id, actor, document_id, capability_token_hash,
     store_name, store_id, blob_id, s3_key,
     upload_mode, encryption_mode, chunks_per_part,
     gen_id, gen_commitment, encrypted_dek,
     filename, total_size_bytes, part_size_bytes, total_parts, expires_at
   ) VALUES (
-    v_alice_uid, 'claude-mcp', v_item_id, decode(repeat('dd', 32), 'hex'),
+    v_alice_uid, 'claude-mcp', v_document_id, decode(repeat('dd', 32), 'hex'),
     'myb2', v_store_id, v_abort_bid, 'prod/blobs/00/04/' || v_abort_bid::text,
     'proxied', 'encrypted', 16,
     1, v_commitment, v_dek_72,
@@ -555,13 +555,13 @@ BEGIN
   -- Retry with the SAME capability_token_hash succeeds now that prior session is 'aborted'
   SET LOCAL ROLE myctx_mcp;
   INSERT INTO mcp.blob_uploads (
-    user_id, actor, item_id, capability_token_hash,
+    user_id, actor, document_id, capability_token_hash,
     store_name, store_id, blob_id, s3_key,
     upload_mode, encryption_mode, chunks_per_part,
     gen_id, gen_commitment, encrypted_dek,
     filename, total_size_bytes, part_size_bytes, total_parts, expires_at
   ) VALUES (
-    v_alice_uid, 'claude-mcp', v_item_id, decode(repeat('dd', 32), 'hex'),
+    v_alice_uid, 'claude-mcp', v_document_id, decode(repeat('dd', 32), 'hex'),
     'myb2', v_store_id, uuidv7(), 'prod/blobs/00/05/retry',
     'proxied', 'encrypted', 16,
     1, v_commitment, v_dek_72,

@@ -120,7 +120,19 @@ pub struct AuthAuditEntryView {
 }
 
 impl From<AuthAuditRow> for AuthAuditEntryView {
-    fn from(r: AuthAuditRow) -> Self {
+    fn from(mut r: AuthAuditRow) -> Self {
+        // Present older events with today's keys without rewriting audit history.
+        let rename = match r.action.as_str() {
+            "agent.access" => Some(("items", "documents")),
+            action if action.starts_with("secret.") => Some(("item_id", "document_id")),
+            _ => None,
+        };
+        if let Some((old, new)) = rename
+            && let Some(details) = r.details.as_object_mut()
+            && let Some(value) = details.remove(old)
+        {
+            details.entry(new).or_insert(value);
+        }
         Self {
             id: r.id,
             occurred_at: r.occurred_at.to_rfc3339_opts(SecondsFormat::Secs, true),

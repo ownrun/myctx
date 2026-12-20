@@ -17,7 +17,7 @@ use myctx_core::validated::EffectiveScopes;
 use myctx_files::security::resolve_and_enforce_upload_policy;
 use myctx_files::upload::{MAX_DESCRIPTION_BYTES, StagedUpload, map_multipart_rejection};
 use myctx_sources::store::AUDIT_ACTOR_UI;
-use myctx_store::items::ItemSortOrder as SortOrder;
+use myctx_store::documents::DocumentSortOrder as SortOrder;
 use myctx_store::secrets::MAX_SECRET_KEY_CHARS;
 use myctx_store::{access_level_str, compute_body_pagination};
 use rstest::rstest;
@@ -70,9 +70,9 @@ fn clean_browse_snippet_cases(#[case] raw: &str, #[case] expected: &str) {
 }
 
 #[test]
-fn items_query_clamping_and_defaults() -> anyhow::Result<()> {
+fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     let defaults =
-        parse_items_params(&ItemsQuery::default()).map_err(|e| anyhow::anyhow!("{e}"))?;
+        parse_documents_params(&DocumentsQuery::default()).map_err(|e| anyhow::anyhow!("{e}"))?;
     assert_eq!(defaults.query, None);
     assert_eq!(defaults.space, None);
     assert!(defaults.tags.is_empty());
@@ -85,7 +85,7 @@ fn items_query_clamping_and_defaults() -> anyhow::Result<()> {
     assert_eq!(defaults.offset, 0);
 
     // Empty strings treated cleanly as omitted
-    let empties = parse_items_params(&ItemsQuery {
+    let empties = parse_documents_params(&DocumentsQuery {
         q: Some("   ".into()),
         space: Some("".into()),
         tag: Some("  ".into()),
@@ -102,7 +102,7 @@ fn items_query_clamping_and_defaults() -> anyhow::Result<()> {
     assert_eq!(empties, defaults);
 
     // Out-of-range values clamp cleanly; multi-tag merges legacy `tag` + `tags` with Unicode folding & dedup
-    let clamped_hi = parse_items_params(&ItemsQuery {
+    let clamped_hi = parse_documents_params(&DocumentsQuery {
         q: Some("  Passport  ".into()),
         space: Some(" Family ".into()),
         tag: Some(" Travel ".into()),
@@ -130,7 +130,7 @@ fn items_query_clamping_and_defaults() -> anyhow::Result<()> {
     assert_eq!(clamped_hi.limit, 50);
     assert_eq!(clamped_hi.offset, 5000);
 
-    let clamped_lo = parse_items_params(&ItemsQuery {
+    let clamped_lo = parse_documents_params(&DocumentsQuery {
         origin: Some("note".into()),
         expiring_days: Some("-10".into()),
         limit: Some("0".into()),
@@ -146,14 +146,14 @@ fn items_query_clamping_and_defaults() -> anyhow::Result<()> {
 }
 
 #[test]
-fn items_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Result<()> {
+fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Result<()> {
     // >10 distinct tags rejected
     let eleven_tags = (0..=MAX_FILTER_TAGS_COUNT)
         .map(|i| format!("t{i}"))
         .collect::<Vec<_>>()
         .join(",");
     assert!(
-        parse_items_params(&ItemsQuery {
+        parse_documents_params(&DocumentsQuery {
             tags: Some(eleven_tags),
             ..Default::default()
         })
@@ -165,7 +165,7 @@ fn items_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Result
         .collect::<Vec<_>>()
         .join(",");
     assert_eq!(
-        parse_items_params(&ItemsQuery {
+        parse_documents_params(&DocumentsQuery {
             tags: Some(ten_tags),
             ..Default::default()
         })
@@ -177,7 +177,7 @@ fn items_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Result
 
     // Invalid origin allowlist
     assert!(
-        parse_items_params(&ItemsQuery {
+        parse_documents_params(&DocumentsQuery {
             origin: Some("sms".into()),
             ..Default::default()
         })
@@ -187,7 +187,7 @@ fn items_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Result
     // Invalid source_prefix: too short, too long, non-hex
     for bad in ["1234567", &"a".repeat(33), "zzzzzzzz", "1234-5678"] {
         assert!(
-            parse_items_params(&ItemsQuery {
+            parse_documents_params(&DocumentsQuery {
                 source_prefix: Some(bad.into()),
                 ..Default::default()
             })
@@ -213,9 +213,9 @@ fn items_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Result
 }
 
 #[test]
-fn items_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result<()> {
+fn documents_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result<()> {
     let too_long = "a".repeat(MAX_QUERY_CHARS + 1);
-    let Err(err) = parse_items_params(&ItemsQuery {
+    let Err(err) = parse_documents_params(&DocumentsQuery {
         q: Some(too_long),
         ..Default::default()
     }) else {
@@ -225,7 +225,7 @@ fn items_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result<()>
 
     let at_limit = "a".repeat(MAX_QUERY_CHARS);
     assert!(
-        parse_items_params(&ItemsQuery {
+        parse_documents_params(&DocumentsQuery {
             q: Some(at_limit),
             ..Default::default()
         })
@@ -233,14 +233,14 @@ fn items_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result<()>
     );
 
     assert!(
-        parse_items_params(&ItemsQuery {
+        parse_documents_params(&DocumentsQuery {
             limit: Some("abc".into()),
             ..Default::default()
         })
         .is_err()
     );
     assert!(
-        parse_items_params(&ItemsQuery {
+        parse_documents_params(&DocumentsQuery {
             include_archived: Some("maybe".into()),
             ..Default::default()
         })
@@ -261,7 +261,7 @@ fn items_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result<()>
 #[case::relevance(Some("relevance"), Ok(Some(SortOrder::Relevance)))]
 #[case::rejects_unknown(Some("drop_table"), Err("Invalid sort parameter."))]
 #[case::rejects_sql_injection(
-    Some("updated; DROP TABLE context.items"),
+    Some("updated; DROP TABLE context.documents"),
     Err("Invalid sort parameter.")
 )]
 #[case::rejects_desc_suffix(Some("updated_desc"), Err("Invalid sort parameter."))]
@@ -275,12 +275,12 @@ fn parse_sort_param_cases(
 #[test]
 fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     let defaults =
-        parse_detail_params(&ItemDetailQuery::default()).map_err(|e| anyhow::anyhow!("{e}"))?;
+        parse_detail_params(&DocumentDetailQuery::default()).map_err(|e| anyhow::anyhow!("{e}"))?;
     assert_eq!(defaults.body_offset, 0);
     assert_eq!(defaults.max_body_chars, 50_000);
     assert!(!defaults.include_archived);
 
-    let clamped = parse_detail_params(&ItemDetailQuery {
+    let clamped = parse_detail_params(&DocumentDetailQuery {
         focus_file: None,
         body_offset: Some("-50".into()),
         max_body_chars: Some("500".into()),
@@ -291,7 +291,7 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     assert_eq!(clamped.max_body_chars, 1_000);
     assert!(clamped.include_archived);
 
-    let clamped_hi = parse_detail_params(&ItemDetailQuery {
+    let clamped_hi = parse_detail_params(&DocumentDetailQuery {
         focus_file: None,
         body_offset: Some("1000".into()),
         max_body_chars: Some("999999".into()),
@@ -300,7 +300,7 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     assert_eq!(clamped_hi.body_offset, 1000);
 
-    let max_offset = parse_detail_params(&ItemDetailQuery {
+    let max_offset = parse_detail_params(&DocumentDetailQuery {
         focus_file: None,
         body_offset: Some(i32::MAX.to_string()),
         max_body_chars: None,
@@ -708,7 +708,7 @@ fn extract_body_uuids_handles_dedup_self_exclusion_and_boundaries() -> anyhow::R
     let ref_c = Uuid::parse_str("019450a1-0000-7000-8000-000000000004")?;
 
     let body = format!(
-        "Self: {self_id}\nSee also [{ref_a}](items/{ref_a}) and ({ref_b}).\n\
+        "Self: {self_id}\nSee also [{ref_a}](documents/{ref_a}) and ({ref_b}).\n\
          Invalid hex boundary: f{ref_c} or {ref_c}a.\n\
          Valid third: {ref_c}"
     );
@@ -786,11 +786,12 @@ fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> 
     );
 
     // Request payloads reject unknown fields
-    let ok_mut: ContentItemMutationRequest = serde_json::from_str(r#"{"expected_version": 3}"#)?;
+    let ok_mut: ContentDocumentMutationRequest =
+        serde_json::from_str(r#"{"expected_version": 3}"#)?;
     assert_eq!(ok_mut.expected_version, 3);
     assert!(ok_mut.reason.is_none());
     assert!(
-        serde_json::from_str::<ContentItemMutationRequest>(
+        serde_json::from_str::<ContentDocumentMutationRequest>(
             r#"{"expected_version": 3, "extra": true}"#
         )
         .is_err()
@@ -823,7 +824,7 @@ fn secret_reveal_validation_and_debug_redaction() -> Result<(), Box<dyn std::err
     assert!(parse_secret_reveal_body(&Bytes::from_static(br#"{"reason": "bad\nline"}"#)).is_err());
 
     let sample = SecretRevealResponse {
-        item_id: Uuid::now_v7(),
+        document_id: Uuid::now_v7(),
         space: "alice".to_string(),
         version: 1,
         latest_version: 1,
@@ -1055,59 +1056,69 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
 #[case::dash("part-of", None)]
 #[case::space_inside("part of", None)]
 #[case::non_ascii("связь", None)]
-fn item_link_relation_validation_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
-    assert_eq!(normalize_item_link_relation(raw).ok().as_deref(), expected);
+fn document_link_relation_validation_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
+    assert_eq!(
+        normalize_document_link_relation(raw).ok().as_deref(),
+        expected
+    );
 }
 
 #[test]
-fn item_link_create_and_delete_validation() -> anyhow::Result<()> {
+fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
     let a = Uuid::now_v7();
     let b = Uuid::now_v7();
 
     // Relation max length boundary: 32 accepted, 33 rejected.
-    assert!(normalize_item_link_relation(&"a".repeat(MAX_ITEM_LINK_RELATION_CHARS)).is_ok());
-    assert!(normalize_item_link_relation(&"a".repeat(MAX_ITEM_LINK_RELATION_CHARS + 1)).is_err());
+    assert!(
+        normalize_document_link_relation(&"a".repeat(MAX_DOCUMENT_LINK_RELATION_CHARS)).is_ok()
+    );
+    assert!(
+        normalize_document_link_relation(&"a".repeat(MAX_DOCUMENT_LINK_RELATION_CHARS + 1))
+            .is_err()
+    );
 
     // Note validation: omitted/blank -> "", trims, enforces 500-char limit and rejects control chars.
     assert_eq!(
-        validate_item_link_note(None).map_err(|e| anyhow::anyhow!("{e}"))?,
+        validate_document_link_note(None).map_err(|e| anyhow::anyhow!("{e}"))?,
         ""
     );
     assert_eq!(
-        validate_item_link_note(Some("   ")).map_err(|e| anyhow::anyhow!("{e}"))?,
+        validate_document_link_note(Some("   ")).map_err(|e| anyhow::anyhow!("{e}"))?,
         ""
     );
     assert_eq!(
-        validate_item_link_note(Some("  Joint lease exhibit A  "))
+        validate_document_link_note(Some("  Joint lease exhibit A  "))
             .map_err(|e| anyhow::anyhow!("{e}"))?,
         "Joint lease exhibit A"
     );
-    assert!(validate_item_link_note(Some(&"n".repeat(MAX_ITEM_LINK_NOTE_CHARS))).is_ok());
-    assert!(validate_item_link_note(Some(&"n".repeat(MAX_ITEM_LINK_NOTE_CHARS + 1))).is_err());
-    assert!(validate_item_link_note(Some("bad\nnewline")).is_err());
-    assert!(validate_item_link_note(Some("bad\0nul")).is_err());
-    assert!(validate_item_link_note(Some("bad\ttab")).is_err());
+    assert!(validate_document_link_note(Some(&"n".repeat(MAX_DOCUMENT_LINK_NOTE_CHARS))).is_ok());
+    assert!(
+        validate_document_link_note(Some(&"n".repeat(MAX_DOCUMENT_LINK_NOTE_CHARS + 1))).is_err()
+    );
+    assert!(validate_document_link_note(Some("bad\nnewline")).is_err());
+    assert!(validate_document_link_note(Some("bad\0nul")).is_err());
+    assert!(validate_document_link_note(Some("bad\ttab")).is_err());
 
     // Direction parsing: None defaults to Outgoing, case-insensitive, rejects unknown values.
     assert_eq!(
-        parse_item_link_direction(None).map_err(|e| anyhow::anyhow!("{e}"))?,
-        ItemLinkDirection::Outgoing
+        parse_document_link_direction(None).map_err(|e| anyhow::anyhow!("{e}"))?,
+        DocumentLinkDirection::Outgoing
     );
     assert_eq!(
-        parse_item_link_direction(Some(" outgoing ")).map_err(|e| anyhow::anyhow!("{e}"))?,
-        ItemLinkDirection::Outgoing
+        parse_document_link_direction(Some(" outgoing ")).map_err(|e| anyhow::anyhow!("{e}"))?,
+        DocumentLinkDirection::Outgoing
     );
     assert_eq!(
-        parse_item_link_direction(Some("INCOMING")).map_err(|e| anyhow::anyhow!("{e}"))?,
-        ItemLinkDirection::Incoming
+        parse_document_link_direction(Some("INCOMING")).map_err(|e| anyhow::anyhow!("{e}"))?,
+        DocumentLinkDirection::Incoming
     );
-    assert!(parse_item_link_direction(Some("")).is_err());
-    assert!(parse_item_link_direction(Some("both")).is_err());
+    assert!(parse_document_link_direction(Some("")).is_err());
+    assert!(parse_document_link_direction(Some("both")).is_err());
 
     // Create validation: valid + self-link rejection + unknown fields rejection.
-    let created = validate_create_item_link(
+    let created = validate_create_document_link(
         a,
-        &CreateItemLinkRequest {
+        &CreateDocumentLinkRequest {
             to_id: b,
             relation: " Evidence_For ".to_string(),
             note: Some("  Exhibit A ".to_string()),
@@ -1122,9 +1133,9 @@ fn item_link_create_and_delete_validation() -> anyhow::Result<()> {
     assert_eq!(created.reason, "Linked document in web console");
 
     assert!(
-        validate_create_item_link(
+        validate_create_document_link(
             a,
-            &CreateItemLinkRequest {
+            &CreateDocumentLinkRequest {
                 to_id: a,
                 relation: "related_to".to_string(),
                 note: None,
@@ -1134,16 +1145,16 @@ fn item_link_create_and_delete_validation() -> anyhow::Result<()> {
         .is_err()
     );
     assert!(
-        serde_json::from_str::<CreateItemLinkRequest>(&format!(
+        serde_json::from_str::<CreateDocumentLinkRequest>(&format!(
             r#"{{"to_id":"{b}","relation":"part_of","extra":1}}"#
         ))
         .is_err()
     );
 
     // Delete validation: outgoing vs incoming endpoint mapping, self-link & unknown field rejection.
-    let del_out = validate_delete_item_link(
+    let del_out = validate_delete_document_link(
         a,
-        &DeleteItemLinkRequest {
+        &DeleteDocumentLinkRequest {
             to_id: b,
             relation: "Part_Of".to_string(),
             direction: None,
@@ -1153,13 +1164,13 @@ fn item_link_create_and_delete_validation() -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     assert_eq!(del_out.from_id, a);
     assert_eq!(del_out.to_id, b);
-    assert_eq!(del_out.direction, ItemLinkDirection::Outgoing);
+    assert_eq!(del_out.direction, DocumentLinkDirection::Outgoing);
     assert_eq!(del_out.relation, "part_of");
     assert_eq!(del_out.reason, "Removed document link in web console");
 
-    let del_in = validate_delete_item_link(
+    let del_in = validate_delete_document_link(
         a,
-        &DeleteItemLinkRequest {
+        &DeleteDocumentLinkRequest {
             to_id: b,
             relation: "evidence_for".to_string(),
             direction: Some("incoming".to_string()),
@@ -1169,14 +1180,14 @@ fn item_link_create_and_delete_validation() -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     assert_eq!(del_in.from_id, b);
     assert_eq!(del_in.to_id, a);
-    assert_eq!(del_in.direction, ItemLinkDirection::Incoming);
+    assert_eq!(del_in.direction, DocumentLinkDirection::Incoming);
     assert_eq!(del_in.relation, "evidence_for");
     assert_eq!(del_in.reason, "Cleanup duplicate link");
 
     assert!(
-        validate_delete_item_link(
+        validate_delete_document_link(
             a,
-            &DeleteItemLinkRequest {
+            &DeleteDocumentLinkRequest {
                 to_id: a,
                 relation: "part_of".to_string(),
                 direction: None,
@@ -1186,7 +1197,7 @@ fn item_link_create_and_delete_validation() -> anyhow::Result<()> {
         .is_err()
     );
     assert!(
-        serde_json::from_str::<DeleteItemLinkRequest>(&format!(
+        serde_json::from_str::<DeleteDocumentLinkRequest>(&format!(
             r#"{{"to_id":"{b}","relation":"part_of","extra":true}}"#
         ))
         .is_err()
@@ -2054,7 +2065,10 @@ async fn single_shot_error_payload_contracts() -> anyhow::Result<()> {
             AppError::Forbidden("no write".into()),
             StatusCode::FORBIDDEN,
         ),
-        (AppError::NotFound("no item".into()), StatusCode::NOT_FOUND),
+        (
+            AppError::NotFound("no document".into()),
+            StatusCode::NOT_FOUND,
+        ),
         (
             AppError::Conflict("replace gone".into()),
             StatusCode::CONFLICT,

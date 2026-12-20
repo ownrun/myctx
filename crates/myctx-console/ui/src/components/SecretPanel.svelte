@@ -8,7 +8,7 @@
     formatRelativePast,
     formatSecretFieldValue,
     type ConfirmModalState,
-    type ContentItemDetail,
+    type ContentDocumentDetail,
     type PutSecretResponse,
     type SecretRevealResponse,
     type SecretVersionMeta,
@@ -16,7 +16,7 @@
   } from '../types';
 
   interface Props {
-    item: ContentItemDetail;
+    document: ContentDocumentDetail;
     sharedAccess: Snippet<[target?: { key: string }]>;
     revealedSecret: SecretRevealResponse | null;
     revealingSecret: boolean;
@@ -36,7 +36,7 @@
   }
 
   let {
-    item,
+    document,
     sharedAccess,
     revealedSecret,
     revealingSecret,
@@ -73,16 +73,16 @@
   let saveError = $state<string | null>(null);
   let revealingVersion = $state<number | null>(null);
 
-  const hasFields = $derived(!!item.secret_version);
-  const canReveal = $derived(item.can_reveal_secret ?? hasFields);
+  const hasFields = $derived(!!document.secret_version);
+  const canReveal = $derived(document.can_reveal_secret ?? hasFields);
   const canManage = $derived(
-    item.can_manage_secret ??
-      (item.archived_at === null &&
-        (item.my_access === 'owner' || item.my_access === 'write')),
+    document.can_manage_secret ??
+      (document.archived_at === null &&
+        (document.my_access === 'owner' || document.my_access === 'write')),
   );
 
   const activeRevealed = $derived(
-    revealedSecret && revealedSecret.item_id === item.id ? revealedSecret : null,
+    revealedSecret && revealedSecret.document_id === document.id ? revealedSecret : null,
   );
 
   const revealedEntries = $derived(extractSecretEntries(activeRevealed));
@@ -93,11 +93,11 @@
     versionsError = null;
     try {
       const res = await request<SecretVersionsResponse>(
-        `/api/content/items/${encodeURIComponent(targetId)}/secret/versions`,
+        `/api/content/documents/${encodeURIComponent(targetId)}/secret/versions`,
       );
       if (seq !== versionsSeq) return;
       versions = res.versions ?? [];
-      latestVersion = res.latest_version ?? item.secret_version ?? null;
+      latestVersion = res.latest_version ?? document.secret_version ?? null;
     } catch (err) {
       if (seq !== versionsSeq) return;
       versionsError = errorMessage(err, 'Failed to load secret version history.');
@@ -107,7 +107,7 @@
   }
 
   $effect(() => {
-    const key = `${item.id}:${hasFields ? '1' : '0'}:${item.secret_version ?? 0}:${canReveal ? '1' : '0'}`;
+    const key = `${document.id}:${hasFields ? '1' : '0'}:${document.secret_version ?? 0}:${canReveal ? '1' : '0'}`;
     if (key !== lastLoadedKey) {
       lastLoadedKey = key;
       editing = false;
@@ -115,11 +115,11 @@
       editReason = '';
       saveError = null;
       if (hasFields && canReveal) {
-        void loadVersions(item.id);
+        void loadVersions(document.id);
       } else {
         versionsSeq++;
         versions = [];
-        latestVersion = item.secret_version ?? null;
+        latestVersion = document.secret_version ?? null;
         versionsError = null;
         versionsLoading = false;
       }
@@ -211,7 +211,7 @@
 
     saving = true;
     try {
-      const expected = latestVersion ?? item.secret_version ?? 0;
+      const expected = latestVersion ?? document.secret_version ?? 0;
       const body: Record<string, unknown> = {
         data: payload,
         expected_version: expected,
@@ -220,7 +220,7 @@
       if (trimmedReason) body.reason = trimmedReason;
 
       const res = await request<PutSecretResponse>(
-        `/api/content/items/${encodeURIComponent(item.id)}/secret`,
+        `/api/content/documents/${encodeURIComponent(document.id)}/secret`,
         { method: 'PUT', body },
       );
       editing = false;
@@ -228,11 +228,11 @@
       editReason = '';
       onHide();
       onSecretSaved(res);
-      void loadVersions(item.id);
+      void loadVersions(document.id);
       onFlash('ok', `Saved vault secret (v${res.version}).`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        void loadVersions(item.id);
+        void loadVersions(document.id);
       }
       saveError = errorMessage(err, 'Failed to save vault secret.');
     } finally {
@@ -266,9 +266,9 @@
           onFlash('err', `Could not load secret v${version} for restore.`);
           return;
         }
-        const expected = latestVersion ?? item.secret_version ?? 0;
+        const expected = latestVersion ?? document.secret_version ?? 0;
         const res = await request<PutSecretResponse>(
-          `/api/content/items/${encodeURIComponent(item.id)}/secret`,
+          `/api/content/documents/${encodeURIComponent(document.id)}/secret`,
           {
             method: 'PUT',
             body: {
@@ -280,14 +280,14 @@
         );
         onHide();
         onSecretSaved(res);
-        void loadVersions(item.id);
+        void loadVersions(document.id);
         onFlash('ok', `Restored vault secret from v${version} as v${res.version}.`);
       },
     });
   }
 
   const nextVersionNumber = $derived(
-    (latestVersion ?? item.secret_version ?? 0) + 1,
+    (latestVersion ?? document.secret_version ?? 0) + 1,
   );
 </script>
 
@@ -503,8 +503,8 @@
           <div class="vault-bar-copy">
             <span class="vault-bar-title">Vault secret locked</span>
             <span class="vault-bar-sub tabular">
-              {#if latestVersion ?? item.secret_version}
-                v{latestVersion ?? item.secret_version} &middot;
+              {#if latestVersion ?? document.secret_version}
+                v{latestVersion ?? document.secret_version} &middot;
               {/if}
               {#if canReveal}
                 Revealing logs an audited read
@@ -563,7 +563,7 @@
       {:else}
         <div class="flush-list">
           {#each versions as v (v.version)}
-            {@const isCurrent = (latestVersion ?? item.secret_version) === v.version}
+            {@const isCurrent = (latestVersion ?? document.secret_version) === v.version}
             <div class="flush-row">
               <div class="row-main">
                 <div class="row-title-line">

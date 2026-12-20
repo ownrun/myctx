@@ -5,11 +5,11 @@
     errorMessage,
     cleanBrowseSnippet,
     formatRelativePast,
-    isEmailItem,
+    isEmailDocument,
     matchLabel,
     type SearchMatch,
-    type ContentItemSummary,
-    type ContentItemsResponse,
+    type ContentDocumentSummary,
+    type ContentDocumentsResponse,
     type ContentOverviewResponse,
     type SettingsTab,
   } from '../types';
@@ -17,16 +17,16 @@
   interface Props {
     open: boolean;
     overview: ContentOverviewResponse | null;
-    recentItems: ContentItemSummary[];
+    recentDocuments: ContentDocumentSummary[];
     sourcesEnabled: boolean;
     canImport: boolean;
     request: <T>(path: string) => Promise<T>;
     onClose: () => void;
-    onOpenItem: (id: string, hit?: SearchMatch) => void;
+    onOpenDocument: (id: string, hit?: SearchMatch) => void;
     onSearchAll: (query: string) => void;
     onSearchEmail: (query: string) => void;
     onOpenImporter: () => void;
-    onSelectAllItems: () => void;
+    onSelectAllDocuments: () => void;
     onSelectExpiring: () => void;
     onSelectArchived: () => void;
     onSelectSpace: (space: string) => void;
@@ -36,16 +36,16 @@
   let {
     open,
     overview,
-    recentItems,
+    recentDocuments,
     sourcesEnabled,
     canImport,
     request,
     onClose,
-    onOpenItem,
+    onOpenDocument,
     onSearchAll,
     onSearchEmail,
     onOpenImporter,
-    onSelectAllItems,
+    onSelectAllDocuments,
     onSelectExpiring,
     onSelectArchived,
     onSelectSpace,
@@ -56,8 +56,8 @@
     | {
         key: string;
         section: 'recent' | 'results';
-        kind: 'item';
-        item: ContentItemSummary;
+        kind: 'document';
+        document: ContentDocumentSummary;
         hit?: SearchMatch;
       }
     | {
@@ -83,7 +83,7 @@
       };
 
   let query = $state('');
-  let results = $state<ContentItemSummary[]>([]);
+  let results = $state<ContentDocumentSummary[]>([]);
   let searching = $state(false);
   let searchError = $state<string | null>(null);
   let activeIndex = $state(0);
@@ -130,11 +130,11 @@
       const params = new URLSearchParams();
       params.set('q', trimmed);
       params.set('limit', '8');
-      const res = await request<ContentItemsResponse>(
-        `/api/content/items?${params.toString()}`,
+      const res = await request<ContentDocumentsResponse>(
+        `/api/content/documents?${params.toString()}`,
       );
       if (seq !== fetchSeq) return;
-      results = res.items;
+      results = res.documents;
       activeIndex = 0;
     } catch (err) {
       if (seq !== fetchSeq) return;
@@ -173,7 +173,7 @@
   );
 
   const navTargets = $derived.by(() => {
-    const items: Array<{
+    const commands: Array<{
       key: string;
       label: string;
       keywords: string;
@@ -186,12 +186,12 @@
         label: 'All spaces',
         keywords: 'all spaces documents items library home overview',
         icon: 'layers',
-        run: onSelectAllItems,
+        run: onSelectAllDocuments,
       },
     ];
 
     if ((overview?.expiring_soon_count ?? 0) > 0) {
-      items.push({
+      commands.push({
         key: 'nav:expiring',
         label: 'Expiring soon',
         keywords: 'expiring soon attention deadline',
@@ -201,7 +201,7 @@
     }
 
     if ((overview?.archived_count ?? 0) > 0) {
-      items.push({
+      commands.push({
         key: 'nav:archived',
         label: 'Archived documents',
         keywords: 'archived archive hidden deleted',
@@ -211,7 +211,7 @@
     }
 
     if (canImport) {
-      items.push({
+      commands.push({
         key: 'nav:email-feed',
         label: 'Email Feed',
         keywords: 'email feed triage import connector mailbox live imap',
@@ -221,7 +221,7 @@
     }
 
     for (const sp of overview?.spaces ?? []) {
-      items.push({
+      commands.push({
         key: `nav:space:${sp.space}`,
         label: `Spaces / ${sp.space}`,
         keywords: `space circle ${sp.space}`,
@@ -230,7 +230,7 @@
       });
     }
 
-    items.push({
+    commands.push({
       key: 'nav:auth',
       label: 'Settings: Account',
       keywords:
@@ -240,7 +240,7 @@
     });
 
     if (sourcesEnabled) {
-      items.push({
+      commands.push({
         key: 'nav:sources',
         label: 'Settings: Connectors',
         keywords: 'settings connectors sources imap email sync mailboxes accounts',
@@ -249,7 +249,7 @@
       });
     }
 
-    items.push({
+    commands.push({
       key: 'nav:circles',
       label: 'Settings: Circles',
       keywords: 'settings circles sharing groups members access permissions joint',
@@ -257,7 +257,7 @@
       run: () => onSelectTab('circles'),
     });
 
-    return items;
+    return commands;
   });
 
   const entries = $derived.by<PaletteEntry[]>(() => {
@@ -265,12 +265,12 @@
     const out: PaletteEntry[] = [];
 
     if (!trimmed) {
-      for (const item of recentItems.slice(0, 5)) {
+      for (const document of recentDocuments.slice(0, 5)) {
         out.push({
-          key: `recent:${item.id}`,
+          key: `recent:${document.id}`,
           section: 'recent',
-          kind: 'item',
-          item,
+          kind: 'document',
+          document,
         });
       }
       for (const nav of navTargets) {
@@ -288,13 +288,13 @@
     }
 
     const lower = trimmed.toLowerCase();
-    for (const item of results) {
-      if (!item.matches?.length || item.snippet) {
-        out.push({ key: `res:${item.id}`, section: 'results', kind: 'item', item });
+    for (const document of results) {
+      if (!document.matches?.length || document.snippet) {
+        out.push({ key: `res:${document.id}`, section: 'results', kind: 'document', document });
       }
-      for (const hit of item.matches?.slice(0, 3) ?? []) {
+      for (const hit of document.matches?.slice(0, 3) ?? []) {
         const target = hit.kind === 'secret_field' ? 'key:' + hit.key : hit.file_id;
-        out.push({ key: `res:${item.id}:${target}`, section: 'results', kind: 'item', item, hit });
+        out.push({ key: `res:${document.id}:${target}`, section: 'results', kind: 'document', document, hit });
       }
     }
 
@@ -344,8 +344,8 @@
 
   function executeEntry(entry: PaletteEntry) {
     onClose();
-    if (entry.kind === 'item') {
-      onOpenItem(entry.item.id, entry.hit);
+    if (entry.kind === 'document') {
+      onOpenDocument(entry.document.id, entry.hit);
     } else if (entry.kind === 'nav') {
       entry.run();
     } else if (entry.kind === 'search-email') {
@@ -465,8 +465,8 @@
             <div class="palette-section-label">{sectionHeading(entry.section)}</div>
           {/if}
 
-          {#if entry.kind === 'item'}
-            {@const fromEmail = isEmailItem(entry.item)}
+          {#if entry.kind === 'document'}
+            {@const fromEmail = isEmailDocument(entry.document)}
             <button
               type="button"
               role="option"
@@ -480,16 +480,16 @@
                   <span class="palette-row-icon" aria-hidden="true">
                     <Icon name={entry.hit ? (entry.hit.kind === 'file' ? 'paperclip' : 'lock') : fromEmail ? 'mail' : 'file-text'} size="sm" />
                   </span>
-                  <span class="palette-item-title">{entry.hit ? matchLabel(entry.hit) : entry.item.title}</span>
+                  <span class="palette-item-title">{entry.hit ? matchLabel(entry.hit) : entry.document.title}</span>
                 </span>
                 {#if entry.section === 'results'}
                   {#if entry.hit}
                     <span class="palette-item-snippet">
-                      {entry.item.title}{#if entry.hit.kind === 'file' && entry.hit.excerpt} &middot; {entry.hit.excerpt}{/if}
+                      {entry.document.title}{#if entry.hit.kind === 'file' && entry.hit.excerpt} &middot; {entry.hit.excerpt}{/if}
                     </span>
-                  {:else if entry.item.snippet_segments && entry.item.snippet_segments.length > 0}
+                  {:else if entry.document.snippet_segments && entry.document.snippet_segments.length > 0}
                     <span class="palette-item-snippet">
-                      {#each entry.item.snippet_segments as seg, sIdx (sIdx)}
+                      {#each entry.document.snippet_segments as seg, sIdx (sIdx)}
                         {#if seg.highlight}
                           <mark class="search-hit">{seg.text}</mark>
                         {:else}
@@ -497,16 +497,16 @@
                         {/if}
                       {/each}
                     </span>
-                  {:else if entry.item.snippet}
+                  {:else if entry.document.snippet}
                     <span class="palette-item-snippet">
-                      {cleanBrowseSnippet(entry.item.snippet)}
+                      {cleanBrowseSnippet(entry.document.snippet)}
                     </span>
                   {/if}
                 {/if}
               </span>
               <span class="palette-item-meta tabular">
-                <code class="palette-space">{entry.item.space}</code>
-                <span class="palette-when">{formatRelativePast(entry.item.updated_at)}</span>
+                <code class="palette-space">{entry.document.space}</code>
+                <span class="palette-when">{formatRelativePast(entry.document.updated_at)}</span>
               </span>
             </button>
           {:else if entry.kind === 'nav'}

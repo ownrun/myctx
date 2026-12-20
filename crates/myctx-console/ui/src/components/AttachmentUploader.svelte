@@ -20,7 +20,7 @@
   } from '../types';
 
   interface Props {
-    itemId: string;
+    documentId: string;
     csrfToken: string;
     uploads: UploadCapabilities;
     hideButton?: boolean;
@@ -30,7 +30,7 @@
   }
 
   let {
-    itemId,
+    documentId,
     csrfToken,
     uploads,
     hideButton = false,
@@ -51,7 +51,7 @@
   let isSecret = false;
   const controller = createAttachmentUploadController({
     getContext: () => ({
-      itemId, csrfToken, uploads,
+      documentId, csrfToken, uploads,
       replaceFileId, isSecret,
     }),
     onStateChange: (next) => {
@@ -67,7 +67,7 @@
   const isSingleShot = $derived(uploadMode === 'single_shot');
 
   $effect(() => {
-    void itemId;
+    void documentId;
     void uploadMode;
     choice = null;
     pickerTarget = undefined;

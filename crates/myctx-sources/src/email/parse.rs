@@ -77,9 +77,9 @@ pub struct ParsedEmail {
     pub attachments: Vec<EmailAttachment>,
 }
 
-/// Ready-to-upsert item derived from a `ParsedEmail` and source config.
+/// Ready-to-upsert document derived from a `ParsedEmail` and source config.
 #[derive(Debug, Clone)]
-pub struct PreparedEmailItem {
+pub struct PreparedEmailDocument {
     pub external_key: String,
     pub title: String,
     pub body: String,
@@ -338,16 +338,16 @@ pub fn append_extra_tags(extra_tags: &[String], tags: &mut BTreeSet<String>, max
     }
 }
 
-/// Evaluate sender/subject rules and build the final Markdown item for `context.items`.
+/// Evaluate sender/subject rules and build the final Markdown document for `context.documents`.
 /// Returns `None` when `config.only_matching_rules` is `true` and no rule matched.
-pub fn prepare_email_item(
+pub fn prepare_email_document(
     source_id: Uuid,
     source_name: &str,
     account_username: &str,
     folder: &str,
     config: &ImapSourceConfig,
     parsed: ParsedEmail,
-) -> Option<PreparedEmailItem> {
+) -> Option<PreparedEmailDocument> {
     let mut tags = init_email_tags(config);
     let any_rule_matched = apply_sender_rules(config, &parsed, &mut tags, 30);
 
@@ -358,7 +358,7 @@ pub fn prepare_email_item(
     let external_key = compute_external_key(source_id, &parsed);
     let body = format_email_markdown(source_id, source_name, account_username, folder, &parsed);
 
-    Some(PreparedEmailItem {
+    Some(PreparedEmailDocument {
         external_key,
         title: parsed.subject,
         body,
@@ -368,11 +368,11 @@ pub fn prepare_email_item(
     })
 }
 
-/// Build a `PreparedEmailItem` for explicit on-demand import (always imports regardless of
+/// Build a `PreparedEmailDocument` for explicit on-demand import (always imports regardless of
 /// `config.only_matching_rules`, merging source `default_tags`, matching `sender_rules` tags,
 /// `"email"`, and caller-provided `extra_tags`).
 #[allow(clippy::too_many_arguments)]
-pub fn prepare_email_item_for_import(
+pub fn prepare_email_document_for_import(
     source_id: Uuid,
     source_name: &str,
     account_username: &str,
@@ -381,7 +381,7 @@ pub fn prepare_email_item_for_import(
     parsed: ParsedEmail,
     title_override: Option<&str>,
     extra_tags: &[String],
-) -> PreparedEmailItem {
+) -> PreparedEmailDocument {
     let mut tags = init_email_tags(config);
     apply_sender_rules(config, &parsed, &mut tags, 50);
     append_extra_tags(extra_tags, &mut tags, 50);
@@ -393,7 +393,7 @@ pub fn prepare_email_item_for_import(
         .filter(|t| !t.is_empty())
         .unwrap_or(parsed.subject);
 
-    PreparedEmailItem {
+    PreparedEmailDocument {
         external_key,
         title,
         body,
@@ -657,12 +657,12 @@ fn format_address_list(
     let mut display_parts = Vec::new();
     let mut addr_haystack = Vec::new();
     let mut name_haystack = Vec::new();
-    for item in addr.mailboxes().take(MAX_ADDRESSES_PER_HEADER) {
-        let name = item
+    for mailbox in addr.mailboxes().take(MAX_ADDRESSES_PER_HEADER) {
+        let name = mailbox
             .name()
             .map(|s| clean_single_line(s, 100))
             .filter(|s| !s.is_empty());
-        let email = item
+        let email = mailbox
             .address()
             .map(|s| clean_single_line(s, 180))
             .filter(|s| !s.is_empty());

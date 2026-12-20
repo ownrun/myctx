@@ -17,7 +17,7 @@ import {
   isRetryableHttpStatus,
   isTerminalUploadHttpStatus,
   isValidUploadedFileResult,
-  listStoredMultipartSessionsForItem,
+  listStoredMultipartSessionsForDocument,
   loadStoredMultipartSessions,
   parseMultipartErrorPayload,
   removeStoredMultipartSession,
@@ -49,7 +49,7 @@ describe('multipartUpload sessionStorage helpers', () => {
   it('keeps uploads separate when replacing different files with the same bytes', () => {
     const storage = memoryStorage();
     const file = { name: 'passport.pdf', size: 1024, lastModified: 123 };
-    const original = { item_id: 'travel', filename: file.name, size: file.size,
+    const original = { document_id: 'travel', filename: file.name, size: file.size,
       lastModified: file.lastModified, part_size_bytes: 512, total_parts: 2, upload_id: 'one' };
     const replacement = { ...original, upload_id: 'two', replaceFileId: 'a', isSecret: true };
     saveStoredMultipartSession(original, storage);
@@ -60,11 +60,11 @@ describe('multipartUpload sessionStorage helpers', () => {
     assert.deepEqual(findStoredMultipartSession('travel', file, storage, 'a', true), replacement);
   });
 
-  it('saves, matches by item + file fingerprint, lists, and removes sessions', () => {
+  it('saves, matches by document + file fingerprint, lists, and removes sessions', () => {
     const storage = memoryStorage();
     const s1: StoredMultipartSession = {
       upload_id: '01950a1b-0000-7000-8000-000000000001',
-      item_id: 'item-a',
+      document_id: 'doc-a',
       filename: 'archive.tar',
       size: 40_000_000,
       lastModified: 1700000000000,
@@ -73,7 +73,7 @@ describe('multipartUpload sessionStorage helpers', () => {
     };
     const s2: StoredMultipartSession = {
       upload_id: '01950a1b-0000-7000-8000-000000000002',
-      item_id: 'item-b',
+      document_id: 'doc-b',
       filename: 'archive.tar',
       size: 40_000_000,
       lastModified: 1700000000000,
@@ -85,7 +85,7 @@ describe('multipartUpload sessionStorage helpers', () => {
     saveStoredMultipartSession(s2, storage);
 
     const foundA = findStoredMultipartSession(
-      'item-a',
+      'doc-a',
       { name: 'archive.tar', size: 40_000_000, lastModified: 1700000000000 },
       storage,
     );
@@ -93,20 +93,30 @@ describe('multipartUpload sessionStorage helpers', () => {
 
     // Different lastModified must NOT match
     const mismatch = findStoredMultipartSession(
-      'item-a',
+      'doc-a',
       { name: 'archive.tar', size: 40_000_000, lastModified: 1700000000001 },
       storage,
     );
     assert.equal(mismatch, null);
 
-    assert.deepEqual(listStoredMultipartSessionsForItem('item-b', storage), [s2]);
+    assert.deepEqual(listStoredMultipartSessionsForDocument('doc-b', storage), [s2]);
 
     removeStoredMultipartSession(s1.upload_id, storage);
-    assert.equal(listStoredMultipartSessionsForItem('item-a', storage).length, 0);
-    assert.equal(listStoredMultipartSessionsForItem('item-b', storage).length, 1);
+    assert.equal(listStoredMultipartSessionsForDocument('doc-a', storage).length, 0);
+    assert.equal(listStoredMultipartSessionsForDocument('doc-b', storage).length, 1);
 
     removeStoredMultipartSession(s2.upload_id, storage);
     assert.equal(storage.getItem(MULTIPART_STORAGE_KEY), null);
+  });
+
+  it('upgrades saved upload sessions without losing the document or replacement target', () => {
+    const storage = memoryStorage();
+    const fields = { filename: 'notes.txt', size: 10, upload_id: 'upload', lastModified: 12,
+      part_size_bytes: 10, total_parts: 1, isSecret: true, replaceFileId: 'old-file' };
+    storage.setItem(MULTIPART_STORAGE_KEY, JSON.stringify([{ ...fields, item_id: 'doc' }]));
+    const expected = [{ ...fields, document_id: 'doc' }];
+    assert.deepEqual(listStoredMultipartSessionsForDocument('doc', storage), expected);
+    assert.deepEqual(JSON.parse(storage.getItem(MULTIPART_STORAGE_KEY) ?? 'null'), expected);
   });
 
   it('recovers cleanly from corrupt JSON in sessionStorage', () => {
@@ -294,16 +304,16 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
   });
 
   it('builds single-shot URL and FormData with optional replace_file_id, description, and reason', () => {
-    const itemId = '01950a1b-0000-7000-8000-000000000010';
+    const documentId = '01950a1b-0000-7000-8000-000000000010';
     const replaceId = '01950a1b-0000-7000-8000-000000000099';
 
     assert.equal(
-      buildSingleShotUploadUrl(itemId),
-      `/api/content/items/${itemId}/files`,
+      buildSingleShotUploadUrl(documentId),
+      `/api/content/documents/${documentId}/files`,
     );
     assert.equal(
-      buildSingleShotUploadUrl(itemId, `  ${replaceId}  `),
-      `/api/content/items/${itemId}/files?replace_file_id=${replaceId}`,
+      buildSingleShotUploadUrl(documentId, `  ${replaceId}  `),
+      `/api/content/documents/${documentId}/files?replace_file_id=${replaceId}`,
     );
 
     const blob = new Blob(['%PDF-1.4\nhello'], { type: 'application/pdf' });
@@ -317,7 +327,7 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
   });
 
   it('submits a single POST FormData request with X-CSRF-Token and never auto-retries on ambiguous errors', async () => {
-    const itemId = '01950a1b-0000-7000-8000-000000000010';
+    const documentId = '01950a1b-0000-7000-8000-000000000010';
     const replaceId = '01950a1b-0000-7000-8000-000000000020';
     const file = new Blob(['%PDF-1.4\nbody'], { type: 'application/pdf' });
 
@@ -338,7 +348,7 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
       return new Response(
         JSON.stringify({
           file_id: '01950a1b-0000-7000-8000-000000000030',
-          item_id: itemId,
+          document_id: documentId,
           filename: 'scan.pdf',
           mime_type: 'application/pdf',
           size_bytes: 13,
@@ -351,7 +361,7 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
     }) as typeof fetch;
 
     const result = await uploadFileSingleShot({
-      itemId,
+      documentId,
       file,
       filename: 'scan.pdf',
       csrfToken: 'csrf-tok-123',
@@ -364,23 +374,23 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
     assert.equal(seenBodyIsFormData, true);
     assert.equal(
       seenUrl,
-      `/api/content/items/${itemId}/files?replace_file_id=${replaceId}`,
+      `/api/content/documents/${documentId}/files?replace_file_id=${replaceId}`,
     );
     assert.equal(result.file_id, '01950a1b-0000-7000-8000-000000000030');
     assert.equal(result.storage, 'blob');
     assert.equal(result.replaced_file_id, replaceId);
 
-    const personal = { itemId: null, file, filename: 'scan.pdf', csrfToken: 'csrf', fetchFn: okFetch };
+    const personal = { documentId: null, file, filename: 'scan.pdf', csrfToken: 'csrf', fetchFn: okFetch };
     const created = await uploadFileSingleShot(personal);
     assert.equal(seenUrl, '/api/content/files');
-    assert.equal(created.item_id, itemId);
+    assert.equal(created.document_id, documentId);
     await assert.rejects(uploadFileSingleShot({ ...personal, replaceFileId: replaceId }), /cannot replace/);
     assert.equal(calls, 2);
 
     await uploadFileSingleShot({ ...personal, isSecret: true });
     assert.equal(seenUrl, '/api/content/files?is_secret=true');
-    await uploadFileSingleShot({ ...personal, itemId, isSecret: true, replaceFileId: replaceId });
-    assert.equal(seenUrl, `/api/content/items/${itemId}/files?replace_file_id=${replaceId}&is_secret=true`);
+    await uploadFileSingleShot({ ...personal, documentId, isSecret: true, replaceFileId: replaceId });
+    assert.equal(seenUrl, `/api/content/documents/${documentId}/files?replace_file_id=${replaceId}&is_secret=true`);
 
     // 2. Definite 413 Payload Too Large parses JSON error and marks ambiguous=false.
     let err413Calls = 0;
@@ -399,7 +409,7 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
 
     await assert.rejects(
       uploadFileSingleShot({
-        itemId,
+        documentId,
         file,
         filename: 'huge.pdf',
         csrfToken: 'csrf-tok-123',
@@ -430,7 +440,7 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
 
     await assert.rejects(
       uploadFileSingleShot({
-        itemId,
+        documentId,
         file,
         filename: 'scan.pdf',
         csrfToken: 'csrf-tok-123',
@@ -453,7 +463,7 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
 
     await assert.rejects(
       uploadFileSingleShot({
-        itemId,
+        documentId,
         file,
         filename: 'scan.pdf',
         csrfToken: 'csrf-tok-123',
@@ -476,7 +486,7 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
 
     await assert.rejects(
       uploadFileSingleShot({
-        itemId,
+        documentId,
         file,
         filename: 'scan.pdf',
         csrfToken: 'csrf-tok-123',
@@ -500,7 +510,7 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
 
     await assert.rejects(
       uploadFileSingleShot({
-        itemId,
+        documentId,
         file,
         filename: 'slow.pdf',
         csrfToken: 'csrf-tok-123',
@@ -518,11 +528,11 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
   });
 
   it('rejects malformed or non-201 success JSON responses ({}, [], missing/invalid fields) as ambiguous errors', async () => {
-    const itemId = '01950a1b-0000-7000-8000-000000000010';
+    const documentId = '01950a1b-0000-7000-8000-000000000010';
     const file = new Blob(['%PDF-1.4\nbody'], { type: 'application/pdf' });
     const validPayload = {
       file_id: '01950a1b-0000-7000-8000-000000000030',
-      item_id: itemId,
+      document_id: documentId,
       filename: 'scan.pdf',
       mime_type: 'application/pdf',
       size_bytes: 13,
@@ -530,10 +540,10 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
       storage: 'blob',
     };
 
-    assert.equal(isValidUploadedFileResult(validPayload, itemId), true);
-    assert.equal(isValidUploadedFileResult({}, itemId), false);
-    assert.equal(isValidUploadedFileResult([], itemId), false);
-    assert.equal(isValidUploadedFileResult(null, itemId), false);
+    assert.equal(isValidUploadedFileResult(validPayload, documentId), true);
+    assert.equal(isValidUploadedFileResult({}, documentId), false);
+    assert.equal(isValidUploadedFileResult([], documentId), false);
+    assert.equal(isValidUploadedFileResult(null, documentId), false);
 
     const malformedCases: Array<{ label: string; status: number; body: unknown }> = [
       { label: '201 empty object {}', status: 201, body: {} },
@@ -561,11 +571,11 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
         body: { ...validPayload, size_bytes: '13' },
       },
       {
-        label: 'mismatched item_id',
+        label: 'mismatched document_id',
         status: 201,
         body: {
           ...validPayload,
-          item_id: '01950a1b-0000-7000-8000-000000000099',
+          document_id: '01950a1b-0000-7000-8000-000000000099',
         },
       },
       {
@@ -584,7 +594,7 @@ describe('single-shot attachment upload fallback (RFC 0008 Section 6.4)', () => 
 
       await assert.rejects(
         uploadFileSingleShot({
-          itemId,
+          documentId,
           file,
           filename: 'scan.pdf',
           csrfToken: 'csrf-tok-123',

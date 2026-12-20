@@ -27,13 +27,13 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::circles::{
-    ApiErr, ApiResult, parse_item_id, parse_json, parse_query, require_session,
+    ApiErr, ApiResult, parse_document_id, parse_json, parse_query, require_session,
     require_write_session, ui_ro_tx,
 };
 use crate::routes::{SourcesState, api_error, api_json};
 
 // ============================================================================
-// Resumable Multipart File Upload Routes: /api/content/items/{id}/files/multipart/*
+// Resumable Multipart File Upload Routes: /api/content/documents/{id}/files/multipart/*
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
@@ -76,16 +76,16 @@ pub fn console_multipart_err(err: AppError) -> Response {
     resp
 }
 
-/// `POST /api/content/items/{id}/files/multipart/init`:
-/// Initialize a durable resumable S3 multipart upload session for the target item.
-pub async fn post_api_content_item_file_multipart_init(
+/// `POST /api/content/documents/{id}/files/multipart/init`:
+/// Initialize a durable resumable S3 multipart upload session for the target document.
+pub async fn post_api_content_document_file_multipart_init(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
     payload: Result<Json<ConsoleMultipartInitRequest>, JsonRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
 
     let caller = console_multipart_caller(&session);
@@ -103,7 +103,7 @@ pub async fn post_api_content_item_file_multipart_init(
             &caller,
             MultipartInitInput {
                 is_secret: req.is_secret,
-                item_id,
+                document_id,
                 filename: req.filename,
                 description: req.description.unwrap_or_default(),
                 declared_mime_type: req.mime_type,
@@ -120,8 +120,8 @@ pub async fn post_api_content_item_file_multipart_init(
     }
 }
 
-/// `PUT /api/content/items/{id}/files/multipart/{upload_id}/parts/{part_number}`:
-/// Stream-encrypt and upload one R2-compliant sequential part for the scoped item upload.
+/// `PUT /api/content/documents/{id}/files/multipart/{upload_id}/parts/{part_number}`:
+/// Stream-encrypt and upload one R2-compliant sequential part for the scoped document upload.
 async fn resolve_console_multipart_upload(
     state: &SourcesState,
     headers: &HeaderMap,
@@ -134,13 +134,13 @@ async fn resolve_console_multipart_upload(
     } else {
         require_session(state, headers).await?
     };
-    let item_id = parse_item_id(raw_id)?;
+    let document_id = parse_document_id(raw_id)?;
     let upload_id = parse_upload_id(raw_upload_id)?;
     let caller = console_multipart_caller(&session);
 
     if let Err(err) = state
         .multipart
-        .assert_upload_belongs_to_item(&caller, upload_id, item_id)
+        .assert_upload_belongs_to_document(&caller, upload_id, document_id)
         .await
     {
         return Ok(Err(console_multipart_err(err)));
@@ -148,7 +148,7 @@ async fn resolve_console_multipart_upload(
     Ok(Ok((caller, upload_id)))
 }
 
-pub async fn put_api_content_item_file_multipart_part(
+pub async fn put_api_content_document_file_multipart_part(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_upload_id, part_number)): Path<(String, String, u32)>,
     headers: HeaderMap,
@@ -172,9 +172,9 @@ pub async fn put_api_content_item_file_multipart_part(
     }
 }
 
-/// `GET /api/content/items/{id}/files/multipart/{upload_id}/status`:
+/// `GET /api/content/documents/{id}/files/multipart/{upload_id}/status`:
 /// Return the durable upload progress cursor and status for reload/resume recovery.
-pub async fn get_api_content_item_file_multipart_status(
+pub async fn get_api_content_document_file_multipart_status(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_upload_id)): Path<(String, String)>,
     headers: HeaderMap,
@@ -193,9 +193,9 @@ pub async fn get_api_content_item_file_multipart_status(
     }
 }
 
-/// `POST /api/content/items/{id}/files/multipart/{upload_id}/complete`:
+/// `POST /api/content/documents/{id}/files/multipart/{upload_id}/complete`:
 /// Finalize the S3 multipart upload and publish the encrypted attachment row into `vault.files`.
-pub async fn post_api_content_item_file_multipart_complete(
+pub async fn post_api_content_document_file_multipart_complete(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_upload_id)): Path<(String, String)>,
     headers: HeaderMap,
@@ -214,9 +214,9 @@ pub async fn post_api_content_item_file_multipart_complete(
     }
 }
 
-/// `DELETE /api/content/items/{id}/files/multipart/{upload_id}`:
-/// Abort an in-progress multipart upload session for the scoped item.
-pub async fn delete_api_content_item_file_multipart_abort(
+/// `DELETE /api/content/documents/{id}/files/multipart/{upload_id}`:
+/// Abort an in-progress multipart upload session for the scoped document.
+pub async fn delete_api_content_document_file_multipart_abort(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_upload_id)): Path<(String, String)>,
     headers: HeaderMap,
@@ -240,7 +240,7 @@ pub async fn delete_api_content_item_file_multipart_abort(
 }
 
 // ============================================================================
-// Single-Shot Attachment Upload Route: POST /api/content/items/{id}/files
+// Single-Shot Attachment Upload Route: POST /api/content/documents/{id}/files
 // ============================================================================
 
 pub const SINGLE_SHOT_MULTIPART_OVERHEAD_BYTES: u64 = 256 * 1024;
@@ -248,7 +248,7 @@ pub const MAX_SINGLE_SHOT_FIELDS: usize = 4;
 pub const DEFAULT_SINGLE_SHOT_UPLOAD_REASON: &str = "File upload via web console";
 
 /// Bounded route-scoped body limit (`max_blob_bytes + 256 KiB` framing headroom) for
-/// `POST /api/content/items/{id}/files` (RFC 0008 Section 6.4).
+/// `POST /api/content/documents/{id}/files` (RFC 0008 Section 6.4).
 pub fn single_shot_body_limit(max_blob_bytes: u64) -> usize {
     max_blob_bytes
         .checked_add(SINGLE_SHOT_MULTIPART_OVERHEAD_BYTES)
@@ -397,9 +397,9 @@ pub async fn commit_single_shot_upload(
     .await
 }
 
-/// `POST /api/content/items/{id}/files`:
+/// `POST /api/content/documents/{id}/files`:
 /// Single-shot streaming attachment upload fallback for writable stores (RFC 0008 Section 6.4).
-pub async fn post_api_content_item_file_upload(
+pub async fn post_api_content_document_file_upload(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     query: Result<Query<SingleShotUploadQuery>, QueryRejection>,
@@ -407,7 +407,7 @@ pub async fn post_api_content_item_file_upload(
     multipart: Result<Multipart, MultipartRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let query = parse_query(query)?;
     let replace_file_id = match parse_single_shot_replace_file_id(&query) {
         Ok(id) => id,
@@ -417,7 +417,7 @@ pub async fn post_api_content_item_file_upload(
     upload_to(
         state,
         session,
-        UploadDestination::Existing(item_id),
+        UploadDestination::Existing(document_id),
         replace_file_id,
         query.is_secret,
         multipart,
@@ -470,9 +470,9 @@ async fn upload_to(
         )));
     }
 
-    // Run item write authorization (`my_item_access >= 2`, vault privilege, not archived)
+    // Run document write authorization (`my_document_access >= 2`, vault privilege, not archived)
     // AND replacement preflight (`ReplaceMissingBehavior::Conflict`) BEFORE reading any body bytes.
-    if let UploadDestination::Existing(item_id) = destination {
+    if let UploadDestination::Existing(document_id) = destination {
         let preflight_ctx = ui_ro_tx(&state, session.user_id);
         if let Err(err) = state
             .pools
@@ -480,7 +480,7 @@ async fn upload_to(
                 Box::pin(async move {
                     let _ = verify_upload_preflight(
                         tx,
-                        item_id,
+                        document_id,
                         replace_file_id,
                         ReplaceMissingBehavior::Conflict,
                     )
@@ -559,7 +559,7 @@ async fn upload_to(
 
     tracing::info!(
         file_id = %result.file_id,
-        item_id = %result.item_id,
+        document_id = %result.document_id,
         db_role = %session.db_role,
         mime_type = %result.mime_type,
         size_bytes = result.size_bytes,

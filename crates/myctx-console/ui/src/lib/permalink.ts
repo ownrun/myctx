@@ -43,7 +43,7 @@ export interface PermalinkState {
   expiring: boolean;
   archived: boolean;
   sort: ContentSort;
-  item: string | null;
+  document: string | null;
   mode: 'split' | 'focus';
   view: ReaderSubTab;
   v: number | null;
@@ -100,7 +100,7 @@ function parseFeedStatus(raw: string | null): FeedStatusFilter {
 
 export function defaultPermalinkState(): PermalinkState {
   return {
-    tab: ConsoleTab.Items,
+    tab: ConsoleTab.Documents,
     access: { directory: 'fields', selected: '', connection: '' },
     space: '',
     tags: [],
@@ -111,7 +111,7 @@ export function defaultPermalinkState(): PermalinkState {
     expiring: false,
     archived: false,
     sort: ContentSort.Default,
-    item: null,
+    document: null,
     mode: 'split',
     view: ReaderSubTab.Read,
     v: null,
@@ -133,8 +133,8 @@ export function parsePermalink(search: string): PermalinkState {
   const rawTab = (params.get('tab') ?? '').trim().toLowerCase();
   if (isConsoleTab(rawTab)) {
     state.tab = rawTab;
-  } else if (rawTab === 'overview') {
-    state.tab = ConsoleTab.Items;
+  } else if (rawTab === 'overview' || rawTab === 'items') {
+    state.tab = ConsoleTab.Documents;
   } else if (rawTab === 'ai' || rawTab === 'activity') {
     state.tab = ConsoleTab.Auth;
   }
@@ -208,7 +208,8 @@ export function parsePermalink(search: string): PermalinkState {
     state.sort = rawSort;
   }
 
-  state.item = parseUuid(params.get('item'));
+  // Existing Markdown and bookmarks can contain the old query key.
+  state.document = parseUuid(params.get('document') ?? params.get('item'));
 
   // Silently tolerate legacy &mode=focus permalinks from v2
   const rawMode = (params.get('mode') ?? '').trim().toLowerCase();
@@ -248,9 +249,9 @@ export function parsePermalink(search: string): PermalinkState {
   const rawAuditParam = params.get('audit');
   state.audit = parseAudit(rawAuditParam);
 
-  // Any document or collection filter/sort param without explicit non-items tab opens the items workspace
+  // Any document or collection filter/sort param without explicit non-documents tab opens the documents workspace
   const hasContentParams =
-    state.item !== null ||
+    state.document !== null ||
     state.space.length > 0 ||
     state.tags.length > 0 ||
     state.q.length > 0 ||
@@ -260,7 +261,7 @@ export function parsePermalink(search: string): PermalinkState {
     state.archived ||
     state.sort.length > 0;
   if (!rawTab && hasContentParams) {
-    state.tab = ConsoleTab.Items;
+    state.tab = ConsoleTab.Documents;
   }
 
   return state;
@@ -322,7 +323,7 @@ export function buildPermalink(state: PermalinkState): string {
       }
       return `/?${params.toString()}`;
 
-    case ConsoleTab.Items: {
+    case ConsoleTab.Documents: {
       if (state.space) params.set('space', state.space);
       if (state.tags.length > 0) params.set('tags', state.tags.slice(0, MAX_TAGS).join(','));
       const q = state.q.trim().slice(0, MAX_QUERY_LEN);
@@ -335,8 +336,8 @@ export function buildPermalink(state: PermalinkState): string {
       if (state.archived) params.set('archived', '1');
       if (state.sort) params.set('sort', state.sort);
 
-      if (state.item) {
-        params.set('item', state.item);
+      if (state.document) {
+        params.set('document', state.document);
         if (state.view !== ReaderSubTab.Read) params.set('view', state.view);
 
         if (state.view === ReaderSubTab.History) {

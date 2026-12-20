@@ -43,23 +43,23 @@ BEGIN
   SET LOCAL ROLE myctx_vault;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO context.items(space,title) VALUES ('approval_owner','Document') RETURNING id INTO doc;
-  INSERT INTO context.items(space,title) VALUES ('approval_owner','Other') RETURNING id INTO other;
-  INSERT INTO vault.secrets(item_id,data) VALUES (doc,'{"pin":"123","other":"hidden"}');
-  INSERT INTO context.item_members(item_id,user_id,role) VALUES (doc,reader_id,'read');
+  INSERT INTO context.documents(space,title) VALUES ('approval_owner','Document') RETURNING id INTO doc;
+  INSERT INTO context.documents(space,title) VALUES ('approval_owner','Other') RETURNING id INTO other;
+  INSERT INTO vault.secrets(document_id,data) VALUES (doc,'{"pin":"123","other":"hidden"}');
+  INSERT INTO context.document_members(document_id,user_id,role) VALUES (doc,reader_id,'read');
 
   PERFORM set_config('myctx.scopes','vault:read,vault:write',true);
   IF EXISTS (SELECT data FROM vault.secrets) OR EXISTS (SELECT data FROM vault.secret_versions) THEN
     RAISE EXCEPTION 'MCP saw direct values';
   END IF;
   BEGIN
-    INSERT INTO vault.secret_approvals(user_id,item_id,agent_id,key_name,decision)
+    INSERT INTO vault.secret_approvals(user_id,document_id,agent_id,key_name,decision)
     VALUES (owner_id,doc,'agent','pin','always');
     RAISE EXCEPTION 'MCP minted its own approval';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
   BEGIN
-    INSERT INTO vault.secrets(item_id,data) VALUES (other,'{"pin":"456"}');
+    INSERT INTO vault.secrets(document_id,data) VALUES (other,'{"pin":"456"}');
     RAISE EXCEPTION 'MCP wrote secrets';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
@@ -138,7 +138,7 @@ BEGIN
      OR NOT vault.decide_secret_request(review,'always') THEN
     RAISE EXCEPTION 'OAuth client approval failed';
   END IF;
-  UPDATE vault.secrets SET data = data WHERE item_id = doc;
+  UPDATE vault.secrets SET data = data WHERE document_id = doc;
   IF EXISTS (SELECT FROM vault.secret_approvals WHERE id = (sibling->>'review_id')::uuid)
      OR NOT EXISTS (SELECT FROM vault.secret_approvals WHERE id = (linked->>'review_id')::uuid)
      OR NOT EXISTS (SELECT FROM vault.secret_approvals WHERE id = review AND decision = 'always') THEN
@@ -248,8 +248,8 @@ BEGIN
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   INSERT INTO context.circles(name) VALUES ('approval_circle');
   INSERT INTO context.circle_members(circle,user_id,role) VALUES ('approval_circle',reader_id,'read');
-  INSERT INTO context.item_circles(item_id,circle,access) VALUES (doc,'approval_circle','read');
-  DELETE FROM context.item_members WHERE item_id = doc AND user_id = reader_id;
+  INSERT INTO context.document_circles(document_id,circle,access) VALUES (doc,'approval_circle','read');
+  DELETE FROM context.document_members WHERE document_id = doc AND user_id = reader_id;
   PERFORM set_config('myctx.user_id',reader_id::text,true);
   SET LOCAL myctx.scopes = 'vault:read';
   IF vault.request_secret_key(doc,'pin',NULL)->>'status' IS DISTINCT FROM 'approved' THEN
@@ -265,7 +265,7 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO context.item_members(item_id,user_id,role) VALUES (doc,reader_id,'read');
+  INSERT INTO context.document_members(document_id,user_id,role) VALUES (doc,reader_id,'read');
   PERFORM set_config('myctx.user_id',reader_id::text,true);
   SET LOCAL myctx.scopes = 'vault:read';
   pending := vault.request_secret_key(doc,'pin',NULL);
@@ -275,8 +275,8 @@ BEGIN
     RAISE EXCEPTION 'old circle grant survived resharing';
   END IF;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
-  DELETE FROM context.item_members WHERE item_id = doc AND user_id = reader_id;
-  INSERT INTO context.item_members(item_id,user_id,role) VALUES (doc,reader_id,'read');
+  DELETE FROM context.document_members WHERE document_id = doc AND user_id = reader_id;
+  INSERT INTO context.document_members(document_id,user_id,role) VALUES (doc,reader_id,'read');
   PERFORM set_config('myctx.user_id',reader_id::text,true);
   SET LOCAL myctx.scopes = 'vault:read';
   IF vault.request_secret_key(doc,'pin',NULL)->>'status' IS DISTINCT FROM 'pending' THEN
@@ -289,7 +289,7 @@ BEGIN
   SET LOCAL ROLE myctx_vault;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   SET LOCAL myctx.scopes = 'console:full';
-  UPDATE vault.secrets SET data = '{"pin":"rotated"}' WHERE item_id = doc;
+  UPDATE vault.secrets SET data = '{"pin":"rotated"}' WHERE document_id = doc;
   PERFORM set_config('myctx.scopes','vault:read',true);
   IF vault.request_secret_key(doc,'pin',req)->>'status' <> 'denied' OR
      vault.request_secret_key(doc,'pin',NULL)->>'status' <> 'pending' THEN
@@ -322,7 +322,7 @@ BEGIN
   SET LOCAL ROLE myctx_vault;
   PERFORM set_config('myctx.user_id',uid::text,true);
   SET LOCAL myctx.scopes = 'console:full';
-  INSERT INTO context.items(space,title) VALUES ('approval_reader','Test names') RETURNING id INTO doc;
+  INSERT INTO context.documents(space,title) VALUES ('approval_reader','Test names') RETURNING id INTO doc;
   SET LOCAL myctx.scopes = 'vault:read';
   PERFORM set_config('myctx.secret_client',client::text,true);
   PERFORM vault.remember_agent_name('pi');

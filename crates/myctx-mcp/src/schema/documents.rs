@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::sharing::{CircleLinkAccess, CircleSummary, ItemCircleInfo, ItemMemberInfo};
+use super::sharing::{CircleLinkAccess, CircleSummary, DocumentCircleInfo, DocumentMemberInfo};
 
 pub const MAX_TITLE_CHARS: usize = 300;
 pub const MAX_BODY_CHARS: usize = 250_000;
@@ -35,7 +35,7 @@ pub struct OrientInput {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SearchItemsInput {
+pub struct SearchDocumentsInput {
     /// Document text, filename, indexed page text or secret field words. Omit to browse.
     pub query: Option<String>,
     pub space: Option<String>,
@@ -53,7 +53,7 @@ pub struct SearchItemsInput {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetItemInput {
+pub struct GetDocumentInput {
     /// Pass `id`, or `space` + `external_key`.
     pub id: Option<String>,
     pub space: Option<String>,
@@ -79,14 +79,14 @@ pub enum ClearableField {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(inline)]
-pub struct SaveItemCircleLink {
+pub struct SaveDocumentCircleLink {
     pub circle: String,
     pub access: Option<CircleLinkAccess>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SaveItemInput {
+pub struct SaveDocumentInput {
     /// Omit to create/upsert; pass with `expected_version` to update.
     pub id: Option<String>,
     pub expected_version: Option<i32>,
@@ -97,7 +97,7 @@ pub struct SaveItemInput {
     pub body: Option<String>,
     /// Lowercase tags.
     pub tags: Option<Vec<String>>,
-    /// Synonyms, translations and name variants in article and chat languages. No secrets. [] clears.
+    /// Synonyms, translations and name variants in document and chat languages. No secrets. [] clears.
     pub search_aliases: Option<Vec<String>>,
     /// `YYYY-MM-DD` or RFC 3339.
     pub starts_on: Option<String>,
@@ -106,7 +106,7 @@ pub struct SaveItemInput {
     /// Upsert slug in `space`.
     pub external_key: Option<String>,
     /// Create-only circle links.
-    pub circles: Option<Vec<SaveItemCircleLink>>,
+    pub circles: Option<Vec<SaveDocumentCircleLink>>,
     /// Create-only co-owner roles.
     pub co_owners: Option<Vec<String>>,
     /// Fields to set NULL on update.
@@ -117,13 +117,13 @@ pub struct SaveItemInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageItemAction {
+pub enum ManageDocumentAction {
     Archive,
     Restore,
     MoveSpace,
 }
 
-impl ManageItemAction {
+impl ManageDocumentAction {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Archive => "archive",
@@ -135,8 +135,8 @@ impl ManageItemAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageItemInput {
-    pub action: ManageItemAction,
+pub struct ManageDocumentInput {
+    pub action: ManageDocumentAction,
     pub id: Option<String>,
     /// Bulk `archive` (1..=50 UUIDs).
     pub ids: Option<Vec<String>>,
@@ -151,7 +151,7 @@ pub struct ManageItemInput {
 }
 
 #[derive(Debug)]
-pub struct MoveItemSpaceInput {
+pub struct MoveDocumentSpaceInput {
     pub id: String,
     pub expected_version: i32,
     pub target_space: String,
@@ -160,7 +160,7 @@ pub struct MoveItemSpaceInput {
 }
 
 #[derive(Debug)]
-pub struct ArchiveItemInput {
+pub struct ArchiveDocumentInput {
     pub id: Option<String>,
     pub expected_version: Option<i32>,
     pub file_id: Option<String>,
@@ -169,7 +169,7 @@ pub struct ArchiveItemInput {
 }
 
 #[derive(Debug)]
-pub struct RestoreItemInput {
+pub struct RestoreDocumentInput {
     pub id: Option<String>,
     pub expected_version: Option<i32>,
     pub file_id: Option<String>,
@@ -180,13 +180,13 @@ pub struct RestoreItemInput {
 pub struct CatalogEntry {
     pub space: String,
     pub tag: String,
-    pub item_count: i64,
+    pub document_count: i64,
     pub latest_update: Option<DateTime<Utc>>,
     pub next_expiry: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct RecentItemSummary {
+pub struct RecentDocumentSummary {
     pub id: Uuid,
     pub space: String,
     pub title: String,
@@ -200,7 +200,7 @@ pub struct RecentItemSummary {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ExpiringItemSummary {
+pub struct ExpiringDocumentSummary {
     pub id: Uuid,
     pub space: String,
     pub title: String,
@@ -236,8 +236,8 @@ pub struct OrientOutput {
     pub can_write_vault: bool,
     pub catalog: Vec<CatalogEntry>,
     pub catalog_truncated: bool,
-    pub recent_items: Vec<RecentItemSummary>,
-    pub expiring_soon: Vec<ExpiringItemSummary>,
+    pub recent_documents: Vec<RecentDocumentSummary>,
+    pub expiring_soon: Vec<ExpiringDocumentSummary>,
     pub expiring_has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<OrientSourceSummary>>,
@@ -276,15 +276,15 @@ pub struct SearchHit {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SearchItemsOutput {
-    pub items: Vec<SearchHit>,
+pub struct SearchDocumentsOutput {
+    pub documents: Vec<SearchHit>,
     pub returned: usize,
     pub has_more: bool,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ItemLinkEntry {
-    pub item_id: Uuid,
+pub struct DocumentLinkEntry {
+    pub document_id: Uuid,
     pub title: String,
     pub space: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -296,13 +296,13 @@ pub struct ItemLinkEntry {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ItemLinks {
-    pub outgoing: Vec<ItemLinkEntry>,
-    pub incoming: Vec<ItemLinkEntry>,
+pub struct DocumentLinks {
+    pub outgoing: Vec<DocumentLinkEntry>,
+    pub incoming: Vec<DocumentLinkEntry>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct GetItemOutput {
+pub struct GetDocumentOutput {
     pub id: Uuid,
     pub space: String,
     pub my_access: String,
@@ -343,14 +343,14 @@ pub struct GetItemOutput {
     pub has_secret: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_files: Option<serde_json::Value>,
-    pub members: Vec<ItemMemberInfo>,
-    pub circles: Vec<ItemCircleInfo>,
+    pub members: Vec<DocumentMemberInfo>,
+    pub circles: Vec<DocumentCircleInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub links: Option<ItemLinks>,
+    pub links: Option<DocumentLinks>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct SaveItemOutput {
+pub struct SaveDocumentOutput {
     pub id: Uuid,
     pub space: String,
     pub title: String,
@@ -370,7 +370,7 @@ pub struct SaveItemOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct MoveItemSpaceOutput {
+pub struct MoveDocumentSpaceOutput {
     pub id: Uuid,
     pub title: String,
     pub from_space: String,
@@ -384,11 +384,11 @@ pub struct MoveItemSpaceOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ArchiveItemOutput {
+pub struct ArchiveDocumentOutput {
     pub target: &'static str,
     pub id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub item_id: Option<Uuid>,
+    pub document_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -411,11 +411,11 @@ pub struct BulkArchiveOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct RestoreItemOutput {
+pub struct RestoreDocumentOutput {
     pub target: &'static str,
     pub id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub item_id: Option<Uuid>,
+    pub document_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -458,7 +458,7 @@ pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, AppErro
     Ok(result)
 }
 
-/// Validate `get_item.body_offset` (`0..=MAX_BODY_CHARS`) and convert safely to PostgreSQL `INTEGER`.
+/// Validate `get_document.body_offset` (`0..=MAX_BODY_CHARS`) and convert safely to PostgreSQL `INTEGER`.
 pub fn validate_body_offset(body_offset: u32) -> Result<i32, AppError> {
     if body_offset > MAX_BODY_CHARS as u32 {
         return Err(AppError::tool(

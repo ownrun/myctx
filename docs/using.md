@@ -31,7 +31,7 @@ Ask the question again. The answer should now be yes. If two agents edit the sam
 
 ## 2. Share only the decision
 
-[Give someone read access](sharing.md#share-one-note) to **CSV export**. They can ask their own agent about the current decision. Keep private evidence, such as a customer email, in a separate record. A [link between records](sharing.md#links-and-visibility) leaves each record's permissions intact.
+[Give someone read access](sharing.md#share-one-note) to **CSV export**. They can ask their own agent about the current decision. Keep private evidence, such as a customer email, in a separate document. A [link between documents](sharing.md#links-and-visibility) leaves each document's permissions intact.
 
 <a name="2-document-structured-context-and-renewals"></a>
 <a name="document-and-structured-context"></a>
@@ -60,13 +60,13 @@ Choose **History** beside a replacement to download earlier versions you can see
 <a name="5-optional-email-or-paperless-ngx-invoice-to-searchable-pdf-page"></a>
 <a name="import"></a>
 
-**From email or Paperless-ngx**, first [enable connectors](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connectors > Add connector** or ask your agent for a single-use setup link. Keep credentials out of chat. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless. New replies are added to an already imported thread only when everyone who can read that record can also read the destination you chose.
+**From email or Paperless-ngx**, first [enable connectors](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connectors > Add connector** or ask your agent for a single-use setup link. Keep credentials out of chat. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless. New replies are added to an already imported thread only when everyone who can read that document can also read the destination you chose.
 
 <a name="find-a-source"></a>
 
 ## 4. Make a note easier to find
 
-The main search box and the MCP tool `search_items` search documents, filenames, file descriptions and [indexed file text](operations/search.md#index-pdf-text-and-scans). Expand a result to see all matching files and fields. Open a file match to jump to the attachment. The **Files** library also lets you filter by file type.
+The main search box and the MCP tool `search_documents` search documents, filenames, file descriptions and [indexed file text](operations/search.md#index-pdf-text-and-scans). Expand a result to see all matching files and fields. Open a file match to jump to the attachment. The **Files** library also lets you filter by file type.
 
 You can search by title or filename as soon as you save. With results sorted by relevance, `review repo` puts "Review repo" ahead of "How to review a repository", even while indexing is in progress. Searching inside files and finding matches by meaning can take longer. If you just uploaded a file, try its name first.
 
@@ -82,4 +82,4 @@ Everyone with access can search the aliases. Keep sensitive details out of them.
 
 ## 5. Terms
 
-A **record** is a versioned note with optional files, dates, tags and a secret. The web console calls it a document and MCP tools call it an item. Its **space** is your personal space or a shared group called a **circle**. The **vault** controls access to files and secrets. Try [a fictional door code](agent-setup.md#studio-vault) on a test server with secret tools enabled.
+A **document** is a versioned note with optional files, dates, tags and secret fields. The console and MCP use the same document ID. Its **space** is your personal space or a shared group called a **circle**. The **vault** controls access to files and secrets. Try [a fictional door code](agent-setup.md#studio-vault) on a test server with secret tools enabled.

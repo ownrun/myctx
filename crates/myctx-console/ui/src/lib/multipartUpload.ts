@@ -32,7 +32,7 @@ export interface UploadRunTracker {
 
 /**
  * Tracks the active upload run sequence, AbortController, and abort reason
- * (`'pause' | 'cancel'`) across start, pause, cancel, item switch, and
+ * (`'pause' | 'cancel'`) across start, pause, cancel, document switch, and
  * component teardown (`onDestroy`) so unmounting cancels in-flight single-shot
  * uploads and invalidates stale async callbacks without overlapping boolean flags.
  */
@@ -158,7 +158,7 @@ export function isValidMultipartInitResponse(
 
 export function isValidUploadedFileResult(
   value: unknown,
-  expectedItemId?: string,
+  expectedDocumentId?: string,
 ): value is MultipartCompleteResponse {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false;
@@ -167,8 +167,8 @@ export function isValidUploadedFileResult(
   if (
     typeof v.file_id !== 'string' ||
     v.file_id.trim().length === 0 ||
-    typeof v.item_id !== 'string' ||
-    v.item_id.trim().length === 0 ||
+    typeof v.document_id !== 'string' ||
+    v.document_id.trim().length === 0 ||
     typeof v.filename !== 'string' ||
     v.filename.trim().length === 0 ||
     typeof v.mime_type !== 'string' ||
@@ -190,7 +190,7 @@ export function isValidUploadedFileResult(
   ) {
     return false;
   }
-  if (expectedItemId !== undefined && v.item_id !== expectedItemId) {
+  if (expectedDocumentId !== undefined && v.document_id !== expectedDocumentId) {
     return false;
   }
   return true;
@@ -220,10 +220,10 @@ export function canShowAttachmentUploader(
 }
 
 export function buildSingleShotUploadUrl(
-  itemId: string,
+  documentId: string,
   replaceFileId?: string | null,
 ): string {
-  const base = `/api/content/items/${encodeURIComponent(itemId)}/files`;
+  const base = `/api/content/documents/${encodeURIComponent(documentId)}/files`;
   const trimmedReplace = replaceFileId?.trim();
   if (trimmedReplace) {
     return `${base}?replace_file_id=${encodeURIComponent(trimmedReplace)}`;
@@ -272,7 +272,7 @@ export class SingleShotUploadError extends Error {
 
 export interface SingleShotUploadOptions {
   /** null explicitly creates a personal document with this attachment. */
-  itemId: string | null;
+  documentId: string | null;
   file: Blob;
   filename: string;
   csrfToken: string;
@@ -293,12 +293,12 @@ export async function uploadFileSingleShot(
   opts: SingleShotUploadOptions,
 ): Promise<MultipartCompleteResponse> {
   const fetchImpl = opts.fetchFn ?? fetch;
-  if (opts.itemId === null && opts.replaceFileId) {
+  if (opts.documentId === null && opts.replaceFileId) {
     throw new Error('A new document cannot replace an attachment.');
   }
-  const baseUrl = opts.itemId === null
+  const baseUrl = opts.documentId === null
     ? '/api/content/files'
-    : buildSingleShotUploadUrl(opts.itemId, opts.replaceFileId);
+    : buildSingleShotUploadUrl(opts.documentId, opts.replaceFileId);
   const url = opts.isSecret ? baseUrl + (baseUrl.includes('?') ? '&' : '?') + 'is_secret=true' : baseUrl;
   const body = buildSingleShotFormData(opts.file, opts.filename, {
     description: opts.description,
@@ -342,7 +342,7 @@ export async function uploadFileSingleShot(
       ambiguous: res.status === 408 || res.status >= 500,
     });
   }
-  if (res.status !== 201 || !isValidUploadedFileResult(res.data, opts.itemId ?? undefined)) {
+  if (res.status !== 201 || !isValidUploadedFileResult(res.data, opts.documentId ?? undefined)) {
     throw new SingleShotUploadError(
       'Unexpected malformed response from upload endpoint.',
       {
@@ -361,7 +361,7 @@ export interface StoredMultipartSession {
   replaceFileId?: string;
   isSecret?: boolean;
   upload_id: string;
-  item_id: string;
+  document_id: string;
   filename: string;
   size: number;
   lastModified: number;
@@ -408,8 +408,8 @@ function isValidStoredSession(value: unknown): value is StoredMultipartSession {
     (v.isSecret === undefined || typeof v.isSecret === 'boolean') &&
     typeof v.upload_id === 'string' &&
     v.upload_id.length > 0 &&
-    typeof v.item_id === 'string' &&
-    v.item_id.length > 0 &&
+    typeof v.document_id === 'string' &&
+    v.document_id.length > 0 &&
     typeof v.filename === 'string' &&
     v.filename.length > 0 &&
     typeof v.size === 'number' &&
@@ -435,7 +435,19 @@ export function loadStoredMultipartSessions(
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isValidStoredSession);
+    // Upgrade private-preview upload state on reload. The HTTP contract
+    // accepts only document_id, including when resuming an existing upload.
+    let migrated = false;
+    const sessions = parsed.map((entry: unknown) => {
+      if (entry && typeof entry === 'object' && 'item_id' in entry && !('document_id' in entry)) {
+        const { item_id, ...fields } = entry;
+        migrated = true;
+        return { ...fields, document_id: item_id };
+      }
+      return entry;
+    }).filter(isValidStoredSession);
+    if (migrated) writeStoredMultipartSessions(sessions, storage);
+    return sessions;
   } catch {
     return [];
   }
@@ -465,7 +477,7 @@ export function saveStoredMultipartSession(
     (s) =>
       s.upload_id !== session.upload_id &&
       !(
-        s.item_id === session.item_id &&
+        s.document_id === session.document_id &&
         s.replaceFileId === session.replaceFileId &&
         !!s.isSecret === !!session.isSecret &&
         s.filename === session.filename &&
@@ -488,7 +500,7 @@ export function removeStoredMultipartSession(
 }
 
 export function findStoredMultipartSession(
-  itemId: string,
+  documentId: string,
   file: { name: string; size: number; lastModified: number },
   storage: StorageLike | null = defaultStorage(),
   replaceFileId?: string | null,
@@ -499,7 +511,7 @@ export function findStoredMultipartSession(
     const s = sessions[i];
     if (!s) continue;
     if (
-      s.item_id === itemId &&
+      s.document_id === documentId &&
       s.replaceFileId === (replaceFileId ?? undefined) &&
       !!s.isSecret === isSecret &&
       s.filename === file.name &&
@@ -512,11 +524,11 @@ export function findStoredMultipartSession(
   return null;
 }
 
-export function listStoredMultipartSessionsForItem(
-  itemId: string,
+export function listStoredMultipartSessionsForDocument(
+  documentId: string,
   storage: StorageLike | null = defaultStorage(),
 ): StoredMultipartSession[] {
-  return loadStoredMultipartSessions(storage).filter((s) => s.item_id === itemId);
+  return loadStoredMultipartSessions(storage).filter((s) => s.document_id === documentId);
 }
 
 export function shouldUseChunkedMultipart(

@@ -7,7 +7,7 @@ import {
 } from '../lib/attachmentUploadController.ts';
 import {
   SINGLE_SHOT_CANCEL_WARNING,
-  listStoredMultipartSessionsForItem,
+  listStoredMultipartSessionsForDocument,
   type StorageLike,
 } from '../lib/multipartUpload.ts';
 import type { MultipartCompleteResponse, UploadCapabilities } from '../types.ts';
@@ -90,7 +90,7 @@ function mountController(opts: {
 
 describe('AttachmentUploadController lifecycle regressions', () => {
   it('does not flash cancellation or abort when unmounted during a delayed post-success single-shot refresh', async () => {
-    const itemId = '01950a1b-0000-7000-8000-000000000010';
+    const documentId = '01950a1b-0000-7000-8000-000000000010';
     const flashes: FlashEntry[] = [];
     const uploadedResults: MultipartCompleteResponse[] = [];
     const onUploadedEntered = createDeferred<void>();
@@ -99,7 +99,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
 
     const completedPayload: MultipartCompleteResponse = {
       file_id: '01950a1b-0000-7000-8000-000000000099',
-      item_id: itemId,
+      document_id: documentId,
       filename: 'sample.pdf',
       mime_type: 'application/pdf',
       size_bytes: 12,
@@ -116,7 +116,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
     }) as typeof fetch;
 
     const uploader = mountController({
-      context: { itemId, csrfToken: 'csrf-tok-123', uploads: SINGLE_SHOT_CAPS },
+      context: { documentId, csrfToken: 'csrf-tok-123', uploads: SINGLE_SHOT_CAPS },
       fetchFn: mockFetch,
       onFlash: (kind, text) => flashes.push({ kind, text }),
       onUploaded: async (result) => {
@@ -156,7 +156,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
   });
 
   it('aborts and warns when unmounted while a single-shot upload is still in flight', async () => {
-    const itemId = '01950a1b-0000-7000-8000-000000000011';
+    const documentId = '01950a1b-0000-7000-8000-000000000011';
     const flashes: FlashEntry[] = [];
     const uploadedResults: MultipartCompleteResponse[] = [];
     const fetchStarted = createDeferred<void>();
@@ -179,7 +179,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
     }) as typeof fetch;
 
     const uploader = mountController({
-      context: { itemId, csrfToken: 'csrf-tok-123', uploads: SINGLE_SHOT_CAPS },
+      context: { documentId, csrfToken: 'csrf-tok-123', uploads: SINGLE_SHOT_CAPS },
       fetchFn: mockFetch,
       onFlash: (kind, text) => flashes.push({ kind, text }),
       onUploaded: (result) => {
@@ -208,7 +208,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
   });
 
   it('ignores stale multipart part response parsed after unmount', async () => {
-    const itemId = '01950a1b-0000-7000-8000-000000000012';
+    const documentId = '01950a1b-0000-7000-8000-000000000012';
     const flashes: FlashEntry[] = [];
     const uploadedResults: MultipartCompleteResponse[] = [];
     const seenUrls: string[] = [];
@@ -243,7 +243,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
     }) as typeof fetch;
 
     const uploader = mountController({
-      context: { itemId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
+      context: { documentId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
       fetchFn: mockFetch,
       onFlash: (kind, text) => flashes.push({ kind, text }),
       onUploaded: (result) => {
@@ -283,7 +283,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
   });
 
   it('ignores stale multipart complete response parsed after unmount', async () => {
-    const itemId = '01950a1b-0000-7000-8000-000000000013';
+    const documentId = '01950a1b-0000-7000-8000-000000000013';
     const flashes: FlashEntry[] = [];
     const uploadedResults: MultipartCompleteResponse[] = [];
     const completeJsonStarted = createDeferred<void>();
@@ -325,7 +325,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
     }) as typeof fetch;
 
     const uploader = mountController({
-      context: { itemId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
+      context: { documentId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
       fetchFn: mockFetch,
       onFlash: (kind, text) => flashes.push({ kind, text }),
       onUploaded: (result) => {
@@ -347,7 +347,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
 
       completeJsonGate.resolve({
         file_id: '01950a1b-0000-7000-8000-000000000088',
-        item_id: itemId,
+        document_id: documentId,
         filename: 'final.bin',
         mime_type: 'application/octet-stream',
         size_bytes: 8,
@@ -366,7 +366,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
   });
 
   it('does not persist stale multipart session state when unmounted during /init response parsing', async () => {
-    const itemId = '01950a1b-0000-7000-8000-000000000014';
+    const documentId = '01950a1b-0000-7000-8000-000000000014';
     const flashes: FlashEntry[] = [];
     const uploadedResults: MultipartCompleteResponse[] = [];
     const seenUrls: string[] = [];
@@ -392,7 +392,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
     }) as typeof fetch;
 
     const uploader = mountController({
-      context: { itemId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
+      context: { documentId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
       fetchFn: mockFetch,
       storage,
       onFlash: (kind, text) => flashes.push({ kind, text }),
@@ -423,7 +423,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
 
       // Must NOT persist stale session to sessionStorage, refresh savedSessions, or start parts.
       assert.equal(store.size, 0);
-      assert.equal(listStoredMultipartSessionsForItem(itemId, storage).length, 0);
+      assert.equal(listStoredMultipartSessionsForDocument(documentId, storage).length, 0);
       assert.equal(uploader.getState().savedSessions.length, 0);
       assert.equal(seenUrls.length, 1);
       assert.equal(flashes.length, 0);
@@ -435,7 +435,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
   });
 
   it('pausing during /init JSON parse exits cleanly in paused state without null upload_id error (N4)', async () => {
-    const itemId = '01950a1b-0000-7000-8000-000000000015';
+    const documentId = '01950a1b-0000-7000-8000-000000000015';
     const flashes: FlashEntry[] = [];
     const uploadedResults: MultipartCompleteResponse[] = [];
     const seenUrls: string[] = [];
@@ -469,7 +469,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
     }) as typeof fetch;
 
     const uploader = mountController({
-      context: { itemId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
+      context: { documentId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
       fetchFn: mockFetch,
       storage,
       onFlash: (kind, text) => flashes.push({ kind, text }),
@@ -505,7 +505,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
   });
 
   it('fails immediately without retrying on terminal 4xx errors during part upload and complete (N5)', async () => {
-    const itemId = '01950a1b-0000-7000-8000-000000000016';
+    const documentId = '01950a1b-0000-7000-8000-000000000016';
 
     const terminalPartCases: Array<{
       status: number;
@@ -578,7 +578,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
       }) as typeof fetch;
 
       const uploader = mountController({
-        context: { itemId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
+        context: { documentId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
         fetchFn: mockFetch,
         storage,
         onFlash: () => {},
@@ -606,7 +606,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
         );
         assert.equal(st.errorText, tc.message);
         assert.equal(st.activeSession, null);
-        assert.equal(listStoredMultipartSessionsForItem(itemId, storage).length, 0);
+        assert.equal(listStoredMultipartSessionsForDocument(documentId, storage).length, 0);
       } finally {
         uploader.destroy();
       }
@@ -652,7 +652,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
     }) as typeof fetch;
 
     const completeUploader = mountController({
-      context: { itemId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
+      context: { documentId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
       fetchFn: complete422Fetch,
       storage: completeStorage,
       onFlash: () => {},
@@ -675,7 +675,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
       );
       assert.equal(completeUploader.getState().activeSession, null);
       assert.equal(
-        listStoredMultipartSessionsForItem(itemId, completeStorage).length,
+        listStoredMultipartSessionsForDocument(documentId, completeStorage).length,
         0,
       );
     } finally {
@@ -684,7 +684,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
   });
 
   it('retries 409 COMPLETION_IN_PROGRESS on complete, then pauses and keeps the session', async (t) => {
-    const itemId = '01950a1b-0000-7000-8000-000000000017';
+    const documentId = '01950a1b-0000-7000-8000-000000000017';
     const { storage } = createMemoryStorage();
     let completeAttempts = 0;
     // No jitter: with `Retry-After: 0` every backoff is 0 ms.
@@ -728,7 +728,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
     }) as typeof fetch;
 
     const uploader = mountController({
-      context: { itemId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
+      context: { documentId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
       fetchFn: mockFetch,
       storage,
       onFlash: () => {},
@@ -751,7 +751,7 @@ describe('AttachmentUploadController lifecycle regressions', () => {
       assert.equal(st.errorText, 'Upload completion is already in progress.');
       assert.equal(st.activeSession?.upload_id, 'up-complete-busy');
       assert.ok(st.activeFile, 'Resume needs the selected file');
-      assert.equal(listStoredMultipartSessionsForItem(itemId, storage).length, 1);
+      assert.equal(listStoredMultipartSessionsForDocument(documentId, storage).length, 1);
     } finally {
       uploader.destroy();
     }

@@ -13,10 +13,10 @@ use uuid::Uuid;
 use super::files::{download_cap_scopes, upload_cap_scopes};
 use super::*;
 use crate::schema::{
-    AclRole, CreateUploadLinkInput, GetFileInput, GetItemInput, GetSecretInput, ManageCircleAction,
-    ManageCircleInput, ManageItemAccessAction, ManageItemAccessInput, ManageItemAction,
-    ManageItemInput, ManageItemLinksAction, ManageItemLinksInput, OrientInput, SaveItemInput,
-    SearchItemsInput, UploadFileInput,
+    AclRole, CreateUploadLinkInput, GetDocumentInput, GetFileInput, GetSecretInput,
+    ManageCircleAction, ManageCircleInput, ManageDocumentAccessAction, ManageDocumentAccessInput,
+    ManageDocumentAction, ManageDocumentInput, ManageDocumentLinksAction, ManageDocumentLinksInput,
+    OrientInput, SaveDocumentInput, SearchDocumentsInput, UploadFileInput,
 };
 
 fn test_deps(allow_secrets: bool) -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
@@ -112,7 +112,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     let ctx_rw = auth_with_scopes(&[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let vault_read = auth_with_scopes(&[AuthScope::VaultRead])?;
 
-    // 1. orient / search_items / get_item require context:read
+    // 1. orient / search_documents / get_document require context:read
     let err = orient(
         &deps_secrets,
         &vault_read,
@@ -128,10 +128,10 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("orient must reject vault-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let err = search_items(
+    let err = search_documents(
         &deps_secrets,
         &vault_read,
-        SearchItemsInput {
+        SearchDocumentsInput {
             query: None,
             space: None,
             tags: None,
@@ -143,13 +143,13 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("search_items must reject vault-only token")?;
+    .context("search_documents must reject vault-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let err = get_item(
+    let err = get_document(
         &deps_secrets,
         &vault_read,
-        GetItemInput {
+        GetDocumentInput {
             id: Some(Uuid::now_v7().to_string()),
             space: None,
             external_key: None,
@@ -161,14 +161,14 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("get_item must reject vault-only token")?;
+    .context("get_document must reject vault-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    // 2. save_item requires context:read + context:write (+ sharing:write for co_owners)
-    let err = save_item(
+    // 2. save_document requires context:read + context:write (+ sharing:write for co_owners)
+    let err = save_document(
         &deps_secrets,
         &ctx_read,
-        SaveItemInput {
+        SaveDocumentInput {
             id: None,
             expected_version: None,
             space: None,
@@ -187,13 +187,13 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("save_item must reject read-only token")?;
+    .context("save_document must reject read-only token")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
-    let err = save_item(
+    let err = save_document(
         &deps_secrets,
         &ctx_rw,
-        SaveItemInput {
+        SaveDocumentInput {
             id: None,
             expected_version: None,
             space: None,
@@ -212,15 +212,15 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("save_item with co_owners must require sharing:write")?;
+    .context("save_document with co_owners must require sharing:write")?;
     assert_insufficient_scope(err, &["context:read", "context:write", "sharing:write"])?;
 
-    // 3. manage_item & manage_item_links
-    let err = manage_item(
+    // 3. manage_document & manage_document_links
+    let err = manage_document(
         &deps_secrets,
         &ctx_read,
-        ManageItemInput {
-            action: ManageItemAction::Archive,
+        ManageDocumentInput {
+            action: ManageDocumentAction::Archive,
             id: Some(Uuid::now_v7().to_string()),
             expected_version: Some(1),
             file_id: None,
@@ -232,14 +232,14 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("manage_item must reject read-only token")?;
+    .context("manage_document must reject read-only token")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
-    let err = manage_item(
+    let err = manage_document(
         &deps_secrets,
         &ctx_rw,
-        ManageItemInput {
-            action: ManageItemAction::Archive,
+        ManageDocumentInput {
+            action: ManageDocumentAction::Archive,
             id: None,
             expected_version: None,
             file_id: Some(Uuid::now_v7().to_string()),
@@ -251,17 +251,17 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("manage_item file archive must require vault:write")?;
+    .context("manage_document file archive must require vault:write")?;
     assert_insufficient_scope(
         err,
         &["context:read", "context:write", "vault:read", "vault:write"],
     )?;
 
-    let err = manage_item(
+    let err = manage_document(
         &deps_secrets,
         &ctx_rw,
-        ManageItemInput {
-            action: ManageItemAction::MoveSpace,
+        ManageDocumentInput {
+            action: ManageDocumentAction::MoveSpace,
             id: Some(Uuid::now_v7().to_string()),
             expected_version: Some(1),
             file_id: None,
@@ -273,14 +273,14 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("manage_item move_space must require sharing:write")?;
+    .context("manage_document move_space must require sharing:write")?;
     assert_insufficient_scope(err, &["context:read", "context:write", "sharing:write"])?;
 
-    let err = manage_item_links(
+    let err = manage_document_links(
         &deps_secrets,
         &ctx_read,
-        ManageItemLinksInput {
-            action: ManageItemLinksAction::Link,
+        ManageDocumentLinksInput {
+            action: ManageDocumentLinksAction::Link,
             from_id: Uuid::now_v7().to_string(),
             to_id: Uuid::now_v7().to_string(),
             relation: "related_to".to_string(),
@@ -290,10 +290,10 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("manage_item_links must reject read-only token")?;
+    .context("manage_document_links must reject read-only token")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
-    // 4. manage_circle per-action scopes & manage_item_access
+    // 4. manage_circle per-action scopes & manage_document_access
     let err = manage_circle(
         &deps_secrets,
         &vault_read,
@@ -351,11 +351,11 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("manage_circle invite must require sharing:write")?;
     assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
 
-    let err = manage_item_access(
+    let err = manage_document_access(
         &deps_secrets,
         &ctx_rw,
-        ManageItemAccessInput {
-            action: ManageItemAccessAction::AddMember,
+        ManageDocumentAccessInput {
+            action: ManageDocumentAccessAction::AddMember,
             id: Uuid::now_v7().to_string(),
             member: Some("bob".to_string()),
             role: Some(AclRole::Read),
@@ -367,7 +367,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("manage_item_access must require sharing:write")?;
+    .context("manage_document_access must require sharing:write")?;
     assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
 
     // 5. Vault file & secret scopes
@@ -388,7 +388,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &deps_secrets,
         &vault_read,
         CreateUploadLinkInput {
-            item_id: Uuid::now_v7().to_string(),
+            document_id: Uuid::now_v7().to_string(),
             description: None,
             replace_file_id: None,
             reason: None,
@@ -403,7 +403,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &deps_secrets,
         &vault_read,
         UploadFileInput {
-            item_id: Uuid::now_v7().to_string(),
+            document_id: Uuid::now_v7().to_string(),
             filename: "note.txt".to_string(),
             content_text: Some("hi".to_string()),
             content_base64: None,

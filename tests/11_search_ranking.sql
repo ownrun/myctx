@@ -25,7 +25,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
-  INSERT INTO context.items (space, title, body, tags) VALUES
+  INSERT INTO context.documents (space, title, body, tags) VALUES
     ('r_family', 'Clinic visit notes',
      E'Booked through https://portal.northside-clinic.example/visits and confirmed by reception@northside-clinic.example.',
      ARRAY['medical']),
@@ -89,9 +89,9 @@ BEGIN
   PERFORM * FROM context.search(repeat('x', 5000), p_space => 'r_family');
   PERFORM * FROM context.search(repeat('word ', 400), p_space => 'r_family', p_limit => -5);
 
-  -- 8. The vocabulary follows item edits.
-  SELECT i.id INTO v_id FROM context.items i WHERE i.title = 'Garden shopping';
-  UPDATE context.items SET body = body || ' Also buy a wheelbarrow.' WHERE id = v_id;
+  -- 8. The vocabulary follows document edits.
+  SELECT i.id INTO v_id FROM context.documents i WHERE i.title = 'Garden shopping';
+  UPDATE context.documents SET body = body || ' Also buy a wheelbarrow.' WHERE id = v_id;
   SELECT s.title INTO v_title FROM context.search('wheelbarow', p_space => 'r_family') s LIMIT 1;
   IF v_title IS DISTINCT FROM 'Garden shopping' THEN
     RAISE EXCEPTION 'FAIL: typo for a word added by UPDATE got %', v_title;
@@ -129,16 +129,16 @@ BEGIN
   SELECT count(*) INTO v_cnt
   FROM unnest(ARRAY[
     'context.search_norm(text)', 'context.search_vector(text, text[], text)',
-    'context.my_search_expansions(text)', 'context.trg_items_search_vocab()',
+    'context.my_search_expansions(text)', 'context.trg_documents_search_vocab()',
     'context.search_set_languages(regconfig[])'
   ]) AS f(sig)
   CROSS JOIN unnest(ARRAY['public', 'myctx_mcp']) AS r(rolname)
   WHERE pg_catalog.has_function_privilege(r.rolname, f.sig, 'EXECUTE');
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: % new function grant(s) to PUBLIC or myctx_mcp', v_cnt; END IF;
 
-  -- 10. Words of items a user cannot read never reach that user's expansions or results.
+  -- 10. Words of documents a user cannot read never reach that user's expansions or results.
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-  INSERT INTO context.items (space, title, body)
+  INSERT INTO context.documents (space, title, body)
   VALUES ('r_bob', 'Bob private note', 'Codename zyxwvutsrq for the surprise party.');
 
   SELECT count(*) INTO v_cnt FROM context.my_search_expansions('zyxwvutsr');
@@ -154,17 +154,17 @@ BEGIN
 
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT count(*) INTO v_cnt FROM context.my_search_expansions('zyxwvutsr');
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: expansion leaked % word(s) of an unreadable item', v_cnt; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: expansion leaked % word(s) of an unreadable document', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.search('zyxwvutsr');
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: search leaked an unreadable item through a typo'; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: search leaked an unreadable document through a typo'; END IF;
   SELECT count(*) INTO v_cnt FROM context.search('zyxwvutsrq');
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: search leaked an unreadable item'; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: search leaked an unreadable document'; END IF;
 
   -- A hidden near-match must not take a fuzzy slot from, or change the known/unknown decision
   -- for, a word the caller can read.
   SELECT s.title INTO v_title FROM context.search('wheelbarow', p_space => 'r_family') s LIMIT 1;
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-  INSERT INTO context.items (space, title, body)
+  INSERT INTO context.documents (space, title, body)
   VALUES ('r_bob', 'Bob second note', 'wheelbarow wheelbarows wheelbarowa wheelbarowb wheelbarowc wheelbarowd wheelbarowe wheelbarowf wheelbarowg');
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   IF v_title IS DISTINCT FROM (SELECT s.title FROM context.search('wheelbarow', p_space => 'r_family') s LIMIT 1) THEN
@@ -208,7 +208,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   SET LOCAL ROLE myctx_user;
-  INSERT INTO context.items (space, title, body)
+  INSERT INTO context.documents (space, title, body)
   VALUES ('r_family', 'Hausrat', 'Unterlagen zu den Versicherungen der Wohnung.');
 
   -- With the first language only, an inflected word of that language is an exact match ...
@@ -221,7 +221,7 @@ BEGIN
 
   SELECT count(*), string_agg(i.version || ':' || i.updated_at, ',' ORDER BY i.id)
     INTO v_audit_before, v_stamp_before
-  FROM context.items i;
+  FROM context.documents i;
   SELECT count(*) INTO v_audit_before FROM context.audit_log;
 
   -- Adding a second configuration makes its inflections exact matches, with no code change.
@@ -243,7 +243,7 @@ BEGIN
   RESET ROLE;
 
   IF v_audit_before <> (SELECT count(*) FROM context.audit_log)
-     OR v_stamp_before <> (SELECT string_agg(i.version || ':' || i.updated_at, ',' ORDER BY i.id) FROM context.items i) THEN
+     OR v_stamp_before <> (SELECT string_agg(i.version || ':' || i.updated_at, ',' ORDER BY i.id) FROM context.documents i) THEN
     RAISE EXCEPTION 'FAIL: changing search languages touched versions, timestamps or the audit log';
   END IF;
 

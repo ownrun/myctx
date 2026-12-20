@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::circles_and_links::{
-    run_flow_10_circles_and_acls, run_flow_11_mcp_uploads, run_flow_12_item_links,
+    run_flow_10_circles_and_acls, run_flow_11_mcp_uploads, run_flow_12_document_links,
 };
 use super::console_circles_api::run_flow_15_circles_and_access_ui;
 use super::email_and_archive::{run_flow_13_on_demand_email, run_flow_14_archive_restore};
@@ -24,9 +24,11 @@ use super::sources_and_preview::run_flow_9_sources_ui_and_sync;
 pub async fn run_all_flows(env: &E2eEnv) -> Result<()> {
     run_flow_1_health_and_readyz(env).await?;
     let (mut alice_jwt, bob_jwt, kid_jwt) = run_flow_2_external_as_prm(env).await?;
-    let item_id = run_flow_3_mcp_tools_and_rls(env, &alice_jwt, &bob_jwt, &kid_jwt).await?;
-    let (priv_item_id, priv_item_uuid) = run_flow_4_blobs_and_gc(env, &alice_jwt, &bob_jwt).await?;
-    run_flow_5_inline_files_and_archive(env, &alice_jwt, &priv_item_id, priv_item_uuid).await?;
+    let document_id = run_flow_3_mcp_tools_and_rls(env, &alice_jwt, &bob_jwt, &kid_jwt).await?;
+    let (priv_document_id, priv_document_uuid) =
+        run_flow_4_blobs_and_gc(env, &alice_jwt, &bob_jwt).await?;
+    run_flow_5_inline_files_and_archive(env, &alice_jwt, &priv_document_id, priv_document_uuid)
+        .await?;
 
     // Flow 9 logs out & triggers revoke-all, returning a freshly minted Alice JWT.
     alice_jwt = Box::pin(run_flow_9_sources_ui_and_sync(env, alice_jwt, &bob_jwt)).await?;
@@ -36,7 +38,7 @@ pub async fn run_all_flows(env: &E2eEnv) -> Result<()> {
         &alice_jwt,
         &bob_jwt,
         &kid_jwt,
-        &priv_item_id,
+        &priv_document_id,
     ))
     .await?;
     Box::pin(run_flow_11_mcp_uploads(
@@ -44,12 +46,12 @@ pub async fn run_all_flows(env: &E2eEnv) -> Result<()> {
         &alice_jwt,
         &bob_jwt,
         &kid_jwt,
-        &item_id,
-        &priv_item_id,
+        &document_id,
+        &priv_document_id,
     ))
     .await?;
     let (dossier_id, exhibit_id) =
-        Box::pin(run_flow_12_item_links(env, &alice_jwt, &bob_jwt)).await?;
+        Box::pin(run_flow_12_document_links(env, &alice_jwt, &bob_jwt)).await?;
     Box::pin(run_flow_13_on_demand_email(
         env,
         &alice_jwt,
@@ -261,13 +263,13 @@ async fn run_flow_3_mcp_tools_and_rls(
         "get_secret",
         "upload_file",
         "search_files",
-        "manage_item",
+        "manage_document",
         "manage_circle",
-        "manage_item_access",
-        "manage_item_links",
+        "manage_document_access",
+        "manage_document_links",
         "search_sources",
-        "get_source_item",
-        "import_source_item",
+        "get_source_document",
+        "import_source_document",
         "manage_source",
     ] {
         assert!(
@@ -288,11 +290,11 @@ async fn run_flow_3_mcp_tools_and_rls(
     assert!(orient_out["sources"].is_array());
     assert!(orient_out.get("search_languages").is_none());
 
-    // 3.2 save_item: create, idempotent upsert, update, VERSION_CONFLICT
+    // 3.2 save_document: create, idempotent upsert, update, VERSION_CONFLICT
     let created = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "space": env.alice_space,
                 "title": "Alice US Passport <Secret & \"Meta\">",
@@ -307,13 +309,13 @@ async fn run_flow_3_mcp_tools_and_rls(
         .await?;
     assert_eq!(created["outcome"], "created");
     assert_eq!(created["version"], 1);
-    let item_id = json_str(&created, "id")?.to_string();
-    let item_uuid = Uuid::parse_str(&item_id)?;
+    let document_id = json_str(&created, "id")?.to_string();
+    let document_uuid = Uuid::parse_str(&document_id)?;
 
     let noop = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "space": env.alice_space,
                 "title": "Alice US Passport <Secret & \"Meta\">",
@@ -332,17 +334,19 @@ async fn run_flow_3_mcp_tools_and_rls(
     // An identical upsert that omits the optional field keeps existing aliases.
     let query = json!({"query": "удостоверение"});
     let found = env
-        .tool_ok(alice_jwt, "search_items", query.clone())
+        .tool_ok(alice_jwt, "search_documents", query.clone())
         .await?;
-    assert_eq!(found["items"][0]["id"], item_id);
-    assert_eq!(found["items"][0]["tags"], json!(["alice", "passport"]));
-    let hidden = env.tool_ok(bob_jwt, "search_items", query.clone()).await?;
+    assert_eq!(found["documents"][0]["id"], document_id);
+    assert_eq!(found["documents"][0]["tags"], json!(["alice", "passport"]));
+    let hidden = env
+        .tool_ok(bob_jwt, "search_documents", query.clone())
+        .await?;
     assert_eq!(hidden["returned"], 0);
 
     let upserted = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "space": env.alice_space,
                 "title": "Alice US Passport <Secret & \"Meta\">",
@@ -359,7 +363,7 @@ async fn run_flow_3_mcp_tools_and_rls(
 
     // A changed body invalidates the old terms. A later alias refresh is version-neutral.
     let stale = env
-        .tool_ok(alice_jwt, "search_items", query.clone())
+        .tool_ok(alice_jwt, "search_documents", query.clone())
         .await?;
     assert_eq!(stale["returned"], 0);
     for (terms, changed) in [
@@ -367,24 +371,24 @@ async fn run_flow_3_mcp_tools_and_rls(
         (json!(["удостоверение"]), false),
         (json!([]), true),
     ] {
-        let refreshed = env.tool_ok(alice_jwt, "save_item", json!({
-            "id": item_id, "expected_version": 2, "search_aliases": terms, "reason": "refresh search terms"
+        let refreshed = env.tool_ok(alice_jwt, "save_document", json!({
+            "id": document_id, "expected_version": 2, "search_aliases": terms, "reason": "refresh search terms"
         })).await?;
         assert_eq!(refreshed["version"], 2);
         assert_eq!(refreshed["changed"], changed);
         assert_eq!(refreshed["updated_at"], upserted["updated_at"]);
     }
     let cleared = env
-        .tool_ok(alice_jwt, "search_items", query.clone())
+        .tool_ok(alice_jwt, "search_documents", query.clone())
         .await?;
     assert_eq!(cleared["returned"], 0);
 
     let conflict = env
         .tool_err(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
-                "id": item_id,
+                "id": document_id,
                 "expected_version": 1,
                 "body": "stale write",
                 "reason": "should conflict"
@@ -397,9 +401,9 @@ async fn run_flow_3_mcp_tools_and_rls(
     let updated = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
-                "id": item_id,
+                "id": document_id,
                 "expected_version": 2,
                 "body": "US biometric passport (загранпаспорт). Last 4: 4821. Issued in New York.",
                 "search_aliases": ["удостоверение"],
@@ -410,53 +414,53 @@ async fn run_flow_3_mcp_tools_and_rls(
     assert_eq!(updated["outcome"], "updated");
     assert_eq!(updated["version"], 3);
 
-    let refreshed = env.tool_ok(alice_jwt, "search_items", query).await?;
-    assert_eq!(refreshed["items"][0]["id"], item_id);
+    let refreshed = env.tool_ok(alice_jwt, "search_documents", query).await?;
+    assert_eq!(refreshed["documents"][0]["id"], document_id);
 
-    // 3.3 search_items (Russian FTS + expiring_within_days)
+    // 3.3 search_documents (Russian FTS + expiring_within_days)
     let search_ru = env
         .tool_ok(
             alice_jwt,
-            "search_items",
+            "search_documents",
             json!({ "query": "загранпаспорт 4821" }),
         )
         .await?;
-    assert_eq!(search_ru["items"][0]["id"], item_id);
+    assert_eq!(search_ru["documents"][0]["id"], document_id);
 
     let search_exp = env
         .tool_ok(
             alice_jwt,
-            "search_items",
+            "search_documents",
             json!({ "expiring_within_days": 3650 }),
         )
         .await?;
-    assert_eq!(search_exp["items"][0]["id"], item_id);
-    assert_eq!(search_exp["items"][0]["match_type"], "expiring");
+    assert_eq!(search_exp["documents"][0]["id"], document_id);
+    assert_eq!(search_exp["documents"][0]["match_type"], "expiring");
 
-    // 3.3b Historical get_item(version: 1)
-    let hist_item = env
+    // 3.3b Historical get_document(version: 1)
+    let hist_document = env
         .tool_ok(
             alice_jwt,
-            "get_item",
-            json!({ "id": item_id, "version": 1 }),
+            "get_document",
+            json!({ "id": document_id, "version": 1 }),
         )
         .await?;
-    assert_eq!(hist_item["version"], 1);
-    assert_eq!(hist_item["latest_version"], 3);
-    assert_eq!(hist_item["is_historical"], true);
+    assert_eq!(hist_document["version"], 1);
+    assert_eq!(hist_document["latest_version"], 3);
+    assert_eq!(hist_document["is_historical"], true);
     assert_eq!(
-        hist_item["body"],
+        hist_document["body"],
         "US biometric passport (загранпаспорт). Last 4: 4821."
     );
-    assert_eq!(hist_item["change_reason"], "initial create");
+    assert_eq!(hist_document["change_reason"], "initial create");
 
     // 3.4 Console writes and audited single-key reads through the live MCP and HTTP routers.
     let alice = env.alice_web().await?;
     let bob = env.bob_web().await?;
     let key = "passport_number";
-    let args = json!({"id":item_id,"key":key,"reason":"mcp form fill"});
+    let args = json!({"id":document_id,"key":key,"reason":"mcp form fill"});
     alice
-        .put_secret(&item_id, 0, json!({"passport_number":"first"}))
+        .put_secret(&document_id, 0, json!({"passport_number":"first"}))
         .await?;
     // Initialize and first read are allowed to land on different replicas.
     let pending = env.retry_on_replica(alice_jwt, args.clone()).await?;
@@ -515,7 +519,7 @@ async fn run_flow_3_mcp_tools_and_rls(
     bob.post_status(&path, decision, StatusCode::BAD_REQUEST)
         .await?;
     alice.decide_secret(&pending, "once").await?;
-    let retry = json!({"id":item_id,"key":key,"request_id":pending["request_id"]});
+    let retry = json!({"id":document_id,"key":key,"request_id":pending["request_id"]});
     let refreshed = env.alice_jwt()?;
     let fresh = env.rauthy.sign_client_token(
         &env.url("/mcp"),
@@ -536,12 +540,12 @@ async fn run_flow_3_mcp_tools_and_rls(
     assert_eq!(pair.iter().filter(|v| v["status"] == "denied").count(), 1);
 
     alice
-        .put_secret(&item_id, 1, json!({"passport_number":"second"}))
+        .put_secret(&document_id, 1, json!({"passport_number":"second"}))
         .await?;
     let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     alice.decide_secret(&pending, "always").await?;
     alice
-        .put_secret(&item_id, 2, json!({"passport_number":"second"}))
+        .put_secret(&document_id, 2, json!({"passport_number":"second"}))
         .await?;
     assert_eq!(
         env.tool_ok(&fresh, "get_secret", args.clone()).await?["status"],
@@ -553,7 +557,7 @@ async fn run_flow_3_mcp_tools_and_rls(
     );
     alice
         .put_secret(
-            &item_id,
+            &document_id,
             2,
             json!({"passport_number":"RAW-SECRET-999994821","mrz_line1":"P<USAALICE<<<"}),
         )
@@ -571,7 +575,7 @@ async fn run_flow_3_mcp_tools_and_rls(
         .tool_ok(
             alice_jwt,
             "get_secret",
-            json!({"id":item_id,"key":"mrz_line1"}),
+            json!({"id":document_id,"key":"mrz_line1"}),
         )
         .await?;
     alice.decide_secret(&sibling, "deny").await?;
@@ -580,7 +584,7 @@ async fn run_flow_3_mcp_tools_and_rls(
             alice_jwt,
             "get_secret",
             json!({
-                "id": item_id, "key":"mrz_line1", "request_id":sibling["request_id"]
+                "id": document_id, "key":"mrz_line1", "request_id":sibling["request_id"]
             }),
         )
         .await?;
@@ -609,7 +613,7 @@ async fn run_flow_3_mcp_tools_and_rls(
         )
         .await?;
     alice.decide_secret(&public, "once").await?;
-    let retry = json!({"id":item_id,"key":key,"request_id":public["request_id"]});
+    let retry = json!({"id":document_id,"key":key,"request_id":public["request_id"]});
     assert_eq!(
         env.tool_ok(&unknown_token()?, "get_secret", retry.clone())
             .await?["status"],
@@ -620,7 +624,7 @@ async fn run_flow_3_mcp_tools_and_rls(
         "RAW-SECRET-999994821"
     );
     // Two OAuth clients. Revoking the first leaves the second untouched.
-    let second_key = json!({"id":item_id, "key":"mrz_line1"});
+    let second_key = json!({"id":document_id, "key":"mrz_line1"});
     let once = env.tool_ok(&refreshed, "get_secret", second_key).await?;
     alice.decide_secret(&once, "once").await?;
     let other = env.tool_ok(&fresh, "get_secret", args.clone()).await?;
@@ -629,7 +633,7 @@ async fn run_flow_3_mcp_tools_and_rls(
         .tool_ok(
             alice_jwt,
             "get_secret",
-            json!({"id":item_id,"key":"missing"}),
+            json!({"id":document_id,"key":"missing"}),
         )
         .await?;
     let handle = |request: &Value| -> Result<String> {
@@ -694,14 +698,17 @@ async fn run_flow_3_mcp_tools_and_rls(
             )
             .await?;
     }
-    let by_item = format!("/api/secret-approvals?item_id={item_id}");
-    let badges = alice.get_json(&by_item).await?;
+    let by_document = format!("/api/secret-approvals?document_id={document_id}");
+    let badges = alice.get_json(&by_document).await?;
     assert_eq!(badges.as_array().context("granted fields")?.len(), 3);
     assert!(!badges.to_string().contains("RAW-SECRET"));
-    assert_eq!(bob.get_json(&by_item).await?, json!([]));
+    assert_eq!(bob.get_json(&by_document).await?, json!([]));
     assert_eq!(
         alice
-            .get_json(&format!("/api/secret-approvals?item_id={}", Uuid::now_v7()))
+            .get_json(&format!(
+                "/api/secret-approvals?document_id={}",
+                Uuid::now_v7()
+            ))
             .await?,
         json!([])
     );
@@ -727,7 +734,7 @@ async fn run_flow_3_mcp_tools_and_rls(
     let again = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     alice.decide_secret(&again, "once").await?;
     let again_id = handle(&again)?;
-    let named = alice.get_json(&by_item).await?;
+    let named = alice.get_json(&by_document).await?;
     assert!(
         named
             .as_array()
@@ -738,7 +745,7 @@ async fn run_flow_3_mcp_tools_and_rls(
     alice
         .put_status(&label_path, json!({"name":"e2e-test"}), StatusCode::OK)
         .await?;
-    let reset = alice.get_json(&by_item).await?;
+    let reset = alice.get_json(&by_document).await?;
     assert!(
         reset
             .as_array()
@@ -754,7 +761,7 @@ async fn run_flow_3_mcp_tools_and_rls(
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(alice.get_json(&by_item).await?, json!([]));
+    assert_eq!(alice.get_json(&by_document).await?, json!([]));
     alice.decide_secret(&waiting, "deny").await?;
     let last = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     assert_eq!(last["status"], "pending");
@@ -767,7 +774,7 @@ async fn run_flow_3_mcp_tools_and_rls(
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(alice.get_json(&by_item).await?, json!([]));
+    assert_eq!(alice.get_json(&by_document).await?, json!([]));
 
     let agent = &grant(&id)?["agent_id"];
     let aid = agent.as_str().context("observed agent")?;
@@ -781,7 +788,7 @@ async fn run_flow_3_mcp_tools_and_rls(
             .any(|r| r["id"] == *agent)
     );
     assert!(!bob.get_json("/api/agents").await?.to_string().contains(aid));
-    let restrict = json!({"revision":0,"selected":true,"files":false,"items":[],"circles":[]});
+    let restrict = json!({"revision":0,"selected":true,"files":false,"documents":[],"circles":[]});
     bob.put_status(&access_path, restrict.clone(), StatusCode::CONFLICT)
         .await?;
     alice
@@ -793,17 +800,17 @@ async fn run_flow_3_mcp_tools_and_rls(
     alice
         .post_status(&forget_path, json!({}), StatusCode::CONFLICT)
         .await?;
-    assert_eq!(alice.get_json(&access_path).await?["records"], json!([]));
+    assert_eq!(alice.get_json(&access_path).await?["documents"], json!([]));
     let fields = json!({"query":"mrz"});
     assert_eq!(
-        env.tool_ok(alice_jwt, "search_items", fields.clone())
-            .await?["items"],
+        env.tool_ok(alice_jwt, "search_documents", fields.clone())
+            .await?["documents"],
         json!([])
     );
     let search = json!({"query":"passport"});
     assert_eq!(
-        env.tool_ok(alice_jwt, "search_items", search.clone())
-            .await?["items"],
+        env.tool_ok(alice_jwt, "search_documents", search.clone())
+            .await?["documents"],
         json!([])
     );
     assert_eq!(
@@ -813,17 +820,17 @@ async fn run_flow_3_mcp_tools_and_rls(
     alice
         .put_status(
             &access_path,
-            json!({"revision":1,"selected":true,"files":false,"items":[item_id],"circles":[]}),
+            json!({"revision":1,"selected":true,"files":false,"documents":[document_id],"circles":[]}),
             StatusCode::OK,
         )
         .await?;
     assert_eq!(
-        alice.get_json(&access_path).await?["records"][0]["id"],
-        item_id
+        alice.get_json(&access_path).await?["documents"][0]["id"],
+        document_id
     );
     assert_eq!(
-        env.tool_ok(alice_jwt, "search_items", search).await?["items"][0]["id"],
-        item_id
+        env.tool_ok(alice_jwt, "search_documents", search).await?["documents"][0]["id"],
+        document_id
     );
     let effective = env.tool_ok(alice_jwt, "orient", json!({})).await?["effective_scopes"].clone();
     assert!(
@@ -831,9 +838,9 @@ async fn run_flow_3_mcp_tools_and_rls(
         "{effective}"
     );
     assert!(!effective.to_string().contains("vault:"));
-    let result = env.tool_ok(alice_jwt, "search_items", fields).await?;
+    let result = env.tool_ok(alice_jwt, "search_documents", fields).await?;
     assert_eq!(
-        result["items"][0]["matches"],
+        result["documents"][0]["matches"],
         json!([{"kind":"secret_field","key":"mrz_line1"}])
     );
     assert!(!result.to_string().contains("P<USAALICE"));
@@ -842,7 +849,7 @@ async fn run_flow_3_mcp_tools_and_rls(
     assert_eq!(ask["status"], "pending");
     assert!(ask.get("value").is_none());
     alice.decide_secret(&ask, "once").await?;
-    let retry = json!({"id": item_id,"key":key,"request_id":ask["request_id"]});
+    let retry = json!({"id": document_id,"key":key,"request_id":ask["request_id"]});
     assert_eq!(
         env.tool_ok(alice_jwt, "get_secret", retry.clone()).await?["value"],
         "RAW-SECRET-999994821"
@@ -855,10 +862,10 @@ async fn run_flow_3_mcp_tools_and_rls(
         .await?;
     env.tool_err(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "move_space",
-            "id": item_id,
+            "id": document_id,
             "expected_version": 3,
             "target_space": "family",
             "confirm_share_secret": true,
@@ -870,7 +877,7 @@ async fn run_flow_3_mcp_tools_and_rls(
     alice
         .put_status(
             &access_path,
-            json!({"revision":2,"selected":false,"files":true,"items":[],"circles":[]}),
+            json!({"revision":2,"selected":false,"files":true,"documents":[],"circles":[]}),
             StatusCode::OK,
         )
         .await?;
@@ -915,12 +922,12 @@ async fn run_flow_3_mcp_tools_and_rls(
             Vec<String>,
         );
         let audit_rows: Vec<SecretAuditRow> = sqlx::query_as(
-            "SELECT action, item_version, actor_app, change_reason, old_data, new_data, changed_fields
+            "SELECT action, document_version, actor_app, change_reason, old_data, new_data, changed_fields
              FROM context.audit_log
-             WHERE table_name = 'vault.secrets' AND item_id = $1
+             WHERE table_name = 'vault.secrets' AND document_id = $1
              ORDER BY id",
         )
-        .bind(item_uuid)
+        .bind(document_uuid)
         .fetch_all(&env.ephemeral_admin_pool)
         .await?;
         assert_eq!(
@@ -951,28 +958,33 @@ async fn run_flow_3_mcp_tools_and_rls(
         assert_eq!(form_read.6, vec!["passport_number".to_string()]);
     }
 
-    // get_item exposes has_secret: true and never leaks raw secret values
-    let got_item = env
-        .tool_ok(alice_jwt, "get_item", json!({ "id": item_id }))
+    // get_document exposes has_secret: true and never leaks raw secret values
+    let got_document = env
+        .tool_ok(alice_jwt, "get_document", json!({ "id": document_id }))
         .await?;
-    assert_eq!(got_item["has_secret"], true);
-    assert!(!got_item.to_string().contains("RAW-SECRET-999994821"));
+    assert_eq!(got_document["has_secret"], true);
+    assert!(!got_document.to_string().contains("RAW-SECRET-999994821"));
 
-    // Cross-user RLS: bob gets NOT_FOUND on alice's private item & secret
-    env.tool_err(bob_jwt, "get_item", json!({ "id": item_id }), "NOT_FOUND")
-        .await?;
+    // Cross-user RLS: bob gets NOT_FOUND on alice's private document & secret
+    env.tool_err(
+        bob_jwt,
+        "get_document",
+        json!({ "id": document_id }),
+        "NOT_FOUND",
+    )
+    .await?;
     assert_eq!(
         env.tool_ok(bob_jwt, "get_secret", args.clone()).await?["status"],
         "denied"
     );
 
-    // 3.5 manage_item(move_space) pre-commit secret gate
+    // 3.5 manage_document(move_space) pre-commit secret gate
     env.tool_err(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "move_space",
-            "id": item_id,
+            "id": document_id,
             "expected_version": 3,
             "target_space": "family",
             "reason": "share passport with family"
@@ -983,11 +995,11 @@ async fn run_flow_3_mcp_tools_and_rls(
 
     env.tool_err(
         alice_jwt,
-        "manage_item",
+        "manage_document",
         json!({
             "action": "move_space",
-            "id": item_id,
-            "ids": [item_id],
+            "id": document_id,
+            "ids": [document_id],
             "expected_version": 3,
             "target_space": "family",
             "reason": "stray ids rejected"
@@ -997,7 +1009,7 @@ async fn run_flow_3_mcp_tools_and_rls(
     .await?;
 
     let still_priv = env
-        .tool_ok(alice_jwt, "get_item", json!({ "id": item_id }))
+        .tool_ok(alice_jwt, "get_document", json!({ "id": document_id }))
         .await?;
     assert_eq!(still_priv["space"], env.alice_space);
     assert_eq!(still_priv["version"], 3);
@@ -1005,10 +1017,10 @@ async fn run_flow_3_mcp_tools_and_rls(
     let moved = env
         .tool_ok(
             alice_jwt,
-            "manage_item",
+            "manage_document",
             json!({
                 "action": "move_space",
-                "id": item_id,
+                "id": document_id,
                 "expected_version": 3,
                 "target_space": "family",
                 "confirm_share_secret": true,
@@ -1023,12 +1035,12 @@ async fn run_flow_3_mcp_tools_and_rls(
 
     // Bob & kid_novault access checks after moving to family
     let bob_fam = env
-        .tool_ok(bob_jwt, "get_item", json!({ "id": item_id }))
+        .tool_ok(bob_jwt, "get_document", json!({ "id": document_id }))
         .await?;
     assert_eq!(bob_fam["space"], "family");
 
     let kid_fam = env
-        .tool_ok(kid_jwt, "get_item", json!({ "id": item_id }))
+        .tool_ok(kid_jwt, "get_document", json!({ "id": document_id }))
         .await?;
     assert_eq!(kid_fam["has_secret"], true);
     assert_eq!(json_arr(&kid_fam, "files")?.len(), 0);
@@ -1036,7 +1048,7 @@ async fn run_flow_3_mcp_tools_and_rls(
     env.tool_err(
         kid_jwt,
         "create_upload_link",
-        json!({ "item_id": item_id }),
+        json!({ "document_id": document_id }),
         "INSUFFICIENT_SCOPE",
     )
     .await?;
@@ -1047,31 +1059,35 @@ async fn run_flow_3_mcp_tools_and_rls(
         .await?
         .decide_secret(&requested, "deny")
         .await?;
-    let retry = json!({"id":item_id,"key":key,"request_id":requested["request_id"]});
+    let retry = json!({"id":document_id,"key":key,"request_id":requested["request_id"]});
     let denied = env.tool_ok(kid_jwt, "get_secret", retry).await?;
     assert_eq!(denied["status"], "denied");
     assert!(denied.get("value").is_none());
     let pending = env.tool_ok(bob_jwt, "get_secret", args.clone()).await?;
     bob.decide_secret(&pending, "once").await?;
-    let retry = json!({"id":item_id,"key":key,"request_id":pending["request_id"]});
+    let retry = json!({"id":document_id,"key":key,"request_id":pending["request_id"]});
     assert_eq!(
         env.tool_ok(bob_jwt, "get_secret", retry).await?["value"],
         "RAW-SECRET-999994821"
     );
     let versions = bob
-        .get_json(&format!("/api/content/items/{item_id}/secret/versions"))
+        .get_json(&format!(
+            "/api/content/documents/{document_id}/secret/versions"
+        ))
         .await?;
     assert_eq!(versions["versions"], json!([]));
     let sec_v4 = alice
-        .put_secret(&item_id, 3, json!({"issue_country":"USA"}))
+        .put_secret(&document_id, 3, json!({"issue_country":"USA"}))
         .await?;
     assert_eq!(sec_v4["version"], 4);
     let versions = bob
-        .get_json(&format!("/api/content/items/{item_id}/secret/versions"))
+        .get_json(&format!(
+            "/api/content/documents/{document_id}/secret/versions"
+        ))
         .await?;
     assert_eq!(versions["versions"][0]["version"], 4);
 
-    Ok(item_id)
+    Ok(document_id)
 }
 
 // Flow 4: Server-Owned blob_dir Upload, Unfurler-Safe Download & gc-blobs
@@ -1080,28 +1096,28 @@ async fn run_flow_4_blobs_and_gc(
     alice_jwt: &str,
     bob_jwt: &str,
 ) -> Result<(String, Uuid)> {
-    let priv_item = env
+    let priv_document = env
         .tool_ok(
             alice_jwt,
-            "save_item",
+            "save_document",
             json!({
                 "space": env.alice_space,
                 "title": "Private Scan <Alice & \"Bob\">",
                 "body": "Private scan container",
                 "tags": ["private"],
-                "reason": "upload test item"
+                "reason": "upload test document"
             }),
         )
         .await?;
-    let priv_item_id = json_str(&priv_item, "id")?.to_string();
-    let priv_item_uuid = Uuid::parse_str(&priv_item_id)?;
+    let priv_document_id = json_str(&priv_document, "id")?.to_string();
+    let priv_document_uuid = Uuid::parse_str(&priv_document_id)?;
 
     let upload_link = env
         .tool_ok(
             alice_jwt,
             "create_upload_link",
             json!({
-                "item_id": priv_item_id,
+                "document_id": priv_document_id,
                 "description": "Bio page scan",
                 "reason": "attach passport scan"
             }),
@@ -1121,7 +1137,7 @@ async fn run_flow_4_blobs_and_gc(
     assert!(u_html.contains("Attach File"));
     assert!(
         !u_html.contains("Private Scan"),
-        "GET /u/<tok> must not leak private item titles to unauthenticated unfurlers"
+        "GET /u/<tok> must not leak private document titles to unauthenticated unfurlers"
     );
 
     // POST /u/<tok> with disallowed HTML -> 415 AND token NOT burned!
@@ -1169,7 +1185,7 @@ async fn run_flow_4_blobs_and_gc(
     );
 
     let priv_got = env
-        .tool_ok(alice_jwt, "get_item", json!({ "id": priv_item_id }))
+        .tool_ok(alice_jwt, "get_document", json!({ "id": priv_document_id }))
         .await?;
     let files_arr = json_arr(&priv_got, "files")?;
     assert_eq!(files_arr.len(), 1);
@@ -1258,7 +1274,7 @@ async fn run_flow_4_blobs_and_gc(
     let revision = app["revision"].as_i64().context("access revision")?;
     let limits = |revision: i64, files: bool| {
         json!({
-            "revision":revision,"selected":false,"files":files,"items":[],"circles":[]
+            "revision":revision,"selected":false,"files":files,"documents":[],"circles":[]
         })
     };
     alice
@@ -1303,7 +1319,7 @@ async fn run_flow_4_blobs_and_gc(
     )
     .await?;
     let visible = env
-        .tool_ok(alice_jwt, "get_item", json!({"id":priv_item_id}))
+        .tool_ok(alice_jwt, "get_document", json!({"id":priv_document_id}))
         .await?;
     assert_eq!(visible["has_secret"], true);
     assert_eq!(visible["files"], json!([]));
@@ -1315,7 +1331,7 @@ async fn run_flow_4_blobs_and_gc(
         .tool_ok(alice_jwt, "search_files", json!({"query":"passport.pdf"}))
         .await?;
     assert!(!hits.to_string().contains(&uploaded_file_id));
-    let file_args = json!({"id":priv_item_id,"file_id":uploaded_file_id});
+    let file_args = json!({"id":priv_document_id,"file_id":uploaded_file_id});
     let pending = env
         .tool_ok(alice_jwt, "get_secret", file_args.clone())
         .await?;
@@ -1378,7 +1394,7 @@ async fn run_flow_4_blobs_and_gc(
         .await?;
 
     let restored = env
-        .tool_ok(alice_jwt, "get_item", json!({"id":priv_item_id}))
+        .tool_ok(alice_jwt, "get_document", json!({"id":priv_document_id}))
         .await?;
     assert_eq!(restored["files"][0]["id"], uploaded_file_id);
     assert!(restored.get("secret_files").is_none());
@@ -1391,12 +1407,12 @@ async fn run_flow_4_blobs_and_gc(
     )
     .await?;
 
-    // Upload a second distinct PDF and soft-archive it via manage_item(archive) to test gc-blobs
+    // Upload a second distinct PDF and soft-archive it via manage_document(archive) to test gc-blobs
     let ul2 = env
         .tool_ok(
             alice_jwt,
             "create_upload_link",
-            json!({ "item_id": priv_item_id }),
+            json!({ "document_id": priv_document_id }),
         )
         .await?;
     let pdf2_bytes = b"%PDF-1.4\n%archived-scan-must-survive-gc\n%%EOF\n";
@@ -1413,7 +1429,7 @@ async fn run_flow_4_blobs_and_gc(
     );
 
     let priv_got2 = env
-        .tool_ok(alice_jwt, "get_item", json!({ "id": priv_item_id }))
+        .tool_ok(alice_jwt, "get_document", json!({ "id": priv_document_id }))
         .await?;
     let archived_file = json_arr(&priv_got2, "files")?
         .iter()
@@ -1427,7 +1443,7 @@ async fn run_flow_4_blobs_and_gc(
     let arch_f = env
         .tool_ok(
             alice_jwt,
-            "manage_item",
+            "manage_document",
             json!({ "action": "archive", "file_id": archived_file_id, "reason": "superseded scan" }),
         )
         .await?;
@@ -1495,15 +1511,15 @@ async fn run_flow_4_blobs_and_gc(
         "soft-archived referenced blob must be preserved"
     );
 
-    Ok((priv_item_id, priv_item_uuid))
+    Ok((priv_document_id, priv_document_uuid))
 }
 
 // Flow 5: Legacy Inline vault.files.data (No Accept-Ranges) + XSS Guard + Inline Image
 async fn run_flow_5_inline_files_and_archive(
     env: &E2eEnv,
     alice_jwt: &str,
-    priv_item_id: &str,
-    priv_item_uuid: Uuid,
+    priv_document_id: &str,
+    priv_document_uuid: Uuid,
 ) -> Result<()> {
     let inline_pdf_bytes = b"%PDF-1.4\n%legacy-inline-bytea-pdf\n%%EOF\n";
     let inline_html_bytes = b"<html><body><script>alert(1)</script></body></html>";
@@ -1513,7 +1529,7 @@ async fn run_flow_5_inline_files_and_archive(
     let (inline_pdf_id, inline_html_id, inline_svg_id, inline_png_id) = seed_flow5_inline_files(
         &env.ephemeral_admin_pool,
         env.alice_id,
-        priv_item_uuid,
+        priv_document_uuid,
         inline_pdf_bytes,
         inline_html_bytes,
         inline_svg_bytes,
@@ -1566,23 +1582,23 @@ async fn run_flow_5_inline_files_and_archive(
     assert_eq!(blocks[1]["type"], "image");
     assert_eq!(blocks[1]["mimeType"], "image/png");
 
-    // Soft-archive the private item + idempotent replay
-    let arch_item = env
+    // Soft-archive the private document + idempotent replay
+    let arch_document = env
         .tool_ok(
             alice_jwt,
-            "manage_item",
-            json!({ "action": "archive", "id": priv_item_id, "expected_version": 1, "reason": "done testing" }),
+            "manage_document",
+            json!({ "action": "archive", "id": priv_document_id, "expected_version": 1, "reason": "done testing" }),
         )
         .await?;
-    assert_eq!(arch_item["target"], "item");
-    assert_eq!(arch_item["archived"], true);
-    assert_eq!(arch_item["changed"], true);
+    assert_eq!(arch_document["target"], "document");
+    assert_eq!(arch_document["archived"], true);
+    assert_eq!(arch_document["changed"], true);
 
     let arch_again = env
         .tool_ok(
             alice_jwt,
-            "manage_item",
-            json!({ "action": "archive", "id": priv_item_id, "expected_version": 1, "reason": "idempotent archive" }),
+            "manage_document",
+            json!({ "action": "archive", "id": priv_document_id, "expected_version": 1, "reason": "idempotent archive" }),
         )
         .await?;
     assert_eq!(arch_again["archived"], true);
@@ -1594,7 +1610,7 @@ async fn run_flow_5_inline_files_and_archive(
 async fn seed_flow5_inline_files(
     pool: &PgPool,
     alice_id: UserId,
-    priv_item_uuid: Uuid,
+    priv_document_uuid: Uuid,
     inline_pdf_bytes: &[u8],
     inline_html_bytes: &[u8],
     inline_svg_bytes: &[u8],
@@ -1613,10 +1629,10 @@ async fn seed_flow5_inline_files(
         ("tiny.png", "Tiny PNG", "image/png", TINY_PNG),
     ] {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
+            "INSERT INTO vault.files (document_id, filename, description, mime_type, data)
              VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
-        .bind(priv_item_uuid)
+        .bind(priv_document_uuid)
         .bind(filename)
         .bind(desc)
         .bind(mime)

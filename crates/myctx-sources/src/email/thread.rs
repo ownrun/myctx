@@ -6,19 +6,19 @@ use uuid::Uuid;
 
 use super::html::clean_single_line;
 use super::parse::{
-    EmailAttachment, MAX_TITLE_CHARS, ParsedEmail, PreparedEmailItem, append_address_meta_lines,
-    append_attachments_line, append_extra_tags, append_source_meta_lines, apply_sender_rules,
-    compute_external_key, init_email_tags,
+    EmailAttachment, MAX_TITLE_CHARS, ParsedEmail, PreparedEmailDocument,
+    append_address_meta_lines, append_attachments_line, append_extra_tags,
+    append_source_meta_lines, apply_sender_rules, compute_external_key, init_email_tags,
 };
 use crate::store::ImapSourceConfig;
 
 const MAX_THREAD_BODY_CHARS: usize = 150_000;
 pub const MAX_ATTACHMENTS_PER_THREAD: usize = 20;
 
-/// Ready-to-upsert item composed from a chronological thread of `ParsedEmail` messages.
+/// Ready-to-upsert document composed from a chronological thread of `ParsedEmail` messages.
 #[derive(Debug, Clone)]
-pub struct PreparedEmailThreadItem {
-    pub item: PreparedEmailItem,
+pub struct PreparedEmailThreadDocument {
+    pub document: PreparedEmailDocument,
     pub member_external_keys: Vec<String>,
     pub message_count: usize,
 }
@@ -231,7 +231,7 @@ pub fn compute_thread_id_for_sorted_members(
 }
 
 /// Extract the covered individual member `external_key`s recorded in an imported thread
-/// item's Markdown header (`- **Message-Keys:** ...`).
+/// document's Markdown header (`- **Message-Keys:** ...`).
 pub fn parse_thread_message_keys_from_header(header_snippet: &str) -> HashSet<String> {
     let mut keys = HashSet::new();
     for line in header_snippet.lines() {
@@ -252,10 +252,10 @@ pub fn parse_thread_message_keys_from_header(header_snippet: &str) -> HashSet<St
     keys
 }
 
-/// Build a single `PreparedEmailThreadItem` composing a chronological (`oldest -> newest`) email
+/// Build a single `PreparedEmailThreadDocument` composing a chronological (`oldest -> newest`) email
 /// chain into one clean Markdown document with deduplicated attachments (capped `<= 20`).
 #[allow(clippy::too_many_arguments)]
-pub fn prepare_email_thread_item_for_import(
+pub fn prepare_email_thread_document_for_import(
     source_id: Uuid,
     source_name: &str,
     account_username: &str,
@@ -263,7 +263,7 @@ pub fn prepare_email_thread_item_for_import(
     messages_oldest_first: Vec<(String, u32, ParsedEmail)>,
     title_override: Option<&str>,
     extra_tags: &[String],
-) -> PreparedEmailThreadItem {
+) -> PreparedEmailThreadDocument {
     let mut tags = init_email_tags(config);
 
     let member_external_keys: Vec<String> = messages_oldest_first
@@ -357,8 +357,8 @@ pub fn prepare_email_thread_item_for_import(
         &messages_oldest_first,
     );
 
-    PreparedEmailThreadItem {
-        item: PreparedEmailItem {
+    PreparedEmailThreadDocument {
+        document: PreparedEmailDocument {
             external_key: thread_external_key,
             title,
             body,

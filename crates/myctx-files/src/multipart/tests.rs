@@ -246,7 +246,7 @@ blob_dir = "{}"
             &caller,
             MultipartInitInput {
                 is_secret: false,
-                item_id: Uuid::now_v7(),
+                document_id: Uuid::now_v7(),
                 filename: "video.mp4".to_string(),
                 description: String::new(),
                 declared_mime_type: None,
@@ -290,7 +290,7 @@ fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
         "archived".to_string()
     )));
     assert!(is_definite_business_rejection(&AppError::tool(
-        McpErrorCode::ItemArchived,
+        McpErrorCode::DocumentArchived,
         "archived"
     )));
     assert!(!is_definite_business_rejection(

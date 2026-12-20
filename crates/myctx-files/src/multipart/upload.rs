@@ -107,7 +107,7 @@ impl MultipartUploadService {
     {
         // Step 1a: Live ownership + live authz BEFORE reading request body or claiming lease.
         let access = load_session_access(self, caller, upload_id).await?;
-        verify_live_write_authz(self, caller, access.item_id, None).await?;
+        verify_live_write_authz(self, caller, access.document_id, None).await?;
 
         // Step 1b: Fast-path in-process per-upload_id try_lock.
         let Some(_in_proc_guard) = self.try_acquire_in_process_lock(upload_id) else {
@@ -536,7 +536,7 @@ impl MultipartUploadService {
         // Bounded 2-record channel keeps peak per-part RAM around ~2-3 MiB with backpressure.
         let (tx_ct, rx_ct) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
         let outbound_stream = futures_util::stream::unfold(rx_ct, |mut rx| async move {
-            rx.recv().await.map(|item| (item, rx))
+            rx.recv().await.map(|chunk| (chunk, rx))
         });
         let s3_body = reqwest::Body::wrap_stream(outbound_stream);
 
@@ -619,8 +619,8 @@ impl MultipartUploadService {
             }
 
             if !hit_eof {
-                while let Some(item) = body_stream.next().await {
-                    let chunk = match item {
+                while let Some(part) = body_stream.next().await {
+                    let chunk = match part {
                         Ok(c) => c,
                         Err(e) => {
                             let _ = tx_ct

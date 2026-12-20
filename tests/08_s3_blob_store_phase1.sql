@@ -13,12 +13,12 @@ DECLARE
   v_carol_uid    UUID := context.resolve_user_id('b_carol');
   v_cols         TEXT[];
   v_expected     TEXT[] := ARRAY[
-    'id', 'item_id', 'filename', 'description', 'mime_type', 'external_uri',
+    'id', 'document_id', 'filename', 'description', 'mime_type', 'external_uri',
     'has_data', 'size_bytes', 'checksum', 'created_by', 'created_at',
     'external_size_bytes'
   ];
   v_reloptions   TEXT[];
-  v_item_id      UUID;
+  v_document_id      UUID;
   v_file_s3_id   UUID;
   v_file_arch_id UUID;
   v_ext_size     BIGINT;
@@ -62,22 +62,22 @@ BEGIN
     RAISE EXCEPTION 'FAIL: myctx_user must NOT have SELECT on vault.active_files';
   END IF;
 
-  -- 4. Insert items and vault.files as b_alice (scoped vault+context access)
+  -- 4. Insert documents and vault.files as b_alice (scoped vault+context access)
   SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 's3-phase1-test', true);
   PERFORM pg_catalog.set_config('myctx.reason', 'verify external_size_bytes', true);
 
-  INSERT INTO context.items (space, title, body, tags)
+  INSERT INTO context.documents (space, title, body, tags)
   VALUES ('b_alice', 'Large Family Video Archive', 'Stored in named S3 store.', ARRAY['archive'])
-  RETURNING id INTO v_item_id;
+  RETURNING id INTO v_document_id;
 
   -- 4a. Multi-GiB BIGINT (> i32::MAX) external_size_bytes with store:<name>/v1/<uuidv7>
   INSERT INTO vault.files (
-    item_id, filename, mime_type, external_uri, checksum, external_size_bytes
+    document_id, filename, mime_type, external_uri, checksum, external_size_bytes
   ) VALUES (
-    v_item_id,
+    v_document_id,
     'family-2026.mp4',
     'video/mp4',
     'store:myb2/v1/01950a1b-0000-7000-8000-000000000001',
@@ -87,9 +87,9 @@ BEGIN
 
   -- 4b. Zero-byte external_size_bytes is allowed
   INSERT INTO vault.files (
-    item_id, filename, mime_type, external_uri, checksum, external_size_bytes
+    document_id, filename, mime_type, external_uri, checksum, external_size_bytes
   ) VALUES (
-    v_item_id,
+    v_document_id,
     'empty.txt',
     'text/plain',
     'store:myb2/v1/01950a1b-0000-7000-8000-000000000002',
@@ -99,9 +99,9 @@ BEGIN
 
   -- 4c. NULL external_size_bytes (legacy/pre-migration external row) is allowed
   INSERT INTO vault.files (
-    item_id, filename, mime_type, external_uri, checksum, external_size_bytes
+    document_id, filename, mime_type, external_uri, checksum, external_size_bytes
   ) VALUES (
-    v_item_id,
+    v_document_id,
     'legacy-scan.pdf',
     'application/pdf',
     'blob:sha256/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
@@ -116,9 +116,9 @@ BEGIN
   v_blocked := FALSE;
   BEGIN
     INSERT INTO vault.files (
-      item_id, filename, mime_type, external_uri, checksum, external_size_bytes
+      document_id, filename, mime_type, external_uri, checksum, external_size_bytes
     ) VALUES (
-      v_item_id,
+      v_document_id,
       'negative.bin',
       'application/octet-stream',
       'store:myb2/v1/01950a1b-0000-7000-8000-000000000003',
@@ -143,14 +143,14 @@ BEGIN
       v_has_data, v_size_bytes, v_ext_size;
   END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE item_id = v_item_id;
+  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_document_id;
   IF v_cnt <> 2 THEN
-    RAISE EXCEPTION 'FAIL: expected 2 active files for b_alice item, got %', v_cnt;
+    RAISE EXCEPTION 'FAIL: expected 2 active files for b_alice document, got %', v_cnt;
   END IF;
 
   -- 6. Verify RLS isolation via security_invoker on vault.active_files for b_carol (different vault user)
   PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
-  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE item_id = v_item_id;
+  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_document_id;
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: b_carol saw % rows in b_alice private vault.active_files', v_cnt;
   END IF;

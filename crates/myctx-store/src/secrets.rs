@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{has_scope, lock_active_item_for_share, require_vault_usage, vault_secret_privileges};
+use crate::{
+    has_scope, lock_active_document_for_share, require_vault_usage, vault_secret_privileges,
+};
 
 /// Shared limit for the Console editor and single-key MCP requests.
 pub const MAX_SECRET_KEY_CHARS: usize = 128;
@@ -37,9 +39,9 @@ pub enum SecretLookup {
 
 /// Audited secret reveal result (custom `Debug` redacts `data`).
 pub struct RevealedSecret {
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub space: String,
-    /// Parent item title when caller also holds `context:read`; `None` for vault-only tokens.
+    /// Parent document title when caller also holds `context:read`; `None` for vault-only tokens.
     pub title: Option<String>,
     pub ends_on: Option<DateTime<Utc>>,
     pub version: i32,
@@ -57,7 +59,7 @@ pub struct RevealedSecret {
 impl fmt::Debug for RevealedSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RevealedSecret")
-            .field("item_id", &self.item_id)
+            .field("document_id", &self.document_id)
             .field("space", &self.space)
             .field("version", &self.version)
             .field("latest_version", &self.latest_version)
@@ -77,17 +79,17 @@ pub struct SecretVersionMeta {
     pub changed_at: DateTime<Utc>,
 }
 
-/// Metadata-only secret version list for an item.
+/// Metadata-only secret version list for a document.
 #[derive(Debug, Clone)]
 pub struct SecretVersionsList {
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub latest_version: Option<i32>,
     pub versions: Vec<SecretVersionMeta>,
 }
 
 /// Parameters for `upsert_secret`.
 pub struct UpsertSecretParams {
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub secret_value: Value,
     pub merge: bool,
     pub expected_version: Option<i32>,
@@ -96,7 +98,7 @@ pub struct UpsertSecretParams {
 impl fmt::Debug for UpsertSecretParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UpsertSecretParams")
-            .field("item_id", &self.item_id)
+            .field("document_id", &self.document_id)
             .field("merge", &self.merge)
             .field("expected_version", &self.expected_version)
             .field("secret_value", &"[REDACTED]")
@@ -107,7 +109,7 @@ impl fmt::Debug for UpsertSecretParams {
 /// Metadata-only outcome of `upsert_secret` (never returns secret values).
 #[derive(Debug, Clone)]
 pub struct UpsertSecretResult {
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub version: i32,
     pub outcome: &'static str,
     pub changed: bool,
@@ -144,7 +146,7 @@ pub async fn reveal_secret(
                 let has_context_read = has_scope(tx, "context:read").await?;
 
                 struct LoadedSecretRow {
-                    item_id: Uuid,
+                    document_id: Uuid,
                     space: String,
                     title: Option<String>,
                     ends_on: Option<DateTime<Utc>>,
@@ -159,13 +161,13 @@ pub async fn reveal_secret(
                         let sql = if requested_version.is_some() {
                             "SELECT m.id, m.space, s.version
                              FROM vault.secrets s
-                             CROSS JOIN LATERAL context.vault_parent_item_meta(s.item_id, false) m
-                             WHERE s.item_id = $1::uuid"
+                             CROSS JOIN LATERAL context.vault_parent_document_meta(s.document_id, false) m
+                             WHERE s.document_id = $1::uuid"
                         } else {
                             "SELECT m.id, m.space, s.version, s.data, s.updated_at, s.updated_by
                              FROM vault.secrets s
-                             CROSS JOIN LATERAL context.vault_parent_item_meta(s.item_id, false) m
-                             WHERE s.item_id = $1::uuid"
+                             CROSS JOIN LATERAL context.vault_parent_document_meta(s.document_id, false) m
+                             WHERE s.document_id = $1::uuid"
                         };
                         let row = sqlx::query(sql)
                             .bind(id)
@@ -175,13 +177,13 @@ pub async fn reveal_secret(
                             .ok_or_else(|| {
                                 AppError::tool(
                                     McpErrorCode::NotFound,
-                                    "Secret not found for this item.",
+                                    "Secret not found for this document.",
                                 )
                             })?;
 
                         let (title, ends_on) = if has_context_read {
                             let ctx_row = sqlx::query(
-                                "SELECT title, ends_on FROM context.items WHERE id = $1::uuid",
+                                "SELECT title, ends_on FROM context.documents WHERE id = $1::uuid",
                             )
                             .bind(id)
                             .fetch_optional(&mut **tx)
@@ -196,7 +198,7 @@ pub async fn reveal_secret(
                         };
 
                         LoadedSecretRow {
-                            item_id: row.get("id"),
+                            document_id: row.get("id"),
                             space: row.get("space"),
                             title,
                             ends_on,
@@ -224,13 +226,13 @@ pub async fn reveal_secret(
                     } => {
                         let sql = if requested_version.is_some() {
                             "SELECT i.id, i.space, i.title, i.ends_on, s.version
-                             FROM context.items i
-                             JOIN vault.secrets s ON s.item_id = i.id
+                             FROM context.documents i
+                             JOIN vault.secrets s ON s.document_id = i.id
                              WHERE i.space = $1 AND i.external_key = $2 AND i.archived_at IS NULL"
                         } else {
                             "SELECT i.id, i.space, i.title, i.ends_on, s.version, s.data, s.updated_at, s.updated_by
-                             FROM context.items i
-                             JOIN vault.secrets s ON s.item_id = i.id
+                             FROM context.documents i
+                             JOIN vault.secrets s ON s.document_id = i.id
                              WHERE i.space = $1 AND i.external_key = $2 AND i.archived_at IS NULL"
                         };
                         let row = sqlx::query(sql)
@@ -242,11 +244,11 @@ pub async fn reveal_secret(
                             .ok_or_else(|| {
                                 AppError::tool(
                                     McpErrorCode::NotFound,
-                                    "Secret not found for this item.",
+                                    "Secret not found for this document.",
                                 )
                             })?;
                         LoadedSecretRow {
-                            item_id: row.get("id"),
+                            document_id: row.get("id"),
                             space: row.get("space"),
                             title: Some(row.get("title")),
                             ends_on: row.get("ends_on"),
@@ -270,7 +272,7 @@ pub async fn reveal_secret(
                     }
                 };
 
-                let item_id = loaded.item_id;
+                let document_id = loaded.document_id;
                 let title = loaded.title;
                 let ends_on = loaded.ends_on;
                 let latest_version = loaded.latest_version;
@@ -278,9 +280,9 @@ pub async fn reveal_secret(
                 {
                     sqlx::query_scalar(
                         "SELECT version FROM vault.secret_versions
-                         WHERE item_id = $1::uuid ORDER BY version ASC",
+                         WHERE document_id = $1::uuid ORDER BY version ASC",
                     )
-                    .bind(item_id)
+                    .bind(document_id)
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?
@@ -291,9 +293,9 @@ pub async fn reveal_secret(
                 let out = if let Some(req_ver) = requested_version {
                     let ver_row = sqlx::query(
                         "SELECT version, space, data, changed_at, changed_by, actor_app, change_reason, changed_fields
-                         FROM vault.secret_versions WHERE item_id = $1::uuid AND version = $2::integer",
+                         FROM vault.secret_versions WHERE document_id = $1::uuid AND version = $2::integer",
                     )
-                    .bind(item_id)
+                    .bind(document_id)
                     .bind(req_ver)
                     .fetch_optional(&mut **tx)
                     .await
@@ -303,7 +305,7 @@ pub async fn reveal_secret(
                     })?;
 
                     RevealedSecret {
-                        item_id,
+                        document_id,
                         space: ver_row.get("space"),
                         title,
                         ends_on,
@@ -320,7 +322,7 @@ pub async fn reveal_secret(
                     }
                 } else {
                     RevealedSecret {
-                        item_id,
+                        document_id,
                         space: loaded.space,
                         title,
                         ends_on,
@@ -360,7 +362,7 @@ pub async fn reveal_secret(
                 sqlx::query(
                     "SELECT vault.log_secret_read($1::uuid, $2::integer, $3::text, $4::text[])",
                 )
-                .bind(out.item_id)
+                .bind(out.document_id)
                 .bind(out.version)
                 .bind(&out.space)
                 .bind(&audit_keys)
@@ -378,7 +380,7 @@ pub async fn reveal_secret(
 pub async fn list_secret_versions(
     pools: &DbPools,
     ctx: &TxContext,
-    item_id: Uuid,
+    document_id: Uuid,
     limit: i64,
 ) -> Result<SecretVersionsList, AppError> {
     pools
@@ -395,20 +397,23 @@ pub async fn list_secret_versions(
                 }
 
                 let exists: Option<i32> = sqlx::query_scalar(
-                    "SELECT 1 FROM context.vault_parent_item_meta($1::uuid, false)",
+                    "SELECT 1 FROM context.vault_parent_document_meta($1::uuid, false)",
                 )
-                .bind(item_id)
+                .bind(document_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
                 if exists.is_none() {
-                    return Err(AppError::tool(McpErrorCode::NotFound, "Item not found."));
+                    return Err(AppError::tool(
+                        McpErrorCode::NotFound,
+                        "Document not found.",
+                    ));
                 }
 
                 let latest_version: Option<i32> = sqlx::query_scalar(
-                    "SELECT version FROM vault.secrets WHERE item_id = $1::uuid",
+                    "SELECT version FROM vault.secrets WHERE document_id = $1::uuid",
                 )
-                .bind(item_id)
+                .bind(document_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -416,9 +421,9 @@ pub async fn list_secret_versions(
                 let versions = sqlx::query(
                     "SELECT version, changed_by, changed_at
                      FROM vault.secret_versions
-                     WHERE item_id = $1::uuid ORDER BY version DESC LIMIT $2",
+                     WHERE document_id = $1::uuid ORDER BY version DESC LIMIT $2",
                 )
-                .bind(item_id)
+                .bind(document_id)
                 .bind(limit)
                 .fetch_all(&mut **tx)
                 .await
@@ -432,7 +437,7 @@ pub async fn list_secret_versions(
                 .collect();
 
                 Ok(SecretVersionsList {
-                    item_id,
+                    document_id,
                     latest_version,
                     versions,
                 })
@@ -441,7 +446,7 @@ pub async fn list_secret_versions(
         .await
 }
 
-/// Create or update an item's vault secret with write-access check, `FOR SHARE` parent lock,
+/// Create or update a document's vault secret with write-access check, `FOR SHARE` parent lock,
 /// optional optimistic version check (supporting `expected_version == Some(0)` for create-only),
 /// and metadata-only return value.
 pub async fn upsert_secret(
@@ -464,58 +469,58 @@ pub async fn upsert_secret(
 
                 let has_context_write = has_scope(tx, "context:write").await?;
 
-                // Verify parent item write access and active status.
-                let item_row = sqlx::query(
+                // Verify parent document write access and active status.
+                let document_row = sqlx::query(
                     "SELECT archived_at IS NOT NULL AS is_archived
-                     FROM context.vault_parent_item_meta($1::uuid, true)",
+                     FROM context.vault_parent_document_meta($1::uuid, true)",
                 )
-                .bind(params.item_id)
+                .bind(params.document_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
 
-                match item_row {
+                match document_row {
                     None => {
                         let readable = sqlx::query(
-                            "SELECT 1 FROM context.vault_parent_item_meta($1::uuid, false)",
+                            "SELECT 1 FROM context.vault_parent_document_meta($1::uuid, false)",
                         )
-                        .bind(params.item_id)
+                        .bind(params.document_id)
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
                         if readable.is_some() {
                             return Err(AppError::tool(
                                 McpErrorCode::WriteAccessDenied,
-                                "You only have read access to this item and cannot modify its vault secret.",
+                                "You only have read access to this document and cannot modify its vault secret.",
                             ));
                         }
-                        return Err(AppError::tool(McpErrorCode::NotFound, "Item not found."));
+                        return Err(AppError::tool(McpErrorCode::NotFound, "Document not found."));
                     }
                     Some(row) => {
                         if row.get::<bool, _>("is_archived") {
                             return Err(AppError::tool(
-                                McpErrorCode::ItemArchived,
-                                "Cannot modify secrets on an archived item.",
+                                McpErrorCode::DocumentArchived,
+                                "Cannot modify secrets on an archived document.",
                             ));
                         }
                     }
                 }
 
-                // When `context:write` is also held, lock parent item FOR SHARE against concurrent
+                // When `context:write` is also held, lock parent document FOR SHARE against concurrent
                 // archive or space move (PostgreSQL evaluates FOR UPDATE RLS policies on FOR SHARE).
                 if has_context_write {
-                    lock_active_item_for_share(
+                    lock_active_document_for_share(
                         tx,
-                        params.item_id,
-                        "Cannot modify secrets on an archived item.",
+                        params.document_id,
+                        "Cannot modify secrets on an archived document.",
                     )
                     .await?;
                 }
 
                 let existing_version: Option<i32> = sqlx::query_scalar(
-                    "SELECT version FROM vault.secrets WHERE item_id = $1::uuid FOR UPDATE",
+                    "SELECT version FROM vault.secrets WHERE document_id = $1::uuid FOR UPDATE",
                 )
-                .bind(params.item_id)
+                .bind(params.document_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -546,7 +551,7 @@ pub async fn upsert_secret(
                 macro_rules! secret_upsert_sql {
                     ($conflict:literal) => {
                         concat!(
-                            "INSERT INTO vault.secrets (item_id, data) VALUES ($1::uuid, $2::jsonb)",
+                            "INSERT INTO vault.secrets (document_id, data) VALUES ($1::uuid, $2::jsonb)",
                             $conflict,
                             " RETURNING version, updated_at, updated_by,
                                ARRAY(SELECT k FROM jsonb_object_keys(data) AS k ORDER BY k) AS keys,
@@ -558,7 +563,7 @@ pub async fn upsert_secret(
 
                 let row = if params.expected_version == Some(0) {
                     sqlx::query(secret_upsert_sql!(""))
-                        .bind(params.item_id)
+                        .bind(params.document_id)
                         .bind(params.secret_value)
                         .fetch_one(&mut **tx)
                         .await
@@ -575,9 +580,9 @@ pub async fn upsert_secret(
                         })?
                 } else {
                     sqlx::query(secret_upsert_sql!(
-                        " ON CONFLICT (item_id) DO UPDATE SET data = CASE WHEN $3 THEN vault.secrets.data || EXCLUDED.data ELSE EXCLUDED.data END"
+                        " ON CONFLICT (document_id) DO UPDATE SET data = CASE WHEN $3 THEN vault.secrets.data || EXCLUDED.data ELSE EXCLUDED.data END"
                     ))
-                    .bind(params.item_id)
+                    .bind(params.document_id)
                     .bind(params.secret_value)
                     .bind(params.merge)
                     .fetch_one(&mut **tx)
@@ -593,7 +598,7 @@ pub async fn upsert_secret(
                 };
 
                 Ok((UpsertSecretResult {
-                    item_id: params.item_id,
+                    document_id: params.document_id,
                     version: new_version,
                     outcome,
                     changed,
@@ -624,8 +629,8 @@ pub async fn protect_file(
                 let changed = sqlx::query(
                     "UPDATE vault.files f SET is_secret = $2
                      WHERE f.id = $1 AND f.archived_at IS NULL AND f.is_secret <> $2
-                       AND context.has_scope('console:full') AND context.my_item_access(f.item_id) >= 3
-                       AND EXISTS (SELECT FROM context.items i WHERE i.id = f.item_id
+                       AND context.has_scope('console:full') AND context.my_document_access(f.document_id) >= 3
+                       AND EXISTS (SELECT FROM context.documents i WHERE i.id = f.document_id
                                    AND i.archived_at IS NULL FOR UPDATE)
                        AND (f.data IS NOT NULL OR f.external_uri LIKE 'store:%' OR f.external_uri LIKE 'blob:sha256/%')",
                 )
@@ -679,7 +684,7 @@ pub enum ApprovedSecret {
 pub async fn request_target(
     pools: &DbPools,
     ctx: &TxContext,
-    item: Uuid,
+    document: Uuid,
     target: &SecretTarget,
     request: Option<Uuid>,
 ) -> Result<SecretReply, AppError> {
@@ -693,7 +698,7 @@ pub async fn request_target(
                 sqlx::query_scalar::<_, sqlx::types::Json<SecretReply>>(
                     "SELECT vault.request_secret_target($1,$2,$3,$4)",
                 )
-                .bind(item)
+                .bind(document)
                 .bind(key)
                 .bind(request)
                 .bind(file)
@@ -746,21 +751,21 @@ pub async fn remember_client_name(
 pub async fn approvals(
     pools: &DbPools,
     ctx: &TxContext,
-    item_id: Option<Uuid>,
+    document_id: Option<Uuid>,
 ) -> Result<Vec<Value>, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 sqlx::query_scalar(
                     "SELECT jsonb_build_object(
-                'id', a.id, 'item_id', a.item_id, 'title', i.title, 'space', i.space,
+                'id', a.id, 'document_id', a.document_id, 'title', i.title, 'space', i.space,
                 'key', coalesce(a.key_name,f.filename,'Unavailable file'), 'file_id',a.file_id, 'issuer', n.issuer, 'client_id', n.client_id,
                 'connection_id', encode(sha256(convert_to(a.binding,'UTF8')),'hex'),
                 'agent_id', a.agent_id,
                 'access_agent_id', vault.secret_agent_id(n.user_id, jsonb_build_object(
                   'issuer',n.issuer,'subject',n.subject,'client_id',n.client_id)),
                 'default_name', n.default_name, 'custom_name', n.custom_name,
-                'field_id', CASE WHEN a.file_id IS NOT NULL THEN encode(sha256(uuid_send(a.file_id)),'hex') ELSE encode(sha256(convert_to(jsonb_build_array(a.user_id, a.item_id,
+                'field_id', CASE WHEN a.file_id IS NOT NULL THEN encode(sha256(uuid_send(a.file_id)),'hex') ELSE encode(sha256(convert_to(jsonb_build_array(a.user_id, a.document_id,
                     a.key_name)::text,'UTF8')),'hex') END,
                 'can_remember', n.client_id <> 'external-as',
                 'decision', a.decision, 'requested_at', a.requested_at,
@@ -773,15 +778,15 @@ pub async fn approvals(
              FROM vault.secret_approvals a
              JOIN vault.agents n ON n.user_id = a.user_id
                AND n.agent_id = a.agent_id
-             LEFT JOIN context.items i ON i.id = a.item_id
-             LEFT JOIN vault.secrets s ON s.item_id = i.id AND coalesce((s.key_versions ->> a.key_name)::integer,s.version) = a.secret_version
-             LEFT JOIN vault.files f ON f.item_id=i.id AND f.id=a.file_id AND f.is_secret AND f.archived_at IS NULL
+             LEFT JOIN context.documents i ON i.id = a.document_id
+             LEFT JOIN vault.secrets s ON s.document_id = i.id AND coalesce((s.key_versions ->> a.key_name)::integer,s.version) = a.secret_version
+             LEFT JOIN vault.files f ON f.document_id=i.id AND f.id=a.file_id AND f.is_secret AND f.archived_at IS NULL
              WHERE (a.decision = 'always' OR a.request_until > now())
-               AND ($1::uuid IS NULL OR (a.item_id = $1 AND a.decision <> 'pending'))
+               AND ($1::uuid IS NULL OR (a.document_id = $1 AND a.decision <> 'pending'))
                AND (a.decision = 'pending' OR f.id IS NOT NULL OR s.version IS NOT NULL OR i.id IS NULL)
              ORDER BY (a.decision = 'pending') DESC, a.requested_at DESC",
                 )
-                .bind(item_id)
+                .bind(document_id)
                 .fetch_all(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)
@@ -906,14 +911,14 @@ pub async fn revoke_approvals(
                     .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
                 let ids: Vec<Uuid> = sqlx::query_scalar(
                     "SELECT a.id FROM vault.secret_approvals a
-                     LEFT JOIN context.items i ON i.id = a.item_id
-                     LEFT JOIN vault.secrets s ON s.item_id = i.id AND coalesce((s.key_versions ->> a.key_name)::integer,s.version) = a.secret_version
+                     LEFT JOIN context.documents i ON i.id = a.document_id
+                     LEFT JOIN vault.secrets s ON s.document_id = i.id AND coalesce((s.key_versions ->> a.key_name)::integer,s.version) = a.secret_version
                      JOIN vault.secret_approvals anchor ON anchor.id = $1
                      WHERE CASE $2::text
                        WHEN 'agent' THEN a.user_id = anchor.user_id
                          AND a.agent_id = anchor.agent_id
                        WHEN 'connection' THEN a.agent_id = anchor.agent_id AND a.binding = anchor.binding
-                       WHEN 'field' THEN (a.item_id, a.key_name, a.file_id) IS NOT DISTINCT FROM (anchor.item_id, anchor.key_name, anchor.file_id)
+                       WHEN 'field' THEN (a.document_id, a.key_name, a.file_id) IS NOT DISTINCT FROM (anchor.document_id, anchor.key_name, anchor.file_id)
                        END
                        AND a.decision IN ('once','always') AND (a.decision = 'always' OR a.request_until > now())
                        AND (a.file_id IS NOT NULL OR s.version IS NOT NULL OR i.id IS NULL)

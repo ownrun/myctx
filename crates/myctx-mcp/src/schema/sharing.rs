@@ -96,7 +96,7 @@ pub struct ManageCircleInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageItemAccessAction {
+pub enum ManageDocumentAccessAction {
     AddMember,
     SetMemberRole,
     RemoveMember,
@@ -106,7 +106,7 @@ pub enum ManageItemAccessAction {
     UnlinkCircle,
 }
 
-impl ManageItemAccessAction {
+impl ManageDocumentAccessAction {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AddMember => "add_member",
@@ -122,9 +122,9 @@ impl ManageItemAccessAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageItemAccessInput {
+pub struct ManageDocumentAccessInput {
     pub id: String,
-    pub action: ManageItemAccessAction,
+    pub action: ManageDocumentAccessAction,
     pub member: Option<String>,
     pub role: Option<AclRole>,
     pub circle: Option<String>,
@@ -136,12 +136,12 @@ pub struct ManageItemAccessInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageItemLinksAction {
+pub enum ManageDocumentLinksAction {
     Link,
     Unlink,
 }
 
-impl ManageItemLinksAction {
+impl ManageDocumentLinksAction {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Link => "link",
@@ -152,8 +152,8 @@ impl ManageItemLinksAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageItemLinksInput {
-    pub action: ManageItemLinksAction,
+pub struct ManageDocumentLinksInput {
+    pub action: ManageDocumentLinksAction,
     pub from_id: String,
     pub to_id: String,
     /// `part_of`, `evidence_for`, `supersedes`, `related_to`.
@@ -175,21 +175,21 @@ pub struct CircleSummary {
     pub my_role: String,
     pub auto_co_own: bool,
     pub member_count: i64,
-    pub item_count: i64,
+    pub document_count: i64,
     pub members: Vec<CircleMemberSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ItemMemberInfo {
+pub struct DocumentMemberInfo {
     pub member: String,
     pub role: String,
     pub from_version: i32,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ItemCircleInfo {
+pub struct DocumentCircleInfo {
     pub circle: String,
     pub access: String,
     pub from_version: i32,
@@ -209,7 +209,7 @@ pub struct ManageCircleOutput {
     pub my_role: Option<String>,
     pub members: Vec<CircleMemberSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub detached_item_count: Option<i64>,
+    pub detached_document_count: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -220,19 +220,19 @@ pub struct ManageCircleListOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManageItemAccessOutput {
-    pub item_id: Uuid,
+pub struct ManageDocumentAccessOutput {
+    pub document_id: Uuid,
     pub action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_access: Option<String>,
-    pub members: Vec<ItemMemberInfo>,
-    pub circles: Vec<ItemCircleInfo>,
+    pub members: Vec<DocumentMemberInfo>,
+    pub circles: Vec<DocumentCircleInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_attached_secret: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManageItemLinksOutput {
+pub struct ManageDocumentLinksOutput {
     pub action: &'static str,
     pub from_id: Uuid,
     pub to_id: Uuid,

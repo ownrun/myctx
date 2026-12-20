@@ -14,14 +14,14 @@ use myctx_core::validated::{
 use myctx_oauth::WebSessionUser;
 use myctx_sources::store::AUDIT_ACTOR_UI;
 use myctx_store::circles::{
-    self as circles_domain, AddItemMemberParams, CircleDetail, CircleDetailOptions, ItemAclResult,
-    LinkItemCircleParams, MoveItemSpaceParams,
+    self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
+    DocumentAclResult, LinkDocumentCircleParams, MoveDocumentSpaceParams,
 };
-use myctx_store::{ItemCircleRow, ItemMemberRow, MemberOrder, format_opt_ts, format_ts};
+use myctx_store::{DocumentCircleRow, DocumentMemberRow, MemberOrder, format_opt_ts, format_ts};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::content::{ItemCircleAccess, ItemMemberAccess};
+use crate::content::{DocumentCircleAccess, DocumentMemberAccess};
 use crate::routes::{
     SourcesState, api_error, api_json, app_error_response, check_api_guards, current_session,
 };
@@ -60,7 +60,7 @@ pub struct CircleView {
     pub description: String,
     pub auto_co_own: bool,
     pub my_role: String,
-    pub item_count: i64,
+    pub document_count: i64,
     pub members: Vec<CircleMemberView>,
     pub created_at: String,
     pub archived_at: Option<String>,
@@ -76,7 +76,7 @@ impl From<CircleDetail> for CircleView {
             description: c.description,
             auto_co_own: c.auto_co_own,
             my_role: c.my_role.unwrap_or_default(),
-            item_count: c.item_count.unwrap_or(0),
+            document_count: c.document_count.unwrap_or(0),
             members: c
                 .members
                 .into_iter()
@@ -142,14 +142,14 @@ pub struct SetRoleRequest {
 #[derive(Debug, Serialize)]
 pub struct RemoveCircleMemberResponse {
     pub removed: bool,
-    pub detached_item_count: i64,
+    pub detached_document_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub circle: Option<CircleView>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AddItemMemberRequest {
+pub struct AddDocumentMemberRequest {
     pub member: String,
     pub role: String,
     #[serde(default)]
@@ -160,7 +160,7 @@ pub struct AddItemMemberRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LinkItemCircleRequest {
+pub struct LinkDocumentCircleRequest {
     pub circle: String,
     #[serde(default)]
     pub access: Option<String>,
@@ -179,17 +179,17 @@ pub struct SetCircleAccessRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ItemAclMutationResponse {
-    pub item_id: Uuid,
+pub struct DocumentAclMutationResponse {
+    pub document_id: Uuid,
     pub my_access: Option<String>,
-    pub members: Vec<ItemMemberAccess>,
-    pub circles: Vec<ItemCircleAccess>,
+    pub members: Vec<DocumentMemberAccess>,
+    pub circles: Vec<DocumentCircleAccess>,
     pub has_secret: bool,
 }
 
-pub fn map_item_members(rows: Vec<ItemMemberRow>) -> Vec<ItemMemberAccess> {
+pub fn map_document_members(rows: Vec<DocumentMemberRow>) -> Vec<DocumentMemberAccess> {
     rows.into_iter()
-        .map(|m| ItemMemberAccess {
+        .map(|m| DocumentMemberAccess {
             member: m.member,
             role: m.role,
             from_version: m.from_version,
@@ -197,9 +197,9 @@ pub fn map_item_members(rows: Vec<ItemMemberRow>) -> Vec<ItemMemberAccess> {
         .collect()
 }
 
-pub fn map_item_circles(rows: Vec<ItemCircleRow>) -> Vec<ItemCircleAccess> {
+pub fn map_document_circles(rows: Vec<DocumentCircleRow>) -> Vec<DocumentCircleAccess> {
     rows.into_iter()
-        .map(|c| ItemCircleAccess {
+        .map(|c| DocumentCircleAccess {
             circle: c.circle,
             access: c.access,
             from_version: c.from_version,
@@ -207,18 +207,18 @@ pub fn map_item_circles(rows: Vec<ItemCircleRow>) -> Vec<ItemCircleAccess> {
         .collect()
 }
 
-impl From<ItemAclResult> for ItemAclMutationResponse {
-    fn from(r: ItemAclResult) -> Self {
+impl From<DocumentAclResult> for DocumentAclMutationResponse {
+    fn from(r: DocumentAclResult) -> Self {
         let has_secret = if r.my_access.is_some() {
             r.has_attached_secret.unwrap_or(false)
         } else {
             false
         };
         Self {
-            item_id: r.item_id,
+            document_id: r.document_id,
             my_access: r.my_access,
-            members: map_item_members(r.members),
-            circles: map_item_circles(r.circles),
+            members: map_document_members(r.members),
+            circles: map_document_circles(r.circles),
             has_secret,
         }
     }
@@ -226,7 +226,7 @@ impl From<ItemAclResult> for ItemAclMutationResponse {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MoveItemSpaceRequest {
+pub struct MoveDocumentSpaceRequest {
     pub space: String,
     #[serde(default)]
     pub confirm_share_secret: Option<bool>,
@@ -235,14 +235,14 @@ pub struct MoveItemSpaceRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub struct MoveItemSpaceResponse {
-    pub item_id: Uuid,
+pub struct MoveDocumentSpaceResponse {
+    pub document_id: Uuid,
     pub space: String,
     pub version: i32,
     pub updated_at: String,
     pub my_access: Option<String>,
-    pub members: Vec<ItemMemberAccess>,
-    pub circles: Vec<ItemCircleAccess>,
+    pub members: Vec<DocumentMemberAccess>,
+    pub circles: Vec<DocumentCircleAccess>,
     pub has_secret: bool,
 }
 
@@ -315,8 +315,9 @@ pub fn parse_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiE
     })
 }
 
-pub fn parse_item_id(raw: &str) -> Result<Uuid, ApiErr> {
-    Uuid::parse_str(raw).map_err(|_| ApiErr(api_error(StatusCode::BAD_REQUEST, "Invalid item ID.")))
+pub fn parse_document_id(raw: &str) -> Result<Uuid, ApiErr> {
+    Uuid::parse_str(raw)
+        .map_err(|_| ApiErr(api_error(StatusCode::BAD_REQUEST, "Invalid document ID.")))
 }
 
 pub fn bad_request(msg: impl Into<String>) -> ApiErr {
@@ -515,7 +516,7 @@ pub async fn put_api_update_circle(
         name,
         description,
         req.auto_co_own,
-        McpErrorCode::ItemArchived,
+        McpErrorCode::DocumentArchived,
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
@@ -601,7 +602,7 @@ pub async fn post_api_invite_circle_member(
         name,
         member,
         role,
-        McpErrorCode::ItemArchived,
+        McpErrorCode::DocumentArchived,
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
@@ -636,7 +637,7 @@ pub async fn put_api_set_circle_member_role(
         name,
         member,
         new_role,
-        McpErrorCode::ItemArchived,
+        McpErrorCode::DocumentArchived,
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
@@ -671,7 +672,7 @@ pub async fn delete_api_remove_circle_member(
             circles_domain::leave_circle(&state.pools, &tx_ctx, session.user_id, name).await?;
         RemoveCircleMemberResponse {
             removed: true,
-            detached_item_count: left.detached_item_count,
+            detached_document_count: left.detached_document_count,
             circle: None,
         }
     } else {
@@ -681,13 +682,13 @@ pub async fn delete_api_remove_circle_member(
             session.user_id,
             name,
             member,
-            McpErrorCode::ItemArchived,
+            McpErrorCode::DocumentArchived,
             CONSOLE_CIRCLE_DETAIL,
         )
         .await?;
         RemoveCircleMemberResponse {
             removed: true,
-            detached_item_count: removed.detached_item_count,
+            detached_document_count: removed.detached_document_count,
             circle: Some(removed.circle.into()),
         }
     };
@@ -698,24 +699,24 @@ pub async fn delete_api_remove_circle_member(
 // Document Access / Sharing Endpoints
 // ============================================================================
 
-pub async fn post_api_add_item_member(
+pub async fn post_api_add_document_member(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-    payload: Result<Json<AddItemMemberRequest>, JsonRejection>,
+    payload: Result<Json<AddDocumentMemberRequest>, JsonRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let member = normalize_member_role(&req.member)?;
     let role = parse_acl_role(&req.role)?;
-    let reason = validate_reason(req.reason.as_deref(), "Shared item from web console")?;
+    let reason = validate_reason(req.reason.as_deref(), "Shared document from web console")?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
-    let acl = circles_domain::add_item_member(
+    let acl = circles_domain::add_document_member(
         &state.pools,
         &tx_ctx,
-        AddItemMemberParams {
-            item_id,
+        AddDocumentMemberParams {
+            document_id,
             member,
             role,
             confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
@@ -726,31 +727,31 @@ pub async fn post_api_add_item_member(
     .await?;
     Ok(api_json(
         StatusCode::CREATED,
-        &ItemAclMutationResponse::from(acl),
+        &DocumentAclMutationResponse::from(acl),
     ))
 }
 
-pub async fn put_api_set_item_member_role(
+pub async fn put_api_set_document_member_role(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_member)): Path<(String, String)>,
     headers: HeaderMap,
     payload: Result<Json<SetRoleRequest>, JsonRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let member = normalize_member_role(&raw_member)?;
     let new_role = parse_acl_role(&req.role)?;
     let reason = validate_reason(
         req.reason.as_deref(),
-        "Updated item member role from web console",
+        "Updated document member role from web console",
     )?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
-    let acl = circles_domain::set_item_member_role(
+    let acl = circles_domain::set_document_member_role(
         &state.pools,
         &tx_ctx,
         session.user_id,
-        item_id,
+        document_id,
         member,
         new_role,
         MemberOrder::RoleThenUsername,
@@ -758,40 +759,40 @@ pub async fn put_api_set_item_member_role(
     .await?;
     Ok(api_json(
         StatusCode::OK,
-        &ItemAclMutationResponse::from(acl),
+        &DocumentAclMutationResponse::from(acl),
     ))
 }
 
-pub async fn delete_api_remove_item_member(
+pub async fn delete_api_remove_document_member(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_member)): Path<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let member = normalize_member_role(&raw_member)?;
     let is_self_leave = member == session.db_role.as_str();
     let default_reason = if is_self_leave {
-        "Left item from web console"
+        "Left document from web console"
     } else {
-        "Removed item member from web console"
+        "Removed document member from web console"
     };
     let reason = parse_optional_reason_body(&body, default_reason)?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
     let acl = if is_self_leave {
-        circles_domain::leave_item(
+        circles_domain::leave_document(
             &state.pools,
             &tx_ctx,
-            item_id,
+            document_id,
             MemberOrder::RoleThenUsername,
         )
         .await?
     } else {
-        circles_domain::remove_item_member(
+        circles_domain::remove_document_member(
             &state.pools,
             &tx_ctx,
-            item_id,
+            document_id,
             member,
             MemberOrder::RoleThenUsername,
         )
@@ -799,18 +800,18 @@ pub async fn delete_api_remove_item_member(
     };
     Ok(api_json(
         StatusCode::OK,
-        &ItemAclMutationResponse::from(acl),
+        &DocumentAclMutationResponse::from(acl),
     ))
 }
 
-pub async fn post_api_link_item_circle(
+pub async fn post_api_link_document_circle(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-    payload: Result<Json<LinkItemCircleRequest>, JsonRejection>,
+    payload: Result<Json<LinkDocumentCircleRequest>, JsonRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let circle = normalize_circle_name(&req.circle)?;
     let access = match req.access.as_deref() {
@@ -819,49 +820,49 @@ pub async fn post_api_link_item_circle(
     };
     let reason = validate_reason(
         req.reason.as_deref(),
-        "Linked item to circle from web console",
+        "Linked document to circle from web console",
     )?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
-    let acl = circles_domain::link_item_circle(
+    let acl = circles_domain::link_document_circle(
         &state.pools,
         &tx_ctx,
-        LinkItemCircleParams {
-            item_id,
+        LinkDocumentCircleParams {
+            document_id,
             circle,
             access,
             confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
             confirm_action: None,
-            archived_circle_code: McpErrorCode::ItemArchived,
+            archived_circle_code: McpErrorCode::DocumentArchived,
             member_order: MemberOrder::RoleThenUsername,
         },
     )
     .await?;
     Ok(api_json(
         StatusCode::CREATED,
-        &ItemAclMutationResponse::from(acl),
+        &DocumentAclMutationResponse::from(acl),
     ))
 }
 
-pub async fn put_api_set_item_circle_access(
+pub async fn put_api_set_document_circle_access(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_circle)): Path<(String, String)>,
     headers: HeaderMap,
     payload: Result<Json<SetCircleAccessRequest>, JsonRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let circle = normalize_circle_name(&raw_circle)?;
     let access = parse_circle_access(&req.access)?;
     let reason = validate_reason(
         req.reason.as_deref(),
-        "Updated item circle access from web console",
+        "Updated document circle access from web console",
     )?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
-    let acl = circles_domain::set_item_circle_access(
+    let acl = circles_domain::set_document_circle_access(
         &state.pools,
         &tx_ctx,
-        item_id,
+        document_id,
         circle,
         access,
         MemberOrder::RoleThenUsername,
@@ -869,53 +870,54 @@ pub async fn put_api_set_item_circle_access(
     .await?;
     Ok(api_json(
         StatusCode::OK,
-        &ItemAclMutationResponse::from(acl),
+        &DocumentAclMutationResponse::from(acl),
     ))
 }
 
-pub async fn delete_api_unlink_item_circle(
+pub async fn delete_api_unlink_document_circle(
     State(state): State<Arc<SourcesState>>,
     Path((raw_id, raw_circle)): Path<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let circle = normalize_circle_name(&raw_circle)?;
-    let reason = parse_optional_reason_body(&body, "Unlinked circle from item via web console")?;
+    let reason =
+        parse_optional_reason_body(&body, "Unlinked circle from document via web console")?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
-    let acl = circles_domain::unlink_item_circle(
+    let acl = circles_domain::unlink_document_circle(
         &state.pools,
         &tx_ctx,
-        item_id,
+        document_id,
         circle,
         MemberOrder::RoleThenUsername,
     )
     .await?;
     Ok(api_json(
         StatusCode::OK,
-        &ItemAclMutationResponse::from(acl),
+        &DocumentAclMutationResponse::from(acl),
     ))
 }
 
-pub async fn put_api_move_item_space(
+pub async fn put_api_move_document_space(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-    payload: Result<Json<MoveItemSpaceRequest>, JsonRejection>,
+    payload: Result<Json<MoveDocumentSpaceRequest>, JsonRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let space = normalize_space_slug(&req.space)?;
-    let reason = validate_reason(req.reason.as_deref(), "Moved item space in web console")?;
+    let reason = validate_reason(req.reason.as_deref(), "Moved document space in web console")?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
 
-    let moved = circles_domain::move_item_space(
+    let moved = circles_domain::move_document_space(
         &state.pools,
         &tx_ctx,
-        MoveItemSpaceParams {
-            item_id,
+        MoveDocumentSpaceParams {
+            document_id,
             target_space: space,
             expected_version: None,
             confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
@@ -935,14 +937,14 @@ pub async fn put_api_move_item_space(
     };
     Ok(api_json(
         StatusCode::OK,
-        &MoveItemSpaceResponse {
-            item_id: moved.item_id,
+        &MoveDocumentSpaceResponse {
+            document_id: moved.document_id,
             space: moved.to_space,
             version: moved.version,
             updated_at: format_ts(moved.updated_at),
             my_access: moved.my_access,
-            members: map_item_members(moved.members),
-            circles: map_item_circles(moved.circles),
+            members: map_document_members(moved.members),
+            circles: map_document_circles(moved.circles),
             has_secret,
         },
     ))
@@ -1021,13 +1023,13 @@ mod tests {
             serde_json::from_str::<CreateCircleRequest>(r#"{"name":"home","unknown":1}"#).is_err()
         );
         assert!(
-            serde_json::from_str::<AddItemMemberRequest>(
+            serde_json::from_str::<AddDocumentMemberRequest>(
                 r#"{"member":"bob","role":"read","confirm_share_secret":true}"#
             )
             .is_ok()
         );
         assert!(
-            serde_json::from_str::<LinkItemCircleRequest>(
+            serde_json::from_str::<LinkDocumentCircleRequest>(
                 r#"{"circle":"family","access":"read","extra":1}"#
             )
             .is_err()
@@ -1035,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn move_item_space_validation_and_schema() {
+    fn move_document_space_validation_and_schema() {
         assert_eq!(
             normalize_space_slug("  Family-2026 ").unwrap(),
             "family-2026"
@@ -1048,7 +1050,7 @@ mod tests {
         assert!(normalize_space_slug("bad/slash").is_err());
         assert!(normalize_space_slug(&"a".repeat(64)).is_err());
 
-        let parsed: MoveItemSpaceRequest = serde_json::from_str(
+        let parsed: MoveDocumentSpaceRequest = serde_json::from_str(
             r#"{"space":"family","confirm_share_secret":true,"reason":"Promote to family"}"#,
         )
         .unwrap();
@@ -1056,13 +1058,14 @@ mod tests {
         assert_eq!(parsed.confirm_share_secret, Some(true));
         assert_eq!(parsed.reason.as_deref(), Some("Promote to family"));
 
-        let minimal: MoveItemSpaceRequest = serde_json::from_str(r#"{"space":"alice"}"#).unwrap();
+        let minimal: MoveDocumentSpaceRequest =
+            serde_json::from_str(r#"{"space":"alice"}"#).unwrap();
         assert_eq!(minimal.space, "alice");
         assert_eq!(minimal.confirm_share_secret, None);
         assert_eq!(minimal.reason, None);
 
         assert!(
-            serde_json::from_str::<MoveItemSpaceRequest>(r#"{"space":"family","extra":1}"#)
+            serde_json::from_str::<MoveDocumentSpaceRequest>(r#"{"space":"family","extra":1}"#)
                 .is_err()
         );
     }

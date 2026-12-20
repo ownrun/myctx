@@ -363,7 +363,7 @@ mod tests {
     #[case::empty_file_zero_suffix(Some("bytes=-0"), 0, ParsedRange::Unsatisfiable)]
     #[case::empty_file_nonzero_suffix(Some("bytes=-100"), 0, ParsedRange::None)]
     #[case::multi_range_ignored(Some("bytes=0-1, 4-5"), 100, ParsedRange::None)]
-    #[case::non_bytes_unit_ignored(Some("items=0-5"), 100, ParsedRange::None)]
+    #[case::non_bytes_unit_ignored(Some("documents=0-5"), 100, ParsedRange::None)]
     fn parse_byte_range_cases(
         #[case] raw_range: Option<&'static str>,
         #[case] total_len: u64,

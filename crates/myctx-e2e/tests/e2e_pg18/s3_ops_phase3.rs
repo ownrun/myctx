@@ -44,7 +44,7 @@ async fn insert_blob_upload_row(
     pool: &sqlx::PgPool,
     file_id: Uuid,
     user_id: Uuid,
-    item_id: Uuid,
+    document_id: Uuid,
     store_name: &StoreName,
     store_id: StoreId,
     blob_id: BlobId,
@@ -76,7 +76,7 @@ async fn insert_blob_upload_row(
 
     sqlx::query(
         "INSERT INTO mcp.blob_uploads (
-           id, file_id, user_id, actor, item_id,
+           id, file_id, user_id, actor, document_id,
            store_name, store_id, blob_id, s3_key, s3_upload_id,
            upload_mode, encryption_mode, format_version, chunk_size_bytes, chunks_per_part,
            gen_id, gen_commitment, encrypted_dek,
@@ -96,7 +96,7 @@ async fn insert_blob_upload_row(
     .bind(upload_id)
     .bind(file_id)
     .bind(user_id)
-    .bind(item_id)
+    .bind(document_id)
     .bind(store_name.as_str())
     .bind(store_id.as_uuid())
     .bind(blob_id.as_uuid())
@@ -218,7 +218,7 @@ max_proxied_chunks_per_part = 16
 ///    moving active + soft-archived gen-1 rows while leaving healthy gen-2 untouched, idempotent
 ///    re-run, selective gen-1 removal, and `verify-blobs --forbid-gen 1` across gen 2 & gen 3).
 /// 2. `migrate-blobs` all 3 directions (`local -> myb2`, `myb2 -> my_r2`, `myb2 -> local`)
-///    including distinct S3 `blob_id`s for identical plaintext and BOTH `uq_vault_files_item_uri`
+///    including distinct S3 `blob_id`s for identical plaintext and BOTH `uq_vault_files_document_uri`
 ///    preflight failure cases on `--to local`.
 /// 3. S3 `gc-blobs` (active, soft-archived, non-terminal `open` & `object_committed` uploads,
 ///    fresh vs expired orphan, `keys/gen-*.age` preservation, `dry_run`, and `myctx_mcp`
@@ -253,33 +253,33 @@ pub async fn run_s3_ops_phase3_e2e(env: &E2eEnv) -> Result<()> {
     let r2_ak = "AKIAP3R2KEY";
     let r2_sk = "p3-r2-secret-key";
 
-    // Create base test items owned by Alice via MCP tool so audit/ACL/space invariants are genuine.
+    // Create base test documents owned by Alice via MCP tool so audit/ACL/space invariants are genuine.
     let alice_jwt = env.alice_jwt()?;
-    let create_item = |title: &'static str| {
+    let create_document = |title: &'static str| {
         let jwt = alice_jwt.clone();
         async move {
-            let (is_err, item, _) = env
+            let (is_err, document, _) = env
                 .call_tool(
                     &jwt,
-                    "save_item",
+                    "save_document",
                     json!({
                         "space": env.alice_space,
                         "title": title,
-                        "body": "Phase 3 E2E test item",
+                        "body": "Phase 3 E2E test document",
                         "tags": ["phase3"],
                         "reason": "e2e phase3 setup"
                     }),
                 )
                 .await?;
-            assert!(!is_err, "save_item failed: {item}");
-            let id = Uuid::parse_str(item["id"].as_str().context("missing item id")?)?;
+            assert!(!is_err, "save_document failed: {document}");
+            let id = Uuid::parse_str(document["id"].as_str().context("missing document id")?)?;
             Ok::<Uuid, anyhow::Error>(id)
         }
     };
-    let item_playbook_b = create_item("Phase 3 Playbook B Dossier").await?;
-    let item_migrate_1 = create_item("Phase 3 Migrate Item 1").await?;
-    let item_migrate_2 = create_item("Phase 3 Migrate Item 2").await?;
-    let item_gc = create_item("Phase 3 GC Item").await?;
+    let document_playbook_b = create_document("Phase 3 Playbook B Dossier").await?;
+    let document_migrate_1 = create_document("Phase 3 Migrate Document 1").await?;
+    let document_migrate_2 = create_document("Phase 3 Migrate Document 2").await?;
+    let document_gc = create_document("Phase 3 GC Document").await?;
 
     // ========================================================================
     // Scenario 4a: `s3-qualify` BEFORE `keys init` (proves bucket readiness & zero leftover keys)
@@ -477,7 +477,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         insert_vault_file_owner(
             &context_pool,
             f_g1_active,
-            item_playbook_b,
+            document_playbook_b,
             "g1-active.pdf",
             "application/pdf",
             &put_g1_active.blob_ref.to_uri(),
@@ -489,7 +489,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         insert_vault_file_owner(
             &context_pool,
             f_g1_arch,
-            item_playbook_b,
+            document_playbook_b,
             "g1-archived.pdf",
             "application/pdf",
             &put_g1_arch.blob_ref.to_uri(),
@@ -501,7 +501,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         insert_vault_file_owner(
             &context_pool,
             f_g2_healthy,
-            item_playbook_b,
+            document_playbook_b,
             "g2-healthy.pdf",
             "application/pdf",
             &put_g2_healthy.blob_ref.to_uri(),
@@ -513,7 +513,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         insert_vault_file_owner(
             &context_pool,
             f_g1_pub_up,
-            item_playbook_b,
+            document_playbook_b,
             "g1-published-upload.pdf",
             "application/pdf",
             &put_g1_pub_up.blob_ref.to_uri(),
@@ -565,7 +565,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &context_pool,
             Uuid::now_v7(),
             env.alice_id.as_uuid(),
-            item_playbook_b,
+            document_playbook_b,
             &myb2_name,
             b2_gen1.store_id,
             open_blob_id,
@@ -592,7 +592,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &context_pool,
             f_g1_pub_up,
             env.alice_id.as_uuid(),
-            item_playbook_b,
+            document_playbook_b,
             &myb2_name,
             b2_gen1.store_id,
             pub_up_blob_id,
@@ -628,7 +628,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &context_pool,
             Uuid::now_v7(),
             env.alice_id.as_uuid(),
-            item_playbook_b,
+            document_playbook_b,
             &myb2_name,
             b2_gen1.store_id,
             unpub_up_blob_id,
@@ -656,7 +656,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         insert_vault_file_owner(
             &context_pool,
             f_g1_comp_pub,
-            item_playbook_b,
+            document_playbook_b,
             "g1-completing-published.pdf",
             "application/pdf",
             &put_g1_comp_pub.blob_ref.to_uri(),
@@ -677,7 +677,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &context_pool,
             f_g1_comp_pub,
             env.alice_id.as_uuid(),
-            item_playbook_b,
+            document_playbook_b,
             &myb2_name,
             b2_gen1.store_id,
             comp_pub_blob_id,
@@ -1055,10 +1055,10 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     // ========================================================================
     let stores_toml = Box::pin(async {
         // Seed 3 local blobs via MCP `upload_file` (on `env`'s default local store):
-    // - active local file on item_migrate_1 (shared plaintext)
-    // - active local file on item_migrate_2 (IDENTICAL plaintext -> proves distinct S3 blob_ids!)
-    // - soft-archived local file on item_migrate_1
-    let shared_pt = b"%PDF-1.7\nShared identical plaintext across two items for dedup check\n%%EOF";
+    // - active local file on document_migrate_1 (shared plaintext)
+    // - active local file on document_migrate_2 (IDENTICAL plaintext -> proves distinct S3 blob_ids!)
+    // - soft-archived local file on document_migrate_1
+    let shared_pt = b"%PDF-1.7\nShared identical plaintext across two documents for dedup check\n%%EOF";
     let arch_local_pt = b"%PDF-1.7\nSoft-archived local blob for migration\n%%EOF";
 
     let (is_err, up_m1, _) = env
@@ -1066,7 +1066,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &alice_jwt,
             "upload_file",
             json!({
-                "item_id": item_migrate_1.to_string(),
+                "document_id": document_migrate_1.to_string(),
                 "filename": "shared-1.pdf",
                 "description": "Shared payload 1",
                 "mime_type": "application/pdf",
@@ -1083,7 +1083,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &alice_jwt,
             "upload_file",
             json!({
-                "item_id": item_migrate_2.to_string(),
+                "document_id": document_migrate_2.to_string(),
                 "filename": "shared-2.pdf",
                 "description": "Shared payload 2 (identical plaintext)",
                 "mime_type": "application/pdf",
@@ -1100,7 +1100,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &alice_jwt,
             "upload_file",
             json!({
-                "item_id": item_migrate_1.to_string(),
+                "document_id": document_migrate_1.to_string(),
                 "filename": "archived-local.pdf",
                 "description": "Archived local payload",
                 "mime_type": "application/pdf",
@@ -1266,7 +1266,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     insert_vault_file_owner(
         &context_pool,
         f_b2_extra,
-        item_migrate_1,
+        document_migrate_1,
         "b2-extra-1.pdf",
         "application/pdf",
         &put_b2_extra.blob_ref.to_uri(),
@@ -1297,8 +1297,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     assert_eq!(all_store_reports[1].store_name, "myb2");
     assert_eq!(all_store_reports[1].verified, 1);
 
-    // 2c. `myb2 -> local` with BOTH `uq_vault_files_item_uri` preflight failure cases:
-    //   Case 1: duplicate active `(item_id, checksum)` inside `myb2` source set (`f_b2_extra` + `f_b2_dup`)
+    // 2c. `myb2 -> local` with BOTH `uq_vault_files_document_uri` preflight failure cases:
+    //   Case 1: duplicate active `(document_id, checksum)` inside `myb2` source set (`f_b2_extra` + `f_b2_dup`)
     let put_b2_dup = s3_b2_g23
         .put(Box::pin(Cursor::new(b2_extra_pt.clone())), 1024 * 1024)
         .await?;
@@ -1306,7 +1306,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     insert_vault_file_owner(
         &context_pool,
         f_b2_dup,
-        item_migrate_1,
+        document_migrate_1,
         "b2-extra-dup.pdf",
         "application/pdf",
         &put_b2_dup.blob_ref.to_uri(),
@@ -1316,7 +1316,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     )
     .await?;
 
-    //   Case 2: active `myb2` row colliding with an ALREADY-EXISTING active `local` row on `item_migrate_2`
+    //   Case 2: active `myb2` row colliding with an ALREADY-EXISTING active `local` row on `document_migrate_2`
     let collide_pt = b"%PDF-1.7\nExisting active local collision payload\n%%EOF".to_vec();
     let (_, local_store) = registry.local_store().context("missing local store")?;
     let local_existing_put = local_store
@@ -1326,7 +1326,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     insert_vault_file_owner(
         &context_pool,
         f_existing_local,
-        item_migrate_2,
+        document_migrate_2,
         "existing-local.pdf",
         "application/pdf",
         &local_existing_put.blob_ref.to_uri(),
@@ -1343,7 +1343,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     insert_vault_file_owner(
         &context_pool,
         f_b2_collide,
-        item_migrate_2,
+        document_migrate_2,
         "b2-colliding.pdf",
         "application/pdf",
         &put_b2_collide.blob_ref.to_uri(),
@@ -1508,7 +1508,7 @@ recipients = ["{pub_srv}"]
         insert_vault_file_owner(
             &context_pool,
             Uuid::now_v7(),
-            item_gc,
+            document_gc,
             "gc-active.bin",
             "application/octet-stream",
             &put_gc_active.blob_ref.to_uri(),
@@ -1528,7 +1528,7 @@ recipients = ["{pub_srv}"]
         insert_vault_file_owner(
             &context_pool,
             Uuid::now_v7(),
-            item_gc,
+            document_gc,
             "gc-archived.bin",
             "application/octet-stream",
             &put_gc_arch.blob_ref.to_uri(),
@@ -1557,7 +1557,7 @@ recipients = ["{pub_srv}"]
             &context_pool,
             Uuid::now_v7(),
             env.alice_id.as_uuid(),
-            item_gc,
+            document_gc,
             &gc_name,
             gc_gen1.store_id,
             gc_open_blob_id,
@@ -1590,7 +1590,7 @@ recipients = ["{pub_srv}"]
             &context_pool,
             Uuid::now_v7(),
             env.alice_id.as_uuid(),
-            item_gc,
+            document_gc,
             &gc_name,
             gc_gen1.store_id,
             gc_comm_blob_id,
@@ -1628,7 +1628,7 @@ recipients = ["{pub_srv}"]
                 &context_pool,
                 Uuid::now_v7(),
                 env.alice_id.as_uuid(),
-                item_gc,
+                document_gc,
                 &gc_name,
                 gc_gen1.store_id,
                 u_blob_id,
@@ -1859,7 +1859,7 @@ default_store = "my_gc"
             &context_pool,
             Uuid::now_v7(),
             env.alice_id.as_uuid(),
-            item_gc,
+            document_gc,
             &gc_name,
             StoreId::now_v7(), // mismatched store_id!
             BlobId::now_v7(),
@@ -1902,7 +1902,7 @@ default_store = "my_gc"
         insert_vault_file_owner(
             &context_pool,
             bad_uri_file,
-            item_gc,
+            document_gc,
             "malformed-uri.bin",
             "application/octet-stream",
             "store:my_gc/v1/not-a-uuid",

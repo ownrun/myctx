@@ -9,11 +9,11 @@
     formatRelativePast,
     isContentOriginFilter,
     isContentSort,
-    isEmailItem,
+    isEmailDocument,
     type ContentBulkArchiveResponse,
     matchLabel,
     type SearchMatch,
-    type ContentItemSummary,
+    type ContentDocumentSummary,
     type ContentMode,
     type ContentOriginFilter,
     type ContentOverviewResponse,
@@ -23,7 +23,7 @@
 
   interface Props {
     overview: ContentOverviewResponse | null;
-    items: ContentItemSummary[];
+    documents: ContentDocumentSummary[];
     relatedTags: ContentTagStat[];
     mode: ContentMode;
     sourcesEnabled: boolean;
@@ -61,7 +61,7 @@
     onClearSourcePrefix: () => void;
     onClearFilters: () => void;
     onLoadMore: () => void;
-    onOpenItem: (id: string, hit?: SearchMatch) => void;
+    onOpenDocument: (id: string, hit?: SearchMatch) => void;
     onRetry: () => void;
     onNavigateTab: (tab: 'sources' | 'auth') => void;
     bulkArchiving: boolean;
@@ -71,7 +71,7 @@
 
   let {
     overview,
-    items,
+    documents,
     relatedTags,
     mode,
     sourcesEnabled,
@@ -109,7 +109,7 @@
     onClearSourcePrefix,
     onClearFilters,
     onLoadMore,
-    onOpenItem,
+    onOpenDocument,
     onRetry,
     onNavigateTab,
     bulkArchiving,
@@ -134,14 +134,14 @@
 
   const MAX_BULK_SELECT = 100;
 
-  const selectableItems = $derived(
-    items.filter((i) => !i.archived_at && i.my_access === 'owner'),
+  const selectableDocuments = $derived(
+    documents.filter((i) => !i.archived_at && i.my_access === 'owner'),
   );
-  const selectableIdSet = $derived(new Set(selectableItems.map((i) => i.id)));
-  const hasSelectableItems = $derived(selectableItems.length > 0);
+  const selectableIdSet = $derived(new Set(selectableDocuments.map((i) => i.id)));
+  const hasSelectableDocuments = $derived(selectableDocuments.length > 0);
   const allVisibleSelected = $derived(
-    selectableItems.length > 0 &&
-      selectableItems
+    selectableDocuments.length > 0 &&
+      selectableDocuments
         .slice(0, MAX_BULK_SELECT)
         .every((i) => selectedIds.has(i.id)),
   );
@@ -166,7 +166,7 @@
     bulkError = null;
   }
 
-  function toggleItemSelected(id: string) {
+  function toggleDocumentSelected(id: string) {
     if (!selectableIdSet.has(id)) return;
     bulkError = null;
     const next = new Set(selectedIds);
@@ -185,7 +185,7 @@
       confirmBulk = false;
     } else {
       selectedIds = new Set(
-        selectableItems.slice(0, MAX_BULK_SELECT).map((i) => i.id),
+        selectableDocuments.slice(0, MAX_BULK_SELECT).map((i) => i.id),
       );
     }
   }
@@ -205,7 +205,7 @@
         bulkReason = '';
       }
     } catch (err) {
-      bulkError = errorMessage(err, 'Failed to archive selected items.');
+      bulkError = errorMessage(err, 'Failed to archive selected documents.');
     }
   }
 
@@ -449,14 +449,14 @@
     }
     if (selectedSpace) {
       const stat = overview.spaces.find((s) => s.space === selectedSpace);
-      return stat ? `Showing ${items.length} of ${stat.item_count}` : null;
+      return stat ? `Showing ${documents.length} of ${stat.document_count}` : null;
     }
-    return `Showing ${items.length} of ${overview.total_items}`;
+    return `Showing ${documents.length} of ${overview.total_documents}`;
   });
 
-  interface ItemGroup {
+  interface DocumentGroup {
     label: string | null;
-    items: ContentItemSummary[];
+    documents: ContentDocumentSummary[];
   }
 
   function classifyTimeBucket(iso: string, now: Date): string {
@@ -477,25 +477,25 @@
     return 'Later';
   }
 
-  const groupedItems = $derived.by<ItemGroup[]>(() => {
-    if (items.length === 0) return [];
+  const groupedDocuments = $derived.by<DocumentGroup[]>(() => {
+    if (documents.length === 0) return [];
     const key = effectiveSortKey;
 
     if (key === 'title' || key === 'version' || key === '') {
-      return [{ label: null, items }];
+      return [{ label: null, documents }];
     }
 
-    const groups = new Map<string, ContentItemSummary[]>();
+    const groups = new Map<string, ContentDocumentSummary[]>();
     const now = new Date();
 
-    for (const item of items) {
+    for (const document of documents) {
       const bucket =
         key === 'expiring'
-          ? classifyExpiringBucket(item.days_left)
-          : classifyTimeBucket(item.updated_at, now);
+          ? classifyExpiringBucket(document.days_left)
+          : classifyTimeBucket(document.updated_at, now);
       const list = groups.get(bucket);
-      if (list) list.push(item);
-      else groups.set(bucket, [item]);
+      if (list) list.push(document);
+      else groups.set(bucket, [document]);
     }
 
     const order =
@@ -503,11 +503,11 @@
         ? ['Expired', 'Next 30 days', 'Later', 'No expiry']
         : ['Today', 'This Week', 'This Month', 'Earlier'];
 
-    const out: ItemGroup[] = [];
+    const out: DocumentGroup[] = [];
     for (const label of order) {
       const list = groups.get(label);
       if (list && list.length > 0) {
-        out.push({ label, items: list });
+        out.push({ label, documents: list });
       }
     }
     return out;
@@ -616,7 +616,7 @@
 {/snippet}
 
 {#snippet renderSelectToggle(extraClass: string)}
-  {#if hasSelectableItems || selectMode}
+  {#if hasSelectableDocuments || selectMode}
     <button
       type="button"
       class="btn btn-sm {extraClass} {selectMode ? 'btn-active-subtle' : ''}"
@@ -781,12 +781,12 @@
             <button
               type="button"
               class="inline-link bulk-select-all-btn"
-              disabled={bulkArchiving || selectableItems.length === 0}
+              disabled={bulkArchiving || selectableDocuments.length === 0}
               onclick={toggleSelectAllVisible}
             >
               {allVisibleSelected
                 ? 'Clear all'
-                : `Select all (${Math.min(selectableItems.length, MAX_BULK_SELECT)})`}
+                : `Select all (${Math.min(selectableDocuments.length, MAX_BULK_SELECT)})`}
             </button>
             <div class="bulk-actions-row">
               <button
@@ -921,9 +921,9 @@
       </div>
     {/if}
 
-    {#if loading && items.length === 0}
+    {#if loading && documents.length === 0}
       <div class="loading-box" role="status">Loading documents...</div>
-    {:else if items.length === 0}
+    {:else if documents.length === 0}
       {#if hasActiveFilters}
         <section class="surface-box empty-state">
           <FolderMascot scene="search" />
@@ -973,7 +973,7 @@
                 type="checkbox"
                 class="item-select-checkbox"
                 checked={allVisibleSelected}
-                disabled={bulkArchiving || selectableItems.length === 0}
+                disabled={bulkArchiving || selectableDocuments.length === 0}
                 aria-label={allVisibleSelected ? 'Deselect all visible documents' : 'Select all visible documents'}
                 onchange={toggleSelectAllVisible}
               />
@@ -1035,19 +1035,19 @@
           </div>
         </div>
 
-        {#each groupedItems as group (group.label ?? 'flat')}
+        {#each groupedDocuments as group (group.label ?? 'flat')}
           {#if group.label}
             <div class="doc-table-group-row">{group.label}</div>
           {/if}
 
-          {#each group.items as item (item.id)}
-            {@const exp = formatTableExpiry(item.days_left)}
-            {@const fromEmail = isEmailItem(item)}
-            {@const isSelectable = !item.archived_at && item.my_access === 'owner'}
-            {@const isChecked = selectMode && selectedIds.has(item.id)}
-            {@const cleanTags = item.tags.filter(
+          {#each group.documents as document (document.id)}
+            {@const exp = formatTableExpiry(document.days_left)}
+            {@const fromEmail = isEmailDocument(document)}
+            {@const isSelectable = !document.archived_at && document.my_access === 'owner'}
+            {@const isChecked = selectMode && selectedIds.has(document.id)}
+            {@const cleanTags = document.tags.filter(
               (t) =>
-                t.toLowerCase() !== item.space.toLowerCase() &&
+                t.toLowerCase() !== document.space.toLowerCase() &&
                 !(fromEmail && t.toLowerCase() === 'email'),
             )}
             {@const visibleTags = cleanTags.slice(0, 3)}
@@ -1061,8 +1061,8 @@
                       class="item-select-checkbox"
                       checked={isChecked}
                       disabled={bulkArchiving}
-                      aria-label="Select {item.title}"
-                      onchange={() => toggleItemSelected(item.id)}
+                      aria-label="Select {document.title}"
+                      onchange={() => toggleDocumentSelected(document.id)}
                     />
                   {:else}
                     <span class="item-select-spacer" aria-hidden="true"></span>
@@ -1076,12 +1076,12 @@
                   class="doc-row-open-btn"
                   onclick={() =>
                     selectMode
-                      ? isSelectable && toggleItemSelected(item.id)
-                      : onOpenItem(item.id, item.snippet ? undefined : item.matches?.[0])}
+                      ? isSelectable && toggleDocumentSelected(document.id)
+                      : onOpenDocument(document.id, document.snippet ? undefined : document.matches?.[0])}
                 >
                   <span class="doc-row-title-line">
-                    <span class="doc-row-title">{item.title}</span>
-                    {#if item.archived_at}
+                    <span class="doc-row-title">{document.title}</span>
+                    {#if document.archived_at}
                       <span class="archived-badge">Archived</span>
                     {/if}
                     {#if fromEmail}
@@ -1089,15 +1089,15 @@
                         <Icon name="mail" size="sm" />
                       </span>
                     {/if}
-                    {#if item.has_secret}
+                    {#if document.has_secret}
                       <span class="row-cue" title="Contains hidden vault secrets" aria-label="Hidden vault secrets">
                         <Icon name="lock" size="sm" />
                       </span>
                     {/if}
-                    {#if item.file_count > 0}
+                    {#if document.file_count > 0}
                       <span
                         class="row-cue"
-                        title="{item.file_count} attached {item.file_count === 1 ? 'file' : 'files'}"
+                        title="{document.file_count} attached {document.file_count === 1 ? 'file' : 'files'}"
                         aria-label="Has attachments"
                       >
                         <Icon name="paperclip" size="sm" />
@@ -1105,9 +1105,9 @@
                     {/if}
                   </span>
 
-                  {#if mode === 'search' && item.snippet_segments && item.snippet_segments.length > 0}
+                  {#if mode === 'search' && document.snippet_segments && document.snippet_segments.length > 0}
                     <span class="doc-row-snippet">
-                      {#each item.snippet_segments as seg, sIdx (sIdx)}
+                      {#each document.snippet_segments as seg, sIdx (sIdx)}
                         {#if seg.highlight}
                           <mark class="search-hit">{seg.text}</mark>
                         {:else}
@@ -1115,22 +1115,22 @@
                         {/if}
                       {/each}
                     </span>
-                  {:else if item.snippet}
-                    <span class="doc-row-snippet">{cleanBrowseSnippet(item.snippet)}</span>
+                  {:else if document.snippet}
+                    <span class="doc-row-snippet">{cleanBrowseSnippet(document.snippet)}</span>
                   {/if}
                 </button>
                 {#if !selectMode}
-                  {@const matches = item.matches ?? []}
-                  {@const expanded = expandedMatches === item.id}
+                  {@const matches = document.matches ?? []}
+                  {@const expanded = expandedMatches === document.id}
                   {#each expanded ? matches : matches.slice(0, matchPreview) as hit}
-                    <button type="button" class="doc-match" onclick={() => onOpenItem(item.id, hit)}>
+                    <button type="button" class="doc-match" onclick={() => onOpenDocument(document.id, hit)}>
                       <Icon name={hit.kind === 'file' ? 'paperclip' : 'lock'} size="sm" />
                       <span>{matchLabel(hit)}{#if hit.kind === 'file' && hit.excerpt} &middot; {hit.excerpt}{/if}</span>
                     </button>
                   {/each}
                   {#if matches.length > matchPreview}
                     <button type="button" class="doc-match" aria-expanded={expanded}
-                      onclick={() => expandedMatches = expanded ? null : item.id}>
+                      onclick={() => expandedMatches = expanded ? null : document.id}>
                       {expanded ? 'Show fewer matches' : 'Show all ' + matches.length + ' matches'}
                     </button>
                   {/if}
@@ -1138,7 +1138,7 @@
               </div>
 
               <div class="doc-col-space" role="cell">
-                <code class="doc-space-code">{item.space}</code>
+                <code class="doc-space-code">{document.space}</code>
               </div>
 
               <div class="doc-col-tags" role="cell">
@@ -1164,7 +1164,7 @@
               </div>
 
               <div class="doc-col-ver tabular" role="cell">
-                <span class="doc-ver-text">v{item.version}</span>
+                <span class="doc-ver-text">v{document.version}</span>
               </div>
 
               <div class="doc-col-expiry tabular" role="cell">
@@ -1184,15 +1184,15 @@
               </div>
 
               <div class="doc-col-updated tabular" role="cell">
-                <span class="doc-updated-text" title={item.updated_at}>
-                  {formatRelativePast(item.updated_at)}
+                <span class="doc-updated-text" title={document.updated_at}>
+                  {formatRelativePast(document.updated_at)}
                 </span>
               </div>
 
               <div class="doc-mobile-meta tabular" aria-hidden="true">
-                <code class="doc-space-code">{item.space}</code>
+                <code class="doc-space-code">{document.space}</code>
                 <span class="meta-sep">&middot;</span>
-                <span>v{item.version}</span>
+                <span>v{document.version}</span>
                 {#if exp}
                   <span class="meta-sep">&middot;</span>
                   <span
@@ -1206,7 +1206,7 @@
                   </span>
                 {/if}
                 <span class="meta-sep">&middot;</span>
-                <span>{formatRelativePast(item.updated_at)}</span>
+                <span>{formatRelativePast(document.updated_at)}</span>
                 {#if visibleTags.length > 0}
                   <span class="meta-sep">&middot;</span>
                   <span class="doc-mobile-tags">

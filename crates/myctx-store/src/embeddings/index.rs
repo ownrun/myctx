@@ -45,7 +45,7 @@ fn chunks(title: &str, body: &str) -> Vec<Chunk> {
 type Candidate = (Uuid, i32, String, String);
 
 /// Missing rows are the work queue. Edits invalidate derived rows in PostgreSQL.
-async fn next_item(
+async fn next_document(
     pools: &DbPools,
     ctx: &TxContext,
     after: Option<Uuid>,
@@ -55,13 +55,13 @@ async fn next_item(
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 sqlx::query_as::<_, Candidate>(
-                    "SELECT i.id, i.version, i.title, i.body FROM context.items i
+                    "SELECT i.id, i.version, i.title, i.body FROM context.documents i
                      WHERE context.embedding_access(i.space) >= 2
-                       AND context.my_item_access(i.id) >= 2
+                       AND context.my_document_access(i.id) >= 2
                        AND NOT ('no-embed' = ANY(i.tags))
                        AND to_regtype('public.vector') IS NOT NULL
-                       AND NOT EXISTS (SELECT FROM context.item_embeddings e
-                                       WHERE e.item_id = i.id AND e.model = $1)
+                       AND NOT EXISTS (SELECT FROM context.document_embeddings e
+                                       WHERE e.document_id = i.id AND e.model = $1)
                      ORDER BY (i.id > $2::uuid) DESC, i.id LIMIT 1",
                 )
                 .bind(&model_key)
@@ -89,7 +89,7 @@ async fn publish(
                 // Lock before checking the cache. An editor or another worker can win
                 // while HTTP is in flight. Never attach work to a new version.
                 let current = sqlx::query_scalar::<_, Uuid>(
-                    "SELECT id FROM context.items WHERE id = $1 AND version = $2
+                    "SELECT id FROM context.documents WHERE id = $1 AND version = $2
                  AND context.embedding_access(space) >= 2
                  AND NOT ('no-embed' = ANY(tags)) FOR UPDATE",
                 )
@@ -102,8 +102,8 @@ async fn publish(
                     return Ok(());
                 }
                 let indexed = sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS (SELECT FROM context.item_embeddings
-                                WHERE item_id = $1 AND model = $2)",
+                    "SELECT EXISTS (SELECT FROM context.document_embeddings
+                                WHERE document_id = $1 AND model = $2)",
                 )
                 .bind(id)
                 .bind(&model_key)
@@ -115,8 +115,8 @@ async fn publish(
                 }
                 for (n, (part, vector)) in parts.into_iter().zip(vectors).enumerate() {
                     sqlx::query(
-                        "INSERT INTO context.item_embeddings
-                       (item_id, model, chunk_no, start_char, end_char, embedding)
+                        "INSERT INTO context.document_embeddings
+                       (document_id, model, chunk_no, start_char, end_char, embedding)
                      VALUES ($1, $2, $3, $4, $5, $6)",
                     )
                     .bind(id)
@@ -151,7 +151,7 @@ async fn index_one(
     );
     let model_key = provider.model_key();
     let Some((id, version, title, body)) =
-        next_item(pools, &ctx, *cursor, model_key.clone()).await?
+        next_document(pools, &ctx, *cursor, model_key.clone()).await?
     else {
         return Ok(false);
     };
@@ -236,8 +236,8 @@ async fn index_target(
                 // Recheck the exact source after inference. Lock in document order
                 // so invalidation cannot race publication of a partial chunk set.
                 let current = sqlx::query_scalar::<_, Uuid>(
-                    "SELECT i.id FROM context.items i WHERE i.id=$1 AND i.archived_at IS NULL
-                     AND context.file_embedding_access(i.space)>=2 AND context.my_item_access(i.id)>=2
+                    "SELECT i.id FROM context.documents i WHERE i.id=$1 AND i.archived_at IS NULL
+                     AND context.file_embedding_access(i.space)>=2 AND context.my_document_access(i.id)>=2
                      AND NOT ('no-embed'=ANY(i.tags)) FOR SHARE",
                 )
                 .bind(doc)
@@ -249,7 +249,7 @@ async fn index_target(
                 }
                 let live = if let Some(id) = file {
                     sqlx::query_scalar::<_, Uuid>(
-                        "SELECT id FROM vault.files WHERE id=$1 AND item_id=$2 AND filename=$3
+                        "SELECT id FROM vault.files WHERE id=$1 AND document_id=$2 AND filename=$3
                          AND checksum=$4 AND archived_at IS NULL AND (NOT is_secret OR $5) FOR SHARE",
                     )
                     .bind(id)
@@ -261,7 +261,7 @@ async fn index_target(
                     .await
                 } else {
                     sqlx::query_scalar::<_, Uuid>(
-                        "SELECT item_id FROM vault.secrets WHERE item_id=$1 AND data ? $2 FOR SHARE",
+                        "SELECT document_id FROM vault.secrets WHERE document_id=$1 AND data ? $2 FOR SHARE",
                     )
                     .bind(doc)
                     .bind(&label)
@@ -275,7 +275,7 @@ async fn index_target(
                 for (n, (part, vector)) in parts.into_iter().zip(vectors).enumerate() {
                     sqlx::query(
                         "INSERT INTO context.target_embeddings
-                         (item_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+                         (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
                          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING",
                     )
                     .bind(doc)
@@ -315,7 +315,7 @@ pub async fn run_indexer(
         let mut busy = false;
         let mut failed = false;
         // Refresh users on each pass. The worker reads articles only through
-        // with_user_tx, where enrollment and item permissions are checked live.
+        // with_user_tx, where enrollment and document permissions are checked live.
         let users = match pools.list_enabled_users().await {
             Ok(users) => users,
             Err(_) => {

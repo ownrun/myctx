@@ -23,8 +23,8 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     let alice = env.alice_jwt()?;
     let note = |title: &str| json!({"space":env.alice_space,"title":title,"body":"abc","reason":"quota test"});
     let (first, other) = tokio::join!(
-        env.call_tool(&alice, "save_item", note("First")),
-        env.call_tool(&alice, "save_item", note("Other"))
+        env.call_tool(&alice, "save_document", note("First")),
+        env.call_tool(&alice, "save_document", note("Other"))
     );
     let (failed, first, _) = first?;
     let (other_failed, other, _) = other?;
@@ -36,7 +36,7 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     };
     assert_eq!(rejected["error"]["code"], "QUOTA_EXCEEDED");
     let id = json_str(&created, "id")?;
-    let file = |body: &str| json!({"item_id":id,"filename":"test.txt","content_text":body,"reason":"quota test"});
+    let file = |body: &str| json!({"document_id":id,"filename":"test.txt","content_text":body,"reason":"quota test"});
     let before = count_disk_blobs(&env.blob_dir);
     env.tool_err(&alice, "upload_file", file("large"), "QUOTA_EXCEEDED")
         .await?;
@@ -74,7 +74,7 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
         .bind(serde_json::to_string(&env.config.quotas)?)
         .execute(&mut *held)
         .await?;
-    sqlx::query("INSERT INTO context.items(space,title) VALUES(context.acting_user(),'held')")
+    sqlx::query("INSERT INTO context.documents(space,title) VALUES(context.acting_user(),'held')")
         .execute(&mut *held)
         .await?;
     let (left, right) = tokio::join!(

@@ -894,9 +894,9 @@ pub struct WebClient<'a> {
 }
 
 impl<'a> WebClient<'a> {
-    pub async fn put_secret(&self, item: &str, version: i32, data: Value) -> Result<Value> {
+    pub async fn put_secret(&self, document: &str, version: i32, data: Value) -> Result<Value> {
         self.put_json(
-            &format!("/api/content/items/{item}/secret"),
+            &format!("/api/content/documents/{document}/secret"),
             json!({"data":data, "expected_version":version}),
             StatusCode::OK,
         )
@@ -1099,7 +1099,7 @@ pub fn encryption_toml_block(
 pub async fn insert_vault_file_owner(
     pool: &PgPool,
     file_id: Uuid,
-    item_id: Uuid,
+    document_id: Uuid,
     filename: &str,
     mime_type: &str,
     external_uri: &str,
@@ -1116,7 +1116,7 @@ pub async fn insert_vault_file_owner(
         .await?;
     sqlx::query(
         "INSERT INTO vault.files (
-           id, item_id, filename, description, mime_type,
+           id, document_id, filename, description, mime_type,
            data, external_uri, external_size_bytes, checksum, archived_at
          ) VALUES (
            $1, $2, $3, 'e2e seeded file', $4,
@@ -1124,7 +1124,7 @@ pub async fn insert_vault_file_owner(
          )",
     )
     .bind(file_id)
-    .bind(item_id)
+    .bind(document_id)
     .bind(filename)
     .bind(mime_type)
     .bind(external_uri)

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+**Breaking change for existing installations.** The same versioned note is now called a document throughout myctx. IDs, history, attachments, sharing, secret approvals and embeddings carry over. Old API names have no aliases.
+
+[Back up the instance](docs/operations/backup-and-restore.md#back-up-the-instance) and stop all myctx processes. Run `myctx migrate` with the new binary before restarting. Allow time for the migration to update audit table names and rebuild the history index. If you need to roll back this rename, keep writes paused and use the new binary to run `myctx revert --to 20261220000022 --yes` before restoring the previous release.
+
+- Refresh MCP tools and update saved prompts and integrations. For example, `search_items` becomes `search_documents`, `item_id` becomes `document_id`, and `items` collections become `documents`. Use `paperless_document_id` for the numeric ID in Paperless.
+- Update proxy routes and HTTP clients from `/api/content/items` to `/api/content/documents`. The agent access response now lists `documents` in place of `records`. Existing bookmarks and Markdown links still open. The console writes new links with `document=`.
+- Update admin scripts to use `transfer-document` and `--personal-documents`. In SQL, use `context.documents` and `document_id`. The SQL in earlier release notes uses the schema of that release.
+
 ## v0.1.0-rc.3
 
 **Unified search.** Apply the migrations before starting the server. Existing embedding enrollments stay notes-only until an operator [upgrades them](docs/operations/search.md#manage-enrollment). Review [file indexing and plaintext storage](docs/operations/search.md#index-pdf-text-and-scans) and [encoder settings](docs/setup.md#embeddings-and-semantic-search) before upgrading. New Paperless imports keep OCR with the file when the importer has file access. New email imports list attachment counts in the note. Older imports may contain OCR and filenames in the note and its history. Review their sharing before relying on file protection. The upgrade preserves existing notes.

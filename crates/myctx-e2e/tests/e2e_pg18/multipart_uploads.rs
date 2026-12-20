@@ -312,7 +312,7 @@ async fn wait_for_in_flight_part(
 ///    `LEASE_EXPIRED`, and `DELETE` during active part upload clearing lease).
 /// 5. RLS-hidden `mcp.check_file_published` preservation when user is disabled + sweeper-first
 ///    `abort_requested` blocking late `commit_staged_upload_with_file_id` (`409 UPLOAD_ABORTED`).
-/// 6. Mid-upload user disable (`403`) & mid-upload item write revocation (`403`).
+/// 6. Mid-upload user disable (`403`) & mid-upload document write revocation (`403`).
 /// 7. Transient S3 `503` during `completing` + `NoSuchUpload` authenticated 160B EOF footer reconciliation.
 /// 8. Capability token CSRF (`Origin` rejection vs CLI missing `Origin`), expired `expires_at` (`410`),
 ///    and failed `CreateMultipartUpload` during `init` releasing `UploadCap` for clean retry.
@@ -392,12 +392,12 @@ recipients = ["{pub1}", "{pub_recovery}"]
         FULL_MCP_SCOPES,
     )?;
 
-    // Create two items for Alice (item_a + item_b for item-scoping tests) and one for Bob.
-    let (is_err, item_a_json) = mcp_call(
+    // Create two documents for Alice (document_a + document_b for document-scoping tests) and one for Bob.
+    let (is_err, document_a_json) = mcp_call(
         &env.http,
         &srv.base_url,
         &alice_jwt,
-        "save_item",
+        "save_document",
         json!({
             "space": env.alice_space,
             "title": "Phase 2 Multipart Primary Dossier",
@@ -407,45 +407,62 @@ recipients = ["{pub1}", "{pub_recovery}"]
         }),
     )
     .await?;
-    assert!(!is_err, "save_item item_a failed: {item_a_json}");
-    let item_a = Uuid::parse_str(item_a_json["id"].as_str().context("missing item_a id")?)?;
+    assert!(
+        !is_err,
+        "save_document document_a failed: {document_a_json}"
+    );
+    let document_a = Uuid::parse_str(
+        document_a_json["id"]
+            .as_str()
+            .context("missing document_a id")?,
+    )?;
 
-    let (is_err, item_b_json) = mcp_call(
+    let (is_err, document_b_json) = mcp_call(
         &env.http,
         &srv.base_url,
         &alice_jwt,
-        "save_item",
+        "save_document",
         json!({
             "space": env.alice_space,
             "title": "Phase 2 Secondary Dossier",
-            "body": "Used to verify upload_id item scoping.",
+            "body": "Used to verify upload_id document scoping.",
             "tags": ["s3"],
             "reason": "e2e phase2 setup b"
         }),
     )
     .await?;
-    assert!(!is_err, "save_item item_b failed: {item_b_json}");
-    let item_b = Uuid::parse_str(item_b_json["id"].as_str().context("missing item_b id")?)?;
+    assert!(
+        !is_err,
+        "save_document document_b failed: {document_b_json}"
+    );
+    let document_b = Uuid::parse_str(
+        document_b_json["id"]
+            .as_str()
+            .context("missing document_b id")?,
+    )?;
 
-    let (is_err, bob_item_json) = mcp_call(
+    let (is_err, bob_document_json) = mcp_call(
         &env.http,
         &srv.base_url,
         &bob_jwt,
-        "save_item",
+        "save_document",
         json!({
             "space": env.bob_role,
             "title": "Bob Multipart Dossier",
             "body": "Used for sweeper and disable revocation tests.",
             "tags": ["s3"],
-            "reason": "e2e phase2 bob item"
+            "reason": "e2e phase2 bob document"
         }),
     )
     .await?;
-    assert!(!is_err, "save_item bob_item failed: {bob_item_json}");
-    let bob_item = Uuid::parse_str(
-        bob_item_json["id"]
+    assert!(
+        !is_err,
+        "save_document bob_document failed: {bob_document_json}"
+    );
+    let bob_document = Uuid::parse_str(
+        bob_document_json["id"]
             .as_str()
-            .context("missing bob_item id")?,
+            .context("missing bob_document id")?,
     )?;
 
     // Drain the coalesced wake-up from the three document saves.
@@ -461,7 +478,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_12m_resp = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/init",
+            "{}/api/content/documents/{document_a}/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -485,17 +502,17 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(init_12m["chunks_per_part"], PART_CHUNKS);
     assert_eq!(init_12m["next_part_number"], 1);
 
-    // Verify item scoping (`assert_upload_belongs_to_item`): wrong item_id must return 404.
-    let wrong_item_status = env
+    // Verify document scoping (`assert_upload_belongs_to_document`): wrong document_id must return 404.
+    let wrong_document_status = env
         .http
         .get(format!(
-            "{}/api/content/items/{item_b}/files/multipart/{up_12m}/status",
+            "{}/api/content/documents/{document_b}/files/multipart/{up_12m}/status",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
         .send()
         .await?;
-    assert_eq!(wrong_item_status.status(), StatusCode::NOT_FOUND);
+    assert_eq!(wrong_document_status.status(), StatusCode::NOT_FOUND);
 
     let mut non_final_ct_sizes = Vec::new();
     for part_num in 1u32..=3 {
@@ -504,7 +521,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         let resp = env
             .http
             .put(format!(
-                "{}/api/content/items/{item_a}/files/multipart/{up_12m}/parts/{part_num}",
+                "{}/api/content/documents/{document_a}/files/multipart/{up_12m}/parts/{part_num}",
                 srv.base_url
             ))
             .header(header::COOKIE, &alice_cookie)
@@ -541,7 +558,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let comp_12m_resp = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_12m}/complete",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_12m}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -560,7 +577,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let comp_12m_again = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_12m}/complete",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_12m}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -624,7 +641,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_10m: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/init",
+            "{}/api/content/documents/{document_a}/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -647,7 +664,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         let r = env
             .http
             .put(format!(
-                "{}/api/content/items/{item_a}/files/multipart/{up_10m}/parts/{part_num}",
+                "{}/api/content/documents/{document_a}/files/multipart/{up_10m}/parts/{part_num}",
                 srv.base_url
             ))
             .header(header::COOKIE, &alice_cookie)
@@ -662,7 +679,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let comp_10m_resp = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_10m}/complete",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_10m}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -690,7 +707,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &alice_jwt,
         "create_upload_link",
         json!({
-            "item_id": item_a.to_string(),
+            "document_id": document_a.to_string(),
             "description": "5 MiB single-part MPU via /u/{tok}",
             "reason": "e2e phase2 cap 5m"
         }),
@@ -835,7 +852,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_sp: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/init",
+            "{}/api/content/documents/{document_a}/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -856,7 +873,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let p1_sp = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_sp}/parts/1",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_sp}/parts/1",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -877,7 +894,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let p2_fail = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_sp}/parts/2",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_sp}/parts/2",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -900,7 +917,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let p2_ok = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_sp}/parts/2",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_sp}/parts/2",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -943,7 +960,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let p3_sp = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_sp}/parts/3",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_sp}/parts/3",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -958,7 +975,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let comp_sp: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_sp}/complete",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_sp}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -1024,7 +1041,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_rc: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/init",
+            "{}/api/content/documents/{document_a}/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -1043,7 +1060,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let p1_rc = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_rc}/parts/1",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_rc}/parts/1",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -1062,7 +1079,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &alice_jwt,
         "create_upload_link",
         json!({
-            "item_id": item_a.to_string(),
+            "document_id": document_a.to_string(),
             "description": "Restart-resumable /u/{tok} upload",
             "reason": "e2e phase2 restart cap"
         }),
@@ -1125,7 +1142,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let st_rc: Value = env
         .http
         .get(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_rc}/status",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_rc}/status",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1139,7 +1156,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let p2_rc = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_rc}/parts/2",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_rc}/parts/2",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1154,7 +1171,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let comp_rc: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_rc}/complete",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_rc}/complete",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1225,7 +1242,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_ls: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/init",
+            "{}/api/content/documents/{document_a}/files/multipart/init",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1246,7 +1263,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     mock_s3.delay_next_upload_part(Duration::from_millis(600));
     let http_a = env.http.clone();
     let url_p1 = format!(
-        "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/1",
+        "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/1",
         srv2.base_url
     );
     let ck_a = alice_cookie2.clone();
@@ -1270,7 +1287,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let dup_inflight = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/1",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/1",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1291,7 +1308,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let dup_done = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/1",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/1",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1310,7 +1327,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let ooo_resp = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/3",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/3",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1328,7 +1345,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     mock_s3.delay_next_upload_part(Duration::from_millis(600));
     let http_c = env.http.clone();
     let url_p2 = format!(
-        "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/2",
+        "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/2",
         srv2.base_url
     );
     let ck_c = alice_cookie2.clone();
@@ -1371,7 +1388,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     mock_s3.delay_next_upload_part(Duration::from_millis(600));
     let http_d = env.http.clone();
     let url_p2_d = format!(
-        "{}/api/content/items/{item_a}/files/multipart/{up_ls}/parts/2",
+        "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/2",
         srv2.base_url
     );
     let ck_d = alice_cookie2.clone();
@@ -1394,7 +1411,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let del_resp = env
         .http
         .delete(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_ls}",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_ls}",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1435,7 +1452,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_5a: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{bob_item}/files/multipart/init",
+            "{}/api/content/documents/{bob_document}/files/multipart/init",
             srv2.base_url
         ))
         .header(header::COOKIE, &bob_cookie2)
@@ -1454,7 +1471,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let p1_5a = env
         .http
         .put(format!(
-            "{}/api/content/items/{bob_item}/files/multipart/{up_5a}/parts/1",
+            "{}/api/content/documents/{bob_document}/files/multipart/{up_5a}/parts/1",
             srv2.base_url
         ))
         .header(header::COOKIE, &bob_cookie2)
@@ -1468,7 +1485,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let comp_5a = env
         .http
         .post(format!(
-            "{}/api/content/items/{bob_item}/files/multipart/{up_5a}/complete",
+            "{}/api/content/documents/{bob_document}/files/multipart/{up_5a}/complete",
             srv2.base_url
         ))
         .header(header::COOKIE, &bob_cookie2)
@@ -1535,7 +1552,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_5b: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{bob_item}/files/multipart/init",
+            "{}/api/content/documents/{bob_document}/files/multipart/init",
             srv2.base_url
         ))
         .header(header::COOKIE, &bob_cookie2)
@@ -1555,7 +1572,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let p1_5b = env
         .http
         .put(format!(
-            "{}/api/content/items/{bob_item}/files/multipart/{up_5b}/parts/1",
+            "{}/api/content/documents/{bob_document}/files/multipart/{up_5b}/parts/1",
             srv2.base_url
         ))
         .header(header::COOKIE, &bob_cookie2)
@@ -1631,7 +1648,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &write_ctx,
         CommitUploadParams {
             is_secret: false,
-            destination: myctx::files::UploadDestination::Existing(bob_item),
+            destination: myctx::files::UploadDestination::Existing(bob_document),
             filename: "bob-sweeper-first.pdf".to_string(),
             description: String::new(),
             mime_type: "application/pdf".to_string(),
@@ -1676,7 +1693,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     );
 
     // ========================================================================
-    // SCENARIO 6: Mid-upload user disable & item write revocation -> 403
+    // SCENARIO 6: Mid-upload user disable & document write revocation -> 403
     // ========================================================================
     // 6a. Mid-upload user disable on `/u/{tok}` -> next PUT part & complete immediately reject with 403.
     let (is_err, bob_cap1) = mcp_call(
@@ -1684,7 +1701,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &srv2.base_url,
         &bob_jwt2,
         "create_upload_link",
-        json!({ "item_id": bob_item.to_string(), "reason": "mid-upload disable part test" }),
+        json!({ "document_id": bob_document.to_string(), "reason": "mid-upload disable part test" }),
     )
     .await?;
     assert!(!is_err);
@@ -1695,7 +1712,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &srv2.base_url,
         &bob_jwt2,
         "create_upload_link",
-        json!({ "item_id": bob_item.to_string(), "reason": "mid-upload disable complete test" }),
+        json!({ "document_id": bob_document.to_string(), "reason": "mid-upload disable complete test" }),
     )
     .await?;
     assert!(!is_err);
@@ -1779,11 +1796,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .execute(&env.ephemeral_admin_pool)
         .await?;
 
-    // 6b. Mid-upload item write revocation (Alice shares item_a with Bob as `write`, then demotes to `read`).
+    // 6b. Mid-upload document write revocation (Alice shares document_a with Bob as `write`, then demotes to `read`).
     let share = || {
         env.http
             .post(format!(
-                "{}/api/content/items/{item_a}/members",
+                "{}/api/content/documents/{document_a}/members",
                 srv2.base_url
             ))
             .header(header::COOKIE, &alice_cookie2)
@@ -1801,14 +1818,14 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .await?;
     assert!(
         grant_resp.status().is_success(),
-        "failed granting Bob write on item_a: {}",
+        "failed granting Bob write on document_a: {}",
         grant_resp.status()
     );
 
     let init_6b_part: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/init",
+            "{}/api/content/documents/{document_a}/files/multipart/init",
             srv2.base_url
         ))
         .header(header::COOKIE, &bob_cookie2)
@@ -1827,7 +1844,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(
         env.http
             .put(format!(
-                "{}/api/content/items/{item_a}/files/multipart/{up_6b_part}/parts/1",
+                "{}/api/content/documents/{document_a}/files/multipart/{up_6b_part}/parts/1",
                 srv2.base_url
             ))
             .header(header::COOKIE, &bob_cookie2)
@@ -1844,7 +1861,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_6b_comp: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/init",
+            "{}/api/content/documents/{document_a}/files/multipart/init",
             srv2.base_url
         ))
         .header(header::COOKIE, &bob_cookie2)
@@ -1863,7 +1880,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(
         env.http
             .put(format!(
-                "{}/api/content/items/{item_a}/files/multipart/{up_6b_comp}/parts/1",
+                "{}/api/content/documents/{document_a}/files/multipart/{up_6b_comp}/parts/1",
                 srv2.base_url
             ))
             .header(header::COOKIE, &bob_cookie2)
@@ -1877,11 +1894,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         StatusCode::OK
     );
 
-    // Alice demotes Bob from `write` to `read` on item_a!
+    // Alice demotes Bob from `write` to `read` on document_a!
     let demote_resp = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/members/{}",
+            "{}/api/content/documents/{document_a}/members/{}",
             srv2.base_url, env.bob_role
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1899,7 +1916,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let revoked_part_resp = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_6b_part}/parts/2",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_6b_part}/parts/2",
             srv2.base_url
         ))
         .header(header::COOKIE, &bob_cookie2)
@@ -1914,7 +1931,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let revoked_comp_resp = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_6b_comp}/complete",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_6b_comp}/complete",
             srv2.base_url
         ))
         .header(header::COOKIE, &bob_cookie2)
@@ -1931,7 +1948,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_7: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/init",
+            "{}/api/content/documents/{document_a}/files/multipart/init",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1950,7 +1967,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(
         env.http
             .put(format!(
-                "{}/api/content/items/{item_a}/files/multipart/{up_7}/parts/1",
+                "{}/api/content/documents/{document_a}/files/multipart/{up_7}/parts/1",
                 srv2.base_url
             ))
             .header(header::COOKIE, &alice_cookie2)
@@ -1973,7 +1990,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let comp_7_503 = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_7}/complete",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_7}/complete",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -2032,7 +2049,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let comp_7_ok = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_7}/complete",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_7}/complete",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -2061,7 +2078,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &srv2.base_url,
         &alice_jwt2,
         "create_upload_link",
-        json!({ "item_id": item_a.to_string(), "reason": "scenario 8 cap csrf/expiry/retry" }),
+        json!({ "document_id": document_a.to_string(), "reason": "scenario 8 cap csrf/expiry/retry" }),
     )
     .await?;
     assert!(!is_err);
@@ -2166,7 +2183,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_r1: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/init",
+            "{}/api/content/documents/{document_a}/files/multipart/init",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -2185,7 +2202,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(
         env.http
             .put(format!(
-                "{}/api/content/items/{item_a}/files/multipart/{up_r1}/parts/1",
+                "{}/api/content/documents/{document_a}/files/multipart/{up_r1}/parts/1",
                 srv2.base_url
             ))
             .header(header::COOKIE, &alice_cookie2)
@@ -2204,7 +2221,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let ambig_resp = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_r1}/complete",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_r1}/complete",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -2242,7 +2259,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let definite_resp = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_r1}/complete",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_r1}/complete",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -2264,7 +2281,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_r2: Value = env
         .http
         .post(format!(
-            "{}/api/content/items/{item_a}/files/multipart/init",
+            "{}/api/content/documents/{document_a}/files/multipart/init",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -2323,7 +2340,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &srv2.base_url,
         &alice_jwt2,
         "create_upload_link",
-        json!({ "item_id": item_a.to_string(), "reason": "stale initializing reclaim test" }),
+        json!({ "document_id": document_a.to_string(), "reason": "stale initializing reclaim test" }),
     )
     .await?;
     assert!(!is_err);
@@ -2335,7 +2352,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let stale_blob_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO mcp.blob_uploads (
-           id, file_id, user_id, actor, item_id, capability_token_hash,
+           id, file_id, user_id, actor, document_id, capability_token_hash,
            store_name, store_id, blob_id, s3_key, s3_upload_id,
            upload_mode, encryption_mode, format_version, chunk_size_bytes, chunks_per_part,
            gen_id, gen_commitment, encrypted_dek,
@@ -2355,7 +2372,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     .bind(stale_init_id)
     .bind(stale_file_id)
     .bind(env.alice_id.as_uuid())
-    .bind(item_a)
+    .bind(document_a)
     .bind(cap_r3_hash.as_slice())
     .bind(init_outcome.store_id.as_uuid())
     .bind(stale_blob_id)
@@ -2389,7 +2406,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let over_limit_resp = env
         .http
         .put(format!(
-            "{}/api/content/items/{item_a}/files/multipart/{up_r2}/parts/1",
+            "{}/api/content/documents/{document_a}/files/multipart/{up_r2}/parts/1",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)

@@ -45,7 +45,7 @@ pub struct EmailSearchThreadMember {
     pub external_key: Option<String>,
     pub import_status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub existing_item_id: Option<Uuid>,
+    pub existing_document_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_space: Option<String>,
     pub matched: bool,
@@ -60,7 +60,7 @@ pub struct SourceSearchHit {
     pub external_key: Option<String>,
     pub import_status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub existing_item_id: Option<Uuid>,
+    pub existing_document_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,7 +94,7 @@ pub struct SourceSearchHit {
     pub thread_messages: Vec<EmailSearchThreadMember>,
     // Paperless fields
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub document_id: Option<u64>,
+    pub paperless_document_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,15 +141,15 @@ pub struct SearchSourcesOutput {
     pub total_matches: Option<usize>,
     pub returned: usize,
     pub sources: Vec<SearchSourceStatus>,
-    pub items: Vec<SourceSearchHit>,
+    pub documents: Vec<SourceSearchHit>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetSourceItemInput {
+pub struct GetSourceDocumentInput {
     pub source_id: String,
     /// Paperless only.
-    pub document_id: Option<u64>,
+    pub paperless_document_id: Option<u64>,
     /// IMAP only.
     pub folder: Option<String>,
     /// IMAP only.
@@ -169,7 +169,7 @@ pub struct EmailAttachmentSummary {
 }
 
 #[derive(Debug, Serialize)]
-pub struct GetSourceItemOutput {
+pub struct GetSourceDocumentOutput {
     pub source_id: Uuid,
     pub source_name: String,
     pub kind: &'static str,
@@ -179,7 +179,7 @@ pub struct GetSourceItemOutput {
     pub body_truncated: bool,
     pub import_status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub existing_item_id: Option<Uuid>,
+    pub existing_document_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_space: Option<String>,
     // IMAP fields
@@ -203,7 +203,7 @@ pub struct GetSourceItemOutput {
     pub attachments: Option<Vec<EmailAttachmentSummary>>,
     // Paperless fields
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub document_id: Option<u64>,
+    pub paperless_document_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -235,22 +235,22 @@ pub struct ImportThreadMessageInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ImportSourceItemInput {
+pub struct ImportSourceDocumentInput {
     pub source_id: String,
     /// Paperless only.
-    pub document_id: Option<u64>,
+    pub paperless_document_id: Option<u64>,
     /// Single IMAP email.
     pub folder: Option<String>,
     pub uid: Option<u32>,
     pub uidvalidity: Option<u32>,
-    /// IMAP thread as one item.
+    /// IMAP thread as one document.
     pub thread_messages: Option<Vec<ImportThreadMessageInput>>,
     pub space: Option<String>,
     pub title: Option<String>,
     pub tags: Option<Vec<String>>,
     /// Save attachments/PDF.
     pub save_attachments: Option<bool>,
-    /// Optional target item to link.
+    /// Optional target document to link.
     pub link_to_id: Option<String>,
     pub link_relation: Option<String>,
     pub link_note: Option<String>,
@@ -258,10 +258,10 @@ pub struct ImportSourceItemInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ImportSourceItemOutput {
+pub struct ImportSourceDocumentOutput {
     pub kind: &'static str,
     pub outcome: &'static str,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub space: String,
     pub title: String,
     pub external_key: String,
@@ -334,7 +334,7 @@ pub struct ManageSourceSyncOutput {
     pub source_name: String,
     pub target_space: String,
     pub fetched_messages: u32,
-    pub imported_items: u32,
+    pub imported_documents: u32,
     pub attached_files: u32,
     pub skipped_filtered: u32,
     pub skipped_oversized: u32,

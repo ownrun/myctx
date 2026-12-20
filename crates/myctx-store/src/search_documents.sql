@@ -9,9 +9,9 @@ WITH title_query AS MATERIALIZED (
     WHERE $13 AND word <> ''
     HAVING count(*) BETWEEN 1 AND 24 AND max(length(word)) <= 40
 ), eligible AS MATERIALIZED (
-    SELECT i.id, i.title FROM context.items i
+    SELECT i.id, i.title FROM context.documents i
     WHERE ($2::text IS NULL OR i.space = $2 OR EXISTS (
-        SELECT FROM context.item_circles c WHERE c.item_id = i.id AND c.circle = $2
+        SELECT FROM context.document_circles c WHERE c.document_id = i.id AND c.circle = $2
     ))
     AND ($3::text[] IS NULL OR i.tags @> $3)
     AND ($6::integer IS NULL OR (i.ends_on IS NOT NULL AND CASE WHEN $8::boolean
@@ -55,7 +55,7 @@ WITH title_query AS MATERIALIZED (
                 ELSE l.snippet END AS snippet, i.tags, i.external_key, i.starts_on, i.ends_on,
            floor(extract(epoch FROM (i.ends_on - now())) / 86400)::integer AS days_left,
            i.version, i.updated_at, i.updated_by, i.created_at, i.archived_at,
-           context.my_item_access(i.id) AS my_access_level,
+           context.my_document_access(i.id) AS my_access_level,
            coalesce(l.score,0::float8) AS score,
            CASE WHEN l.title_rank IS NOT NULL THEN 'title+fts'
                 ELSE coalesce(l.match_type, g.matches->0->>'kind') END AS match_type,
@@ -66,6 +66,6 @@ WITH title_query AS MATERIALIZED (
            ) END AS target_rank
     FROM lexical l FULL JOIN grouped g ON g.doc = l.id
     JOIN eligible d ON d.id=coalesce(l.id,g.doc)
-    JOIN context.items i ON i.id=d.id
+    JOIN context.documents i ON i.id=d.id
 )
 SELECT * FROM hits i

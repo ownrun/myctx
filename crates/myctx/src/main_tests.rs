@@ -1,4 +1,4 @@
-use myctx::{MergePersonalItemsPolicy, OwnershipCommand, UsersCommand};
+use myctx::{MergePersonalDocumentsPolicy, OwnershipCommand, UsersCommand};
 
 use super::*;
 
@@ -83,7 +83,7 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
             "bob_old",
             "--into",
             "bob",
-            "--personal-items",
+            "--personal-documents",
             "archive",
             "--dry-run",
         ],
@@ -101,7 +101,7 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
         vec![
             "myctx",
             "ownership",
-            "transfer-item",
+            "transfer-document",
             "01950000-0000-7000-8000-000000000001",
             "--to",
             "bob",
@@ -178,7 +178,7 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
         "bob_old",
         "--into",
         "bob",
-        "--personal-items",
+        "--personal-documents",
         "archive",
         "--dry-run",
     ])?;
@@ -189,7 +189,7 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
         }) => {
             assert_eq!(m.from, "bob_old");
             assert_eq!(m.into, "bob");
-            assert_eq!(m.personal_items, MergePersonalItemsPolicy::Archive);
+            assert_eq!(m.personal_documents, MergePersonalDocumentsPolicy::Archive);
             assert!(m.dry_run);
         }
         _ => bail!("expected users merge"),

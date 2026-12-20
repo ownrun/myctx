@@ -14,8 +14,8 @@
     isFeedStatusFilter,
     isTypingTarget,
     parseCsvList,
-    type ContentItemSummary,
-    type ContentItemsResponse,
+    type ContentDocumentSummary,
+    type ContentDocumentsResponse,
     type ContentOverviewResponse,
     type EmailDismissResponse,
     type EmailFeedHit,
@@ -59,7 +59,7 @@
     onStatusChange: (status: FeedStatusFilter) => void;
     onQueryChange: (q: string) => void;
     onFeedStatsChange: (stats: FeedStats) => void;
-    onOpenItem: (id: string) => void;
+    onOpenDocument: (id: string) => void;
     onNavigatePermalink: (href: string) => void;
     onImported: (outcome: ImportEmailOutcome, linkTarget: ImporterLinkTarget | null) => void;
     onCopyError: () => void;
@@ -88,7 +88,7 @@
     onStatusChange,
     onQueryChange,
     onFeedStatsChange,
-    onOpenItem,
+    onOpenDocument,
     onNavigatePermalink,
     onImported,
     onCopyError,
@@ -193,7 +193,7 @@
   interface FeedToast {
     text: string;
     undoItems?: FeedUndoEntry[];
-    openItemId?: string;
+    openDocumentId?: string;
   }
   let toast = $state<FeedToast | null>(null);
   let toastUndoing = $state(false);
@@ -201,7 +201,7 @@
 
   // Live document link picker inside Customize panel
   let docSearchQuery = $state('');
-  let docSearchResults = $state<ContentItemSummary[]>([]);
+  let docSearchResults = $state<ContentDocumentSummary[]>([]);
   let docSearching = $state(false);
   let docSearchTimer: ReturnType<typeof setTimeout> | null = null;
   let docSearchSeq = 0;
@@ -706,11 +706,11 @@
   const activeChainMembers = $derived(getChainMembers(selectedHit));
   const activeChainCount = $derived(getChainCount(selectedHit));
 
-  const activeExistingItemId = $derived(
-    lastImportOutcome?.item_id ??
-      selectedHit?.existing_item_id ??
-      paperlessPreview?.existing_item_id ??
-      preview?.existing_item_id ??
+  const activeExistingDocumentId = $derived(
+    lastImportOutcome?.document_id ??
+      selectedHit?.existing_document_id ??
+      paperlessPreview?.existing_document_id ??
+      preview?.existing_document_id ??
       null,
   );
 
@@ -1071,7 +1071,7 @@
           previewCache.set(k, {
             ...cached,
             import_status: m.import_status,
-            existing_item_id: m.existing_item_id,
+            existing_document_id: m.existing_document_id,
             existing_space: m.existing_space,
           });
         }
@@ -1080,7 +1080,7 @@
           paperlessPreviewCache.set(k, {
             ...plCached,
             import_status: m.import_status,
-            existing_item_id: m.existing_item_id,
+            existing_document_id: m.existing_document_id,
             existing_space: m.existing_space,
           });
         }
@@ -1138,7 +1138,7 @@
       const merged: GetEmailOutcome = {
         ...cached,
         import_status: member.import_status,
-        existing_item_id: member.existing_item_id,
+        existing_document_id: member.existing_document_id,
         existing_space: member.existing_space,
       };
       threadPreviews = { ...threadPreviews, [mKey]: merged };
@@ -1228,7 +1228,7 @@
         const merged: PaperlessPreviewOutcome = {
           ...plCached,
           import_status: hit.import_status,
-          existing_item_id: hit.existing_item_id,
+          existing_document_id: hit.existing_document_id,
           existing_space: hit.existing_space,
         };
         paperlessPreview = merged;
@@ -1314,7 +1314,7 @@
           seeded[mKey] = {
             ...cached,
             import_status: m.import_status,
-            existing_item_id: m.existing_item_id,
+            existing_document_id: m.existing_document_id,
             existing_space: m.existing_space,
           };
         }
@@ -1346,7 +1346,7 @@
       const merged: GetEmailOutcome = {
         ...cached,
         import_status: hit.import_status,
-        existing_item_id: hit.existing_item_id,
+        existing_document_id: hit.existing_document_id,
         existing_space: hit.existing_space,
       };
       preview = merged;
@@ -1426,14 +1426,14 @@
           ? m.thread_messages.map((tm) => ({
               ...tm,
               import_status: status,
-              existing_item_id: existingId ?? tm.existing_item_id,
+              existing_document_id: existingId ?? tm.existing_document_id,
               existing_space: existingSpace ?? tm.existing_space,
             }))
           : m.thread_messages;
       return {
         ...m,
         import_status: status,
-        existing_item_id: existingId ?? m.existing_item_id,
+        existing_document_id: existingId ?? m.existing_document_id,
         existing_space: existingSpace ?? m.existing_space,
         thread_messages: nextMembers,
       };
@@ -1443,7 +1443,7 @@
       previewCache.set(key, {
         ...cached,
         import_status: status,
-        existing_item_id: existingId ?? cached.existing_item_id,
+        existing_document_id: existingId ?? cached.existing_document_id,
         existing_space: existingSpace ?? cached.existing_space,
       });
     }
@@ -1451,7 +1451,7 @@
       preview = {
         ...preview,
         import_status: status,
-        existing_item_id: existingId ?? preview.existing_item_id,
+        existing_document_id: existingId ?? preview.existing_document_id,
         existing_space: existingSpace ?? preview.existing_space,
       };
     }
@@ -1465,7 +1465,7 @@
           previewCache.set(mKey, {
             ...mCached,
             import_status: status,
-            existing_item_id: existingId ?? mCached.existing_item_id,
+            existing_document_id: existingId ?? mCached.existing_document_id,
             existing_space: existingSpace ?? mCached.existing_space,
           });
         }
@@ -1473,7 +1473,7 @@
           nextThreadPreviews[mKey] = {
             ...nextThreadPreviews[mKey],
             import_status: status,
-            existing_item_id: existingId ?? nextThreadPreviews[mKey].existing_item_id,
+            existing_document_id: existingId ?? nextThreadPreviews[mKey].existing_document_id,
             existing_space: existingSpace ?? nextThreadPreviews[mKey].existing_space,
           };
           changedPreviews = true;
@@ -1486,7 +1486,7 @@
       paperlessPreviewCache.set(key, {
         ...plCached,
         import_status: status,
-        existing_item_id: existingId ?? plCached.existing_item_id,
+        existing_document_id: existingId ?? plCached.existing_document_id,
         existing_space: existingSpace ?? plCached.existing_space,
       });
     }
@@ -1494,7 +1494,7 @@
       paperlessPreview = {
         ...paperlessPreview,
         import_status: status,
-        existing_item_id: existingId ?? paperlessPreview.existing_item_id,
+        existing_document_id: existingId ?? paperlessPreview.existing_document_id,
         existing_space: existingSpace ?? paperlessPreview.existing_space,
       };
     }
@@ -1534,19 +1534,19 @@
       return {
         ...tm,
         import_status: upd.status,
-        existing_item_id: upd.existingId ?? tm.existing_item_id,
+        existing_document_id: upd.existingId ?? tm.existing_document_id,
         existing_space: upd.existingSpace ?? tm.existing_space,
       };
     });
     const nextLeadStatus = computeThreadStatus(nextMembers);
-    const importedMember = nextMembers.find((tm) => tm.existing_item_id);
+    const importedMember = nextMembers.find((tm) => tm.existing_document_id);
 
     allMessages = allMessages.map((m) =>
       hitKey(m) === leadKey
         ? {
             ...m,
             import_status: nextLeadStatus,
-            existing_item_id: importedMember?.existing_item_id ?? m.existing_item_id,
+            existing_document_id: importedMember?.existing_document_id ?? m.existing_document_id,
             existing_space: importedMember?.existing_space ?? m.existing_space,
             thread_messages: nextMembers,
           }
@@ -1561,7 +1561,7 @@
         previewCache.set(mKey, {
           ...mCached,
           import_status: upd.status,
-          existing_item_id: upd.existingId ?? mCached.existing_item_id,
+          existing_document_id: upd.existingId ?? mCached.existing_document_id,
           existing_space: upd.existingSpace ?? mCached.existing_space,
         });
       }
@@ -1569,7 +1569,7 @@
         nextThreadPreviews[mKey] = {
           ...nextThreadPreviews[mKey],
           import_status: upd.status,
-          existing_item_id: upd.existingId ?? nextThreadPreviews[mKey].existing_item_id,
+          existing_document_id: upd.existingId ?? nextThreadPreviews[mKey].existing_document_id,
           existing_space: upd.existingSpace ?? nextThreadPreviews[mKey].existing_space,
         };
         changedPreviews = true;
@@ -1703,7 +1703,7 @@
 
     const nextStatus: EmailImportStatus =
       res.outcome === 'archived_skip' ? 'archived' : 'imported';
-    updateHitStatus(key, nextStatus, res.item_id, res.space, isChain);
+    updateHitStatus(key, nextStatus, res.document_id, res.space, isChain);
     onImported(res, effectiveLink);
 
     if (options.advanceInReader) {
@@ -1746,7 +1746,7 @@
         string,
         { status: EmailImportStatus; existingId?: string | null; existingSpace?: string | null }
       >();
-      upd.set(mKey, { status: nextStatus, existingId: res.item_id, existingSpace: res.space });
+      upd.set(mKey, { status: nextStatus, existingId: res.document_id, existingSpace: res.space });
       updateThreadMembersStatus(hitKey(hit), upd);
       onImported(res, null);
       showToast({
@@ -1756,7 +1756,7 @@
             : res.outcome === 'existing'
               ? `Message already in ${res.space}`
               : `Message previously archived in ${res.space}`,
-        openItemId: res.item_id,
+        openDocumentId: res.document_id,
       });
     } catch (err) {
       actionError = errorMessage(err, 'Failed to import message.');
@@ -1788,7 +1788,7 @@
           : res.outcome === 'existing'
             ? `Already in ${res.space}`
             : `Previously archived in ${res.space}`;
-      showToast({ text: label, openItemId: res.item_id });
+      showToast({ text: label, openDocumentId: res.document_id });
     } catch (err) {
       actionError = errorMessage(err, 'Failed to import message.');
     } finally {
@@ -1814,7 +1814,7 @@
         text: isChain
           ? `Imported chain (${count} messages) into ${res.space}`
           : `Imported into ${res.space}`,
-        openItemId: res.item_id,
+        openDocumentId: res.document_id,
       });
     } catch (err) {
       feedError = errorMessage(err, 'Failed to import message.');
@@ -2121,7 +2121,7 @@
       if (importedCount > 0) {
         const suffix = failedCount > 0 ? ` (${failedCount} failed)` : '';
         showToast({
-          text: `Imported ${importedCount} ${importedCount === 1 ? 'item' : 'items'} into ${lastSpace}${suffix}`,
+          text: `Imported ${importedCount} ${importedCount === 1 ? 'document' : 'documents'} into ${lastSpace}${suffix}`,
         });
       } else if (failedCount > 0) {
         feedError = `Failed to import ${failedCount} selected ${failedCount === 1 ? 'item' : 'items'}.`;
@@ -2264,10 +2264,10 @@
       const params = new URLSearchParams();
       params.set('q', trimmed);
       params.set('limit', '6');
-      void request<ContentItemsResponse>(`/api/content/items?${params.toString()}`)
+      void request<ContentDocumentsResponse>(`/api/content/documents?${params.toString()}`)
         .then((res) => {
           if (seq !== docSearchSeq) return;
-          docSearchResults = res.items;
+          docSearchResults = res.documents;
         })
         .catch(() => {
           if (seq === docSearchSeq) docSearchResults = [];
@@ -2278,7 +2278,7 @@
     }, 180);
   }
 
-  function pickLinkDoc(doc: ContentItemSummary) {
+  function pickLinkDoc(doc: ContentDocumentSummary) {
     chosenLinkTarget = { id: doc.id, title: doc.title, space: doc.space };
     docSearchQuery = '';
     docSearchResults = [];
@@ -2549,11 +2549,11 @@
           in <code>{activeExistingSpace}</code>
         {/if}
       </span>
-      {#if activeExistingItemId}
+      {#if activeExistingDocumentId}
         <button
           type="button"
           class="btn btn-primary btn-sm"
-          onclick={() => onOpenItem(activeExistingItemId)}
+          onclick={() => onOpenDocument(activeExistingDocumentId)}
         >
           Open document
         </button>
@@ -3340,7 +3340,7 @@
                       >
                         {isImportingThis ? 'Importing...' : 'Import this message'}
                       </button>
-                    {:else if member.existing_item_id}
+                    {:else if member.existing_document_id}
                       <span class="feed-thread-msg-status">
                         {member.import_status === 'archived' ? 'Archived' : 'Imported'}
                         {#if member.existing_space}
@@ -3350,7 +3350,7 @@
                       <button
                         type="button"
                         class="inline-link"
-                        onclick={() => member.existing_item_id && onOpenItem(member.existing_item_id)}
+                        onclick={() => member.existing_document_id && onOpenDocument(member.existing_document_id)}
                       >
                         Open document
                       </button>
@@ -4058,14 +4058,14 @@
               () => void executeReaderImport(customizeOpen),
             )}
           </div>
-        {:else if activeExistingItemId}
+        {:else if activeExistingDocumentId}
           <span class="feed-reader-status-copy">
             {activeStatus === 'archived' ? 'Archived' : 'Imported'}
           </span>
           <button
             type="button"
             class="btn btn-primary btn-sm"
-            onclick={() => onOpenItem(activeExistingItemId)}
+            onclick={() => onOpenDocument(activeExistingDocumentId)}
           >
             Open document
           </button>
@@ -4092,14 +4092,14 @@
             {toastUndoing ? 'Undoing...' : 'Undo'}
           </button>
         {/if}
-        {#if toast.openItemId}
+        {#if toast.openDocumentId}
           <button
             type="button"
             class="feed-toast-btn"
             onclick={() => {
-              const id = toast?.openItemId;
+              const id = toast?.openDocumentId;
               dismissToast();
-              if (id) onOpenItem(id);
+              if (id) onOpenDocument(id);
             }}
           >
             Open

@@ -37,10 +37,10 @@ pub const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
 /// Maximum length for an optional multipart `reason` form field (in Unicode scalar values).
 const MAX_UPLOAD_REASON_CHARS: usize = 500;
 
-/// Verified active target item metadata returned by `verify_upload_preflight`.
+/// Verified active target document metadata returned by `verify_upload_preflight`.
 #[derive(Debug, Clone)]
 pub struct UploadTargetInfo {
-    /// Item title when caller also holds `context:read`; `None` for vault-only tokens.
+    /// Document title when caller also holds `context:read`; `None` for vault-only tokens.
     pub title: Option<String>,
     pub space: String,
 }
@@ -61,7 +61,7 @@ pub enum StagedUpload {
 /// Input parameters for a direct in-memory MCP file upload (`upload_file` tool).
 #[derive(Debug, Clone)]
 pub struct DirectUploadRequest {
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub filename: String,
     pub bytes: Vec<u8>,
     pub mime_type: Option<String>,
@@ -76,7 +76,7 @@ pub struct DirectUploadRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct UploadedFileResult {
     pub file_id: Uuid,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub space: String,
     pub filename: String,
     pub description: String,
@@ -97,7 +97,7 @@ impl UploadedFileResult {
     pub fn to_file_link_info(&self) -> FileLinkInfo {
         FileLinkInfo {
             id: self.file_id,
-            item_id: self.item_id,
+            document_id: self.document_id,
             filename: self.filename.clone(),
             description: self.description.clone(),
             mime_type: self.mime_type.clone(),
@@ -120,16 +120,16 @@ pub enum ReplaceMissingBehavior {
     NotFound,
 }
 
-/// Verify active parent item visibility, item-level write access (`access_level >= 2`),
+/// Verify active parent document visibility, document-level write access (`access_level >= 2`),
 /// `vault` schema `USAGE`, `vault:write` scope, `vault.files` `INSERT` (plus `UPDATE` when replacing)
 /// privileges, and optional `replace_file_id` existence BEFORE rendering an upload page or writing
 /// bytes to `BlobStore::put` (prevents orphan blobs on unauthorized/demoted/conflicting uploads).
 ///
-/// Uses `context.vault_parent_item_meta(item_id, true)` so `vault:read` + `vault:write` tokens work
+/// Uses `context.vault_parent_document_meta(document_id, true)` so `vault:read` + `vault:write` tokens work
 /// without holding `context:read`.
 pub async fn verify_upload_preflight(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
     replace_file_id: Option<Uuid>,
     replace_missing: ReplaceMissingBehavior,
 ) -> Result<UploadTargetInfo, AppError> {
@@ -161,42 +161,42 @@ pub async fn verify_upload_preflight(
         "SELECT
            space,
            archived_at IS NOT NULL AS is_archived
-         FROM context.vault_parent_item_meta($1, true)",
+         FROM context.vault_parent_document_meta($1, true)",
     )
-    .bind(item_id)
+    .bind(document_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
 
     let Some(row) = row else {
-        // Distinguish read-only access (403) from missing/inaccessible item (404).
-        let readable = sqlx::query("SELECT 1 FROM context.vault_parent_item_meta($1, false)")
-            .bind(item_id)
+        // Distinguish read-only access (403) from missing/inaccessible document (404).
+        let readable = sqlx::query("SELECT 1 FROM context.vault_parent_document_meta($1, false)")
+            .bind(document_id)
             .fetch_optional(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
         if readable.is_some() {
             return Err(AppError::tool(
                 McpErrorCode::WriteAccessDenied,
-                "You have read-only access to this item and cannot attach files.",
+                "You have read-only access to this document and cannot attach files.",
             ));
         }
         return Err(AppError::NotFound(
-            "Target item is archived or not accessible.".to_string(),
+            "Target document is archived or not accessible.".to_string(),
         ));
     };
 
     if row.get::<bool, _>("is_archived") {
         return Err(AppError::tool(
-            McpErrorCode::ItemArchived,
-            "Cannot attach files to an archived item.",
+            McpErrorCode::DocumentArchived,
+            "Cannot attach files to an archived document.",
         ));
     }
 
     let space: String = row.get("space");
     let title: Option<String> = if has_context_read {
-        sqlx::query_scalar("SELECT title FROM context.items WHERE id = $1")
-            .bind(item_id)
+        sqlx::query_scalar("SELECT title FROM context.documents WHERE id = $1")
+            .bind(document_id)
             .fetch_optional(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?
@@ -206,9 +206,9 @@ pub async fn verify_upload_preflight(
 
     if let Some(old_id) = replace_file_id {
         let old_exists =
-            sqlx::query("SELECT 1 FROM vault.active_files WHERE id = $1 AND item_id = $2")
+            sqlx::query("SELECT 1 FROM vault.active_files WHERE id = $1 AND document_id = $2")
                 .bind(old_id)
-                .bind(item_id)
+                .bind(document_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -219,7 +219,7 @@ pub async fn verify_upload_preflight(
                 ),
                 ReplaceMissingBehavior::NotFound => AppError::tool(
                     McpErrorCode::NotFound,
-                    "Replacement target `replace_file_id` was not found on this item.",
+                    "Replacement target `replace_file_id` was not found on this document.",
                 ),
             });
         }
@@ -228,15 +228,15 @@ pub async fn verify_upload_preflight(
     Ok(UploadTargetInfo { title, space })
 }
 
-/// Confirm the target item is active and writable (`access_level >= 2`) via
-/// `context.vault_parent_item_meta(item_id, true)` before acquiring `FOR SHARE` (when
+/// Confirm the target document is active and writable (`access_level >= 2`) via
+/// `context.vault_parent_document_meta(document_id, true)` before acquiring `FOR SHARE` (when
 /// `context:write` is also held, since PostgreSQL evaluates `FOR UPDATE` RLS policies on
-/// `FOR SHARE`), returning the item's current `space`.
+/// `FOR SHARE`), returning the document's current `space`.
 ///
 /// Works for both full-context callers and `vault:read` + `vault:write` tokens without `context:write`.
-pub async fn lock_active_writable_item(
+pub async fn lock_active_writable_document(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
 ) -> Result<String, AppError> {
     let check_meta =
         async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>| -> Result<(String, bool), AppError> {
@@ -245,34 +245,34 @@ pub async fn lock_active_writable_item(
                space,
                archived_at IS NOT NULL AS is_archived,
                context.has_scope('context:write') AS has_context_write
-             FROM context.vault_parent_item_meta($1, true)",
+             FROM context.vault_parent_document_meta($1, true)",
             )
-            .bind(item_id)
+            .bind(document_id)
             .fetch_optional(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
 
             let Some(row) = row else {
                 let readable =
-                    sqlx::query("SELECT 1 FROM context.vault_parent_item_meta($1, false)")
-                        .bind(item_id)
+                    sqlx::query("SELECT 1 FROM context.vault_parent_document_meta($1, false)")
+                        .bind(document_id)
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
                 if readable.is_some() {
                     return Err(AppError::tool(
                         McpErrorCode::WriteAccessDenied,
-                        "You have read-only access to this item and cannot attach files.",
+                        "You have read-only access to this document and cannot attach files.",
                     ));
                 }
                 return Err(AppError::NotFound(
-                    "Target item was archived or moved before upload finished.".to_string(),
+                    "Target document was archived or moved before upload finished.".to_string(),
                 ));
             };
             if row.get::<bool, _>("is_archived") {
                 return Err(AppError::tool(
-                    McpErrorCode::ItemArchived,
-                    "Target item was archived before upload finished.",
+                    McpErrorCode::DocumentArchived,
+                    "Target document was archived before upload finished.",
                 ));
             }
             Ok((row.get("space"), row.get("has_context_write")))
@@ -284,19 +284,19 @@ pub async fn lock_active_writable_item(
     }
 
     let locked = sqlx::query(
-        "SELECT space FROM context.items WHERE id = $1 AND archived_at IS NULL FOR SHARE",
+        "SELECT space FROM context.documents WHERE id = $1 AND archived_at IS NULL FOR SHARE",
     )
-    .bind(item_id)
+    .bind(document_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
 
     let Some(locked_row) = locked else {
-        // Re-check via vault_parent_item_meta in case access was concurrently demoted to `read`
-        // or the item was archived between the initial check and `FOR SHARE`.
+        // Re-check via vault_parent_document_meta in case access was concurrently demoted to `read`
+        // or the document was archived between the initial check and `FOR SHARE`.
         let _ = check_meta(tx).await?;
         return Err(AppError::NotFound(
-            "Target item was archived or moved before upload finished.".to_string(),
+            "Target document was archived or moved before upload finished.".to_string(),
         ));
     };
 
@@ -317,9 +317,9 @@ impl UploadDestination {
         filename: &str,
     ) -> Result<(Uuid, String), AppError> {
         match self {
-            Self::Existing(id) => Ok((id, lock_active_writable_item(tx, id).await?)),
+            Self::Existing(id) => Ok((id, lock_active_writable_document(tx, id).await?)),
             Self::NewPrivate => sqlx::query_as(
-                "INSERT INTO context.items (space, title, body)
+                "INSERT INTO context.documents (space, title, body)
                  VALUES (context.acting_user(), $1, '') RETURNING id, space",
             )
             .bind(filename)
@@ -343,7 +343,7 @@ pub struct CommitUploadParams {
     pub replace_file_id: Option<Uuid>,
 }
 
-/// Atomically lock the parent item, soft-archive any replaced file, and insert the new
+/// Atomically lock the parent document, soft-archive any replaced file, and insert the new
 /// `vault.files` row inside a `ReadWrite` user transaction (`SET LOCAL ROLE` + audit context).
 pub async fn commit_staged_upload(
     pools: &DbPools,
@@ -354,7 +354,7 @@ pub async fn commit_staged_upload(
     commit_staged_upload_with_file_id(pools, write_ctx, params, staged, None).await
 }
 
-/// Atomically lock the parent item, soft-archive any replaced file, and insert the new
+/// Atomically lock the parent document, soft-archive any replaced file, and insert the new
 /// `vault.files` row inside a `ReadWrite` user transaction (`SET LOCAL ROLE` + audit context).
 ///
 /// When `preallocated_file_id` is `Some(file_id)` (Phase 2 resumable multipart uploads),
@@ -468,15 +468,15 @@ async fn publish_upload(
         .map(|_| i64::try_from(size_bytes))
         .transpose()
         .map_err(|_| AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".into()))?;
-    let (item_id, space) = destination.resolve(tx, &filename).await?;
+    let (document_id, space) = destination.resolve(tx, &filename).await?;
     let attachment = if let Some(old_id) = replace_file_id {
         let root: Uuid = sqlx::query_scalar(
             "UPDATE vault.files SET archived_at = now(), superseded = true
-             WHERE id = $1 AND item_id = $2 AND archived_at IS NULL
+             WHERE id = $1 AND document_id = $2 AND archived_at IS NULL
              RETURNING coalesce(attachment_id, id)",
         )
         .bind(old_id)
-        .bind(item_id)
+        .bind(document_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
@@ -489,13 +489,13 @@ async fn publish_upload(
     };
 
     let row = sqlx::query(
-        "INSERT INTO vault.files (id, item_id, filename, description, mime_type,
+        "INSERT INTO vault.files (id, document_id, filename, description, mime_type,
                                   data, external_uri, external_size_bytes, checksum, is_secret, attachment_id)
          VALUES (coalesce($1, uuidv7()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING id, filename, description, mime_type, external_uri, checksum, created_by, created_at",
     )
     .bind(preallocated_file_id)
-    .bind(item_id)
+    .bind(document_id)
     .bind(filename)
     .bind(description)
     .bind(mime_type)
@@ -511,7 +511,7 @@ async fn publish_upload(
 
     Ok(UploadedFileResult {
         file_id: row.get("id"),
-        item_id,
+        document_id,
         space,
         filename: row.get("filename"),
         description: row.get("description"),
@@ -611,14 +611,14 @@ async fn store_direct_upload_inner(
         pools.default_statement_timeout_ms(),
     )
     .with_credential_id(auth.credential_id.clone());
-    let item_id = req.item_id;
+    let document_id = req.document_id;
     let replace_file_id = req.replace_file_id;
     pools
         .with_user_tx(&preflight_ctx, move |tx| {
             Box::pin(async move {
                 let _ = verify_upload_preflight(
                     tx,
-                    item_id,
+                    document_id,
                     replace_file_id,
                     ReplaceMissingBehavior::NotFound,
                 )
@@ -673,7 +673,7 @@ async fn store_direct_upload_inner(
         &write_ctx,
         CommitUploadParams {
             is_secret: false,
-            destination: crate::upload::UploadDestination::Existing(item_id),
+            destination: crate::upload::UploadDestination::Existing(document_id),
             filename,
             description,
             mime_type,
@@ -686,7 +686,7 @@ async fn store_direct_upload_inner(
 
     tracing::info!(
         file_id = %result.file_id,
-        item_id = %result.item_id,
+        document_id = %result.document_id,
         db_role = %auth.db_role,
         mime_type = %result.mime_type,
         size_bytes = result.size_bytes,
@@ -1358,7 +1358,7 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                item_id: Uuid::now_v7(),
+                document_id: Uuid::now_v7(),
                 filename: "note.txt".to_string(),
                 bytes: Vec::new(),
                 mime_type: None,
@@ -1380,7 +1380,7 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                item_id: Uuid::now_v7(),
+                document_id: Uuid::now_v7(),
                 filename: "big.bin".to_string(),
                 bytes: vec![b'x'; 2048],
                 mime_type: None,
@@ -1402,7 +1402,7 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                item_id: Uuid::now_v7(),
+                document_id: Uuid::now_v7(),
                 filename: "../../..".to_string(),
                 bytes: b"hello".to_vec(),
                 mime_type: None,
@@ -1424,7 +1424,7 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                item_id: Uuid::now_v7(),
+                document_id: Uuid::now_v7(),
                 filename: "note.txt".to_string(),
                 bytes: b"hello".to_vec(),
                 mime_type: Some("bad mime".to_string()),

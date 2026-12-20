@@ -171,7 +171,7 @@
 
 {#snippet documentLink(row: Approval)}
   {#if row.title}
-    <a class="document" href={'/?item=' + row.item_id}><bdi>{row.title}</bdi></a>
+    <a class="document" href={'/?document=' + row.document_id}><bdi>{row.title}</bdi></a>
     <small><bdi>{row.space}</bdi></small>
   {:else}
     <span>Document unavailable</span>
@@ -228,8 +228,8 @@
                 </td>
                 <td>{@render documentLink(row)}</td>
                 <td><div class="links">
-                  {#each entry.related.slice(0,3) as item}
-                    <a class="tag" href={accessHref('agents',accessAgentId(item))}><bdi>{agentLabel(item)}</bdi></a>
+                  {#each entry.related.slice(0,3) as document}
+                    <a class="tag" href={accessHref('agents',accessAgentId(document))}><bdi>{agentLabel(document)}</bdi></a>
                   {/each}
                   {#if entry.related.length > 3}<a {href} onclick={follow}>+{entry.related.length - 3} more</a>{/if}
                 </div></td>
@@ -279,7 +279,7 @@
       </p>
       <div class="origin">
         {#if row.title}
-          <a href={'/?item=' + row.item_id} target="_blank" rel="noopener noreferrer"><bdi>{row.title}</bdi>{#if row.space} / <bdi>{row.space}</bdi>{/if}</a>
+          <a href={'/?document=' + row.document_id} target="_blank" rel="noopener noreferrer"><bdi>{row.title}</bdi>{#if row.space} / <bdi>{row.space}</bdi>{/if}</a>
         {:else}Document unavailable{/if}
         {#if row.expires_at} &middot; {timeLeft(row.expires_at, now) ?? 'No time'} left{/if}
       </div>

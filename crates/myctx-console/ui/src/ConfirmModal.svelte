@@ -39,7 +39,7 @@
     if (!modal) return '';
     if (modal.kind === 'custom') return modal.body;
     if (modal.kind === 'delete-source') {
-      return 'Syncing will stop and the encrypted credentials for this source will be permanently removed. Previously imported items and attachments will stay in your space.';
+      return 'Syncing will stop and the encrypted credentials for this source will be permanently removed. Previously imported documents and attachments will stay in your space.';
     }
     if (modal.kind === 'revoke-session') {
       return modal.session.is_current

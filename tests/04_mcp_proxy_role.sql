@@ -17,7 +17,7 @@ DO $$
 DECLARE
   v_alice_uid   UUID := context.resolve_user_id('t_mcp_alice');
   v_bob_uid     UUID := context.resolve_user_id('t_mcp_bob');
-  v_item_id     UUID;
+  v_document_id     UUID;
   v_source_id   UUID;
   v_source_id_2 UUID;
   v_triage_key  TEXT;
@@ -59,12 +59,12 @@ BEGIN
   -- Schema/table ACLs must block all access to context.* & vault.* before role switch
   v_blocked := FALSE;
   BEGIN
-    PERFORM count(*) FROM context.items;
+    PERFORM count(*) FROM context.documents;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp read context.items without switching role';
+    RAISE EXCEPTION 'FAIL: myctx_mcp read context.documents without switching role';
   END IF;
 
   v_blocked := FALSE;
@@ -555,15 +555,15 @@ BEGIN
     RAISE EXCEPTION 'FAIL: myctx_vault read ingest.email_triage';
   END IF;
 
-  -- Insert item + check context.acting_user() attribution in tamper-proof audit_log
-  INSERT INTO context.items (space, title, body, tags)
+  -- Insert document + check context.acting_user() attribution in tamper-proof audit_log
+  INSERT INTO context.documents (space, title, body, tags)
   VALUES ('t_mcp_alice', 'Alice MCP Note', 'Created via MCP proxy', ARRAY['personal', 'mcp'])
-  RETURNING id INTO v_item_id;
+  RETURNING id INTO v_document_id;
 
   SELECT changed_by, actor_app, change_reason
   INTO v_actor, v_app, v_reason
   FROM context.audit_log
-  WHERE item_id = v_item_id AND action = 'INSERT';
+  WHERE document_id = v_document_id AND action = 'INSERT';
 
   IF v_actor <> 't_mcp_alice' THEN
     RAISE EXCEPTION 'FAIL: audit_log.changed_by was %, expected t_mcp_alice (not proxy/capability role)', v_actor;
@@ -573,9 +573,9 @@ BEGIN
   END IF;
 
   -- Two-statement vault.files insert succeeds under switched role
-  INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, checksum)
+  INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, checksum)
   VALUES (
-    v_item_id,
+    v_document_id,
     'scan.pdf',
     'Server blob test',
     'application/pdf',
@@ -583,7 +583,7 @@ BEGIN
     encode(sha256('dummy'::bytea), 'hex')
   );
 
-  -- 4. Switch to t_mcp_bob: cannot see alice's item, files, or mcp.web_sessions
+  -- 4. Switch to t_mcp_bob: cannot see alice's document, files, or mcp.web_sessions
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM
@@ -591,12 +591,12 @@ BEGIN
     pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true),
     pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
-  SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_item_id;
+  SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_document_id;
   IF v_cnt <> 0 THEN
-    RAISE EXCEPTION 'FAIL: t_mcp_bob saw t_mcp_alice item through proxy';
+    RAISE EXCEPTION 'FAIL: t_mcp_bob saw t_mcp_alice document through proxy';
   END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE item_id = v_item_id;
+  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_document_id;
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: t_mcp_bob saw t_mcp_alice file through proxy';
   END IF;
@@ -628,12 +628,12 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM count(*) FROM context.items;
+    PERFORM count(*) FROM context.documents;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp retained access to context.items after RESET ROLE';
+    RAISE EXCEPTION 'FAIL: myctx_mcp retained access to context.documents after RESET ROLE';
   END IF;
 
   -- 6. Instant per-user kill-switch: disabling t_mcp_alice in context.users immediately hides user from enabled lookup
@@ -658,15 +658,15 @@ BEGIN
   IF context.acting_user() IS NOT NULL THEN
     RAISE EXCEPTION 'FAIL: disabled user retained non-null acting_user()';
   END IF;
-  SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_item_id;
+  SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_document_id;
   IF v_cnt <> 0 THEN
-    RAISE EXCEPTION 'FAIL: disabled user could still read context.items under RLS';
+    RAISE EXCEPTION 'FAIL: disabled user could still read context.documents under RLS';
   END IF;
   SELECT count(*) INTO v_cnt FROM context.user_directory;
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: disabled user could still read context.user_directory';
   END IF;
-  SELECT count(*) INTO v_cnt FROM vault.files WHERE item_id = v_item_id;
+  SELECT count(*) INTO v_cnt FROM vault.files WHERE document_id = v_document_id;
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: disabled user could still read vault.files under RLS';
   END IF;

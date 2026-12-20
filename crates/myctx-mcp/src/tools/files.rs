@@ -68,7 +68,7 @@ pub async fn search_files(
         .map(|hit| {
             let f = hit.file;
             serde_json::json!({
-                "file_id": f.id, "item_id": f.item_id, "space": hit.space, "title": hit.title,
+                "file_id": f.id, "document_id": f.document_id, "space": hit.space, "title": hit.title,
                 "filename": f.filename, "mime_type": f.mime_type, "description": f.description,
                 "size_bytes": f.size_bytes.or(f.external_size_bytes), "created_at": f.created_at,
                 "storage": classify_file_storage(f.has_data, f.external_uri.as_deref()),
@@ -230,7 +230,7 @@ pub async fn get_file(
     let output = GetFileOutput {
         file: FileLinkInfo {
             id: meta.raw.id,
-            item_id: meta.raw.item_id,
+            document_id: meta.raw.document_id,
             filename: meta.raw.filename,
             description: meta.raw.description,
             mime_type: meta.raw.mime_type,
@@ -242,8 +242,8 @@ pub async fn get_file(
             created_at: meta.raw.created_at,
         },
         space: meta.space,
-        item_title: meta.item_title,
-        item_archived: meta.item_archived,
+        document_title: meta.document_title,
+        document_archived: meta.document_archived,
         download_url,
         download_expires_at,
         inline_image_included: inline_block.is_some(),
@@ -272,12 +272,12 @@ pub async fn create_upload_link(
         ));
     }
     let reason = validate_opt_reason(input.reason.as_deref())?;
-    let item_id = parse_uuid(&input.item_id, "item_id")?;
+    let document_id = parse_uuid(&input.document_id, "document_id")?;
     let replace_file_id = parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
 
     let ctx = ro_ctx(deps, auth);
 
-    let (space, item_title, replacing_file) = deps
+    let (space, document_title, replacing_file) = deps
         .pools
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
@@ -310,48 +310,48 @@ pub async fn create_upload_link(
                     ));
                 }
 
-                // Q2: Verify active parent item & write access via `context.vault_parent_item_meta`
+                // Q2: Verify active parent document & write access via `context.vault_parent_document_meta`
                 // so `vault:read` + `vault:write` tokens work without `context:read`.
                 let meta_row = sqlx::query(
                     "SELECT space, archived_at IS NOT NULL AS is_archived
-                     FROM context.vault_parent_item_meta($1::uuid, true)",
+                     FROM context.vault_parent_document_meta($1::uuid, true)",
                 )
-                .bind(item_id)
+                .bind(document_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
 
                 let Some(meta_row) = meta_row else {
                     let readable = sqlx::query(
-                        "SELECT 1 FROM context.vault_parent_item_meta($1::uuid, false)",
+                        "SELECT 1 FROM context.vault_parent_document_meta($1::uuid, false)",
                     )
-                    .bind(item_id)
+                    .bind(document_id)
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
                     if readable.is_some() {
                         return Err(AppError::tool(
                             McpErrorCode::WriteAccessDenied,
-                            "You only have read access to this item and cannot upload files to it.",
+                            "You only have read access to this document and cannot upload files to it.",
                         ));
                     }
                     return Err(AppError::tool(
                         McpErrorCode::NotFound,
-                        "Active item not found.",
+                        "Active document not found.",
                     ));
                 };
 
                 if meta_row.get::<bool, _>("is_archived") {
                     return Err(AppError::tool(
                         McpErrorCode::NotFound,
-                        "Active item not found.",
+                        "Active document not found.",
                     ));
                 }
 
                 let space: String = meta_row.get("space");
                 let title: Option<String> = if has_context_read {
-                    sqlx::query_scalar("SELECT title FROM context.items WHERE id = $1::uuid")
-                        .bind(item_id)
+                    sqlx::query_scalar("SELECT title FROM context.documents WHERE id = $1::uuid")
+                        .bind(document_id)
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?
@@ -359,22 +359,22 @@ pub async fn create_upload_link(
                     None
                 };
 
-                // Q3: Optional replacement target must be an active file on the exact same item
+                // Q3: Optional replacement target must be an active file on the exact same document
                 let replacing = if let Some(rep_id) = replace_file_id {
                     let rf = sqlx::query(
                         "SELECT id, filename, mime_type
                          FROM vault.active_files
-                         WHERE id = $1::uuid AND item_id = $2::uuid",
+                         WHERE id = $1::uuid AND document_id = $2::uuid",
                     )
                     .bind(rep_id)
-                    .bind(item_id)
+                    .bind(document_id)
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?
                     .ok_or_else(|| {
                         AppError::tool(
                             McpErrorCode::NotFound,
-                            "Replacement target `replace_file_id` was not found on this item.",
+                            "Replacement target `replace_file_id` was not found on this document.",
                         )
                     })?;
 
@@ -393,8 +393,8 @@ pub async fn create_upload_link(
         .await?;
 
     let (token, expires_at) = deps.caps.mint_upload(MintUploadRequest {
-        item_id,
-        item_title: item_title.clone().unwrap_or_default(),
+        document_id,
+        document_title: document_title.clone().unwrap_or_default(),
         space: space.clone(),
         user_id: auth.user_id,
         db_role: auth.db_role.clone(),
@@ -420,8 +420,8 @@ pub async fn create_upload_link(
         ),
         expires_at,
         ttl_secs: deps.config.files.upload_ttl_secs,
-        item_id,
-        item_title,
+        document_id,
+        document_title,
         space,
         replacing_file,
         max_bytes: deps.config.files.max_blob_bytes,
@@ -437,7 +437,7 @@ pub async fn upload_file(
     input: UploadFileInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
-    let item_id = parse_uuid(&input.item_id, "item_id")?;
+    let document_id = parse_uuid(&input.document_id, "document_id")?;
     let replace_file_id = parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
     let filename = validate_upload_filename(&input.filename)?;
     let reason = validate_reason(&input.reason)?;
@@ -471,7 +471,7 @@ pub async fn upload_file(
     )?;
 
     let req = DirectUploadRequest {
-        item_id,
+        document_id,
         filename,
         bytes,
         mime_type,

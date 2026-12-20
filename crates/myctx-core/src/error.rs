@@ -42,7 +42,7 @@ pub enum McpErrorCode {
     VerifiedEmailExists,
     LastIdentityProtected,
     VersionConflict,
-    ItemArchived,
+    DocumentArchived,
     ExternalKeyConflict,
     SecretShareConfirmationRequired,
     InvalidInput,
@@ -275,11 +275,11 @@ impl AppError {
                         {
                             Self::tool(
                                 McpErrorCode::VaultAccessDenied,
-                                "Token lacks required vault scope or write permission on this item.",
+                                "Token lacks required vault scope or write permission on this document.",
                             )
                         } else if matches!(
                             table,
-                            "circles" | "circle_members" | "item_members" | "item_circles"
+                            "circles" | "circle_members" | "document_members" | "document_circles"
                         ) {
                             Self::tool(
                                 McpErrorCode::OwnerAccessRequired,
@@ -292,10 +292,10 @@ impl AppError {
                             )
                         }
                     }
-                    // foreign_key_violation (e.g. non-existent circle or item)
+                    // foreign_key_violation (e.g. non-existent circle or document)
                     "23503" => Self::tool(
                         McpErrorCode::NotFound,
-                        "Referenced circle or item does not exist.",
+                        "Referenced circle or document does not exist.",
                     ),
                     // unique_violation
                     "23505" => {
@@ -316,10 +316,10 @@ impl AppError {
                                 McpErrorCode::ExternalKeyConflict,
                                 "A user with this username already exists.",
                             )
-                        } else if constraint == "idx_items_external_key" {
+                        } else if constraint == "idx_documents_external_key" {
                             Self::tool(
                                 McpErrorCode::ExternalKeyConflict,
-                                "An active item with this external_key already exists in the target space.",
+                                "An active document with this external_key already exists in the target space.",
                             )
                         } else if constraint == "circles_pkey" {
                             Self::tool(
@@ -331,19 +331,20 @@ impl AppError {
                                 McpErrorCode::ExternalKeyConflict,
                                 "Member is already in this circle.",
                             )
-                        } else if constraint == "item_members_pkey" {
+                        } else if constraint == "document_members_pkey" {
                             Self::tool(
                                 McpErrorCode::ExternalKeyConflict,
-                                "Member already has direct access on this item.",
+                                "Member already has direct access on this document.",
                             )
-                        } else if constraint == "item_circles_pkey" {
+                        } else if constraint == "document_circles_pkey" {
                             Self::tool(
                                 McpErrorCode::ExternalKeyConflict,
-                                "Item is already linked to this circle.",
+                                "Document is already linked to this circle.",
                             )
-                        } else if constraint == "uq_vault_files_item_uri" {
+                        } else if constraint == "uq_vault_files_document_uri" {
                             Self::Conflict(
-                                "This identical file is already attached to the item.".to_string(),
+                                "This identical file is already attached to the document."
+                                    .to_string(),
                             )
                         } else if constraint == "uq_mcp_blob_uploads_cap_hash" {
                             Self::Conflict(
@@ -386,7 +387,7 @@ impl AppError {
                         ),
                         "circle_archived" => Self::tool(
                             McpErrorCode::InvalidInput,
-                            "Circle is archived; restore it before adding members or linking items.",
+                            "Circle is archived; restore it before adding members or linking documents.",
                         ),
                         "circle_name_reserved" => Self::tool(
                             McpErrorCode::InvalidInput,
@@ -413,7 +414,7 @@ impl AppError {
                     // lock_not_available (lock_timeout)
                     "55P03" => Self::tool(
                         McpErrorCode::LockTimeout,
-                        "Item is currently being modified by another request; please retry shortly.",
+                        "Document is currently being modified by another request; please retry shortly.",
                     ),
                     other => {
                         tracing::error!(
@@ -520,7 +521,7 @@ impl AppError {
                 | McpErrorCode::InviteEmailMismatch
                 | McpErrorCode::UserDisabled => StatusCode::FORBIDDEN,
                 McpErrorCode::VersionConflict
-                | McpErrorCode::ItemArchived
+                | McpErrorCode::DocumentArchived
                 | McpErrorCode::ExternalKeyConflict
                 | McpErrorCode::LastOwnerProtected
                 | McpErrorCode::InviteLimitExceeded

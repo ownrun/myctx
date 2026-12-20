@@ -8,7 +8,7 @@
 
 ## 1. Share one note
 
-Ask the recipient to sign in to the same server first. Check the note, attachments and any secret before sharing. Put anything that needs a smaller audience on a separate record.
+Ask the recipient to sign in to the same server first. Check the note, attachments and any secret before sharing. Put anything that needs a smaller audience on a separate document.
 
 Ask your agent to share the [CSV export note](using.md#save-a-note). Replace `alex` with the recipient's username.
 
@@ -23,7 +23,7 @@ In the web console, open **Document actions and views > Access**. Under **People
 
 ## 2. Spaces and circles
 
-Use a **circle** to give a group access to several records. Create one in **Settings > Circles**. A record lives in your personal space or in a circle. New records in a circle give its writers permission to edit them. You can also share a personal record with a circle.
+Use a **circle** to give a group access to several documents. Create one in **Settings > Circles**. A document lives in your personal space or in a circle. New documents in a circle give its writers permission to edit them. You can also share a personal document with a circle.
 
 <a name="2-two-independent-locks"></a>
 <a name="two-locks"></a>
@@ -32,15 +32,15 @@ Use a **circle** to give a group access to several records. Create one in **Sett
 
 ![Different assistants connect to one server. PostgreSQL checks each person's access and the permissions granted to their assistant.](assets/shared-context.svg)
 
-PostgreSQL checks both the person's role on the record and the permissions (OAuth scopes) granted to the agent.
+PostgreSQL checks both the person's role on the document and the permissions (OAuth scopes) granted to the agent.
 
 | Operation | Person | Client scope |
 | --- | --- | --- |
 | Search and read notes | `read` | `context:read` |
 | Create or edit notes, links, metadata | `write` | `context:read` + `context:write` |
 | Search and open ordinary files | `read` | `vault:read` (plus `context:read` for parent titles) |
-| Read one secret field or download one secret file | `read` | [Approval for this field or file](#vault-access-and-attachments) on a record the assistant can access |
-| Upload files | `write` | `vault:read` + `vault:write` (plus `context:read` + `context:write` to archive or restore files via `manage_item`) |
+| Read one secret field or download one secret file | `read` | [Approval for this field or file](#vault-access-and-attachments) on a document the assistant can access |
+| Upload files | `write` | `vault:read` + `vault:write` (plus `context:read` + `context:write` to archive or restore files via `manage_document`) |
 | Manage shares, circles, move space | `owner` (or circle `owner`) | `context:read` + `sharing:write` (plus `context:write` for `move_space`) |
 
 The web console uses the full permissions of the signed-in person. For example, Alex can open a floor plan attached to a shared note. An assistant with only `context:read` can read the directions but cannot open the floor plan.
@@ -52,27 +52,27 @@ The web console uses the full permissions of the signed-in person. For example, 
 Open **Agents** and choose an assistant. If it is missing, run `orient` in that assistant and refresh. **Sign-in and permissions** shows the provider, client ID and permissions on tokens seen by myctx that have yet to expire. A token can be revoked sooner. Run `orient` to check the current chat's `effective_scopes`.
 
 1. Choose **Edit access**. Clear **Allow ordinary files** to block file searches, downloads and uploads. An assistant that can read the note can still ask you for one secret field or file.
-2. Choose **Only selected documents and circles** and select the records or circles to include. The selection is a union. New records shared with a selected circle are included. An empty selection blocks all records.
-3. Choose **Save access**. Check the records, attachments and approved secrets. A narrower selection removes pending requests and grants for excluded records. Expanding it later requires fresh approval for those secrets.
+2. Choose **Only selected documents and circles** and select the documents or circles to include. The selection is a union. New documents shared with a selected circle are included. An empty selection blocks all documents.
+3. Choose **Save access**. Check the documents, attachments and approved secrets. A narrower selection removes pending requests and grants for excluded documents. Expanding it later requires fresh approval for those secrets.
 
-A selection never gives the assistant more access than you have. It can still edit selected records if permitted. Creating records, changing sharing and using external sources are disabled while a selection is in effect. Existing copies and earlier chat responses remain available to their recipients.
+A selection never gives the assistant more access than you have. It can still edit selected documents if permitted. Creating documents, changing sharing and using external sources are disabled while a selection is in effect. Existing copies and earlier chat responses remain available to their recipients.
 
 Limits apply across devices using the same sign-in and client registration. Use **Rename** for a label you recognize. A new registration starts with its own sign-in permissions. **Unidentified apps** share one limit per sign-in and can only receive single-use secret approvals.
 
 <a name="3-record-roles-and-circle-roles"></a>
 <a name="record-roles-and-circle-roles"></a>
 
-### 3.2 Record and circle roles
+### 3.2 Document and circle roles
 
 Each role includes the permissions of the previous role.
 
-- **Read** lets you see a note and its available history. Circle readers can see linked records.
-- **Write** lets you edit a note. Circle writers can create records and edit records shared with the circle for writing.
-- **Owners** can share, move, archive or restore a record. Circle owners manage membership, roles and settings.
+- **Read** lets you see a note and its available history. Circle readers can see linked documents.
+- **Write** lets you edit a note. Circle writers can create documents and edit documents shared with the circle for writing.
+- **Owners** can share, move, archive or restore a document. Circle owners manage membership, roles and settings.
 
-A record's creator owns it. Linking a record to a circle requires owning it and holding `write` in the circle.
+A document's creator owns it. Linking a document to a circle requires owning it and holding `write` in the circle.
 
-Circle owners can unlink records. A circle link grants at most `write` unless joint ownership applies.
+Circle owners can unlink documents. A circle link grants at most `write` unless joint ownership applies.
 
 <a name="4-joint-ownership"></a>
 <a name="joint-ownership"></a>
@@ -81,12 +81,12 @@ Circle owners can unlink records. A circle link grants at most `write` unless jo
 
 Owners cannot remove or demote each other. An owner can step down only if another owner remains.
 
-With `auto_co_own` enabled, giving a circle write access can make its current owners direct co-owners of the record.
+With `auto_co_own` enabled, giving a circle write access can make its current owners direct co-owners of the document.
 
 <details>
 <summary>Example from the browser demo</summary>
 
-![Household circle and direct per-record sharing.](assets/family.svg)
+![Household circle and direct per-document sharing.](assets/family.svg)
 
 When Mom gives the Household circle write access to Home insurance, Dad becomes a direct co-owner because he owns the circle too.
 
@@ -102,7 +102,7 @@ When Mom gives the Household circle write access to Home insurance, Dad becomes 
 
 ### 3.4 When permissions overlap
 
-Each circle grants the **lower** of the membership role and the record link level. Across circles and direct grants, the **strongest** permission wins. Here Lee can edit the checklist because of a direct grant.
+Each circle grants the **lower** of the membership role and the document link level. Across circles and direct grants, the **strongest** permission wins. Here Lee can edit the checklist because of a direct grant.
 
 ```mermaid
 flowchart LR
@@ -115,20 +115,20 @@ flowchart LR
 
 To revoke fully, check both **People with access** and **Shared circles**.
 
-Archiving a circle suspends access through it only. When a member leaves and no owner of a linked record remains in the circle, the database unlinks and, if needed, rehomes it.
+Archiving a circle suspends access through it only. When a member leaves and no owner of a linked document remains in the circle, the database unlinks and, if needed, rehomes it.
 
 <a name="6-vault-access-and-attachments"></a>
 <a name="vault-access-and-attachments"></a>
 
 ## 4. Files and secrets
 
-Files and secrets follow the parent record's permissions. Anyone who can read the record can reveal its current secret in the web console when `server.allow_secrets = true`. Use a separate record for a smaller audience. The console handles secret edits and historical reads.
+Files and secrets follow the parent document's permissions. Anyone who can read the document can reveal its current secret in the web console when `server.allow_secrets = true`. Use a separate document for a smaller audience. The console handles secret edits and historical reads.
 
 When secret requests are enabled, readers can search top-level field names and protected filenames on documents they can access. Keep sensitive information out of names. Ordinary file matches and indexed page excerpts require file access. Search respects the [agent's document limits](#agent-access). Secret field values are never indexed, even after approval.
 
 In the main search, a protected file can match by its indexed text for a console reader or an agent with **Always allow** for that file. The result gives the filename and page without a text excerpt. **Allow once** stays available for one explicit download and leaves search unchanged. Revoking **Always allow** immediately stops content matches for that agent.
 
-You do not need to enable secret access for each assistant at sign-in. An assistant that can read a note can ask for one field or file. Only your approval releases the value. Existing file-only clients can still request a field by record ID.
+You do not need to enable secret access for each assistant at sign-in. An assistant that can read a note can ask for one field or file. Only your approval releases the value. Existing file-only clients can still request a field by document ID.
 
 <a name="protect-an-attachment"></a>
 
@@ -161,7 +161,7 @@ Select **One read** or **Always** to open a grant. Expand **Details** to find ot
 
 If the app cannot be identified, only **Allow once** and **Deny** are available. A client may retain values already delivered. See [the approval design](decisions/0005-secret-read-approvals.md).
 
-- MCP tools reject sharing or moving a `has_secret: true` record without `confirm_share_secret`.
+- MCP tools reject sharing or moving a `has_secret: true` document without `confirm_share_secret`.
 - Filenames become titles on new private uploads; avoid sensitive names.
 - `vault:read` without `context:read` reaches permitted attachments, not note bodies or parent titles.
 
@@ -172,9 +172,9 @@ If the app cannot be identified, only **Allow once** and **Deny** are available.
 
 Typed links (`supersedes`, `part_of`, `evidence_for`) never widen access.
 
-- **Reading** a link needs `read` on both records.
+- **Reading** a link needs `read` on both documents.
 - **Changing** a link needs `write` on the source and `read` on the target.
-- Link events leave versions unchanged and appear only in both records' visible histories. Archiving preserves links.
+- Link events leave versions unchanged and appear only in both documents' visible histories. Archiving preserves links.
 
 <a name="8-what-new-members-can-see"></a>
 <a name="what-new-members-can-see"></a>

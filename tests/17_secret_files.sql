@@ -20,18 +20,18 @@ BEGIN
   PERFORM set_config('myctx.actor','file-test',true);
   PERFORM set_config('myctx.reason','exercise protected files',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO context.items(space,title) VALUES('secret_file_owner','Travel') RETURNING id INTO doc;
-  INSERT INTO vault.files(item_id,filename,mime_type,data,is_secret)
+  INSERT INTO context.documents(space,title) VALUES('secret_file_owner','Travel') RETURNING id INTO doc;
+  INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret)
     VALUES(doc,'pin','text/plain','first',true) RETURNING id INTO first_file;
-  INSERT INTO vault.files(item_id,filename,mime_type,data,is_secret)
+  INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret)
     VALUES(doc,'pin','text/plain','second',true) RETURNING id INTO second_file;
-  IF NOT context.item_has_secret(doc) THEN RAISE EXCEPTION 'missing sharing confirmation'; END IF;
-  INSERT INTO vault.secrets(item_id,data) VALUES(doc,'{"pin":"unrelated"}');
+  IF NOT context.document_has_secret(doc) THEN RAISE EXCEPTION 'missing sharing confirmation'; END IF;
+  INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"unrelated"}');
 
   PERFORM set_config('myctx.scopes','vault:read,vault:write',true);
   IF EXISTS(SELECT FROM vault.files WHERE id=first_file) OR EXISTS(SELECT FROM vault.active_files WHERE id=first_file)
     THEN RAISE EXCEPTION 'ordinary file access leaked a secret'; END IF;
-  IF EXISTS(SELECT FROM context.audit_log WHERE table_name='vault.files' AND item_id=doc) THEN
+  IF EXISTS(SELECT FROM context.audit_log WHERE table_name='vault.files' AND document_id=doc) THEN
     RAISE EXCEPTION 'file audit metadata leaked'; END IF;
   UPDATE vault.files SET is_secret=false WHERE id=first_file;
   IF FOUND THEN RAISE EXCEPTION 'ordinary file write removed protection'; END IF;
@@ -50,7 +50,7 @@ BEGIN
      NOT vault.decide_secret_request((field->>'review_id')::uuid,'deny') OR
      NOT vault.decide_secret_request((sibling->>'review_id')::uuid,'deny') THEN
     RAISE EXCEPTION 'mixed approvals'; END IF;
-  UPDATE vault.secrets SET data='{"pin":"updated"}' WHERE item_id=doc;
+  UPDATE vault.secrets SET data='{"pin":"updated"}' WHERE document_id=doc;
   PERFORM set_config('myctx.scopes','context:read',true);
   PERFORM set_config('myctx.secret_client',(ident || '{"client_id":"other"}')::text,true);
   IF EXISTS(SELECT FROM vault.redeem_secret_file(first_file,grant_id)) THEN RAISE EXCEPTION 'other client'; END IF;

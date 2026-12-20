@@ -63,7 +63,7 @@ async fn bounded_description_reads_empty_and_rejects_oversized() -> anyhow::Resu
 #[tokio::test]
 async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow::Result<()> {
     let resp = upload_error_response(AppError::Forbidden(
-        "You have read-only access to this item and cannot attach files.".to_string(),
+        "You have read-only access to this document and cannot attach files.".to_string(),
     ));
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     let body = axum::body::to_bytes(resp.into_body(), 16 * 1024).await?;
@@ -137,8 +137,8 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks() -> anyhow::Re
 
     let (app, caps, blobs, _root) = test_files_router()?;
     let (tok, _) = caps.mint_upload(MintUploadRequest {
-        item_id: Uuid::now_v7(),
-        item_title: "Passport".to_string(),
+        document_id: Uuid::now_v7(),
+        document_title: "Passport".to_string(),
         space: "alice".to_string(),
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         db_role: DbRole::parse("alice")?,
@@ -708,8 +708,8 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
 
     let (app, caps, _blobs, _root) = test_files_router()?;
     let (tok, _) = caps.mint_upload(MintUploadRequest {
-        item_id: Uuid::now_v7(),
-        item_title: "Video".to_string(),
+        document_id: Uuid::now_v7(),
+        document_title: "Video".to_string(),
         space: "alice".to_string(),
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         db_role: DbRole::parse("alice")?,
@@ -743,7 +743,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
         UploadState::Idle { failed_attempts: 0 }
     );
 
-    // 2. Spoofed item_id in JSON body -> rejected (deny_unknown_fields), cap untouched
+    // 2. Spoofed document_id in JSON body -> rejected (deny_unknown_fields), cap untouched
     let resp_spoof = app
         .clone()
         .oneshot(
@@ -752,7 +752,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
                 .uri(format!("/u/{tok}/multipart/init"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(format!(
-                    r#"{{"filename":"clip.mp4","total_size_bytes":20000000,"item_id":"{}"}}"#,
+                    r#"{{"filename":"clip.mp4","total_size_bytes":20000000,"document_id":"{}"}}"#,
                     Uuid::now_v7()
                 )))?,
         )

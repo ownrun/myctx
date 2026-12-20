@@ -70,13 +70,13 @@ enum Command {
     Status(DatabaseUrlArg),
     /// Verify database connection, schema objects, and static 4-role setup
     Check(DatabaseUrlArg),
-    /// Show or set the search languages (must run as DB owner `context`; `--set` reindexes every item)
+    /// Show or set the search languages (must run as DB owner `context`; `--set` reindexes every document)
     SearchLanguages(SearchLanguagesArgs),
     /// Show or change user and circle enrollment for hosted embeddings (database owner only)
     Embeddings(myctx::EmbeddingsArgs),
     /// Manage SQL user accounts, identities, invites, merges, and session revocations (must run as `context`)
     Users(UsersArgs),
-    /// Inspect and transfer circle/item ownership and locate orphaned resources (must run as `context`)
+    /// Inspect and transfer circle/document ownership and locate orphaned resources (must run as `context`)
     Ownership(OwnershipArgs),
     /// Reap unreferenced orphan blobs across local and S3 stores (must run as DB owner `context`)
     GcBlobs(GcBlobsArgs),
@@ -1341,7 +1341,7 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
             "Synced {} ({}): {} imported, {} attachment(s), {} fetched, {} filtered",
             outcome.source_name,
             outcome.owner_role,
-            outcome.imported_items,
+            outcome.imported_documents,
             outcome.attached_files,
             outcome.fetched_messages,
             outcome.skipped_filtered
@@ -1379,7 +1379,7 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
                     "[OK]   {} ({}): {} imported, {} attachment(s), {} fetched, {} filtered",
                     outcome.source_name,
                     outcome.owner_role,
-                    outcome.imported_items,
+                    outcome.imported_documents,
                     outcome.attached_files,
                     outcome.fetched_messages,
                     outcome.skipped_filtered

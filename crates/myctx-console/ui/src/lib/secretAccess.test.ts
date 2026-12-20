@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { accessGroups, agentLabel, displayName, fieldLabel, secretLabel, expireApprovals, grantView, searchGroups, timeLeft, type Approval } from './secretAccess.ts';
 
 const first: Approval = {
-  id: '1', agent_id: 'agent-1', field_id: 'field-1', reported_name: 'Pi', item_id: 'home', title: 'Home Wi-Fi', space: 'Household',
+  id: '1', agent_id: 'agent-1', field_id: 'field-1', reported_name: 'Pi', document_id: 'home', title: 'Home Wi-Fi', space: 'Household',
   key: 'wifi_password', client_id: 'demo-app', issuer: 'https://login.example',
   connection_id: '12345678first', can_remember: true, nested: false,
   granted_at: null, requested_at: '2026-12-18T19:00:00Z', decision: 'always', expires_at: null, available: true,
@@ -76,7 +76,7 @@ describe('secret access management', () => {
 
   it('lists only granted fields and keeps same-named fields on different records separate', () => {
     const groups = accessGroups([
-      ...rows, { ...first, field_id: 'field-3', item_id: 'office' }, { ...first, agent_id: 'agent-3', client_id: 'another-app' },
+      ...rows, { ...first, field_id: 'field-3', document_id: 'office' }, { ...first, agent_id: 'agent-3', client_id: 'another-app' },
       { ...first, field_id: 'field-4', key: 'unapproved', decision: 'pending', expires_at: '2030-01-01T00:00:00Z' },
     ], 'fields');
     assert.equal(groups.length, 3);

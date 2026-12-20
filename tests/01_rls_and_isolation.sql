@@ -46,97 +46,97 @@ BEGIN
   -- Unknown space must be blocked by RLS
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.items (space, title) VALUES ('nonexistent_space', 'Nope');
+    INSERT INTO context.documents (space, title) VALUES ('nonexistent_space', 'Nope');
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: insert into unknown space succeeded'; END IF;
 
-  -- Alice creates items in t_alice (personal), t_family, and t_parents (zero-DDL circles!)
-  INSERT INTO context.items (space, tags, title, body)
+  -- Alice creates documents in t_alice (personal), t_family, and t_parents (zero-DDL circles!)
+  INSERT INTO context.documents (space, tags, title, body)
   VALUES ('t_alice', ARRAY['personal'], 'Alice Private', 'Secret diary entry')
   RETURNING id INTO v_alice_id;
 
-  INSERT INTO vault.secrets (item_id, data)
+  INSERT INTO vault.secrets (document_id, data)
   VALUES (v_alice_id, '{"pin":"1234"}'::jsonb);
 
-  INSERT INTO vault.files (item_id, filename, mime_type, data)
+  INSERT INTO vault.files (document_id, filename, mime_type, data)
   VALUES (v_alice_id, 'alice.txt', 'text/plain', convert_to('private bytes', 'UTF8'));
 
-  INSERT INTO context.items (space, tags, title, body)
+  INSERT INTO context.documents (space, tags, title, body)
   VALUES ('t_family', ARRAY['shared'], 'Family WiFi', 'Guest network details')
   RETURNING id INTO v_fam_id;
 
-  INSERT INTO vault.secrets (item_id, data)
+  INSERT INTO vault.secrets (document_id, data)
   VALUES (v_fam_id, '{"wifi_pass":"family-secret"}'::jsonb);
 
-  INSERT INTO context.items (space, tags, title, body)
+  INSERT INTO context.documents (space, tags, title, body)
   VALUES ('t_parents', ARRAY['tax'], 'Parents 2025 Taxes', 'Joint filing details')
   RETURNING id INTO v_parents_id;
 
-  -- 2. Bob (vault-enabled) sees t_family + t_parents + family vault, NOT t_alice (items, vault, audit, search)
+  -- 2. Bob (vault-enabled) sees t_family + t_parents + family vault, NOT t_alice (documents, vault, audit, search)
   RESET ROLE;
   SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
 
-  SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_alice_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice item'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_alice_id;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice document'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE item_id = v_alice_id;
+  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE document_id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice vault secret'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE item_id = v_alice_id;
+  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice vault.secret_versions row'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.files WHERE item_id = v_alice_id;
+  SELECT count(*) INTO v_cnt FROM vault.files WHERE document_id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice vault file'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE item_id = v_alice_id;
+  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice vault.active_files row'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE item_id = v_alice_id;
+  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE document_id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice audit_log'; END IF;
 
   SELECT count(*) INTO v_cnt FROM context.search('diary', p_space => 't_alice');
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob search leaked alice item'; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob search leaked alice document'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM context.items WHERE id IN (v_fam_id, v_parents_id);
-  IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: bob should see both t_family and t_parents items'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.documents WHERE id IN (v_fam_id, v_parents_id);
+  IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: bob should see both t_family and t_parents documents'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE item_id = v_fam_id;
+  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE document_id = v_fam_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob should see shared family vault secret'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE item_id = v_fam_id;
+  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_fam_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob should see shared family vault.secret_versions row'; END IF;
 
   -- Bob cannot insert into alice's personal namespace
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.items (space, title) VALUES ('t_alice', 'Unauthorized');
+    INSERT INTO context.documents (space, title) VALUES ('t_alice', 'Unauthorized');
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: bob inserted into t_alice'; END IF;
 
-  UPDATE context.items SET body = 'Updated guest network' WHERE id = v_fam_id;
+  UPDATE context.documents SET body = 'Updated guest network' WHERE id = v_fam_id;
   IF NOT EXISTS (
     SELECT FROM context.recent_changes
-    WHERE item_id = v_fam_id AND table_name = 'context.items' AND action = 'UPDATE' AND changed_by = 't_bob'
+    WHERE document_id = v_fam_id AND table_name = 'context.documents' AND action = 'UPDATE' AND changed_by = 't_bob'
   ) THEN
     RAISE EXCEPTION 'FAIL: shared edit was not attributed to bob';
   END IF;
   IF EXISTS (
-    SELECT FROM context.audit_log WHERE item_id = v_fam_id
+    SELECT FROM context.audit_log WHERE document_id = v_fam_id
       AND (old_data::text LIKE '%family-secret%' OR new_data::text LIKE '%family-secret%')
   ) THEN
     RAISE EXCEPTION 'FAIL: shared audit history exposed the vault secret';
   END IF;
 
-  INSERT INTO context.items (space, title) VALUES ('t_bob', 'Bob Private') RETURNING id INTO v_bob_id;
+  INSERT INTO context.documents (space, title) VALUES ('t_bob', 'Bob Private') RETURNING id INTO v_bob_id;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
-  IF EXISTS (SELECT FROM context.items WHERE id = v_bob_id)
-     OR EXISTS (SELECT FROM context.audit_log WHERE item_id = v_bob_id) THEN
-    RAISE EXCEPTION 'FAIL: alice saw bob personal item or its audit history';
+  IF EXISTS (SELECT FROM context.documents WHERE id = v_bob_id)
+     OR EXISTS (SELECT FROM context.audit_log WHERE document_id = v_bob_id) THEN
+    RAISE EXCEPTION 'FAIL: alice saw bob personal document or its audit history';
   END IF;
 
   -- 3. Kid without vault role/scopes (myctx_user + context:read,context:write) sees t_family + personal t_kid_novault ONLY
@@ -152,13 +152,13 @@ BEGIN
     RAISE EXCEPTION 'FAIL: unexpected whoami for t_kid_novault: uid=% name=% spaces=% scopes=%', v_who_uid, v_who_name, v_spaces, v_scopes;
   END IF;
 
-  SELECT count(*) INTO v_cnt FROM context.items WHERE id = v_fam_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: kid should see t_family item'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_fam_id;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: kid should see t_family document'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM context.items WHERE id IN (v_alice_id, v_parents_id);
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: kid saw t_alice or t_parents item'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.documents WHERE id IN (v_alice_id, v_parents_id);
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: kid saw t_alice or t_parents document'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE item_id = v_fam_id AND table_name LIKE 'vault.%';
+  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE document_id = v_fam_id AND table_name LIKE 'vault.%';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: non-vault user saw vault audit_log entries'; END IF;
 
   v_blocked := FALSE;

@@ -48,7 +48,7 @@ import {
   isContentOriginFilter,
   isContentSort,
   isEmailImportStatus,
-  isEmailItem,
+  isEmailDocument,
   isFeedStatusFilter,
   isFileStorageKind,
   matchLabel,
@@ -58,8 +58,8 @@ import {
   isPresetId,
   isProviderRegistrationMode,
   isReaderSubTab,
-  isRelatedItemDirection,
-  isRelatedItemKind,
+  isRelatedDocumentDirection,
+  isRelatedDocumentKind,
   isSafeExternalNavUrl,
   isSettingsTab,
   isSourceKind,
@@ -71,9 +71,9 @@ import {
   PresetId,
   ProviderRegistrationMode,
   ReaderSubTab,
-  RelatedItemDirection,
-  RelatedItemKind,
-  resolveItemSource,
+  RelatedDocumentDirection,
+  RelatedDocumentKind,
+  resolveDocumentSource,
   serializeRuleRows,
   SettingsTab,
   shortId,
@@ -145,8 +145,8 @@ describe('enum constants, runtime guards, and assertNever', () => {
       [ContentMatchType, isContentMatchType],
       [ReaderSubTab, isReaderSubTab],
       [HistoryViewMode, isHistoryViewMode],
-      [RelatedItemKind, isRelatedItemKind],
-      [RelatedItemDirection, isRelatedItemDirection],
+      [RelatedDocumentKind, isRelatedDocumentKind],
+      [RelatedDocumentDirection, isRelatedDocumentDirection],
       [EmailImportStatus, isEmailImportStatus],
       [ImportEmailOutcomeKind, isImportEmailOutcomeKind],
       [FileStorageKind, isFileStorageKind],
@@ -170,7 +170,7 @@ describe('enum constants, runtime guards, and assertNever', () => {
     assert.equal(isConsoleTab('people'), false);
     assert.equal(isConsoleTab('ai'), false);
     assert.equal(isAuditFilter('errors'), false);
-    assert.equal(isSettingsTab(ConsoleTab.Items), false);
+    assert.equal(isSettingsTab(ConsoleTab.Documents), false);
     assert.equal(isSettingsTab(ConsoleTab.Secrets), false);
   });
 
@@ -399,22 +399,22 @@ describe('source and formatting helpers', () => {
     assert.equal(isSafeExternalNavUrl('javascript:alert(1)'), false);
   });
 
-  it('resolves email items and matching sources by external_key prefix or body Source-ID', () => {
+  it('resolves email documents and matching sources by external_key prefix or body Source-ID', () => {
     const src = makeSource({ id: '0194f0a0-1111-7222-8333-444455556666' });
-    assert.equal(isEmailItem({ external_key: 'email:0194f0a01111:42', tags: [] }), true);
-    assert.equal(isEmailItem({ external_key: null, tags: ['email'] }), true);
-    assert.equal(isEmailItem({ external_key: 'passport-2026', tags: ['travel'] }), false);
+    assert.equal(isEmailDocument({ external_key: 'email:0194f0a01111:42', tags: [] }), true);
+    assert.equal(isEmailDocument({ external_key: null, tags: ['email'] }), true);
+    assert.equal(isEmailDocument({ external_key: 'passport-2026', tags: ['travel'] }), false);
 
     assert.equal(extractSourcePrefix('email:0194F0A01111:42'), '0194f0a01111');
     assert.equal(extractSourcePrefix('email:short:42'), null);
     assert.equal(extractSourcePrefix('paperless:123'), null);
 
     assert.equal(
-      resolveItemSource({ external_key: 'email:0194f0a01111:42' }, [src]),
+      resolveDocumentSource({ external_key: 'email:0194f0a01111:42' }, [src]),
       src,
     );
     assert.equal(
-      resolveItemSource(
+      resolveDocumentSource(
         {
           external_key: 'email:legacy:42',
           body: '- **Source-ID:** `0194f0a0-1111-7222-8333-444455556666`',
@@ -423,7 +423,7 @@ describe('source and formatting helpers', () => {
       ),
       src,
     );
-    assert.equal(resolveItemSource({ external_key: 'note:1' }, [src]), null);
+    assert.equal(resolveDocumentSource({ external_key: 'note:1' }, [src]), null);
 
     const err = new ApiError('Conflict', 409, 'version_conflict', '/login?fresh=1');
     assert.equal(err.status, 409);

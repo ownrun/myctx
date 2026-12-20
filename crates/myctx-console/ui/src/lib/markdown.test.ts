@@ -52,6 +52,19 @@ describe('sanitizeLink and sanitizeUrl', () => {
 });
 
 describe('parseInlines', () => {
+  it('keeps saved document, file and version links clickable after the rename', () => {
+    const id = '0194f0a0-1111-7222-8333-444455556666';
+    for (const view of ['', '&view=files', '&view=history&hmode=snapshot&v=3', '&view=history&v=4&cmp=2']) {
+      const nodes = parseInlines(`[Policy](/?item=${id}${view})`);
+      assert.deepEqual(nodes, [{
+        kind: 'link',
+        internal: true,
+        href: `/?document=${id}${view}`,
+        children: [{ kind: 'text', value: 'Policy' }],
+      }]);
+    }
+  });
+
   it('parses emphasis, bold, strike, inline code, escapes, links, and bare URLs', () => {
     const nodes = parseInlines(
       'See **bold**, *em*, ~~old~~, `a*b`, foo_bar_baz, \\*lit\\*, and https://example.com/a.',

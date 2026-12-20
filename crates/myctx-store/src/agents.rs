@@ -1,4 +1,4 @@
-//! Console access inventory. Read records under the person's own RLS and
+//! Console access inventory. Read documents under the person's own RLS and
 //! evaluate the same eligibility predicate used for the agent's requests.
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
@@ -12,7 +12,7 @@ pub struct Limits {
     revision: i64,
     selected: bool,
     files: bool,
-    items: Vec<Uuid>,
+    documents: Vec<Uuid>,
     circles: Vec<String>,
 }
 
@@ -31,7 +31,7 @@ pub async fn save(
                         .bind(limits.revision)
                         .bind(limits.selected)
                         .bind(limits.files)
-                        .bind(limits.items)
+                        .bind(limits.documents)
                         .bind(limits.circles)
                         .fetch_one(&mut **tx)
                         .await
@@ -61,8 +61,8 @@ pub async fn directory(pools: &DbPools, ctx: &TxContext) -> Result<Vec<Value>, A
                   'scopes',context.agent_scope_subset(s.scopes,g.selected_only,g.files_enabled))
                 FROM vault.agent_scopes s WHERE s.user_id=g.user_id AND s.agent_id=g.agent_id
                 AND s.expires_at>now() ORDER BY s.expires_at DESC),
-              'items',ARRAY(SELECT a.item_id FROM vault.agent_items a
-                JOIN context.items i ON i.id=a.item_id
+              'documents',ARRAY(SELECT a.document_id FROM vault.agent_documents a
+                JOIN context.documents i ON i.id=a.document_id
                 WHERE a.user_id=g.user_id AND a.agent_id=g.agent_id),
               'circles',ARRAY(SELECT a.circle FROM vault.agent_circles a
                 JOIN context.circles c ON c.name=a.circle AND c.archived_at IS NULL
@@ -82,7 +82,7 @@ pub struct Browse {
     edit: bool,
 }
 
-pub async fn records(
+pub async fn documents(
     pools: &DbPools,
     ctx: &TxContext,
     id: String,
@@ -93,13 +93,13 @@ pub async fn records(
             "SELECT jsonb_build_object(
               'revision',g.access_revision,
               'circles', ARRAY(SELECT circle FROM context.my_circles()),
-              'records', ARRAY(
+              'documents', ARRAY(
                 SELECT jsonb_build_object('id',i.id,'title',i.title,'space',i.space,
-                  'archived',i.archived_at IS NOT NULL,'role',context.my_item_access_name(i.id),
-                  'has_secret',context.item_has_secret(i.id),
-                  'files',ARRAY(SELECT f.filename FROM vault.files f WHERE f.item_id=i.id AND f.archived_at IS NULL AND NOT f.is_secret ORDER BY f.filename),
-                  'circles',ARRAY(SELECT ic.circle FROM context.item_circles ic WHERE ic.item_id=i.id))
-                FROM context.items i WHERE ($2 OR vault.agent_includes(g.agent_id,i.id))
+                  'archived',i.archived_at IS NOT NULL,'role',context.my_document_access_name(i.id),
+                  'has_secret',context.document_has_secret(i.id),
+                  'files',ARRAY(SELECT f.filename FROM vault.files f WHERE f.document_id=i.id AND f.archived_at IS NULL AND NOT f.is_secret ORDER BY f.filename),
+                  'circles',ARRAY(SELECT ic.circle FROM context.document_circles ic WHERE ic.document_id=i.id))
+                FROM context.documents i WHERE ($2 OR vault.agent_includes(g.agent_id,i.id))
                   AND ($3='' OR strpos(lower(i.title),lower($3))>0 OR strpos(lower(i.space),lower($3))>0)
                 ORDER BY i.title,i.id OFFSET $4 LIMIT 51))
              FROM vault.agents g WHERE g.agent_id=$1 AND g.last_seen IS NOT NULL"

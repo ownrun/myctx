@@ -12,13 +12,13 @@
     type ConfirmModalState,
     type ContentAccessCircle,
     type ContentAccessMember,
-    type ContentItemDetail,
-    type ItemAclMutationResponse,
+    type ContentDocumentDetail,
+    type DocumentAclMutationResponse,
     type MoveSpaceResponse,
   } from '../types';
 
   interface Props {
-    item: ContentItemDetail;
+    document: ContentDocumentDetail;
     currentUser: string;
     knownUsers: string[];
     circles: CircleView[];
@@ -28,12 +28,12 @@
     ) => Promise<T>;
     onRequestConfirm: (modal: ConfirmModalState) => void;
     onFlash: (kind: 'ok' | 'err', text: string) => void;
-    onAclUpdated: (resp: ItemAclMutationResponse) => Promise<void>;
+    onAclUpdated: (resp: DocumentAclMutationResponse) => Promise<void>;
     onSpaceMoved: (resp: MoveSpaceResponse) => Promise<void>;
   }
 
   let {
-    item,
+    document,
     currentUser,
     knownUsers,
     circles,
@@ -46,7 +46,7 @@
 
   let moveTarget = $state('');
   let movingSpace = $state(false);
-  let lastSpaceItemKey = '';
+  let lastSpaceDocumentKey = '';
 
   let addMemberName = $state('');
   let addMemberRole = $state<AclRole>('read');
@@ -55,17 +55,17 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
 
-  const members = $derived(item.members ?? []);
-  const linkedCircles = $derived(item.circles ?? []);
-  const isOwner = $derived(item.my_access === 'owner');
-  const isArchived = $derived(item.archived_at !== null);
+  const members = $derived(document.members ?? []);
+  const linkedCircles = $derived(document.circles ?? []);
+  const isOwner = $derived(document.my_access === 'owner');
+  const isArchived = $derived(document.archived_at !== null);
   const ownerCount = $derived(members.filter((m) => m.role === 'owner').length);
 
   $effect(() => {
-    const key = `${item.id}:${item.space}`;
-    if (key !== lastSpaceItemKey) {
-      lastSpaceItemKey = key;
-      moveTarget = item.space;
+    const key = `${document.id}:${document.space}`;
+    if (key !== lastSpaceDocumentKey) {
+      lastSpaceDocumentKey = key;
+      moveTarget = document.space;
       error = null;
     }
   });
@@ -92,7 +92,7 @@
     }
     for (const c of circles) {
       if (c.archived_at !== null) continue;
-      if (c.my_role !== 'owner' && c.my_role !== 'write' && c.name !== item.space) continue;
+      if (c.my_role !== 'owner' && c.my_role !== 'write' && c.name !== document.space) continue;
       if (seen.has(c.name)) continue;
       seen.add(c.name);
       opts.push({
@@ -103,12 +103,12 @@
         checked: moveTarget === c.name,
       });
     }
-    if (item.space && !seen.has(item.space)) {
+    if (document.space && !seen.has(document.space)) {
       opts.push({
-        value: item.space,
-        label: item.space,
+        value: document.space,
+        label: document.space,
         icon: 'users',
-        checked: moveTarget === item.space,
+        checked: moveTarget === document.space,
       });
     }
     return opts;
@@ -250,7 +250,7 @@
     error = null;
     try {
       const resp = await request<MoveSpaceResponse>(
-        `/api/content/items/${encodeURIComponent(item.id)}/space`,
+        `/api/content/documents/${encodeURIComponent(document.id)}/space`,
         {
           method: 'PUT',
           body: {
@@ -273,11 +273,11 @@
   }
 
   function handleMoveSpaceClick() {
-    if (!isOwner || isArchived || movingSpace || !moveTarget || moveTarget === item.space) {
+    if (!isOwner || isArchived || movingSpace || !moveTarget || moveTarget === document.space) {
       return;
     }
     const target = moveTarget;
-    if (item.has_secret && target !== currentUser) {
+    if (document.has_secret && target !== currentUser) {
       requestMoveSpaceWithSecretConfirm(target);
     } else {
       void executeMoveSpace(target, false);
@@ -292,8 +292,8 @@
     busy = true;
     error = null;
     try {
-      const resp = await request<ItemAclMutationResponse>(
-        `/api/content/items/${encodeURIComponent(item.id)}/members`,
+      const resp = await request<DocumentAclMutationResponse>(
+        `/api/content/documents/${encodeURIComponent(document.id)}/members`,
         {
           method: 'POST',
           body: {
@@ -318,7 +318,7 @@
           onConfirm: () => executeAddMember(member, role, true),
         });
       } else {
-        error = errorMessage(err, 'Failed to share item.');
+        error = errorMessage(err, 'Failed to share document.');
       }
     } finally {
       busy = false;
@@ -333,14 +333,14 @@
       error = 'Select or enter a username to share with.';
       return;
     }
-    if (item.has_secret || addMemberRole === 'owner') {
+    if (document.has_secret || addMemberRole === 'owner') {
       const notes: string[] = [];
       if (addMemberRole === 'owner') {
         notes.push(
           'Joint owners have full control and cannot be removed or demoted by another owner.',
         );
       }
-      if (item.has_secret) {
+      if (document.has_secret) {
         notes.push(
           'This person will be able to open secret fields and files on this document.',
         );
@@ -349,9 +349,9 @@
         kind: 'custom',
         title: `Share with ${member} as ${addMemberRole}?`,
         body: notes.join(' '),
-        confirmLabel: item.has_secret ? 'Share Including Secret' : `Add as ${addMemberRole}`,
+        confirmLabel: document.has_secret ? 'Share Including Secret' : `Add as ${addMemberRole}`,
         danger: true,
-        onConfirm: () => executeAddMember(member, addMemberRole, item.has_secret),
+        onConfirm: () => executeAddMember(member, addMemberRole, document.has_secret),
       });
     } else {
       void executeAddMember(member, addMemberRole, false);
@@ -362,8 +362,8 @@
     busy = true;
     error = null;
     try {
-      const resp = await request<ItemAclMutationResponse>(
-        `/api/content/items/${encodeURIComponent(item.id)}/members/${encodeURIComponent(member)}`,
+      const resp = await request<DocumentAclMutationResponse>(
+        `/api/content/documents/${encodeURIComponent(document.id)}/members/${encodeURIComponent(member)}`,
         {
           method: 'PUT',
           body: { role },
@@ -407,8 +407,8 @@
     busy = true;
     error = null;
     try {
-      const resp = await request<ItemAclMutationResponse>(
-        `/api/content/items/${encodeURIComponent(item.id)}/members/${encodeURIComponent(member)}`,
+      const resp = await request<DocumentAclMutationResponse>(
+        `/api/content/documents/${encodeURIComponent(document.id)}/members/${encodeURIComponent(member)}`,
         { method: 'DELETE' },
       );
       await onAclUpdated(resp);
@@ -442,8 +442,8 @@
     busy = true;
     error = null;
     try {
-      const resp = await request<ItemAclMutationResponse>(
-        `/api/content/items/${encodeURIComponent(item.id)}/circles`,
+      const resp = await request<DocumentAclMutationResponse>(
+        `/api/content/documents/${encodeURIComponent(document.id)}/circles`,
         {
           method: 'POST',
           body: {
@@ -483,7 +483,7 @@
       error = 'Select a circle to link.';
       return;
     }
-    if (item.has_secret) {
+    if (document.has_secret) {
       onRequestConfirm({
         kind: 'custom',
         title: `Link document with vault secret to "${circle}"?`,
@@ -501,8 +501,8 @@
     busy = true;
     error = null;
     try {
-      const resp = await request<ItemAclMutationResponse>(
-        `/api/content/items/${encodeURIComponent(item.id)}/circles/${encodeURIComponent(circle)}`,
+      const resp = await request<DocumentAclMutationResponse>(
+        `/api/content/documents/${encodeURIComponent(document.id)}/circles/${encodeURIComponent(circle)}`,
         {
           method: 'PUT',
           body: { access },
@@ -521,8 +521,8 @@
     busy = true;
     error = null;
     try {
-      const resp = await request<ItemAclMutationResponse>(
-        `/api/content/items/${encodeURIComponent(item.id)}/circles/${encodeURIComponent(circle.circle)}`,
+      const resp = await request<DocumentAclMutationResponse>(
+        `/api/content/documents/${encodeURIComponent(document.id)}/circles/${encodeURIComponent(circle.circle)}`,
         { method: 'DELETE' },
       );
       await onAclUpdated(resp);
@@ -573,9 +573,9 @@
         <div class="row-main">
           <div class="row-title-line">
             <span class="row-cue" aria-hidden="true">
-              <Icon name={item.space === currentUser ? 'user' : 'users'} size="sm" />
+              <Icon name={document.space === currentUser ? 'user' : 'users'} size="sm" />
             </span>
-            <span class="row-title"><code>{item.space}</code></span>
+            <span class="row-title"><code>{document.space}</code></span>
           </div>
           <div class="access-space-desc">
             Controls where this document lives. Moving to a shared circle redacts pre-share drafts.
@@ -585,7 +585,7 @@
         {#if isOwner && !isArchived}
           <div class="access-space-controls">
             <DropdownMenu
-              label={moveTarget || item.space}
+              label={moveTarget || document.space}
               ariaLabel="Move document to space"
               sheetTitle="Move to space"
               variant="select"
@@ -598,7 +598,7 @@
             <button
               type="button"
               class="btn btn-sm"
-              disabled={movingSpace || busy || !moveTarget || moveTarget === item.space}
+              disabled={movingSpace || busy || !moveTarget || moveTarget === document.space}
               onclick={handleMoveSpaceClick}
             >
               {movingSpace ? 'Moving...' : 'Move'}
@@ -684,7 +684,7 @@
       </div>
     {/if}
 
-    {#if item.has_secret}
+    {#if document.has_secret}
       <div class="flush-inline-note">
         <span class="access-exposure-icon" aria-hidden="true">
           <Icon name="lock" size="sm" />
@@ -764,7 +764,7 @@
             <div class="row-main">
               <div class="row-title-line">
                 <span class="row-title">{c.circle}</span>
-                {#if c.circle === item.space}
+                {#if c.circle === document.space}
                   <span class="micro-label">Home circle</span>
                 {/if}
               </div>

@@ -46,7 +46,7 @@ pub struct GetFileInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateUploadLinkInput {
-    pub item_id: String,
+    pub document_id: String,
     pub description: Option<String>,
     /// File UUID to archive on upload.
     pub replace_file_id: Option<String>,
@@ -56,7 +56,7 @@ pub struct CreateUploadLinkInput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UploadFileInput {
-    pub item_id: String,
+    pub document_id: String,
     pub filename: String,
     /// UTF-8 text (exclusive with `content_base64`).
     pub content_text: Option<String>,
@@ -71,7 +71,7 @@ pub struct UploadFileInput {
 impl fmt::Debug for UploadFileInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UploadFileInput")
-            .field("item_id", &self.item_id)
+            .field("document_id", &self.document_id)
             .field("filename", &self.filename)
             .field(
                 "content_text_bytes",
@@ -95,8 +95,8 @@ pub struct GetFileOutput {
     pub file: FileLinkInfo,
     pub space: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub item_title: Option<String>,
-    pub item_archived: bool,
+    pub document_title: Option<String>,
+    pub document_archived: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -119,9 +119,9 @@ pub struct CreateUploadLinkOutput {
     pub raw_upload_url: String,
     pub expires_at: DateTime<Utc>,
     pub ttl_secs: u64,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub item_title: Option<String>,
+    pub document_title: Option<String>,
     pub space: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replacing_file: Option<ReplacingFileInfo>,

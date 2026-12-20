@@ -20,9 +20,9 @@ use super::types::{
     SourceImportStats, SourceImportedEmailSummary, SyncAuditContext,
 };
 use crate::email::{
-    AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, PreparedEmailItem,
+    AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, PreparedEmailDocument,
     parse_rfc5322_with_selection, parse_thread_message_keys_from_header,
-    prepare_email_item_for_import, prepare_email_thread_item_for_import,
+    prepare_email_document_for_import, prepare_email_thread_document_for_import,
 };
 use crate::imap::{ImapMessageFetchRef, normalize_imap_folder};
 use crate::store::{SourceAuditAction, SourceAuditActor};
@@ -31,13 +31,13 @@ pub const MAX_INLINE_BYTEA_BYTES: u64 = 26_214_400;
 const MAX_ATTACHMENT_INDICES: usize = 64;
 
 impl SourceSyncEngine {
-    /// Selectively import a single IMAP email into `context.items` (+ optional safe PDF/image
-    /// attachments into `vault.files` + optional `context.item_links` link) idempotently under
+    /// Selectively import a single IMAP email into `context.documents` (+ optional safe PDF/image
+    /// attachments into `vault.files` + optional `context.document_links` link) idempotently under
     /// `SET LOCAL ROLE <auth.db_role>`.
     ///
-    /// - Never overwrites an already-imported active item (`outcome = Existing`, still applies
+    /// - Never overwrites an already-imported active document (`outcome = Existing`, still applies
     ///   `link_to_id` idempotently when requested).
-    /// - Never resurrects a soft-archived item (`outcome = ArchivedSkip`).
+    /// - Never resurrects a soft-archived document (`outcome = ArchivedSkip`).
     /// - Verifies target space write access, optional link target, and vault privileges BEFORE
     ///   writing any bytes to `BlobStore::put` (zero orphan blobs).
     pub async fn import_source_email(
@@ -112,7 +112,7 @@ impl SourceSyncEngine {
         .await
         .map_err(|e| AppError::Internal(anyhow!("email parser task failed: {e}")))??;
 
-        let prepared = prepare_email_item_for_import(
+        let prepared = prepare_email_document_for_import(
             source.id,
             &source.name,
             &creds.username,
@@ -138,7 +138,7 @@ impl SourceSyncEngine {
         match preflight {
             ImportPreflight::Archived { id, space, title } => Ok(ImportEmailOutcome {
                 outcome: ImportEmailStatus::ArchivedSkip,
-                item_id: id,
+                document_id: id,
                 space,
                 title,
                 external_key: prepared.external_key,
@@ -147,7 +147,7 @@ impl SourceSyncEngine {
             }),
             ImportPreflight::Existing { id, space, title } => {
                 let link_added = self
-                    .upsert_item_link_if_requested(auth, id, common.link_spec, common.reason)
+                    .upsert_document_link_if_requested(auth, id, common.link_spec, common.reason)
                     .await?;
                 self.clear_dismissed_triage_keys(
                     auth.user_id,
@@ -158,7 +158,7 @@ impl SourceSyncEngine {
                 .await;
                 Ok(ImportEmailOutcome {
                     outcome: ImportEmailStatus::Existing,
-                    item_id: id,
+                    document_id: id,
                     space,
                     title,
                     external_key: prepared.external_key,
@@ -192,7 +192,7 @@ impl SourceSyncEngine {
                         SourceAuditAction::EmailImported,
                         audit,
                         serde_json::json!({
-                            "item_id": outcome.item_id,
+                            "document_id": outcome.document_id,
                             "space": outcome.space,
                             "folder": fetched.folder,
                             "uid": fetched.uid,
@@ -208,9 +208,9 @@ impl SourceSyncEngine {
         }
     }
 
-    /// Import an entire email conversation (`1..=25` unique messages) into ONE Markdown item in
-    /// `context.items` (+ deduplicated safe PDF/image attachments `<= 20` into `vault.files` +
-    /// optional `context.item_links` link) idempotently under `SET LOCAL ROLE <auth.db_role>`.
+    /// Import an entire email conversation (`1..=25` unique messages) into ONE Markdown document in
+    /// `context.documents` (+ deduplicated safe PDF/image attachments `<= 20` into `vault.files` +
+    /// optional `context.document_links` link) idempotently under `SET LOCAL ROLE <auth.db_role>`.
     pub async fn import_source_email_thread(
         &self,
         auth: &AuthUser,
@@ -282,7 +282,7 @@ impl SourceSyncEngine {
             cmp_opt_dates_oldest_first(a.date, b.date).then_with(|| uid_a.cmp(uid_b))
         });
 
-        let mut prepared = prepare_email_thread_item_for_import(
+        let mut prepared = prepare_email_thread_document_for_import(
             source.id,
             &source.name,
             &creds.username,
@@ -295,10 +295,10 @@ impl SourceSyncEngine {
         let preflight = preflight_import(
             self,
             auth,
-            &prepared.item.external_key,
+            &prepared.document.external_key,
             &common.target_space,
             common.link_spec.as_ref().map(|l| l.to_id),
-            !prepared.item.attachments.is_empty(),
+            !prepared.document.attachments.is_empty(),
             "email thread",
             Some(prepared.member_external_keys.clone()),
         )
@@ -310,17 +310,17 @@ impl SourceSyncEngine {
         match preflight {
             ImportPreflight::Archived { id, space, title } => Ok(ImportEmailThreadOutcome {
                 outcome: ImportEmailStatus::ArchivedSkip,
-                item_id: id,
+                document_id: id,
                 space,
                 title,
-                external_key: prepared.item.external_key,
+                external_key: prepared.document.external_key,
                 attachments_saved: 0,
                 link_added: false,
                 messages_imported: 0,
             }),
             ImportPreflight::Existing { id, space, title } => {
                 let link_added = self
-                    .upsert_item_link_if_requested(auth, id, common.link_spec, common.reason)
+                    .upsert_document_link_if_requested(auth, id, common.link_spec, common.reason)
                     .await?;
                 self.clear_dismissed_triage_keys(
                     auth.user_id,
@@ -331,10 +331,10 @@ impl SourceSyncEngine {
                 .await;
                 Ok(ImportEmailThreadOutcome {
                     outcome: ImportEmailStatus::Existing,
-                    item_id: id,
+                    document_id: id,
                     space,
                     title,
-                    external_key: prepared.item.external_key,
+                    external_key: prepared.document.external_key,
                     attachments_saved: 0,
                     link_added,
                     messages_imported: 0,
@@ -347,18 +347,18 @@ impl SourceSyncEngine {
                 let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
                     self,
                     &import_context(self, auth),
-                    &mut prepared.item,
+                    &mut prepared.document,
                     UploadTarget::Edit(id),
                     can_access_vault && effective_save_attachments,
                 )
                 .await?;
                 let payload = ExistingThreadUpdate {
-                    item_id: id,
-                    title: prepared.item.title,
-                    body: prepared.item.body,
-                    tags: prepared.item.tags,
-                    starts_on: prepared.item.starts_on,
-                    external_key: prepared.item.external_key,
+                    document_id: id,
+                    title: prepared.document.title,
+                    body: prepared.document.body,
+                    tags: prepared.document.tags,
+                    starts_on: prepared.document.starts_on,
+                    external_key: prepared.document.external_key,
                     attachments: staged,
                     link: common.link_spec,
                     messages_imported: message_count,
@@ -392,7 +392,7 @@ impl SourceSyncEngine {
                     serde_json::json!({
                         "kind": "email_thread",
                         "updated": true,
-                        "item_id": outcome.item_id,
+                        "document_id": outcome.document_id,
                         "space": outcome.space,
                         "messages_imported": outcome.messages_imported,
                         "attachments_saved": outcome.attachments_saved,
@@ -408,7 +408,7 @@ impl SourceSyncEngine {
                         auth,
                         source.id,
                         common,
-                        prepared.item,
+                        prepared.document,
                         can_access_vault && effective_save_attachments,
                         &member_keys,
                         "failed auto-clearing dismissed triage row after email thread import",
@@ -422,7 +422,7 @@ impl SourceSyncEngine {
                 };
                 let outcome = ImportEmailThreadOutcome {
                     outcome: base_outcome.outcome,
-                    item_id: base_outcome.item_id,
+                    document_id: base_outcome.document_id,
                     space: base_outcome.space,
                     title: base_outcome.title,
                     external_key: base_outcome.external_key,
@@ -440,7 +440,7 @@ impl SourceSyncEngine {
                         audit,
                         serde_json::json!({
                             "kind": "email_thread",
-                            "item_id": outcome.item_id,
+                            "document_id": outcome.document_id,
                             "space": outcome.space,
                             "messages_imported": outcome.messages_imported,
                             "attachments_saved": outcome.attachments_saved,
@@ -461,7 +461,7 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         source_id: Uuid,
         common: CommonImportParams,
-        mut item: PreparedEmailItem,
+        mut document: PreparedEmailDocument,
         should_stage: bool,
         clear_keys: &[String],
         clear_warn_ctx: &'static str,
@@ -469,18 +469,18 @@ impl SourceSyncEngine {
         let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
             self,
             &import_context(self, auth),
-            &mut item,
+            &mut document,
             UploadTarget::NewDocument,
             should_stage,
         )
         .await?;
         let payload = OnDemandEmailInsert {
             target_space: common.target_space,
-            title: item.title,
-            body: item.body,
-            tags: item.tags,
-            starts_on: item.starts_on,
-            external_key: item.external_key,
+            title: document.title,
+            body: document.body,
+            tags: document.tags,
+            starts_on: document.starts_on,
+            external_key: document.external_key,
             attachments: staged,
             link: common.link_spec,
         };
@@ -529,7 +529,7 @@ pub async fn preflight_import(
     target_space: &str,
     link_to_id: Option<Uuid>,
     check_vault: bool,
-    item_label: &'static str,
+    document_label: &'static str,
     thread_member_keys: Option<Vec<String>>,
 ) -> Result<ImportPreflight, AppError> {
     let preflight_ctx = import_context(engine, auth);
@@ -540,7 +540,7 @@ pub async fn preflight_import(
         .with_user_tx(&preflight_ctx, move |tx| {
             Box::pin(async move {
                 if let Some(existing) =
-                    query_existing_item_in_tx(tx, &pf_key, thread_member_keys.is_some()).await?
+                    query_existing_document_in_tx(tx, &pf_key, thread_member_keys.is_some()).await?
                 {
                     if existing.archived {
                         return Ok(ImportPreflight::Archived {
@@ -550,12 +550,12 @@ pub async fn preflight_import(
                         });
                     }
                     if let Some(to_id) = link_to_id {
-                        verify_existing_item_link_in_tx(
+                        verify_existing_document_link_in_tx(
                             tx,
                             existing.id,
                             existing.my_access,
                             to_id,
-                            item_label,
+                            document_label,
                         )
                         .await?;
                     }
@@ -576,7 +576,7 @@ pub async fn preflight_import(
                             }
                             // A sender can steer a new conversation onto an old thread key, so
                             // only merge when every reader of the record can read the destination.
-                            if item_has_readers_outside_space_in_tx(tx, existing.id, &pf_space)
+                            if document_has_readers_outside_space_in_tx(tx, existing.id, &pf_space)
                                 .await?
                             {
                                 return Err(AppError::Conflict(format!(
@@ -601,7 +601,7 @@ pub async fn preflight_import(
                         title: existing.title,
                     });
                 }
-                let can_access_vault = verify_new_item_preflight_in_tx(
+                let can_access_vault = verify_new_document_preflight_in_tx(
                     tx,
                     &pf_space,
                     &pf_role,
@@ -618,17 +618,17 @@ pub async fn preflight_import(
 pub async fn stage_attachments_for_import(
     engine: &SourceSyncEngine,
     ctx: &TxContext,
-    item: &mut PreparedEmailItem,
+    document: &mut PreparedEmailDocument,
     target: UploadTarget,
     should_stage: bool,
 ) -> Result<(Vec<StagedAttachment>, bool, Option<StoreLockGuard>), AppError> {
-    let attachments = std::mem::take(&mut item.attachments);
+    let attachments = std::mem::take(&mut document.attachments);
     if !should_stage || attachments.is_empty() {
         return Ok((Vec::new(), false, None));
     }
     let bytes = attachments.iter().map(|a| a.bytes.len() as u64).sum();
     let budget = engine.pools.upload_budget(ctx, target).await?;
-    budget.check_content(&item.title, &item.body)?;
+    budget.check_content(&document.title, &document.body)?;
     budget.check_size(bytes)?;
     let inline_threshold = engine
         .config
@@ -696,7 +696,7 @@ pub enum StagedAttachment {
     },
 }
 
-/// Query imported-item counts and up to 5 most recent active imported items per source
+/// Query imported-document counts and up to 5 most recent active imported documents per source
 /// across all caller-visible spaces (`email:<src32>:%` and `paperless:<src32>:%`), respecting full RLS.
 pub async fn query_source_import_stats(
     pools: &DbPools,
@@ -731,7 +731,7 @@ pub async fn query_source_import_stats(
             Box::pin(async move {
                 let count_rows = sqlx::query(
                     "SELECT split_part(external_key, ':', 2) AS src32, COUNT(*)::BIGINT AS cnt
-                     FROM context.active_items
+                     FROM context.active_documents
                      WHERE external_key LIKE ANY($1)
                      GROUP BY 1",
                 )
@@ -757,14 +757,14 @@ pub async fn query_source_import_stats(
                          i.updated_at,
                          (
                            SELECT COUNT(*)::BIGINT
-                           FROM context.item_links l
+                           FROM context.document_links l
                            WHERE l.from_id = i.id OR l.to_id = i.id
                          ) AS link_count,
                          ROW_NUMBER() OVER (
                            PARTITION BY split_part(i.external_key, ':', 2)
                            ORDER BY i.updated_at DESC
                          ) AS rn
-                       FROM context.active_items i
+                       FROM context.active_documents i
                        WHERE i.external_key LIKE ANY($1)
                      )
                      SELECT src32, id, title, space, updated_at, link_count
@@ -844,7 +844,7 @@ pub enum ImportPreflight {
     },
 }
 
-struct ExistingItemRow {
+struct ExistingDocumentRow {
     id: Uuid,
     space: String,
     title: String,
@@ -853,7 +853,7 @@ struct ExistingItemRow {
     thread_header: Option<String>,
 }
 
-pub struct OnDemandItemMeta<'a> {
+pub struct OnDemandDocumentMeta<'a> {
     pub target_space: &'a str,
     pub title: &'a str,
     pub body: &'a str,
@@ -861,11 +861,11 @@ pub struct OnDemandItemMeta<'a> {
     pub starts_on: Option<DateTime<Utc>>,
     pub external_key: &'a str,
     pub link: Option<&'a LinkSpec>,
-    pub existing_item_label: &'static str,
+    pub existing_document_label: &'static str,
     pub concurrent_conflict_msg: &'static str,
 }
 
-pub enum OnDemandItemUpsert {
+pub enum OnDemandDocumentUpsert {
     ArchivedSkip {
         id: Uuid,
         space: String,
@@ -937,21 +937,21 @@ pub fn parse_common_import_params(
 }
 
 // Not scoped by space on purpose: a record moved to a circle must still be found. Safe because
-// only the source owner can set a source-shaped key (context.trg_items_source_key_guard).
-async fn query_existing_item_in_tx(
+// only the source owner can set a source-shaped key (context.trg_documents_source_key_guard).
+async fn query_existing_document_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     external_key: &str,
     include_thread_header: bool,
-) -> Result<Option<ExistingItemRow>, AppError> {
+) -> Result<Option<ExistingDocumentRow>, AppError> {
     let row = sqlx::query(
         "SELECT
            id,
            space,
            title,
            (archived_at IS NOT NULL) AS archived,
-           context.my_item_access(id) AS my_access,
+           context.my_document_access(id) AS my_access,
            CASE WHEN $2 THEN left(body, 4096) ELSE NULL END AS thread_header
-         FROM context.items
+         FROM context.documents
          WHERE external_key = $1
          ORDER BY archived_at NULLS FIRST, updated_at DESC
          LIMIT 1",
@@ -962,7 +962,7 @@ async fn query_existing_item_in_tx(
     .await
     .map_err(AppError::from_sqlx)?;
 
-    Ok(row.map(|r| ExistingItemRow {
+    Ok(row.map(|r| ExistingDocumentRow {
         id: r.get("id"),
         space: r.get("space"),
         title: r.get("title"),
@@ -972,21 +972,21 @@ async fn query_existing_item_in_tx(
     }))
 }
 
-/// True when someone who cannot read `target_space` can read the item: a link to another
+/// True when someone who cannot read `target_space` can read the document: a link to another
 /// circle, or a direct grant to a user other than the caller who is not in `target_space`.
 /// (auto_co_own adds circle owners as direct members, hence the circle_members exclusion.)
-async fn item_has_readers_outside_space_in_tx(
+async fn document_has_readers_outside_space_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
     target_space: &str,
 ) -> Result<bool, AppError> {
     sqlx::query_scalar(
         "SELECT EXISTS (
-           SELECT 1 FROM context.item_circles ic
-           WHERE ic.item_id = $1 AND ic.circle <> $2
+           SELECT 1 FROM context.document_circles ic
+           WHERE ic.document_id = $1 AND ic.circle <> $2
          ) OR EXISTS (
-           SELECT 1 FROM context.item_members im
-           WHERE im.item_id = $1
+           SELECT 1 FROM context.document_members im
+           WHERE im.document_id = $1
              AND im.user_id <> context.acting_user_id()
              AND NOT EXISTS (
                SELECT 1 FROM context.circle_members cm
@@ -994,7 +994,7 @@ async fn item_has_readers_outside_space_in_tx(
              )
          )",
     )
-    .bind(item_id)
+    .bind(document_id)
     .bind(target_space)
     .fetch_one(&mut **tx)
     .await
@@ -1005,7 +1005,7 @@ async fn verify_link_target_exists_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     to_id: Uuid,
 ) -> Result<(), AppError> {
-    let target_ok = sqlx::query("SELECT 1 FROM context.items WHERE id = $1")
+    let target_ok = sqlx::query("SELECT 1 FROM context.documents WHERE id = $1")
         .bind(to_id)
         .fetch_optional(&mut **tx)
         .await
@@ -1013,37 +1013,37 @@ async fn verify_link_target_exists_in_tx(
     if target_ok.is_none() {
         return Err(AppError::tool(
             McpErrorCode::NotFound,
-            "Link target item not found or not accessible.",
+            "Link target document not found or not accessible.",
         ));
     }
     Ok(())
 }
 
-async fn verify_existing_item_link_in_tx(
+async fn verify_existing_document_link_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
     my_access: i16,
     to_id: Uuid,
-    item_label: &'static str,
+    document_label: &'static str,
 ) -> Result<(), AppError> {
-    if to_id == item_id {
+    if to_id == document_id {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
-            "Cannot link an item to itself.",
+            "Cannot link a document to itself.",
         ));
     }
     if my_access < 2 {
         return Err(AppError::tool(
             McpErrorCode::WriteAccessDenied,
             format!(
-                "You have read-only access to the existing imported {item_label} and cannot add links from it."
+                "You have read-only access to the existing imported {document_label} and cannot add links from it."
             ),
         ));
     }
     verify_link_target_exists_in_tx(tx, to_id).await
 }
 
-async fn verify_new_item_preflight_in_tx(
+async fn verify_new_document_preflight_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     target_space: &str,
     caller_role: &str,
@@ -1076,10 +1076,10 @@ async fn verify_new_item_preflight_in_tx(
 
 pub async fn apply_link_to_existing_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
     my_access: i16,
     link: Option<&LinkSpec>,
-    item_label: &'static str,
+    document_label: &'static str,
 ) -> Result<bool, AppError> {
     let Some(link) = link else {
         return Ok(false);
@@ -1088,21 +1088,21 @@ pub async fn apply_link_to_existing_in_tx(
         return Err(AppError::tool(
             McpErrorCode::WriteAccessDenied,
             format!(
-                "You have read-only access to the existing imported {item_label} and cannot add links from it."
+                "You have read-only access to the existing imported {document_label} and cannot add links from it."
             ),
         ));
     }
-    upsert_item_link_in_tx(tx, item_id, link).await
+    upsert_document_link_in_tx(tx, document_id, link).await
 }
 
-pub async fn upsert_on_demand_item_in_tx(
+pub async fn upsert_on_demand_document_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: &OnDemandItemMeta<'_>,
-) -> Result<OnDemandItemUpsert, AppError> {
+    meta: &OnDemandDocumentMeta<'_>,
+) -> Result<OnDemandDocumentUpsert, AppError> {
     // Re-check across all visible spaces inside the write tx to handle concurrent imports cleanly.
-    if let Some(existing) = query_existing_item_in_tx(tx, meta.external_key, false).await? {
+    if let Some(existing) = query_existing_document_in_tx(tx, meta.external_key, false).await? {
         if existing.archived {
-            return Ok(OnDemandItemUpsert::ArchivedSkip {
+            return Ok(OnDemandDocumentUpsert::ArchivedSkip {
                 id: existing.id,
                 space: existing.space,
                 title: existing.title,
@@ -1113,10 +1113,10 @@ pub async fn upsert_on_demand_item_in_tx(
             existing.id,
             existing.my_access,
             meta.link,
-            meta.existing_item_label,
+            meta.existing_document_label,
         )
         .await?;
-        return Ok(OnDemandItemUpsert::Existing {
+        return Ok(OnDemandDocumentUpsert::Existing {
             id: existing.id,
             space: existing.space,
             title: existing.title,
@@ -1125,7 +1125,7 @@ pub async fn upsert_on_demand_item_in_tx(
     }
 
     let inserted_row = sqlx::query(
-        "INSERT INTO context.items (space, title, body, tags, starts_on, external_key)
+        "INSERT INTO context.documents (space, title, body, tags, starts_on, external_key)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (space, external_key)
            WHERE external_key IS NOT NULL AND archived_at IS NULL
@@ -1146,8 +1146,8 @@ pub async fn upsert_on_demand_item_in_tx(
         // Concurrent import or background sync won the unique active (space, external_key) race.
         // Re-select the winning visible active row and return idempotent `existing`.
         let winner = sqlx::query(
-            "SELECT id, space, title, context.my_item_access(id) AS my_access
-             FROM context.items
+            "SELECT id, space, title, context.my_document_access(id) AS my_access
+             FROM context.documents
              WHERE external_key = $1 AND archived_at IS NULL
              ORDER BY updated_at DESC
              LIMIT 1",
@@ -1164,10 +1164,15 @@ pub async fn upsert_on_demand_item_in_tx(
         let space: String = row.get("space");
         let title: String = row.get("title");
         let my_access: i16 = row.get("my_access");
-        let link_added =
-            apply_link_to_existing_in_tx(tx, id, my_access, meta.link, meta.existing_item_label)
-                .await?;
-        return Ok(OnDemandItemUpsert::Existing {
+        let link_added = apply_link_to_existing_in_tx(
+            tx,
+            id,
+            my_access,
+            meta.link,
+            meta.existing_document_label,
+        )
+        .await?;
+        return Ok(OnDemandDocumentUpsert::Existing {
             id,
             space,
             title,
@@ -1175,7 +1180,7 @@ pub async fn upsert_on_demand_item_in_tx(
         });
     };
 
-    Ok(OnDemandItemUpsert::Created {
+    Ok(OnDemandDocumentUpsert::Created {
         id: inserted_row.get("id"),
         space: inserted_row.get("space"),
         title: inserted_row.get("title"),
@@ -1193,7 +1198,7 @@ struct OnDemandEmailInsert {
     link: Option<LinkSpec>,
 }
 
-pub async fn upsert_item_link_in_tx(
+pub async fn upsert_document_link_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     from_id: Uuid,
     link: &LinkSpec,
@@ -1201,11 +1206,11 @@ pub async fn upsert_item_link_in_tx(
     if from_id == link.to_id {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
-            "Cannot link an item to itself.",
+            "Cannot link a document to itself.",
         ));
     }
     let existing_note: Option<String> = sqlx::query_scalar(
-        "SELECT note FROM context.item_links WHERE from_id = $1 AND to_id = $2 AND relation = $3",
+        "SELECT note FROM context.document_links WHERE from_id = $1 AND to_id = $2 AND relation = $3",
     )
     .bind(from_id)
     .bind(link.to_id)
@@ -1215,7 +1220,7 @@ pub async fn upsert_item_link_in_tx(
     .map_err(AppError::from_sqlx)?;
 
     sqlx::query(
-        "INSERT INTO context.item_links (from_id, to_id, relation, note)
+        "INSERT INTO context.document_links (from_id, to_id, relation, note)
          VALUES ($1, $2, $3, $4)
          ON CONFLICT (from_id, to_id, relation) DO UPDATE SET note = EXCLUDED.note",
     )
@@ -1234,7 +1239,7 @@ async fn insert_on_demand_email_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     payload: OnDemandEmailInsert,
 ) -> Result<ImportEmailOutcome, AppError> {
-    let meta = OnDemandItemMeta {
+    let meta = OnDemandDocumentMeta {
         target_space: &payload.target_space,
         title: &payload.title,
         body: &payload.body,
@@ -1242,14 +1247,14 @@ async fn insert_on_demand_email_in_tx(
         starts_on: payload.starts_on,
         external_key: &payload.external_key,
         link: payload.link.as_ref(),
-        existing_item_label: "email",
-        concurrent_conflict_msg: "Email was concurrently imported in this space; retry to inspect the existing item.",
+        existing_document_label: "email",
+        concurrent_conflict_msg: "Email was concurrently imported in this space; retry to inspect the existing document.",
     };
-    let (item_id, space, title) = match upsert_on_demand_item_in_tx(tx, &meta).await? {
-        OnDemandItemUpsert::ArchivedSkip { id, space, title } => {
+    let (document_id, space, title) = match upsert_on_demand_document_in_tx(tx, &meta).await? {
+        OnDemandDocumentUpsert::ArchivedSkip { id, space, title } => {
             return Ok(ImportEmailOutcome {
                 outcome: ImportEmailStatus::ArchivedSkip,
-                item_id: id,
+                document_id: id,
                 space,
                 title,
                 external_key: payload.external_key,
@@ -1257,7 +1262,7 @@ async fn insert_on_demand_email_in_tx(
                 link_added: false,
             });
         }
-        OnDemandItemUpsert::Existing {
+        OnDemandDocumentUpsert::Existing {
             id,
             space,
             title,
@@ -1265,7 +1270,7 @@ async fn insert_on_demand_email_in_tx(
         } => {
             return Ok(ImportEmailOutcome {
                 outcome: ImportEmailStatus::Existing,
-                item_id: id,
+                document_id: id,
                 space,
                 title,
                 external_key: payload.external_key,
@@ -1273,21 +1278,21 @@ async fn insert_on_demand_email_in_tx(
                 link_added,
             });
         }
-        OnDemandItemUpsert::Created { id, space, title } => (id, space, title),
+        OnDemandDocumentUpsert::Created { id, space, title } => (id, space, title),
     };
 
     let attachments_saved =
-        insert_staged_attachments_in_tx(tx, item_id, payload.attachments).await?;
+        insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
 
     let link_added = if let Some(ref link) = payload.link {
-        upsert_item_link_in_tx(tx, item_id, link).await?
+        upsert_document_link_in_tx(tx, document_id, link).await?
     } else {
         false
     };
 
     Ok(ImportEmailOutcome {
         outcome: ImportEmailStatus::Created,
-        item_id,
+        document_id,
         space,
         title,
         external_key: payload.external_key,
@@ -1297,7 +1302,7 @@ async fn insert_on_demand_email_in_tx(
 }
 
 struct ExistingThreadUpdate {
-    item_id: Uuid,
+    document_id: Uuid,
     title: String,
     body: String,
     tags: Vec<String>,
@@ -1335,7 +1340,7 @@ pub async fn check_vault_files_insert_privilege_in_tx(
 
 pub async fn insert_staged_attachments_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
     attachments: Vec<StagedAttachment>,
 ) -> Result<u32, AppError> {
     let mut attachments_saved = 0u32;
@@ -1348,13 +1353,13 @@ pub async fn insert_staged_attachments_in_tx(
                 external_size_bytes,
                 checksum,
             } => sqlx::query(
-                "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, external_size_bytes, checksum)
+                "INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, external_size_bytes, checksum)
                  VALUES ($1, $2, $3, $4, $5, $6, $7)
-                 ON CONFLICT (item_id, external_uri)
+                 ON CONFLICT (document_id, external_uri)
                    WHERE external_uri IS NOT NULL AND archived_at IS NULL
                  DO NOTHING",
             )
-            .bind(item_id)
+            .bind(document_id)
             .bind(&filename)
             .bind("Email attachment")
             .bind(mime_type)
@@ -1371,17 +1376,17 @@ pub async fn insert_staged_attachments_in_tx(
                 bytes,
                 checksum,
             } => sqlx::query(
-                "INSERT INTO vault.files (item_id, filename, description, mime_type, data)
+                "INSERT INTO vault.files (document_id, filename, description, mime_type, data)
                  SELECT $1::uuid, $2::text, $3::text, $4::text, $5::bytea
                  WHERE NOT EXISTS (
                    SELECT 1
                    FROM vault.files
-                   WHERE item_id = $1
+                   WHERE document_id = $1
                      AND checksum = $6
                      AND archived_at IS NULL
                  )",
             )
-            .bind(item_id)
+            .bind(document_id)
             .bind(&filename)
             .bind("Email attachment")
             .bind(mime_type)
@@ -1404,12 +1409,12 @@ async fn update_existing_thread_in_tx(
     payload: ExistingThreadUpdate,
 ) -> Result<ImportEmailThreadOutcome, AppError> {
     let row = sqlx::query(
-        "UPDATE context.items
+        "UPDATE context.documents
          SET title = $2, body = $3, tags = $4, starts_on = $5
          WHERE id = $1 AND archived_at IS NULL
          RETURNING id, space, title",
     )
-    .bind(payload.item_id)
+    .bind(payload.document_id)
     .bind(&payload.title)
     .bind(&payload.body)
     .bind(&payload.tags)
@@ -1423,22 +1428,22 @@ async fn update_existing_thread_in_tx(
             "Email thread was archived or modified concurrently; refresh and retry.".to_string(),
         ));
     };
-    let item_id: Uuid = row.get("id");
+    let document_id: Uuid = row.get("id");
     let space: String = row.get("space");
     let title: String = row.get("title");
 
     let attachments_saved =
-        insert_staged_attachments_in_tx(tx, item_id, payload.attachments).await?;
+        insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
 
     let link_added = if let Some(ref link) = payload.link {
-        upsert_item_link_in_tx(tx, item_id, link).await?
+        upsert_document_link_in_tx(tx, document_id, link).await?
     } else {
         false
     };
 
     Ok(ImportEmailThreadOutcome {
         outcome: ImportEmailStatus::Existing,
-        item_id,
+        document_id,
         space,
         title,
         external_key: payload.external_key,

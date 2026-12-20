@@ -1,5 +1,5 @@
+mod documents;
 mod files;
-mod items;
 mod secrets;
 mod sharing;
 mod sources;
@@ -16,36 +16,39 @@ use myctx_core::validated::{
 };
 use uuid::Uuid;
 
+pub use self::documents::{
+    ArchiveDocumentInput, ArchiveDocumentOutput, BulkArchiveOutput, CatalogEntry, ClearableField,
+    DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks, ExpiringDocumentSummary,
+    GetDocumentInput, GetDocumentOutput, MAX_BODY_CHARS, MAX_BULK_ARCHIVE_IDS, MAX_CREATE_CIRCLES,
+    MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS, MAX_SEARCH_TAGS_COUNT, MAX_TAG_CHARS, MAX_TAGS_COUNT,
+    MAX_TITLE_CHARS, MIN_GET_BODY_CHARS, ManageDocumentAction, ManageDocumentInput,
+    MoveDocumentSpaceInput, MoveDocumentSpaceOutput, OrientInput, OrientOutput,
+    OrientSourceSummary, RecentDocumentSummary, RestoreDocumentInput, RestoreDocumentOutput,
+    SaveDocumentCircleLink, SaveDocumentInput, SaveDocumentOutput, SearchDocumentsInput,
+    SearchDocumentsOutput, SearchHit, normalize_search_aliases, validate_body_offset,
+};
 pub use self::files::{
     ACCEPTED_UPLOAD_MIME_TYPES, CreateUploadLinkInput, CreateUploadLinkOutput, GetFileInput,
     GetFileOutput, INLINE_IMAGE_MIME_TYPES, MAX_FILENAME_CHARS, ReplacingFileInfo,
     SearchFilesInput, UploadFileInput, UploadFileOutput, decode_upload_content,
     validate_upload_filename,
 };
-pub use self::items::{
-    ArchiveItemInput, ArchiveItemOutput, BulkArchiveOutput, CatalogEntry, ClearableField,
-    DEFAULT_GET_BODY_CHARS, ExpiringItemSummary, GetItemInput, GetItemOutput, ItemLinkEntry,
-    ItemLinks, MAX_BODY_CHARS, MAX_BULK_ARCHIVE_IDS, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS,
-    MAX_GET_BODY_CHARS, MAX_SEARCH_TAGS_COUNT, MAX_TAG_CHARS, MAX_TAGS_COUNT, MAX_TITLE_CHARS,
-    MIN_GET_BODY_CHARS, ManageItemAction, ManageItemInput, MoveItemSpaceInput, MoveItemSpaceOutput,
-    OrientInput, OrientOutput, OrientSourceSummary, RecentItemSummary, RestoreItemInput,
-    RestoreItemOutput, SaveItemCircleLink, SaveItemInput, SaveItemOutput, SearchHit,
-    SearchItemsInput, SearchItemsOutput, normalize_search_aliases, validate_body_offset,
-};
 pub use self::secrets::GetSecretInput;
 pub use self::sharing::{
-    AclRole, CircleLinkAccess, CircleMemberSummary, CircleSummary, ItemCircleInfo, ItemMemberInfo,
-    MAX_LINK_NOTE_CHARS, MAX_LINK_RELATION_CHARS, ManageCircleAction, ManageCircleInput,
-    ManageCircleListOutput, ManageCircleOutput, ManageItemAccessAction, ManageItemAccessInput,
-    ManageItemAccessOutput, ManageItemLinksAction, ManageItemLinksInput, ManageItemLinksOutput,
+    AclRole, CircleLinkAccess, CircleMemberSummary, CircleSummary, DocumentCircleInfo,
+    DocumentMemberInfo, MAX_LINK_NOTE_CHARS, MAX_LINK_RELATION_CHARS, ManageCircleAction,
+    ManageCircleInput, ManageCircleListOutput, ManageCircleOutput, ManageDocumentAccessAction,
+    ManageDocumentAccessInput, ManageDocumentAccessOutput, ManageDocumentLinksAction,
+    ManageDocumentLinksInput, ManageDocumentLinksOutput,
 };
 pub use self::sources::{
-    EmailAttachmentSummary, EmailSearchThreadMember, GetSourceItemInput, GetSourceItemOutput,
-    ImportSourceItemInput, ImportSourceItemOutput, ImportThreadMessageInput, ManageSourceAction,
-    ManageSourceInput, ManageSourceSetupLinkOutput, ManageSourceSyncOutput,
-    ManageSourceTriageOutput, ManageSourceUpdateOutput, SearchSourceStatus, SearchSourcesInput,
-    SearchSourcesOutput, SourceSearchHit, parse_email_status_filter, parse_imap_date_filter,
-    parse_opt_imap_date_filter, validate_imap_folder, validate_imap_search_term,
+    EmailAttachmentSummary, EmailSearchThreadMember, GetSourceDocumentInput,
+    GetSourceDocumentOutput, ImportSourceDocumentInput, ImportSourceDocumentOutput,
+    ImportThreadMessageInput, ManageSourceAction, ManageSourceInput, ManageSourceSetupLinkOutput,
+    ManageSourceSyncOutput, ManageSourceTriageOutput, ManageSourceUpdateOutput, SearchSourceStatus,
+    SearchSourcesInput, SearchSourcesOutput, SourceSearchHit, parse_email_status_filter,
+    parse_imap_date_filter, parse_opt_imap_date_filter, validate_imap_folder,
+    validate_imap_search_term,
 };
 
 pub const MAX_DESCRIPTION_CHARS: usize = CORE_MAX_SHORT_DESCRIPTION_CHARS;
@@ -176,7 +179,7 @@ pub fn normalize_member_role(raw: &str, field_name: &str) -> Result<String, AppE
         })
 }
 
-/// Normalize and validate a typed item-link relation slug (`^[a-z][a-z0-9_]{0,31}$`).
+/// Normalize and validate a typed document-link relation slug (`^[a-z][a-z0-9_]{0,31}$`).
 pub fn normalize_link_relation(raw: &str) -> Result<String, AppError> {
     LinkRelation::try_new(raw)
         .map(LinkRelation::into_inner)

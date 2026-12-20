@@ -139,7 +139,7 @@ pub struct SenderRule {
     /// Optional case-insensitive substring matched against `Subject`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject_contains: Option<String>,
-    /// Tags added to imported items matching this rule (lowercase).
+    /// Tags added to imported documents matching this rule (lowercase).
     #[serde(default)]
     pub tags: Vec<String>,
 }

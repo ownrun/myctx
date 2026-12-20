@@ -107,16 +107,16 @@ impl MultipartUploadService {
         })
     }
 
-    /// Verify that `upload_id` exists, belongs to `caller`, and targets `expected_item_id`
-    /// (for Console `/api/content/items/{id}/files/multipart/{upload_id}/*` route scoping).
-    pub async fn assert_upload_belongs_to_item(
+    /// Verify that `upload_id` exists, belongs to `caller`, and targets `expected_document_id`
+    /// (for Console `/api/content/documents/{id}/files/multipart/{upload_id}/*` route scoping).
+    pub async fn assert_upload_belongs_to_document(
         &self,
         caller: &MultipartCaller,
         upload_id: Uuid,
-        expected_item_id: Uuid,
+        expected_document_id: Uuid,
     ) -> Result<(), AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
-        if access.item_id != expected_item_id {
+        if access.document_id != expected_document_id {
             return Err(AppError::NotFound("Upload session not found.".to_string()));
         }
         Ok(())
@@ -130,7 +130,7 @@ impl MultipartUploadService {
         let row = sqlx::query(
             "SELECT
                user_id,
-               item_id,
+               document_id,
                capability_token_hash,
                status,
                (expires_at <= now()) AS is_expired
@@ -147,7 +147,7 @@ impl MultipartUploadService {
         };
         let access = SessionAccessRow {
             user_id: row.get("user_id"),
-            item_id: row.get("item_id"),
+            document_id: row.get("document_id"),
             capability_token_hash: row.get("capability_token_hash"),
             status: row.get("status"),
             is_expired: row.get("is_expired"),
@@ -183,7 +183,7 @@ impl MultipartUploadService {
     async fn verify_live_write_authz(
         &self,
         caller: &MultipartCaller,
-        item_id: Uuid,
+        document_id: Uuid,
         replace_file_id: Option<Uuid>,
     ) -> Result<(), AppError> {
         let tx_ctx = self.upload_context(caller);
@@ -192,7 +192,7 @@ impl MultipartUploadService {
                 Box::pin(async move {
                     let _ = verify_upload_preflight(
                         tx,
-                        item_id,
+                        document_id,
                         replace_file_id,
                         ReplaceMissingBehavior::Conflict,
                     )
@@ -206,21 +206,21 @@ impl MultipartUploadService {
     async fn verify_live_read_authz(
         &self,
         caller: &MultipartCaller,
-        item_id: Uuid,
+        document_id: Uuid,
     ) -> Result<(), AppError> {
         let tx_ctx = self.upload_context(caller);
         self.pools
             .with_user_tx(&tx_ctx, move |tx| {
                 Box::pin(async move {
                     let row =
-                        sqlx::query("SELECT 1 FROM context.vault_parent_item_meta($1, false)")
-                            .bind(item_id)
+                        sqlx::query("SELECT 1 FROM context.vault_parent_document_meta($1, false)")
+                            .bind(document_id)
                             .fetch_optional(&mut **tx)
                             .await
                             .map_err(AppError::from_sqlx)?;
                     if row.is_none() {
                         return Err(AppError::NotFound(
-                            "Target item not accessible.".to_string(),
+                            "Target document not accessible.".to_string(),
                         ));
                     }
                     Ok(())
@@ -290,7 +290,7 @@ impl MultipartUploadService {
         )?;
 
         // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.
-        self.verify_live_write_authz(caller, input.item_id, input.replace_file_id)
+        self.verify_live_write_authz(caller, input.document_id, input.replace_file_id)
             .await?;
         self.pools
             .check_file_size(&self.upload_context(caller), input.total_size_bytes)
@@ -396,7 +396,7 @@ impl MultipartUploadService {
 
         sqlx::query(
             "INSERT INTO mcp.blob_uploads (
-               id, file_id, user_id, actor, item_id, replace_file_id, capability_token_hash,
+               id, file_id, user_id, actor, document_id, replace_file_id, capability_token_hash,
                store_name, store_id, blob_id, s3_key, s3_upload_id,
                upload_mode, encryption_mode, format_version, chunk_size_bytes, chunks_per_part,
                gen_id, gen_commitment, encrypted_dek,
@@ -417,7 +417,7 @@ impl MultipartUploadService {
         .bind(file_id)
         .bind(caller.user_id.as_uuid())
         .bind(&actor)
-        .bind(input.item_id)
+        .bind(input.document_id)
         .bind(input.replace_file_id)
         .bind(cap_hash_slice)
         .bind(s3_store.store_name().as_str())
@@ -537,7 +537,7 @@ impl MultipartUploadService {
         tracing::info!(
             upload_id = %upload_id,
             file_id = %file_id,
-            item_id = %input.item_id,
+            document_id = %input.document_id,
             store = %s3_store.store_name(),
             total_size_bytes = input.total_size_bytes,
             part_size_bytes = framing.part_size_bytes,
@@ -548,7 +548,7 @@ impl MultipartUploadService {
         Ok(MultipartInitResponse {
             upload_id,
             file_id,
-            item_id: input.item_id,
+            document_id: input.document_id,
             store_name: s3_store.store_name().as_str().to_string(),
             filename,
             total_size_bytes: input.total_size_bytes,
@@ -568,9 +568,10 @@ impl MultipartUploadService {
     ) -> Result<MultipartStatusResponse, AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
         if matches!(access.status.as_str(), "published" | "aborted") {
-            self.verify_live_read_authz(caller, access.item_id).await?;
+            self.verify_live_read_authz(caller, access.document_id)
+                .await?;
         } else {
-            self.verify_live_write_authz(caller, access.item_id, None)
+            self.verify_live_write_authz(caller, access.document_id, None)
                 .await?;
         }
 
@@ -604,7 +605,7 @@ impl MultipartUploadService {
         Ok(MultipartStatusResponse {
             upload_id: session.id,
             file_id: session.file_id,
-            item_id: session.item_id,
+            document_id: session.document_id,
             store_name: session.store_name,
             filename: session.filename,
             status: session.status.clone(),
@@ -635,9 +636,10 @@ impl MultipartUploadService {
     ) -> Result<(StatusCode, UploadedFileResult), AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
         if access.status == "published" {
-            self.verify_live_read_authz(caller, access.item_id).await?;
+            self.verify_live_read_authz(caller, access.document_id)
+                .await?;
         } else {
-            self.verify_live_write_authz(caller, access.item_id, None)
+            self.verify_live_write_authz(caller, access.document_id, None)
                 .await?;
         }
 
@@ -1232,7 +1234,7 @@ impl MultipartUploadService {
             &write_ctx,
             CommitUploadParams {
                 is_secret: session.is_secret,
-                destination: crate::upload::UploadDestination::Existing(session.item_id),
+                destination: crate::upload::UploadDestination::Existing(session.document_id),
                 filename: session.filename.clone(),
                 description: session.description.clone(),
                 mime_type: resolved_mime.clone(),
@@ -1276,7 +1278,7 @@ impl MultipartUploadService {
                 tracing::info!(
                     upload_id = %session.id,
                     file_id = %uploaded.file_id,
-                    item_id = %uploaded.item_id,
+                    document_id = %uploaded.document_id,
                     store = %session.store_name,
                     size_bytes = uploaded.size_bytes,
                     "published durable S3 multipart upload"
@@ -1285,7 +1287,7 @@ impl MultipartUploadService {
             }
             Err(pub_err) => {
                 if is_definite_business_rejection(&pub_err) {
-                    // Definite business rejection (e.g. item archived, write access revoked,
+                    // Definite business rejection (e.g. document archived, write access revoked,
                     // replace target missing, duplicate file). Under advisory lock, verify
                     // `mcp.check_file_published == false` before durably committing
                     // `abort_requested` (leaving actual S3 deletion to sweeper / cleanup).
@@ -1355,7 +1357,7 @@ impl MultipartUploadService {
                     let row = sqlx::query(
                         "SELECT
                            f.id,
-                           f.item_id,
+                           f.document_id,
                            m.space,
                            f.filename,
                            f.description,
@@ -1366,7 +1368,7 @@ impl MultipartUploadService {
                            f.created_by,
                            f.created_at
                          FROM vault.files f
-                         CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, false) m
+                         CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, false) m
                          WHERE f.id = $1",
                     )
                     .bind(file_id)
@@ -1379,7 +1381,7 @@ impl MultipartUploadService {
                     let size_i64: i64 = row.get("size_bytes");
                     Ok(UploadedFileResult {
                         file_id: row.get("id"),
-                        item_id: row.get("item_id"),
+                        document_id: row.get("document_id"),
                         space: row.get("space"),
                         filename: row.get("filename"),
                         description: row.get("description"),
@@ -1408,10 +1410,11 @@ impl MultipartUploadService {
     ) -> Result<StatusCode, AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
         if matches!(access.status.as_str(), "initializing" | "open") {
-            self.verify_live_write_authz(caller, access.item_id, None)
+            self.verify_live_write_authz(caller, access.document_id, None)
                 .await?;
         } else {
-            self.verify_live_read_authz(caller, access.item_id).await?;
+            self.verify_live_read_authz(caller, access.document_id)
+                .await?;
         }
 
         let cleanup_target: Option<(String, String, Option<String>)> = {
@@ -1553,11 +1556,11 @@ pub async fn load_session_access(
 pub async fn verify_live_write_authz(
     service: &MultipartUploadService,
     caller: &MultipartCaller,
-    item_id: Uuid,
+    document_id: Uuid,
     replace_file_id: Option<Uuid>,
 ) -> Result<(), AppError> {
     service
-        .verify_live_write_authz(caller, item_id, replace_file_id)
+        .verify_live_write_authz(caller, document_id, replace_file_id)
         .await
 }
 

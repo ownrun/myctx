@@ -8,15 +8,15 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    ItemCircleRow, ItemMemberRow, MemberOrder, RawFileRow, VaultSecretPrivileges,
+    DocumentCircleRow, DocumentMemberRow, MemberOrder, RawFileRow, VaultSecretPrivileges,
     VersionConflictDetails, VersionedMutationError, access_level_name, access_level_str,
-    can_read_vault, load_item_acl_rows, load_item_files, lock_active_item_for_share,
+    can_read_vault, load_document_acl_rows, load_document_files, lock_active_document_for_share,
     vault_secret_privileges,
 };
 
-/// Sort order for item list/search/expiring queries.
+/// Sort order for document list/search/expiring queries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ItemSortOrder {
+pub enum DocumentSortOrder {
     Updated,
     Created,
     Title,
@@ -25,7 +25,7 @@ pub enum ItemSortOrder {
     Relevance,
 }
 
-impl ItemSortOrder {
+impl DocumentSortOrder {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Updated => "updated",
@@ -38,9 +38,9 @@ impl ItemSortOrder {
     }
 }
 
-/// Unified row returned by search, expiring, and browse item queries.
+/// Unified row returned by search, expiring, and browse document queries.
 #[derive(Debug, Clone)]
-pub struct ItemListRow {
+pub struct DocumentListRow {
     pub id: Uuid,
     pub space: String,
     pub title: String,
@@ -61,16 +61,16 @@ pub struct ItemListRow {
     pub matches: Option<serde_json::Value>,
 }
 
-impl ItemListRow {
+impl DocumentListRow {
     pub fn my_access_name(&self) -> Option<&'static str> {
         access_level_name(self.my_access_level)
     }
 }
 
-/// Expiry window filter for `query_search_items`.
+/// Expiry window filter for `query_search_documents`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpiringSearchFilter {
-    /// Console semantics matching `context.expiring_soon`: `days_left <= days`, excluding overdue `'travel'` items.
+    /// Console semantics matching `context.expiring_soon`: `days_left <= days`, excluding overdue `'travel'` documents.
     ConsoleWindow { days: i32 },
     /// MCP semantics: `ends_on <= now() + make_interval(days => days)` with optional overdue inclusion.
     McpWindow { days: i32, include_overdue: bool },
@@ -80,9 +80,9 @@ pub enum ExpiringSearchFilter {
 /// Matches the upper bound of context.search.
 pub const SEARCH_CANDIDATES: i32 = 100;
 
-/// Parameters for `query_search_items` (`context.search(...)`).
+/// Parameters for `query_search_documents` (`context.search(...)`).
 #[derive(Clone)]
-pub struct SearchItemsQuery {
+pub struct SearchDocumentsQuery {
     pub query: Option<String>,
     pub space: Option<String>,
     pub tags: Option<Vec<String>>,
@@ -91,11 +91,11 @@ pub struct SearchItemsQuery {
     pub expiring: Option<ExpiringSearchFilter>,
     pub origin: Option<&'static str>,
     pub source_prefix: Option<String>,
-    pub sort: ItemSortOrder,
+    pub sort: DocumentSortOrder,
 }
 
-/// Parameters for `query_expiring_items` (`context.expiring_soon`).
-pub struct ExpiringItemsQuery<'a> {
+/// Parameters for `query_expiring_documents` (`context.expiring_soon`).
+pub struct ExpiringDocumentsQuery<'a> {
     pub days: i32,
     pub include_overdue: bool,
     pub include_snippet: bool,
@@ -103,34 +103,34 @@ pub struct ExpiringItemsQuery<'a> {
     pub tags: Option<&'a [String]>,
     pub origin: Option<&'static str>,
     pub source_prefix: Option<&'a str>,
-    pub sort: ItemSortOrder,
+    pub sort: DocumentSortOrder,
     pub limit: i64,
     pub offset: i64,
 }
 
-/// Parameters for `query_browse_items` (`context.items`).
-pub struct BrowseItemsQuery<'a> {
+/// Parameters for `query_browse_documents` (`context.documents`).
+pub struct BrowseDocumentsQuery<'a> {
     pub include_archived: bool,
     pub space: Option<&'a str>,
     pub tags: Option<&'a [String]>,
     pub origin: Option<&'static str>,
     pub source_prefix: Option<&'a str>,
-    pub sort: ItemSortOrder,
+    pub sort: DocumentSortOrder,
     pub limit: i64,
     pub offset: i64,
 }
 
-/// Lookup key for fetching an item.
+/// Lookup key for fetching a document.
 #[derive(Debug, Clone)]
-pub enum ItemLookup {
+pub enum DocumentLookup {
     ById { id: Uuid, include_archived: bool },
     ByExternalKey { space: String, external_key: String },
 }
 
-/// Parameters for `get_item_detail`.
+/// Parameters for `get_document_detail`.
 #[derive(Debug, Clone)]
-pub struct GetItemParams {
-    pub lookup: ItemLookup,
+pub struct GetDocumentParams {
+    pub lookup: DocumentLookup,
     pub body_offset: i32,
     pub max_body_chars: i32,
     pub requested_version: Option<i32>,
@@ -143,10 +143,10 @@ pub struct GetItemParams {
     pub include_secret_privileges: bool,
 }
 
-/// Typed directional link row joined with its target/source item metadata.
+/// Typed directional link row joined with its target/source document metadata.
 #[derive(Debug, Clone)]
-pub struct ItemLinkDetailRow {
-    pub item_id: Uuid,
+pub struct DocumentLinkDetailRow {
+    pub document_id: Uuid,
     pub space: String,
     pub title: String,
     pub external_key: Option<String>,
@@ -159,9 +159,9 @@ pub struct ItemLinkDetailRow {
     pub created_at: DateTime<Utc>,
 }
 
-/// Historical version snapshot row from `context.item_versions`.
+/// Historical version snapshot row from `context.document_versions`.
 #[derive(Debug, Clone)]
-pub struct ItemVersionDetailRow {
+pub struct DocumentVersionDetailRow {
     pub version: i32,
     pub changed_at: DateTime<Utc>,
     pub changed_by: String,
@@ -179,9 +179,9 @@ pub struct ItemVersionDetailRow {
     pub archived_at: Option<DateTime<Utc>>,
 }
 
-/// Complete item detail record returned by `get_item_detail`.
+/// Complete document detail record returned by `get_document_detail`.
 #[derive(Debug, Clone)]
-pub struct ItemDetailRecord {
+pub struct DocumentDetailRecord {
     pub id: Uuid,
     pub space: String,
     pub title: String,
@@ -211,22 +211,22 @@ pub struct ItemDetailRecord {
     pub secret_version: Option<i32>,
     pub has_secret: Option<bool>,
     pub secret_files: serde_json::Value,
-    pub members: Vec<ItemMemberRow>,
-    pub circles: Vec<ItemCircleRow>,
-    pub outgoing_links: Vec<ItemLinkDetailRow>,
-    pub incoming_links: Vec<ItemLinkDetailRow>,
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
+    pub outgoing_links: Vec<DocumentLinkDetailRow>,
+    pub incoming_links: Vec<DocumentLinkDetailRow>,
     pub files: Vec<RawFileRow>,
 }
 
-impl ItemDetailRecord {
+impl DocumentDetailRecord {
     pub fn my_access_name(&self) -> &'static str {
         access_level_str(self.my_access_level)
     }
 }
 
-/// Outcome of `archive_item` or `restore_item`.
+/// Outcome of `archive_document` or `restore_document`.
 #[derive(Debug, Clone)]
-pub struct ItemArchiveStateResult {
+pub struct DocumentArchiveStateResult {
     pub id: Uuid,
     pub space: String,
     pub title: String,
@@ -235,7 +235,7 @@ pub struct ItemArchiveStateResult {
     pub changed: bool,
 }
 
-/// Outcome of `bulk_archive_items`.
+/// Outcome of `bulk_archive_documents`.
 #[derive(Debug, Clone)]
 pub struct BulkArchiveResult {
     pub archived_ids: Vec<Uuid>,
@@ -243,9 +243,9 @@ pub struct BulkArchiveResult {
     pub skipped_ids: Vec<Uuid>,
 }
 
-/// Outcome of `upsert_item_link`.
+/// Outcome of `upsert_document_link`.
 #[derive(Debug, Clone)]
-pub struct ItemLinkMutationResult {
+pub struct DocumentLinkMutationResult {
     pub from_id: Uuid,
     pub to_id: Uuid,
     pub relation: String,
@@ -255,9 +255,9 @@ pub struct ItemLinkMutationResult {
     pub changed: bool,
 }
 
-/// Batch vault attachment counts and secret presence for a list of item IDs.
+/// Batch vault attachment counts and secret presence for a list of document IDs.
 #[derive(Debug, Default)]
-pub struct ItemsVaultCounts {
+pub struct DocumentsVaultCounts {
     pub file_counts: HashMap<Uuid, i64>,
     pub secret_ids: HashSet<Uuid>,
 }
@@ -266,8 +266,11 @@ pub struct ItemsVaultCounts {
 // Search, Expiring & Browse Queries
 // ============================================================================
 
-pub(crate) fn map_item_list_row(r: sqlx::postgres::PgRow, with_search_meta: bool) -> ItemListRow {
-    ItemListRow {
+pub(crate) fn map_document_list_row(
+    r: sqlx::postgres::PgRow,
+    with_search_meta: bool,
+) -> DocumentListRow {
+    DocumentListRow {
         id: r.get("id"),
         space: r.get("space"),
         title: r.get("title"),
@@ -304,12 +307,12 @@ pub(crate) fn map_item_list_row(r: sqlx::postgres::PgRow, with_search_meta: bool
 /// Both clients rank the same hybrid candidates before applying page limits.
 /// Each branch uses its own short user transaction. No connection is held
 /// waiting for the encoder, even when the pool has only one connection.
-pub async fn query_search_items(
+pub async fn query_search_documents(
     pools: &DbPools,
     ctx: &TxContext,
     cfg: &Config,
-    mut q: SearchItemsQuery,
-) -> Result<Vec<ItemListRow>, AppError> {
+    mut q: SearchDocumentsQuery,
+) -> Result<Vec<DocumentListRow>, AppError> {
     let plain = q
         .query
         .as_deref()
@@ -318,7 +321,7 @@ pub async fn query_search_items(
         && q.expiring.is_none()
         && q.origin.is_none()
         && q.source_prefix.is_none()
-        && q.sort == ItemSortOrder::Relevance
+        && q.sort == DocumentSortOrder::Relevance
     {
         cfg.embeddings.mode
     } else {
@@ -353,10 +356,10 @@ pub async fn query_search_items(
 
 async fn query_lexical(
     tx: &mut Transaction<'_, Postgres>,
-    q: &SearchItemsQuery,
+    q: &SearchDocumentsQuery,
     include_secrets: bool,
     plain: bool,
-) -> Result<Vec<ItemListRow>, AppError> {
+) -> Result<Vec<DocumentListRow>, AppError> {
     let (expiring_days, include_overdue, console_window) = match q.expiring {
         None => (None, false, false),
         Some(ExpiringSearchFilter::ConsoleWindow { days }) => (Some(days), true, true),
@@ -369,7 +372,7 @@ async fn query_lexical(
     macro_rules! search_sql {
         ($order:literal) => {
             concat!(
-                include_str!("search_items.sql"),
+                include_str!("search_documents.sql"),
                 " ORDER BY ",
                 $order,
                 " LIMIT $5"
@@ -378,18 +381,18 @@ async fn query_lexical(
     }
 
     let sql: &'static str = match q.sort {
-        ItemSortOrder::Relevance => {
+        DocumentSortOrder::Relevance => {
             search_sql!(
                 "i.exact_title DESC, i.title_rank DESC, least(i.ordinality, i.target_rank), i.target_rank NULLS LAST, i.updated_at DESC, i.id"
             )
         }
-        ItemSortOrder::Updated => search_sql!("i.updated_at DESC, i.id DESC"),
-        ItemSortOrder::Created => search_sql!("i.created_at DESC, i.id DESC"),
-        ItemSortOrder::Title => search_sql!("lower(i.title) ASC, i.id ASC"),
-        ItemSortOrder::Expiring => {
+        DocumentSortOrder::Updated => search_sql!("i.updated_at DESC, i.id DESC"),
+        DocumentSortOrder::Created => search_sql!("i.created_at DESC, i.id DESC"),
+        DocumentSortOrder::Title => search_sql!("lower(i.title) ASC, i.id ASC"),
+        DocumentSortOrder::Expiring => {
             search_sql!("i.ends_on ASC NULLS LAST, i.updated_at DESC, i.id DESC")
         }
-        ItemSortOrder::Version => search_sql!("i.version DESC, i.updated_at DESC, i.id DESC"),
+        DocumentSortOrder::Version => search_sql!("i.version DESC, i.updated_at DESC, i.id DESC"),
     };
 
     let rows = sqlx::query(sql)
@@ -412,19 +415,22 @@ async fn query_lexical(
 
     Ok(rows
         .into_iter()
-        .map(|r| map_item_list_row(r, true))
+        .map(|r| map_document_list_row(r, true))
         .collect())
 }
 
-/// Execute `context.expiring_soon` (joined with `context.items` only when snippets or extra filters/sorts are needed).
-pub async fn query_expiring_items(
+/// Execute `context.expiring_soon` (joined with `context.documents` only when snippets or extra filters/sorts are needed).
+pub async fn query_expiring_documents(
     tx: &mut Transaction<'_, Postgres>,
-    q: &ExpiringItemsQuery<'_>,
-) -> Result<Vec<ItemListRow>, AppError> {
+    q: &ExpiringDocumentsQuery<'_>,
+) -> Result<Vec<DocumentListRow>, AppError> {
     if !q.include_snippet
         && q.origin.is_none()
         && q.source_prefix.is_none()
-        && matches!(q.sort, ItemSortOrder::Expiring | ItemSortOrder::Relevance)
+        && matches!(
+            q.sort,
+            DocumentSortOrder::Expiring | DocumentSortOrder::Relevance
+        )
     {
         let rows = sqlx::query(
             "SELECT
@@ -433,13 +439,13 @@ pub async fn query_expiring_items(
                e.tags, NULL::text AS external_key, e.starts_on, e.ends_on, e.days_left,
                0::integer AS version, e.updated_at, ''::text AS updated_by,
                NULL::timestamptz AS archived_at,
-               context.my_item_access(e.id) AS my_access_level
+               context.my_document_access(e.id) AS my_access_level
              FROM context.expiring_soon e
              WHERE e.days_left <= $1
                AND ($2::boolean OR e.days_left >= 0)
                AND ($3::text IS NULL OR e.space = $3 OR EXISTS (
-                     SELECT 1 FROM context.item_circles ic
-                     WHERE ic.item_id = e.id AND ic.circle = $3
+                     SELECT 1 FROM context.document_circles ic
+                     WHERE ic.document_id = e.id AND ic.circle = $3
                    ))
                AND ($4::text[] IS NULL OR e.tags @> $4::text[])
              ORDER BY e.ends_on ASC, e.id ASC
@@ -457,7 +463,7 @@ pub async fn query_expiring_items(
 
         return Ok(rows
             .into_iter()
-            .map(|r| map_item_list_row(r, false))
+            .map(|r| map_document_list_row(r, false))
             .collect());
     }
 
@@ -470,14 +476,14 @@ pub async fn query_expiring_items(
                 " AS snippet,
                    e.tags, i.external_key, e.starts_on, e.ends_on, e.days_left,
                    i.version, e.updated_at, i.updated_by, i.archived_at,
-                   context.my_item_access(i.id) AS my_access_level
+                   context.my_document_access(i.id) AS my_access_level
                  FROM context.expiring_soon e
-                 JOIN context.items i ON i.id = e.id
+                 JOIN context.documents i ON i.id = e.id
                  WHERE e.days_left <= $1
                    AND ($2::boolean OR e.days_left >= 0)
                    AND ($3::text IS NULL OR e.space = $3 OR EXISTS (
-                         SELECT 1 FROM context.item_circles ic
-                         WHERE ic.item_id = e.id AND ic.circle = $3
+                         SELECT 1 FROM context.document_circles ic
+                         WHERE ic.document_id = e.id AND ic.circle = $3
                        ))
                    AND ($4::text[] IS NULL OR e.tags @> $4::text[])
                    AND (
@@ -499,13 +505,17 @@ pub async fn query_expiring_items(
     macro_rules! select_expiring_order {
         ($snippet:literal) => {
             match q.sort {
-                ItemSortOrder::Expiring | ItemSortOrder::Relevance => {
+                DocumentSortOrder::Expiring | DocumentSortOrder::Relevance => {
                     expiring_sql!($snippet, "e.ends_on ASC, e.id ASC")
                 }
-                ItemSortOrder::Updated => expiring_sql!($snippet, "i.updated_at DESC, i.id DESC"),
-                ItemSortOrder::Created => expiring_sql!($snippet, "i.created_at DESC, i.id DESC"),
-                ItemSortOrder::Title => expiring_sql!($snippet, "lower(i.title) ASC, i.id ASC"),
-                ItemSortOrder::Version => {
+                DocumentSortOrder::Updated => {
+                    expiring_sql!($snippet, "i.updated_at DESC, i.id DESC")
+                }
+                DocumentSortOrder::Created => {
+                    expiring_sql!($snippet, "i.created_at DESC, i.id DESC")
+                }
+                DocumentSortOrder::Title => expiring_sql!($snippet, "lower(i.title) ASC, i.id ASC"),
+                DocumentSortOrder::Version => {
                     expiring_sql!($snippet, "i.version DESC, i.updated_at DESC, i.id DESC")
                 }
             }
@@ -533,15 +543,15 @@ pub async fn query_expiring_items(
 
     Ok(rows
         .into_iter()
-        .map(|r| map_item_list_row(r, false))
+        .map(|r| map_document_list_row(r, false))
         .collect())
 }
 
-/// Execute browse query on `context.items` with space/circle, tag, origin, and sort filters.
-pub async fn query_browse_items(
+/// Execute browse query on `context.documents` with space/circle, tag, origin, and sort filters.
+pub async fn query_browse_documents(
     tx: &mut Transaction<'_, Postgres>,
-    q: &BrowseItemsQuery<'_>,
-) -> Result<Vec<ItemListRow>, AppError> {
+    q: &BrowseDocumentsQuery<'_>,
+) -> Result<Vec<DocumentListRow>, AppError> {
     macro_rules! browse_sql {
         ($order:literal) => {
             concat!(
@@ -554,12 +564,12 @@ pub async fn query_browse_items(
                      ELSE NULL
                    END AS days_left,
                    i.version, i.updated_at, i.updated_by, i.archived_at,
-                   context.my_item_access(i.id) AS my_access_level
-                 FROM context.items i
+                   context.my_document_access(i.id) AS my_access_level
+                 FROM context.documents i
                  WHERE ($1::boolean OR i.archived_at IS NULL)
                    AND ($2::text IS NULL OR i.space = $2 OR EXISTS (
-                         SELECT 1 FROM context.item_circles ic
-                         WHERE ic.item_id = i.id AND ic.circle = $2
+                         SELECT 1 FROM context.document_circles ic
+                         WHERE ic.document_id = i.id AND ic.circle = $2
                        ))
                    AND ($3::text[] IS NULL OR i.tags @> $3::text[])
                    AND (
@@ -579,15 +589,15 @@ pub async fn query_browse_items(
     }
 
     let sql: &'static str = match q.sort {
-        ItemSortOrder::Updated | ItemSortOrder::Relevance => {
+        DocumentSortOrder::Updated | DocumentSortOrder::Relevance => {
             browse_sql!("i.updated_at DESC, i.id DESC")
         }
-        ItemSortOrder::Created => browse_sql!("i.created_at DESC, i.id DESC"),
-        ItemSortOrder::Title => browse_sql!("lower(i.title) ASC, i.id ASC"),
-        ItemSortOrder::Expiring => {
+        DocumentSortOrder::Created => browse_sql!("i.created_at DESC, i.id DESC"),
+        DocumentSortOrder::Title => browse_sql!("lower(i.title) ASC, i.id ASC"),
+        DocumentSortOrder::Expiring => {
             browse_sql!("i.ends_on ASC NULLS LAST, i.updated_at DESC, i.id DESC")
         }
-        ItemSortOrder::Version => browse_sql!("i.version DESC, i.updated_at DESC, i.id DESC"),
+        DocumentSortOrder::Version => browse_sql!("i.version DESC, i.updated_at DESC, i.id DESC"),
     };
 
     let rows = sqlx::query(sql)
@@ -604,22 +614,22 @@ pub async fn query_browse_items(
 
     Ok(rows
         .into_iter()
-        .map(|r| map_item_list_row(r, false))
+        .map(|r| map_document_list_row(r, false))
         .collect())
 }
 
 // ============================================================================
-// Item Detail, Versions, Links & Vault Counts
+// Document Detail, Versions, Links & Vault Counts
 // ============================================================================
 
-/// Load a single historical version snapshot from `context.item_versions` (omitting `old_data`).
-pub async fn load_item_version_detail(
+/// Load a single historical version snapshot from `context.document_versions` (omitting `old_data`).
+pub async fn load_document_version_detail(
     tx: &mut Transaction<'_, Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
     version: i32,
     body_offset: i32,
     max_body_chars: i32,
-) -> Result<Option<ItemVersionDetailRow>, AppError> {
+) -> Result<Option<DocumentVersionDetailRow>, AppError> {
     let row = sqlx::query(
         "SELECT
            version, changed_at, changed_by, actor_app, change_reason, changed_fields,
@@ -634,12 +644,12 @@ pub async fn load_item_version_detail(
              ELSE NULL
            END AS days_left,
            archived_at
-         FROM context.item_versions
-         WHERE item_id = $1::uuid AND version = $2::integer
+         FROM context.document_versions
+         WHERE document_id = $1::uuid AND version = $2::integer
          ORDER BY changed_at DESC
          LIMIT 1",
     )
-    .bind(item_id)
+    .bind(document_id)
     .bind(version)
     .bind(body_offset)
     .bind(max_body_chars)
@@ -647,7 +657,7 @@ pub async fn load_item_version_detail(
     .await
     .map_err(AppError::from_sqlx)?;
 
-    Ok(row.map(|r| ItemVersionDetailRow {
+    Ok(row.map(|r| DocumentVersionDetailRow {
         version: r.get("version"),
         changed_at: r.get("changed_at"),
         changed_by: r.get("changed_by"),
@@ -666,20 +676,20 @@ pub async fn load_item_version_detail(
     }))
 }
 
-/// Load outgoing and incoming explicit links from `context.item_links` (two-sided RLS applies).
-pub async fn load_item_links_by_dir(
+/// Load outgoing and incoming explicit links from `context.document_links` (two-sided RLS applies).
+pub async fn load_document_links_by_dir(
     tx: &mut Transaction<'_, Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
     order_by_created_desc: bool,
     limit: i64,
-) -> Result<(Vec<ItemLinkDetailRow>, Vec<ItemLinkDetailRow>), AppError> {
+) -> Result<(Vec<DocumentLinkDetailRow>, Vec<DocumentLinkDetailRow>), AppError> {
     macro_rules! link_sql {
         ($join_col:literal, $where_col:literal, $order:literal) => {
             concat!(
                 "SELECT l.relation, l.note, l.created_by, l.created_at,
-                        i.id AS item_id, i.space, i.title, i.external_key, i.version, i.updated_at, i.archived_at
-                 FROM context.item_links l
-                 JOIN context.items i ON i.id = l.",
+                        i.id AS document_id, i.space, i.title, i.external_key, i.version, i.updated_at, i.archived_at
+                 FROM context.document_links l
+                 JOIN context.documents i ON i.id = l.",
                 $join_col,
                 " WHERE l.",
                 $where_col,
@@ -710,8 +720,8 @@ pub async fn load_item_links_by_dir(
         )
     };
 
-    let map_row = |r: sqlx::postgres::PgRow| ItemLinkDetailRow {
-        item_id: r.get("item_id"),
+    let map_row = |r: sqlx::postgres::PgRow| DocumentLinkDetailRow {
+        document_id: r.get("document_id"),
         space: r.get("space"),
         title: r.get("title"),
         external_key: r.get("external_key"),
@@ -725,7 +735,7 @@ pub async fn load_item_links_by_dir(
     };
 
     let outgoing = sqlx::query(out_sql)
-        .bind(item_id)
+        .bind(document_id)
         .bind(limit)
         .fetch_all(&mut **tx)
         .await
@@ -735,7 +745,7 @@ pub async fn load_item_links_by_dir(
         .collect();
 
     let incoming = sqlx::query(in_sql)
-        .bind(item_id)
+        .bind(document_id)
         .bind(limit)
         .fetch_all(&mut **tx)
         .await
@@ -747,26 +757,26 @@ pub async fn load_item_links_by_dir(
     Ok((outgoing, incoming))
 }
 
-/// Batch-load active file counts and secret existence (NEVER touching secret data) for a slice of item IDs.
-pub async fn load_items_vault_counts(
+/// Batch-load active file counts and secret existence (NEVER touching secret data) for a slice of document IDs.
+pub async fn load_documents_vault_counts(
     tx: &mut Transaction<'_, Postgres>,
     ids: &[Uuid],
-) -> Result<ItemsVaultCounts, AppError> {
+) -> Result<DocumentsVaultCounts, AppError> {
     if ids.is_empty() {
-        return Ok(ItemsVaultCounts::default());
+        return Ok(DocumentsVaultCounts::default());
     }
 
     let file_counts = if can_read_vault(tx).await? {
         sqlx::query(
-            "SELECT item_id, COUNT(*)::bigint AS cnt
-             FROM vault.active_files WHERE item_id = ANY($1::uuid[]) GROUP BY item_id",
+            "SELECT document_id, COUNT(*)::bigint AS cnt
+             FROM vault.active_files WHERE document_id = ANY($1::uuid[]) GROUP BY document_id",
         )
         .bind(ids)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
         .into_iter()
-        .map(|r| (r.get("item_id"), r.get("cnt")))
+        .map(|r| (r.get("document_id"), r.get("cnt")))
         .collect()
     } else {
         HashMap::new()
@@ -774,7 +784,7 @@ pub async fn load_items_vault_counts(
 
     // Existence-only check via SECURITY DEFINER helper (works even without `vault:read`).
     let secret_ids = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM unnest($1::uuid[]) AS id WHERE context.item_has_secret(id)",
+        "SELECT id FROM unnest($1::uuid[]) AS id WHERE context.document_has_secret(id)",
     )
     .bind(ids)
     .fetch_all(&mut **tx)
@@ -783,22 +793,22 @@ pub async fn load_items_vault_counts(
     .into_iter()
     .collect();
 
-    Ok(ItemsVaultCounts {
+    Ok(DocumentsVaultCounts {
         file_counts,
         secret_ids,
     })
 }
 
-/// Load a full item record (current or historical version) with ACLs, optional links, and vault metadata.
-pub async fn get_item_detail(
+/// Load a full document record (current or historical version) with ACLs, optional links, and vault metadata.
+pub async fn get_document_detail(
     pools: &DbPools,
     ctx: &TxContext,
-    params: GetItemParams,
-) -> Result<ItemDetailRecord, AppError> {
+    params: GetDocumentParams,
+) -> Result<DocumentDetailRecord, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                macro_rules! item_select {
+                macro_rules! document_select {
                     ($offset_param:literal, $len_param:literal, $arch_expr:literal, $from_where:literal) => {
                         concat!(
                             "SELECT
@@ -818,10 +828,10 @@ pub async fn get_item_detail(
                             $arch_expr,
                             " AS archived_at,
                                created_by, updated_by, created_at, updated_at,
-                               context.my_item_access(id) AS my_access_level,
+                               context.my_document_access(id) AS my_access_level,
                                (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
                                 AND context.has_scope('vault:read')) AS can_access_vault,
-                               context.item_has_secret(id) AS has_secret, context.secret_file_names(id) AS secret_files
+                               context.document_has_secret(id) AS has_secret, context.secret_file_names(id) AS secret_files
                              FROM ",
                             $from_where
                         )
@@ -829,14 +839,14 @@ pub async fn get_item_detail(
                 }
 
                 let row = match params.lookup {
-                    ItemLookup::ById {
+                    DocumentLookup::ById {
                         id,
                         include_archived,
-                    } => sqlx::query(item_select!(
+                    } => sqlx::query(document_select!(
                         "2",
                         "3",
                         "archived_at",
-                        "context.items WHERE id = $1::uuid AND ($4::boolean OR archived_at IS NULL)"
+                        "context.documents WHERE id = $1::uuid AND ($4::boolean OR archived_at IS NULL)"
                     ))
                     .bind(id)
                     .bind(params.body_offset)
@@ -845,14 +855,14 @@ pub async fn get_item_detail(
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?,
-                    ItemLookup::ByExternalKey {
+                    DocumentLookup::ByExternalKey {
                         space,
                         external_key,
-                    } => sqlx::query(item_select!(
+                    } => sqlx::query(document_select!(
                         "3",
                         "4",
                         "NULL::timestamptz",
-                        "context.active_items WHERE space = $1 AND external_key = $2"
+                        "context.active_documents WHERE space = $1 AND external_key = $2"
                     ))
                     .bind(space)
                     .bind(external_key)
@@ -862,35 +872,35 @@ pub async fn get_item_detail(
                     .await
                     .map_err(AppError::from_sqlx)?,
                 }
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))?;
+                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
 
-                let item_id: Uuid = row.get("id");
+                let document_id: Uuid = row.get("id");
                 let latest_version: i32 = row.get("version");
                 let my_access_level: i16 = row.get("my_access_level");
                 let can_access_vault: bool = row.get("can_access_vault");
                 let has_secret_flag: bool = row.get("has_secret");
 
                 let (members, circles) =
-                    load_item_acl_rows(tx, item_id, params.member_order).await?;
+                    load_document_acl_rows(tx, document_id, params.member_order).await?;
                 let (outgoing_links, incoming_links) = if params.include_links {
-                    load_item_links_by_dir(tx, item_id, false, params.links_limit).await?
+                    load_document_links_by_dir(tx, document_id, false, params.links_limit).await?
                 } else {
                     (Vec::new(), Vec::new())
                 };
 
                 // Only query vault.* when caller has vault schema USAGE and `vault:read` scope.
-                // `has_secret` is already resolved via `context.item_has_secret(id)` even without `vault:read`.
+                // `has_secret` is already resolved via `context.document_has_secret(id)` even without `vault:read`.
                 let (secret_privileges, secret_version, has_secret, files) = if can_access_vault {
                     let files =
-                        load_item_files(tx, item_id, params.files_newest_first, params.files_limit, params.focus_file)
+                        load_document_files(tx, document_id, params.files_newest_first, params.files_limit, params.focus_file)
                             .await?;
                     if params.include_secret_privileges {
                         let privs = vault_secret_privileges(tx).await?;
                         let sec_ver: Option<i32> = if privs.can_select_secrets {
                             sqlx::query_scalar(
-                                "SELECT version FROM vault.secrets WHERE item_id = $1::uuid",
+                                "SELECT version FROM vault.secrets WHERE document_id = $1::uuid",
                             )
-                            .bind(item_id)
+                            .bind(document_id)
                             .fetch_optional(&mut **tx)
                             .await
                             .map_err(AppError::from_sqlx)?
@@ -915,8 +925,8 @@ pub async fn get_item_detail(
                     )
                 };
 
-                let mut rec = ItemDetailRecord {
-                    id: item_id,
+                let mut rec = DocumentDetailRecord {
+                    id: document_id,
                     space: row.get("space"),
                     title: row.get("title"),
                     body: row.get("body"),
@@ -953,9 +963,9 @@ pub async fn get_item_detail(
                 };
 
                 if let Some(req_ver) = params.requested_version {
-                    let ver = load_item_version_detail(
+                    let ver = load_document_version_detail(
                         tx,
-                        item_id,
+                        document_id,
                         req_ver,
                         params.body_offset,
                         params.max_body_chars,
@@ -964,7 +974,7 @@ pub async fn get_item_detail(
                     .ok_or_else(|| {
                         AppError::tool(
                             McpErrorCode::NotFound,
-                            "Requested item version not found.",
+                            "Requested document version not found.",
                         )
                     })?;
                     rec.space = ver.space;
@@ -997,20 +1007,20 @@ pub async fn get_item_detail(
 // Archive, Restore & Bulk Archive
 // ============================================================================
 
-async fn fetch_item_diag(
+async fn fetch_document_diag(
     tx: &mut Transaction<'_, Postgres>,
-    item_id: Uuid,
+    document_id: Uuid,
 ) -> Result<sqlx::postgres::PgRow, AppError> {
     sqlx::query(
         "SELECT id, space, title, version, archived_at, updated_at, updated_by,
-                context.my_item_access(id) AS my_access
-         FROM context.items WHERE id = $1::uuid",
+                context.my_document_access(id) AS my_access
+         FROM context.documents WHERE id = $1::uuid",
     )
-    .bind(item_id)
+    .bind(document_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
-    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Item not found."))
+    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))
 }
 
 fn version_conflict_err(expected_version: i32, row: &sqlx::postgres::PgRow) -> AppError {
@@ -1023,8 +1033,8 @@ fn version_conflict_err(expected_version: i32, row: &sqlx::postgres::PgRow) -> A
     .into_app_error(None)
 }
 
-fn map_archive_row(row: &sqlx::postgres::PgRow, changed: bool) -> ItemArchiveStateResult {
-    ItemArchiveStateResult {
+fn map_archive_row(row: &sqlx::postgres::PgRow, changed: bool) -> DocumentArchiveStateResult {
+    DocumentArchiveStateResult {
         id: row.get("id"),
         space: row.get("space"),
         title: row.get("title"),
@@ -1039,7 +1049,7 @@ fn check_archive_diag(
     archive: bool,
     expected_version: i32,
     owner_msg: &'static str,
-) -> Result<Option<ItemArchiveStateResult>, AppError> {
+) -> Result<Option<DocumentArchiveStateResult>, AppError> {
     if row.get::<i16, _>("my_access") < 3 {
         return Err(AppError::tool(McpErrorCode::OwnerAccessRequired, owner_msg));
     }
@@ -1053,36 +1063,36 @@ fn check_archive_diag(
     Ok(None)
 }
 
-/// Soft-archive (`archive = true`) or restore (`archive = false`) a single item with owner check,
+/// Soft-archive (`archive = true`) or restore (`archive = false`) a single document with owner check,
 /// idempotency, and optimistic version lock.
-pub async fn set_item_archived(
+pub async fn set_document_archived(
     pools: &DbPools,
     ctx: &TxContext,
-    item_id: Uuid,
+    document_id: Uuid,
     expected_version: i32,
     archive: bool,
-) -> Result<ItemArchiveStateResult, VersionedMutationError> {
+) -> Result<DocumentArchiveStateResult, VersionedMutationError> {
     let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let (owner_msg, update_sql) = if archive {
                     (
-                        "Only a document owner can archive an item.",
-                        "UPDATE context.items SET archived_at = now()
+                        "Only a document owner can archive a document.",
+                        "UPDATE context.documents SET archived_at = now()
                          WHERE id = $1::uuid AND version = $2::integer AND archived_at IS NULL
                          RETURNING id, space, title, version, archived_at",
                     )
                 } else {
                     (
-                        "Only a document owner can restore an item.",
-                        "UPDATE context.items SET archived_at = NULL
+                        "Only a document owner can restore a document.",
+                        "UPDATE context.documents SET archived_at = NULL
                          WHERE id = $1::uuid AND version = $2::integer AND archived_at IS NOT NULL
                          RETURNING id, space, title, version, archived_at",
                     )
                 };
 
                 // Plain SELECT first so read-only / non-owner callers get OwnerAccessRequired (403).
-                let existing = fetch_item_diag(tx, item_id).await?;
+                let existing = fetch_document_diag(tx, document_id).await?;
                 if let Some(noop) =
                     check_archive_diag(&existing, archive, expected_version, owner_msg)?
                 {
@@ -1090,7 +1100,7 @@ pub async fn set_item_archived(
                 }
 
                 let updated = sqlx::query(update_sql)
-                    .bind(item_id)
+                    .bind(document_id)
                     .bind(expected_version)
                     .fetch_optional(&mut **tx)
                     .await
@@ -1101,7 +1111,7 @@ pub async fn set_item_archived(
                 }
 
                 // Diagnostic re-check on concurrent modification
-                let recheck = fetch_item_diag(tx, item_id).await?;
+                let recheck = fetch_document_diag(tx, document_id).await?;
                 if let Some(noop) =
                     check_archive_diag(&recheck, archive, expected_version, owner_msg)?
                 {
@@ -1122,9 +1132,9 @@ pub async fn set_item_archived(
     Ok(out)
 }
 
-/// Bulk-archive caller-owned items in canonical `ORDER BY id ASC` lock order without leaking
-/// non-owned or hidden item existence, and without locking already-archived rows.
-pub async fn bulk_archive_items(
+/// Bulk-archive caller-owned documents in canonical `ORDER BY id ASC` lock order without leaking
+/// non-owned or hidden document existence, and without locking already-archived rows.
+pub async fn bulk_archive_documents(
     pools: &DbPools,
     ctx: &TxContext,
     dedup_ids: Vec<Uuid>,
@@ -1137,8 +1147,8 @@ pub async fn bulk_archive_items(
                 // row locks and non-owned/invisible rows remain indistinguishable.
                 let owned_rows = sqlx::query(
                     "SELECT id, archived_at IS NOT NULL AS is_archived
-                     FROM context.items
-                     WHERE id = ANY($1::uuid[]) AND context.my_item_access(id) = 3
+                     FROM context.documents
+                     WHERE id = ANY($1::uuid[]) AND context.my_document_access(id) = 3
                      ORDER BY id ASC",
                 )
                 .bind(&dedup_ids)
@@ -1162,14 +1172,14 @@ pub async fn bulk_archive_items(
                     let updated: HashSet<Uuid> = sqlx::query_scalar::<_, Uuid>(
                         "WITH locked AS (
                            SELECT id
-                           FROM context.items
+                           FROM context.documents
                            WHERE id = ANY($1::uuid[])
                              AND archived_at IS NULL
-                             AND context.my_item_access(id) = 3
+                             AND context.my_document_access(id) = 3
                            ORDER BY id ASC
                            FOR UPDATE
                          )
-                         UPDATE context.items i
+                         UPDATE context.documents i
                          SET archived_at = now()
                          FROM locked
                          WHERE i.id = locked.id
@@ -1190,10 +1200,10 @@ pub async fn bulk_archive_items(
                     if !missed.is_empty() {
                         let recheck_archived: Vec<Uuid> = sqlx::query_scalar(
                             "SELECT id
-                             FROM context.items
+                             FROM context.documents
                              WHERE id = ANY($1::uuid[])
                                AND archived_at IS NOT NULL
-                               AND context.my_item_access(id) = 3",
+                               AND context.my_document_access(id) = 3",
                         )
                         .bind(&missed)
                         .fetch_all(&mut **tx)
@@ -1240,27 +1250,28 @@ pub async fn bulk_archive_items(
 }
 
 // ============================================================================
-// Item Links
+// Document Links
 // ============================================================================
 
-async fn require_item_visible(
+async fn require_document_visible(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     err_msg: &'static str,
 ) -> Result<(), AppError> {
-    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM context.items WHERE id = $1::uuid")
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
+    let exists: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM context.documents WHERE id = $1::uuid")
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
     if exists.is_none() {
         return Err(AppError::tool(McpErrorCode::NotFound, err_msg));
     }
     Ok(())
 }
 
-/// Create or update an explicit typed directional link in `context.item_links`.
-pub async fn upsert_item_link(
+/// Create or update an explicit typed directional link in `context.document_links`.
+pub async fn upsert_document_link(
     pools: &DbPools,
     ctx: &TxContext,
     from_id: Uuid,
@@ -1268,21 +1279,24 @@ pub async fn upsert_item_link(
     relation: String,
     note: String,
     reject_archived_source: bool,
-) -> Result<ItemLinkMutationResult, AppError> {
+) -> Result<DocumentLinkMutationResult, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let from_row = sqlx::query(
                     "SELECT archived_at IS NOT NULL AS is_archived,
-                            context.my_item_access(id) AS my_access
-                     FROM context.items WHERE id = $1::uuid",
+                            context.my_document_access(id) AS my_access
+                     FROM context.documents WHERE id = $1::uuid",
                 )
                 .bind(from_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?
                 .ok_or_else(|| {
-                    AppError::tool(McpErrorCode::NotFound, "Source item `from_id` not found.")
+                    AppError::tool(
+                        McpErrorCode::NotFound,
+                        "Source document `from_id` not found.",
+                    )
                 })?;
 
                 if from_row.get::<i16, _>("my_access") < 2 {
@@ -1295,23 +1309,23 @@ pub async fn upsert_item_link(
                 if reject_archived_source {
                     if from_row.get::<bool, _>("is_archived") {
                         return Err(AppError::tool(
-                            McpErrorCode::ItemArchived,
-                            "Cannot add links on an archived item.",
+                            McpErrorCode::DocumentArchived,
+                            "Cannot add links on an archived document.",
                         ));
                     }
-                    lock_active_item_for_share(
+                    lock_active_document_for_share(
                         tx,
                         from_id,
-                        "Cannot add links on an archived item.",
+                        "Cannot add links on an archived document.",
                     )
                     .await?;
                 }
 
-                require_item_visible(tx, to_id, "Target item `to_id` not found.").await?;
+                require_document_visible(tx, to_id, "Target document `to_id` not found.").await?;
 
                 // PostgreSQL 18 `RETURNING old/new` atomically reports whether the link was inserted or modified.
                 let row = sqlx::query(
-                    "INSERT INTO context.item_links (from_id, to_id, relation, note)
+                    "INSERT INTO context.document_links (from_id, to_id, relation, note)
                      VALUES ($1::uuid, $2::uuid, $3, $4)
                      ON CONFLICT (from_id, to_id, relation) DO UPDATE SET note = EXCLUDED.note
                      RETURNING from_id, to_id, relation, note, created_by, created_at,
@@ -1325,7 +1339,7 @@ pub async fn upsert_item_link(
                 .await
                 .map_err(AppError::from_sqlx)?;
 
-                Ok(ItemLinkMutationResult {
+                Ok(DocumentLinkMutationResult {
                     from_id: row.get("from_id"),
                     to_id: row.get("to_id"),
                     relation: row.get("relation"),
@@ -1339,8 +1353,8 @@ pub async fn upsert_item_link(
         .await
 }
 
-/// Remove an explicit typed directional link from `context.item_links`.
-pub async fn delete_item_link(
+/// Remove an explicit typed directional link from `context.document_links`.
+pub async fn delete_document_link(
     pools: &DbPools,
     ctx: &TxContext,
     from_id: Uuid,
@@ -1353,11 +1367,11 @@ pub async fn delete_item_link(
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 if check_to_id_first {
-                    require_item_visible(tx, to_id, "Item not found.").await?;
+                    require_document_visible(tx, to_id, "Document not found.").await?;
                 }
 
                 let from_access: Option<i16> = sqlx::query_scalar(
-                    "SELECT context.my_item_access(id) FROM context.items WHERE id = $1::uuid",
+                    "SELECT context.my_document_access(id) FROM context.documents WHERE id = $1::uuid",
                 )
                 .bind(from_id)
                 .fetch_optional(&mut **tx)
@@ -1368,24 +1382,24 @@ pub async fn delete_item_link(
                     None => {
                         return Err(AppError::tool(
                             McpErrorCode::NotFound,
-                            "Source item `from_id` not found.",
+                            "Source document `from_id` not found.",
                         ));
                     }
                     Some(acc) if acc < 2 => {
                         return Err(AppError::tool(
                             McpErrorCode::WriteAccessDenied,
-                            "You need write or owner access on the source item to remove this link.",
+                            "You need write or owner access on the source document to remove this link.",
                         ));
                     }
                     Some(_) => {}
                 }
 
                 if check_to_id_after {
-                    require_item_visible(tx, to_id, "Target item `to_id` not found.").await?;
+                    require_document_visible(tx, to_id, "Target document `to_id` not found.").await?;
                 }
 
                 let res = sqlx::query(
-                    "DELETE FROM context.item_links
+                    "DELETE FROM context.document_links
                      WHERE from_id = $1::uuid AND to_id = $2::uuid AND relation = $3",
                 )
                 .bind(from_id)

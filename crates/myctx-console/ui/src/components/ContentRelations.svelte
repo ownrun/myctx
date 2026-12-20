@@ -8,15 +8,15 @@
     isLinkRelation,
     LinkRelation,
     type ConfirmModalState,
-    type ContentItemLink,
-    type ContentItemSummary,
-    type ContentItemsResponse,
+    type ContentDocumentLink,
+    type ContentDocumentSummary,
+    type ContentDocumentsResponse,
     type ContentRelationsResponse,
-    type RelatedItemSummary,
+    type RelatedDocumentSummary,
   } from '../types';
 
   interface Props {
-    itemId: string;
+    documentId: string;
     data: ContentRelationsResponse | null;
     loading: boolean;
     error: string | null;
@@ -35,7 +35,7 @@
   }
 
   let {
-    itemId,
+    documentId,
     data,
     loading,
     error,
@@ -76,10 +76,10 @@
   // Inline "+ Link document" form state
   let linkFormOpen = $state(false);
   let searchQuery = $state('');
-  let searchResults = $state<ContentItemSummary[]>([]);
+  let searchResults = $state<ContentDocumentSummary[]>([]);
   let searching = $state(false);
   let searchError = $state<string | null>(null);
-  let selectedTarget = $state<ContentItemSummary | null>(null);
+  let selectedTarget = $state<ContentDocumentSummary | null>(null);
   let relation = $state<LinkRelation>(LinkRelation.RelatedTo);
   let note = $state('');
   let submitting = $state(false);
@@ -87,11 +87,11 @@
   let unlinkingKey = $state<string | null>(null);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let searchSeq = 0;
-  let lastItemId = '';
+  let lastDocumentId = '';
 
   $effect(() => {
-    if (itemId !== lastItemId) {
-      lastItemId = itemId;
+    if (documentId !== lastDocumentId) {
+      lastDocumentId = documentId;
       resetLinkForm();
     }
   });
@@ -170,11 +170,11 @@
       if (q.trim()) params.set('q', q.trim());
       else params.set('sort', 'updated');
       params.set('limit', '8');
-      const res = await request<ContentItemsResponse>(
-        `/api/content/items?${params.toString()}`,
+      const res = await request<ContentDocumentsResponse>(
+        `/api/content/documents?${params.toString()}`,
       );
       if (seq !== searchSeq) return;
-      searchResults = res.items.filter((it) => it.id !== itemId);
+      searchResults = res.documents.filter((it) => it.id !== documentId);
     } catch (err) {
       if (seq !== searchSeq) return;
       searchError = errorMessage(err, 'Failed to search documents.');
@@ -208,7 +208,7 @@
       const trimmedNote = note.trim();
       if (trimmedNote) body.note = trimmedNote;
       await request<unknown>(
-        `/api/content/items/${encodeURIComponent(itemId)}/links`,
+        `/api/content/documents/${encodeURIComponent(documentId)}/links`,
         { method: 'POST', body },
       );
       const linkedTitle = selectedTarget.title;
@@ -222,12 +222,12 @@
     }
   }
 
-  function requestUnlink(link: ContentItemLink) {
+  function requestUnlink(link: ContentDocumentLink) {
     if (!canEditLinks || link.direction !== 'outgoing') return;
-    const key = `${link.direction}:${link.relation}:${link.item.id}`;
+    const key = `${link.direction}:${link.relation}:${link.document.id}`;
     onRequestConfirm({
       kind: 'custom',
-      title: `Remove link to "${link.item.title}"?`,
+      title: `Remove link to "${link.document.title}"?`,
       body: `This removes the "${formatRelationLabel(link.relation)}" link without modifying either document.`,
       confirmLabel: 'Remove Link',
       danger: true,
@@ -235,18 +235,18 @@
         unlinkingKey = key;
         try {
           await request<{ deleted: boolean }>(
-            `/api/content/items/${encodeURIComponent(itemId)}/links`,
+            `/api/content/documents/${encodeURIComponent(documentId)}/links`,
             {
               method: 'DELETE',
               body: {
-                to_id: link.item.id,
+                to_id: link.document.id,
                 relation: link.relation,
                 direction: link.direction,
               },
             },
           );
           await onLinksMutated();
-          onFlash('ok', `Removed link to "${link.item.title}".`);
+          onFlash('ok', `Removed link to "${link.document.title}".`);
         } catch (err) {
           onFlash(
             'err',
@@ -260,15 +260,15 @@
   }
 </script>
 
-{#snippet renderRelatedGroup(title: string, items: RelatedItemSummary[])}
-  {#if items.length > 0}
+{#snippet renderRelatedGroup(title: string, documents: RelatedDocumentSummary[])}
+  {#if documents.length > 0}
     <section class="section-block">
       <div class="section-head">
         <h2>{title}</h2>
       </div>
 
       <div class="flush-list">
-        {#each items as rel (rel.id + rel.relation_kind + (rel.direction ?? ''))}
+        {#each documents as rel (rel.id + rel.relation_kind + (rel.direction ?? ''))}
           {@const fromEmail = isEmailExternalKey(rel.external_key)}
           <div class="flush-row related-row">
             <button
@@ -492,15 +492,15 @@
 
       {#if explicitLinks.length > 0}
         <div class="flush-list">
-          {#each explicitLinks as link (link.direction + ':' + link.relation + ':' + link.item.id)}
-            {@const linkKey = `${link.direction}:${link.relation}:${link.item.id}`}
-            {@const fromEmail = isEmailExternalKey(link.item.external_key)}
+          {#each explicitLinks as link (link.direction + ':' + link.relation + ':' + link.document.id)}
+            {@const linkKey = `${link.direction}:${link.relation}:${link.document.id}`}
+            {@const fromEmail = isEmailExternalKey(link.document.external_key)}
             {@const canUnlink = canEditLinks && link.direction === 'outgoing'}
             <div class="flush-row related-row doc-link-row">
               <button
                 type="button"
                 class="related-row-trigger"
-                onclick={() => onOpenRelated(link.item.id)}
+                onclick={() => onOpenRelated(link.document.id)}
               >
                 <span class="item-row-head doc-link-row-head">
                   <span class="relation-pill">
@@ -512,14 +512,14 @@
                         <Icon name="mail" size="sm" />
                       </span>
                     {/if}
-                    <span class="item-row-title">{link.item.title}</span>
+                    <span class="item-row-title">{link.document.title}</span>
                   </span>
                   <span class="item-row-right tabular">
-                    {#if link.item.archived_at}
+                    {#if link.document.archived_at}
                       <span class="archived-badge">Archived</span>
                     {/if}
-                    <span class="item-updated" title={link.item.updated_at}>
-                      v{link.item.version} &middot; {formatRelativePast(link.item.updated_at)}
+                    <span class="item-updated" title={link.document.updated_at}>
+                      v{link.document.version} &middot; {formatRelativePast(link.document.updated_at)}
                     </span>
                   </span>
                 </span>
@@ -529,7 +529,7 @@
                 {/if}
 
                 <span class="item-meta">
-                  <code class="item-space">{link.item.space}</code>
+                  <code class="item-space">{link.document.space}</code>
                   {#if link.created_by}
                     <span class="meta-sep" aria-hidden="true">&middot;</span>
                     <span title={link.created_at}>
@@ -543,7 +543,7 @@
                 <button
                   type="button"
                   class="icon-btn"
-                  aria-label="Unlink {link.item.title}"
+                  aria-label="Unlink {link.document.title}"
                   title="Remove link"
                   disabled={unlinkingKey === linkKey}
                   onclick={() => requestUnlink(link)}
@@ -555,8 +555,8 @@
               <button
                 type="button"
                 class="icon-btn chevron-btn"
-                aria-label="Open {link.item.title}"
-                onclick={() => onOpenRelated(link.item.id)}
+                aria-label="Open {link.document.title}"
+                onclick={() => onOpenRelated(link.document.id)}
               >
                 <Icon name="chevron" size="sm" />
               </button>

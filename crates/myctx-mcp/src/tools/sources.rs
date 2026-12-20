@@ -20,14 +20,14 @@ use serde_json::json;
 
 use super::{ToolDeps, json_success, require_scopes};
 use crate::schema::{
-    EmailAttachmentSummary, EmailSearchThreadMember, GetSourceItemInput, GetSourceItemOutput,
-    ImportSourceItemInput, ImportSourceItemOutput, MAX_GET_BODY_CHARS, MAX_LINK_NOTE_CHARS,
-    MAX_QUERY_CHARS, MAX_TAGS_COUNT, MAX_TITLE_CHARS, ManageSourceAction, ManageSourceInput,
-    ManageSourceSetupLinkOutput, ManageSourceSyncOutput, ManageSourceTriageOutput,
-    ManageSourceUpdateOutput, SearchSourceStatus, SearchSourcesInput, SearchSourcesOutput,
-    SourceSearchHit, normalize_link_relation, normalize_opt_space, normalize_tags,
-    parse_email_status_filter, parse_opt_imap_date_filter, parse_opt_uuid, parse_uuid,
-    validate_imap_folder, validate_imap_search_term, validate_reason,
+    EmailAttachmentSummary, EmailSearchThreadMember, GetSourceDocumentInput,
+    GetSourceDocumentOutput, ImportSourceDocumentInput, ImportSourceDocumentOutput,
+    MAX_GET_BODY_CHARS, MAX_LINK_NOTE_CHARS, MAX_QUERY_CHARS, MAX_TAGS_COUNT, MAX_TITLE_CHARS,
+    ManageSourceAction, ManageSourceInput, ManageSourceSetupLinkOutput, ManageSourceSyncOutput,
+    ManageSourceTriageOutput, ManageSourceUpdateOutput, SearchSourceStatus, SearchSourcesInput,
+    SearchSourcesOutput, SourceSearchHit, normalize_link_relation, normalize_opt_space,
+    normalize_tags, parse_email_status_filter, parse_opt_imap_date_filter, parse_opt_uuid,
+    parse_uuid, validate_imap_folder, validate_imap_search_term, validate_reason,
 };
 
 fn require_sources(deps: &ToolDeps) -> Result<&SourcesHandle, AppError> {
@@ -52,7 +52,7 @@ fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {
         has_attachments: m.has_attachments,
         external_key: m.external_key,
         import_status: m.import_status.as_str(),
-        existing_item_id: m.existing_item_id,
+        existing_document_id: m.existing_document_id,
         existing_space: m.existing_space,
         matched: m.matched,
     }
@@ -69,7 +69,7 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
             kind: "imap",
             external_key: h.external_key,
             import_status: h.import_status.as_str(),
-            existing_item_id: h.existing_item_id,
+            existing_document_id: h.existing_document_id,
             existing_space: h.existing_space,
             date,
             folder: Some(h.folder),
@@ -89,7 +89,7 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
                 .into_iter()
                 .map(map_thread_member)
                 .collect(),
-            document_id: None,
+            paperless_document_id: None,
             title: None,
             correspondent: None,
             document_type: None,
@@ -104,7 +104,7 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
             kind: "paperless",
             external_key: h.external_key,
             import_status: h.import_status.as_str(),
-            existing_item_id: h.existing_item_id,
+            existing_document_id: h.existing_document_id,
             existing_space: h.existing_space,
             date,
             folder: None,
@@ -120,7 +120,7 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
             thread_count: None,
             thread_participants: Vec::new(),
             thread_messages: Vec::new(),
-            document_id: h.doc_id,
+            paperless_document_id: h.doc_id,
             title: Some(h.subject),
             correspondent: h.correspondent,
             document_type: h.document_type,
@@ -201,7 +201,7 @@ pub async fn search_sources(
                 total_matches: Some(0),
                 returned: 0,
                 sources: Vec::new(),
-                items: Vec::new(),
+                documents: Vec::new(),
             });
         }
 
@@ -224,7 +224,7 @@ pub async fn search_sources(
                 .filter(|h| h.import_status == EmailImportStatus::New)
                 .count();
 
-            let items: Vec<SourceSearchHit> = outcome
+            let documents: Vec<SourceSearchHit> = outcome
                 .messages
                 .into_iter()
                 .filter(|h| status_filter.is_none_or(|st| h.import_status == st))
@@ -234,7 +234,7 @@ pub async fn search_sources(
                     kind: "imap",
                     external_key: h.external_key,
                     import_status: h.import_status.as_str(),
-                    existing_item_id: h.existing_item_id,
+                    existing_document_id: h.existing_document_id,
                     existing_space: h.existing_space,
                     date: h
                         .date
@@ -256,7 +256,7 @@ pub async fn search_sources(
                         .into_iter()
                         .map(map_thread_member)
                         .collect(),
-                    document_id: None,
+                    paperless_document_id: None,
                     title: None,
                     correspondent: None,
                     document_type: None,
@@ -266,7 +266,7 @@ pub async fn search_sources(
                     archive_serial_number: None,
                 })
                 .collect();
-            let returned = items.len();
+            let returned = documents.len();
             let sources = vec![SearchSourceStatus {
                 source_id: outcome.source_id,
                 source_name: outcome.source_name.clone(),
@@ -287,7 +287,7 @@ pub async fn search_sources(
                 total_matches: Some(outcome.total_matches),
                 returned,
                 sources,
-                items,
+                documents,
             });
         }
     }
@@ -327,13 +327,13 @@ pub async fn search_sources(
             new_count: s.new_count,
         })
         .collect();
-    let items: Vec<SourceSearchHit> = outcome
+    let documents: Vec<SourceSearchHit> = outcome
         .messages
         .into_iter()
         .filter(|h| status_filter.is_none_or(|st| h.import_status == st))
         .map(map_feed_hit)
         .collect();
-    let returned = items.len();
+    let returned = documents.len();
 
     json_success(&SearchSourcesOutput {
         source_id,
@@ -343,14 +343,14 @@ pub async fn search_sources(
         total_matches: None,
         returned,
         sources,
-        items,
+        documents,
     })
 }
 
-pub async fn get_source_item(
+pub async fn get_source_document(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: GetSourceItemInput,
+    input: GetSourceDocumentInput,
 ) -> Result<CallToolResult, AppError> {
     let enabled = require_sources(deps)?;
     require_scopes(auth, &[AuthScope::SourcesRead])?;
@@ -371,10 +371,10 @@ pub async fn get_source_item(
 
     match src.kind {
         SourceKind::Imap => {
-            if input.document_id.is_some() {
+            if input.paperless_document_id.is_some() {
                 return Err(AppError::tool(
                     McpErrorCode::InvalidInput,
-                    "`document_id` is only valid for Paperless sources; pass `folder`, `uid`, and `uidvalidity` for IMAP.",
+                    "`paperless_document_id` is only valid for Paperless sources; pass `folder`, `uid`, and `uidvalidity` for IMAP.",
                 ));
             }
             let raw_folder = input.folder.as_deref().ok_or_else(|| {
@@ -432,7 +432,7 @@ pub async fn get_source_item(
                 })
                 .collect();
 
-            json_success(&GetSourceItemOutput {
+            json_success(&GetSourceDocumentOutput {
                 source_id: outcome.source_id,
                 source_name: outcome.source_name,
                 kind: "imap",
@@ -441,7 +441,7 @@ pub async fn get_source_item(
                 body_total_chars: outcome.body_total_chars,
                 body_truncated: outcome.body_truncated,
                 import_status: outcome.import_status.as_str(),
-                existing_item_id: outcome.existing_item_id,
+                existing_document_id: outcome.existing_document_id,
                 existing_space: outcome.existing_space,
                 folder: Some(outcome.folder),
                 uid: Some(outcome.uid),
@@ -454,7 +454,7 @@ pub async fn get_source_item(
                     .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
                 message_id: outcome.message_id,
                 attachments: Some(attachments),
-                document_id: None,
+                paperless_document_id: None,
                 title: None,
                 correspondent: None,
                 document_type: None,
@@ -470,13 +470,13 @@ pub async fn get_source_item(
             if input.folder.is_some() || input.uid.is_some() || input.uidvalidity.is_some() {
                 return Err(AppError::tool(
                     McpErrorCode::InvalidInput,
-                    "`folder`, `uid`, and `uidvalidity` are only valid for IMAP sources; pass `document_id` for Paperless.",
+                    "`folder`, `uid`, and `uidvalidity` are only valid for IMAP sources; pass `paperless_document_id` for Paperless.",
                 ));
             }
-            let doc_id = input.document_id.ok_or_else(|| {
+            let doc_id = input.paperless_document_id.ok_or_else(|| {
                 AppError::tool(
                     McpErrorCode::InvalidInput,
-                    "`document_id` is required for Paperless sources.",
+                    "`paperless_document_id` is required for Paperless sources.",
                 )
             })?;
             validate_paperless_doc_id(doc_id)?;
@@ -486,7 +486,7 @@ pub async fn get_source_item(
                 .preview_paperless_document(auth, source_id, doc_id, max_body_chars as usize)
                 .await?;
 
-            json_success(&GetSourceItemOutput {
+            json_success(&GetSourceDocumentOutput {
                 source_id: outcome.source_id,
                 source_name: outcome.source_name,
                 kind: "paperless",
@@ -495,7 +495,7 @@ pub async fn get_source_item(
                 body_total_chars: outcome.content_total_chars,
                 body_truncated: outcome.content_truncated,
                 import_status: outcome.import_status.as_str(),
-                existing_item_id: outcome.existing_item_id,
+                existing_document_id: outcome.existing_document_id,
                 existing_space: outcome.existing_space,
                 folder: None,
                 uid: None,
@@ -506,7 +506,7 @@ pub async fn get_source_item(
                 date: None,
                 message_id: None,
                 attachments: None,
-                document_id: Some(outcome.doc_id),
+                paperless_document_id: Some(outcome.doc_id),
                 title: Some(outcome.title),
                 correspondent: outcome.correspondent,
                 document_type: outcome.document_type,
@@ -523,10 +523,10 @@ pub async fn get_source_item(
     }
 }
 
-pub async fn import_source_item(
+pub async fn import_source_document(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ImportSourceItemInput,
+    input: ImportSourceDocumentInput,
 ) -> Result<CallToolResult, AppError> {
     let enabled = require_sources(deps)?;
     require_scopes(
@@ -604,10 +604,10 @@ pub async fn import_source_item(
 
     match src.kind {
         SourceKind::Imap => {
-            if input.document_id.is_some() {
+            if input.paperless_document_id.is_some() {
                 return Err(AppError::tool(
                     McpErrorCode::InvalidInput,
-                    "`document_id` is only valid for Paperless sources.",
+                    "`paperless_document_id` is only valid for Paperless sources.",
                 ));
             }
             if let Some(raw_messages) = input.thread_messages {
@@ -661,10 +661,10 @@ pub async fn import_source_item(
                     )
                     .await?;
 
-                json_success(&ImportSourceItemOutput {
+                json_success(&ImportSourceDocumentOutput {
                     kind: "imap",
                     outcome: outcome.outcome.as_str(),
-                    item_id: outcome.item_id,
+                    document_id: outcome.document_id,
                     space: outcome.space,
                     title: outcome.title,
                     external_key: outcome.external_key,
@@ -730,10 +730,10 @@ pub async fn import_source_item(
                     )
                     .await?;
 
-                json_success(&ImportSourceItemOutput {
+                json_success(&ImportSourceDocumentOutput {
                     kind: "imap",
                     outcome: outcome.outcome.as_str(),
-                    item_id: outcome.item_id,
+                    document_id: outcome.document_id,
                     space: outcome.space,
                     title: outcome.title,
                     external_key: outcome.external_key,
@@ -753,13 +753,13 @@ pub async fn import_source_item(
             {
                 return Err(AppError::tool(
                     McpErrorCode::InvalidInput,
-                    "`folder`, `uid`, `uidvalidity`, and `thread_messages` are only valid for IMAP sources; pass `document_id` for Paperless.",
+                    "`folder`, `uid`, `uidvalidity`, and `thread_messages` are only valid for IMAP sources; pass `paperless_document_id` for Paperless.",
                 ));
             }
-            let doc_id = input.document_id.ok_or_else(|| {
+            let doc_id = input.paperless_document_id.ok_or_else(|| {
                 AppError::tool(
                     McpErrorCode::InvalidInput,
-                    "`document_id` is required for Paperless sources.",
+                    "`paperless_document_id` is required for Paperless sources.",
                 )
             })?;
             validate_paperless_doc_id(doc_id)?;
@@ -784,10 +784,10 @@ pub async fn import_source_item(
                 )
                 .await?;
 
-            json_success(&ImportSourceItemOutput {
+            json_success(&ImportSourceDocumentOutput {
                 kind: "paperless",
                 outcome: outcome.outcome.as_str(),
-                item_id: outcome.item_id,
+                document_id: outcome.document_id,
                 space: outcome.space,
                 title: outcome.title,
                 external_key: outcome.external_key,
@@ -1041,7 +1041,7 @@ async fn manage_source_sync(
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
             format!(
-                "Source '{}' is a Paperless-ngx connector and operates on-demand. Use `search_sources`, `get_source_item`, and `import_source_item` instead.",
+                "Source '{}' is a Paperless-ngx connector and operates on-demand. Use `search_sources`, `get_source_document`, and `import_source_document` instead.",
                 src.name
             ),
         ));
@@ -1051,7 +1051,7 @@ async fn manage_source_sync(
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
             format!(
-                "Source '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use `search_sources`, `get_source_item`, and `import_source_item` (or switch to `auto` via `manage_source(action: \"update\", sync_mode: \"auto\")`).",
+                "Source '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use `search_sources`, `get_source_document`, and `import_source_document` (or switch to `auto` via `manage_source(action: \"update\", sync_mode: \"auto\")`).",
                 src.name
             ),
         ));
@@ -1090,7 +1090,7 @@ async fn manage_source_sync(
         source_name: outcome.source_name,
         target_space: outcome.owner_role,
         fetched_messages: outcome.fetched_messages,
-        imported_items: outcome.imported_items,
+        imported_documents: outcome.imported_documents,
         attached_files: outcome.attached_files,
         skipped_filtered: outcome.skipped_filtered,
         skipped_oversized: outcome.skipped_oversized,

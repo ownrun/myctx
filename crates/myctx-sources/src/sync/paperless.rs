@@ -7,15 +7,16 @@ use uuid::Uuid;
 use super::SourceSyncEngine;
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
 use super::import::{
-    ImportPreflight, LinkSpec, OnDemandItemMeta, OnDemandItemUpsert, parse_common_import_params,
-    preflight_import, upsert_item_link_in_tx, upsert_on_demand_item_in_tx,
+    ImportPreflight, LinkSpec, OnDemandDocumentMeta, OnDemandDocumentUpsert,
+    parse_common_import_params, preflight_import, upsert_document_link_in_tx,
+    upsert_on_demand_document_in_tx,
 };
 use super::types::{
     ImportEmailStatus, ImportPaperlessOutcome, ImportPaperlessRequest, PaperlessPreviewOutcome,
     PaperlessTriageOutcome, SyncAuditContext,
 };
 use crate::crypto::PaperlessCredentials;
-use crate::paperless::{PaperlessTestResult, prepare_paperless_item_for_import};
+use crate::paperless::{PaperlessTestResult, prepare_paperless_document_for_import};
 use crate::store::{
     PaperlessSourceConfig, SourceAuditAction, SourceAuditMeta, SourceKind, SourceRecord,
     dismiss_triage_key_with_audit, format_paperless_external_key, format_paperless_external_uri,
@@ -99,7 +100,7 @@ impl SourceSyncEngine {
         let external_uri = format_paperless_external_uri(doc.doc_id);
         let keys = [external_key.clone()];
         let (existing_map, dismissed_set) = resolve_email_statuses(self, auth, &keys).await?;
-        let (import_status, existing_item_id, existing_space) =
+        let (import_status, existing_document_id, existing_space) =
             classify_email_status(Some(&external_key), &existing_map, &dismissed_set);
 
         let limit_chars = max_body_chars.clamp(100, 50_000);
@@ -121,7 +122,7 @@ impl SourceSyncEngine {
             external_uri,
             default_save_pdf: pl_cfg.save_pdf,
             import_status,
-            existing_item_id,
+            existing_document_id,
             existing_space,
             content,
             content_total_chars,
@@ -129,9 +130,9 @@ impl SourceSyncEngine {
         })
     }
 
-    /// Import a single Paperless-ngx document into `context.items` under `SET LOCAL ROLE <auth.db_role>`,
+    /// Import a single Paperless-ngx document into `context.documents` under `SET LOCAL ROLE <auth.db_role>`,
     /// attaching a `vault.files` row (`external_uri = "paperless:doc/<id>"`, plus optional inline PDF
-    /// bytes when `save_pdf == true`), optional `context.item_links` link, and auto-clearing any
+    /// bytes when `save_pdf == true`), optional `context.document_links` link, and auto-clearing any
     /// dismissed triage row in `ingest.email_triage`.
     pub async fn import_paperless_document(
         &self,
@@ -163,7 +164,7 @@ impl SourceSyncEngine {
             )
             .await?;
 
-        let prepared = prepare_paperless_item_for_import(
+        let prepared = prepare_paperless_document_for_import(
             source.id,
             &source.name,
             &pl_cfg,
@@ -188,7 +189,7 @@ impl SourceSyncEngine {
         match preflight {
             ImportPreflight::Archived { id, space, title } => Ok(ImportPaperlessOutcome {
                 outcome: ImportEmailStatus::ArchivedSkip,
-                item_id: id,
+                document_id: id,
                 space,
                 title,
                 external_key: prepared.external_key,
@@ -199,7 +200,7 @@ impl SourceSyncEngine {
             }),
             ImportPreflight::Existing { id, space, title } => {
                 let link_added = self
-                    .upsert_item_link_if_requested(auth, id, common.link_spec, common.reason)
+                    .upsert_document_link_if_requested(auth, id, common.link_spec, common.reason)
                     .await?;
                 self.clear_dismissed_triage_keys(
                     auth.user_id,
@@ -210,7 +211,7 @@ impl SourceSyncEngine {
                 .await;
                 Ok(ImportPaperlessOutcome {
                     outcome: ImportEmailStatus::Existing,
-                    item_id: id,
+                    document_id: id,
                     space,
                     title,
                     external_key: prepared.external_key,
@@ -290,7 +291,7 @@ impl SourceSyncEngine {
                         audit,
                         serde_json::json!({
                             "kind": "paperless",
-                            "item_id": outcome.item_id,
+                            "document_id": outcome.document_id,
                             "space": outcome.space,
                             "doc_id": req.doc_id,
                             "pdf_saved": outcome.pdf_saved,
@@ -406,7 +407,7 @@ async fn insert_on_demand_paperless_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     payload: OnDemandPaperlessInsert,
 ) -> Result<ImportPaperlessOutcome, AppError> {
-    let meta = OnDemandItemMeta {
+    let meta = OnDemandDocumentMeta {
         target_space: &payload.target_space,
         title: &payload.title,
         body: &payload.body,
@@ -414,14 +415,14 @@ async fn insert_on_demand_paperless_in_tx(
         starts_on: payload.starts_on,
         external_key: &payload.external_key,
         link: payload.link.as_ref(),
-        existing_item_label: "document",
-        concurrent_conflict_msg: "Paperless document was concurrently imported in this space; retry to inspect the existing item.",
+        existing_document_label: "document",
+        concurrent_conflict_msg: "Paperless document was concurrently imported in this space; retry to inspect the existing document.",
     };
-    let (item_id, space, title) = match upsert_on_demand_item_in_tx(tx, &meta).await? {
-        OnDemandItemUpsert::ArchivedSkip { id, space, title } => {
+    let (document_id, space, title) = match upsert_on_demand_document_in_tx(tx, &meta).await? {
+        OnDemandDocumentUpsert::ArchivedSkip { id, space, title } => {
             return Ok(ImportPaperlessOutcome {
                 outcome: ImportEmailStatus::ArchivedSkip,
-                item_id: id,
+                document_id: id,
                 space,
                 title,
                 external_key: payload.external_key,
@@ -431,7 +432,7 @@ async fn insert_on_demand_paperless_in_tx(
                 link_added: false,
             });
         }
-        OnDemandItemUpsert::Existing {
+        OnDemandDocumentUpsert::Existing {
             id,
             space,
             title,
@@ -439,7 +440,7 @@ async fn insert_on_demand_paperless_in_tx(
         } => {
             return Ok(ImportPaperlessOutcome {
                 outcome: ImportEmailStatus::Existing,
-                item_id: id,
+                document_id: id,
                 space,
                 title,
                 external_key: payload.external_key,
@@ -449,7 +450,7 @@ async fn insert_on_demand_paperless_in_tx(
                 link_added,
             });
         }
-        OnDemandItemUpsert::Created { id, space, title } => (id, space, title),
+        OnDemandDocumentUpsert::Created { id, space, title } => (id, space, title),
     };
 
     let mut attachments_saved = 0u32;
@@ -461,13 +462,13 @@ async fn insert_on_demand_paperless_in_tx(
             "Paperless-ngx document reference"
         };
         let inserted = sqlx::query_as::<_, (Uuid, String)>(
-            "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, data)
+            "INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, data)
              VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (item_id, external_uri)
+             ON CONFLICT (document_id, external_uri)
                WHERE external_uri IS NOT NULL AND archived_at IS NULL
              DO NOTHING RETURNING id, checksum",
         )
-        .bind(item_id)
+        .bind(document_id)
         .bind(&payload.filename)
         .bind(description)
         .bind("application/pdf")
@@ -496,14 +497,14 @@ async fn insert_on_demand_paperless_in_tx(
     }
 
     let link_added = if let Some(ref link) = payload.link {
-        upsert_item_link_in_tx(tx, item_id, link).await?
+        upsert_document_link_in_tx(tx, document_id, link).await?
     } else {
         false
     };
 
     Ok(ImportPaperlessOutcome {
         outcome: ImportEmailStatus::Created,
-        item_id,
+        document_id,
         space,
         title,
         external_key: payload.external_key,

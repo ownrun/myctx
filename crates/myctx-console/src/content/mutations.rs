@@ -8,29 +8,30 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use myctx_core::validated::{AuditReason, LinkRelation, ShortDescription};
 use myctx_store::agents;
-use myctx_store::items as items_domain;
+use myctx_store::documents as documents_domain;
 use myctx_store::secrets::{self as secrets_domain, RevokeScope, SecretLookup, UpsertSecretParams};
 use myctx_store::{format_opt_ts, format_ts};
 use uuid::Uuid;
 
 use super::dto::{
-    ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentItemLinkMutationResponse,
-    ContentItemMutationRequest, ContentItemMutationResponse, CreateItemLinkRequest,
-    DeleteItemLinkRequest, DeleteItemLinkResponse, MAX_BULK_ARCHIVE_IDS, MAX_SECRET_DATA_BYTES,
-    MAX_SECRET_KEYS, MAX_SECRET_VERSIONS_LIST_LIMIT, PutSecretRequest, PutSecretResponse,
-    SecretRevealRequest, SecretRevealResponse, SecretVersionSummary, SecretVersionsResponse,
+    ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentDocumentLinkMutationResponse,
+    ContentDocumentMutationRequest, ContentDocumentMutationResponse, CreateDocumentLinkRequest,
+    DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, MAX_BULK_ARCHIVE_IDS,
+    MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, MAX_SECRET_VERSIONS_LIST_LIMIT, PutSecretRequest,
+    PutSecretResponse, SecretRevealRequest, SecretRevealResponse, SecretVersionSummary,
+    SecretVersionsResponse,
 };
 use super::parsing::{no_cache_json, require_secrets_enabled};
 use crate::circles::{
-    ApiResult, bad_request, parse_item_id, parse_json, require_session, require_write_session,
+    ApiResult, bad_request, parse_document_id, parse_json, require_session, require_write_session,
     ui_ro_tx, ui_rw_tx,
 };
 use crate::routes::{SourcesState, api_json};
 
 // ============================================================================
-// 8. POST /api/content/items/{id}/archive
-// 9. POST /api/content/items/{id}/restore
-// 10. POST /api/content/items/bulk-archive
+// 8. POST /api/content/documents/{id}/archive
+// 9. POST /api/content/documents/{id}/restore
+// 10. POST /api/content/documents/bulk-archive
 // ============================================================================
 
 pub fn validate_mutation_reason(
@@ -44,11 +45,11 @@ pub fn validate_mutation_reason(
 
 pub fn validate_bulk_archive_ids(ids: &[Uuid]) -> Result<Vec<Uuid>, String> {
     if ids.is_empty() {
-        return Err("At least one item ID is required.".to_string());
+        return Err("At least one document ID is required.".to_string());
     }
     if ids.len() > MAX_BULK_ARCHIVE_IDS {
         return Err(format!(
-            "At most {MAX_BULK_ARCHIVE_IDS} item IDs may be archived in one request."
+            "At most {MAX_BULK_ARCHIVE_IDS} document IDs may be archived in one request."
         ));
     }
     let mut seen = HashSet::with_capacity(ids.len());
@@ -61,33 +62,33 @@ pub fn validate_bulk_archive_ids(ids: &[Uuid]) -> Result<Vec<Uuid>, String> {
     Ok(out)
 }
 
-pub async fn post_api_content_item_archive(
+pub async fn post_api_content_document_archive(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-    payload: Result<Json<ContentItemMutationRequest>, JsonRejection>,
+    payload: Result<Json<ContentDocumentMutationRequest>, JsonRejection>,
 ) -> ApiResult {
-    mutate_item_archive_state(state, raw_id, headers, payload, true).await
+    mutate_document_archive_state(state, raw_id, headers, payload, true).await
 }
 
-pub async fn post_api_content_item_restore(
+pub async fn post_api_content_document_restore(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-    payload: Result<Json<ContentItemMutationRequest>, JsonRejection>,
+    payload: Result<Json<ContentDocumentMutationRequest>, JsonRejection>,
 ) -> ApiResult {
-    mutate_item_archive_state(state, raw_id, headers, payload, false).await
+    mutate_document_archive_state(state, raw_id, headers, payload, false).await
 }
 
-pub async fn mutate_item_archive_state(
+pub async fn mutate_document_archive_state(
     state: Arc<SourcesState>,
     raw_id: String,
     headers: HeaderMap,
-    payload: Result<Json<ContentItemMutationRequest>, JsonRejection>,
+    payload: Result<Json<ContentDocumentMutationRequest>, JsonRejection>,
     archive: bool,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     if req.expected_version < 1 {
         return Err(bad_request("expected_version must be >= 1."));
@@ -101,10 +102,10 @@ pub async fn mutate_item_archive_state(
         validate_mutation_reason(req.reason.as_deref(), default_reason).map_err(bad_request)?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
 
-    let res = items_domain::set_item_archived(
+    let res = documents_domain::set_document_archived(
         &state.pools,
         &tx_ctx,
-        item_id,
+        document_id,
         req.expected_version,
         archive,
     )
@@ -112,7 +113,7 @@ pub async fn mutate_item_archive_state(
     .map_err(|e| e.into_app_error("Reload and try again."))?;
     Ok(api_json(
         StatusCode::OK,
-        &ContentItemMutationResponse {
+        &ContentDocumentMutationResponse {
             id: res.id,
             version: res.version,
             archived_at: format_opt_ts(res.archived_at),
@@ -133,7 +134,8 @@ pub async fn post_api_content_bulk_archive(
         .map_err(bad_request)?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
 
-    let res = items_domain::bulk_archive_items(&state.pools, &tx_ctx, dedup_ids, false).await?;
+    let res =
+        documents_domain::bulk_archive_documents(&state.pools, &tx_ctx, dedup_ids, false).await?;
     Ok(api_json(
         StatusCode::OK,
         &ContentBulkArchiveResponse {
@@ -145,7 +147,7 @@ pub async fn post_api_content_bulk_archive(
 }
 
 // ============================================================================
-// 11. POST /api/content/items/{id}/secret/reveal (audited vault read)
+// 11. POST /api/content/documents/{id}/secret/reveal (audited vault read)
 // ============================================================================
 
 pub fn parse_secret_reveal_body(body: &Bytes) -> Result<(Option<i32>, String), String> {
@@ -164,7 +166,7 @@ pub fn parse_secret_reveal_body(body: &Bytes) -> Result<(Option<i32>, String), S
     Ok((req.version, reason))
 }
 
-pub async fn post_api_content_item_secret_reveal(
+pub async fn post_api_content_document_secret_reveal(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
@@ -172,20 +174,20 @@ pub async fn post_api_content_item_secret_reveal(
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
     require_secrets_enabled(&state, "Vault secret reveal is disabled on this server.")?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let (requested_version, reason) = parse_secret_reveal_body(&body).map_err(bad_request)?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, reason);
 
     let revealed = secrets_domain::reveal_secret(
         &state.pools,
         &tx_ctx,
-        SecretLookup::ById(item_id),
+        SecretLookup::ById(document_id),
         requested_version,
         false,
     )
     .await?;
     Ok(no_cache_json(&SecretRevealResponse {
-        item_id: revealed.item_id,
+        document_id: revealed.document_id,
         space: revealed.space,
         version: revealed.version,
         latest_version: revealed.latest_version,
@@ -197,8 +199,8 @@ pub async fn post_api_content_item_secret_reveal(
 }
 
 // ============================================================================
-// 12. GET /api/content/items/{id}/secret/versions (metadata-only version list)
-// 13. PUT /api/content/items/{id}/secret (create/update secret)
+// 12. GET /api/content/documents/{id}/secret/versions (metadata-only version list)
+// 13. PUT /api/content/documents/{id}/secret (create/update secret)
 // ============================================================================
 
 pub fn compute_secret_capabilities(
@@ -223,7 +225,7 @@ pub fn compute_secret_capabilities(
 pub fn json_contains_nul(val: &serde_json::Value) -> bool {
     match val {
         serde_json::Value::String(s) => s.contains('\0'),
-        serde_json::Value::Array(items) => items.iter().any(json_contains_nul),
+        serde_json::Value::Array(values) => values.iter().any(json_contains_nul),
         serde_json::Value::Object(map) => map
             .iter()
             .any(|(k, v)| k.contains('\0') || json_contains_nul(v)),
@@ -281,25 +283,25 @@ pub fn validate_put_secret_payload(
     Ok((normalized_value, req.expected_version, reason))
 }
 
-pub async fn get_api_content_item_secret_versions(
+pub async fn get_api_content_document_secret_versions(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult {
     let session = require_session(&state, &headers).await?;
     require_secrets_enabled(&state, "Vault secrets are disabled on this server.")?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let tx_ctx = ui_ro_tx(&state, session.user_id);
 
     let list = secrets_domain::list_secret_versions(
         &state.pools,
         &tx_ctx,
-        item_id,
+        document_id,
         MAX_SECRET_VERSIONS_LIST_LIMIT,
     )
     .await?;
     Ok(no_cache_json(&SecretVersionsResponse {
-        item_id: list.item_id,
+        document_id: list.document_id,
         latest_version: list.latest_version,
         versions: list
             .versions
@@ -313,7 +315,7 @@ pub async fn get_api_content_item_secret_versions(
     }))
 }
 
-pub async fn put_api_content_item_secret(
+pub async fn put_api_content_document_secret(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
@@ -321,7 +323,7 @@ pub async fn put_api_content_item_secret(
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
     require_secrets_enabled(&state, "Vault secrets are disabled on this server.")?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let (secret_value, expected_version, reason) =
         validate_put_secret_payload(&req).map_err(bad_request)?;
@@ -331,7 +333,7 @@ pub async fn put_api_content_item_secret(
         &state.pools,
         &tx_ctx,
         UpsertSecretParams {
-            item_id,
+            document_id,
             secret_value,
             merge: false,
             expected_version,
@@ -339,7 +341,7 @@ pub async fn put_api_content_item_secret(
     )
     .await?;
     Ok(no_cache_json(&PutSecretResponse {
-        item_id: saved.item_id,
+        document_id: saved.document_id,
         version: saved.version,
         updated_by: saved.updated_by,
         updated_at: format_ts(saved.updated_at),
@@ -347,23 +349,23 @@ pub async fn put_api_content_item_secret(
 }
 
 // ============================================================================
-// 13. POST /api/content/items/{id}/links
-// 14. DELETE /api/content/items/{id}/links
+// 13. POST /api/content/documents/{id}/links
+// 14. DELETE /api/content/documents/{id}/links
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ItemLinkDirection {
+pub enum DocumentLinkDirection {
     Outgoing,
     Incoming,
 }
 
-pub fn normalize_item_link_relation(raw: &str) -> Result<String, String> {
+pub fn normalize_document_link_relation(raw: &str) -> Result<String, String> {
     LinkRelation::try_new(raw)
         .map(LinkRelation::into_inner)
         .map_err(|e| e.to_string())
 }
 
-pub fn validate_item_link_note(raw: Option<&str>) -> Result<String, String> {
+pub fn validate_document_link_note(raw: Option<&str>) -> Result<String, String> {
     match raw {
         None => Ok(String::new()),
         Some(s) => ShortDescription::try_new(s)
@@ -372,19 +374,19 @@ pub fn validate_item_link_note(raw: Option<&str>) -> Result<String, String> {
     }
 }
 
-pub fn parse_item_link_direction(raw: Option<&str>) -> Result<ItemLinkDirection, String> {
+pub fn parse_document_link_direction(raw: Option<&str>) -> Result<DocumentLinkDirection, String> {
     let Some(s) = raw else {
-        return Ok(ItemLinkDirection::Outgoing);
+        return Ok(DocumentLinkDirection::Outgoing);
     };
     match s.trim().to_ascii_lowercase().as_str() {
-        "outgoing" => Ok(ItemLinkDirection::Outgoing),
-        "incoming" => Ok(ItemLinkDirection::Incoming),
+        "outgoing" => Ok(DocumentLinkDirection::Outgoing),
+        "incoming" => Ok(DocumentLinkDirection::Incoming),
         _ => Err("Invalid `direction`: expected \"outgoing\" or \"incoming\".".to_string()),
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct ValidatedCreateItemLink {
+pub struct ValidatedCreateDocumentLink {
     pub from_id: Uuid,
     pub to_id: Uuid,
     pub relation: String,
@@ -392,17 +394,17 @@ pub struct ValidatedCreateItemLink {
     pub reason: String,
 }
 
-pub fn validate_create_item_link(
+pub fn validate_create_document_link(
     from_id: Uuid,
-    req: &CreateItemLinkRequest,
-) -> Result<ValidatedCreateItemLink, String> {
+    req: &CreateDocumentLinkRequest,
+) -> Result<ValidatedCreateDocumentLink, String> {
     if req.to_id == from_id {
         return Err("Cannot link a document to itself.".to_string());
     }
-    let relation = normalize_item_link_relation(&req.relation)?;
-    let note = validate_item_link_note(req.note.as_deref())?;
+    let relation = normalize_document_link_relation(&req.relation)?;
+    let note = validate_document_link_note(req.note.as_deref())?;
     let reason = validate_mutation_reason(req.reason.as_deref(), "Linked document in web console")?;
-    Ok(ValidatedCreateItemLink {
+    Ok(ValidatedCreateDocumentLink {
         from_id,
         to_id: req.to_id,
         relation,
@@ -412,32 +414,32 @@ pub fn validate_create_item_link(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct ValidatedDeleteItemLink {
+pub struct ValidatedDeleteDocumentLink {
     pub from_id: Uuid,
     pub to_id: Uuid,
-    pub direction: ItemLinkDirection,
+    pub direction: DocumentLinkDirection,
     pub relation: String,
     pub reason: String,
 }
 
-pub fn validate_delete_item_link(
-    item_id: Uuid,
-    req: &DeleteItemLinkRequest,
-) -> Result<ValidatedDeleteItemLink, String> {
-    if req.to_id == item_id {
+pub fn validate_delete_document_link(
+    document_id: Uuid,
+    req: &DeleteDocumentLinkRequest,
+) -> Result<ValidatedDeleteDocumentLink, String> {
+    if req.to_id == document_id {
         return Err("Cannot unlink a document from itself.".to_string());
     }
-    let direction = parse_item_link_direction(req.direction.as_deref())?;
-    let relation = normalize_item_link_relation(&req.relation)?;
+    let direction = parse_document_link_direction(req.direction.as_deref())?;
+    let relation = normalize_document_link_relation(&req.relation)?;
     let reason = validate_mutation_reason(
         req.reason.as_deref(),
         "Removed document link in web console",
     )?;
     let (from_id, to_id) = match direction {
-        ItemLinkDirection::Outgoing => (item_id, req.to_id),
-        ItemLinkDirection::Incoming => (req.to_id, item_id),
+        DocumentLinkDirection::Outgoing => (document_id, req.to_id),
+        DocumentLinkDirection::Incoming => (req.to_id, document_id),
     };
-    Ok(ValidatedDeleteItemLink {
+    Ok(ValidatedDeleteDocumentLink {
         from_id,
         to_id,
         direction,
@@ -446,19 +448,19 @@ pub fn validate_delete_item_link(
     })
 }
 
-pub async fn post_api_content_item_link(
+pub async fn post_api_content_document_link(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-    payload: Result<Json<CreateItemLinkRequest>, JsonRejection>,
+    payload: Result<Json<CreateDocumentLinkRequest>, JsonRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let from_id = parse_item_id(&raw_id)?;
+    let from_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    let validated = validate_create_item_link(from_id, &req).map_err(bad_request)?;
+    let validated = validate_create_document_link(from_id, &req).map_err(bad_request)?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, validated.reason);
 
-    let saved = items_domain::upsert_item_link(
+    let saved = documents_domain::upsert_document_link(
         &state.pools,
         &tx_ctx,
         validated.from_id,
@@ -470,7 +472,7 @@ pub async fn post_api_content_item_link(
     .await?;
     Ok(api_json(
         StatusCode::OK,
-        &ContentItemLinkMutationResponse {
+        &ContentDocumentLinkMutationResponse {
             from_id: saved.from_id,
             to_id: saved.to_id,
             relation: saved.relation,
@@ -481,38 +483,38 @@ pub async fn post_api_content_item_link(
     ))
 }
 
-pub async fn delete_api_content_item_link(
+pub async fn delete_api_content_document_link(
     State(state): State<Arc<SourcesState>>,
     Path(raw_id): Path<String>,
     headers: HeaderMap,
-    payload: Result<Json<DeleteItemLinkRequest>, JsonRejection>,
+    payload: Result<Json<DeleteDocumentLinkRequest>, JsonRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let item_id = parse_item_id(&raw_id)?;
+    let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    let validated = validate_delete_item_link(item_id, &req).map_err(bad_request)?;
+    let validated = validate_delete_document_link(document_id, &req).map_err(bad_request)?;
     let tx_ctx = ui_rw_tx(&state, session.user_id, validated.reason);
 
-    items_domain::delete_item_link(
+    documents_domain::delete_document_link(
         &state.pools,
         &tx_ctx,
         validated.from_id,
         validated.to_id,
         validated.relation,
-        validated.direction == ItemLinkDirection::Incoming,
+        validated.direction == DocumentLinkDirection::Incoming,
         false,
     )
     .await?;
     Ok(api_json(
         StatusCode::OK,
-        &DeleteItemLinkResponse { deleted: true },
+        &DeleteDocumentLinkResponse { deleted: true },
     ))
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalFilter {
-    item_id: Option<Uuid>,
+    document_id: Option<Uuid>,
 }
 
 pub async fn get_agents(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> ApiResult {
@@ -521,7 +523,7 @@ pub async fn get_agents(State(state): State<Arc<SourcesState>>, headers: HeaderM
     Ok(no_cache_json(&agents::directory(&state.pools, &ctx).await?))
 }
 
-pub async fn get_agent_records(
+pub async fn get_agent_documents(
     State(state): State<Arc<SourcesState>>,
     Path(agent): Path<String>,
     Query(page): Query<agents::Browse>,
@@ -530,7 +532,7 @@ pub async fn get_agent_records(
     let session = require_session(&state, &headers).await?;
     let ctx = ui_ro_tx(&state, session.user_id);
     Ok(no_cache_json(
-        &agents::records(&state.pools, &ctx, agent, page).await?,
+        &agents::documents(&state.pools, &ctx, agent, page).await?,
     ))
 }
 
@@ -580,7 +582,7 @@ pub async fn put_file_protection(
     payload: Result<Json<FileProtection>, JsonRejection>,
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
-    let id = parse_item_id(&raw)?;
+    let id = parse_document_id(&raw)?;
     let secret = parse_json(payload)?.is_secret;
     let ctx = ui_rw_tx(
         &state,
@@ -604,7 +606,7 @@ pub async fn get_approvals(
     let session = require_session(&state, &headers).await?;
     require_secrets_enabled(&state, "Secrets are disabled.")?;
     let tx = ui_ro_tx(&state, session.user_id);
-    let rows = secrets_domain::approvals(&state.pools, &tx, filter.item_id).await?;
+    let rows = secrets_domain::approvals(&state.pools, &tx, filter.document_id).await?;
     Ok(no_cache_json(&rows))
 }
 
@@ -670,7 +672,7 @@ pub async fn decide_approval(
 ) -> ApiResult {
     let session = require_write_session(&state, &headers).await?;
     require_secrets_enabled(&state, "Secrets are disabled.")?;
-    let id = parse_item_id(&raw_id)?;
+    let id = parse_document_id(&raw_id)?;
     let decision = parse_json(payload)?;
     let tx = ui_rw_tx(&state, session.user_id, "Review secret access".to_string());
     let scope = match decision.action.as_str() {

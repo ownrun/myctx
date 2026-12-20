@@ -32,36 +32,36 @@ BEGIN
   -- New document and all attachments form one atomic unit. A rejected last
   -- attachment must leave no parent, first attachment, audit or quota rows.
   BEGIN
-    INSERT INTO context.items(space,title) VALUES ('quota_alice','tmp') RETURNING id INTO doc;
-    INSERT INTO vault.files(item_id,filename,mime_type,data) VALUES (doc,'a.txt','text/plain','abc');
-    INSERT INTO vault.files(item_id,filename,mime_type,data) VALUES (doc,'b.txt','text/plain','de');
+    INSERT INTO context.documents(space,title) VALUES ('quota_alice','tmp') RETURNING id INTO doc;
+    INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES (doc,'a.txt','text/plain','abc');
+    INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES (doc,'b.txt','text/plain','de');
     RAISE EXCEPTION 'Over-limit import succeeded';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   RESET ROLE;
-  IF EXISTS (SELECT FROM context.items WHERE id = doc)
-     OR EXISTS (SELECT FROM vault.files WHERE item_id = doc)
-     OR EXISTS (SELECT FROM context.audit_log WHERE item_id = doc)
+  IF EXISTS (SELECT FROM context.documents WHERE id = doc)
+     OR EXISTS (SELECT FROM vault.files WHERE document_id = doc)
+     OR EXISTS (SELECT FROM context.audit_log WHERE document_id = doc)
      OR EXISTS (SELECT FROM context.quota_objects WHERE user_id = alice)
      OR EXISTS (SELECT FROM context.quota_usage WHERE user_id = alice) THEN
     RAISE EXCEPTION 'Partial import survived quota failure';
   END IF;
   SET LOCAL ROLE myctx_vault;
-  INSERT INTO context.items(space,title,body) VALUES ('quota_alice','a','滤芯') RETURNING id INTO doc;
+  INSERT INTO context.documents(space,title,body) VALUES ('quota_alice','a','滤芯') RETURNING id INTO doc;
   BEGIN
-    UPDATE context.items SET body = body || '!' WHERE id = doc;
+    UPDATE context.documents SET body = body || '!' WHERE id = doc;
     RAISE EXCEPTION 'Exceeded UTF-8 content cap';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   BEGIN
-    INSERT INTO context.items(space,title) VALUES ('quota_alice','b');
+    INSERT INTO context.documents(space,title) VALUES ('quota_alice','b');
     RAISE EXCEPTION 'Exceeded document cap';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   IF (SELECT file_bytes FROM context.upload_budget(false,NULL)) <> 4 THEN RAISE EXCEPTION 'Missing override'; END IF;
-  INSERT INTO vault.files(item_id,filename,mime_type,data)
+  INSERT INTO vault.files(document_id,filename,mime_type,data)
     VALUES (doc,'a.txt','text/plain',decode('61626364','hex')) RETURNING id INTO f;
   -- Failed replacement must roll back both the archive and the new charge.
   BEGIN
     UPDATE vault.files SET archived_at=now() WHERE id=f;
-    INSERT INTO vault.files(item_id,filename,mime_type,data) VALUES (doc,'new.txt','text/plain','x');
+    INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES (doc,'new.txt','text/plain','x');
     RAISE EXCEPTION 'Replacement bypassed quota';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   IF NOT EXISTS (SELECT FROM vault.files WHERE id=f AND archived_at IS NULL) THEN
@@ -70,7 +70,7 @@ BEGIN
   UPDATE vault.files SET archived_at=now() WHERE id=f;
   IF (SELECT file_bytes FROM context.upload_budget(false,NULL)) <> 0 THEN RAISE EXCEPTION 'Archive released retained bytes'; END IF;
   BEGIN
-    INSERT INTO vault.files(item_id,filename,mime_type,external_uri,external_size_bytes)
+    INSERT INTO vault.files(document_id,filename,mime_type,external_uri,external_size_bytes)
       VALUES (doc,'b.txt','text/plain','blob:sha256/'||repeat('a',64),1);
     RAISE EXCEPTION 'External file exceeded cap';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
@@ -84,7 +84,7 @@ BEGIN
   PERFORM set_config('myctx.user_id',bob::text,true);
   BEGIN
     PERFORM context.reserve_embedding_bytes(1,doc);
-    RAISE EXCEPTION 'Charged another users private item';
+    RAISE EXCEPTION 'Charged another users private document';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   PERFORM context.reserve_embedding_bytes(2,NULL);
   BEGIN
@@ -92,19 +92,19 @@ BEGIN
     RAISE EXCEPTION 'Exceeded server budget';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   BEGIN
-    INSERT INTO context.items(space,title) VALUES ('quota_bob','four');
+    INSERT INTO context.documents(space,title) VALUES ('quota_bob','four');
     RAISE EXCEPTION 'Exceeded aggregate content cap';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   -- Failed content check must have rolled back the document count.
-  INSERT INTO context.items(space,title) VALUES ('quota_bob','abc') RETURNING id INTO doc;
-  INSERT INTO vault.files(item_id,filename,mime_type,external_uri,external_size_bytes)
+  INSERT INTO context.documents(space,title) VALUES ('quota_bob','abc') RETURNING id INTO doc;
+  INSERT INTO vault.files(document_id,filename,mime_type,external_uri,external_size_bytes)
     VALUES (doc,'c.txt','text/plain','blob:sha256/'||repeat('b',64),3);
   IF (SELECT file_bytes FROM context.upload_budget(false,NULL)) <> 0 THEN RAISE EXCEPTION 'External bytes unaccounted'; END IF;
   PERFORM set_config('myctx.quotas','{"per_user":{"content_bytes":0}}',true);
-  UPDATE context.items SET title='a' WHERE id=doc;
-  UPDATE context.items SET archived_at=now() WHERE id=doc;
+  UPDATE context.documents SET title='a' WHERE id=doc;
+  UPDATE context.documents SET archived_at=now() WHERE id=doc;
   BEGIN
-    UPDATE context.items SET title='ab' WHERE id=doc;
+    UPDATE context.documents SET title='ab' WHERE id=doc;
     RAISE EXCEPTION 'Zero was treated as unlimited';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   RESET ROLE;
@@ -151,7 +151,7 @@ BEGIN
   SET LOCAL ROLE myctx_vault;
   INSERT INTO context.circles(name,description) VALUES ('quota_shared','Quota checks');
   INSERT INTO context.circle_members(circle,user_id,role) VALUES ('quota_shared',uploader,'write');
-  INSERT INTO context.items(space,title) VALUES ('quota_shared','abc') RETURNING id INTO doc;
+  INSERT INTO context.documents(space,title) VALUES ('quota_shared','abc') RETURNING id INTO doc;
   RESET ROLE;
   INSERT INTO context.embedding_circles VALUES ('quota_shared');
   UPDATE context.users SET username='quota_renamed' WHERE id=creator;
@@ -164,7 +164,7 @@ BEGIN
     RAISE EXCEPTION 'Preflight failed to use creator allowance plus previous size';
   END IF;
   BEGIN
-    UPDATE context.items SET body='x' WHERE id=doc;
+    UPDATE context.documents SET body='x' WHERE id=doc;
     RAISE EXCEPTION 'A shared edit bypassed the renamed creator quota';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   BEGIN
@@ -173,7 +173,7 @@ BEGIN
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   PERFORM context.reserve_embedding_bytes(1,NULL);
   BEGIN
-    INSERT INTO vault.files(item_id,filename,mime_type,data) VALUES (doc,'a.txt','text/plain','x');
+    INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES (doc,'a.txt','text/plain','x');
     RAISE EXCEPTION 'An upload bypassed the uploader cap';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   RESET ROLE;
@@ -186,8 +186,8 @@ INSERT INTO context.users(username, display_name) VALUES ('quota_first','Origina
 SELECT set_config('myctx.user_id', context.resolve_user_id('quota_first')::text, true),
        set_config('myctx.scopes','console:full',true);
 SET LOCAL ROLE myctx_vault;
-INSERT INTO context.items(space,title,body) VALUES('quota_first','A','abc') RETURNING id AS quota_doc \gset
-INSERT INTO vault.files(item_id,filename,mime_type,data) VALUES(:'quota_doc','file.txt','text/plain','hello');
+INSERT INTO context.documents(space,title,body) VALUES('quota_first','A','abc') RETURNING id AS quota_doc \gset
+INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES(:'quota_doc','file.txt','text/plain','hello');
 RESET ROLE;
 UPDATE context.users SET username='quota_original' WHERE username='quota_first';
 INSERT INTO context.users(username,display_name) VALUES ('quota_first','Unrelated');

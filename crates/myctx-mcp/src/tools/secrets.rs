@@ -22,7 +22,7 @@ pub async fn get_secret(
     if !auth.scopes.can_request_secrets() {
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }
-    let item = parse_uuid(&input.id, "id")?;
+    let document = parse_uuid(&input.id, "id")?;
     let request = parse_opt_uuid(input.request_id.as_deref(), "request_id")?;
     let target = input.target()?;
     let reason = validate_opt_reason(input.reason.as_deref())?;
@@ -41,7 +41,7 @@ pub async fn get_secret(
         )
     })?;
     ctx.secret_client = Some(client.clone());
-    let reply = request_target(&deps.pools, &ctx, item, &target, request).await?;
+    let reply = request_target(&deps.pools, &ctx, document, &target, request).await?;
     let base = deps.config.server.public_base_url_trimmed();
     let result = match reply {
         SecretReply::Denied => json!({"status":"denied"}),

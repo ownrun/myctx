@@ -8,14 +8,14 @@
 
   type Agent = {
     id: string; name: string; client: string; issuer: string; seen: string;
-    revision: number; selected: boolean; files: boolean; items: string[]; circles: string[];
+    revision: number; selected: boolean; files: boolean; documents: string[]; circles: string[];
     tokens: { until: string; scopes: string[] }[];
   };
-  type Note = {
+  type AgentDocument = {
     id: string; title: string; space: string; role: string; archived: boolean;
     has_secret: boolean; files: string[]; circles: string[];
   };
-  type Page = { revision: number; circles: string[]; records: Note[] };
+  type Page = { revision: number; circles: string[]; documents: AgentDocument[] };
   let { request, selected, connection, onRequestConfirm, sourcesEnabled, secretsEnabled, showRailExpand, onExpandRail }: {
     request: <T>(path: string, options?: { method: 'POST' | 'PUT'; body: unknown }) => Promise<T>;
     selected: string;
@@ -56,7 +56,7 @@
   }
   let limited = $state(false);
   let files = $state(true);
-  let items = $state<string[]>([]);
+  let documents = $state<string[]>([]);
   let circles = $state<string[]>([]);
   let q = $state('');
   let offset = $state(0);
@@ -86,7 +86,7 @@
     return new Set(a.tokens.filter(t => Date.parse(t.until) > now).flatMap(t => t.scopes));
   }
   const active = $derived(agent ? scopes(agent) : new Set<string>());
-  const empty = $derived(agent?.selected && !agent.items.length && !agent.circles.length);
+  const empty = $derived(agent?.selected && !agent.documents.length && !agent.circles.length);
   const notes = $derived(!empty && active.has('context:read'));
   const downloads = $derived(!empty && active.has('vault:read'));
   const secrets = $derived(secretsEnabled && (notes || downloads));
@@ -96,7 +96,7 @@
   function toggle(list: string[], id: string) {
     return list.includes(id) ? list.filter(v => v !== id) : [...list, id];
   }
-  function access(row: Note) {
+  function access(row: AgentDocument) {
     if (agent && !connected(agent)) return 'Disconnected';
     const labels = [];
     const write = row.role !== 'read';
@@ -106,7 +106,7 @@
     }
     if (active.has('sharing:write') && row.role === 'owner') labels.push('Share');
     if (secrets && !row.archived && row.has_secret) {
-      const allowed = accessRows.some(f => f.item_id === row.id && f.available && f.decision !== 'pending');
+      const allowed = accessRows.some(f => f.document_id === row.id && f.available && f.decision !== 'pending');
       labels.push(allowed ? 'Approved secrets' : 'Ask first');
     }
     return labels.join(' / ') || (downloads && !row.archived && row.files.length ? 'Files only' : 'No access');
@@ -163,7 +163,7 @@
     editing = value;
     limited = agent.selected;
     files = agent.files;
-    items = agent.items.slice();
+    documents = agent.documents.slice();
     circles = agent.circles.slice();
     message = '';
     q = '';
@@ -176,7 +176,7 @@
     try {
       await request(url + '/' + selected, { method: 'PUT', body: {
         revision: agent.revision, selected: limited, files,
-        items: limited ? items : [], circles: limited ? circles : [],
+        documents: limited ? documents : [], circles: limited ? circles : [],
       } });
       await refresh();
       message = 'Access updated.';
@@ -250,7 +250,7 @@
                   <button class="btn btn-ghost btn-sm" disabled={saving} onclick={() => forget(entry.id,entry.name)}>Forget</button>
                 {/if}
               </td>
-              <td>{!a ? '-' : a.selected ? a.items.length || a.circles.length ? 'Selected' : 'None' : 'All documents'}</td>
+              <td>{!a ? '-' : a.selected ? a.documents.length || a.circles.length ? 'Selected' : 'None' : 'All documents'}</td>
               {#if secretsEnabled}
                 <td>
                   {#if group?.pending}<a {href}>{group.pending} pending</a>
@@ -320,7 +320,7 @@
               <label><input type="checkbox" checked={circles.includes(circle)} onchange={() => circles = toggle(circles, circle)} /> {circle}</label>
             {/each}
           </div>
-          <p>{items.length} {items.length === 1 ? 'document' : 'documents'} and {circles.length} {circles.length === 1 ? 'circle' : 'circles'} selected. {#if !items.length && !circles.length}<strong>No records will be accessible.</strong>{/if}</p>
+          <p>{documents.length} {documents.length === 1 ? 'document' : 'documents'} and {circles.length} {circles.length === 1 ? 'circle' : 'circles'} selected. {#if !documents.length && !circles.length}<strong>No documents will be accessible.</strong>{/if}</p>
           <p>Saving removes secret approvals and requests for excluded documents.</p>
         {/if}
         <label><input type="checkbox" bind:checked={files} /> Allow ordinary files</label>
@@ -365,15 +365,15 @@
         <table>
           <thead><tr><th>Document</th><th>{editing ? 'Included by' : 'Access'}</th></tr></thead>
           <tbody>
-            {#each page.records.slice(0,perPage) as row (row.id)}
+            {#each page.documents.slice(0,perPage) as row (row.id)}
               {@const included = row.circles.filter(c => circles.includes(c))}
               <tr><td>
-                {#if editing}<input type="checkbox" aria-label={'Include ' + row.title} checked={items.includes(row.id)} onchange={() => items = toggle(items, row.id)} disabled={saving} />{/if}
-                <a href={'/?item=' + row.id} target="_blank" rel="noopener noreferrer">{row.title}</a>
+                {#if editing}<input type="checkbox" aria-label={'Include ' + row.title} checked={documents.includes(row.id)} onchange={() => documents = toggle(documents, row.id)} disabled={saving} />{/if}
+                <a href={'/?document=' + row.id} target="_blank" rel="noopener noreferrer">{row.title}</a>
                 <small>{row.space}{row.archived ? ' / Archived' : ''}</small>
               </td><td>
                 {#if editing}
-                  {[...included, ...(items.includes(row.id) ? ['Direct'] : [])].join(', ') || 'Excluded'}
+                  {[...included, ...(documents.includes(row.id) ? ['Direct'] : [])].join(', ') || 'Excluded'}
                 {:else}
                   {access(row)}
                   {#if downloads && !row.archived && row.files.length}
@@ -387,11 +387,11 @@
             {/each}
           </tbody>
         </table>
-        {#if !page.records.length}<p>No matching documents.</p>{/if}
-        {#if offset || page.records.length > perPage}
+        {#if !page.documents.length}<p>No matching documents.</p>{/if}
+        {#if offset || page.documents.length > perPage}
           <div class="row actions">
             <button class="btn" disabled={!offset} onclick={() => browse(offset - perPage)}>Previous</button>
-            <button class="btn" disabled={page.records.length <= perPage} onclick={() => browse(offset + perPage)}>Next</button>
+            <button class="btn" disabled={page.documents.length <= perPage} onclick={() => browse(offset + perPage)}>Next</button>
           </div>
         {/if}
       {/if}

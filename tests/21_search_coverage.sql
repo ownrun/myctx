@@ -18,8 +18,8 @@ BEGIN
   IF context.embedding_access('coverage_user')<2 OR context.file_embedding_access('coverage_user')<>0 THEN
     RAISE EXCEPTION 'old enrollment changed coverage';
   END IF;
-  INSERT INTO context.items(space,title) VALUES('coverage_user','Report') RETURNING id INTO doc;
-  INSERT INTO vault.files(item_id,filename,mime_type,data)
+  INSERT INTO context.documents(space,title) VALUES('coverage_user','Report') RETURNING id INTO doc;
+  INSERT INTO vault.files(document_id,filename,mime_type,data)
     VALUES(doc,'report.pdf','application/pdf','sample') RETURNING id,checksum INTO file,digest;
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     VALUES(file,digest,2,1,'frompaperless');
@@ -30,7 +30,7 @@ BEGIN
   END IF;
   BEGIN
     INSERT INTO context.target_embeddings
-      (item_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+      (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
       VALUES(doc,'compatible/v1/3/test',file,'report.pdf',1,2,0,0,3,ARRAY[1,0,0]::real[]);
     RAISE EXCEPTION 'legacy enrollment enabled file indexing';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
@@ -39,7 +39,7 @@ BEGIN
   UPDATE context.embedding_users SET include_files=true WHERE user_id=uid;
   SET LOCAL ROLE myctx_vault;
   INSERT INTO context.target_embeddings
-    (item_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     VALUES(doc,'compatible/v1/3/test',file,'report.pdf',1,2,0,0,3,ARRAY[1,0,0]::real[]);
   UPDATE vault.files SET is_secret=true WHERE id=file;
   IF NOT EXISTS (SELECT FROM context.search_targets('frompaperless',true,1,ARRAY[doc])
@@ -76,8 +76,8 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.circles(name) VALUES('coverage_group');
   INSERT INTO context.circle_members(circle,user_id,role) VALUES('coverage_group',reader_id,'read');
-  INSERT INTO context.items(space,title) VALUES('coverage_group','Shared') RETURNING id INTO doc;
-  INSERT INTO vault.files(item_id,filename,mime_type,data)
+  INSERT INTO context.documents(space,title) VALUES('coverage_group','Shared') RETURNING id INTO doc;
+  INSERT INTO vault.files(document_id,filename,mime_type,data)
     VALUES(doc,'receipts.txt','text/plain','sample') RETURNING id INTO file;
   RESET ROLE;
   INSERT INTO context.embedding_circles(circle) VALUES('coverage_group');
@@ -89,7 +89,7 @@ BEGIN
   UPDATE context.embedding_circles SET include_files=true WHERE circle='coverage_group';
   SET LOCAL ROLE myctx_vault;
   INSERT INTO context.target_embeddings
-    (item_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     VALUES(doc,'compatible/v1/3/test',file,'receipts.txt',0,0,0,0,0,ARRAY[1,0,0]::real[]);
   PERFORM set_config('myctx.user_id',reader_id::text,true);
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);

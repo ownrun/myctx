@@ -150,7 +150,7 @@ pub async fn extend_fenced_lease_on_pool(
 /// Authenticated caller identity for resumable multipart upload operations.
 ///
 /// Reused by both `/u/{tok}/multipart/*` (`myctx-files`) and
-/// `/api/content/items/{id}/files/multipart/*` (`myctx-console`).
+/// `/api/content/documents/{id}/files/multipart/*` (`myctx-console`).
 #[derive(Debug, Clone)]
 pub struct MultipartCaller {
     pub user_id: UserId,
@@ -170,7 +170,7 @@ impl MultipartCaller {
 /// Input parameters for initiating a resumable S3 multipart upload session (`POST .../multipart/init`).
 #[derive(Debug, Clone)]
 pub struct MultipartInitInput {
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub filename: String,
     pub description: String,
     pub declared_mime_type: Option<String>,
@@ -186,7 +186,7 @@ pub struct MultipartInitInput {
 pub struct MultipartInitResponse {
     pub upload_id: Uuid,
     pub file_id: Uuid,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub store_name: String,
     pub filename: String,
     pub total_size_bytes: u64,
@@ -218,7 +218,7 @@ pub struct MultipartPartResponse {
 pub struct MultipartStatusResponse {
     pub upload_id: Uuid,
     pub file_id: Uuid,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub store_name: String,
     pub filename: String,
     pub status: String,
@@ -395,7 +395,7 @@ pub fn compute_multipart_framing(
 /// Lightweight ownership & routing projection loaded before taking row locks.
 pub struct SessionAccessRow {
     pub user_id: Uuid,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub capability_token_hash: Option<Vec<u8>>,
     pub status: String,
     pub is_expired: bool,
@@ -415,7 +415,7 @@ pub struct UploadSessionRow {
     pub file_id: Uuid,
     pub user_id: Uuid,
     pub actor: String,
-    pub item_id: Uuid,
+    pub document_id: Uuid,
     pub is_secret: bool,
     pub replace_file_id: Option<Uuid>,
     pub capability_token_hash: Option<Vec<u8>>,
@@ -544,7 +544,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> UploadSessionRow {
         file_id: row.get("file_id"),
         user_id: row.get("user_id"),
         actor: row.get("actor"),
-        item_id: row.get("item_id"),
+        document_id: row.get("document_id"),
         is_secret: row.get("is_secret"),
         replace_file_id: row.get("replace_file_id"),
         capability_token_hash: row.get("capability_token_hash"),
