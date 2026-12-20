@@ -7,13 +7,14 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use super::html::{
-    MAX_PARSE_PART_BYTES, clean_single_line, html_to_plain_text, normalize_whitespace,
-    truncate_utf8_bytes,
+    MAX_PARSE_PART_BYTES, clean_single_line, html_to_plain_text, normalize_single_line,
+    normalize_whitespace, truncate_utf8_bytes,
 };
 use super::thread::collect_normalized_message_ids;
 use crate::store::{ImapSourceConfig, SenderRule};
 
-pub const MAX_TITLE_CHARS: usize = 200;
+// Part of the persisted fallback key format, independent of the displayed title.
+pub const KEY_SUBJECT_CHARS: usize = 200;
 pub const MAX_BODY_CHARS: usize = 80_000;
 const MAX_ADDRESSES_PER_HEADER: usize = 50;
 pub const MAX_ATTACHMENTS_PER_EMAIL: usize = 10;
@@ -126,7 +127,9 @@ pub fn parse_rfc5322_with_selection(
         .parse(raw)
         .ok_or(ParseEmailWithSelectionError::MalformedMessage)?;
 
-    let subject = extract_subject(message.subject());
+    let subject = DocumentTitle::try_truncated(extract_subject(message.subject()))
+        .map_err(|_| ParseEmailWithSelectionError::MalformedMessage)?
+        .into_inner();
 
     let (from_display, from_addr_haystack, from_name_haystack) =
         format_address_list(message.from(), true);
@@ -423,7 +426,8 @@ pub fn compute_external_key(source_id: Uuid, parsed: &ParsedEmail) -> String {
     hasher.update(b"fallback:");
     hasher.update(parsed.from_address_haystack.as_bytes());
     hasher.update(b"\0");
-    hasher.update(parsed.subject.to_lowercase().as_bytes());
+    let key_subject: String = parsed.subject.chars().take(KEY_SUBJECT_CHARS).collect();
+    hasher.update(key_subject.to_lowercase().as_bytes());
     hasher.update(b"\0");
     if let Some(dt) = parsed.date {
         hasher.update(dt.timestamp().to_string().as_bytes());
@@ -463,7 +467,11 @@ pub fn parse_rfc5322_header_preview(raw_headers: &[u8]) -> EmailHeaderPreview {
             has_attachments: false,
         };
     };
-    let subject = extract_subject(msg.subject());
+    let subject: String = extract_subject(msg.subject())
+        .chars()
+        .take(DocumentTitle::MAX_CHARS)
+        .collect();
+    let subject = subject.trim_end().to_owned();
     let (from, _, _) = format_address_list(msg.from(), true);
     let (to, _, _) = format_address_list(msg.to(), false);
     let date = extract_date(msg.date());
@@ -496,7 +504,7 @@ pub fn parse_rfc5322_header_preview(raw_headers: &[u8]) -> EmailHeaderPreview {
 }
 
 fn extract_subject(raw: Option<&str>) -> String {
-    let cleaned = clean_single_line(raw.unwrap_or(""), MAX_TITLE_CHARS);
+    let cleaned = normalize_single_line(raw.unwrap_or(""));
     if cleaned.is_empty() {
         "(No subject)".to_string()
     } else {
