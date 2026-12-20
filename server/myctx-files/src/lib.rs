@@ -54,6 +54,10 @@ pub use upload::{
     store_direct_upload_with_registry,
 };
 
+/// Holds capacity until the transfer finishes or is cancelled.
+#[must_use = "keep the slot for the duration of the transfer"]
+pub struct TransferSlot(OwnedSemaphorePermit);
+
 /// Shared transfer budget, store registry and resumable upload locks for the
 /// file gateway, web console and background sweeper.
 pub struct FileTransfers {
@@ -93,14 +97,14 @@ impl FileTransfers {
 
     /// Acquire a bounded transfer concurrency semaphore permit, mapping shutdown and timeout
     /// deterministically to `503 Service Unavailable`.
-    pub async fn acquire(&self) -> Result<OwnedSemaphorePermit, AppError> {
+    pub async fn acquire(&self) -> Result<TransferSlot, AppError> {
         match tokio::time::timeout(
             Duration::from_secs(5),
             self.transfer_semaphore.clone().acquire_owned(),
         )
         .await
         {
-            Ok(Ok(permit)) => Ok(permit),
+            Ok(Ok(permit)) => Ok(TransferSlot(permit)),
             Ok(Err(_)) => Err(AppError::ServiceUnavailable(
                 "Server is shutting down.".to_string(),
             )),

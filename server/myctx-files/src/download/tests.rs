@@ -109,7 +109,7 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
         blob.preview(4).await?,
         Some((b"%PDF".to_vec(), payload.len() as u64))
     );
-    let slots = Arc::new(Semaphore::new(1));
+    let fixture = crate::test_support::local_files()?;
     for (range, expected) in [
         (None, &payload[..]),
         (Some("bytes=0-17"), &payload[..18]),
@@ -122,11 +122,8 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
         }
         let resp = blob
             .serve(
-                Download::Get {
-                    headers: &headers,
-                    permit: slots.clone().acquire_owned().await?,
-                    sniff: true,
-                },
+                blob.request(&fixture.state.transfers, &headers, false, true)
+                    .await?,
                 |_, len, prefix| {
                     assert_eq!(prefix, Some(&payload[..16]));
                     assert_eq!(len, expected.len() as u64);
@@ -156,10 +153,11 @@ async fn only_head_with_a_known_size_can_skip_a_busy_transfer_queue() -> anyhow:
     let held = transfers.acquire().await?;
     let known = blob(Some(32));
     let legacy = blob(None);
-    assert!(matches!(
-        known.request(transfers, &headers, true, false).await?,
-        Download::Head { permit: None }
-    ));
+    let request = known.request(transfers, &headers, true, false).await?;
+    let response = known
+        .serve(request, |_, len, _| assert_eq!(len, 32))
+        .await?;
+    assert_eq!(response.map(|r| r.status()), Some(StatusCode::OK));
     for (target, head) in [(&legacy, true), (&known, false)] {
         assert!(matches!(
             target.request(transfers, &headers, head, false).await,

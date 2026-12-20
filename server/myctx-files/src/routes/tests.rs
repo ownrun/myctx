@@ -9,7 +9,6 @@ use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
 use myctx_core::types::{UploadState, UploadTarget};
 use myctx_core::validated::UserId;
-use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::download::gateway_download;
@@ -71,6 +70,50 @@ async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow:
     let html = std::str::from_utf8(&body)?;
     assert!(html.contains("Access denied"));
     assert!(html.contains("read-only access"));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_secret_download_keeps_one_redemption_available() -> anyhow::Result<()> {
+    use myctx_core::config::DbRole;
+    use myctx_core::types::ApprovedDownload;
+    use myctx_core::validated::{AuthScope, EffectiveScopes};
+    use tower::ServiceExt as _;
+
+    let fixture = local_files()?;
+    let caps = &fixture.state.caps;
+    let grant = Uuid::now_v7();
+    let (token, _) = caps.mint_download(
+        Uuid::now_v7(),
+        UserId::from_non_nil(Uuid::now_v7())?,
+        DbRole::parse("alice")?,
+        "test".into(),
+        EffectiveScopes::from_scopes([AuthScope::VaultRead])?,
+        Some(ApprovedDownload {
+            grant,
+            client: "test-client".to_string().into(),
+        }),
+    )?;
+    let held = fixture.state.transfers.acquire().await?;
+    let app = router(fixture.state.clone());
+    for (tok, status) in [
+        ("missing", StatusCode::NOT_FOUND),
+        (token.as_str(), StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::post(format!("/f/{tok}/secret")).body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), status);
+    }
+    drop(held);
+    let approval = caps
+        .take_secret_download(&token)
+        .and_then(|cap| cap.approval)
+        .context("busy POST consumed the URL")?;
+    assert_eq!(approval.grant, grant);
+    assert!(!caps.has_secret_download(&token));
+    assert!(caps.take_secret_download(&token).is_none());
     Ok(())
 }
 
@@ -447,7 +490,8 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         .await?,
     );
     let blobs: Arc<dyn BlobStore> = s3;
-    let sem = Arc::new(Semaphore::new(4));
+    let fixture = local_files()?;
+    let transfers = &fixture.state.transfers;
 
     // Put non-empty PDF blob
     let payload = b"%PDF-1.7 test document bytes".to_vec();
@@ -460,14 +504,16 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     mock.reset_request_count();
     let mut range_headers = HeaderMap::new();
     range_headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-3"));
+    let blob = ManagedBlob::new(
+        blobs.as_ref(),
+        &put.blob_ref,
+        Some(put.size_bytes.try_into()?),
+        &put.sha256_hex,
+    );
+    let request = blob.request(transfers, &range_headers, true, false).await?;
     let head_resp = gateway_download(
-        ManagedBlob::new(
-            blobs.as_ref(),
-            &put.blob_ref,
-            Some(put.size_bytes.try_into()?),
-            &put.sha256_hex,
-        ),
-        Download::Head { permit: None },
+        blob,
+        request,
         "doc.pdf",
         "application/pdf",
         true,
@@ -495,11 +541,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
             Some(put.size_bytes.try_into()?),
             &put.sha256_hex,
         ),
-        Download::Get {
-            headers: &range_headers,
-            permit: sem.clone().acquire_owned().await?,
-            sniff: false,
-        },
+        Download::get(transfers, &range_headers, false).await?,
         "doc.pdf",
         "application/pdf",
         true,
@@ -532,11 +574,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         );
         let response = blob
             .serve(
-                Download::Get {
-                    headers: &range_headers,
-                    permit: sem.clone().acquire_owned().await?,
-                    sniff,
-                },
+                Download::get(transfers, &range_headers, sniff).await?,
                 |_, _, prefix| assert_eq!(prefix, sniff.then_some(&payload[..16])),
             )
             .await?
@@ -566,11 +604,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
             Some(0),
             &empty_put.sha256_hex,
         ),
-        Download::Get {
-            headers: &suffix_hdrs,
-            permit: sem.clone().acquire_owned().await?,
-            sniff: false,
-        },
+        Download::get(transfers, &suffix_hdrs, false).await?,
         "empty.bin",
         "application/octet-stream",
         false,
@@ -593,11 +627,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
             Some(0),
             &empty_put.sha256_hex,
         ),
-        Download::Get {
-            headers: &zero_explicit,
-            permit: sem.clone().acquire_owned().await?,
-            sniff: false,
-        },
+        Download::get(transfers, &zero_explicit, false).await?,
         "empty.bin",
         "application/octet-stream",
         false,

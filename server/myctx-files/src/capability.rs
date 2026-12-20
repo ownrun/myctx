@@ -162,6 +162,16 @@ impl CapabilityStore for InMemoryCapabilityStore {
         Ok((token, expires_at))
     }
 
+    fn has_secret_download(&self, token: &str) -> bool {
+        is_valid_cap_token(token)
+            && self.inner.read().is_ok_and(|inner| {
+                inner
+                    .downloads
+                    .get(token)
+                    .is_some_and(|cap| cap.approval.is_some() && cap.expires_at > Utc::now())
+            })
+    }
+
     fn take_secret_download(&self, token: &str) -> Option<DownloadCap> {
         if !is_valid_cap_token(token) {
             return None;

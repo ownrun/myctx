@@ -16,8 +16,8 @@ use tokio_util::io::ReaderStream;
 use tracing::Instrument as _;
 use uuid::Uuid;
 
-use crate::FileTransfers;
 use crate::security::{ParsedRange, parse_byte_range};
+use crate::{FileTransfers, TransferSlot};
 
 const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -31,15 +31,33 @@ pub struct ManagedBlob<'a> {
     checksum: Option<&'a str>,
 }
 
-pub enum Download<'a> {
+/// A request prepared against the shared transfer budget.
+pub struct Download<'a>(DownloadKind<'a>);
+
+enum DownloadKind<'a> {
     Head {
-        permit: Option<OwnedSemaphorePermit>,
+        _slot: Option<TransferSlot>,
     },
     Get {
         headers: &'a HeaderMap,
-        permit: OwnedSemaphorePermit,
+        slot: TransferSlot,
         sniff: bool,
     },
+}
+
+impl<'a> Download<'a> {
+    /// Reserve a stream before redeeming a single-use download.
+    pub async fn get(
+        transfers: &FileTransfers,
+        headers: &'a HeaderMap,
+        sniff: bool,
+    ) -> Result<Self, AppError> {
+        Ok(Self(DownloadKind::Get {
+            headers,
+            slot: transfers.acquire().await?,
+            sniff,
+        }))
+    }
 }
 
 impl<'a> ManagedBlob<'a> {
@@ -71,13 +89,9 @@ impl<'a> ManagedBlob<'a> {
             } else {
                 None
             };
-            Ok(Download::Head { permit })
+            Ok(Download(DownloadKind::Head { _slot: permit }))
         } else {
-            Ok(Download::Get {
-                headers,
-                permit: transfers.acquire().await?,
-                sniff,
-            })
+            Download::get(transfers, headers, sniff).await
         }
     }
 
@@ -120,11 +134,11 @@ impl<'a> ManagedBlob<'a> {
         let Some(total) = self.total_size().await? else {
             return Ok(None);
         };
-        let Download::Get {
+        let DownloadKind::Get {
             headers,
-            permit,
+            slot,
             sniff,
-        } = request
+        } = request.0
         else {
             let mut resp = StatusCode::OK.into_response();
             apply(resp.headers_mut(), total, None);
@@ -180,7 +194,7 @@ impl<'a> ManagedBlob<'a> {
         let mut resp = streaming_blob_response(
             status,
             Cursor::new(replay).chain(stream.reader),
-            permit,
+            slot.0,
             range,
         );
         resp.headers_mut().extend(response_headers);

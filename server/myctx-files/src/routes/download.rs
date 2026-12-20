@@ -241,17 +241,21 @@ pub(super) async fn post_secret_download(
     Path(tok): Path<String>,
 ) -> Result<Response, AppError> {
     let unavailable = || AppError::NotFound("Secret file unavailable.".into());
+    if !state.config.server.allow_secrets || !state.caps.has_secret_download(&tok) {
+        return Err(unavailable());
+    }
+    // A busy gateway must leave the URL retryable. The atomic take below
+    // rechecks expiry and resolves any race with another POST while waiting.
+    let headers = HeaderMap::new();
+    let request = Download::get(&state.transfers, &headers, false).await?;
     let cap = state
         .caps
         .take_secret_download(&tok)
         .ok_or_else(unavailable)?;
     let approval = cap.approval.ok_or_else(unavailable)?;
-    if !state.config.server.allow_secrets
-        || !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await
-    {
+    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
         return Err(unavailable());
     }
-    let permit = state.transfers.acquire().await?;
     let mut ctx = TxContext::read_write(
         cap.user_id,
         cap.scopes,
@@ -295,11 +299,7 @@ pub(super) async fn post_secret_download(
     );
     let mut resp = gateway_download(
         blob,
-        Download::Get {
-            headers: &HeaderMap::new(),
-            permit,
-            sniff: false,
-        },
+        request,
         filename,
         mime,
         false,
