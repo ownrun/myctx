@@ -1,6 +1,9 @@
 mod api;
 mod app;
+mod diff;
+mod doc_panels;
 mod editor;
+mod markdown;
 mod routes;
 
 fn main() {

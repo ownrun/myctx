@@ -238,7 +238,7 @@ jobs:
           print("UI npm licenses OK (no copyleft/unlicensed packages).")
           PY
 
-      - name: Check forbidden transitive dependencies (types, wire, config, blobs)
+      - name: Check forbidden transitive dependencies (types, wire, config, blobs, webapp)
         if: steps.changes.outputs.build_needed == 'true'
         run: |
           set -euo pipefail
@@ -257,6 +257,7 @@ jobs:
           check_forbidden myctx-wire '(^| )(axum|sqlx|tokio|toml|myctx-core|myctx-store|myctx-sources|leptos|web-sys)(-| )'
           check_forbidden myctx-config '(^| )(axum|sqlx|tokio)(-| )'
           check_forbidden myctx-blobs '(^| )(axum|sqlx)(-| )'
+          check_forbidden myctx-webapp '(^| )(axum|sqlx|tokio|myctx-core|myctx-store|myctx-sources|myctx-console|myctx-mcp|myctx-oauth|myctx-files|myctx-blobs|myctx-config)(-| )'
           echo "Forbidden transitive dependency checks passed."
 
       - name: Install cargo-machete and cargo-deny
@@ -398,6 +399,10 @@ jobs:
           cargo clippy -p myctx-wire --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p myctx-webapp --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p myctx-webapp --tests --locked -- -D warnings
+          if cargo tree -p myctx-webapp --target wasm32-unknown-unknown --locked -e normal,build | grep -Eq '(^| )(axum|sqlx|tokio|myctx-core|myctx-store|myctx-sources|myctx-console|myctx-mcp|myctx-oauth|myctx-files|myctx-blobs|myctx-config)(-| )'; then
+            echo "::error::myctx-webapp (wasm32-unknown-unknown) pulled a forbidden server dependency"
+            exit 1
+          fi
 
       - name: Run Rust workspace and no-default-features tests
         if: matrix.suite == 'rust-tests'
