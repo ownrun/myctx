@@ -1,0 +1,447 @@
+use leptos::ev;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use myctx_http_client::{ApiClientError, ConsoleApi};
+use myctx_types::SpaceName;
+use myctx_wire::auth::MeResponse;
+use myctx_wire::content::ContentOverviewResponse;
+
+use crate::pages::circles::CirclesView;
+use crate::pages::documents::{DocumentReaderView, DocumentsView};
+use crate::pages::files::FilesView;
+use crate::pages::settings::SettingsView;
+use crate::routes::{
+    ConsoleRoute, FileKindFilter, ThemeMode, build_login_href, safe_redirect_href,
+};
+
+fn read_browser_route() -> ConsoleRoute {
+    let search = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .unwrap_or_default();
+    ConsoleRoute::from_search(&search)
+}
+
+fn push_browser_route(route: &ConsoleRoute) {
+    if let Some(window) = web_sys::window()
+        && let Ok(history) = window.history()
+    {
+        let _ =
+            history.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&route.to_href()));
+    }
+}
+
+fn load_saved_theme() -> ThemeMode {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item("myctx_theme").ok().flatten())
+        .map(|v| ThemeMode::from_str_lossy(&v))
+        .unwrap_or(ThemeMode::System)
+}
+
+fn apply_theme(mode: ThemeMode) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    if let Ok(Some(storage)) = window.local_storage() {
+        if mode == ThemeMode::System {
+            let _ = storage.remove_item("myctx_theme");
+        } else {
+            let _ = storage.set_item("myctx_theme", mode.as_str());
+        }
+    }
+    let dark = match mode {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::System => window
+            .match_media("(prefers-color-scheme: dark)")
+            .ok()
+            .flatten()
+            .is_some_and(|mql| mql.matches()),
+    };
+    if let Some(doc) = window.document()
+        && let Some(root) = doc.document_element()
+    {
+        let _ = root.set_attribute("data-theme", if dark { "dark" } else { "light" });
+    }
+}
+
+#[component]
+pub fn App() -> impl IntoView {
+    let (me, set_me) = signal(Option::<Result<MeResponse, ApiClientError>>::None);
+    let (route, set_route) = signal(read_browser_route());
+    let (theme, set_theme) = signal(load_saved_theme());
+    let (overview, set_overview) =
+        signal(Option::<Result<ContentOverviewResponse, ApiClientError>>::None);
+    let (search_open, set_search_open) = signal(false);
+    let (search_query, set_search_query) = signal(String::new());
+    let (flash, set_flash) = signal(Option::<String>::None);
+    let (editor_unsaved, set_editor_unsaved) = signal(false);
+
+    Effect::new(move || {
+        apply_theme(theme.get());
+    });
+
+    let load_overview = move |csrf_token: String| {
+        spawn_local(async move {
+            let client = ConsoleApi::new(csrf_token);
+            let res = client.overview(None).await;
+            let _ = set_overview.try_set(Some(res));
+        });
+    };
+
+    Effect::new(move || {
+        spawn_local(async move {
+            let client = ConsoleApi::default();
+            let res = client.me().await;
+            let csrf = match &res {
+                Ok(MeResponse::SignedIn { csrf_token, .. }) => Some(csrf_token.clone()),
+                _ => None,
+            };
+            let _ = set_me.try_set(Some(res));
+            if let Some(token) = csrf {
+                load_overview(token);
+            }
+        });
+    });
+
+    let popstate_handle = window_event_listener(ev::popstate, move |_| {
+        set_editor_unsaved.set(false);
+        set_route.set(read_browser_route());
+    });
+    let keydown_handle = window_event_listener(ev::keydown, move |ev| {
+        let key = ev.key();
+        if (ev.meta_key() || ev.ctrl_key()) && key.eq_ignore_ascii_case("k") {
+            ev.prevent_default();
+            set_search_open.update(|open| *open = !*open);
+        } else if key == "Escape" {
+            set_search_open.set(false);
+        }
+    });
+    on_cleanup(move || {
+        popstate_handle.remove();
+        keydown_handle.remove();
+    });
+
+    let navigate = move |next: ConsoleRoute| {
+        if editor_unsaved.get_untracked() {
+            set_flash.set(Some(
+                "Finish or resolve unsaved edits before leaving this document.".to_string(),
+            ));
+            return;
+        }
+        push_browser_route(&next);
+        set_route.set(next);
+    };
+
+    let handle_auth_error = move |err: ApiClientError| {
+        if err.is_unauthorized() || err.reauth_url.is_some() {
+            set_editor_unsaved.set(false);
+            set_me.set(Some(Err(err)));
+        }
+    };
+
+    view! {
+        {move || match me.get() {
+            None => view! {
+                <div class="auth-card">
+                    <h2 style="margin-top:0;">"myctx"</h2>
+                    <p class="muted">"Loading session..."</p>
+                </div>
+            }.into_any(),
+            Some(Err(err)) => {
+                let fallback_login = build_login_href(&route.get());
+                let login_href = safe_redirect_href(err.reauth_url.as_deref(), &fallback_login);
+                let action_label = if err.reauth_url.is_some() {
+                    "Re-verify sign-in"
+                } else {
+                    "Sign in"
+                };
+                view! {
+                    <div class="auth-card">
+                        <h2 style="margin-top:0;">"myctx"</h2>
+                        <div class="banner banner-err"><span>{err.message}</span></div>
+                        <a class="btn btn-primary" href=login_href>{action_label}</a>
+                    </div>
+                }.into_any()
+            }
+            Some(Ok(MeResponse::SignedOut { oidc_display_name, .. })) => {
+                let login_href = move || build_login_href(&route.get());
+                view! {
+                    <div class="auth-card">
+                        <h2 style="margin-top:0;">"Sign in to myctx"</h2>
+                        <p class="muted">
+                            {format!("Authenticate with {oidc_display_name} to access your workspace.")}
+                        </p>
+                        <a class="btn btn-primary" href=login_href>
+                            {format!("Continue with {oidc_display_name}")}
+                        </a>
+                    </div>
+                }.into_any()
+            }
+            Some(Ok(MeResponse::SignedIn {
+                display_name,
+                csrf_token,
+                allow_secrets,
+                ..
+            })) => {
+                let api = ConsoleApi::new(csrf_token.clone());
+                let csrf_for_retry = csrf_token;
+                let api_for_views = api.clone();
+                let allowed_spaces = Signal::derive(move || {
+                    overview
+                        .get()
+                        .and_then(Result::ok)
+                        .map(|o| o.allowed_spaces)
+                        .unwrap_or_default()
+                });
+                let active_space = move || match route.get() {
+                    ConsoleRoute::Documents { space, .. } => space,
+                    _ => None,
+                };
+                view! {
+                    <div class="app-shell">
+                        <aside class="sidebar">
+                            <div class="brand">
+                                <span>"myctx"</span>
+                                <span class="badge">{display_name}</span>
+                            </div>
+
+                            <div class="nav-group">
+                                <div class="nav-label">"Workspace"</div>
+                                <button
+                                    type="button"
+                                    class="nav-item"
+                                    class:active=move || matches!(route.get(), ConsoleRoute::Documents { space: None, .. })
+                                    on:click=move |_| navigate(ConsoleRoute::Documents { space: None, query: None })
+                                >
+                                    <span>"Documents"</span>
+                                    <span class="muted">
+                                        {move || overview.get().and_then(Result::ok).map(|o| o.total_documents.to_string()).unwrap_or_default()}
+                                    </span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="nav-item"
+                                    class:active=move || matches!(route.get(), ConsoleRoute::Files { .. })
+                                    on:click=move |_| navigate(ConsoleRoute::Files {
+                                        kind: FileKindFilter::All,
+                                        space: None,
+                                        query: None,
+                                    })
+                                >
+                                    <span>"Files"</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="nav-item"
+                                    class:active=move || matches!(route.get(), ConsoleRoute::Circles)
+                                    on:click=move |_| navigate(ConsoleRoute::Circles)
+                                >
+                                    <span>"Circles"</span>
+                                    <span class="muted">
+                                        {move || overview.get().and_then(Result::ok).map(|o| o.circles.len().to_string()).unwrap_or_default()}
+                                    </span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="nav-item"
+                                    class:active=move || matches!(route.get(), ConsoleRoute::Settings)
+                                    on:click=move |_| navigate(ConsoleRoute::Settings)
+                                >
+                                    <span>"Settings"</span>
+                                </button>
+                            </div>
+
+                            <div class="nav-group">
+                                <div class="nav-label">"Spaces"</div>
+                                {move || match overview.get() {
+                                    None => view! { <div class="muted" style="padding:4px 8px;">"Loading spaces..."</div> }.into_any(),
+                                    Some(Err(err)) => {
+                                        let token = csrf_for_retry.clone();
+                                        view! {
+                                            <div style="padding:4px 8px;">
+                                                <div class="field-error">{err.message}</div>
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm"
+                                                    style="margin-top:6px;"
+                                                    on:click=move |_| load_overview(token.clone())
+                                                >
+                                                    "Retry"
+                                                </button>
+                                            </div>
+                                        }.into_any()
+                                    }
+                                    Some(Ok(ov)) => ov
+                                        .spaces
+                                        .into_iter()
+                                        .filter_map(|s| {
+                                            let parsed = SpaceName::try_new(s.space.clone()).ok()?;
+                                            Some((parsed, s.space, s.document_count))
+                                        })
+                                        .map(|(sp, label, count)| {
+                                            let sp_active = sp.clone();
+                                            let sp_click = sp.clone();
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class="nav-item"
+                                                    class:active=move || active_space().as_ref() == Some(&sp_active)
+                                                    on:click=move |_| navigate(ConsoleRoute::Documents {
+                                                        space: Some(sp_click.clone()),
+                                                        query: None,
+                                                    })
+                                                >
+                                                    <span>{label}</span>
+                                                    <span class="muted">{count}</span>
+                                                </button>
+                                            }
+                                        })
+                                        .collect_view()
+                                        .into_any(),
+                                }}
+                            </div>
+                        </aside>
+
+                        <div class="main-col">
+                            <header class="topbar">
+                                <div class="topbar-left">
+                                    <span class="mono">{move || route.get().to_href()}</span>
+                                </div>
+                                <Show when=move || !matches!(route.get(), ConsoleRoute::Settings)>
+                                    <button
+                                        type="button"
+                                        class="search-trigger"
+                                        on:click=move |_| set_search_open.set(true)
+                                    >
+                                        <span>"Search or jump..."</span>
+                                        <span class="kbd">"Cmd K"</span>
+                                    </button>
+                                </Show>
+                                <div class="topbar-right">
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        on:click=move |_| navigate(ConsoleRoute::Settings)
+                                    >
+                                        "Account"
+                                    </button>
+                                </div>
+                            </header>
+
+                            <main class="workspace">
+                                {move || flash.get().map(|msg| view! {
+                                    <div class="banner banner-warn">
+                                        <span>{msg}</span>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            on:click=move |_| set_flash.set(None)
+                                        >
+                                            "Dismiss"
+                                        </button>
+                                    </div>
+                                })}
+
+                                {move || {
+                                    let api = api_for_views.clone();
+                                    match route.get() {
+                                        ConsoleRoute::Documents { space, query } => view! {
+                                            <DocumentsView
+                                                api=api
+                                                space=space
+                                                query=query
+                                                on_open=move |id| navigate(ConsoleRoute::Document { id })
+                                                on_flash=move |msg| set_flash.set(Some(msg))
+                                                on_auth_err=handle_auth_error
+                                            />
+                                        }.into_any(),
+                                        ConsoleRoute::Document { id } => view! {
+                                            <DocumentReaderView
+                                                api=api
+                                                id=id
+                                                secrets_enabled=allow_secrets
+                                                allowed_spaces=allowed_spaces
+                                                on_navigate=Callback::new(navigate)
+                                                on_back=move |space| navigate(ConsoleRoute::Documents { space, query: None })
+                                                on_flash=move |msg| set_flash.set(Some(msg))
+                                                on_unsaved=move |dirty| set_editor_unsaved.set(dirty)
+                                                on_auth_err=handle_auth_error
+                                            />
+                                        }.into_any(),
+                                        ConsoleRoute::Files { kind, space, query } => {
+                                            let sp_for_kind = space.clone();
+                                            let q_for_kind = query.clone();
+                                            view! {
+                                                <FilesView
+                                                    api=api
+                                                    kind=kind
+                                                    space=space
+                                                    query=query
+                                                    secrets_enabled=allow_secrets
+                                                    on_kind=Callback::new(move |k| navigate(ConsoleRoute::Files {
+                                                        kind: k,
+                                                        space: sp_for_kind.clone(),
+                                                        query: q_for_kind.clone(),
+                                                    }))
+                                                    on_open_doc=move |id| navigate(ConsoleRoute::Document { id })
+                                                    on_flash=move |msg| set_flash.set(Some(msg))
+                                                    on_auth_err=handle_auth_error
+                                                />
+                                            }.into_any()
+                                        }
+                                        ConsoleRoute::Circles => view! {
+                                            <CirclesView
+                                                api=api
+                                                on_open_space=move |sp| navigate(ConsoleRoute::Documents {
+                                                    space: Some(sp),
+                                                    query: None,
+                                                })
+                                                on_auth_err=handle_auth_error
+                                            />
+                                        }.into_any(),
+                                        ConsoleRoute::Settings => view! {
+                                            <SettingsView
+                                                api=api
+                                                theme=theme
+                                                set_theme=set_theme
+                                                on_flash=move |msg| set_flash.set(Some(msg))
+                                                on_auth_err=handle_auth_error
+                                            />
+                                        }.into_any(),
+                                    }
+                                }}
+                            </main>
+                        </div>
+
+                        <Show when=move || search_open.get()>
+                            <div class="modal-backdrop" on:click=move |_| set_search_open.set(false)>
+                                <div class="modal" on:click=|ev| ev.stop_propagation()>
+                                    <form on:submit=move |ev: ev::SubmitEvent| {
+                                        ev.prevent_default();
+                                        let q = search_query.get().trim().to_string();
+                                        set_search_open.set(false);
+                                        set_search_query.set(String::new());
+                                        navigate(ConsoleRoute::Documents {
+                                            space: None,
+                                            query: (!q.is_empty()).then_some(q),
+                                        });
+                                    }>
+                                        <input
+                                            class="modal-input"
+                                            type="text"
+                                            placeholder="Search documents and press Enter..."
+                                            prop:value=move || search_query.get()
+                                            on:input=move |ev| set_search_query.set(event_target_value(&ev))
+                                            autofocus=true
+                                        />
+                                    </form>
+                                </div>
+                            </div>
+                        </Show>
+                    </div>
+                }.into_any()
+            }
+        }}
+    }
+}

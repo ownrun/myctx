@@ -1,0 +1,8 @@
+//! Pure Rust text engines for the myctx web console: safe Markdown parsing/link sanitization
+//! and Myers line/metadata diffing.
+//!
+//! Keep this crate free of browser (`web-sys`, `gloo-net`), UI (`leptos`), and server crates
+//! so all parsers, sanitizers, and diff algorithms stay fast to test natively.
+
+pub mod diff;
+pub mod markdown;

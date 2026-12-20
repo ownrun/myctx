@@ -4,9 +4,15 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY domain ./domain
 COPY server ./server
-# Cargo needs the workspace member and its target, but never builds the webapp here.
-COPY webapp/Cargo.toml ./webapp/
-COPY webapp/src/main.rs ./webapp/src/
+# Cargo needs the workspace members and their targets, but never builds the webapp here.
+COPY webapp/myctx-text/Cargo.toml ./webapp/myctx-text/
+COPY webapp/myctx-text/src/lib.rs ./webapp/myctx-text/src/
+COPY webapp/myctx-http-client/Cargo.toml ./webapp/myctx-http-client/
+COPY webapp/myctx-http-client/src/lib.rs ./webapp/myctx-http-client/src/
+COPY webapp/myctx-ui/Cargo.toml ./webapp/myctx-ui/
+COPY webapp/myctx-ui/src/lib.rs ./webapp/myctx-ui/src/
+COPY webapp/myctx-web/Cargo.toml ./webapp/myctx-web/
+COPY webapp/myctx-web/src/main.rs ./webapp/myctx-web/src/
 COPY migrations ./migrations
 ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

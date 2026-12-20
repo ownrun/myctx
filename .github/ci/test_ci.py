@@ -27,7 +27,7 @@ def path_cases():
         ("rustfmt.toml", {"format"}),
         ("scripts/fmt.sh", {"format"}),
         ("server/myctx/src/main.rs", server | {"format"}),
-        ("webapp/src/main.rs", {"format", "webapp"}),
+        ("webapp/myctx-web/src/main.rs", {"format", "webapp"}),
         ("scripts/docs.py", set()),
         ("scripts/check.py", changes.SUITES),
         (".github/ci/changes.py", changes.SUITES),
@@ -72,12 +72,12 @@ def path_cases():
         ("server/myctx-e2e/tests/e2e_pg18.rs", {"format", "rust", "e2e"}),
         ("tests/verify_migrations.sh", {"sql"}),
         ("server/myctx-console/ui/tests/browser.ts", {"console"}),
-        ("webapp/style.css", {"webapp"}),
-        ("webapp/src/app.rs", {"format", "webapp"}),
-        ("webapp/Trunk.toml", {"webapp"}),
+        ("webapp/myctx-web/style.css", {"webapp"}),
+        ("webapp/myctx-web/src/app.rs", {"format", "webapp"}),
+        ("webapp/myctx-web/Trunk.toml", {"webapp"}),
         ("domain/myctx-types/src/lib.rs", server | {"format", "webapp"}),
         ("Cargo.toml", changes.SUITES),
-        ("webapp/Cargo.toml", server | {"format", "dependencies", "package", "webapp"}),
+        ("webapp/myctx-web/Cargo.toml", server | {"format", "dependencies", "package", "webapp"}),
     ]
 
 
