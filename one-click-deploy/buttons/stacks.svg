@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="181" height="36" viewBox="0 0 181 36" role="img" aria-label="Portainer / Dockge">
+  <rect width="181" height="36" rx="8" fill="#123D36"/>
+  <text x="14" y="23" fill="#FFFCED" font-family="Arial, sans-serif" font-size="14" font-weight="bold">Portainer / Dockge</text>
+  <path d="M155 18h11m-5-5 5 5-5 5" stroke="#FFC452" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

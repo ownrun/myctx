@@ -478,6 +478,44 @@ required_scopes = ["context:read", "context:write"]
 }
 
 #[test]
+fn inline_config_overrides_the_image_path_without_falling_back_on_invalid_input() -> Result<()> {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/config/config.toml"
+    );
+    let from_file = Config::read_config_from(Err(std::env::VarError::NotPresent), file.into())?;
+    assert_eq!(from_file.source, file);
+    assert_eq!(from_file.contents, fs::read_to_string(file)?);
+    let inline = Config::read_config_from(Ok(from_file.contents.clone()), "missing.toml".into())?;
+    assert_eq!(inline.source, "MYCTX_CONFIG_TOML");
+    assert_eq!(inline.contents, from_file.contents);
+    assert!(matches!(
+        Config::read_config_from(Ok(" ".into()), file.into()),
+        Err(ConfigReadError::EmptyInline)
+    ));
+    assert!(matches!(
+        Config::read_config_from(
+            Err(std::env::VarError::NotUnicode("invalid".into())),
+            file.into()
+        ),
+        Err(ConfigReadError::NonUnicodeInline)
+    ));
+    Ok(())
+}
+
+#[test]
+fn missing_config_preserves_file_path_and_io_error() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let missing = tmp.path().join("absent.toml").display().to_string();
+    assert!(matches!(
+        Config::read_config_from(Err(std::env::VarError::NotPresent), missing.clone()),
+        Err(ConfigReadError::File { path, source })
+            if path == missing && source.kind() == io::ErrorKind::NotFound
+    ));
+    Ok(())
+}
+
+#[test]
 fn config_path_resolution_uses_only_myctx_config() {
     assert_eq!(
         resolve_config_path_with(

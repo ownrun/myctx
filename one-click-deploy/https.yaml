@@ -1,0 +1,41 @@
+# Public edge on a dedicated VM. Keep readiness private.
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - certificates:/data
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:?required}
+      RAUTHY_HOST: ${RAUTHY_HOST:-}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        cat >/tmp/Caddyfile <<'CADDY'
+        {$$PUBLIC_URL} {
+            header {
+                Strict-Transport-Security "max-age=31536000"
+                X-Content-Type-Options "nosniff"
+                Referrer-Policy "no-referrer"
+            }
+            @private path /readyz /readyz/*
+            respond @private 404
+            reverse_proxy myctx:8090
+        }
+        CADDY
+        if [ -n "$$RAUTHY_HOST" ]; then
+          cat >>/tmp/Caddyfile <<'CADDY'
+        {$$RAUTHY_HOST} {
+            reverse_proxy rauthy:8085 {
+                header_up X-Real-IP {remote_host}
+            }
+        }
+        CADDY
+        fi
+        exec caddy run --config /tmp/Caddyfile --adapter caddyfile
+
+volumes:
+  certificates:

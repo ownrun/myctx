@@ -1,0 +1,18 @@
+[variables]
+main_domain = "${domain}"
+admin_password = "${password:48}"
+owner_password = "${password:48}"
+runtime_password = "${password:48}"
+
+[[config.domains]]
+serviceName = "myctx"
+port = 8090
+host = "${main_domain}"
+
+[config.env]
+PUBLIC_URL = "https://${main_domain}"
+OIDC_ISSUER = ""
+OIDC_CLIENT_ID = ""
+POSTGRES_PASSWORD = "${admin_password}"
+CONTEXT_OWNER_PASSWORD = "${owner_password}"
+MYCTX_MCP_PASSWORD = "${runtime_password}"

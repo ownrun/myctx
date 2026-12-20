@@ -138,25 +138,72 @@ impl Default for SourcesConfig {
     }
 }
 
+struct ConfigToml {
+    source: String,
+    contents: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigReadError {
+    #[error("MYCTX_CONFIG_TOML is empty")]
+    EmptyInline,
+    #[error("MYCTX_CONFIG_TOML must be UTF-8")]
+    NonUnicodeInline,
+    #[error("failed to read config file {path}")]
+    File {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
 impl Config {
-    fn read_config_toml() -> Result<(String, String)> {
-        let config_path = resolve_config_path();
-        let toml_str = fs::read_to_string(&config_path)
-            .with_context(|| format!("failed to read config file {config_path}"))?;
-        Ok((config_path, toml_str))
+    fn read_config_toml() -> Result<ConfigToml, ConfigReadError> {
+        Self::read_config_from(std::env::var("MYCTX_CONFIG_TOML"), resolve_config_path())
+    }
+
+    fn read_config_from(
+        inline: Result<String, std::env::VarError>,
+        config_path: String,
+    ) -> Result<ConfigToml, ConfigReadError> {
+        match inline {
+            Ok(value) if value.trim().is_empty() => Err(ConfigReadError::EmptyInline),
+            Ok(contents) => Ok(ConfigToml {
+                source: "MYCTX_CONFIG_TOML".to_string(),
+                contents,
+            }),
+            Err(std::env::VarError::NotUnicode(_)) => Err(ConfigReadError::NonUnicodeInline),
+            Err(std::env::VarError::NotPresent) => match fs::read_to_string(&config_path) {
+                Ok(contents) => Ok(ConfigToml {
+                    source: config_path,
+                    contents,
+                }),
+                Err(source) => Err(ConfigReadError::File {
+                    path: config_path,
+                    source,
+                }),
+            },
+        }
+    }
+
+    fn read_raw() -> Result<RawConfig> {
+        let ConfigToml { source, contents } = Self::read_config_toml()?;
+        toml::from_str(&contents)
+            .with_context(|| format!("failed to parse configuration from {source}"))
+    }
+
+    /// Resolve the health check address without loading runtime credentials.
+    pub fn configured_bind_addr() -> Result<std::net::SocketAddr> {
+        Ok(resolve_raw_server(Self::read_raw()?.server)?.bind_addr)
     }
 
     /// Read the server's protected-input policy without loading unrelated credentials.
     pub fn embedding_secrets_enabled() -> Result<bool> {
-        let (_, toml) = Self::read_config_toml()?;
-        let raw: RawConfig = toml::from_str(&toml)?;
-        Ok(resolve_raw_server(raw.server)?.allow_secrets)
+        Ok(resolve_raw_server(Self::read_raw()?.server)?.allow_secrets)
     }
 
     pub fn load_from_env() -> Result<Self> {
-        let (config_path, toml_str) = Self::read_config_toml()?;
-        let raw: RawConfig = toml::from_str(&toml_str)
-            .with_context(|| format!("failed to parse config file {config_path}"))?;
+        let raw = Self::read_raw()?;
         Self::resolve(raw, FilesValidationMode::Strict, |auth, files| {
             RuntimeSecrets::load_from_env_for_auth_and_stores(
                 auth,

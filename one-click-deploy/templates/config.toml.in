@@ -1,0 +1,17 @@
+[server]
+bind_addr = "0.0.0.0:8090"
+public_base_url = %s
+
+[auth.provider]
+id = "oidc"
+display_name = "OpenID Connect"
+issuer = %s
+client_id = %s
+client_auth = "none"
+scopes = ["openid", "profile", "email", "groups"]
+registration = "group"
+groups_claim = "groups"
+allowed_groups = ["myctx"]
+
+[auth.external_as]
+@SCOPES@

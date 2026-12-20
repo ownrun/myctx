@@ -967,3 +967,34 @@ fn gc_blobs_report_has_failures_detects_tmp_orphan_failures() -> anyhow::Result<
     assert!(gc_blobs_report_has_failures(&blob_failed));
     Ok(())
 }
+
+#[tokio::test]
+async fn database_wait_is_explicit_and_bounded() -> Result<()> {
+    use std::cell::Cell;
+
+    let attempts = Cell::new(0);
+    let connect = || {
+        let attempt = attempts.get() + 1;
+        attempts.set(attempt);
+        std::future::ready(if attempt == 1 {
+            Err(anyhow::anyhow!("not ready"))
+        } else {
+            Ok(())
+        })
+    };
+    let Command::Serve(defaults) = Cli::try_parse_from(["myctx", "serve"])?.command else {
+        bail!("unexpected command")
+    };
+    assert!(defaults.wait_for_database(connect).await.is_err());
+    assert_eq!(attempts.get(), 1);
+    attempts.set(0);
+    let Command::Serve(startup) =
+        Cli::try_parse_from(["myctx", "serve", "--wait-for-db-secs", "30"])?.command
+    else {
+        bail!("unexpected command")
+    };
+    startup.wait_for_database(connect).await?;
+    assert_eq!(attempts.get(), 2);
+    assert!(Cli::try_parse_from(["myctx", "serve", "--wait-for-db-secs", "3601"]).is_err());
+    Ok(())
+}

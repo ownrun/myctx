@@ -1,4 +1,3 @@
-use std::fs;
 use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -16,7 +15,7 @@ use myctx::blobs_cli::{
     run_keys_rotate_gen_reencrypt_encrypted, run_recover_blob_from_store, run_recover_blob_offline,
     run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
-use myctx::config::{Config, DbRole, RuntimeSecrets, resolve_config_path};
+use myctx::config::{Config, DbRole, resolve_config_path};
 use myctx::db::DbPools;
 use myctx::doctor::{format_zero_users_hint, run_doctor};
 use myctx::files::{
@@ -39,7 +38,6 @@ use myctx_blobs::{
     BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
     run_s3_provider_qualification,
 };
-use secrecy::SecretString;
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
 
@@ -57,7 +55,10 @@ struct Cli {
 #[command(mut_subcommands = hide_legacy_db_command)]
 enum Command {
     /// Start the HTTP MCP resource server, Web Console BFF, and file gateway
-    Serve,
+    ///
+    /// Set MYCTX_CONFIG_TOML for inline non-secret configuration. If present,
+    /// it takes precedence over the configuration file selected by MYCTX_CONFIG.
+    Serve(StartupArgs),
     /// Initialize PostgreSQL, manage migrations and check the database
     #[command(subcommand)]
     Db(DbCommand),
@@ -331,7 +332,7 @@ struct LocalQualifyArgs {
 
 #[derive(Args)]
 struct BackupManifestArgs {
-    /// Optional path to `config.toml` (defaults to `MYCTX_CONFIG` / standard search path)
+    /// Path to config.toml. Required for inline configuration. Otherwise defaults to MYCTX_CONFIG or the standard search path.
     #[arg(long)]
     config: Option<PathBuf>,
     /// Emit NUL-delimited (`\0`) exact validated backup paths instead of JSON
@@ -501,7 +502,7 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
-        Command::Serve => cmd_serve().await,
+        Command::Serve(startup) => cmd_serve(startup).await,
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
         Command::Embeddings(args) => {
             let url = myctx::resolve_owner_database_url(args.database.database_url.as_deref())?;
@@ -554,13 +555,53 @@ fn init_tracing() {
     }
 }
 
-async fn cmd_serve() -> Result<()> {
+#[derive(Args)]
+struct StartupArgs {
+    /// Retry database startup checks for up to this many seconds when services start together.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=3600))]
+    wait_for_db_secs: u32,
+}
+
+impl StartupArgs {
+    // Only repeat read-only initialization. Never replay a migration or serve
+    // requests until the normal runtime privilege checks have succeeded.
+    async fn wait_for_database<T, F>(&self, mut check: impl FnMut() -> F) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        if self.wait_for_db_secs == 0 {
+            return check().await;
+        }
+        let limit = Duration::from_secs(self.wait_for_db_secs.into());
+        let mut last_error = None;
+        let attempt = async {
+            loop {
+                match check().await {
+                    Ok(value) => return value,
+                    Err(error) => last_error = Some(error),
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        };
+        tokio::time::timeout(limit, attempt)
+            .await
+            .map_err(|elapsed| last_error.unwrap_or_else(|| elapsed.into()))
+            .context("timed out waiting for database startup")
+    }
+}
+
+async fn cmd_serve(startup: StartupArgs) -> Result<()> {
     init_tracing();
 
     let mut config = Config::load_from_env()?;
     config.verify_runtime_prereqs()?;
-    let pools = DbPools::connect(&config).await?;
-    let enabled_users = pools.boot_self_check().await?;
+    let (pools, enabled_users) = startup
+        .wait_for_database(|| async {
+            let pools = DbPools::connect(&config).await?;
+            let enabled_users = pools.boot_self_check().await?;
+            Ok((pools, enabled_users))
+        })
+        .await?;
     if config.sources.enabled {
         pools.verify_ingest_schema().await?;
     }
@@ -890,6 +931,11 @@ fn cmd_local_qualify(args: LocalQualifyArgs) -> Result<()> {
 }
 
 fn cmd_backup_manifest(args: BackupManifestArgs) -> Result<()> {
+    if args.config.is_none() && std::env::var_os("MYCTX_CONFIG_TOML").is_some() {
+        anyhow::bail!(
+            "backup-manifest needs a file to back up. Save MYCTX_CONFIG_TOML to a private file and pass its path with --config"
+        );
+    }
     let config_path = args
         .config
         .unwrap_or_else(|| PathBuf::from(resolve_config_path()));
@@ -911,9 +957,8 @@ fn cmd_backup_manifest(args: BackupManifestArgs) -> Result<()> {
 async fn cmd_healthcheck(addr: Option<SocketAddr>) -> Result<()> {
     let target = match addr {
         Some(a) => a,
-        None => {
-            load_bind_addr_from_config().unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8090)))
-        }
+        None => Config::configured_bind_addr()
+            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8090))),
     };
 
     let url = format!("http://{target}/healthz");
@@ -1597,25 +1642,6 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         })
     );
     Ok(())
-}
-
-fn load_bind_addr_from_config() -> Option<SocketAddr> {
-    let config_path = resolve_config_path();
-    let toml_str = fs::read_to_string(config_path).ok()?;
-    let secrets = RuntimeSecrets {
-        db_url: SecretString::from(String::new()),
-        oidc_client_secrets: Default::default(),
-        oidc_client_secret_paths: Default::default(),
-        introspection_client_secret: None,
-        introspection_client_secret_path: None,
-        sources_key: None,
-        sources_key_path: None,
-        embedding_profiles: Default::default(),
-        store_secrets: Default::default(),
-    };
-    Config::from_toml_and_secrets(&toml_str, secrets)
-        .ok()
-        .map(|c| c.server.bind_addr)
 }
 
 async fn shutdown_signal() {

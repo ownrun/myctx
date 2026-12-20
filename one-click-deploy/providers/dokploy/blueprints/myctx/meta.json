@@ -1,0 +1,13 @@
+{
+  "id": "myctx",
+  "name": "myctx",
+  "version": "latest",
+  "description": "Self-hosted MCP server for private and shared notes and files. Requires an OIDC provider.",
+  "logo": "myctx.svg",
+  "links": {
+    "github": "https://github.com/ownrun/myctx",
+    "website": "https://github.com/ownrun/myctx",
+    "docs": "https://github.com/ownrun/myctx/blob/main/docs/setup.md"
+  },
+  "tags": ["mcp", "productivity", "postgresql"]
+}

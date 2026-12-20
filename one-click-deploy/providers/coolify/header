@@ -1,0 +1,6 @@
+# documentation: https://github.com/ownrun/myctx/blob/main/docs/setup.md
+# slogan: A self-hosted MCP server for private and shared notes and files.
+# category: productivity
+# tags: mcp,notes,files,oidc,postgresql
+# logo: svgs/myctx.svg
+# port: 8090

@@ -1,0 +1,51 @@
+services:
+  myctx:
+    image: ${MYCTX_IMAGE:-ghcr.io/ownrun/myctx:latest}
+    restart: unless-stopped
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+@PORTS@
+    environment:
+@DOMAIN@      MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context
+      MYCTX_CONFIG_TOML: |
+        @CONFIG@
+    volumes:
+      - state:/var/lib/myctx
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: context
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "context"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  bootstrap:
+    image: ${MYCTX_IMAGE:-ghcr.io/ownrun/myctx:latest}
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["db", "bootstrap"]
+    healthcheck:
+      disable: true
+    environment:
+      PGHOST: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      CONTEXT_OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:?required}
+      MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:?required}
+
+volumes:
+  pgdata:
+  state:

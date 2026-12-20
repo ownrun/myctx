@@ -1,4 +1,6 @@
 # Configuration for `myctx` (`/etc/myctx/config.toml`).
+# Without a file mount, MYCTX_CONFIG_TOML supplies this non-secret TOML inline.
+# It takes precedence over MYCTX_CONFIG. Omit it entirely for file-based loading.
 #
 # External MCP-capable OAuth 2.1 Authorization Server + OIDC IdP mode (RFC 9728).
 # Secrets NEVER live in TOML. Pass runtime env vars (inline or `*_FILE`):

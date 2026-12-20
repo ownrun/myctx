@@ -8,7 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = [ROOT / name for name in ("README.md", "CONTRIBUTING.md", "SECURITY.md")]
 tracked = subprocess.check_output(
-    ["git", "ls-files", "-z", "docs/*.md", "examples/*.md"], cwd=ROOT, text=True
+    ["git", "ls-files", "-z", "docs/*.md", "examples/*.md", "one-click-deploy/*.md"], cwd=ROOT, text=True
 )
 GUIDES.extend(ROOT / name for name in tracked.split("\0") if name)
 START = "<!-- contents -->"
