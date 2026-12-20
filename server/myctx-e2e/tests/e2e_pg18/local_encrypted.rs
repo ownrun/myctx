@@ -13,7 +13,7 @@ use myctx::blobs_cli::{
     run_keys_rotate_gen_reencrypt_encrypted, run_recover_blob_from_store,
     run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
-use myctx::config::{Config, StoreSecrets};
+use myctx::config::{Config, StoreConfig, StoreSecrets};
 use myctx::files::{
     GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs_with_options, run_migrate_blobs,
 };
@@ -29,8 +29,9 @@ use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
 use super::harness::{
-    E2eEnv, TEST_OIDC_ISSUER, default_test_runtime_secrets, encryption_toml_block,
-    insert_vault_file_owner, sha256_hex, test_s3_creds,
+    E2eEnv, TEST_OIDC_ISSUER, default_test_runtime_secrets, drop_ephemeral_db,
+    encryption_toml_block, insert_vault_file_owner, replace_db_and_creds, sha256_hex,
+    test_s3_creds,
 };
 
 struct LocalEncryptedE2eCtx {
@@ -549,6 +550,91 @@ async fn phase_migrate_local_to_enc_and_recover(
     Ok((f_cas, pt_cas))
 }
 
+// Exercise the same PostgreSQL 18 binaries as the service, after key rotation and before GC.
+async fn restore_snapshot(
+    env: &E2eEnv,
+    ctx: &LocalEncryptedE2eCtx,
+    file: Uuid,
+    expected: &[u8],
+) -> Result<()> {
+    if std::env::var_os("MYCTX_TEST_POSTGRES_CONTAINER").is_none() {
+        anyhow::ensure!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "missing restore service"
+        );
+        return Ok(());
+    }
+
+    let target = format!("{}_restore", env.db_name);
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE {target} OWNER context"
+    )))
+    .execute(&env.admin_pool)
+    .await?;
+    let result = async {
+        let root = TestTempDir::uncreated("restored");
+        let status = std::process::Command::new("bash")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/verify_restore.sh"))
+            .args([&env.db_name, &target])
+            .arg(&ctx.enc_root)
+            .arg(root.path())
+            .status()?;
+        anyhow::ensure!(status.success(), "backup and restore failed: {status}");
+
+        let url = replace_db_and_creds(&env.context_url, None, None, &target)?;
+        let pool = PgPoolOptions::new().connect(&url).await?;
+        let mut cfg = ctx.full_cfg.clone();
+        let Some(StoreConfig::LocalEncrypted(local)) =
+            cfg.files.stores.get_mut(&ctx.local_enc_name)
+        else {
+            bail!("expected the local encrypted store");
+        };
+        local.blob_dir = root.path().to_owned();
+        let registry = Box::pin(StoreRegistry::open_from_config(&cfg)).await?;
+        let store = registry
+            .encrypted_store(&ctx.local_enc_name)
+            .context("restored store")?;
+        let report = Box::pin(run_verify_blobs_encrypted(
+            &store,
+            &pool,
+            VerifyBlobsOptions {
+                sample: None,
+                headers_only: false,
+                forbid_gen: Some(1),
+            },
+        ))
+        .await?;
+        anyhow::ensure!(
+            report.failed == 0 && report.verified == 3,
+            "restored blob verification failed"
+        );
+        let uri: String = sqlx::query_scalar(
+            "SELECT external_uri FROM vault.files WHERE id = $1 AND document_id = $2",
+        )
+        .bind(file)
+        .bind(ctx.document_id)
+        .fetch_one(&pool)
+        .await?;
+        let mut opened = registry
+            .open_range(
+                &BlobRef::parse_uri(&uri).context("restored URI")?,
+                0,
+                None,
+                Some(expected.len() as u64),
+                Some(&sha256_hex(expected)),
+            )
+            .await?;
+        let mut data = Vec::new();
+        opened.reader.read_to_end(&mut data).await?;
+        anyhow::ensure!(data == expected, "restored attachment bytes changed");
+        pool.close().await;
+        Ok(())
+    }
+    .await;
+    drop_ephemeral_db(&env.admin_pool, &target).await;
+    result
+}
+
 async fn phase_migrate_enc_to_s3_and_verify_all(
     ctx: &LocalEncryptedE2eCtx,
     f_cas: Uuid,
@@ -808,6 +894,7 @@ pub async fn run_local_encrypted_ops_e2e(env: &E2eEnv) -> Result<()> {
     let ctx = Box::pin(setup_local_encrypted_e2e(env)).await?;
     Box::pin(phase_seed_rotate_and_verify_gen2(&ctx)).await?;
     let (f_cas, pt_cas) = Box::pin(phase_migrate_local_to_enc_and_recover(&ctx)).await?;
+    Box::pin(restore_snapshot(env, &ctx, f_cas, &pt_cas)).await?;
     Box::pin(phase_migrate_enc_to_s3_and_verify_all(&ctx, f_cas, &pt_cas)).await?;
     Box::pin(phase_identity_free_gc_local_enc(env, &ctx)).await?;
     Box::pin(phase_gc_marker_name_mismatch_guard(env, &ctx)).await?;

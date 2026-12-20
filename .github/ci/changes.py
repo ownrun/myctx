@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release
 
 JOBS = {"format", "rust", "dependencies", "webapp", "console", "mcp", "postgres", "package", "demo", "pdf"}
-SUITES = (JOBS - {"postgres"}) | {"sql", "e2e", "preview"}
+SUITES = (JOBS - {"postgres"}) | {"sql", "e2e", "preview", "upgrade"}
 SERVER = {"rust", "sql", "e2e"}
 
 
@@ -24,6 +24,8 @@ def plan(event, filters):
         suites.update(SERVER)
     if "manifest" in matches:
         suites.update(SERVER | {"format", "dependencies", "package", "webapp"})
+    if "upgrade" in matches:
+        suites.add("sql")
     if "e2e" in matches:
         suites.add("rust")
     return suites
@@ -36,7 +38,7 @@ def check(needs):
     ):
         raise SystemExit("Checks did not produce a complete CI plan")
     requested = {key for key in SUITES if flags[key] == "true"}
-    if requested & {"sql", "e2e"}:
+    if requested & {"sql", "e2e", "upgrade"}:
         requested.add("postgres")
     if "preview" in requested and "package" not in requested:
         requested.add("demo")

@@ -3,10 +3,14 @@
 set -euo pipefail
 stage="$IMAGE:ci-$GITHUB_SHA"
 sources=()
+options=()
+if [[ "$IMAGE" =~ ^127\.0\.0\.1:[0-9]+/myctx$ ]]; then
+  options+=(--dest-tls-verify=false)
+fi
 digest_file=$(mktemp)
 trap 'rm -f "$digest_file"' EXIT
 for arch in amd64 arm64; do
-  skopeo copy --digestfile "$digest_file" "docker-archive:dist/myctx-image-linux-$arch.tar.gz" \
+  skopeo copy "${options[@]}" --digestfile "$digest_file" "docker-archive:dist/myctx-image-linux-$arch.tar.gz" \
     "docker://$stage-$arch"
   sources+=("$IMAGE@$(cat "$digest_file")")
 done

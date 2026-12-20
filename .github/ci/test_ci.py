@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import changes
+import history
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".github"))
@@ -40,11 +41,11 @@ def path_cases():
         ("examples/demo/stories.sql", {"demo", "preview"}),
         ("examples/demo/home-policy.pdf", {"demo", "pdf", "preview"}),
         ("tests/example file.sql", {"sql"}),
-        ("server/myctx-console/ui/package.json", {"console", "dependencies", "package"}),
+        ("server/myctx-console/ui/package.json", {"console", "dependencies", "package", "webapp", "demo"}),
         ("server/myctx/assets/icon.svg", server),
         ("server/myctx-console/ui/src/App.svelte", {"console"}),
-        ("server/myctx-console/ui/dist/index.html", server | {"console"}),
-        ("server/myctx-console/ui/package-lock.json", {"console", "dependencies", "package"}),
+        ("server/myctx-console/ui/dist/index.html", server | {"console", "demo"}),
+        ("server/myctx-console/ui/package-lock.json", {"console", "dependencies", "package", "webapp", "demo"}),
         ("examples/demo/compose.yaml", {"demo"}),
         ("examples/demo/demo.toml", {"demo", "rust"}),
         ("examples/integrations/rauthy-external-as/myctx.toml", {"demo", "rust"}),
@@ -55,7 +56,14 @@ def path_cases():
         ("examples/integrations/docker/Dockerfile", {"package"}),
         ("examples/integrations/docker/init-db.sh", {"package"}),
         ("examples/demo/Dockerfile", {"demo"}),
-        ("migrations/new.up.sql", server | {"demo", "preview", "package"}),
+        ("migrations/new.up.sql", server | {"demo", "preview", "package", "upgrade"}),
+        ("tests/verify_upgrade.sh", {"upgrade", "sql"}),
+        ("tests/verify_restore.sh", {"rust", "e2e"}),
+        ("tests/verify_registry.sh", {"package"}),
+        ("tests/fixtures/persistence.sql", {"upgrade", "sql", "package"}),
+        ("examples/demo/records.sql", {"preview"}),
+        ("server/myctx-console/ui/tests/demo.browser.mjs", {"demo"}),
+        ("server/myctx-console/ui/tests/wasm.browser.mjs", {"webapp"}),
         ("tests/permissions.sql", {"sql"}),
         ("server/myctx-e2e/tests/e2e_pg18.rs", {"format", "rust", "e2e"}),
         ("tests/verify_migrations.sh", {"sql"}),
@@ -151,7 +159,7 @@ class Routing(unittest.TestCase):
         for suite in changes.SUITES:
             with self.subTest(suite=suite):
                 flags[suite] = "true"
-                job = {"sql": "postgres", "e2e": "postgres", "preview": "demo"}.get(suite, suite)
+                job = {"sql": "postgres", "upgrade": "postgres", "e2e": "postgres", "preview": "demo"}.get(suite, suite)
                 with self.assertRaises(SystemExit):
                     changes.check(needs)
                 needs[job]["result"] = "success"
@@ -164,6 +172,19 @@ class Routing(unittest.TestCase):
 
 
 class RepositoryChecks(unittest.TestCase):
+    def test_stable_upgrade_baseline(self):
+        tags = ["v1.9.0", "v1.10.0", "v2.0.0-rc.1", "unrelated"]
+        self.assertEqual(history.stable_tag(tags), "v1.10.0")
+
+    def test_applied_migrations_are_append_only(self):
+        old = {"migrations/2_original.up.sql": "first"}
+        history.check_history(old, {**old, "migrations/3_new.up.sql": "next"})
+        for tree in [{}, {"migrations/2_original.up.sql": "edited"},
+                     {"migrations/2_renamed.up.sql": "first"},
+                     {**old, "migrations/1_backdated.up.sql": "older"}]:
+            with self.subTest(tree=tree), self.assertRaises(SystemExit):
+                history.check_history(old, tree)
+
     def test_pair_check_needs_no_database_and_rejects_orphans(self):
         with tempfile.TemporaryDirectory() as directory:
             migration = Path(directory, "migrations")

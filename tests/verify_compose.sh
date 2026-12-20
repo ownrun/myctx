@@ -11,6 +11,7 @@ stack=examples/integrations/docker
 tar cf - "$stack"/{docker-compose.yml,init-db.sh,prepare.py,compose.*yaml} \
   examples/config/config.toml examples/integrations/caddy/Caddyfile server/myctx/sql/roles.sql |
   tar xf - -C "$scratch"
+fixture="$PWD/tests/fixtures/persistence.sql"
 cd "$scratch/$stack"
 python3 prepare.py ctx.example.com https://id.example.com myctx-console
 MYCTX_EMBEDDING_URL=https://encoder.example.com MYCTX_EMBEDDING_MODEL=demo MYCTX_EMBEDDING_DIMENSIONS=384 \
@@ -35,8 +36,13 @@ check_health() {
   curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 5 "http://$(docker compose port myctx 8090)/healthz"
 }
 check_health
+persist() {
+  docker compose exec -T postgres psql -X -U postgres -d context -v seed="$1" < "$fixture"
+}
+persist true
 docker compose exec -T myctx /usr/local/bin/myctx local-qualify --store local
 docker compose down
 docker compose up -d --wait --wait-timeout 90 --pull never myctx
 docker compose run --rm --pull never admin check
 check_health
+persist false

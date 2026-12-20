@@ -7,7 +7,7 @@ full:
   - .dockerignore
   - .github/actionlint.yaml
   - .github/workflows/ci.yml
-  - .github/ci/{changes.py,paths.yml}
+  - .github/ci/{changes.py,paths.yml,history.py}
   - scripts/check.py
 
 # Unknown paths retain backend coverage. Narrower rules below are additive.
@@ -35,9 +35,14 @@ dependencies:
   - deny.toml
   - .github/ci/dependencies.sh
   - &npm 'server/myctx-console/ui/package{,-lock}.json'
-console: 'server/myctx-console/ui/**'
+console:
+  - 'server/myctx-console/ui/**'
+  - '!server/myctx-console/ui/tests/{demo,wasm}.browser.mjs'
 embedded: 'server/myctx-console/ui/dist/**'
 webapp:
+  - .github/actions/browser/**
+  - server/myctx-console/ui/tests/wasm.browser.mjs
+  - *npm
   - 'webapp/**'
   - 'domain/**'
   - '!**/*.[mM][dD]'
@@ -47,7 +52,14 @@ rust:
 sql:
   - 'tests/**/*.sql'
   - 'tests/verify_{cli,migrations}.sh'
+upgrade:
+  - 'migrations/**'
+  - 'server/myctx/src/admin_cli/**'
+  - server/myctx/sql/roles.sql
+  - tests/verify_upgrade.sh
+  - tests/fixtures/persistence.sql
 e2e:
+  - tests/verify_restore.sh
   - 'server/myctx-e2e/**'
   - '!**/*.[mM][dD]'
 mcp:
@@ -65,23 +77,31 @@ package:
   - .github/docker/**
   - '!.github/docker/scan-providers.sh'
   - tests/verify_compose.sh
+  - tests/verify_registry.sh
+  - tests/fixtures/persistence.sql
   - 'examples/integrations/{docker,caddy}/**'
   - &config examples/config/config.toml
   - &database ['migrations/**', 'server/myctx/sql/roles.sql']
   - '!**/*.[mM][dD]'
 demo:
+  - .github/actions/browser/**
+  - server/myctx-console/ui/tests/demo.browser.mjs
+  - 'server/myctx-console/ui/dist/**'
+  - 'server/myctx-console/src/**'
+  - *npm
   - *database
   - *config
   - examples/demo/**
   - examples/integrations/rauthy-external-as/**
   - '!examples/demo/preview/**'
   - '!examples/demo/run.sh'
+  - '!examples/demo/records.sql'
   - '!**/*.[mM][dD]'
 preview:
   - *database
   - .github/workflows/demo.yml
   - examples/demo/preview/**
-  - 'examples/demo/{run.sh,stories.sql,approval.sql,home-policy.pdf}'
+  - 'examples/demo/{run.sh,records.sql,stories.sql,approval.sql,home-policy.pdf}'
   - '!**/*.[mM][dD]'
 pdf:
   - examples/demo/home-policy.pdf
