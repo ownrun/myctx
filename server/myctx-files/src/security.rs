@@ -2,9 +2,10 @@ use axum::http::{HeaderMap, header};
 use http_range_header::{RangeInvalid, RangeRejected, RangeUnsatisfiableError};
 use myctx_core::error::AppError;
 pub use myctx_core::http_util::{escape_html, extract_cookie};
+use myctx_core::validated::UploadFilename;
 pub use myctx_types::mime::{
-    INLINE_PREVIEW_MIMES, SniffedMime, default_extension_for_mime, enforce_mime_extension,
-    is_inline_preview_allowed, normalize_and_validate_mime_type, sanitize_filename, sniff_mime,
+    INLINE_PREVIEW_MIMES, SniffedMime, default_extension_for_mime, is_inline_preview_allowed,
+    normalize_and_validate_mime_type, sanitize_filename, sniff_mime,
 };
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 
@@ -90,20 +91,9 @@ pub fn decode_header_filename(raw: &str) -> String {
 /// rejecting empty or traversal/control-only inputs with `400 Bad Request` instead of silently
 /// fabricating `upload.<ext>`.
 pub fn extract_and_validate_filename(raw: &str) -> Result<String, AppError> {
-    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = base
-        .chars()
-        .filter(|c| !c.is_control() && *c != '/' && *c != '\\')
-        .collect();
-    let trimmed = cleaned.trim().trim_start_matches('.').trim();
-    let bounded: String = trimmed.chars().take(200).collect();
-    let final_name = bounded.trim();
-    if final_name.is_empty() {
-        return Err(AppError::BadRequest(
-            "Filename is required and must not be empty.".to_string(),
-        ));
-    }
-    Ok(final_name.to_string())
+    UploadFilename::try_from_path(raw)
+        .map(UploadFilename::into_inner)
+        .map_err(|err| AppError::BadRequest(err.to_string()))
 }
 
 /// Build an RFC 6266 / RFC 5987 `Content-Disposition` header value with both an ASCII fallback
@@ -222,7 +212,7 @@ pub fn parse_byte_range(headers: &HeaderMap, total_size: u64) -> ParsedRange {
 /// 1. Resolve MIME via [`resolve_upload_mime`] (`is_text = false`).
 /// 2. When `strict_mime_allowlist` is `true`, require magic-byte sniff match AND
 ///    [`is_inline_preview_allowed`] (failing closed with `415 Unsupported Media Type`).
-/// 3. Enforce the canonical file extension via [`enforce_mime_extension`].
+/// 3. Enforce the canonical file extension via [`UploadFilename::try_with_mime`].
 ///
 /// Use this when the filename was already sanitized by [`extract_and_validate_filename`] (e.g.,
 /// multipart part-1 upload against `session.filename`) so non-idempotent leading-dot stripping
@@ -246,7 +236,8 @@ pub fn enforce_upload_mime_policy(
             ));
         }
     }
-    let adjusted_filename = enforce_mime_extension(sanitized_filename, &resolved_mime);
+    let adjusted_filename =
+        UploadFilename::try_with_mime(sanitized_filename, &resolved_mime)?.into_inner();
     Ok((adjusted_filename, resolved_mime))
 }
 

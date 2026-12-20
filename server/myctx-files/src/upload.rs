@@ -15,15 +15,15 @@ use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext, UploadBudget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileLinkInfo, FileStorageKind};
-use myctx_core::validated::{AuditReason, ShortDescription};
+use myctx_core::validated::{AuditReason, ShortDescription, UploadFilename};
 use serde::Serialize;
 use sqlx::Row;
 use tokio::io::{AsyncRead, ReadBuf};
 use uuid::Uuid;
 
 use crate::security::{
-    enforce_mime_extension, extract_and_validate_filename, format_bytes,
-    resolve_and_enforce_upload_policy, resolve_upload_mime, sanitize_filename, sniff_mime,
+    enforce_upload_mime_policy, extract_and_validate_filename, format_bytes, resolve_upload_mime,
+    sniff_mime,
 };
 
 /// Max PostgreSQL inline `BYTEA` size enforced by `vault.files` schema (`25 MiB`).
@@ -585,7 +585,7 @@ async fn store_direct_upload_inner(
 
     let filename = extract_and_validate_filename(&req.filename)?;
     let mime_type = resolve_upload_mime(req.mime_type.as_deref(), &req.bytes, req.is_text)?;
-    let filename = enforce_mime_extension(&filename, &mime_type);
+    let filename = UploadFilename::try_with_mime(&filename, &mime_type)?.into_inner();
     let description = ShortDescription::try_truncated(&req.description)?.into_inner();
     let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
@@ -994,7 +994,7 @@ pub enum UploadMimePolicy {
     /// sanitized and its extension forced to match the sniffed type (share-link `/u/{tok}`).
     SniffedAllowlist,
     /// Require a valid client filename, then resolve the MIME type from the declared part
-    /// `Content-Type`, extension, and magic bytes via [`resolve_and_enforce_upload_policy`].
+    /// `Content-Type`, extension, and magic bytes via [`enforce_upload_mime_policy`].
     Declared { strict_allowlist: bool },
 }
 
@@ -1052,7 +1052,7 @@ async fn read_unique_text_field(
 
 fn resolve_multipart_file_type(
     policy: UploadMimePolicy,
-    raw_filename: &str,
+    filename: &str,
     declared_mime: Option<&str>,
     prefix: &[u8],
 ) -> Result<(String, String, bool), AppError> {
@@ -1064,10 +1064,7 @@ fn resolve_multipart_file_type(
                         .to_string(),
                 ));
             };
-            let filename = enforce_mime_extension(
-                &sanitize_filename(raw_filename, sniffed.mime),
-                sniffed.mime,
-            );
+            let filename = UploadFilename::try_with_mime(filename, sniffed.mime)?.into_inner();
             Ok((
                 filename,
                 sniffed.mime.to_string(),
@@ -1075,12 +1072,8 @@ fn resolve_multipart_file_type(
             ))
         }
         UploadMimePolicy::Declared { strict_allowlist } => {
-            let (filename, mime_type) = resolve_and_enforce_upload_policy(
-                raw_filename,
-                declared_mime,
-                prefix,
-                strict_allowlist,
-            )?;
+            let (filename, mime_type) =
+                enforce_upload_mime_policy(filename, declared_mime, prefix, strict_allowlist)?;
             Ok((filename, mime_type, false))
         }
     }
@@ -1155,10 +1148,8 @@ pub async fn parse_and_stage_multipart_upload(
                         ));
                     }
 
-                    let raw_filename = next_field.file_name().unwrap_or("").to_string();
-                    if let UploadMimePolicy::Declared { .. } = opts.mime_policy {
-                        let _ = extract_and_validate_filename(&raw_filename)?;
-                    }
+                    let filename =
+                        extract_and_validate_filename(next_field.file_name().unwrap_or_default())?;
                     let declared_mime = next_field.content_type().map(str::to_string);
                     let mut field = next_field;
 
@@ -1174,7 +1165,7 @@ pub async fn parse_and_stage_multipart_upload(
                     let (filename, mime_type, allow_db_mime_autodetect) =
                         resolve_multipart_file_type(
                             opts.mime_policy,
-                            &raw_filename,
+                            &filename,
                             declared_mime.as_deref(),
                             &prefix,
                         )?;

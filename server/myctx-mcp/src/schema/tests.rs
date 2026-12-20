@@ -299,7 +299,8 @@ fn decode_upload_content_validates_exclusivity_base64_variants_and_bounds() -> a
 fn validate_upload_filename_rejects_empty_and_overlong() -> anyhow::Result<()> {
     assert_eq!(UploadFilename::try_new("  scan.pdf ")?.as_str(), "scan.pdf");
     assert!(UploadFilename::try_new("   ").is_err());
-    assert!(UploadFilename::try_new("a".repeat(256)).is_err());
+    assert!(UploadFilename::try_new("a".repeat(200)).is_ok());
+    assert!(UploadFilename::try_new("a".repeat(201)).is_err());
     Ok(())
 }
 

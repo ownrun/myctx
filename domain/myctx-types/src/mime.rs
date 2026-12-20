@@ -1,3 +1,5 @@
+use crate::validated::{UploadFilename, UploadFilenameError};
+
 /// Strict 6-type allowlist permitted for `Content-Disposition: inline` previews.
 /// Every other MIME type (including `text/plain`, `text/html`, `image/svg+xml`,
 /// `application/octet-stream`) MUST be forced to `attachment` + sandboxed CSP.
@@ -129,31 +131,14 @@ pub fn default_extension_for_mime(mime_type: &str) -> &'static str {
     }
 }
 
-/// Sanitize a user-supplied filename for database storage and HTTP headers:
-/// - Strips directory traversal components (`/` and `\`)
-/// - Removes CR, LF, NUL, and all Unicode control characters
-/// - Strips leading dots/spaces so hidden/relative names like `..` or `.env` cannot slip through
-/// - Caps length at 200 Unicode scalar values
-/// - Falls back to `upload.<ext>` if empty
+/// Best-effort cleanup for external attachments and download headers.
+/// User uploads use the strict UploadFilename constructors instead.
 pub fn sanitize_filename(raw: &str, fallback_mime: &str) -> String {
-    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = base
-        .chars()
-        .filter(|c| !c.is_control() && *c != '/' && *c != '\\')
-        .collect();
-    let trimmed = cleaned.trim().trim_start_matches('.').trim();
-    let bounded: String = trimmed.chars().take(200).collect();
-    let final_name = bounded.trim();
-    if final_name.is_empty() {
-        format!("upload{}", default_extension_for_mime(fallback_mime))
-    } else {
-        final_name.to_string()
-    }
+    UploadFilename::sanitize_truncated(raw)
+        .unwrap_or_else(|| format!("upload{}", default_extension_for_mime(fallback_mime)))
 }
 
-/// Ensure a sanitized filename ends with a safe extension matching the sniffed MIME type
-/// (prevents GIF/PDF polyglots from being saved locally with `.html`, `.svg`, `.command`, etc.).
-pub fn enforce_mime_extension(sanitized_filename: &str, sniffed_mime: &str) -> String {
+fn required_extension(filename: &str, sniffed_mime: &str) -> &'static str {
     let allowed_exts: &[&str] = match sniffed_mime {
         "application/pdf" => &[".pdf"],
         "image/jpeg" => &[".jpg", ".jpeg"],
@@ -161,17 +146,30 @@ pub fn enforce_mime_extension(sanitized_filename: &str, sniffed_mime: &str) -> S
         "image/gif" => &[".gif"],
         "image/webp" => &[".webp"],
         "image/heic" => &[".heic", ".heif"],
-        _ => return sanitized_filename.to_string(),
+        _ => return "",
     };
-    let lower = sanitized_filename.to_ascii_lowercase();
+    let lower = filename.to_ascii_lowercase();
     if allowed_exts.iter().any(|ext| lower.ends_with(ext)) {
-        sanitized_filename.to_string()
+        ""
     } else {
-        let ext = default_extension_for_mime(sniffed_mime);
-        let max_stem = 200usize.saturating_sub(ext.len());
-        let stem: String = sanitized_filename.chars().take(max_stem).collect();
-        format!("{stem}{ext}")
+        default_extension_for_mime(sniffed_mime)
     }
+}
+
+impl UploadFilename {
+    /// Apply the MIME suffix to an already cleaned basename without silently shortening it.
+    pub fn try_with_mime(name: &str, mime: &str) -> Result<Self, UploadFilenameError> {
+        let suffix = required_extension(name, mime);
+        Self::try_new(format!("{name}{suffix}"))
+    }
+}
+
+/// For external attachments, shorten the stem to leave room for the required extension.
+pub fn enforce_mime_extension(sanitized_filename: &str, sniffed_mime: &str) -> String {
+    let suffix = required_extension(sanitized_filename, sniffed_mime);
+    let max_stem = UploadFilename::MAX_CHARS.saturating_sub(suffix.len());
+    let stem: String = sanitized_filename.chars().take(max_stem).collect();
+    format!("{stem}{suffix}")
 }
 
 #[cfg(test)]
@@ -233,6 +231,34 @@ mod tests {
     )]
     fn sanitize_filename_cases(#[case] raw: &str, #[case] mime: &str, #[case] expected: &str) {
         assert_eq!(sanitize_filename(raw, mime), expected);
+    }
+
+    #[test]
+    fn upload_filename_validates_the_final_unicode_basename() -> Result<(), UploadFilenameError> {
+        let stem = "界".repeat(UploadFilename::MAX_CHARS - 4);
+        let full = format!("{stem}.pdf");
+        assert_eq!(
+            UploadFilename::try_from_path(&format!("dir/{full}"))?.as_str(),
+            full
+        );
+        assert_eq!(
+            UploadFilename::try_with_mime(&stem, "application/pdf")?.as_str(),
+            full
+        );
+        assert_eq!(
+            UploadFilename::try_with_mime(&full, "application/pdf")?.as_str(),
+            full
+        );
+        assert!(matches!(
+            UploadFilename::try_with_mime(&full, "image/png"),
+            Err(UploadFilenameError::TooLong { .. })
+        ));
+        assert!(UploadFilename::try_from_path(&format!("{full}x")).is_err());
+        assert_eq!(
+            UploadFilename::try_from_path("bad\nname"),
+            Err(UploadFilenameError::ControlCharacters)
+        );
+        Ok(())
     }
 
     #[rstest]

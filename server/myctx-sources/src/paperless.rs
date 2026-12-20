@@ -5,7 +5,8 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
-use myctx_types::validated::{DocumentTitle, Tag};
+use myctx_types::mime::enforce_mime_extension;
+use myctx_types::validated::{DocumentTitle, Tag, UploadFilename};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -839,22 +840,9 @@ fn extract_content_disposition_filename(header_val: &str) -> Option<String> {
 
 /// Sanitize a Paperless document filename to a safe basename (no path traversal or control chars).
 pub fn sanitize_pdf_filename(raw: Option<&str>, doc_id: u64) -> String {
-    let fallback = format!("paperless-doc-{doc_id}.pdf");
-    let Some(candidate) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return fallback;
-    };
-    let basename = candidate.rsplit(['/', '\\']).next().unwrap_or("").trim();
-    let cleaned: String = basename
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | '\0'))
-        .take(180)
-        .collect();
-    let trimmed = cleaned.trim().trim_start_matches('.');
-    if trimmed.is_empty() {
-        fallback
-    } else {
-        trimmed.to_string()
-    }
+    raw.and_then(UploadFilename::sanitize_truncated)
+        .map(|name| enforce_mime_extension(&name, "application/pdf"))
+        .unwrap_or_else(|| format!("paperless-doc-{doc_id}.pdf"))
 }
 
 /// Build clean Markdown body, normalized tags, title, and metadata for importing a Paperless document.
@@ -1023,6 +1011,18 @@ mod tests {
         assert_eq!(host, "127.0.0.1");
         assert_eq!(addrs, vec![SocketAddr::from(([127, 0, 0, 1], 8000))]);
         Ok(())
+    }
+
+    #[test]
+    fn imported_pdf_filenames_preserve_the_extension_and_doc_id_fallback() {
+        assert_eq!(
+            sanitize_pdf_filename(Some("../..."), 7),
+            "paperless-doc-7.pdf"
+        );
+        let stem = "界".repeat(UploadFilename::MAX_CHARS);
+        let filename = sanitize_pdf_filename(Some(&format!("dir/{stem}.pdf")), 7);
+        assert_eq!(filename.chars().count(), UploadFilename::MAX_CHARS);
+        assert!(filename.ends_with(".pdf"));
     }
 
     #[test]

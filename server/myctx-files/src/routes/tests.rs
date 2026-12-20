@@ -289,14 +289,14 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
     // 1. 0-byte body -> 400 BadRequest
-    let err_empty = stage_raw_body_stream(&blobs, Body::empty(), None, 0, 1024)
+    let err_empty = stage_raw_body_stream(&blobs, Body::empty(), "empty", None, 0, 1024)
         .await
         .err()
         .context("empty body must fail")?;
     assert!(matches!(err_empty, AppError::BadRequest(_)));
 
     // 2. Oversized body -> 413 PayloadTooLarge and zero blobs written
-    let err_big = stage_raw_body_stream(&blobs, Body::from(vec![b'A'; 2048]), None, 0, 1024)
+    let err_big = stage_raw_body_stream(&blobs, Body::from(vec![b'A'; 2048]), "big", None, 0, 1024)
         .await
         .err()
         .context("oversized body must fail")?;
@@ -305,14 +305,30 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
 
     // 3. Valid PDF with curl default Content-Type -> upgrades MIME to application/pdf & stores blob
     let pdf_bytes = b"%PDF-1.7\nraw put stream payload".to_vec();
-    let (mime, staged) = stage_raw_body_stream(
+    let too_long = "x".repeat(myctx_core::validated::UploadFilename::MAX_CHARS);
+    assert!(matches!(
+        stage_raw_body_stream(
+            &blobs,
+            Body::from(pdf_bytes.clone()),
+            &too_long,
+            None,
+            0,
+            4096
+        )
+        .await,
+        Err(AppError::Validation(_))
+    ));
+    assert!(local_blobs.list_all_local().await?.is_empty());
+    let (filename, mime, staged) = stage_raw_body_stream(
         &blobs,
         Body::from(pdf_bytes.clone()),
+        "scan",
         Some("application/x-www-form-urlencoded"),
         0,
         4096,
     )
     .await?;
+    assert_eq!(filename, "scan.pdf");
     assert_eq!(mime, "application/pdf");
     match staged {
         StagedUpload::Blob {
@@ -329,9 +345,10 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     }
 
     // 4. Inline threshold active -> keeps small text payload inline
-    let (mime_txt, staged_inline) = stage_raw_body_stream(
+    let (_, mime_txt, staged_inline) = stage_raw_body_stream(
         &blobs,
         Body::from("hello raw inline"),
+        "hello.txt",
         Some("text/plain"),
         1024,
         4096,
@@ -362,7 +379,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
     let handler = move |body: Body| {
         let blobs = blobs.clone();
         async move {
-            match stage_raw_body_stream(&blobs, body, None, 0, max_blob_bytes).await {
+            match stage_raw_body_stream(&blobs, body, "sample", None, 0, max_blob_bytes).await {
                 Ok(_) => StatusCode::CREATED.into_response(),
                 Err(err) => err.into_response(),
             }
