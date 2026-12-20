@@ -81,7 +81,7 @@ test('Mom edits and attaches a file, then grants Dad read access', async (t) => 
 
 test('Dad finds the household policy through semantic fallback', async (t) => {
   const dad = await signIn(t, /^Dad/);
-  // Indexing starts asynchronously. A keyword hit cannot prove the encoder works.
+  // Indexing can finish after sign-in.
   await dad.waitForFunction(async () => {
     const params = new URLSearchParams({ q: 'when does our coverage expire' });
     const response = await fetch(`/api/content/documents?${params}`);

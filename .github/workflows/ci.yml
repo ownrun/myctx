@@ -372,7 +372,7 @@ jobs:
         if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true')
         with:
           cache-key: myctx/demo
-      - name: Build and start the agent demo with PostgreSQL and Rauthy
+      - name: Start the agent demo
         if: needs.checks.outputs.agent == 'true'
         working-directory: examples/integrations/rauthy-external-as
         run: |
@@ -382,7 +382,7 @@ jobs:
           curl -fsS http://127.0.0.1:8090/healthz
       - uses: ./.github/actions/browser
         if: needs.checks.outputs.demo == 'true'
-      - name: Verify the browser demo with Hugging Face TEI
+      - name: Test the browser demo
         if: needs.checks.outputs.demo == 'true'
         working-directory: examples/demo
         run: |
@@ -394,7 +394,7 @@ jobs:
           }
           curl -fsS http://127.0.0.1:8091/healthz
           node --test ../../server/myctx-console/ui/tests/demo.browser.mjs
-      - name: Render the offline demo unless packaging already covers it
+      - name: Render the offline demo
         if: needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true'
         run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
