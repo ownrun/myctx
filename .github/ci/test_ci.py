@@ -392,6 +392,19 @@ esac
             release.publish("v1.0.0-rc.1", "example/myctx", "abc", {})
             self.assertEqual(run.call_count, 1)
 
+    @patch("release.time.sleep")
+    @patch("release.subprocess.run")
+    @patch("release.release_state")
+    def test_stage_retries_eventual_consistency(self, state, run, _sleep):
+        digests = {"one": "sha256:1"}
+        draft_empty = dict(draft=True, assets=[])
+        draft_ready = dict(draft=True, assets=[{"name": "one", "digest": "sha256:1"}])
+        state.side_effect = [None, None, draft_empty, draft_empty, draft_ready]
+        release.stage("v0.1.1", "abc", digests)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0].args[0][:3], ["gh", "release", "create"])
+        self.assertEqual(run.call_args_list[1].args[0][:3], ["gh", "release", "upload"])
+
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--fixtures"]:
