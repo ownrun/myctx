@@ -13,7 +13,10 @@ members = [
   "server/myctx-oauth",
   "server/myctx-sources",
   "server/myctx-store",
-  "webapp",
+  "webapp/myctx-http-client",
+  "webapp/myctx-text",
+  "webapp/myctx-ui",
+  "webapp/myctx-web",
 ]
 default-members = ["server/myctx"]
 resolver = "3"
@@ -54,11 +57,14 @@ myctx-config = { path = "server/myctx-config" }
 myctx-console = { path = "server/myctx-console" }
 myctx-core = { path = "server/myctx-core" }
 myctx-files = { path = "server/myctx-files" }
+myctx-http-client = { path = "webapp/myctx-http-client" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-oauth = { path = "server/myctx-oauth" }
 myctx-sources = { path = "server/myctx-sources" }
 myctx-store = { path = "server/myctx-store" }
+myctx-text = { path = "webapp/myctx-text" }
 myctx-types = { path = "domain/myctx-types" }
+myctx-ui = { path = "webapp/myctx-ui" }
 myctx-wire = { path = "domain/myctx-wire" }
 mail-parser = "1"
 md-5 = "0.11"

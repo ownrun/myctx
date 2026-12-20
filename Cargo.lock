@@ -2929,6 +2929,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-http-client"
+version = "0.1.0"
+dependencies = [
+ "gloo-net",
+ "myctx-wire",
+ "serde",
+ "serde_json",
+ "url",
+ "uuid",
+ "web-sys",
+]
+
+[[package]]
 name = "myctx-mcp"
 version = "0.1.0"
 dependencies = [
@@ -3039,6 +3052,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-text"
+version = "0.1.0"
+dependencies = [
+ "url",
+]
+
+[[package]]
 name = "myctx-types"
 version = "0.1.0"
 dependencies = [
@@ -3056,16 +3076,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "myctx-webapp"
+name = "myctx-ui"
+version = "0.1.0"
+dependencies = [
+ "leptos",
+ "myctx-http-client",
+ "myctx-text",
+ "myctx-wire",
+ "uuid",
+ "web-sys",
+]
+
+[[package]]
+name = "myctx-web"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
- "gloo-net",
  "js-sys",
  "leptos",
+ "myctx-http-client",
+ "myctx-text",
  "myctx-types",
+ "myctx-ui",
  "myctx-wire",
- "serde",
  "serde_json",
  "url",
  "uuid",

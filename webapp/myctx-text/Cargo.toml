@@ -1,0 +1,13 @@
+[package]
+name = "myctx-text"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+publish = false
+description = "Pure Rust safe Markdown AST parser, link sanitizer, and Myers diff engine"
+
+[dependencies]
+url = { workspace = true }
+
+[lints]
+workspace = true
