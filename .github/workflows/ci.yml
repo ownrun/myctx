@@ -27,6 +27,7 @@ jobs:
   checks:
     runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
+      format: ${{ steps.changes.outputs.format }}
       rust: ${{ steps.changes.outputs.rust }}
       dependencies: ${{ steps.changes.outputs.dependencies }}
       webapp: ${{ steps.changes.outputs.webapp }}
@@ -71,9 +72,9 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/docker/*.sh tests/verify_{cli,compose,migrations}.sh
+          shellcheck .github/docker/*.sh scripts/fmt.sh tests/verify_{cli,compose,migrations}.sh
 
-      - name: Check import grouping and printable characters
+      - name: Check printable characters
         run: python3 scripts/check.py
 
       - name: Check documentation structure and offline links
@@ -177,6 +178,17 @@ jobs:
             exit 1
           fi
 
+  format:
+    needs: checks
+    if: needs.checks.outputs.format == 'true'
+    runs-on: blacksmith-2vcpu-ubuntu-2604
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+      - name: Check workspace formatting and import groups
+        run: ./scripts/fmt.sh --check
+
   rust:
     needs: checks
     if: needs.checks.outputs.rust == 'true'
@@ -191,7 +203,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-          components: rustfmt, clippy
+          components: clippy
           targets: wasm32-unknown-unknown
 
       - name: Cache Cargo artifacts
@@ -199,9 +211,6 @@ jobs:
         with:
           shared-key: ci-debug-${{ github.job }}
           cache-on-failure: true
-
-      - name: Check Rust formatting and alphabetical import order
-        run: cargo fmt --all -- --check
 
       - name: Run Clippy
         run: |
@@ -234,7 +243,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-          components: clippy, rustfmt
+          components: clippy
           targets: wasm32-unknown-unknown
 
       - name: Cache Cargo artifacts
@@ -257,7 +266,6 @@ jobs:
 
       - name: Check Wasm and run host tests
         run: |
-          cargo fmt -p myctx-webapp -- --check
           cargo clippy -p myctx-webapp --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p myctx-webapp --tests --locked -- -D warnings
           cargo test -p myctx-webapp --locked
@@ -404,7 +412,7 @@ jobs:
           jq -e 'type == "array" and any(.[]; contains("Home insurance renewal"))' "$RUNNER_TEMP/pages.json"
 
   ci:
-    needs: [checks, dependencies, console, rust, webapp, postgres, package, demo, pdf]
+    needs: [checks, dependencies, console, format, rust, webapp, postgres, package, demo, pdf]
     if: always()
     runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:

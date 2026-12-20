@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-JOBS = {"rust", "dependencies", "webapp", "console", "postgres", "package", "demo", "pdf"}
+JOBS = {"format", "rust", "dependencies", "webapp", "console", "postgres", "package", "demo", "pdf"}
 SUITES = (JOBS - {"postgres"}) | {"sql", "e2e"}
 SERVER = {"rust", "sql", "e2e"}
 RAUTHY = "examples/integrations/rauthy-external-as/"
@@ -17,6 +17,11 @@ def classify(paths):
         return SUITES
     suites = set()
     for path in paths:
+        if path in ("rustfmt.toml", "scripts/fmt.sh"):
+            suites.add("format")
+            continue
+        if path.endswith((".rs", "/Cargo.toml")):
+            suites.add("format")
         if path.startswith(UI):
             suites.add("console")
             if path.startswith(UI + "dist/"):

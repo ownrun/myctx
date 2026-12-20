@@ -22,7 +22,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 ## Hard Rules
 
 - **Rust lints:** `unsafe_code = "forbid"`, `unwrap_used = "deny"`, `expect_used = "deny"` in non-test code.
-- **Formatting & imports:** Pass `cargo fmt --all -- --check` and strict top-level import grouping (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
+- **Formatting & imports:** Run `./scripts/fmt.sh` to apply the pinned nightly formatter. Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
 - **Printable characters:** Only printable ASCII (`0x20..=0x7E`), `\t`, `\r`, `\n`, and Unicode letters are allowed in git-tracked non-`dist` files (no em-dashes, smart quotes, or Unicode arrows).
 - **No personal context leaks:** Never put real names, handles, personal domains/hosts, IPs, account IDs, keys, or live `myctx` records into code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Use fictional names (`Mom`, `Dad`, `Lee`, `Harvey`, `alice`, `bob`) and reserved domains (`example.com`, `*.example`) per [`CONTRIBUTING.md`](CONTRIBUTING.md#send-the-change).
 - **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates or npm packages.
@@ -60,7 +60,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 ## Verification Commands
 
 ```bash
-CARGO_INCREMENTAL=0 cargo fmt --all -- --check
+./scripts/fmt.sh --check
 CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-webapp --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
