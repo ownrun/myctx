@@ -425,6 +425,7 @@ pub struct E2eEnv {
     pub base_url: String,
     pub config: Arc<Config>,
     pub pools: DbPools,
+    embedding_work: Mutex<tokio::sync::watch::Receiver<()>>,
     pub oauth: Arc<OAuthState>,
     pub rauthy: MockRauthy,
     pub server_task: tokio::task::JoinHandle<()>,
@@ -643,6 +644,7 @@ max_initial_messages = 25
             _blob_dir_guard: blob_dir_guard,
             base_url,
             config,
+            embedding_work: Mutex::new(pools.subscribe_embedding_work()),
             pools,
             oauth,
             rauthy,
@@ -664,13 +666,10 @@ max_initial_messages = 25
     // per affected worker, observable without sleeping or polling the database.
     #[track_caller]
     pub fn check_indexing_wakeups(&self, embeddings: bool, extraction: bool) {
-        assert_eq!(
-            self.pools
-                .wait_for_embedding_work()
-                .now_or_never()
-                .is_some(),
-            embeddings
-        );
+        let Ok(mut work) = self.embedding_work.try_lock() else {
+            panic!("concurrent indexing checks");
+        };
+        assert_eq!(work.changed().now_or_never().is_some(), embeddings);
         assert_eq!(
             self.pools
                 .wait_for_extraction_work()

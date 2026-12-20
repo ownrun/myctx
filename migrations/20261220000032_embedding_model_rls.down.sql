@@ -1,0 +1,1 @@
+ALTER TABLE context.embedding_models DISABLE ROW LEVEL SECURITY;

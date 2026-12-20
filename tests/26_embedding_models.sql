@@ -1,6 +1,9 @@
 BEGIN;
 DO $$
 BEGIN
+    IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='context.embedding_models'::regclass) THEN
+        RAISE EXCEPTION 'Registry requires row-level security';
+    END IF;
     IF NOT mcp.embedding_worker_enabled('default','v1',true)
        OR mcp.embedding_worker_enabled('green','v2',false) THEN
         RAISE EXCEPTION 'Only the original provider should run before registration';

@@ -365,8 +365,10 @@ async fn run_profile(
         model: provider.model_key(),
         provider,
     };
+    let mut work = pools.subscribe_embedding_work();
     let mut cursors = HashMap::new();
     loop {
+        work.mark_unchanged();
         let mut busy = false;
         let mut failed = false;
         // Refresh users on each pass. The worker reads articles only through
@@ -429,7 +431,7 @@ async fn run_profile(
         };
         tokio::select! {
             _ = shutdown.changed() => return,
-            _ = pools.wait_for_embedding_work(), if !busy && !failed => {},
+            _ = work.changed(), if !busy && !failed => {},
             _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
         }
     }

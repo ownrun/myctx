@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgPool, Postgres, Row, Transaction};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
 use crate::config::{Config, DbRole};
@@ -232,7 +232,7 @@ impl UploadBudget {
 pub struct DbPools {
     main: PgPool,
     file: PgPool,
-    embedding_work: Arc<Notify>,
+    embedding_work: watch::Sender<()>,
     extraction_work: Arc<Notify>,
     quota_policy: Arc<str>,
     limit_embeddings: bool,
@@ -316,7 +316,7 @@ impl DbPools {
         Ok(Self {
             main,
             file,
-            embedding_work: Arc::default(),
+            embedding_work: watch::channel(()).0,
             extraction_work: Arc::default(),
             quota_policy,
             limit_embeddings: quotas.any_limit(|l| l.embedding_bytes),
@@ -336,7 +336,7 @@ impl DbPools {
         Self {
             main,
             file,
-            embedding_work: Arc::default(),
+            embedding_work: watch::channel(()).0,
             extraction_work: Arc::default(),
             quota_policy: Arc::from(""),
             limit_embeddings: false,
@@ -346,11 +346,10 @@ impl DbPools {
         }
     }
 
-    /// Wake every waiting profile after commit and retain one permit for
-    /// a worker between scans. Pending work lives in Postgres.
+    /// Every profile observes its own pending change, including commits
+    /// during a scan. Bursts coalesce and the work itself lives in Postgres.
     pub fn wake_embeddings(&self) {
-        self.embedding_work.notify_waiters();
-        self.embedding_work.notify_one();
+        self.embedding_work.send_replace(());
     }
 
     /// A published file has a searchable name before its pages are extracted.
@@ -359,8 +358,8 @@ impl DbPools {
         self.wake_embeddings();
     }
 
-    pub async fn wait_for_embedding_work(&self) {
-        self.embedding_work.notified().await;
+    pub fn subscribe_embedding_work(&self) -> watch::Receiver<()> {
+        self.embedding_work.subscribe()
     }
 
     pub async fn wait_for_extraction_work(&self) {
