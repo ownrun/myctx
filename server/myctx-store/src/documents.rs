@@ -478,8 +478,8 @@ pub async fn load_search_previews(
     Ok(())
 }
 
-/// Execute the keyword branch in a dedicated caller transaction. Its
-/// set-based read policies stay active until the transaction ends.
+/// Execute the keyword branch in the caller's transaction. The grant
+/// lookup is shared only within this statement.
 pub async fn query_lexical_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     q: &SearchDocumentsQuery,

@@ -851,11 +851,17 @@ pub async fn filtered_search(env: &E2eEnv) -> Result<()> {
         FROM generate_series(1,160) n",
     )
     .await?;
+    tx.commit().await?;
+
+    // All hits have version 1. Give the newest hit the lowest ID so version
+    // sorting must use updated_at before cutting the candidate window.
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents(space,title,body,external_key,ends_on)
-        VALUES(context.acting_user(),'Archive','repo review '||repeat('garden ',300),
+        "INSERT INTO context.documents(id,space,title,body,external_key,ends_on)
+        VALUES($1,context.acting_user(),'Archive','repo review '||repeat('garden ',300),
             'email:abcdef12:1',now()+interval '1 day') RETURNING id",
     )
+    .bind(Uuid::from_u128(1))
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -865,6 +871,7 @@ pub async fn filtered_search(env: &E2eEnv) -> Result<()> {
         "source_prefix=abcdef12",
         "expiring_days=3",
         "sort=title",
+        "sort=version",
     ] {
         let page = web
             .get_json(&format!(

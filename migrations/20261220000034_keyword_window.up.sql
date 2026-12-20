@@ -223,7 +223,7 @@ BEGIN
             CASE WHEN sort_order='title' THEN lower(h.title) END,
             CASE WHEN sort_order='expiring' THEN h.ends_on END NULLS LAST,
             CASE WHEN sort_order='version' THEN h.version END DESC,
-            CASE WHEN sort_order IN ('updated','expiring','relevance') THEN h.updated_at END DESC,
+            CASE WHEN sort_order IN ('updated','expiring','version','relevance') THEN h.updated_at END DESC,
             CASE WHEN sort_order IN ('updated','created','version','expiring') THEN h.id END DESC,
             h.id
         ) AS pos
