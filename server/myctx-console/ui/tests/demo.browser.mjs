@@ -1,11 +1,13 @@
 // Run against the disposable Compose demo, including its real Dex and PostgreSQL services.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 
 const title = 'Kitchen filter test';
 const edit = 'Order a replacement cartridge before the camping trip.';
 const filename = 'camping-list.txt';
+const contents = 'Water filter and tent';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 
 async function signIn(browser, name) {
@@ -14,13 +16,24 @@ async function signIn(browser, name) {
   await page.goto('http://127.0.0.1:8091/');
   await page.getByRole('link', { name: /Continue to Dex/ }).click();
   await page.getByRole('button', { name }).click();
-  await page.getByText('Recent', { exact: true }).first().waitFor();
+  await page.getByText('Home insurance', { exact: true }).first().waitFor();
   return page;
 }
 
-async function openDocument(page) {
+async function search(page) {
   await page.keyboard.press('Control+k');
+  const searchResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/content/documents' && url.searchParams.get('q') === title;
+  });
   await page.getByRole('textbox', { name: 'Search all spaces or jump to view' }).fill(title);
+  const response = await searchResponse;
+  assert.equal(response.status(), 200);
+  return (await response.json()).documents;
+}
+
+async function openDocument(page) {
+  await search(page);
   await page.getByRole('option').filter({ hasText: title }).first().click();
   await page.getByRole('heading', { name: title, exact: true }).waitFor();
 }
@@ -30,6 +43,9 @@ test('Mom edits and attaches a file, then grants Dad read access', async (t) => 
   t.after(() => browser.close());
   const mom = await signIn(browser, /^Mom/);
   const dad = await signIn(browser, /^Dad/);
+  const privateResults = await search(dad);
+  assert.ok(!privateResults.some((doc) => doc.title === title));
+  await dad.keyboard.press('Escape');
   await openDocument(mom);
   await button(mom, 'Edit').click();
   await mom.getByLabel('Document Markdown body').fill(edit);
@@ -37,7 +53,7 @@ test('Mom edits and attaches a file, then grants Dad read access', async (t) => 
   await mom.getByText(edit, { exact: true }).first().waitFor();
   await button(mom, 'Attached files').click();
   await mom.getByLabel('Choose file to attach').setInputFiles({
-    name: filename, mimeType: 'text/plain', buffer: Buffer.from('Water filter and tent'),
+    name: filename, mimeType: 'text/plain', buffer: Buffer.from(contents),
   });
   await button(mom, 'Confirm upload').click();
   await mom.getByText(filename, { exact: true }).first().waitFor();
@@ -59,5 +75,9 @@ test('Mom edits and attaches a file, then grants Dad read access', async (t) => 
   await dad.getByText(edit, { exact: true }).first().waitFor();
   assert.equal(await button(dad, 'Edit').count(), 0);
   await button(dad, 'Attached files').click();
-  await dad.getByText(filename, { exact: true }).first().waitFor();
+  const [download] = await Promise.all([
+    dad.waitForEvent('download'),
+    dad.getByRole('link', { name: 'Download ' + filename }).click(),
+  ]);
+  assert.equal(await readFile(await download.path(), 'utf8'), contents);
 });
