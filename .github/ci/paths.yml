@@ -27,39 +27,43 @@ server:
   - '!tests/verify_*.sh'
   - '!tests/restore_pg.sh'
   - '!webapp/**'
-manifest: '**/Cargo.toml'
 format:
+  - &manifest '**/Cargo.toml'
   - '**/*.rs'
   - rustfmt.toml
   - scripts/fmt.sh
 dependencies:
+  - *manifest
   - deny.toml
   - .github/ci/dependencies.sh
   - &npm 'server/myctx-http/ui/package{,-lock}.json'
 console:
-  - &browser .github/actions/browser/**
+  - &browser_action .github/actions/browser/**
   - 'server/myctx-http/ui/**'
   - '!server/myctx-http/ui/tests/{demo,wasm}.browser.mjs'
-embedded: 'server/myctx-http/ui/dist/**'
 webapp:
-  - *browser
+  - *manifest
+  - *browser_action
   - server/myctx-http/ui/tests/browser.mjs
   - server/myctx-http/ui/tests/wasm.browser.mjs
   - *npm
   - 'webapp/**'
   - 'domain/**'
   - '!**/*.[mM][dD]'
-rust:
-  - examples/demo/demo.toml
-  - 'examples/integrations/rauthy-external-as/{myctx.toml,bootstrap/**}'
 sql:
+  - &backend [*manifest, 'server/myctx-http/ui/dist/**']
   - 'tests/*.sql'
   - 'tests/verify_{cli,migrations}.sh'
-e2e:
+e2e: &e2e
+  - *backend
   - tests/verify_restore.sh
   - tests/restore_pg.sh
   - 'server/myctx-e2e/**'
   - '!**/*.[mM][dD]'
+rust:
+  - *e2e
+  - examples/demo/demo.toml
+  - 'examples/integrations/rauthy-external-as/{myctx.toml,bootstrap/**}'
 mcp:
   - server.json
   - CHANGELOG.md
@@ -67,6 +71,7 @@ mcp:
   - .github/actions/validate-mcp/**
   - '.github/workflows/{publish-mcp,release}.yml'
 package:
+  - *manifest
   - *npm
   - server.json
   - .github/release.py
@@ -87,8 +92,8 @@ package:
   - &config examples/config/config.toml
   - &database ['migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']
   - '!**/*.[mM][dD]'
-demo:
-  - *browser
+browser:
+  - *browser_action
   - server/myctx-http/ui/tests/browser.mjs
   - server/myctx-http/ui/tests/demo.browser.mjs
   - 'server/myctx-http/ui/dist/**'

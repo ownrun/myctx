@@ -30,19 +30,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      format: ${{ steps.changes.outputs.format }}
-      rust: ${{ steps.changes.outputs.rust }}
-      dependencies: ${{ steps.changes.outputs.dependencies }}
-      webapp: ${{ steps.changes.outputs.webapp }}
-      console: ${{ steps.changes.outputs.console }}
-      sql: ${{ steps.changes.outputs.sql }}
-      e2e: ${{ steps.changes.outputs.e2e }}
-      package: ${{ steps.changes.outputs.package }}
-      mcp: ${{ steps.changes.outputs.mcp }}
-      preview: ${{ steps.changes.outputs.preview }}
-      agent: ${{ steps.changes.outputs.agent }}
-      demo: ${{ steps.changes.outputs.demo }}
-      pdf: ${{ steps.changes.outputs.pdf }}
+      run: ${{ steps.changes.outputs.run }}
       candidate: ${{ steps.changes.outputs.candidate }}
       postgres_image: ${{ steps.database.outputs.image }}
 
@@ -53,20 +41,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Find the last successful main commit
+      - name: Find the last successful main push
         id: baseline
         if: github.event_name == 'push' && !github.event.forced
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -B .github/ci/changes.py --base >> "$GITHUB_OUTPUT"
+        continue-on-error: true
+        uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
+        with:
+          workflow-id: ci.yml
+          lookup-strategy: per-commit
+          max-commits: 10
+          set-environment-variables-for-job: false
 
+      # Without a verified base, skip filtering and run every suite.
       - name: Detect both sides of file moves using the local checkout
         id: diff
-        if: github.event_name == 'pull_request' || steps.baseline.outputs.sha != ''
+        if: >-
+          github.event_name == 'pull_request' ||
+          (steps.baseline.outcome == 'success' && steps.baseline.outputs.noPreviousBuild != 'true' && steps.baseline.outputs.base != '')
         uses: &paths_filter dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           token: ''
-          base: ${{ github.base_ref || steps.baseline.outputs.sha }}
+          base: ${{ github.base_ref || steps.baseline.outputs.base }}
           ref: ${{ github.event_name == 'push' && github.sha || '' }}
           predicate-quantifier: some-with-excludes
           filters: .github/ci/paths.yml
@@ -87,7 +82,7 @@ jobs:
       - name: Protect applied migrations
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          CI_BASE_SHA: ${{ steps.baseline.outputs.sha }}
+          CI_BASE_SHA: ${{ steps.diff.outcome == 'success' && steps.baseline.outputs.base || '' }}
         run: python3 -B .github/ci/history.py
 
       - name: Prepare an isolated Git diff for routing tests
@@ -132,7 +127,7 @@ jobs:
 
   dependencies:
     needs: checks
-    if: needs.checks.outputs.dependencies == 'true'
+    if: fromJSON(needs.checks.outputs.run).dependencies
     runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
       - name: Checkout
@@ -168,7 +163,7 @@ jobs:
 
   console:
     needs: checks
-    if: needs.checks.outputs.console == 'true'
+    if: fromJSON(needs.checks.outputs.run).console
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout
@@ -200,7 +195,7 @@ jobs:
 
   format:
     needs: checks
-    if: needs.checks.outputs.format == 'true'
+    if: fromJSON(needs.checks.outputs.run).format
     runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -211,7 +206,7 @@ jobs:
 
   rust:
     needs: checks
-    if: needs.checks.outputs.rust == 'true'
+    if: fromJSON(needs.checks.outputs.run).rust
     runs-on: blacksmith-8vcpu-ubuntu-2604
     steps:
       - name: Checkout
@@ -251,7 +246,7 @@ jobs:
 
   webapp:
     needs: checks
-    if: needs.checks.outputs.webapp == 'true'
+    if: fromJSON(needs.checks.outputs.run).webapp
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout
@@ -297,7 +292,7 @@ jobs:
   postgres:
     name: PostgreSQL
     needs: checks
-    if: needs.checks.outputs.sql == 'true' || needs.checks.outputs.e2e == 'true'
+    if: fromJSON(needs.checks.outputs.run).postgres
     runs-on: blacksmith-8vcpu-ubuntu-2604
     services:
       postgres:
@@ -331,15 +326,15 @@ jobs:
 
       # Run in sequence. The live tests use separate databases but change cluster roles.
       - name: Build the CLI and check migration status, roles and identity
-        if: needs.checks.outputs.sql == 'true'
+        if: fromJSON(needs.checks.outputs.run).sql
         run: |
           cargo build --locked -p myctx --bin myctx
           bash tests/verify_cli.sh
       - name: Verify revert guardrails and migration reversibility
-        if: needs.checks.outputs.sql == 'true'
+        if: fromJSON(needs.checks.outputs.run).sql
         run: ./tests/verify_migrations.sh
       - name: Run transactional SQL suites without the vector extension
-        if: needs.checks.outputs.sql == 'true'
+        if: fromJSON(needs.checks.outputs.run).sql
         env:
           PGPASSWORD: postgres
         run: |
@@ -348,7 +343,7 @@ jobs:
             psql -X -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < "$f"
           done
       - name: Run live PostgreSQL 18 integration tests including pgvector
-        if: needs.checks.outputs.e2e == 'true'
+        if: fromJSON(needs.checks.outputs.run).e2e
         env:
           MYCTX_TEST_PGVECTOR: "1"
           MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
@@ -357,7 +352,7 @@ jobs:
 
   mcp:
     needs: checks
-    if: needs.checks.outputs.mcp == 'true'
+    if: fromJSON(needs.checks.outputs.run).mcp
     runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -372,15 +367,15 @@ jobs:
 
   package:
     needs: checks
-    if: needs.checks.outputs.package == 'true'
+    if: fromJSON(needs.checks.outputs.run).package
     uses: ./.github/workflows/package.yml
     with:
       candidate: ${{ needs.checks.outputs.candidate == 'true' }}
 
   demo:
     needs: checks
-    if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true') || (needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true')
-    runs-on: ${{ (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true') && 'blacksmith-8vcpu-ubuntu-2604' || 'blacksmith-2vcpu-ubuntu-2604' }}
+    if: fromJSON(needs.checks.outputs.run).demo
+    runs-on: ${{ (fromJSON(needs.checks.outputs.run).browser || fromJSON(needs.checks.outputs.run).agent) && 'blacksmith-8vcpu-ubuntu-2604' || 'blacksmith-2vcpu-ubuntu-2604' }}
     steps:
       - name: Checkout
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -388,11 +383,11 @@ jobs:
           persist-credentials: false
 
       - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
-        if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true')
+        if: (fromJSON(needs.checks.outputs.run).browser || fromJSON(needs.checks.outputs.run).agent)
         with:
           cache-key: myctx/demo
       - name: Start the agent demo
-        if: needs.checks.outputs.agent == 'true'
+        if: fromJSON(needs.checks.outputs.run).agent
         working-directory: examples/integrations/rauthy-external-as
         run: |
           docker compose config -q
@@ -406,9 +401,9 @@ jobs:
           docker compose up -d --no-build --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8090/healthz
       - uses: ./.github/actions/browser
-        if: needs.checks.outputs.demo == 'true'
+        if: fromJSON(needs.checks.outputs.run).browser
       - name: Test the browser demo
-        if: needs.checks.outputs.demo == 'true'
+        if: fromJSON(needs.checks.outputs.run).browser
         working-directory: examples/demo
         run: |
           DOCKER_DEFAULT_PLATFORM=linux/arm64 ./compose.sh config -q
@@ -420,10 +415,10 @@ jobs:
           curl -fsS http://127.0.0.1:8091/healthz
           node --test ../../server/myctx-http/ui/tests/demo.browser.mjs
       - name: Render the offline demo
-        if: needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true'
+        if: fromJSON(needs.checks.outputs.run).preview
         run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'pull_request' && needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true'
+        if: github.event_name == 'pull_request' && fromJSON(needs.checks.outputs.run).preview
         with:
           name: myctx-demo
           path: ${{ runner.temp }}/myctx-demo.html
@@ -432,7 +427,7 @@ jobs:
 
   pdf:
     needs: checks
-    if: needs.checks.outputs.pdf == 'true'
+    if: fromJSON(needs.checks.outputs.run).pdf
     runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
       - name: Checkout
