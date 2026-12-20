@@ -414,8 +414,8 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         }
     }
 
+    let mut identity_issues = Vec::new();
     if has_users_table {
-        let mut identity_issues: Vec<String> = Vec::new();
         if !has_user_directory {
             identity_issues.push("missing view context.user_directory".to_string());
         }
@@ -478,14 +478,16 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
             }
         }
         let _ = probe_tx.rollback().await;
+    } else {
+        identity_issues.push("missing table context.users".to_string());
+    }
 
-        if identity_issues.is_empty() {
-            println!(
-                "Identity: OK (myctx.user_id fail-closed, context.user_directory & mcp.users_ro verified)"
-            );
-        } else {
-            println!("Identity: ISSUES [{}]", identity_issues.join("; "));
-        }
+    if identity_issues.is_empty() {
+        println!(
+            "Identity: OK (myctx.user_id fail-closed, context.user_directory & mcp.users_ro verified)"
+        );
+    } else {
+        println!("Identity: ISSUES [{}]", identity_issues.join("; "));
     }
 
     if tables.is_empty() {
@@ -505,6 +507,9 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
                 t.get::<String, _>("table_name")
             );
         }
+    }
+    if !missing.is_empty() || !identity_issues.is_empty() {
+        bail!("Database check failed");
     }
     Ok(())
 }

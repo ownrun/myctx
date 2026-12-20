@@ -1,0 +1,286 @@
+"""Regression tests for CI routing, packaging work and release retries."""
+import gzip
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import changes
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / ".github"))
+import release
+
+sys.path.insert(0, str(ROOT))
+from scripts import check
+
+
+class Routing(unittest.TestCase):
+    def test_paths(self):
+        server = changes.SERVER
+        for path, expected in [
+            ("docs/setup.md", set()),
+            ("scripts/docs.py", set()),
+            ("scripts/check.py", changes.SUITES),
+            (".github/ci/changes.py", changes.SUITES),
+            ("deny.toml", {"dependencies"}),
+            ("server.json", {"package"}),
+            ("server/myctx/assets/icon.svg", server),
+            ("server/myctx-console/ui/src/App.svelte", {"console"}),
+            ("server/myctx-console/ui/dist/index.html", server | {"console"}),
+            ("server/myctx-console/ui/package-lock.json", {"console", "dependencies", "package"}),
+            ("examples/demo/compose.yaml", {"demo"}),
+            ("examples/demo/demo.toml", {"demo", "rust"}),
+            ("examples/integrations/rauthy-external-as/myctx.toml", {"demo", "rust"}),
+            ("examples/integrations/rauthy-external-as/bootstrap/scopes.json", {"demo", "rust"}),
+            ("examples/integrations/pdf/extract.py", {"pdf"}),
+            (".github/workflows/demo.yml", {"demo"}),
+            (".dockerignore", changes.SUITES),
+            ("examples/integrations/docker/Dockerfile", {"package"}),
+            ("examples/integrations/docker/init-db.sh", {"package"}),
+            ("examples/demo/Dockerfile", {"demo"}),
+            ("migrations/new.up.sql", server | {"demo", "package"}),
+            ("tests/permissions.sql", {"sql"}),
+            ("server/myctx-e2e/tests/e2e_pg18.rs", {"rust", "e2e"}),
+            ("tests/verify_migrations.sh", {"sql"}),
+            ("webapp/style.css", {"webapp"}),
+            ("webapp/Trunk.toml", {"webapp"}),
+            ("domain/myctx-types/src/lib.rs", server | {"webapp"}),
+            ("Cargo.toml", changes.SUITES),
+            ("webapp/Cargo.toml", server | {"dependencies", "package", "webapp"}),
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(changes.classify([path]), expected)
+
+    def test_fallback_and_rename(self):
+        self.assertEqual(changes.classify([]), changes.SUITES)
+        self.assertEqual(changes.plan("workflow_dispatch", "[]"), changes.SUITES)
+        self.assertEqual(changes.plan("push", ""), changes.SUITES)
+        self.assertEqual(changes.plan("push", "[]"), changes.SUITES)
+        self.assertEqual(changes.plan("pull_request", '["server/old.rs", "docs/new.md"]'), changes.SERVER)
+        self.assertEqual(changes.plan("pull_request", '["tests/example file.sql"]'), {"sql"})
+
+    @patch("release.notes")
+    @patch("release.version", return_value="v1.0.0")
+    @patch("subprocess.check_output", return_value=b"")
+    @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx")
+    def test_only_full_untagged_main_builds_are_candidates(self, tags, _version, _notes):
+        main = "refs/heads/main"
+        for event in ("push", "workflow_dispatch"):
+            self.assertTrue(changes.candidate(event, main, changes.SUITES))
+            self.assertFalse(changes.candidate(event, main, {"package"}))
+            self.assertFalse(changes.candidate(event, "refs/heads/other", changes.SUITES))
+        for event in ("schedule", "pull_request"):
+            self.assertFalse(changes.candidate(event, main, changes.SUITES))
+        tags.return_value = b"v1.0.0"
+        self.assertFalse(changes.candidate("push", main, changes.SUITES))
+
+    @patch("builtins.print")
+    @patch.dict(os.environ, GITHUB_STEP_SUMMARY=os.devnull)
+    def test_skipped_required_job(self, _print):
+        flags = {suite: "false" for suite in changes.SUITES | {"candidate"}}
+        needs = {job: {"result": "skipped"} for job in changes.JOBS}
+        needs["checks"] = {"result": "success", "outputs": flags}
+        changes.check(needs)
+        for suite in changes.SUITES:
+            with self.subTest(suite=suite):
+                flags[suite] = "true"
+                job = "postgres" if suite in ("sql", "e2e") else suite
+                with self.assertRaises(SystemExit):
+                    changes.check(needs)
+                needs[job]["result"] = "success"
+                changes.check(needs)
+                needs[job]["result"] = "skipped"
+                flags[suite] = "false"
+        flags["candidate"] = "true"
+        with self.assertRaises(SystemExit):
+            changes.check(needs)
+
+
+class RepositoryChecks(unittest.TestCase):
+    def test_pair_check_needs_no_database_and_rejects_orphans(self):
+        with tempfile.TemporaryDirectory() as directory:
+            migration = Path(directory, "migrations")
+            migration.mkdir()
+
+            def verify():
+                return subprocess.run(["bash", ROOT / "tests/verify_migrations.sh", "--pairs-only"],
+                                      cwd=directory, capture_output=True).returncode
+
+            self.assertNotEqual(verify(), 0)
+            up = migration / "1_example.up.sql"
+            down = migration / "1_example.down.sql"
+            up.touch()
+            self.assertNotEqual(verify(), 0)
+            down.touch()
+            self.assertEqual(verify(), 0)
+            (migration / "invalid.sql").touch()
+            self.assertNotEqual(verify(), 0)
+            (migration / "invalid.sql").unlink()
+            up.unlink()
+            self.assertNotEqual(verify(), 0)
+
+    def test_license_check_covers_uninstalled_platform_packages(self):
+        for license_id in ("MIT", "GPL-3.0-only", "MPL-2.0", None):
+            with self.subTest(license_id=license_id):
+                info = {"os": ["win32"], "optional": True, "license": license_id}
+                errors = check.check_licenses({"node_modules/sample": info})
+                self.assertEqual(bool(errors), license_id != "MIT")
+
+    def test_import_and_character_rules(self):
+        errors = []
+        check.check_imports("example.rs", ["use crate::a;", "use std::fs;"], errors)
+        self.assertTrue(errors)
+        errors.clear()
+        check.check_characters("example.md", "example\u2014text", errors)
+        self.assertTrue(errors)
+
+
+class Packaging(unittest.TestCase):
+    def test_one_build_per_platform(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "server.json").write_text('{"name":"com.example/myctx"}')
+            docker = root / "docker"
+            docker.write_text("""#!/usr/bin/env bash
+set -eu
+test "$1 $2" = "buildx build"
+test "$3" = "--platform"
+[[ "$*" == *"io.modelcontextprotocol.server.name=com.example/myctx"* ]]
+echo "$4" >> builds
+echo "$4"
+""")
+            docker.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root}:" + os.environ["PATH"],
+                       GITHUB_SHA="revision", GITHUB_REPOSITORY="example/myctx")
+            for arch in ("amd64", "arm64"):
+                subprocess.run(["bash", ROOT / ".github/docker/package.sh", arch, "test"], cwd=root,
+                               env=env, check=True)
+                archive = root / "dist" / f"myctx-image-linux-{arch}.tar.gz"
+                self.assertEqual(gzip.decompress(archive.read_bytes()).strip(), f"linux/{arch}".encode())
+            self.assertEqual((root / "builds").read_text().splitlines(), ["linux/amd64", "linux/arm64"])
+
+    def test_both_archives_scanned_even_after_a_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "dist").mkdir()
+            for arch in ("amd64", "arm64"):
+                (root / "dist" / f"myctx-image-linux-{arch}.tar.gz").write_bytes(gzip.compress(arch.encode()))
+            grype = root / "grype"
+            grype.write_text("""#!/usr/bin/env bash
+set -eu
+arch=$(cat "${1#docker-archive:}")
+echo "$arch" >> scanned
+test "$arch" != amd64
+""")
+            grype.chmod(0o755)
+            result = subprocess.run(["bash", ROOT / ".github/docker/scan.sh"], cwd=root,
+                                    env=dict(os.environ, GRYPE=str(grype)), capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual((root / "scanned").read_text().splitlines(), ["amd64", "arm64"])
+
+
+class Release(unittest.TestCase):
+    def test_registry_retry_never_replaces_a_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            docker = root / "docker"
+            docker.write_text("""#!/usr/bin/env bash
+set -eu
+test "$1 $2" = 'buildx imagetools'
+case "$3" in
+  inspect)
+    if [[ -e current ]]; then
+      jq -n --arg digest "$(cat current)" '{digest: $digest}'
+    else
+      echo "$ERROR" >&2
+      exit 1
+    fi ;;
+  create)
+    test "$4" = '--tag'
+    test "$6" = "$IMAGE@$DIGEST"
+    echo "$5" >> writes
+    echo "$DIGEST" > current ;;
+  *) exit 1 ;;
+esac
+""")
+            docker.chmod(0o755)
+
+            def promote(tag, digest="first", error="manifest unknown"):
+                env = dict(os.environ, PATH=f"{root}:" + os.environ["PATH"],
+                           IMAGE="registry.example/myctx", DIGEST=digest, ERROR=error)
+                return subprocess.run(["bash", ROOT / ".github/docker/promote.sh", tag],
+                                      cwd=root, env=env, capture_output=True).returncode
+
+            self.assertNotEqual(promote("v1", error="service unavailable"), 0)
+            self.assertEqual(promote("v1"), 0)
+            self.assertEqual(promote("v1"), 0)
+            self.assertNotEqual(promote("v1", "other"), 0)
+            self.assertEqual(promote("latest", "other"), 0)
+            self.assertEqual((root / "writes").read_text().splitlines(),
+                             ["registry.example/myctx:v1", "registry.example/myctx:latest"])
+
+    def test_only_matching_successful_main_run(self):
+        run = dict(event="push", head_branch="main", head_sha="abc", id=7,
+                   head_repository={"full_name": "example/myctx"}, conclusion="success")
+        self.assertEqual(release.select_run([run], "example/myctx", "abc"), 7)
+        for change in [dict(event="pull_request"), dict(head_branch="other"),
+                       dict(head_sha="other"), dict(conclusion="failure"), dict(conclusion=None),
+                       dict(head_repository={"full_name": "other/myctx"})]:
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                release.select_run([dict(run, **change)], "example/myctx", "abc")
+
+    @patch("release.api")
+    @patch.dict(os.environ, GITHUB_REF="refs/heads/main")
+    def test_missing_or_expired_bundle_blocks_release(self, api):
+        run = dict(event="push", head_branch="main", head_sha="abc", id=7,
+                   head_repository={"full_name": "example/myctx"}, conclusion="success")
+        for artifacts in [[], [dict(name="release-abc", expired=True)], [dict(name="check-abc", expired=False)]]:
+            api.side_effect = [{"commit": {"sha": "abc"}}, {"workflow_runs": [run]}, {"artifacts": artifacts}]
+            with patch.object(Path, "read_text", return_value="## v1.0.0\n\nNotes"), self.assertRaises(SystemExit):
+                release.preflight("v1.0.0", "example/myctx", "abc")
+
+    def test_release_notes(self):
+        log = "## v1.1.0\n\n[Guide](docs/setup.md)\n\n## v1.0.0\n\nEarlier"
+        body = release.notes("v1.1.0", "example/myctx", log)
+        self.assertIn("/blob/v1.1.0/docs/setup.md", body)
+        self.assertNotIn("Earlier", body)
+        with self.assertRaises(SystemExit):
+            release.notes("v2.0.0", "example/myctx", log)
+
+    def test_tag_guards(self):
+        release.guard_tags("v1.10.0", "abc", ["v1.9.0"])
+        with self.assertRaises(SystemExit):
+            release.guard_tags("v1.9.0", "abc", ["v1.10.0"])
+        with patch("release.subprocess.check_output", return_value="other"), self.assertRaises(SystemExit):
+            release.guard_tags("v1.0.0", "abc", ["v1.0.0"])
+
+    def test_resume_only_matching_draft(self):
+        draft = {"draft": True, "assets": [{"name": "one", "digest": "abc"}]}
+        digests = {"one": "abc", "two": "def"}
+        self.assertEqual(release.missing_assets(draft, digests), {"two"})
+        with self.assertRaises(SystemExit):
+            release.missing_assets(draft, {"one": "changed"})
+        with self.assertRaises(SystemExit):
+            release.missing_assets(dict(draft, draft=False), digests)
+
+    @patch("release.subprocess.run")
+    @patch("release.release_state")
+    def test_prerelease_and_publish_retry(self, state, run):
+        state.return_value = dict(draft=True, assets=[])
+        with patch.dict(os.environ, IMAGE="example", DIGEST="abc"), patch.object(
+            Path, "read_text", return_value="## v1.0.0-rc.1\n\nPreview"
+        ):
+            release.publish("v1.0.0-rc.1", "example/myctx", "abc", {})
+            self.assertIn("--latest=false", run.call_args.args[0])
+            self.assertIn("--prerelease", run.call_args.args[0])
+            state.return_value = dict(draft=False, body=run.call_args.kwargs["input"], assets=[])
+            release.publish("v1.0.0-rc.1", "example/myctx", "abc", {})
+            self.assertEqual(run.call_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

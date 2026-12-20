@@ -3,7 +3,7 @@
 # Build from repository root:
 #   docker build -f examples/integrations/docker/Dockerfile -t myctx:latest .
 
-FROM node:24-bookworm-slim AS ui-builder
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS ui-builder
 
 WORKDIR /src/server/myctx-console/ui
 
@@ -14,7 +14,7 @@ COPY server/myctx-console/ui/index.html server/myctx-console/ui/vite.config.ts s
 COPY server/myctx-console/ui/src ./src
 RUN npm run build
 
-FROM rust:1-slim-bookworm AS builder
+FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder
 
 WORKDIR /src
 
@@ -29,17 +29,14 @@ COPY --from=ui-builder /src/server/myctx-console/ui/dist ./server/myctx-console/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p myctx && \
-    cp /src/target/release/myctx /usr/local/bin/myctx && \
-    ln -sf /usr/local/bin/myctx /usr/local/bin/myctx-mcp && \
+    CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p myctx --bin myctx && \
+    install -D -m 0755 target/release/myctx /out/bin/myctx && \
+    ln -s /usr/local/bin/myctx /out/bin/myctx-mcp && \
     mkdir -p /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp && \
-    chmod 0700 /var/lib/myctx /var/lib/myctx/blobs /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp && \
-    chown -R 65532:65532 /var/lib/myctx
+    chmod 0700 /var/lib/myctx /var/lib/myctx/blobs /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp
 
-FROM gcr.io/distroless/cc-debian13:nonroot
-
-COPY --from=builder /usr/local/bin/myctx /usr/local/bin/myctx
-COPY --from=builder /usr/local/bin/myctx-mcp /usr/local/bin/myctx-mcp
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
+COPY --from=builder /out/bin/ /usr/local/bin/
 COPY --from=builder --chown=65532:65532 /var/lib/myctx /var/lib/myctx
 
 ENV MYCTX_CONFIG=/etc/myctx/config.toml

@@ -4,7 +4,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = [ROOT / name for name in ("README.md", "CONTRIBUTING.md", "SECURITY.md")]
@@ -69,7 +68,6 @@ def main():
     parser.add_argument("--write", action="store_true", help="refresh headings and contents")
     args = parser.parse_args()
     errors = []
-    documents = {}
     for path in GUIDES:
         source = path.read_text(encoding="utf-8")
         updated = render(path, source)
@@ -77,28 +75,20 @@ def main():
             if args.write:
                 path.write_text(updated, encoding="utf-8")
             else:
-                errors.append(f"{path}: run python3 tests/verify_docs.py --write")
-        documents[path] = FENCE.sub("", updated)
-    anchors = {}
-    for path, body in documents.items():
+                errors.append(f"{path}: run python3 scripts/docs.py --write")
+        body = FENCE.sub("", updated)
         ids = [slug(h) for h in re.findall(r"^#+ (.+)$", body, re.MULTILINE)]
         ids.extend(re.findall(r'<a name="([^"]+)">', body))
         if len(ids) != len(set(ids)):
             errors.append(f"{path}: duplicate anchor")
-        anchors[path] = set(ids)
-    checked = 0
-    for path, body in documents.items():
-        for link in re.findall(r"\]\(([^)\s]+)\)", body):
-            if link.startswith(("https:", "http:", "mailto:")):
-                continue
-            filename, _, fragment = unquote(link).partition("#")
-            target = (path.parent / filename).resolve() if filename else path
-            checked += 1
-            if not target.exists() or (target in anchors and fragment and fragment not in anchors[target]):
-                errors.append(f"{path.relative_to(ROOT)}: broken link {link}")
-    print(f"Checked {len(documents)} guides and {checked} local links.")
     if errors:
         sys.exit("\n".join(errors))
+    print(f"Checked headings and contents of {len(GUIDES)} guides.")
+    try:
+        result = subprocess.run(["lychee", "--offline", "--include-fragments", "--no-progress", *GUIDES])
+    except FileNotFoundError:
+        sys.exit("Install lychee to check local Markdown links (see AGENTS.md).")
+    sys.exit(result.returncode)
 
 
 if __name__ == "__main__":

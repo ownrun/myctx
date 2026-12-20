@@ -1,0 +1,78 @@
+name: Package
+on:
+  workflow_call:
+    inputs:
+      candidate:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: blacksmith-8vcpu-ubuntu-2604
+          - arch: arm64
+            runner: blacksmith-8vcpu-ubuntu-2604-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
+        with:
+          cache-key: myctx/runtime-${{ matrix.arch }}-${{ inputs.candidate && 'release' || 'check' }}
+      - name: Read the workspace version
+        run: |
+          tag=$(python3 .github/release.py version)
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Build the production Dockerfile
+        run: bash .github/docker/package.sh "${{ matrix.arch }}" "$TAG"
+      - name: Test the archive and extract the standalone download
+        run: bash .github/docker/smoke.sh "${{ matrix.arch }}" "$TAG"
+      - name: Verify production Compose installation, storage and restart
+        run: bash tests/verify_compose.sh "myctx:$TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 3
+
+  bundle:
+    needs: linux
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: dist
+      - uses: ./.github/actions/setup-grype
+      - name: Scan both release archives
+        run: bash .github/docker/scan.sh
+      - name: Render demo and checksum the release
+        run: |
+          bash examples/demo/preview/render.sh > dist/myctx-demo.html
+          cd dist
+          sha256sum myctx-linux-x86_64 myctx-linux-arm64 myctx-image-linux-{amd64,arm64}.tar.gz myctx-demo.html > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.candidate || github.event_name == 'pull_request'
+        with:
+          name: ${{ inputs.candidate && format('release-{0}', github.sha) || 'myctx-demo' }}
+          path: ${{ inputs.candidate && 'dist/' || 'dist/myctx-demo.html' }}
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: ${{ inputs.candidate && 14 || 3 }}
