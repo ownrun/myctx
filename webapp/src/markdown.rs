@@ -1,0 +1,808 @@
+use url::Url;
+
+use crate::routes::ConsoleRoute;
+
+const MAX_NESTING_DEPTH: usize = 8;
+const MAX_PARSE_CHARS: usize = 250_000;
+const MAX_INLINE_SCAN: usize = 2048;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SanitizedLink {
+    pub href: String,
+    pub internal: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InlineNode {
+    Text(String),
+    Code(String),
+    Strong(Vec<InlineNode>),
+    Em(Vec<InlineNode>),
+    Strike(Vec<InlineNode>),
+    Link {
+        href: String,
+        internal: bool,
+        children: Vec<InlineNode>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListItemNode {
+    pub inlines: Vec<InlineNode>,
+    pub children: Vec<BlockNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadingEntry {
+    pub id: String,
+    pub level: u8,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockNode {
+    Heading {
+        id: String,
+        level: u8,
+        inlines: Vec<InlineNode>,
+    },
+    Paragraph(Vec<InlineNode>),
+    Blockquote(Vec<BlockNode>),
+    List {
+        ordered: bool,
+        items: Vec<ListItemNode>,
+    },
+    Code {
+        lang: String,
+        code: String,
+    },
+    Hr,
+    Table {
+        headers: Vec<Vec<InlineNode>>,
+        rows: Vec<Vec<Vec<InlineNode>>>,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedMarkdown {
+    pub blocks: Vec<BlockNode>,
+    pub headings: Vec<HeadingEntry>,
+    pub truncated: bool,
+}
+
+struct InlineScanState {
+    budget: usize,
+}
+
+impl InlineScanState {
+    fn new(len: usize) -> Self {
+        Self {
+            budget: (len.saturating_mul(4)).max(4096),
+        }
+    }
+
+    fn consume(&mut self, amount: usize) -> bool {
+        if self.budget <= amount {
+            self.budget = 0;
+            false
+        } else {
+            self.budget -= amount;
+            true
+        }
+    }
+}
+
+/// Sanitize a Markdown link target.
+/// Allows only `https:`, `http:`, `mailto:`, and canonical internal Console permalinks (`/?...`).
+/// Rejects `javascript:`, `data:`, protocol-relative `//`, backslashes, control characters,
+/// and never preserves one-shot `?draft=` tokens.
+pub fn sanitize_link(raw: &str) -> Option<SanitizedLink> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.contains('\\')
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+
+    if let Some(search) = trimmed.strip_prefix("/?") {
+        let parsed = Url::parse(&format!("http://local.invalid/?{search}")).ok()?;
+        if parsed.path() != "/" {
+            return None;
+        }
+        let route = ConsoleRoute::from_search(parsed.query().unwrap_or_default());
+        let href = route.to_href();
+        if href == "/" {
+            return None;
+        }
+        return Some(SanitizedLink {
+            href,
+            internal: true,
+        });
+    }
+
+    let parsed = Url::parse(trimmed).ok()?;
+    match parsed.scheme() {
+        "https" | "http" | "mailto" => Some(SanitizedLink {
+            href: parsed.into(),
+            internal: false,
+        }),
+        _ => None,
+    }
+}
+
+pub fn flatten_inline_text(nodes: &[InlineNode]) -> String {
+    let mut out = String::new();
+    for node in nodes {
+        match node {
+            InlineNode::Text(s) | InlineNode::Code(s) => out.push_str(s),
+            InlineNode::Strong(children)
+            | InlineNode::Em(children)
+            | InlineNode::Strike(children)
+            | InlineNode::Link { children, .. } => out.push_str(&flatten_inline_text(children)),
+        }
+    }
+    out
+}
+
+fn push_text(out: &mut Vec<InlineNode>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(InlineNode::Text(existing)) = out.last_mut() {
+        existing.push_str(text);
+    } else {
+        out.push(InlineNode::Text(text.to_string()));
+    }
+}
+
+fn find_matching_bracket(src: &str, open_idx: usize, state: &mut InlineScanState) -> Option<usize> {
+    if state.budget == 0 {
+        return None;
+    }
+    let slice = src.get(open_idx..)?;
+    let mut depth = 0usize;
+    let mut chars = slice.char_indices().peekable();
+    let mut scanned = 0usize;
+    while let Some((rel, ch)) = chars.next() {
+        scanned += 1;
+        if scanned > MAX_INLINE_SCAN || !state.consume(1) {
+            return None;
+        }
+        if ch == '\\' {
+            let _ = chars.next();
+            continue;
+        }
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(open_idx + rel);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_matching_paren(src: &str, open_idx: usize, state: &mut InlineScanState) -> Option<usize> {
+    if state.budget == 0 {
+        return None;
+    }
+    let slice = src.get(open_idx..)?;
+    let mut depth = 0usize;
+    let mut chars = slice.char_indices().peekable();
+    let mut scanned = 0usize;
+    while let Some((rel, ch)) = chars.next() {
+        scanned += 1;
+        if scanned > MAX_INLINE_SCAN || !state.consume(1) {
+            return None;
+        }
+        if ch == '\\' {
+            let _ = chars.next();
+            continue;
+        }
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(open_idx + rel);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn bounded_find(
+    src: &str,
+    needle: &str,
+    from: usize,
+    state: &mut InlineScanState,
+) -> Option<usize> {
+    if state.budget == 0 || from >= src.len() {
+        return None;
+    }
+    let rest = src.get(from..)?;
+    let mut window_end = rest.len();
+    if window_end > MAX_INLINE_SCAN {
+        window_end = MAX_INLINE_SCAN;
+        while window_end > 0 && !rest.is_char_boundary(window_end) {
+            window_end -= 1;
+        }
+    }
+    let window = &rest[..window_end];
+    let found = window.find(needle);
+    let cost = found.unwrap_or(window_end).max(1);
+    let _ = state.consume(cost);
+    found.map(|rel| from + rel)
+}
+
+pub fn parse_inlines(src: &str) -> Vec<InlineNode> {
+    let mut state = InlineScanState::new(src.len());
+    parse_inlines_inner(src, 0, false, &mut state)
+}
+
+fn parse_inlines_inner(
+    src: &str,
+    depth: usize,
+    in_link: bool,
+    state: &mut InlineScanState,
+) -> Vec<InlineNode> {
+    let mut out = Vec::new();
+    if src.is_empty() {
+        return out;
+    }
+    if depth >= MAX_NESTING_DEPTH {
+        out.push(InlineNode::Text(src.to_string()));
+        return out;
+    }
+
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    while i < src.len() {
+        if state.budget == 0 {
+            push_text(&mut out, &src[i..]);
+            break;
+        }
+        let rest = &src[i..];
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        let ch_len = ch.len_utf8();
+
+        // Backslash escape for ASCII markdown punctuation.
+        if ch == '\\'
+            && let Some(next_ch) = rest[ch_len..].chars().next()
+            && "\\`*_{}[]()#+-.!|~>".contains(next_ch)
+        {
+            push_text(&mut out, &rest[ch_len..ch_len + next_ch.len_utf8()]);
+            i += ch_len + next_ch.len_utf8();
+            continue;
+        }
+
+        // Inline code span: `...` or ``...``
+        if ch == '`' {
+            let mut ticks = 0usize;
+            while i + ticks < bytes.len() && bytes[i + ticks] == b'`' {
+                ticks += 1;
+            }
+            let delim = &src[i..i + ticks];
+            if let Some(close) = bounded_find(src, delim, i + ticks, state) {
+                let mut code = &src[i + ticks..close];
+                if code.len() >= 2 && code.starts_with(' ') && code.ends_with(' ') {
+                    code = &code[1..code.len() - 1];
+                }
+                out.push(InlineNode::Code(code.to_string()));
+                i = close + ticks;
+                continue;
+            }
+            push_text(&mut out, delim);
+            i += ticks;
+            continue;
+        }
+
+        // Links: [label](href)
+        if ch == '['
+            && !in_link
+            && let Some(close_bracket) = find_matching_bracket(src, i, state)
+            && src.as_bytes().get(close_bracket + 1) == Some(&b'(')
+            && let Some(close_paren) = find_matching_paren(src, close_bracket + 1, state)
+        {
+            let label = &src[i + 1..close_bracket];
+            let raw_href = &src[close_bracket + 2..close_paren];
+            let href_token = raw_href.split_whitespace().next().unwrap_or_default();
+            if let Some(safe) = sanitize_link(href_token) {
+                let children = parse_inlines_inner(label, depth + 1, true, state);
+                out.push(InlineNode::Link {
+                    href: safe.href,
+                    internal: safe.internal,
+                    children,
+                });
+                i = close_paren + 1;
+                continue;
+            }
+        }
+
+        // Strong: **...** or __...__
+        if (rest.starts_with("**") || rest.starts_with("__")) && rest.len() > 4 {
+            let delim = &rest[..2];
+            if let Some(close) = bounded_find(src, delim, i + 2, state)
+                && close > i + 2
+            {
+                let inner = &src[i + 2..close];
+                let children = parse_inlines_inner(inner, depth + 1, in_link, state);
+                out.push(InlineNode::Strong(children));
+                i = close + 2;
+                continue;
+            }
+        }
+
+        // Strikethrough: ~~...~~
+        if rest.starts_with("~~")
+            && rest.len() > 4
+            && let Some(close) = bounded_find(src, "~~", i + 2, state)
+            && close > i + 2
+        {
+            let inner = &src[i + 2..close];
+            let children = parse_inlines_inner(inner, depth + 1, in_link, state);
+            out.push(InlineNode::Strike(children));
+            i = close + 2;
+            continue;
+        }
+
+        // Emphasis: *...* or _..._ (avoid snake_case mid-word underscores)
+        if (ch == '*' || ch == '_') && rest.len() > 2 {
+            let prev_alnum = i > 0
+                && src[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric);
+            let next_space = rest[1..].chars().next().is_some_and(char::is_whitespace);
+            if !(ch == '_' && prev_alnum) && !next_space {
+                let delim = &rest[..1];
+                if let Some(close) = bounded_find(src, delim, i + 1, state)
+                    && close > i + 1
+                {
+                    let inner = &src[i + 1..close];
+                    let trailing_space = inner.chars().next_back().is_some_and(char::is_whitespace);
+                    let after_alnum = src[close + 1..]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_alphanumeric);
+                    if !trailing_space && !(ch == '_' && after_alnum) {
+                        let children = parse_inlines_inner(inner, depth + 1, in_link, state);
+                        out.push(InlineNode::Em(children));
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        push_text(&mut out, &src[i..i + ch_len]);
+        i += ch_len;
+    }
+
+    out
+}
+
+fn slugify_heading(text: &str, used: &mut Vec<(String, usize)>) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                slug.push(lc);
+            }
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let base = slug.trim_matches('-');
+    let base = if base.is_empty() { "section" } else { base };
+    if let Some((_, count)) = used.iter_mut().find(|(k, _)| k == base) {
+        *count += 1;
+        format!("{base}-{}", *count)
+    } else {
+        used.push((base.to_string(), 1));
+        base.to_string()
+    }
+}
+
+fn is_hr_line(trimmed: &str) -> bool {
+    if trimmed.len() < 3 {
+        return false;
+    }
+    let mut marker = None;
+    let mut count = 0usize;
+    for ch in trimmed.chars() {
+        if ch == ' ' || ch == '\t' {
+            continue;
+        }
+        if matches!(ch, '-' | '*' | '_') {
+            if let Some(m) = marker {
+                if m != ch {
+                    return false;
+                }
+            } else {
+                marker = Some(ch);
+            }
+            count += 1;
+        } else {
+            return false;
+        }
+    }
+    count >= 3
+}
+
+fn parse_heading_line(line: &str) -> Option<(u8, &str)> {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let after = &trimmed[hashes..];
+    if !after.starts_with(' ') && !after.starts_with('\t') && !after.is_empty() {
+        return None;
+    }
+    let title = after.trim().trim_end_matches('#').trim();
+    Some((hashes as u8, title))
+}
+
+fn parse_fence_start(line: &str) -> Option<(char, usize, String)> {
+    let trimmed = line.trim_start();
+    let marker = trimmed.chars().next()?;
+    if marker != '`' && marker != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == marker).count();
+    if count < 3 {
+        return None;
+    }
+    let lang = trimmed[count..].trim().to_string();
+    Some((marker, count, lang))
+}
+
+fn is_fence_end(line: &str, marker: char, min_count: usize) -> bool {
+    let trimmed = line.trim();
+    if trimmed.len() < min_count {
+        return false;
+    }
+    trimmed.chars().all(|c| c == marker) && trimmed.chars().count() >= min_count
+}
+
+fn parse_list_marker(line: &str) -> Option<(usize, bool, &str)> {
+    let indent = line.chars().take_while(|&c| c == ' ' || c == '\t').count();
+    let rest = line.trim_start();
+    if let Some(after) = rest
+        .strip_prefix("- ")
+        .or_else(|| rest.strip_prefix("* "))
+        .or_else(|| rest.strip_prefix("+ "))
+    {
+        return Some((indent, false, after));
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 && digits <= 4 {
+        let after_digits = &rest[digits..];
+        if let Some(after) = after_digits
+            .strip_prefix(". ")
+            .or_else(|| after_digits.strip_prefix(") "))
+        {
+            return Some((indent, true, after));
+        }
+    }
+    None
+}
+
+fn split_table_cells(line: &str) -> Vec<&str> {
+    let trimmed = line.trim();
+    let inner = trimmed
+        .strip_prefix('|')
+        .unwrap_or(trimmed)
+        .strip_suffix('|')
+        .unwrap_or(trimmed.strip_prefix('|').unwrap_or(trimmed));
+    inner.split('|').map(str::trim).collect()
+}
+
+fn is_table_separator(line: &str) -> bool {
+    if !line.contains('|') {
+        return false;
+    }
+    let cells = split_table_cells(line);
+    !cells.is_empty()
+        && cells.iter().all(|cell| {
+            let stripped = cell.trim_matches(':');
+            stripped.len() >= 3 && stripped.chars().all(|c| c == '-')
+        })
+}
+
+fn is_block_start(lines: &[&str], idx: usize) -> bool {
+    let line = lines[idx];
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if parse_heading_line(line).is_some()
+        || parse_fence_start(line).is_some()
+        || is_hr_line(trimmed)
+        || trimmed.starts_with('>')
+        || parse_list_marker(line).is_some()
+    {
+        return true;
+    }
+    idx + 1 < lines.len() && line.contains('|') && is_table_separator(lines[idx + 1])
+}
+
+pub fn parse_markdown(src: &str) -> ParsedMarkdown {
+    let normalized = src.replace("\r\n", "\n").replace('\r', "\n");
+    let (bounded, truncated) = match normalized.char_indices().nth(MAX_PARSE_CHARS) {
+        Some((byte_idx, _)) => (&normalized[..byte_idx], true),
+        None => (normalized.as_str(), false),
+    };
+
+    let lines: Vec<&str> = bounded.split('\n').collect();
+    let mut headings = Vec::new();
+    let mut used_slugs = Vec::new();
+    let blocks = parse_blocks(&lines, 0, &mut headings, &mut used_slugs);
+    ParsedMarkdown {
+        blocks,
+        headings,
+        truncated,
+    }
+}
+
+fn parse_blocks(
+    lines: &[&str],
+    depth: usize,
+    headings: &mut Vec<HeadingEntry>,
+    used_slugs: &mut Vec<(String, usize)>,
+) -> Vec<BlockNode> {
+    let mut blocks = Vec::new();
+    if depth >= MAX_NESTING_DEPTH {
+        let joined = lines.join("\n");
+        if !joined.trim().is_empty() {
+            blocks.push(BlockNode::Paragraph(vec![InlineNode::Text(joined)]));
+        }
+        return blocks;
+    }
+
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // Fenced code block
+        if let Some((marker, count, lang)) = parse_fence_start(line) {
+            i += 1;
+            let mut code_lines = Vec::new();
+            while i < lines.len() && !is_fence_end(lines[i], marker, count) {
+                code_lines.push(lines[i]);
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1;
+            }
+            blocks.push(BlockNode::Code {
+                lang,
+                code: code_lines.join("\n"),
+            });
+            continue;
+        }
+
+        // Heading
+        if let Some((level, content)) = parse_heading_line(line) {
+            let inlines = parse_inlines(content);
+            let text = flatten_inline_text(&inlines);
+            let id = slugify_heading(&text, used_slugs);
+            headings.push(HeadingEntry {
+                id: id.clone(),
+                level,
+                text,
+            });
+            blocks.push(BlockNode::Heading { id, level, inlines });
+            i += 1;
+            continue;
+        }
+
+        // Horizontal rule
+        if is_hr_line(trimmed) {
+            blocks.push(BlockNode::Hr);
+            i += 1;
+            continue;
+        }
+
+        // Blockquote
+        if trimmed.starts_with('>') {
+            let mut quoted = Vec::new();
+            while i < lines.len() {
+                let qt = lines[i].trim_start();
+                if let Some(rest) = qt.strip_prefix('>') {
+                    quoted.push(rest.strip_prefix(' ').unwrap_or(rest));
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let inner = parse_blocks(&quoted, depth + 1, headings, used_slugs);
+            blocks.push(BlockNode::Blockquote(inner));
+            continue;
+        }
+
+        // Pipe table
+        if i + 1 < lines.len() && line.contains('|') && is_table_separator(lines[i + 1]) {
+            let headers = split_table_cells(line)
+                .into_iter()
+                .map(parse_inlines)
+                .collect::<Vec<_>>();
+            i += 2;
+            let mut rows = Vec::new();
+            while i < lines.len() {
+                let row_line = lines[i].trim();
+                if row_line.is_empty() || !row_line.contains('|') {
+                    break;
+                }
+                let cells = split_table_cells(row_line)
+                    .into_iter()
+                    .map(parse_inlines)
+                    .collect();
+                rows.push(cells);
+                i += 1;
+            }
+            blocks.push(BlockNode::Table { headers, rows });
+            continue;
+        }
+
+        // List
+        if let Some((base_indent, ordered, _)) = parse_list_marker(line) {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                let Some((indent, item_ordered, text)) = parse_list_marker(lines[i]) else {
+                    break;
+                };
+                if indent != base_indent || item_ordered != ordered {
+                    break;
+                }
+                let mut item_text = text.to_string();
+                i += 1;
+                let mut nested = Vec::new();
+                while i < lines.len() {
+                    let next = lines[i];
+                    if next.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((next_indent, _, _)) = parse_list_marker(next) {
+                        if next_indent > base_indent {
+                            nested.push(next);
+                            i += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    let next_indent = next.chars().take_while(|&c| c == ' ' || c == '\t').count();
+                    if next_indent > base_indent {
+                        if nested.is_empty() {
+                            item_text.push(' ');
+                            item_text.push_str(next.trim());
+                        } else {
+                            nested.push(next);
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                let children = if nested.is_empty() {
+                    Vec::new()
+                } else {
+                    parse_blocks(&nested, depth + 1, headings, used_slugs)
+                };
+                items.push(ListItemNode {
+                    inlines: parse_inlines(&item_text),
+                    children,
+                });
+            }
+            blocks.push(BlockNode::List { ordered, items });
+            continue;
+        }
+
+        // Paragraph
+        let mut para_lines = vec![trimmed];
+        i += 1;
+        while i < lines.len() && !is_block_start(lines, i) {
+            para_lines.push(lines[i].trim());
+            i += 1;
+        }
+        blocks.push(BlockNode::Paragraph(parse_inlines(&para_lines.join(" "))));
+    }
+
+    blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_headings_lists_code_and_tables() {
+        let md = "\
+# Overview
+
+A **bold** and *italic* note with `code` and ~~old~~.
+
+- First item
+- Second item
+
+| Key | Value |
+| --- | --- |
+| Role | Owner |
+
+```rust
+let x = 1;
+```
+";
+        let parsed = parse_markdown(md);
+        assert_eq!(parsed.headings.len(), 1);
+        assert_eq!(parsed.headings[0].id, "overview");
+        assert_eq!(parsed.blocks.len(), 5);
+        assert!(matches!(
+            parsed.blocks[0],
+            BlockNode::Heading { level: 1, .. }
+        ));
+        assert!(matches!(
+            parsed.blocks[2],
+            BlockNode::List { ordered: false, .. }
+        ));
+        assert!(matches!(parsed.blocks[3], BlockNode::Table { .. }));
+        assert!(matches!(parsed.blocks[4], BlockNode::Code { .. }));
+    }
+
+    #[test]
+    fn sanitizes_unsafe_links_and_strips_draft_tokens() {
+        assert!(sanitize_link("javascript:alert(1)").is_none());
+        assert!(sanitize_link("data:text/html,<script>").is_none());
+        assert!(sanitize_link("//evil.example/path").is_none());
+        assert!(sanitize_link("/?draft=secret-token").is_none());
+
+        let ext = sanitize_link("https://example.com/docs");
+        assert_eq!(
+            ext,
+            Some(SanitizedLink {
+                href: "https://example.com/docs".to_string(),
+                internal: false
+            })
+        );
+
+        let internal = sanitize_link("/?tab=files&kind=pdf");
+        assert_eq!(
+            internal,
+            Some(SanitizedLink {
+                href: "/?tab=files&kind=pdf".to_string(),
+                internal: true
+            })
+        );
+    }
+
+    #[test]
+    fn snake_case_identifiers_do_not_trigger_emphasis() {
+        let nodes = parse_inlines("my_var_name and _italic_");
+        assert_eq!(
+            nodes,
+            vec![
+                InlineNode::Text("my_var_name and ".to_string()),
+                InlineNode::Em(vec![InlineNode::Text("italic".to_string())]),
+            ]
+        );
+    }
+}
