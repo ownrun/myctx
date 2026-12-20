@@ -66,7 +66,7 @@ Use the [Railway definition and draft guide](railway/README.md) to configure a p
 
 ## 6. First access and recovery
 
-Run commands inside the deployment directory. Check `docker compose ps -a` and `docker compose logs bootstrap`. The [database setup job](../../../docs/setup.md#docker-compose) runs once before the restricted app starts. The app reads its public configuration inline. Anyone with Docker or platform environment access can inspect credentials. Protect that access and keep `.env` private.
+Run commands inside the deployment directory. Check `docker compose ps -a` and `docker compose logs bootstrap`. The [database setup job](../../../docs/setup.md#database-bootstrap) runs once before the restricted app starts. The app reads its public configuration inline. Anyone with Docker or platform environment access can inspect credentials. Protect that access and keep `.env` private.
 
 For bundled sign-in, retrieve the initial password privately from `RAUTHY_ADMIN_PASSWORD` in `.env`. Visit `https://auth.example.com/auth/v1/account` and enroll a passkey. Open `https://auth.example.com/auth/v1/admin`, change the initial password and assign the `myctx` group to the account you will use. The login site includes the admin UI. Keep admin MFA enabled. Configure mail delivery before relying on email recovery. No demo users are created.
 
