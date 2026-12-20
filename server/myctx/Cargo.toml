@@ -15,9 +15,9 @@ dotenvy = { workspace = true }
 futures-util = { workspace = true }
 http = { workspace = true }
 myctx-blobs = { workspace = true }
-myctx-console = { workspace = true }
 myctx-core = { workspace = true }
 myctx-files = { workspace = true }
+myctx-http = { workspace = true }
 myctx-mcp = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-sources = { workspace = true }

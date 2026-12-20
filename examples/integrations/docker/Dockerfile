@@ -5,13 +5,13 @@
 
 FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS ui-builder
 
-WORKDIR /src/server/myctx-console/ui
+WORKDIR /src/server/myctx-http/ui
 
-COPY server/myctx-console/ui/package.json server/myctx-console/ui/package-lock.json ./
+COPY server/myctx-http/ui/package.json server/myctx-http/ui/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 
-COPY server/myctx-console/ui/index.html server/myctx-console/ui/vite.config.ts server/myctx-console/ui/tsconfig.json ./
-COPY server/myctx-console/ui/src ./src
+COPY server/myctx-http/ui/index.html server/myctx-http/ui/vite.config.ts server/myctx-http/ui/tsconfig.json ./
+COPY server/myctx-http/ui/src ./src
 RUN npm run build
 
 FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder
@@ -23,7 +23,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY migrations ./migrations
 COPY domain ./domain
 # Only the fresh console build belongs in the Rust stage.
-COPY --exclude=**/myctx-console/ui server ./server
+COPY --exclude=**/myctx-http/ui server ./server
 # Cargo needs the workspace members and their targets, but never builds the webapp here.
 COPY webapp/myctx-text/Cargo.toml ./webapp/myctx-text/
 COPY webapp/myctx-text/src/lib.rs ./webapp/myctx-text/src/
@@ -33,7 +33,7 @@ COPY webapp/myctx-ui/Cargo.toml ./webapp/myctx-ui/
 COPY webapp/myctx-ui/src/lib.rs ./webapp/myctx-ui/src/
 COPY webapp/myctx-web/Cargo.toml ./webapp/myctx-web/
 COPY webapp/myctx-web/src/main.rs ./webapp/myctx-web/src/
-COPY --from=ui-builder /src/server/myctx-console/ui/dist ./server/myctx-console/ui/dist
+COPY --from=ui-builder /src/server/myctx-http/ui/dist ./server/myctx-http/ui/dist
 
 # A reused COPY layer can predate artifacts from another branch in the target cache.
 # Refresh workspace inputs so Cargo rebuilds local crates and reuses dependencies.

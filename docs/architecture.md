@@ -12,7 +12,7 @@
 
 One Rust binary serves:
 
-- **Web console** ([`server/myctx-console/`](../server/myctx-console/)): embedded Svelte UI.
+- **HTTP API & Web console** ([`server/myctx-http/`](../server/myctx-http/)): `/api/*` HTTP layer and embedded Svelte UI.
 - **MCP endpoint** ([`server/myctx-mcp/`](../server/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
 - **File gateway** ([`server/myctx-files/`](../server/myctx-files/)): streaming uploads, downloads, and short-lived capability links.
 
