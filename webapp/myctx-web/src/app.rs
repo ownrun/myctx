@@ -1,8 +1,11 @@
+use std::sync::atomic::Ordering;
+
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
+use myctx_ui::GenCounter;
 use myctx_wire::auth::MeResponse;
 use myctx_wire::content::ContentOverviewResponse;
 
@@ -65,8 +68,20 @@ fn apply_theme(mode: ThemeMode) {
     }
 }
 
+fn has_blocking_dialog() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| {
+            d.query_selector("[role=\"dialog\"][aria-modal=\"true\"]")
+                .ok()
+        })
+        .flatten()
+        .is_some()
+}
+
 #[component]
 pub fn App() -> impl IntoView {
+    let overview_gen = GenCounter::new();
     let (me, set_me) = signal(Option::<Result<MeResponse, ApiClientError>>::None);
     let (route, set_route) = signal(read_browser_route());
     let (theme, set_theme) = signal(load_saved_theme());
@@ -82,9 +97,15 @@ pub fn App() -> impl IntoView {
     });
 
     let load_overview = move |csrf_token: String| {
+        let Some((req_gen, gen_arc)) = overview_gen.next_token() else {
+            return;
+        };
         spawn_local(async move {
             let client = ConsoleApi::new(csrf_token);
             let res = client.overview(None).await;
+            if gen_arc.load(Ordering::Acquire) != req_gen {
+                return;
+            }
             let _ = set_overview.try_set(Some(res));
         });
     };
@@ -109,11 +130,18 @@ pub fn App() -> impl IntoView {
         set_route.set(read_browser_route());
     });
     let keydown_handle = window_event_listener(ev::keydown, move |ev| {
+        if has_blocking_dialog() {
+            return;
+        }
         let key = ev.key();
         if (ev.meta_key() || ev.ctrl_key()) && key.eq_ignore_ascii_case("k") {
+            if matches!(route.get_untracked(), ConsoleRoute::Settings) {
+                return;
+            }
             ev.prevent_default();
             set_search_open.update(|open| *open = !*open);
-        } else if key == "Escape" {
+        } else if key == "Escape" && search_open.get_untracked() {
+            ev.prevent_default();
             set_search_open.set(false);
         }
     });
@@ -180,6 +208,7 @@ pub fn App() -> impl IntoView {
             }
             Some(Ok(MeResponse::SignedIn {
                 user_id,
+                user,
                 display_name,
                 csrf_token,
                 allow_secrets,
@@ -187,8 +216,10 @@ pub fn App() -> impl IntoView {
                 ..
             })) => {
                 let current_user_id = user_id.to_string();
+                let current_username = user;
                 let api = ConsoleApi::new(csrf_token.clone());
-                let csrf_for_retry = csrf_token;
+                let csrf_for_retry = csrf_token.clone();
+                let csrf_for_circles = csrf_token;
                 let api_for_views = api.clone();
                 let allowed_spaces = Signal::derive(move || {
                     overview
@@ -404,16 +435,25 @@ pub fn App() -> impl IntoView {
                                                 />
                                             }.into_any()
                                         }
-                                        ConsoleRoute::Circles => view! {
-                                            <CirclesView
-                                                api=api
-                                                on_open_space=move |sp| navigate(ConsoleRoute::Documents {
-                                                    space: Some(sp),
-                                                    query: None,
-                                                })
-                                                on_auth_err=handle_auth_error
-                                            />
-                                        }.into_any(),
+                                        ConsoleRoute::Circles => {
+                                            let token = csrf_for_circles.clone();
+                                            let uname = current_username.clone();
+                                            view! {
+                                                <CirclesView
+                                                    api=api
+                                                    current_user=uname
+                                                    on_open_space=move |sp| navigate(ConsoleRoute::Documents {
+                                                        space: Some(sp),
+                                                        query: None,
+                                                    })
+                                                    on_mutated=Callback::new(move |()| {
+                                                        load_overview(token.clone());
+                                                    })
+                                                    on_flash=move |msg| set_flash.set(Some(msg))
+                                                    on_auth_err=handle_auth_error
+                                                />
+                                            }.into_any()
+                                        }
                                         ConsoleRoute::Settings => view! {
                                             <SettingsView
                                                 api=api

@@ -12,7 +12,15 @@ myctx-http-client = { workspace = true }
 myctx-text = { workspace = true }
 myctx-wire = { workspace = true }
 uuid = { workspace = true }
-web-sys = { workspace = true, features = ["KeyboardEvent"] }
+wasm-bindgen = { workspace = true }
+web-sys = { workspace = true, features = [
+  "Document",
+  "Element",
+  "HtmlButtonElement",
+  "HtmlElement",
+  "KeyboardEvent",
+  "Window",
+] }
 
 [lints]
 workspace = true

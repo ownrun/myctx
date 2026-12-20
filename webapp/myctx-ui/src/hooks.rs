@@ -44,6 +44,12 @@ impl GenCounter {
         Some((next, arc))
     }
 
+    pub fn current_token(self) -> Option<(u64, Arc<AtomicU64>)> {
+        let arc = self.0.try_get_value()?;
+        let current = arc.load(Ordering::Acquire);
+        Some((current, arc))
+    }
+
     pub fn bump(self) {
         if let Some(arc) = self.0.try_get_value() {
             arc.fetch_add(1, Ordering::AcqRel);

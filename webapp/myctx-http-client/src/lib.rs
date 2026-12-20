@@ -5,9 +5,10 @@ use std::fmt;
 use gloo_net::http::{Request, RequestBuilder};
 use myctx_wire::auth::{AuthInfoResponse, LogoutResponse, MeResponse};
 use myctx_wire::circles::{
-    AddDocumentMemberRequest, CirclesListResponse, DocumentAclMutationResponse,
-    LinkDocumentCircleRequest, MoveDocumentSpaceRequest, MoveDocumentSpaceResponse,
-    OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
+    AddDocumentMemberRequest, CircleEnvelope, CirclesListResponse, CreateCircleRequest,
+    DocumentAclMutationResponse, InviteCircleMemberRequest, LinkDocumentCircleRequest,
+    MoveDocumentSpaceRequest, MoveDocumentSpaceResponse, OptionalReasonRequest,
+    RemoveCircleMemberResponse, SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_wire::content::{
     ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentDocumentDetailResponse,
@@ -764,8 +765,103 @@ impl ConsoleApi {
         Err(parse_api_error_with_retry_after(status, &text, retry_after))
     }
 
-    pub async fn circles(&self) -> Result<CirclesListResponse, ApiClientError> {
-        self.get_json("/api/circles").await
+    pub async fn circles(
+        &self,
+        include_archived: bool,
+    ) -> Result<CirclesListResponse, ApiClientError> {
+        let path = build_circles_path(include_archived);
+        self.get_json(&path).await
+    }
+
+    pub async fn create_circle(
+        &self,
+        req: &CreateCircleRequest,
+    ) -> Result<CircleEnvelope, ApiClientError> {
+        self.send_json(Request::post("/api/circles"), Some(req))
+            .await
+    }
+
+    pub async fn update_circle(
+        &self,
+        name: &str,
+        req: &UpdateCircleRequest,
+    ) -> Result<CircleEnvelope, ApiClientError> {
+        let encoded = encode_path_segment(name);
+        self.send_json(Request::put(&format!("/api/circles/{encoded}")), Some(req))
+            .await
+    }
+
+    pub async fn archive_circle(
+        &self,
+        name: &str,
+        reason: Option<String>,
+    ) -> Result<CircleEnvelope, ApiClientError> {
+        let encoded = encode_path_segment(name);
+        self.send_json(
+            Request::post(&format!("/api/circles/{encoded}/archive")),
+            Some(&OptionalReasonRequest { reason }),
+        )
+        .await
+    }
+
+    pub async fn restore_circle(
+        &self,
+        name: &str,
+        reason: Option<String>,
+    ) -> Result<CircleEnvelope, ApiClientError> {
+        let encoded = encode_path_segment(name);
+        self.send_json(
+            Request::post(&format!("/api/circles/{encoded}/restore")),
+            Some(&OptionalReasonRequest { reason }),
+        )
+        .await
+    }
+
+    pub async fn invite_circle_member(
+        &self,
+        name: &str,
+        req: &InviteCircleMemberRequest,
+    ) -> Result<CircleEnvelope, ApiClientError> {
+        let encoded = encode_path_segment(name);
+        self.send_json(
+            Request::post(&format!("/api/circles/{encoded}/members")),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn set_circle_member_role(
+        &self,
+        name: &str,
+        member: &str,
+        req: &SetRoleRequest,
+    ) -> Result<CircleEnvelope, ApiClientError> {
+        let encoded_circle = encode_path_segment(name);
+        let encoded_member = encode_path_segment(member);
+        self.send_json(
+            Request::put(&format!(
+                "/api/circles/{encoded_circle}/members/{encoded_member}"
+            )),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn remove_circle_member(
+        &self,
+        name: &str,
+        member: &str,
+        reason: Option<String>,
+    ) -> Result<RemoveCircleMemberResponse, ApiClientError> {
+        let encoded_circle = encode_path_segment(name);
+        let encoded_member = encode_path_segment(member);
+        self.send_json(
+            Request::delete(&format!(
+                "/api/circles/{encoded_circle}/members/{encoded_member}"
+            )),
+            Some(&OptionalReasonRequest { reason }),
+        )
+        .await
     }
 
     pub async fn auth_info(&self) -> Result<AuthInfoResponse, ApiClientError> {
@@ -1033,6 +1129,14 @@ pub fn build_version_detail_path(id: Uuid, version: i32, query: &VersionDetailQu
         format!("/api/content/documents/{id}/versions/{version}")
     } else {
         format!("/api/content/documents/{id}/versions/{version}?{qs}")
+    }
+}
+
+pub fn build_circles_path(include_archived: bool) -> String {
+    if include_archived {
+        "/api/circles?include_archived=1".to_string()
+    } else {
+        "/api/circles".to_string()
     }
 }
 
@@ -1434,5 +1538,7 @@ mod tests {
                 "/api/content/documents/{root_id}/files?is_secret=true&replace_file_id={file_id}"
             )
         );
+        assert_eq!(build_circles_path(false), "/api/circles");
+        assert_eq!(build_circles_path(true), "/api/circles?include_archived=1");
     }
 }
