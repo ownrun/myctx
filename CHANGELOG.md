@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-rc.3
 
 **Unified search.** Apply the migrations before starting the server. Existing embedding enrollments stay notes-only until an operator [upgrades them](docs/operations/search.md#manage-enrollment). Review [file indexing and plaintext storage](docs/operations/search.md#index-pdf-text-and-scans) and [encoder settings](docs/setup.md#embeddings-and-semantic-search) before upgrading. New Paperless imports keep OCR with the file when the importer has file access. New email imports list attachment counts in the note. Older imports may contain OCR and filenames in the note and its history. Review their sharing before relying on file protection. The upgrade preserves existing notes.
 
