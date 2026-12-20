@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       build_needed: ${{ steps.changes.outputs.build_needed }}
       ui_changed: ${{ steps.changes.outputs.ui_changed }}
@@ -25,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -280,11 +280,11 @@ jobs:
   ui:
     needs: [lint]
     if: needs.lint.outputs.ui_changed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
 
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -326,7 +326,7 @@ jobs:
             postgres_image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
     needs: [lint]
     if: needs.lint.outputs.build_needed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
 
     env:
       CARGO_INCREMENTAL: 0
@@ -350,7 +350,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -464,7 +464,7 @@ jobs:
   release-binary:
     needs: [lint]
     if: needs.lint.outputs.release_check_needed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     strategy:
       fail-fast: false
       matrix:
@@ -480,7 +480,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -504,11 +504,11 @@ jobs:
   release-docker-smoke:
     needs: [lint, release-binary]
     if: needs.lint.outputs.release_check_needed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
 
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -534,8 +534,8 @@ jobs:
           file dist/amd64/myctx | grep -q "x86-64"
           file dist/arm64/myctx | grep -q "ARM aarch64"
 
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@v1
 
       - name: Export and smoke-test the container downloads
         run: |
@@ -560,7 +560,7 @@ jobs:
   ci:
     needs: [lint, ui, backend, release-binary, release-docker-smoke]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
 
     steps:
       - name: Verify all required CI jobs passed
