@@ -5,10 +5,10 @@ members = [
   "server/myctx",
   "server/myctx-blobs",
   "server/myctx-config",
-  "server/myctx-console",
   "server/myctx-core",
   "server/myctx-e2e",
   "server/myctx-files",
+  "server/myctx-http",
   "server/myctx-mcp",
   "server/myctx-oauth",
   "server/myctx-sources",
@@ -58,9 +58,9 @@ jsonwebtoken = { version = "12", default-features = false, features = ["rust_cry
 leptos = { version = "0.8", features = ["csr"] }
 myctx-blobs = { path = "server/myctx-blobs" }
 myctx-config = { path = "server/myctx-config" }
-myctx-console = { path = "server/myctx-console" }
 myctx-core = { path = "server/myctx-core" }
 myctx-files = { path = "server/myctx-files" }
+myctx-http = { path = "server/myctx-http" }
 myctx-http-client = { path = "webapp/myctx-http-client" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-oauth = { path = "server/myctx-oauth" }

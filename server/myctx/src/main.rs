@@ -560,11 +560,11 @@ async fn cmd_serve() -> Result<()> {
         tokio::spawn(extractor.run(pools.clone(), blobs.clone(), shutdown_rx.clone()))
     });
     let embeddings_handle = tokio::spawn(myctx_store::embeddings::run_indexer(
-        config
-            .secrets
-            .embedding_backend
-            .clone()
-            .filter(|_| config.embeddings.mode != myctx::config::EmbeddingMode::Off),
+        if config.embeddings.mode == myctx::config::EmbeddingMode::Off {
+            Default::default()
+        } else {
+            config.secrets.embedding_profiles.clone()
+        },
         config.server.allow_secrets,
         pools.clone(),
         shutdown_rx.clone(),
@@ -1571,7 +1571,7 @@ fn load_bind_addr_from_config() -> Option<SocketAddr> {
         introspection_client_secret_path: None,
         sources_key: None,
         sources_key_path: None,
-        embedding_backend: None,
+        embedding_profiles: Default::default(),
         store_secrets: Default::default(),
     };
     Config::from_toml_and_secrets(&toml_str, secrets)

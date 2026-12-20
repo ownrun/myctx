@@ -146,6 +146,13 @@ impl Config {
         Ok((config_path, toml_str))
     }
 
+    /// Read the server's protected-input policy without loading unrelated credentials.
+    pub fn embedding_secrets_enabled() -> Result<bool> {
+        let (_, toml) = Self::read_config_toml()?;
+        let raw: RawConfig = toml::from_str(&toml)?;
+        Ok(resolve_raw_server(raw.server)?.allow_secrets)
+    }
+
     pub fn load_from_env() -> Result<Self> {
         let (config_path, toml_str) = Self::read_config_toml()?;
         let raw: RawConfig = toml::from_str(&toml_str)

@@ -7,7 +7,7 @@ runs:
       with:
         node-version: "24"
         cache: npm
-        cache-dependency-path: server/myctx-console/ui/package-lock.json
+        cache-dependency-path: server/myctx-http/ui/package-lock.json
     - shell: bash
-      working-directory: server/myctx-console/ui
+      working-directory: server/myctx-http/ui
       run: npm ci --ignore-scripts --no-audit

@@ -150,7 +150,7 @@ pub async fn extend_fenced_lease_on_pool(
 /// Authenticated caller identity for resumable multipart upload operations.
 ///
 /// Reused by both `/u/{tok}/multipart/*` (`myctx-files`) and
-/// `/api/content/documents/{id}/files/multipart/*` (`myctx-console`).
+/// `/api/content/documents/{id}/files/multipart/*` (`myctx-http`).
 #[derive(Debug, Clone)]
 pub struct MultipartCaller {
     pub user_id: UserId,

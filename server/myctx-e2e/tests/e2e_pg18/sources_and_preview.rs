@@ -1335,9 +1335,9 @@ async fn verify_successive_edits(
     path: &str,
     version: i64,
 ) -> Result<()> {
-    use myctx::console::{self, ConsoleState};
     use myctx::db::DbPools;
     use myctx::files::FileTransfers;
+    use myctx::http::{self as myctx_http, ConsoleState};
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::{Notify, Semaphore};
 
@@ -1361,7 +1361,7 @@ async fn verify_successive_edits(
         })
         .connect_lazy_with((*env.pools.main_pool().connect_options()).clone());
     let pools = DbPools::from_pools(pool.clone(), pool, 5_000, 30_000);
-    let app = console::router(Arc::new(ConsoleState {
+    let app = myctx_http::router(Arc::new(ConsoleState {
         config: env.config.clone(),
         oauth: env.oauth.clone(),
         sources: None,

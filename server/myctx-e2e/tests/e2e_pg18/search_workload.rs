@@ -235,6 +235,8 @@ async fn rank(
     .bind(IMPORTED_OCR_VERSION)
     .bind(false)
     .bind(true)
+    .bind(true) // resolve the model during readiness
+    .bind(true) // secrets enabled
     .execute(&mut *tx)
     .await?;
     // The sole tagged document has no body vectors, forcing the

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
@@ -14,6 +14,24 @@ use super::vector::Embedding;
 
 const WINDOW: usize = 1600;
 const OVERLAP: usize = 160;
+
+struct Worker {
+    name: String,
+    model: String,
+    provider: EmbeddingBackend,
+}
+
+impl Worker {
+    async fn enabled(&self, pools: &DbPools) -> Result<bool, AppError> {
+        sqlx::query_scalar("SELECT mcp.embedding_worker_enabled($1,$2,$3)")
+            .bind(&self.name)
+            .bind(&self.model)
+            .bind(self.provider.accepts_protected_inputs())
+            .fetch_one(pools.main_pool())
+            .await
+            .map_err(AppError::from_sqlx)
+    }
+}
 
 struct Chunk {
     start: i32,
@@ -136,7 +154,7 @@ async fn publish(
 }
 
 async fn index_one(
-    provider: &impl EmbeddingProvider,
+    worker: &Worker,
     pools: &DbPools,
     user: UserId,
     cursor: &mut Option<Uuid>,
@@ -149,7 +167,7 @@ async fn index_one(
         None,
         pools.default_statement_timeout_ms(),
     );
-    let model_key = provider.model_key();
+    let model_key = worker.model.clone();
     let Some((id, version, title, body)) =
         next_document(pools, &ctx, *cursor, model_key.clone()).await?
     else {
@@ -157,7 +175,7 @@ async fn index_one(
     };
     *cursor = Some(id);
     let parts = chunks(&title, &body);
-    let Some(vectors) = encode_parts(provider, pools, &ctx, id, &parts).await? else {
+    let Some(vectors) = encode_parts(worker, pools, &ctx, id, &parts).await? else {
         return Ok(false);
     };
     publish(pools, &ctx, id, version, parts, vectors, model_key).await?;
@@ -165,7 +183,7 @@ async fn index_one(
 }
 
 async fn encode_parts(
-    provider: &impl EmbeddingProvider,
+    worker: &Worker,
     pools: &DbPools,
     ctx: &TxContext,
     id: Uuid,
@@ -178,8 +196,18 @@ async fn encode_parts(
     }
     let mut vectors = Vec::with_capacity(parts.len());
     for batch in parts.chunks(BATCH_SIZE) {
+        // Retirement can occur between users or batches in a long pass.
+        // PostgreSQL also fences publication of an already in-flight batch.
+        if !worker.enabled(pools).await? {
+            return Ok(None);
+        }
         let texts: Vec<_> = batch.iter().map(|p| p.input.as_str()).collect();
-        vectors.extend(provider.encode(&texts, Duration::from_secs(15)).await?);
+        vectors.extend(
+            worker
+                .provider
+                .encode(&texts, Duration::from_secs(15))
+                .await?,
+        );
     }
     ensure!(parts.len() == vectors.len(), "incomplete passage set");
     Ok(Some(vectors))
@@ -190,7 +218,7 @@ type Target = (Uuid, Option<Uuid>, String, i32, i32, Option<String>, String);
 /// Index labels independently from pages. This internal worker runs with the
 /// user's document and file privileges. It never selects a field value.
 async fn index_target(
-    provider: &impl EmbeddingProvider,
+    worker: &Worker,
     pools: &DbPools,
     user: UserId,
     cursor: &mut Option<Uuid>,
@@ -204,7 +232,7 @@ async fn index_target(
         pools.default_statement_timeout_ms(),
     );
     let after = *cursor;
-    let model = provider.model_key();
+    let model = worker.model.clone();
     let target = pools
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
@@ -226,10 +254,10 @@ async fn index_target(
     *cursor = Some(doc);
     // A filename alone should never create a page match.
     let parts = chunks(if page == 0 { &label } else { "" }, &body);
-    let Some(vectors) = encode_parts(provider, pools, &ctx, doc, &parts).await? else {
+    let Some(vectors) = encode_parts(worker, pools, &ctx, doc, &parts).await? else {
         return Ok(false);
     };
-    let model = provider.model_key();
+    let model = worker.model.clone();
     pools
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
@@ -299,24 +327,58 @@ async fn index_target(
     Ok(true)
 }
 
-/// One article at a time per enrolled user. No HTTP while a transaction is open.
+/// Each profile has independent cursors and retry delays. Dropping the
+/// supervisor also cancels workers waiting for their next inference.
 pub async fn run_indexer(
-    credentials: Option<EmbeddingBackend>,
+    profiles: BTreeMap<String, EmbeddingBackend>,
+    allow_secrets: bool,
+    pools: DbPools,
+    shutdown: watch::Receiver<bool>,
+) {
+    let mut workers = tokio::task::JoinSet::new();
+    for (name, provider) in profiles {
+        workers.spawn(run_profile(
+            name,
+            provider,
+            allow_secrets,
+            pools.clone(),
+            shutdown.clone(),
+        ));
+    }
+    while let Some(result) = workers.join_next().await {
+        if result.is_err() {
+            tracing::error!("embedding worker stopped unexpectedly");
+        }
+    }
+}
+
+async fn run_profile(
+    name: String,
+    provider: EmbeddingBackend,
     allow_secrets: bool,
     pools: DbPools,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let Some(provider) = credentials else {
-        return;
-    };
     let protected = provider.accepts_protected_inputs() && allow_secrets;
+    let worker = Worker {
+        name,
+        model: provider.model_key(),
+        provider,
+    };
+    let mut work = pools.subscribe_embedding_work();
     let mut cursors = HashMap::new();
     loop {
+        work.mark_unchanged();
         let mut busy = false;
         let mut failed = false;
         // Refresh users on each pass. The worker reads articles only through
         // with_user_tx, where enrollment and document permissions are checked live.
-        let users = match pools.list_enabled_users().await {
+        let users = match worker.enabled(&pools).await {
+            Ok(true) => pools.list_enabled_users().await,
+            Ok(false) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        };
+        let users = match users {
             Ok(users) => users,
             Err(_) => {
                 failed = true;
@@ -332,7 +394,7 @@ pub async fn run_indexer(
                 .or_insert_with(|| cursors.remove(&user).unwrap_or_default());
             tokio::select! {
                 _ = shutdown.changed() => return,
-                result = index_one(&provider, &pools, user, cursor) => match result {
+                result = index_one(&worker, &pools, user, cursor) => match result {
                     Ok(did_work) => busy |= did_work,
                     Err(_) => {
                         failed = true;
@@ -342,7 +404,7 @@ pub async fn run_indexer(
             }
             tokio::select! {
                 _ = shutdown.changed() => return,
-                result = index_target(&provider, &pools, user, target_cursor, protected) => match result {
+                result = index_target(&worker, &pools, user, target_cursor, protected) => match result {
                     Ok(did_work) => busy |= did_work,
                     Err(_) => {
                         failed = true;
@@ -353,6 +415,14 @@ pub async fn run_indexer(
         }
         cursors = current;
         let wait = if failed {
+            if sqlx::query("SELECT mcp.embedding_worker_failed($1)")
+                .bind(&worker.model)
+                .execute(pools.main_pool())
+                .await
+                .is_err()
+            {
+                tracing::warn!(profile = %worker.name, "could not record embedding worker failure");
+            }
             60
         } else if busy {
             1
@@ -361,7 +431,7 @@ pub async fn run_indexer(
         };
         tokio::select! {
             _ = shutdown.changed() => return,
-            _ = pools.wait_for_embedding_work(), if !busy && !failed => {},
+            _ = work.changed(), if !busy && !failed => {},
             _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
         }
     }

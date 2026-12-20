@@ -26,9 +26,9 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 use crate::config::{Config, LOCAL_STORE_MARKER_FILE};
-use crate::console::{self, ConsoleState};
 use crate::db::DbPools;
 use crate::files::routes::{self as file_routes, FilesState};
+use crate::http::{self as myctx_http, ConsoleState};
 use crate::mcp;
 use crate::oauth::{self, OAuthState};
 use crate::sources::SourcesHandle;
@@ -198,7 +198,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         blobs,
         transfers,
     });
-    let console_routes = console::router(console_state);
+    let console_routes = myctx_http::router(console_state);
 
     let req_id_header = HeaderName::from_static(HEADER_REQUEST_ID);
 

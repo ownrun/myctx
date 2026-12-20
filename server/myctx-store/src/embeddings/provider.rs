@@ -70,6 +70,15 @@ fn decode_compatible(bytes: &[u8], expected: usize, dimensions: usize) -> Result
         .collect()
 }
 
+/// Stable vector identity and shape shared by registration and inference.
+pub fn model_identity(provider: &EmbeddingBackend) -> (String, i32) {
+    let dimensions = match provider {
+        EmbeddingBackend::Cloudflare { .. } => DIMENSIONS,
+        EmbeddingBackend::OpenAiCompatible { dimensions, .. } => *dimensions,
+    };
+    (provider.model_key(), dimensions as i32)
+}
+
 /// Only use direct, stateless inference. Never log inputs, responses, or credentials.
 pub(super) trait EmbeddingProvider: Sync {
     fn model_key(&self) -> String;

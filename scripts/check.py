@@ -22,7 +22,7 @@ def check_sources():
     for path in subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0"):
         if not path or not Path(path).exists() or path.endswith((".png", ".ico", ".lock")):
             continue
-        if "/dist/" in path or path == "server/myctx-console/ui/package-lock.json":
+        if "/dist/" in path or path == "server/myctx-http/ui/package-lock.json":
             continue
         text = Path(path).read_text(encoding="utf-8")
         check_characters(path, text, errors)
@@ -52,7 +52,7 @@ def check_licenses(packages):
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--npm"]:
-        lock = Path("server/myctx-console/ui/package-lock.json")
+        lock = Path("server/myctx-http/ui/package-lock.json")
         errors = check_licenses(json.loads(lock.read_text())["packages"])
     elif not sys.argv[1:]:
         errors = check_sources()

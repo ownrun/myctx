@@ -100,7 +100,7 @@ async fn e2e_quotas() -> Result<()> {
     run_configured_test(
         "e2e_quotas",
         suite::quotas::CONFIG,
-        None,
+        Default::default(),
         suite::quotas::run,
     )
     .await

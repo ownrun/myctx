@@ -14,13 +14,13 @@ use crate::secrets::S3Credentials;
 impl Config {
     pub fn verify_runtime_prereqs(&self) -> Result<()> {
         if self.embeddings.mode != crate::EmbeddingMode::Off {
-            let backend = self
-                .secrets
-                .embedding_backend
-                .as_ref()
-                .context("embeddings require a provider in the service environment")?;
-            if let Some(file) = backend.token_file() {
-                check_owner_only_file_mode(file, "embedding token")?;
+            if self.secrets.embedding_profiles.is_empty() {
+                bail!("embeddings require a provider in the service environment");
+            }
+            for backend in self.secrets.embedding_profiles.values() {
+                if let Some(file) = backend.token_file() {
+                    check_owner_only_file_mode(file, "embedding token")?;
+                }
             }
         }
         for provider in &self.auth.providers {

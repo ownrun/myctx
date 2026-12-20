@@ -21,7 +21,7 @@ server:
   - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'
   - '!.github/release.py'
   - '!examples/{demo,integrations/{docker,caddy,pdf,rauthy-external-as}}/**'
-  - '!server/myctx-console/ui/**'
+  - '!server/myctx-http/ui/**'
   - '!server/myctx-e2e/**'
   - '!tests/**/*.sql'
   - '!tests/verify_*.sh'
@@ -35,16 +35,16 @@ format:
 dependencies:
   - deny.toml
   - .github/ci/dependencies.sh
-  - &npm 'server/myctx-console/ui/package{,-lock}.json'
+  - &npm 'server/myctx-http/ui/package{,-lock}.json'
 console:
   - &browser .github/actions/browser/**
-  - 'server/myctx-console/ui/**'
-  - '!server/myctx-console/ui/tests/{demo,wasm}.browser.mjs'
-embedded: 'server/myctx-console/ui/dist/**'
+  - 'server/myctx-http/ui/**'
+  - '!server/myctx-http/ui/tests/{demo,wasm}.browser.mjs'
+embedded: 'server/myctx-http/ui/dist/**'
 webapp:
   - *browser
-  - server/myctx-console/ui/tests/browser.mjs
-  - server/myctx-console/ui/tests/wasm.browser.mjs
+  - server/myctx-http/ui/tests/browser.mjs
+  - server/myctx-http/ui/tests/wasm.browser.mjs
   - *npm
   - 'webapp/**'
   - 'domain/**'
@@ -88,10 +88,10 @@ package:
   - '!**/*.[mM][dD]'
 demo:
   - *browser
-  - server/myctx-console/ui/tests/browser.mjs
-  - server/myctx-console/ui/tests/demo.browser.mjs
-  - 'server/myctx-console/ui/dist/**'
-  - 'server/myctx-console/src/**'
+  - server/myctx-http/ui/tests/browser.mjs
+  - server/myctx-http/ui/tests/demo.browser.mjs
+  - 'server/myctx-http/ui/dist/**'
+  - 'server/myctx-http/src/**'
   - *npm
   - *database
   - *config

@@ -111,6 +111,11 @@ fresh_auth_ttl_secs = 600            # 10m fresh-auth window for sensitive Accou
 # default_poll_interval_secs = 300
 
 # Optional semantic search. See docs/operations/search.md#optional-semantic-search.
+# Optional extra profiles in the deployment environment (outside TOML).
+# MYCTX_EMBEDDING_PROFILES=green
+# MYCTX_PROFILE_GREEN_EMBEDDING_URL=https://encoder.example.com/v1/embeddings
+# MYCTX_PROFILE_GREEN_EMBEDDING_MODEL=example-v2
+# MYCTX_PROFILE_GREEN_EMBEDDING_DIMENSIONS=768
 # [embeddings]
 # mode = "fallback"
 
