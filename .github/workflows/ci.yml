@@ -216,7 +216,7 @@ jobs:
       - name: Run Clippy
         run: |
           set -euo pipefail
-          cargo clippy --workspace --exclude myctx-webapp --all-targets --locked -- -D warnings
+          cargo clippy --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --all-targets --locked -- -D warnings
           cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
           cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
           cargo clippy -p myctx-config --all-targets --locked -- -D warnings
@@ -227,7 +227,7 @@ jobs:
       - name: Run Rust workspace and no-default-features tests
         run: |
           set -euo pipefail
-          cargo test --workspace --exclude myctx-webapp --exclude myctx-e2e --locked -- --nocapture
+          cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-e2e --locked -- --nocapture
           cargo test -p myctx-types --no-default-features --locked
 
   webapp:
@@ -255,14 +255,16 @@ jobs:
 
       - name: Check Wasm and run host tests
         run: |
-          cargo clippy -p myctx-webapp --target wasm32-unknown-unknown --locked -- -D warnings
-          cargo clippy -p myctx-webapp --tests --locked -- -D warnings
-          cargo test -p myctx-webapp --locked
+          set -euo pipefail
+          cargo clippy -p myctx-text --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --tests --locked -- -D warnings
+          cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: trunk@0.22.2
       - name: Build the deployable web app
-        working-directory: webapp
+        working-directory: webapp/myctx-web
         run: trunk build --locked --release
 
   postgres:

@@ -3,4 +3,4 @@
 .local-pg/
 .DS_Store
 server/myctx-console/ui/node_modules/
-webapp/dist/
+webapp/myctx-web/dist/

@@ -1,6 +1,4 @@
-use url::Url;
-
-use crate::routes::ConsoleRoute;
+use url::{Url, form_urlencoded};
 
 const MAX_NESTING_DEPTH: usize = 8;
 const MAX_PARSE_CHARS: usize = 250_000;
@@ -92,11 +90,100 @@ impl InlineScanState {
     }
 }
 
+pub type InternalLinkCanonicalizer = fn(&str) -> Option<String>;
+
+fn is_uuid_like(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 36 {
+        return false;
+    }
+    b.iter().enumerate().all(|(i, ch)| match i {
+        8 | 13 | 18 | 23 => *ch == b'-',
+        _ => ch.is_ascii_hexdigit(),
+    })
+}
+
+fn sanitize_internal_query(query: &str) -> Option<String> {
+    let mut tab: Option<String> = None;
+    let mut document: Option<String> = None;
+    let mut legacy_item: Option<String> = None;
+    let mut space: Option<String> = None;
+    let mut q: Option<String> = None;
+    let mut kind: Option<String> = None;
+
+    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+        let trimmed = value.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            continue;
+        }
+        match key.as_ref() {
+            "tab" => tab = Some(trimmed.to_string()),
+            "document" => document = Some(trimmed.to_string()),
+            "item" => legacy_item = Some(trimmed.to_string()),
+            "space" => space = Some(trimmed.to_string()),
+            "q" => q = Some(trimmed.to_string()),
+            "kind" => kind = Some(trimmed.to_string()),
+            _ => {}
+        }
+    }
+
+    let mut ser = form_urlencoded::Serializer::new(String::new());
+    if let Some(id) = document.or(legacy_item) {
+        if is_uuid_like(&id) {
+            ser.append_pair("document", &id.to_ascii_lowercase());
+            return Some(format!("/?{}", ser.finish()));
+        }
+        return None;
+    }
+
+    match tab.as_deref() {
+        Some("files") => {
+            ser.append_pair("tab", "files");
+            if let Some(k) = kind.as_deref()
+                && matches!(k, "pdf" | "image" | "text" | "other")
+            {
+                ser.append_pair("kind", k);
+            }
+            if let Some(sp) = space.as_deref() {
+                ser.append_pair("space", sp);
+            }
+            if let Some(qv) = q.as_deref() {
+                ser.append_pair("q", qv);
+            }
+        }
+        Some("circles") => {
+            ser.append_pair("tab", "circles");
+        }
+        Some("auth" | "settings") => {
+            ser.append_pair("tab", "auth");
+        }
+        None => {
+            if let Some(sp) = space.as_deref() {
+                ser.append_pair("space", sp);
+            }
+            if let Some(qv) = q.as_deref() {
+                ser.append_pair("q", qv);
+            }
+        }
+        Some(_) => return None,
+    }
+
+    let encoded = ser.finish();
+    (!encoded.is_empty()).then(|| format!("/?{encoded}"))
+}
+
 /// Sanitize a Markdown link target.
 /// Allows only `https:`, `http:`, `mailto:`, and canonical internal Console permalinks (`/?...`).
 /// Rejects `javascript:`, `data:`, protocol-relative `//`, backslashes, control characters,
 /// and never preserves one-shot `?draft=` tokens.
 pub fn sanitize_link(raw: &str) -> Option<SanitizedLink> {
+    sanitize_link_with(raw, None)
+}
+
+pub fn sanitize_link_with(
+    raw: &str,
+    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+) -> Option<SanitizedLink> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.starts_with("//")
@@ -111,11 +198,11 @@ pub fn sanitize_link(raw: &str) -> Option<SanitizedLink> {
         if parsed.path() != "/" {
             return None;
         }
-        let route = ConsoleRoute::from_search(parsed.query().unwrap_or_default());
-        let href = route.to_href();
-        if href == "/" {
-            return None;
-        }
+        let query = parsed.query().unwrap_or_default();
+        let href = match canonicalize_internal {
+            Some(canon) => canon(query).filter(|h| h.starts_with("/?"))?,
+            None => sanitize_internal_query(query)?,
+        };
         return Some(SanitizedLink {
             href,
             internal: true,
@@ -244,14 +331,22 @@ fn bounded_find(
 }
 
 pub fn parse_inlines(src: &str) -> Vec<InlineNode> {
+    parse_inlines_with(src, None)
+}
+
+pub fn parse_inlines_with(
+    src: &str,
+    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+) -> Vec<InlineNode> {
     let mut state = InlineScanState::new(src.len());
-    parse_inlines_inner(src, 0, false, &mut state)
+    parse_inlines_inner(src, 0, false, canonicalize_internal, &mut state)
 }
 
 fn parse_inlines_inner(
     src: &str,
     depth: usize,
     in_link: bool,
+    canonicalize_internal: Option<InternalLinkCanonicalizer>,
     state: &mut InlineScanState,
 ) -> Vec<InlineNode> {
     let mut out = Vec::new();
@@ -317,8 +412,9 @@ fn parse_inlines_inner(
             let label = &src[i + 1..close_bracket];
             let raw_href = &src[close_bracket + 2..close_paren];
             let href_token = raw_href.split_whitespace().next().unwrap_or_default();
-            if let Some(safe) = sanitize_link(href_token) {
-                let children = parse_inlines_inner(label, depth + 1, true, state);
+            if let Some(safe) = sanitize_link_with(href_token, canonicalize_internal) {
+                let children =
+                    parse_inlines_inner(label, depth + 1, true, canonicalize_internal, state);
                 out.push(InlineNode::Link {
                     href: safe.href,
                     internal: safe.internal,
@@ -336,7 +432,8 @@ fn parse_inlines_inner(
                 && close > i + 2
             {
                 let inner = &src[i + 2..close];
-                let children = parse_inlines_inner(inner, depth + 1, in_link, state);
+                let children =
+                    parse_inlines_inner(inner, depth + 1, in_link, canonicalize_internal, state);
                 out.push(InlineNode::Strong(children));
                 i = close + 2;
                 continue;
@@ -350,7 +447,8 @@ fn parse_inlines_inner(
             && close > i + 2
         {
             let inner = &src[i + 2..close];
-            let children = parse_inlines_inner(inner, depth + 1, in_link, state);
+            let children =
+                parse_inlines_inner(inner, depth + 1, in_link, canonicalize_internal, state);
             out.push(InlineNode::Strike(children));
             i = close + 2;
             continue;
@@ -376,7 +474,13 @@ fn parse_inlines_inner(
                         .next()
                         .is_some_and(char::is_alphanumeric);
                     if !trailing_space && !(ch == '_' && after_alnum) {
-                        let children = parse_inlines_inner(inner, depth + 1, in_link, state);
+                        let children = parse_inlines_inner(
+                            inner,
+                            depth + 1,
+                            in_link,
+                            canonicalize_internal,
+                            state,
+                        );
                         out.push(InlineNode::Em(children));
                         i = close + 1;
                         continue;
@@ -542,6 +646,13 @@ fn is_block_start(lines: &[&str], idx: usize) -> bool {
 }
 
 pub fn parse_markdown(src: &str) -> ParsedMarkdown {
+    parse_markdown_with(src, None)
+}
+
+pub fn parse_markdown_with(
+    src: &str,
+    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+) -> ParsedMarkdown {
     let normalized = src.replace("\r\n", "\n").replace('\r', "\n");
     let (bounded, truncated) = match normalized.char_indices().nth(MAX_PARSE_CHARS) {
         Some((byte_idx, _)) => (&normalized[..byte_idx], true),
@@ -551,7 +662,13 @@ pub fn parse_markdown(src: &str) -> ParsedMarkdown {
     let lines: Vec<&str> = bounded.split('\n').collect();
     let mut headings = Vec::new();
     let mut used_slugs = Vec::new();
-    let blocks = parse_blocks(&lines, 0, &mut headings, &mut used_slugs);
+    let blocks = parse_blocks(
+        &lines,
+        0,
+        canonicalize_internal,
+        &mut headings,
+        &mut used_slugs,
+    );
     ParsedMarkdown {
         blocks,
         headings,
@@ -562,6 +679,7 @@ pub fn parse_markdown(src: &str) -> ParsedMarkdown {
 fn parse_blocks(
     lines: &[&str],
     depth: usize,
+    canonicalize_internal: Option<InternalLinkCanonicalizer>,
     headings: &mut Vec<HeadingEntry>,
     used_slugs: &mut Vec<(String, usize)>,
 ) -> Vec<BlockNode> {
@@ -603,7 +721,7 @@ fn parse_blocks(
 
         // Heading
         if let Some((level, content)) = parse_heading_line(line) {
-            let inlines = parse_inlines(content);
+            let inlines = parse_inlines_with(content, canonicalize_internal);
             let text = flatten_inline_text(&inlines);
             let id = slugify_heading(&text, used_slugs);
             headings.push(HeadingEntry {
@@ -635,7 +753,13 @@ fn parse_blocks(
                     break;
                 }
             }
-            let inner = parse_blocks(&quoted, depth + 1, headings, used_slugs);
+            let inner = parse_blocks(
+                &quoted,
+                depth + 1,
+                canonicalize_internal,
+                headings,
+                used_slugs,
+            );
             blocks.push(BlockNode::Blockquote(inner));
             continue;
         }
@@ -644,7 +768,7 @@ fn parse_blocks(
         if i + 1 < lines.len() && line.contains('|') && is_table_separator(lines[i + 1]) {
             let headers = split_table_cells(line)
                 .into_iter()
-                .map(parse_inlines)
+                .map(|c| parse_inlines_with(c, canonicalize_internal))
                 .collect::<Vec<_>>();
             i += 2;
             let mut rows = Vec::new();
@@ -655,7 +779,7 @@ fn parse_blocks(
                 }
                 let cells = split_table_cells(row_line)
                     .into_iter()
-                    .map(parse_inlines)
+                    .map(|c| parse_inlines_with(c, canonicalize_internal))
                     .collect();
                 rows.push(cells);
                 i += 1;
@@ -706,10 +830,16 @@ fn parse_blocks(
                 let children = if nested.is_empty() {
                     Vec::new()
                 } else {
-                    parse_blocks(&nested, depth + 1, headings, used_slugs)
+                    parse_blocks(
+                        &nested,
+                        depth + 1,
+                        canonicalize_internal,
+                        headings,
+                        used_slugs,
+                    )
                 };
                 items.push(ListItemNode {
-                    inlines: parse_inlines(&item_text),
+                    inlines: parse_inlines_with(&item_text, canonicalize_internal),
                     children,
                 });
             }
@@ -724,7 +854,10 @@ fn parse_blocks(
             para_lines.push(lines[i].trim());
             i += 1;
         }
-        blocks.push(BlockNode::Paragraph(parse_inlines(&para_lines.join(" "))));
+        blocks.push(BlockNode::Paragraph(parse_inlines_with(
+            &para_lines.join(" "),
+            canonicalize_internal,
+        )));
     }
 
     blocks
@@ -774,6 +907,9 @@ let x = 1;
         assert!(sanitize_link("data:text/html,<script>").is_none());
         assert!(sanitize_link("//evil.example/path").is_none());
         assert!(sanitize_link("/?draft=secret-token").is_none());
+        assert!(sanitize_link("/?document=invalid").is_none());
+        assert!(sanitize_link("/?kind=pdf").is_none());
+        assert!(sanitize_link("/?tab=unknown").is_none());
 
         let ext = sanitize_link("https://example.com/docs");
         assert_eq!(
@@ -784,11 +920,20 @@ let x = 1;
             })
         );
 
-        let internal = sanitize_link("/?tab=files&kind=pdf");
+        let internal = sanitize_link("/?tab=files&kind=pdf&draft=ignored");
         assert_eq!(
             internal,
             Some(SanitizedLink {
                 href: "/?tab=files&kind=pdf".to_string(),
+                internal: true
+            })
+        );
+
+        let legacy_item = sanitize_link("/?item=01960000-0000-7000-8000-000000000001");
+        assert_eq!(
+            legacy_item,
+            Some(SanitizedLink {
+                href: "/?document=01960000-0000-7000-8000-000000000001".to_string(),
                 internal: true
             })
         );

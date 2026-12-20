@@ -1,25 +1,26 @@
 [package]
-name = "myctx-webapp"
+name = "myctx-web"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
 publish = false
-description = "Leptos CSR WebAssembly frontend for the myctx web console"
+description = "Leptos CSR WebAssembly console application for myctx"
 
 [dependencies]
-console_error_panic_hook = "0.1"
-gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
-js-sys = "0.3"
-leptos = { version = "0.8", features = ["csr"] }
+console_error_panic_hook = { workspace = true }
+js-sys = { workspace = true }
+leptos = { workspace = true }
+myctx-http-client = { workspace = true }
+myctx-text = { workspace = true }
 myctx-types = { workspace = true }
+myctx-ui = { workspace = true }
 myctx-wire = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = [
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+web-sys = { workspace = true, features = [
   "Blob",
   "Clipboard",
   "DataTransfer",
@@ -29,7 +30,6 @@ web-sys = { version = "0.3", features = [
   "Event",
   "File",
   "FileList",
-  "FormData",
   "History",
   "HtmlElement",
   "HtmlInputElement",
@@ -39,7 +39,6 @@ web-sys = { version = "0.3", features = [
   "Location",
   "MediaQueryList",
   "Navigator",
-  "RequestCredentials",
   "Storage",
   "Window",
 ] }

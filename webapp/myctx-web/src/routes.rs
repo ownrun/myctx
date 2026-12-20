@@ -188,6 +188,14 @@ impl ConsoleRoute {
             },
         }
     }
+
+    /// Canonicalize an untrusted internal query string (`?...` or raw query) to a safe Console
+    /// permalink, returning `None` if it resolves only to `/` (e.g. invalid UUID, unknown params,
+    /// or stripped `?draft=` tokens).
+    pub fn canonicalize_search(search: &str) -> Option<String> {
+        let href = Self::from_search(search).to_href();
+        (href != "/").then_some(href)
+    }
 }
 
 /// Build `/login?return_to=...` preserving the active route across OIDC sign-in.
@@ -230,13 +238,10 @@ fn is_loopback_host(host: &str) -> bool {
     parts.len() == 4 && parts[0] == "127" && parts.iter().all(|octet| octet.parse::<u8>().is_ok())
 }
 
-pub fn format_bytes(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+pub fn safe_redirect_href(raw: Option<&str>, fallback: &str) -> String {
+    match raw {
+        Some(url) if is_safe_redirect_url(url) => url.trim().to_string(),
+        _ => fallback.to_string(),
     }
 }
 

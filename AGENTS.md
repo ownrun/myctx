@@ -12,7 +12,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `server/myctx-{oauth,blobs,files,sources,store,console}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and embedded Svelte Web Console (`server/myctx-console/ui/`).
-- `webapp/` - Leptos CSR WebAssembly frontend (`myctx-webapp`, built with `trunk` for `wasm32-unknown-unknown` using `domain/myctx-types` and `domain/myctx-wire`).
+- `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-http-client` (typed `/api/*` fetch/upload client), `myctx-ui` (reusable Leptos widgets and hooks), and `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
 - `tests/` - transactional SQL suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
 - `scripts/` - repository conventions and guide maintenance. CI routing and regression tests live in `.github/ci/`.
@@ -61,18 +61,19 @@ Repo conventions and verification gates for contributors and coding agents worki
 
 ```bash
 ./scripts/fmt.sh --check
-CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-webapp --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --target wasm32-unknown-unknown --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-webapp --target wasm32-unknown-unknown --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-webapp --tests --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-text --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --target wasm32-unknown-unknown --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --tests --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-webapp --exclude myctx-e2e --locked
-CARGO_INCREMENTAL=0 cargo test -p myctx-webapp --locked
-(cd webapp && trunk build --locked --release)
+CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-e2e --locked
+CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
+(cd webapp/myctx-web && trunk build --locked --release)
 # Set MYCTX_TEST_ADMIN_URL to a disposable PostgreSQL 18 cluster and MYCTX_TEST_PGVECTOR=1.
 CARGO_INCREMENTAL=0 cargo test -p myctx-e2e --test e2e_pg18 --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked

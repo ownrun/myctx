@@ -17,5 +17,11 @@ check_tree myctx-wire "$server|toml|myctx-core|myctx-store|myctx-sources|leptos|
 check_tree myctx-config "$server"
 check_tree myctx-blobs 'axum|sqlx'
 webapp="$server|myctx-(core|store|sources|console|mcp|oauth|files|blobs|config)"
-check_tree myctx-webapp "$webapp"
-check_tree myctx-webapp "$webapp" wasm32-unknown-unknown
+check_tree myctx-text "$webapp|leptos|web-sys|gloo-net|wasm-bindgen"
+check_tree myctx-text "$webapp|leptos|web-sys|gloo-net|wasm-bindgen" wasm32-unknown-unknown
+check_tree myctx-http-client "$webapp|leptos"
+check_tree myctx-http-client "$webapp|leptos" wasm32-unknown-unknown
+check_tree myctx-ui "$webapp"
+check_tree myctx-ui "$webapp" wasm32-unknown-unknown
+check_tree myctx-web "$webapp"
+check_tree myctx-web "$webapp" wasm32-unknown-unknown
