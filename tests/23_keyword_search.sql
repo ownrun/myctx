@@ -14,6 +14,8 @@ DECLARE
   checks bigint;
   batches bigint;
   parents bigint;
+  fetched bigint;
+  hits bigint;
 BEGIN
   SET LOCAL ROLE myctx_vault;
   PERFORM set_config('myctx.user_id',uid::text,true);
@@ -36,6 +38,19 @@ BEGIN
   SET LOCAL ROLE myctx_vault;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   SET LOCAL myctx.keyword_search = 'on';
+
+  -- A term on almost every page should stop at the first page of each file.
+  SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
+       + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
+       + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass) INTO fetched;
+  SELECT count(*) INTO hits FROM context.search_targets('other',true,1,NULL)
+    WHERE page=1 AND excerpt='other';
+  SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
+       + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
+       + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass) - fetched INTO fetched;
+  IF hits<>128 OR fetched>2*hits THEN
+    RAISE EXCEPTION 'common keyword fetched % pages for % first-page hits',fetched,hits;
+  END IF;
 
   -- No enrollment. The earliest matching physical page wins.
   SELECT * INTO STRICT found FROM context.search_targets('needle',true,1,NULL);
