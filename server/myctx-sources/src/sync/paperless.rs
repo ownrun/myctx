@@ -1,4 +1,3 @@
-use anyhow::anyhow;
 use chrono::{DateTime, Utc};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, IMPORTED_OCR_VERSION};
@@ -15,7 +14,7 @@ use super::types::{
     PaperlessPreviewOutcome, PaperlessTriageOutcome, SyncAuditContext,
 };
 use crate::crypto::PaperlessCredentials;
-use crate::paperless::{PaperlessTestResult, prepare_paperless_document_for_import};
+use crate::paperless::prepare_paperless_document_for_import;
 use crate::store::{
     PaperlessSourceConfig, SourceAuditAction, SourceAuditMeta, SourceKind, SourceRecord,
     dismiss_triage_key_with_audit, format_paperless_external_key, format_paperless_external_uri,
@@ -23,17 +22,6 @@ use crate::store::{
 };
 
 impl SourceSyncEngine {
-    /// Test Paperless-ngx API connectivity and return document count + tags.
-    pub async fn test_paperless_connection(
-        &self,
-        cfg: &PaperlessSourceConfig,
-        creds: &PaperlessCredentials,
-    ) -> Result<PaperlessTestResult, AppError> {
-        self.paperless
-            .test_connection(cfg, creds, &self.config.sources.allowed_private_hosts)
-            .await
-    }
-
     async fn load_enabled_paperless_source(
         &self,
         auth: &AuthUser,
@@ -57,21 +45,7 @@ impl SourceSyncEngine {
                 "Source is not a Paperless-ngx connector.",
             ));
         };
-        let binding = source
-            .paperless_endpoint_binding()
-            .ok_or_else(|| AppError::Internal(anyhow!("missing Paperless endpoint binding")))?;
-        let creds = self
-            .cipher
-            .decrypt_paperless_for_endpoint(
-                &binding,
-                source.key_version,
-                &source.credentials_enc,
-                &source.credentials_nonce,
-            )
-            .map_err(|e| {
-                tracing::error!(error = %e, source_id = %source.id, "failed decrypting Paperless credentials");
-                AppError::Internal(anyhow!("Failed decrypting Paperless credentials."))
-            })?;
+        let creds = self.paperless_credentials(&source)?;
         Ok((source, pl_cfg, creds))
     }
 

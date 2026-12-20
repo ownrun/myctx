@@ -14,16 +14,15 @@ use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_core::validated::{EffectiveScopes, UserId};
 use myctx_oauth::WebSessionUser;
-use myctx_sources::crypto::{EndpointBinding, PaperlessEndpointBinding};
 use myctx_sources::draft::SourceDraft;
 use myctx_sources::store::{
-    AUDIT_ACTOR_UI, AuditEvent, CredentialUpdate, ImapTlsMode, SourceAuditAction, SourceAuditActor,
-    SourceAuditMeta, SourceConfig, SourceKind, SourceRecord, SyncMode, create_source_with_limit,
-    delete_source_with_audit, dismiss_email_with_audit, get_user_source, insert_audit_event,
-    list_user_sources, toggle_source_enabled_with_audit, undismiss_email_with_audit,
-    update_source_tx_with_options, validate_email_external_key,
+    AUDIT_ACTOR_UI, ImapTlsMode, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceKind,
+    SourceRecord, SyncMode, delete_source_with_audit, get_user_source, list_user_sources,
+    toggle_source_enabled_with_audit,
 };
-use myctx_sources::sync::{EmailImportStatus, SourceSyncEngine, SyncAuditContext, SyncOutcome};
+use myctx_sources::sync::{
+    ConnectionTest, EmailImportStatus, SourceSyncEngine, SyncAuditContext, SyncOutcome,
+};
 use myctx_wire::DeletedResponse;
 use myctx_wire::sources::{
     DraftEnvelope, EmailImportStatusWire, EmailTriageResponse, ImapTestResponse, ImapTlsModeWire,
@@ -31,20 +30,18 @@ use myctx_wire::sources::{
     SourcesListEnvelope, SyncModeWire, SyncOutcomeView, SyncResponse,
 };
 pub use myctx_wire::sources::{SourceDefaultsView, SourceView};
-use uuid::Uuid;
 
 use self::input::{
     EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailSearchPayload,
     EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
-    PaperlessTriagePayload, ParsedSourceCredentials, SourcePayload, parse_email_feed_payload,
-    parse_email_import_payload, parse_email_preview_payload, parse_email_search_payload,
-    parse_email_thread_import_payload, parse_paperless_import_payload,
-    parse_paperless_preview_payload, parse_source_payload,
+    PaperlessTriagePayload, SourcePayload, parse_email_feed_payload, parse_email_import_payload,
+    parse_email_preview_payload, parse_email_search_payload, parse_email_thread_import_payload,
+    parse_paperless_import_payload, parse_paperless_preview_payload, parse_source_payload,
 };
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
 use crate::http::{
-    ApiErr, ApiResult, api_error, api_json, app_error_response, bad_request, parse_json, parse_uuid,
+    ApiErr, ApiResult, api_error, api_json, app_error_response, parse_json, parse_uuid,
 };
 use crate::session::Session;
 
@@ -265,19 +262,26 @@ fn sync_outcome_view(o: &SyncOutcome) -> SyncOutcomeView {
     }
 }
 
-fn decrypt_source_username(sync: &SourceSyncEngine, src: &SourceRecord) -> String {
-    let Some(binding) = src.endpoint_binding() else {
-        return String::new();
-    };
-    sync.cipher()
-        .decrypt_for_endpoint(
-            &binding,
-            src.key_version,
-            &src.credentials_enc,
-            &src.credentials_nonce,
-        )
-        .map(|c| c.username.clone())
+fn source_username(sync: &SourceSyncEngine, src: &SourceRecord) -> String {
+    sync.source_username(src)
         .unwrap_or_else(|_| "(unable to decrypt username)".to_string())
+}
+
+fn ui_sync_audit(auth: &AuthUser) -> SyncAuditContext<'_> {
+    SyncAuditContext {
+        actor: SourceAuditActor::Ui,
+        auth_key_id: None,
+        session_jti: auth.credential_id.as_deref(),
+    }
+}
+
+fn ui_audit(auth: &AuthUser) -> SourceAuditMeta<'_> {
+    SourceAuditMeta {
+        actor: SourceAuditActor::Ui,
+        auth_key_id: None,
+        session_jti: auth.credential_id.as_deref(),
+        enc_key_id: None,
+    }
 }
 
 fn sources_disabled_response() -> Response {
@@ -297,13 +301,6 @@ fn require_sync(state: &ConsoleState) -> Result<&Arc<SourceSyncEngine>, ApiErr> 
 
 fn source_not_found() -> ApiErr {
     api_error(StatusCode::NOT_FOUND, "Source not found.").into()
-}
-
-fn credential_decryption_failed() -> Response {
-    api_error(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Credential decryption failed.",
-    )
 }
 
 pub fn invalidate_feed_cache(state: &ConsoleState, user_id: UserId) {
@@ -356,7 +353,7 @@ pub async fn load_source_views(
     Ok(records
         .iter()
         .map(|src| {
-            let username = decrypt_source_username(sync, src);
+            let username = source_username(sync, src);
             source_view(src, username)
         })
         .collect())
@@ -382,88 +379,8 @@ async fn post_api_create_source(
 
     let parsed = parse_source_payload(&payload, &state.config, true, SyncMode::Manual)?;
 
-    let source_id = Uuid::now_v7();
-    let aad_owner = session.user_id.to_string();
-    let (enc, username_for_view) = match (&parsed.config, &parsed.credentials) {
-        (SourceConfig::Imap(imap_cfg), Some(ParsedSourceCredentials::Imap(creds))) => {
-            let binding = EndpointBinding {
-                owner_role: &aad_owner,
-                source_id,
-                host: &imap_cfg.host,
-                port: imap_cfg.port,
-                tls_mode: imap_cfg.tls_mode,
-            };
-            match sync.cipher().encrypt_for_endpoint(&binding, creds) {
-                Ok(e) => (e, creds.username.clone()),
-                Err(err) => {
-                    tracing::error!(error = %err, "failed encrypting new source credentials");
-                    return Err(api_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed encrypting source credentials.",
-                    )
-                    .into());
-                }
-            }
-        }
-        (SourceConfig::Paperless(pl_cfg), Some(ParsedSourceCredentials::Paperless(creds))) => {
-            let binding = PaperlessEndpointBinding {
-                owner_role: &aad_owner,
-                source_id,
-                base_url: &pl_cfg.base_url,
-            };
-            match sync
-                .cipher()
-                .encrypt_paperless_for_endpoint(&binding, creds)
-            {
-                Ok(e) => (e, String::new()),
-                Err(err) => {
-                    tracing::error!(error = %err, "failed encrypting new Paperless credentials");
-                    return Err(api_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed encrypting source credentials.",
-                    )
-                    .into());
-                }
-            }
-        }
-        (SourceConfig::Imap(_), None) => {
-            return Err(bad_request(
-                "Password is required when creating a new source.",
-            ));
-        }
-        (SourceConfig::Paperless(_), None) => {
-            return Err(bad_request(
-                "API token is required when creating a new Paperless-ngx connector.",
-            ));
-        }
-        _ => return Err(bad_request("Credentials do not match connector kind.")),
-    };
-
-    let session_id_str = session.session_id.to_string();
-    let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::Ui,
-        auth_key_id: None,
-        session_jti: Some(session_id_str.as_str()),
-        enc_key_id: Some(sync.cipher().key_id()),
-    };
-
-    let created = create_source_with_limit(
-        state.pools.main_pool(),
-        source_id,
-        session.user_id,
-        session.db_role.as_str(),
-        state.config.sources.max_sources_per_user,
-        &parsed.name,
-        &parsed.config,
-        &enc,
-        parsed.enabled,
-        audit_meta,
-    )
-    .await?;
-    sync.invalidate_feed_cache(session.user_id);
-    if created.kind == SourceKind::Imap && created.config.sync_mode() == SyncMode::Auto {
-        sync.wake_scheduler();
-    }
+    let auth = web_session_auth_user(&session);
+    let (created, username_for_view) = sync.create_source(&auth, parsed, ui_audit(&auth)).await?;
     let view = source_view(&created, username_for_view);
     Ok(api_json(
         StatusCode::CREATED,
@@ -484,49 +401,16 @@ async fn put_api_update_source(
     let preserve_existing_sync_mode = payload.sync_mode.is_none();
     let parsed = parse_source_payload(&payload, &state.config, false, SyncMode::Manual)?;
 
-    let cred_update = match (&parsed.config, parsed.credentials) {
-        (SourceConfig::Imap(_), Some(ParsedSourceCredentials::Imap(creds))) => {
-            CredentialUpdate::Replace(creds)
-        }
-        (SourceConfig::Imap(_), None) => CredentialUpdate::KeepExisting {
-            username: payload.username.clone(),
-        },
-        (SourceConfig::Paperless(_), Some(ParsedSourceCredentials::Paperless(creds))) => {
-            CredentialUpdate::ReplacePaperless(creds)
-        }
-        (SourceConfig::Paperless(_), None) => CredentialUpdate::KeepExistingPaperless,
-        _ => return Err(bad_request("Credentials do not match connector kind.")),
-    };
-
-    let session_id_str = session.session_id.to_string();
-    let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::Ui,
-        auth_key_id: None,
-        session_jti: Some(session_id_str.as_str()),
-        enc_key_id: Some(sync.cipher().key_id()),
-    };
-
-    let Some((updated, final_username)) = update_source_tx_with_options(
-        state.pools.main_pool(),
-        sync.cipher(),
-        session.user_id,
-        session.db_role.as_str(),
-        source_id,
-        &parsed.name,
-        &parsed.config,
-        cred_update,
-        parsed.enabled,
-        audit_meta,
-        preserve_existing_sync_mode,
-    )
-    .await?
-    else {
-        return Err(source_not_found());
-    };
-    sync.invalidate_feed_cache(session.user_id);
-    if updated.kind == SourceKind::Imap && updated.config.sync_mode() == SyncMode::Auto {
-        sync.wake_scheduler();
-    }
+    let auth = web_session_auth_user(&session);
+    let (updated, final_username) = sync
+        .update_source(
+            &auth,
+            source_id,
+            parsed,
+            preserve_existing_sync_mode,
+            ui_audit(&auth),
+        )
+        .await?;
     let view = source_view(&updated, final_username);
     Ok(api_json(StatusCode::OK, &SourceEnvelope { source: view }))
 }
@@ -539,13 +423,8 @@ async fn post_api_toggle_source(
     let sync = require_sync(&state)?;
     let source_id = parse_uuid(&raw_id, "source")?;
 
-    let session_id_str = session.session_id.to_string();
-    let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::Ui,
-        auth_key_id: None,
-        session_jti: Some(session_id_str.as_str()),
-        enc_key_id: None,
-    };
+    let auth = web_session_auth_user(&session);
+    let audit_meta = ui_audit(&auth);
 
     let Some(enabled) = toggle_source_enabled_with_audit(
         state.pools.main_pool(),
@@ -573,146 +452,22 @@ async fn post_api_test_source(
     let sync = require_sync(&state)?;
     let source_id = parse_uuid(&raw_id, "source")?;
 
-    let src = get_user_source(state.pools.main_pool(), session.user_id, source_id)
-        .await?
-        .ok_or_else(source_not_found)?;
-
-    match &src.config {
-        SourceConfig::Imap(imap_cfg) => {
-            let binding = src
-                .endpoint_binding()
-                .ok_or_else(credential_decryption_failed)?;
-            let creds = sync
-                .cipher()
-                .decrypt_for_endpoint(
-                    &binding,
-                    src.key_version,
-                    &src.credentials_enc,
-                    &src.credentials_nonce,
-                )
-                .map_err(|err| {
-                    tracing::error!(error = %err, source_id = %src.id, "failed decrypting source credentials for test");
-                    credential_decryption_failed()
-                })?;
-
-            let session_id_str = session.session_id.to_string();
-            match sync.test_connection(imap_cfg, &creds).await {
-                Ok(folders) => {
-                    insert_audit_event(
-                        state.pools.main_pool(),
-                        &AuditEvent {
-                            owner_user_id: Some(session.user_id),
-                            owner_role: session.db_role.as_str(),
-                            source_id: Some(src.id),
-                            action: SourceAuditAction::SourceTested,
-                            actor: SourceAuditActor::Ui,
-                            auth_key_id: None,
-                            session_jti: Some(session_id_str.as_str()),
-                            enc_key_id: Some(sync.cipher().key_id()),
-                            details: serde_json::json!({
-                                "ok": true,
-                                "kind": "imap",
-                                "folder_count": folders.len(),
-                            }),
-                        },
-                    )
-                    .await;
-                    Ok(api_json(StatusCode::OK, &ImapTestResponse { folders }))
-                }
-                Err(err) => {
-                    insert_audit_event(
-                        state.pools.main_pool(),
-                        &AuditEvent {
-                            owner_user_id: Some(session.user_id),
-                            owner_role: session.db_role.as_str(),
-                            source_id: Some(src.id),
-                            action: SourceAuditAction::SourceTested,
-                            actor: SourceAuditActor::Ui,
-                            auth_key_id: None,
-                            session_jti: Some(session_id_str.as_str()),
-                            enc_key_id: Some(sync.cipher().key_id()),
-                            details: serde_json::json!({ "ok": false, "kind": "imap" }),
-                        },
-                    )
-                    .await;
-                    Err(api_error(
-                        StatusCode::BAD_GATEWAY,
-                        format!("IMAP test failed for {:?}: {err}", src.name),
-                    )
-                    .into())
-                }
-            }
-        }
-        SourceConfig::Paperless(pl_cfg) => {
-            let binding = src
-                .paperless_endpoint_binding()
-                .ok_or_else(credential_decryption_failed)?;
-            let creds = sync
-                .cipher()
-                .decrypt_paperless_for_endpoint(
-                    &binding,
-                    src.key_version,
-                    &src.credentials_enc,
-                    &src.credentials_nonce,
-                )
-                .map_err(|err| {
-                    tracing::error!(error = %err, source_id = %src.id, "failed decrypting Paperless credentials for test");
-                    credential_decryption_failed()
-                })?;
-
-            let session_id_str = session.session_id.to_string();
-            match sync.test_paperless_connection(pl_cfg, &creds).await {
-                Ok(res) => {
-                    insert_audit_event(
-                        state.pools.main_pool(),
-                        &AuditEvent {
-                            owner_user_id: Some(session.user_id),
-                            owner_role: session.db_role.as_str(),
-                            source_id: Some(src.id),
-                            action: SourceAuditAction::SourceTested,
-                            actor: SourceAuditActor::Ui,
-                            auth_key_id: None,
-                            session_jti: Some(session_id_str.as_str()),
-                            enc_key_id: Some(sync.cipher().key_id()),
-                            details: serde_json::json!({
-                                "ok": true,
-                                "kind": "paperless",
-                                "document_count": res.document_count,
-                                "tag_count": res.tags.len(),
-                            }),
-                        },
-                    )
-                    .await;
-                    Ok(api_json(
-                        StatusCode::OK,
-                        &PaperlessTestResponse {
-                            ok: true,
-                            document_count: res.document_count,
-                            tags: res.tags,
-                        },
-                    ))
-                }
-                Err(err) => {
-                    insert_audit_event(
-                        state.pools.main_pool(),
-                        &AuditEvent {
-                            owner_user_id: Some(session.user_id),
-                            owner_role: session.db_role.as_str(),
-                            source_id: Some(src.id),
-                            action: SourceAuditAction::SourceTested,
-                            actor: SourceAuditActor::Ui,
-                            auth_key_id: None,
-                            session_jti: Some(session_id_str.as_str()),
-                            enc_key_id: Some(sync.cipher().key_id()),
-                            details: serde_json::json!({ "ok": false, "kind": "paperless" }),
-                        },
-                    )
-                    .await;
-                    Err(email_api_error_response(err).into())
-                }
-            }
-        }
-    }
+    let auth = web_session_auth_user(&session);
+    let outcome = sync
+        .test_source(&auth, source_id, ui_audit(&auth))
+        .await
+        .map_err(email_api_error_response)?;
+    Ok(match outcome {
+        ConnectionTest::Imap(folders) => api_json(StatusCode::OK, &ImapTestResponse { folders }),
+        ConnectionTest::Paperless(res) => api_json(
+            StatusCode::OK,
+            &PaperlessTestResponse {
+                ok: true,
+                document_count: res.document_count,
+                tags: res.tags,
+            },
+        ),
+    })
 }
 
 async fn post_api_sync_source(
@@ -727,16 +482,9 @@ async fn post_api_sync_source(
         .await?
         .ok_or_else(source_not_found)?;
 
-    let session_id_str = session.session_id.to_string();
+    let auth = web_session_auth_user(&session);
     let outcome = sync
-        .sync_source_record_with_audit(
-            &src,
-            SyncAuditContext {
-                actor: SourceAuditActor::Ui,
-                auth_key_id: None,
-                session_jti: Some(session_id_str.as_str()),
-            },
-        )
+        .sync_source_record_with_audit(&src, ui_sync_audit(&auth))
         .await
         .map_err(|err| {
             api_error(
@@ -750,7 +498,7 @@ async fn post_api_sync_source(
         .ok()
         .flatten()
         .unwrap_or(src);
-    let username = decrypt_source_username(sync, &refreshed);
+    let username = source_username(sync, &refreshed);
     let view = source_view(&refreshed, username);
     Ok(api_json(
         StatusCode::OK,
@@ -814,12 +562,7 @@ async fn post_api_import_source_email(
     let req = parse_email_import_payload(source_id, &payload)?;
 
     let auth = web_session_auth_user(&session);
-    let session_id_str = session.session_id.to_string();
-    let audit_ctx = SyncAuditContext {
-        actor: SourceAuditActor::Ui,
-        auth_key_id: None,
-        session_jti: Some(session_id_str.as_str()),
-    };
+    let audit_ctx = ui_sync_audit(&auth);
 
     let outcome = sync
         .import_source_email_with_audit(&auth, req, audit_ctx)
@@ -841,12 +584,7 @@ async fn post_api_import_source_email_thread(
     let req = parse_email_thread_import_payload(source_id, &payload)?;
 
     let auth = web_session_auth_user(&session);
-    let session_id_str = session.session_id.to_string();
-    let audit_ctx = SyncAuditContext {
-        actor: SourceAuditActor::Ui,
-        auth_key_id: None,
-        session_jti: Some(session_id_str.as_str()),
-    };
+    let audit_ctx = ui_sync_audit(&auth);
 
     let outcome = sync
         .import_source_email_thread_with_audit(&auth, req, audit_ctx)
@@ -906,12 +644,7 @@ async fn post_api_import_paperless(
     let req = parse_paperless_import_payload(source_id, &payload)?;
 
     let auth = web_session_auth_user(&session);
-    let session_id_str = session.session_id.to_string();
-    let audit_ctx = SyncAuditContext {
-        actor: SourceAuditActor::Ui,
-        auth_key_id: None,
-        session_jti: Some(session_id_str.as_str()),
-    };
+    let audit_ctx = ui_sync_audit(&auth);
 
     let outcome = sync
         .import_paperless_document(&auth, req, audit_ctx)
@@ -950,13 +683,7 @@ async fn handle_paperless_triage_mutation(
     let payload = parse_json(payload)?;
 
     let auth = web_session_auth_user(&session);
-    let session_id_str = session.session_id.to_string();
-    let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::Ui,
-        auth_key_id: None,
-        session_jti: Some(session_id_str.as_str()),
-        enc_key_id: None,
-    };
+    let audit_meta = ui_audit(&auth);
 
     let outcome = if dismiss {
         sync.dismiss_paperless_document(&auth, source_id, payload.doc_id, audit_meta)
@@ -997,51 +724,16 @@ async fn handle_email_triage_mutation(
     let source_id = parse_uuid(&raw_id, "source")?;
     let payload = parse_json(payload)?;
 
-    // Verify source ownership BEFORE key validation so cross-user probes always return uniform 404.
-    if get_user_source(state.pools.main_pool(), session.user_id, source_id)
-        .await?
-        .is_none()
-    {
-        return Err(api_error(StatusCode::NOT_FOUND, "Email source not found.").into());
-    }
-
-    validate_email_external_key(source_id, &payload.external_key)?;
-
-    let session_id_str = session.session_id.to_string();
-    let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::Ui,
-        auth_key_id: None,
-        session_jti: Some(session_id_str.as_str()),
-        enc_key_id: None,
-    };
-
-    if dismiss {
-        dismiss_email_with_audit(
-            state.pools.main_pool(),
-            session.user_id,
-            session.db_role.as_str(),
-            source_id,
-            &payload.external_key,
-            audit_meta,
-        )
-        .await?;
-    } else {
-        undismiss_email_with_audit(
-            state.pools.main_pool(),
-            session.user_id,
-            session.db_role.as_str(),
-            source_id,
-            &payload.external_key,
-            audit_meta,
-        )
-        .await?;
-    }
-
     let auth = web_session_auth_user(&session);
     let import_status = sync
-        .resolve_single_email_status(&auth, &payload.external_key)
+        .set_email_dismissed(
+            &auth,
+            source_id,
+            &payload.external_key,
+            dismiss,
+            ui_audit(&auth),
+        )
         .await?;
-
     Ok(api_json(
         StatusCode::OK,
         &EmailTriageResponse {
@@ -1059,13 +751,8 @@ async fn delete_api_source(
 ) -> ApiResult {
     let source_id = parse_uuid(&raw_id, "source")?;
 
-    let session_id_str = session.session_id.to_string();
-    let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::Ui,
-        auth_key_id: None,
-        session_jti: Some(session_id_str.as_str()),
-        enc_key_id: None,
-    };
+    let auth = web_session_auth_user(&session);
+    let audit_meta = ui_audit(&auth);
 
     let deleted = delete_source_with_audit(
         state.pools.main_pool(),
