@@ -157,6 +157,14 @@ async fn try_search(
     drop(permit);
     times.outcome = Some("timeout");
     let encoded = encoded.ok()?;
+    // The HTTP client and the outer deadline can expire on the same poll.
+    if let Err(error) = &encoded
+        && error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_timeout)
+    {
+        return None;
+    }
     times.outcome = Some("encoder_error");
     let vector = encoded.ok()?.pop()?;
     times.outcome = Some("scoring_error");

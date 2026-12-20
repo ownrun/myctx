@@ -258,21 +258,30 @@ BEGIN
     IF NOT (has_schema_privilege(current_user,'vault','USAGE') AND
         context.has_scope('vault:read') AND context.has_scope('context:read')) THEN RETURN NULL; END IF;
     IF literal ~ '^"[^"]+"$' THEN literal := btrim(literal,'"'); END IF;
+    -- Resolve JSON casts before the RLS barriers so the file and page
+    -- primary keys can be probed with typed parameters.
+    WITH refs AS MATERIALIZED (
+        SELECT hint,n,(hint->>'file_id')::uuid AS fid,
+               (hint->>'extractor')::integer AS ext,(hint->>'page')::integer AS pg
+        FROM jsonb_array_elements(hints) WITH ORDINALITY AS h(hint,n)
+    )
     SELECT jsonb_agg(CASE WHEN hint->>'kind'<>'file' THEN hint ELSE
         jsonb_strip_nulls(jsonb_build_object('kind','file','file_id',f.id,'filename',f.filename,
            'page',CASE WHEN p.extractor=ver THEN p.page_no END,
            'excerpt',substr(p.body,greatest(1,strpos(lower(p.body),literal)-60),200)))
         END ORDER BY n) INTO matches
-    FROM jsonb_array_elements(hints) WITH ORDINALITY AS h(hint,n)
+    FROM refs
     LEFT JOIN LATERAL (
-        SELECT id,filename,checksum FROM vault.files
-        WHERE hint->>'kind'='file' AND id=(hint->>'file_id')::uuid AND document_id=doc
+        -- Probe by unique file ID first. Putting document_id in this
+        -- subquery can repeat the parent's file scan for every hint.
+        SELECT id,document_id,filename,checksum FROM vault.files
+        WHERE hint->>'kind'='file' AND id=refs.fid
           AND archived_at IS NULL AND NOT is_secret LIMIT 1
-    ) f ON true
+    ) f ON f.document_id=doc
     LEFT JOIN LATERAL (
         SELECT extractor,page_no,body FROM vault.file_pages
-        WHERE file_id=f.id AND checksum=f.checksum AND extractor=(hint->>'extractor')::integer
-          AND page_no=(hint->>'page')::integer LIMIT 1
+        WHERE file_id=f.id AND checksum=f.checksum AND extractor=refs.ext
+          AND page_no=refs.pg LIMIT 1
     ) p ON true
     WHERE hint->>'kind'<>'file' OR f.id IS NOT NULL;
     RETURN matches;

@@ -1,5 +1,5 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use myctx::store::documents::{
     DocumentSortOrder, SearchDocumentsQuery, load_search_previews, query_lexical_in_tx,
 };
@@ -35,6 +35,7 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     tx.commit().await?;
 
     keyword_search(env).await?;
+    attachment_window(env).await?;
     passage_search(env).await?;
     if !pgvector_enabled("semantic search workload")? {
         return Ok(());
@@ -260,6 +261,13 @@ async fn passage_search(env: &E2eEnv) -> Result<()> {
          (context.acting_user(),'Garden',repeat('quiet garden path ',800)||'Observatory')",
     )
     .await?;
+    // A reused backend can have unflushed function counts from a prior
+    // transaction. Count only the work performed by this search.
+    let calls = "SELECT coalesce(pg_stat_get_xact_function_calls(
+             'context.preview_window(text,tsquery,regconfig[],context.preview_passages)'::regprocedure),0),
+             coalesce(pg_stat_get_xact_function_calls(
+             'context.search_headline(text,tsquery,regconfig[])'::regprocedure),0)";
+    let before: (i64, i64) = sqlx::query_as(calls).fetch_one(&mut *tx).await?;
     let query = SearchDocumentsQuery {
         query: Some("observatory".into()),
         space: None,
@@ -289,15 +297,12 @@ async fn passage_search(env: &E2eEnv) -> Result<()> {
             .as_deref()
             .is_some_and(|s| s.contains("**Observatory**"))
     );
-    let counts: (i64, i64) = sqlx::query_as(
-        "SELECT pg_stat_get_xact_function_calls(
-             'context.preview_window(text,tsquery,regconfig[],context.preview_passages)'::regprocedure),
-             pg_stat_get_xact_function_calls(
-             'context.search_headline(text,tsquery,regconfig[])'::regprocedure)",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    assert_eq!(counts, (2, 1), "two visible previews, only one headline");
+    let after: (i64, i64) = sqlx::query_as(calls).fetch_one(&mut *tx).await?;
+    assert_eq!(
+        (after.0 - before.0, after.1 - before.1),
+        (2, 1),
+        "two visible previews, only one headline"
+    );
     tx.rollback().await?;
     Ok(())
 }
@@ -386,6 +391,86 @@ async fn keyword_search(env: &E2eEnv) -> Result<()> {
         );
     }
     assert_eq!(after.4 - ranked.4, 2, "check the two current preview rows");
+    Ok(())
+}
+
+// Both parents have many matching pages. Only one parent's ordinary
+// files should reach the invoker's evidence and page policies.
+async fn attachment_window(env: &E2eEnv) -> Result<()> {
+    const FILES: i32 = 48;
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    tx.execute("RESET ROLE").await?;
+    sqlx::query(
+        "WITH added AS (
+            INSERT INTO vault.files(document_id,filename,mime_type,data)
+            SELECT id,'scan-'||n||'.pdf','application/pdf','sample'
+            FROM context.documents CROSS JOIN generate_series(1,$1) n
+            WHERE title IN ('Review 1','Review 2') RETURNING id,checksum
+         )
+         INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+         SELECT id,checksum,$2,p,'zircon page '||p FROM added CROSS JOIN generate_series(1,2) p",
+    )
+    .bind(FILES)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .execute(&mut *tx)
+    .await?;
+    tx.execute("SET LOCAL track_functions='all'; SET LOCAL plan_cache_mode=force_generic_plan")
+        .await?;
+    let counts = "SELECT
+        coalesce(pg_stat_get_xact_function_calls('context._search_access()'::regprocedure),0),
+        coalesce(pg_stat_get_xact_function_calls('context.keyword_evidence(uuid,jsonb,text,integer)'::regprocedure),0),
+        coalesce(pg_stat_get_xact_function_calls('context.vault_parent_document_meta(uuid,boolean)'::regprocedure),0)";
+    let before: (i64, i64, i64) = sqlx::query_as(counts).fetch_one(&mut *tx).await?;
+    let grants = checks(&mut tx).await?.4;
+    tx.execute("SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes='context:read,vault:read'")
+        .await?;
+    let query = SearchDocumentsQuery {
+        query: Some("zircon".into()),
+        space: None,
+        tags: None,
+        include_archived: false,
+        sql_limit: 1,
+        expiring: None,
+        origin: None,
+        source_prefix: None,
+        sort: DocumentSortOrder::Title,
+    };
+    let hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Review 1");
+    let matches = hits[0]
+        .matches
+        .as_ref()
+        .and_then(Value::as_array)
+        .context("missing file hits")?;
+    assert_eq!(matches.len(), FILES as usize);
+    assert!(
+        matches
+            .iter()
+            .all(|m| m["page"] == 1 && m["excerpt"] == "zircon page 1")
+    );
+
+    tx.execute("RESET ROLE").await?;
+    let after: (i64, i64, i64) = sqlx::query_as(counts).fetch_one(&mut *tx).await?;
+    assert_eq!(after.0 - before.0, 1, "one grant batch");
+    assert_eq!(
+        after.1 - before.1,
+        1,
+        "only the winning document needs evidence"
+    );
+    assert_eq!(
+        after.2 - before.2,
+        i64::from(FILES),
+        "one visible page per winning file"
+    );
+    // One document and at most three access checks per file (file, page
+    // and page parent). Losing matches must not add point checks.
+    let lookups = checks(&mut tx).await?.4 - grants;
+    assert!(
+        lookups <= 1 + 3 * i64::from(FILES),
+        "{lookups} scalar grant lookups"
+    );
+    tx.rollback().await?;
     Ok(())
 }
 

@@ -56,6 +56,8 @@ BEGIN
     SELECT evidence INTO STRICT hint FROM context.keyword_window('needle',NULL,NULL,false,1,NULL,true,false,
         NULL,NULL,true,1,true,'relevance');
     IF hint->0 ? 'excerpt' OR hint->0 ? 'filename' THEN RAISE EXCEPTION 'early file content'; END IF;
+    IF context.keyword_evidence(hidden,hint,'needle',1) IS NOT NULL
+        THEN RAISE EXCEPTION 'evidence from another readable parent'; END IF;
     SET LOCAL myctx.scopes='context:read';
     SELECT id INTO STRICT aid FROM context.observe_agent(
         '{"client_id":"window","issuer":"https://example.test","subject":"reader"}',
@@ -106,6 +108,43 @@ BEGIN
        OR EXISTS (SELECT FROM pg_temp.keyword('needle'))
        OR context.keyword_evidence(selected,hint,'needle',1) IS NOT NULL
        THEN RAISE EXCEPTION 'stale grant or evidence after revocation'; END IF;
+END;
+$$;
+-- Each near miss violates exactly one filter. Even a matching attachment
+-- cannot bring back an excluded parent or an archived file source.
+CREATE FUNCTION pg_temp.filtered(q text, archived boolean, tags text[] DEFAULT ARRAY['red','blue'])
+RETURNS SETOF uuid LANGUAGE sql STABLE AS $$
+    SELECT doc_id FROM context.keyword_window(q,'filter_circle',tags,archived,10,3,false,false,
+        NULL,NULL,false,1,true,'title')
+$$;
+
+DO $$
+DECLARE
+    active_id uuid;
+    archived_id uuid;
+BEGIN
+    SET LOCAL ROLE myctx_vault;
+    SET LOCAL myctx.scopes='console:full';
+    PERFORM set_config('myctx.user_id',context.resolve_user_id('window_owner')::text,true);
+    INSERT INTO context.circles(name) VALUES ('filter_circle');
+    INSERT INTO context.documents(space,title,body,tags,ends_on)
+    SELECT 'window_owner',label,'prism',
+           CASE WHEN label='Tag' THEN ARRAY['red'] ELSE ARRAY['red','blue'] END,
+           now()+make_interval(days=>days)
+    FROM (VALUES ('Active',1),('Archived',1),('Space',1),('Tag',1),
+                 ('Later',7),('Overdue',-1),('Undated',NULL)) f(label,days);
+    INSERT INTO context.document_circles(document_id,circle,access)
+        SELECT id,'filter_circle','read' FROM context.documents WHERE body='prism' AND title<>'Space';
+    INSERT INTO vault.files(document_id,filename,mime_type,data)
+        SELECT id,'sapphire.txt','text/plain','sample' FROM context.documents WHERE body='prism';
+    SELECT id INTO STRICT active_id FROM context.documents WHERE title='Active';
+    UPDATE context.documents SET archived_at=now() WHERE title='Archived' RETURNING id INTO STRICT archived_id;
+    IF ARRAY(SELECT * FROM pg_temp.filtered('prism',false)) IS DISTINCT FROM ARRAY[active_id]
+       OR ARRAY(SELECT * FROM pg_temp.filtered('prism',true)) IS DISTINCT FROM ARRAY[active_id,archived_id]
+       OR ARRAY(SELECT * FROM pg_temp.filtered('sapphire',true)) IS DISTINCT FROM ARRAY[active_id]
+       OR EXISTS (SELECT FROM pg_temp.filtered('prism',true,ARRAY['absent']))
+       OR EXISTS (SELECT FROM pg_temp.filtered('sapphire',true,ARRAY['absent']))
+       THEN RAISE EXCEPTION 'space, tags, expiry or archive filter widened the search'; END IF;
 END;
 $$;
 ROLLBACK;
