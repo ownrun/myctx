@@ -86,19 +86,14 @@ A rejected write adds no revision. **History** in the console shows each revisio
 
 ## 5. Search and blob storage
 
-The [console and MCP](using.md#find-a-source) share one search coordinator.
-[Decision 0006](decisions/0006-search-execution.md) explains
-[what can match](decisions/0006-search-execution.md#21-what-can-match)
-and [whose permissions apply](decisions/0006-search-execution.md#22-who-can-search-each-source).
+The [console and MCP](using.md#find-a-source) share a coordinator for
+document search. The [search entry points](decisions/0006-search-execution.md#11-which-search-to-use)
+include separate paths for the Files library and live connectors.
 
 The [keyword query](../server/myctx-store/src/search_documents.sql) groups
-files and fields by document before pagination. Document search uses
-stemming, accent normalization and typo tolerance. Tags and
-[aliases](operations/search.md#add-multilingual-search-terms) contribute
-to ranking. Plain queries also check for all query words in the title in
-any order, allowing prefix matches for longer words.
-
-A quoted phrase can match literal file text.
+files and fields by document before pagination. [Decision 0006](decisions/0006-search-execution.md)
+explains [what can match](decisions/0006-search-execution.md#21-what-can-match)
+and [whose permissions apply](decisions/0006-search-execution.md#22-who-can-search-each-source).
 The [MCP handler](../server/myctx-mcp/src/tools/documents.rs) applies
 `expiring_within_days` as a document filter.
 
@@ -107,10 +102,8 @@ The [MCP handler](../server/myctx-mcp/src/tools/documents.rs) applies
 ### 5.1 Semantic search
 
 The [coordinator](../server/myctx-store/src/documents.rs) uses keyword search
-alone when semantic search is off or the query is ineligible. Both semantic
-modes require a plain query sorted by relevance. Quotes, exclusions, `OR`
-and filters on expiry, origin or source prefix keep the search on the
-keyword path. Space and tag filters can apply to both paths.
+alone when semantic search is off or the [query and filters](decisions/0006-search-execution.md#211-query-syntax-and-filters)
+are ineligible. Both semantic modes require a plain query sorted by relevance.
 
 ```mermaid
 flowchart TD

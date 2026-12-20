@@ -17,11 +17,56 @@ match a single word inside it.
 [Decision 0004](0004-search-architecture.md) keeps retrieval in PostgreSQL.
 This decision defines what may contribute to a result, including its rank.
 
+### 1.1 Which search to use
+
+The entry point determines where the query goes, what a result represents
+and which permissions apply. Only document search uses embeddings.
+
+| Intent | Entry point | What comes back |
+| --- | --- | --- |
+| Find saved information across sources | Main search or [`search_documents`](../../server/myctx-mcp/src/tools/documents.rs) | Documents with matching files, pages and field names |
+| Browse saved documents without text | Document lists or the same tool with filters only | Readable documents, including an expiry view when requested |
+| Find an attachment | Files library or [`search_files`](../../server/myctx-mcp/src/tools/files.rs) | Individual files, newest first |
+| Check a connected system | Live feed or [`search_sources`](../../server/myctx-mcp/src/tools/sources.rs) | Source records or email threads with import status |
+| Review who has access | [Agents](../sharing.md#agent-access) and [Secrets](../sharing.md#vault-access-and-attachments) | Agents, documents in scope or approval records |
+
+### 1.2 How specialized searches differ
+
+**File search** requires `vault:read`. The [file browser](../../server/myctx-store/src/lib.rs)
+uses case-insensitive literal substrings in filenames, ordinary file
+descriptions and indexed ordinary pages. Parent titles also match with
+`context:read`. Space and file kind narrow the list. For example,
+`repo review` can match `repo-review.pdf` in document search. In Files,
+the space must also match literally, so use `repo-review` to find that
+filename. The console can list protected files by name. Agents discover
+them through document search. The file browser never matches protected
+page text, even with standing approval.
+
+**Live search** can send the query to the user's [connected systems](../operations.md#enable-imap-or-paperless-ngx).
+MCP requires `sources:read`. Agents restricted to selected documents or
+circles cannot use connectors. [IMAP](../../server/myctx-sources/src/imap.rs)
+uses mailbox text search with optional folder, sender and date filters.
+[Paperless](../../server/myctx-sources/src/paperless.rs) evaluates its own
+query. A live search does not import records. Searching an imported copy
+uses local document permissions and never queries the original connector.
+
+**Console shortcuts and filters** depend on the current view.
+
+- The command palette matches navigation commands locally and previews
+  document search. [Search all](../../server/myctx-console/ui/src/lib/documentSearch.ts)
+  can reuse that preview for the same request. Live email search requires
+  a separate action. Link and upload pickers use document search.
+- [Related documents](../../server/myctx-store/src/documents/relations.rs)
+  uses references, predecessors and shared tags to suggest readable documents.
+- The [agent access editor](../../server/myctx-store/src/agents.rs) filters
+  documents by title or space. Approval filters match metadata such as
+  agent, filename and field name, never secret values.
+
 ## 2. Decision
 
-**One query searches across permitted sources and returns one result per
-document with its matching files and fields.** The console and MCP share
-a [search coordinator](../../server/myctx-store/src/documents.rs).
+**Search saved content in one query. Return each document once with
+its matching files and fields.** The console and MCP share a
+[document search coordinator](../../server/myctx-store/src/documents.rs).
 Both clients apply the same matching and ranking rules for equivalent
 queries, filters and permissions. An agent can see fewer results than its user.
 
@@ -40,9 +85,10 @@ flowchart TD
 
 ### 2.1 What can match
 
-Encode a document title with its body because both share the same read
-permission. Encode filenames separately from file text because the two
-can have different permissions and become available at different times.
+**Keep separate vectors wherever permissions differ.** A document title
+currently gives context to each body passage. Both share the same read
+permission. Filenames and file text have independent vectors because
+they can have different permissions and become available at different times.
 A filename match alone supplies no page number and implies no right to
 open the file.
 
@@ -56,11 +102,36 @@ open the file.
 | Top-level secret field name | Normalized substring | Key alone |
 | Secret field value | Never | Never |
 
-For example, `repo review` can match the title "Review a repository" or
-the filename `repo-review.pdf`. A keyword page hit requires the words
-together in that order. A semantic hit can come from a paraphrase.
-Unquoted `OR` and exclusions such as `-draft` use the document parser
-and skip files and fields.
+#### 2.1.1 Query syntax and filters
+
+| Query | Matching behavior |
+| --- | --- |
+| `repo review` | Full-text search can match some or all words. A separate title check matches all words in any order with prefix matching for longer words, as in "Review a repository". Page text requires the words together in order. |
+| `"repo review"` | The document parser requires the phrase using its text rules. A single quoted phrase also searches names and literal file text. |
+| `review OR audit` or `review -draft` | Search document text and metadata only. Unquoted `OR` allows alternatives. A minus sign excludes a word or quoted phrase. |
+| `reveiw` | A word missing from readable documents can expand to similar words in those documents. Typo tolerance does not extend to literal file matches. |
+| `code inspection` | A semantic match can find a paraphrase without shared words when the query and source are eligible. |
+| No text | Browse by filters without encoding a query or searching attachment text. |
+
+[Language settings](../operations/search.md#choose-search-languages)
+control stemming. Accent normalization and [multilingual aliases](../operations/search.md#add-multilingual-search-terms)
+also help keyword retrieval. For example, an alias can match a translated
+term even when embeddings are disabled.
+
+Space and tag filters can narrow both keyword and semantic search.
+All requested tags must be present. An expiry window, an origin or source
+prefix filter, or a sort other than relevance keeps a text query on the
+keyword path. Quotes, exclusions and `OR` also disable semantic search.
+
+#### 2.1.2 Long-term goal for relevance
+
+Where permissions are the same, add separate vectors when they measurably
+improve retrieval. For long documents, evaluate a title-only vector
+alongside the existing title and passage vectors. This would let search
+weight title similarity independently.
+Compare [search quality](../research/search-quality.md) on title paraphrases
+and facts deep in the body against the current approach. Weigh any gain
+against extra indexing, storage and scoring costs before adopting it.
 
 ### 2.2 Who can search each source
 
@@ -101,11 +172,11 @@ unchanged. Unidentified clients can only receive single-use approvals.
 ### 2.3 When to use embeddings
 
 An embedding represents the meaning of a piece of text as a vector.
-Keyword search works independently. For [eligible queries](../architecture.md#semantic-search),
-`fallback` tries semantic search after a keyword miss and `hybrid` runs
-both paths concurrently. If the encoder is busy, fails, times out or
-exhausts its [budget](../operations/quotas.md#set-limits), return keyword
-results.
+Keyword search works independently. For [eligible queries](#211-query-syntax-and-filters),
+`off` uses keywords alone, `fallback` tries semantic search after a keyword
+miss and `hybrid` runs both paths concurrently. If the encoder is busy,
+fails, times out or exhausts its [budget](../operations/quotas.md#set-limits),
+return keyword results.
 
 **What may the service encode?** The [worker](../../server/myctx-store/src/embeddings/index.rs)
 indexes eligible content on behalf of an enrolled user with write access.
@@ -179,6 +250,13 @@ the lookup, so a query can require multiple authorization passes.
 Protected keyword search checks content approval per file and bypasses
 the ordinary file probe. A smaller result limit alone cannot bound the
 work needed to rank matches.
+
+**Long-term goal for authorization.** Where practical, resolve readable
+documents once per caller and database snapshot. Derive separate sets of
+permitted names and passages from those documents and reuse them during
+retrieval and ranking. Never carry those sets into a new snapshot. After
+the encoder returns, resolve access again so a revocation during encoding
+takes effect before scoring.
 
 PostgreSQL row-level security (RLS) enforces access. Transaction settings
 `myctx.keyword_search` and `myctx.embedding_search` select plans and filters
