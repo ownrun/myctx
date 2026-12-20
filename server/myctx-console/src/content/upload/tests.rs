@@ -667,7 +667,11 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
     drop(lock_file);
 
     // 2. Reject bad metadata after staging and delete the uncommitted encrypted blob.
-    for (name, value) in [("unexpected", "boom"), ("reason", "bad\nreason")] {
+    for (name, value) in [
+        ("unexpected", "boom"),
+        ("reason", "bad\nreason"),
+        ("description", "bad\ndescription"),
+    ] {
         let bad_trailing = build_multipart_body(
             boundary,
             &[

@@ -586,11 +586,7 @@ impl ShortDescription {
         Ok(())
     }
 
-    /// Bound free-form upload metadata without imposing single-line validation.
-    /// Use `try_new` for fields that must reject long or multiline input.
-    pub fn truncate(raw: &str) -> String {
-        raw.trim().chars().take(Self::MAX_CHARS).collect()
-    }
+    truncated_text!(ShortDescriptionError);
 
     pub fn as_str(&self) -> &str {
         self.as_ref()
@@ -669,20 +665,7 @@ impl DocumentTitle {
 
     optional_text!(DocumentTitleError);
 
-    /// Clean a title supplied by an external source. Callers choose a fallback
-    /// for empty titles. Explicit user overrides always use strict validation.
-    pub fn from_import(raw: &str) -> Result<Option<Self>, DocumentTitleError> {
-        let cleaned: String = raw
-            .chars()
-            .filter(|c| !c.is_control())
-            .skip_while(|c| c.is_whitespace())
-            .take(Self::MAX_CHARS)
-            .collect();
-        if cleaned.is_empty() {
-            return Ok(None);
-        }
-        Self::try_new(cleaned).map(Some)
-    }
+    truncated_text!(DocumentTitleError);
 
     pub fn as_str(&self) -> &str {
         self.as_ref()

@@ -11,7 +11,7 @@ use myctx_core::types::{
     ApprovedDownload, CapabilityStore, DownloadCap, DownloadState, MintUploadRequest, UploadCap,
     UploadState,
 };
-use myctx_core::validated::{AuditReason, EffectiveScopes, UserId};
+use myctx_core::validated::{AuditReason, EffectiveScopes, ShortDescription, UserId};
 use rand::Rng;
 use uuid::Uuid;
 
@@ -243,6 +243,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
     }
 
     fn mint_upload(&self, req: MintUploadRequest) -> Result<(String, DateTime<Utc>), AppError> {
+        let description = ShortDescription::try_new(req.description)?;
         let reason = AuditReason::try_optional(Some(&req.reason))?;
         let now = Utc::now();
         let expires_at = now
@@ -283,7 +284,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
                 actor: req.actor,
                 scopes: req.scopes,
                 issued_at: now,
-                description: req.description,
+                description,
                 target: req.target,
                 reason,
                 state: UploadState::Idle { failed_attempts: 0 },
@@ -493,6 +494,29 @@ mod tests {
             expired_store.activate_download(&exp_tok, "n".to_string()),
             Err(AppError::NotFound(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn upload_links_require_a_valid_description_at_minting() -> anyhow::Result<()> {
+        let store =
+            InMemoryCapabilityStore::new(Duration::from_secs(60), Duration::from_secs(60), 10);
+        for description in [
+            "bad\ntext".to_owned(),
+            "x".repeat(ShortDescription::MAX_CHARS + 1),
+        ] {
+            let mut req = sample_upload_req("alice")?;
+            req.description = description;
+            assert!(matches!(
+                store.mint_upload(req),
+                Err(AppError::Validation(_))
+            ));
+        }
+        let mut req = sample_upload_req("alice")?;
+        req.description = "  Scan  ".into();
+        let (token, _) = store.mint_upload(req)?;
+        let cap = store.get_upload(&token).context("missing upload")?;
+        assert_eq!(cap.description.as_str(), "Scan");
         Ok(())
     }
 

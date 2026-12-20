@@ -586,7 +586,7 @@ async fn store_direct_upload_inner(
     let filename = extract_and_validate_filename(&req.filename)?;
     let mime_type = resolve_upload_mime(req.mime_type.as_deref(), &req.bytes, req.is_text)?;
     let filename = enforce_mime_extension(&filename, &mime_type);
-    let description = ShortDescription::truncate(&req.description);
+    let description = ShortDescription::try_truncated(&req.description)?.into_inner();
     let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
     // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
@@ -1129,7 +1129,7 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut description,
                         next_field,
                         "description",
-                        |text| Ok(ShortDescription::truncate(text)),
+                        |text| Ok(ShortDescription::try_truncated(text)?.into_inner()),
                         max_bytes,
                     )
                     .await?;

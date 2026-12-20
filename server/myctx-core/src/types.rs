@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::config::DbRole;
 use crate::error::AppError;
-use crate::validated::{AuditReason, EffectiveScopes, UserId, Username};
+use crate::validated::{AuditReason, EffectiveScopes, ShortDescription, UserId, Username};
 
 /// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
 #[derive(Debug, Clone)]
@@ -278,7 +278,7 @@ pub struct UploadCap {
     pub actor: String,
     pub scopes: EffectiveScopes,
     pub issued_at: DateTime<Utc>,
-    pub description: String,
+    pub description: ShortDescription,
     pub target: UploadTarget,
     pub reason: Option<AuditReason>,
     pub state: UploadState,

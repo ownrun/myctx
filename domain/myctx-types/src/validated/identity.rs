@@ -344,51 +344,7 @@ impl DisplayName {
         Ok(())
     }
 
-    fn clean_candidate(raw: &str) -> Option<String> {
-        let mut out = String::with_capacity(raw.len().min(Self::MAX_CHARS));
-        let mut prev_space = true;
-        for ch in raw.chars() {
-            if ch.is_control() {
-                if matches!(ch, '\n' | '\r' | '\t') && !prev_space {
-                    out.push(' ');
-                    prev_space = true;
-                }
-                continue;
-            }
-            if ch.is_whitespace() {
-                if !prev_space {
-                    out.push(' ');
-                    prev_space = true;
-                }
-            } else {
-                out.push(ch);
-                prev_space = false;
-            }
-        }
-        let trimmed = out.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let bounded: String = trimmed.chars().take(Self::MAX_CHARS).collect();
-        let final_str = bounded.trim().to_string();
-        if final_str.is_empty() {
-            None
-        } else {
-            Some(final_str)
-        }
-    }
-
-    /// Sanitize OIDC `name` (falling back to `preferred_username`) into a valid `DisplayName`
-    /// (`<= 120` chars, trimmed, control characters stripped).
-    pub fn from_claims(
-        name: Option<&str>,
-        preferred_username: Option<&str>,
-    ) -> Result<Self, DisplayNameError> {
-        let cleaned = name
-            .and_then(Self::clean_candidate)
-            .or_else(|| preferred_username.and_then(Self::clean_candidate));
-        Self::try_new(cleaned.unwrap_or_default())
-    }
+    truncated_text!(DisplayNameError);
 
     pub fn as_str(&self) -> &str {
         self.as_ref()

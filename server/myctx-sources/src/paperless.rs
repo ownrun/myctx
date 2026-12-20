@@ -848,9 +848,14 @@ pub fn prepare_paperless_document_for_import(
 
     let title = match title_override {
         Some(title) => title.into_inner(),
-        None => DocumentTitle::from_import(&doc.title)?
-            .map(DocumentTitle::into_inner)
-            .unwrap_or_else(|| format!("Paperless document #{}", doc.doc_id)),
+        None => {
+            let cleaned: String = doc.title.chars().filter(|ch| !ch.is_control()).collect();
+            if cleaned.trim().is_empty() {
+                format!("Paperless document #{}", doc.doc_id)
+            } else {
+                DocumentTitle::try_truncated(cleaned)?.into_inner()
+            }
+        }
     };
     let tags = Tag::merge_list(
         cfg.default_tags
@@ -1236,6 +1241,13 @@ mod tests {
         assert_eq!(prepared.ocr, detail.content);
         assert!(!prepared.body.contains("OCR text"));
         assert!(!prepared.body.contains("2025_form_1040.pdf"));
+
+        let mut imported = detail.clone();
+        let full = "界".repeat(DocumentTitle::MAX_CHARS);
+        imported.title = format!("  \n{full}\textra");
+        let prepared =
+            prepare_paperless_document_for_import(Uuid::nil(), "test", &cfg, &imported, None, &[])?;
+        assert_eq!(prepared.title, full);
 
         let blank = PaperlessDocumentDetail {
             title: " \n\t ".into(),

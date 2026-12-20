@@ -1,14 +1,27 @@
 use super::*;
 
 #[test]
-fn short_description_truncates_upload_text_at_character_boundaries() {
+fn short_description_only_relaxes_length_on_request() -> Result<(), ShortDescriptionError> {
     let full = "界".repeat(ShortDescription::MAX_CHARS);
-    assert_eq!(ShortDescription::truncate("  "), "");
-    assert_eq!(ShortDescription::truncate("  one\ntwo  "), "one\ntwo");
-    assert_eq!(ShortDescription::truncate(&full), full);
+    assert_eq!(ShortDescription::try_truncated("  ")?.as_str(), "");
+    assert_eq!(ShortDescription::try_truncated(&full)?.as_str(), full);
     let long = format!("  {full}é  ");
-    assert_eq!(ShortDescription::truncate(&long), full);
-    assert!(ShortDescription::try_new(long).is_err());
+    assert_eq!(ShortDescription::try_truncated(&long)?.as_str(), full);
+    assert!(matches!(
+        ShortDescription::try_new(long),
+        Err(ShortDescriptionError::TooLong { .. })
+    ));
+    for invalid in [
+        "one\ntwo".into(),
+        format!("{full}\0x"),
+        format!("{}\tx", "a".repeat(ShortDescription::MAX_CHARS - 1)),
+    ] {
+        assert_eq!(
+            ShortDescription::try_truncated(invalid),
+            Err(ShortDescriptionError::ControlCharacters)
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -242,17 +255,22 @@ fn link_relation_imap_folder_source_filename_description_sha256_cover_all_varian
 }
 
 #[test]
-fn imported_titles_clean_before_limiting_and_leave_overrides_strict()
--> Result<(), DocumentTitleError> {
+fn document_title_truncation_keeps_nonempty_and_control_rules() -> Result<(), DocumentTitleError> {
     let full = "界".repeat(DocumentTitle::MAX_CHARS);
-    let raw = format!("{}a\n{full}", " ".repeat(DocumentTitle::MAX_CHARS));
-    let expected = format!("a{}", "界".repeat(DocumentTitle::MAX_CHARS - 1));
+    let raw = format!("  {full}a  ");
+    assert_eq!(DocumentTitle::try_truncated(&raw)?.as_str(), full);
+    assert!(matches!(
+        DocumentTitle::try_new(raw),
+        Err(DocumentTitleError::TooLong { .. })
+    ));
     assert_eq!(
-        DocumentTitle::from_import(&raw)?.map(DocumentTitle::into_inner),
-        Some(expected)
+        DocumentTitle::try_truncated(" \t\n "),
+        Err(DocumentTitleError::Empty)
     );
-    assert_eq!(DocumentTitle::from_import(" \t\n ")?, None);
-    assert!(DocumentTitle::try_new(raw).is_err());
+    assert_eq!(
+        DocumentTitle::try_truncated(format!("{full}\nb")),
+        Err(DocumentTitleError::ControlCharacters)
+    );
     Ok(())
 }
 

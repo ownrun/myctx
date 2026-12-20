@@ -4,7 +4,7 @@
 
 Email and Paperless imports now report invalid tags and reject merged tag sets that exceed the document limit. Scheduled email sync uses the same limit and retries the affected message after the rules are corrected. Paperless requires a name for every tag on a document before importing it.
 
-Rust callers should handle the `Result` from `DocumentTitle::from_import`, `DisplayName::from_claims`, `InviteTtlSeconds::from_hours` and the email and Paperless document preparation functions. Use `Tag::merge_list` in place of `normalize_tag_list` when combining tags from several sources.
+Rust callers should handle the `Result` from `InviteTtlSeconds::from_hours` and the email and Paperless document preparation functions. Use `Tag::merge_list` in place of `normalize_tag_list` when combining tags from several sources.
 
 File uploads now reject overlong or multiline audit reasons. Blank reasons still use the upload method's default. Rust callers can use the optional validated reason on `UploadCap` or call `reason_or` to supply a default.
 
@@ -12,9 +12,9 @@ Rust callers of `myctx-console` should use `ConsoleState` in place of `SourcesSt
 
 Use `FilesState::with_registry` to build file services and pass `files.transfers.clone()` to `ConsoleState`. The shared `FileTransfers` replaces the separate multipart service and transfer semaphore. Raw uploads return HTTP 503 when no transfer slot becomes available within the shared wait limit.
 
-Rust validation helpers and limits now live on their types. For editor limits, use `DocumentTitle::MAX_CHARS`, `Tag::MAX_CHARS`, `Tag::MAX_PER_DOCUMENT` and `ShortDescription::MAX_CHARS`. Other limits are private. Use `Tag::normalize_document_tags` for document writes, `SourceName::try_new` for connector names, and `Username::derive_candidate` and `DisplayName::from_claims` for profile defaults.
+Rust validation helpers and limits now live on their types. For editor limits, use `DocumentTitle::MAX_CHARS`, `Tag::MAX_CHARS`, `Tag::MAX_PER_DOCUMENT` and `ShortDescription::MAX_CHARS`. Other limits are private. Use `Tag::normalize_document_tags` for document writes, `SourceName::try_new` for connector names, and `Username::derive_candidate` for username defaults.
 
-Uploads use `ShortDescription::truncate` to trim and shorten free-form text. Strict fields continue to use `ShortDescription::try_new`.
+Use `try_new` for strict validation on `ShortDescription`, `DocumentTitle` and `DisplayName`. Call `try_truncated` to allow shortening at a character boundary. Both constructors reject embedded control characters. Upload descriptions now follow this rule even when an invalid character would have been dropped. Upload links require a strict description at creation and store a `ShortDescription` in `UploadCap`.
 
 ## v0.1.0
 

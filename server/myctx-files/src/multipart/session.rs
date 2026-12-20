@@ -247,7 +247,7 @@ impl FileTransfers {
         };
 
         let filename = extract_and_validate_filename(&input.filename)?;
-        let description = ShortDescription::truncate(&input.description);
+        let description = ShortDescription::try_truncated(&input.description)?;
         let declared_mime_type = match input.declared_mime_type.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
                 let norm = normalize_and_validate_mime_type(raw).ok_or_else(|| {
@@ -427,7 +427,7 @@ impl FileTransfers {
         .bind(gen_commitment.as_hex())
         .bind(&wrapped_dek[..])
         .bind(&filename)
-        .bind(&description)
+        .bind(description.as_str())
         .bind(declared_mime_type.as_deref())
         .bind(reason.as_str())
         .bind(total_size_i64)

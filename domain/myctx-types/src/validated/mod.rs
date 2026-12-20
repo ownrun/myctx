@@ -32,6 +32,26 @@ macro_rules! single_line_validator {
     };
 }
 
+// Opt in only for fields whose callers may explicitly shorten single-line text.
+macro_rules! truncated_text {
+    ($error:ident) => {
+        /// Trim and shorten to the character limit, then apply normal validation.
+        /// Invalid characters in the discarded suffix still cause an error.
+        pub fn try_truncated(raw: impl AsRef<str>) -> Result<Self, $error> {
+            let text = raw.as_ref().trim();
+            let Some((end, _)) = text.char_indices().nth(Self::MAX_CHARS) else {
+                return Self::try_new(text);
+            };
+            // Check before cutting: a control character could also become trailing
+            // whitespace and be trimmed away by the constructor.
+            if text.chars().any(char::is_control) {
+                return Err($error::ControlCharacters);
+            }
+            Self::try_new(&text[..end])
+        }
+    };
+}
+
 mod auth;
 mod domain;
 mod identity;

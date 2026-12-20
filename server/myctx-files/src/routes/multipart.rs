@@ -105,8 +105,10 @@ pub async fn post_cap_multipart_init(
         scopes: cap.scopes.clone(),
         capability_token_hash: Some(hash_capability_token(&tok)),
     };
-    let description = req.description.unwrap_or_else(|| cap.description.clone());
     let reason = cap.reason_or("Multipart capability upload");
+    let description = req
+        .description
+        .unwrap_or_else(|| cap.description.into_inner());
 
     match state
         .transfers

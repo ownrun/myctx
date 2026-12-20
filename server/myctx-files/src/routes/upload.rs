@@ -177,8 +177,8 @@ pub async fn post_upload_file(
         Err(err) => return upload_error_response(err),
     };
 
-    let final_description = description_override.unwrap_or_else(|| cap.description.clone());
     let reason = cap.reason_or("Mobile file upload");
+    let final_description = description_override.unwrap_or_else(|| cap.description.into_inner());
 
     let write_ctx = TxContext::read_write(
         cap.user_id,
@@ -326,7 +326,10 @@ pub async fn put_upload_raw(
             return AppError::BadRequest("X-Description header must be valid UTF-8.".to_string())
                 .into_response();
         };
-        Some(desc_str)
+        match ShortDescription::try_truncated(desc_str) {
+            Ok(description) => Some(description),
+            Err(err) => return AppError::from(err).into_response(),
+        }
     } else {
         None
     };
@@ -439,9 +442,8 @@ pub async fn put_upload_raw(
         Err(err) => return budget.stream_error(maximum, err).into_response(),
     };
 
-    let final_description =
-        ShortDescription::truncate(description_override.unwrap_or(&cap.description));
     let reason = cap.reason_or("Programmatic file upload");
+    let final_description = description_override.unwrap_or(cap.description).into_inner();
 
     let write_ctx = TxContext::read_write(
         cap.user_id,
