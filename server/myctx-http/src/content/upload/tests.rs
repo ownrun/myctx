@@ -178,8 +178,8 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
             }
         };
         match parse_and_stage_single_shot_multipart(
-            &st.blobs,
-            st.registry.as_ref(),
+            st.blobs.as_ref(),
+            st.registry.as_deref(),
             st.strict_mime,
             multipart,
             Default::default(),

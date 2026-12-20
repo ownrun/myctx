@@ -39,7 +39,7 @@ pub use security::{
     format_bytes, is_inline_preview_allowed, normalize_and_validate_mime_type,
     resolve_and_enforce_upload_policy, resolve_upload_mime, sanitize_filename, sniff_mime,
 };
-pub use state::{FilesState, UploadLockGuard};
+pub use state::{FilesState, LinkMultipartInput, ReservedUpload};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub use upload::{
     CommitUploadParams, DirectUploadRequest, MAX_INLINE_BYTEA_BYTES, ReplaceMissingBehavior,

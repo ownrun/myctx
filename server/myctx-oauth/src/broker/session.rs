@@ -277,7 +277,7 @@ impl OAuthState {
         } else {
             AuthTransactionPurpose::Login
         };
-        begin_oidc_browser_tx(self, &provider, purpose, return_to, None, None, fresh).await
+        begin_oidc_browser_tx(self, provider, purpose, return_to, None, None, fresh).await
     }
 
     /// Start an OIDC PKCE browser login (or fresh re-auth) for a specific `provider_id`.
@@ -295,7 +295,7 @@ impl OAuthState {
         } else {
             AuthTransactionPurpose::Login
         };
-        begin_oidc_browser_tx(self, &provider, purpose, return_to, None, None, fresh).await
+        begin_oidc_browser_tx(self, provider, purpose, return_to, None, None, fresh).await
     }
 
     /// Start an OIDC PKCE identity-linking transaction bound to `user_id`.
@@ -310,7 +310,7 @@ impl OAuthState {
             .ok_or_else(|| anyhow!("unknown OIDC provider: {provider_id}"))?;
         begin_oidc_browser_tx(
             self,
-            &provider,
+            provider,
             AuthTransactionPurpose::Link,
             return_to,
             None,
@@ -374,7 +374,7 @@ impl OAuthState {
         let provider_id = provider.as_ref().map(|p| p.config.id_str().to_string());
 
         // Enforce continuing group eligibility recheck TTL for `registration = "group"` providers.
-        if let Some(ref prov) = provider
+        if let Some(prov) = provider
             && prov.config.registration == ProviderRegistrationMode::Group
         {
             let recheck_secs = self.config.auth.sessions.eligibility_recheck_ttl_secs as i64;
@@ -447,7 +447,7 @@ impl OAuthState {
 
         if let Some(prov) = provider
             && prov.config.rp_initiated_logout
-            && let Ok(doc) = discover_oidc_provider(self, &prov).await
+            && let Ok(doc) = discover_oidc_provider(self, prov).await
             && let Some(ref end_session) = doc.end_session_endpoint
             && let Ok(mut url) = Url::parse(end_session)
         {

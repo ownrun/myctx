@@ -47,8 +47,8 @@ pub struct OAuthState {
     config: Arc<Config>,
     repo: AuthRepo,
     http_client: reqwest::Client,
-    providers: Vec<Arc<OidcProviderRuntime>>,
-    providers_by_id: HashMap<String, Arc<OidcProviderRuntime>>,
+    providers: Vec<OidcProviderRuntime>,
+    providers_by_id: HashMap<String, usize>,
 }
 
 impl OAuthState {
@@ -72,15 +72,15 @@ impl OAuthState {
         for provider_cfg in raw_providers {
             let id_key = provider_cfg.id.as_str().to_string();
             let client_secret = config.secrets.oidc_client_secret(&id_key).cloned();
-            let runtime = Arc::new(OidcProviderRuntime {
+            let runtime = OidcProviderRuntime {
                 config: provider_cfg.clone(),
                 client_secret,
                 discovery: RwLock::new(DiscoveryCache::default()),
                 discovery_refresh_lock: Mutex::new(()),
                 jwks: RwLock::new(JwksCache::default()),
                 jwks_refresh_lock: Mutex::new(()),
-            });
-            providers_by_id.insert(id_key, Arc::clone(&runtime));
+            };
+            providers_by_id.insert(id_key, providers.len());
             providers.push(runtime);
         }
 
@@ -141,7 +141,7 @@ impl OAuthState {
             return Ok(None);
         };
         Ok(Some(
-            oidc::discover_oidc_provider(self, &provider).await?.issuer,
+            oidc::discover_oidc_provider(self, provider).await?.issuer,
         ))
     }
 
@@ -153,21 +153,20 @@ impl OAuthState {
         self.resolve_provider(provider_id).is_some()
     }
 
-    fn resolve_provider(&self, provider_id: &str) -> Option<Arc<OidcProviderRuntime>> {
+    fn resolve_provider(&self, provider_id: &str) -> Option<&OidcProviderRuntime> {
         let key = provider_id.trim().to_ascii_lowercase();
-        self.providers_by_id.get(&key).cloned()
+        self.providers.get(*self.providers_by_id.get(&key)?)
     }
 
-    fn resolve_provider_by_issuer(&self, issuer: &str) -> Option<Arc<OidcProviderRuntime>> {
+    fn resolve_provider_by_issuer(&self, issuer: &str) -> Option<&OidcProviderRuntime> {
         let canonical = issuer.trim().trim_end_matches('/');
         self.providers
             .iter()
             .find(|p| p.config.issuer_trimmed() == canonical)
-            .cloned()
     }
 
-    fn default_provider(&self) -> Arc<OidcProviderRuntime> {
-        Arc::clone(&self.providers[0])
+    fn default_provider(&self) -> &OidcProviderRuntime {
+        &self.providers[0]
     }
 
     pub fn is_https(&self) -> bool {

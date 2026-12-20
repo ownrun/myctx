@@ -69,7 +69,7 @@ impl PendingInvite<'_> {
 
         begin_oidc_browser_tx(
             self.state,
-            &provider,
+            provider,
             AuthTransactionPurpose::Invite,
             "/",
             Some(self.token_hash),

@@ -1,6 +1,5 @@
 use std::error::Error as StdError;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 
 use axum::extract::Multipart;
@@ -174,7 +173,7 @@ impl AsyncRead for ChannelReader {
 /// Pass `inline_threshold = None` to always stream straight to `BlobStore::put` (e.g. encrypted
 /// stores or Console single-shot uploads that must bypass `inline_threshold_bytes`).
 async fn stage_multipart_file_field(
-    blobs: &Arc<dyn BlobStore>,
+    blobs: &dyn BlobStore,
     mut prefix: Vec<u8>,
     hit_eof: bool,
     mut field: Field<'_>,
@@ -242,7 +241,7 @@ async fn stage_multipart_file_field(
 }
 
 async fn spill_multipart_file_to_blob_store(
-    blobs: &Arc<dyn BlobStore>,
+    blobs: &dyn BlobStore,
     prefix: Vec<u8>,
     extra_chunk: Option<Bytes>,
     mut field: Field<'_>,
@@ -340,8 +339,8 @@ pub enum UploadMimePolicy {
 
 /// Caller policy for [`parse_and_stage_multipart_upload`].
 pub struct MultipartUploadOpts<'a> {
-    pub blobs: &'a Arc<dyn BlobStore>,
-    pub registry: Option<&'a Arc<StoreRegistry>>,
+    pub blobs: &'a dyn BlobStore,
+    pub registry: Option<&'a StoreRegistry>,
     pub budget: UploadBudget,
     pub max_bytes: u64,
     /// `Some(t)` stages files of at most `t` bytes inline (see [`stage_multipart_file_field`]).

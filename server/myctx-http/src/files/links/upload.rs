@@ -9,15 +9,11 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
-use myctx_core::db::{TxContext, UploadBudget, UploadTarget};
+use myctx_core::db::{UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
-use myctx_core::types::UploadCap;
 use myctx_core::validated::{ShortDescription, UploadFilename};
-use myctx_files::UploadLockGuard;
-use myctx_files::upload::{
-    CommitUploadParams, MAX_INLINE_BYTEA_BYTES, StagedUpload, UploadDestination,
-    UploadedFileResult, commit_staged_upload,
-};
+use myctx_files::ReservedUpload;
+use myctx_files::upload::{MAX_INLINE_BYTEA_BYTES, StagedUpload, UploadedFileResult};
 use myctx_files::{
     extract_and_validate_filename, format_bytes, normalize_and_validate_mime_type,
     resolve_upload_mime,
@@ -43,8 +39,8 @@ pub struct RawUploadQuery {
 }
 
 pub async fn parse_and_stage_gateway_multipart(
-    blobs: &Arc<dyn BlobStore>,
-    registry: Option<&Arc<StoreRegistry>>,
+    blobs: &dyn BlobStore,
+    registry: Option<&StoreRegistry>,
     multipart: Multipart,
     budget: UploadBudget,
     max_bytes: u64,
@@ -83,7 +79,7 @@ pub async fn post_upload_file(
 
     // Validate and atomically lock the upload token BEFORE acquiring `transfer_semaphore`
     // so unauthenticated bogus-token floods can never starve legitimate transfers.
-    let (cap, guard) = match UploadLockGuard::begin(&state, &tok) {
+    let reservation = match state.reserve_upload(&tok) {
         Ok(c) => c,
         Err(AppError::NotFound(msg)) => {
             return html_error_page(StatusCode::NOT_FOUND, "Link expired", &msg);
@@ -105,6 +101,7 @@ pub async fn post_upload_file(
         }
     };
 
+    let cap = reservation.cap();
     if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
         return html_error_page(
             StatusCode::NOT_FOUND,
@@ -113,17 +110,18 @@ pub async fn post_upload_file(
         );
     }
 
-    let result = match upload_from_link(&state, &cap, guard, LinkBody::Form(multipart)).await {
+    let document_title = cap.document_title.clone();
+    let result = match upload_from_link(&state, reservation, LinkBody::Form(multipart)).await {
         Ok(result) => result,
         Err(err) => return upload_error_response(err),
     };
 
     let escaped_name = escape_html(&result.filename);
     let escaped_mime = escape_html(&result.mime_type);
-    let attached_target_html = if cap.document_title.trim().is_empty() {
+    let attached_target_html = if document_title.trim().is_empty() {
         format!("document <code>{}</code>", result.document_id)
     } else {
-        format!("<strong>{}</strong>", escape_html(&cap.document_title))
+        format!("<strong>{}</strong>", escape_html(&document_title))
     };
     let size_label = format_bytes(result.size_bytes);
     let short_sha: String = result.checksum.chars().take(12).collect();
@@ -202,14 +200,15 @@ async fn raw_upload(
 
     let input = LinkBody::raw(&headers, query, body)?;
     let _permit = state.transfers.acquire().await?;
-    let (cap, guard) = UploadLockGuard::begin(state, tok)?;
+    let reservation = state.reserve_upload(tok)?;
+    let cap = reservation.cap();
     if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
         return Err(AppError::NotFound(
             "Upload link is invalid or expired.".to_string(),
         ));
     }
 
-    let result = upload_from_link(state, &cap, guard, input).await?;
+    let result = upload_from_link(state, reservation, input).await?;
     let mut resp = (StatusCode::CREATED, Json(result)).into_response();
     apply_json_security_headers(resp.headers_mut());
     Ok(resp)
@@ -287,11 +286,10 @@ impl LinkBody {
 /// storage lock through publication. Only a committed upload consumes the link.
 async fn upload_from_link(
     state: &FilesState,
-    cap: &UploadCap,
-    guard: UploadLockGuard<'_>,
+    reservation: ReservedUpload<'_>,
     input: LinkBody,
 ) -> Result<UploadedFileResult, AppError> {
-    let ctx = state.preflight_upload_link(cap).await?;
+    let ctx = state.preflight_upload_link(reservation.cap()).await?;
     let budget = state
         .pools
         .upload_budget(&ctx, UploadTarget::Attachment)
@@ -304,11 +302,11 @@ async fn upload_from_link(
         .inline_threshold_bytes
         .min(MAX_INLINE_BYTEA_BYTES)
         .min(limit);
-    let registry = state.transfers.registry();
+    let registry = state.transfers.registry().map(AsRef::as_ref);
     let (file, default_reason) = match input {
         LinkBody::Form(multipart) => (
             parse_and_stage_gateway_multipart(
-                &state.blobs,
+                state.blobs.as_ref(),
                 registry,
                 multipart,
                 budget,
@@ -329,7 +327,7 @@ async fn upload_from_link(
                 None => None,
             };
             let (filename, mime_type, staged) = stage_raw_body_stream(
-                &state.blobs,
+                state.blobs.as_ref(),
                 body,
                 &filename,
                 mime_type.as_deref(),
@@ -352,41 +350,16 @@ async fn upload_from_link(
             )
         }
     };
-    let write_ctx = TxContext::read_write(
-        ctx.user_id,
-        ctx.scopes,
-        ctx.actor,
-        Some(cap.reason_or(default_reason)),
-        state.pools.file_statement_timeout_ms(),
-    );
-    let result = commit_staged_upload(
-        &state.pools,
-        &write_ctx,
-        CommitUploadParams {
-            is_secret: false,
-            destination: UploadDestination::Existing(cap.document_id),
-            filename: file.filename,
-            description: file
-                .description
-                .unwrap_or_else(|| cap.description.as_str().to_owned()),
-            mime_type: file.mime_type,
-            allow_db_mime_autodetect: file.allow_db_mime_autodetect,
-            replace_file_id: cap.target.replace_file_id(),
-        },
-        file.staged,
-    )
-    .await?;
-    guard.complete();
-    tracing::info!(
-        file_id = %result.file_id,
-        document_id = %result.document_id,
-        db_role = %cap.db_role,
-        mime_type = %result.mime_type,
-        size_bytes = result.size_bytes,
-        storage = ?result.storage,
-        "uploaded file"
-    );
-    Ok(result)
+    reservation
+        .publish(
+            file.filename,
+            file.description,
+            file.mime_type,
+            file.allow_db_mime_autodetect,
+            file.staged,
+            default_reason,
+        )
+        .await
 }
 
 /// Classify an Axum body stream error, mapping `DefaultBodyLimit` / `LengthLimitError`
@@ -410,7 +383,7 @@ fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> AppError {
 /// or an inline `Vec<u8>` buffer when `inline_threshold > 0` and size stays within threshold.
 /// Rejects 0-byte bodies (`400`) and bodies exceeding `max_bytes` (`413`).
 pub async fn stage_raw_body_stream(
-    blobs: &Arc<dyn BlobStore>,
+    blobs: &dyn BlobStore,
     body: Body,
     filename: &str,
     explicit_mime: Option<&str>,
@@ -529,7 +502,7 @@ pub async fn stage_raw_body_stream(
 }
 
 async fn spill_raw_stream_to_blob_store(
-    blobs: &Arc<dyn BlobStore>,
+    blobs: &dyn BlobStore,
     prefix: Vec<u8>,
     extra_chunk: Option<Bytes>,
     stream: axum::body::BodyDataStream,

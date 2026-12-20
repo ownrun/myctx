@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use chrono::{DateTime, Duration, Utc};
 use myctx_core::config::ProviderRegistrationMode;
 use myctx_core::db::{IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams};
@@ -56,9 +54,9 @@ pub struct CallbackQuery {
     error: Option<String>,
 }
 
-struct VerifiedCallbackTx {
+struct VerifiedCallbackTx<'a> {
     tx: AuthTransactionRecord,
-    provider: Arc<OidcProviderRuntime>,
+    provider: &'a OidcProviderRuntime,
     discovery: OidcDiscoveryDoc,
     upstream_code: String,
 }
@@ -95,23 +93,23 @@ pub async fn complete_callback(
         return complete_identity_link_callback(
             state,
             &ctx.tx,
-            &ctx.provider,
+            ctx.provider,
             canonical_issuer,
             &verified,
         )
         .await;
     }
 
-    enforce_callback_group_gate(&ctx.provider, &verified.claims)?;
+    enforce_callback_group_gate(ctx.provider, &verified.claims)?;
 
     let (user_id, via_label) =
-        resolve_callback_user(state, &ctx.tx, &ctx.provider, canonical_issuer, &verified).await?;
+        resolve_callback_user(state, &ctx.tx, ctx.provider, canonical_issuer, &verified).await?;
 
     mint_callback_web_session(
         state,
         user_agent,
         &ctx.tx,
-        &ctx.provider,
+        ctx.provider,
         canonical_issuer,
         user_id,
         via_label,
@@ -120,11 +118,11 @@ pub async fn complete_callback(
     .await
 }
 
-async fn consume_and_validate_callback_tx(
-    state: &OAuthState,
+async fn consume_and_validate_callback_tx<'a>(
+    state: &'a OAuthState,
     cookie: Option<&str>,
     q: &CallbackQuery,
-) -> Result<VerifiedCallbackTx, CallbackError> {
+) -> Result<VerifiedCallbackTx<'a>, CallbackError> {
     let Some(upstream_state) = q.state.as_deref().filter(|s| !s.is_empty()) else {
         return Err(CallbackError::Invalid(
             "Invalid sign-in callback",
@@ -192,7 +190,7 @@ async fn consume_and_validate_callback_tx(
         return Err(retry(&tx.return_to, "Missing upstream authorization code."));
     };
 
-    let discovery = match discover_oidc_provider(state, &provider).await {
+    let discovery = match discover_oidc_provider(state, provider).await {
         Ok(doc) => doc,
         Err(err) => {
             tracing::error!(provider_id = %provider.config.id, error = %err, "OIDC discovery failed");
@@ -221,7 +219,7 @@ async fn consume_and_validate_callback_tx(
 
 async fn exchange_callback_code_for_claims(
     state: &OAuthState,
-    ctx: &VerifiedCallbackTx,
+    ctx: &VerifiedCallbackTx<'_>,
 ) -> Result<VerifiedCallbackId, CallbackError> {
     let callback_uri = format!(
         "{}/oauth/callback",
@@ -308,7 +306,7 @@ async fn exchange_callback_code_for_claims(
 
     let (id_claims, oidc_kid) = match verify_oidc_id_token(
         state,
-        &ctx.provider,
+        ctx.provider,
         &ctx.discovery.jwks_uri,
         id_token,
         &ctx.tx.nonce,

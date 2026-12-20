@@ -7,8 +7,13 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::{CapabilityStore, UploadCap};
 use myctx_core::validated::UserId;
+use serde::Deserialize;
 
-use crate::{FileTransfers, ReplaceMissingBehavior, UploadDestination};
+use crate::{
+    CommitUploadParams, FileTransfers, MultipartCaller, MultipartInitInput, MultipartInitResponse,
+    ReplaceMissingBehavior, StagedUpload, UploadDestination, UploadedFileResult,
+    commit_staged_upload, hash_capability_token,
+};
 
 /// File services shared by link redemption and uploads.
 #[derive(Clone)]
@@ -97,38 +102,148 @@ impl FilesState {
     }
 }
 
-/// RAII guard reverting an `InFlight` upload capability back to `Idle` on ANY early return,
-/// validation error (`413`/`415`), DB failure, or dropped client connection.
-pub struct UploadLockGuard<'a> {
-    caps: &'a dyn CapabilityStore,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkMultipartInput {
+    filename: String,
+    total_size_bytes: u64,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    expected_sha256: Option<String>,
+}
+
+/// An exclusive claim. Only successful publication or multipart initialization consumes it.
+pub struct ReservedUpload<'a> {
+    state: &'a FilesState,
     token: &'a str,
+    cap: UploadCap,
     completed: bool,
 }
 
-impl<'a> UploadLockGuard<'a> {
-    pub fn begin(state: &'a FilesState, token: &'a str) -> Result<(UploadCap, Self), AppError> {
-        let caps = state.caps.as_ref();
-        let cap = caps.try_begin_upload(token)?;
-        Ok((
+impl FilesState {
+    pub fn reserve_upload<'a>(&'a self, token: &'a str) -> Result<ReservedUpload<'a>, AppError> {
+        let cap = self.caps.try_begin_upload(token)?;
+        Ok(ReservedUpload {
+            state: self,
+            token,
             cap,
-            Self {
-                caps,
-                token,
-                completed: false,
-            },
-        ))
+            completed: false,
+        })
     }
 
-    pub fn complete(mut self) {
-        self.completed = true;
-        self.caps.complete_upload(self.token);
+    pub async fn init_link_upload(
+        &self,
+        token: &str,
+        req: LinkMultipartInput,
+    ) -> Result<MultipartInitResponse, AppError> {
+        let mut reservation = self.reserve_upload(token)?;
+        let cap = reservation.cap();
+        if self.transfers.is_s3_default_store()
+            && !self.is_cap_user_active(cap.user_id, cap.issued_at).await
+        {
+            return Err(AppError::NotFound(
+                "Upload link is invalid or expired.".to_string(),
+            ));
+        }
+
+        let caller = MultipartCaller {
+            user_id: cap.user_id,
+            username: cap.db_role.clone(),
+            actor: cap.actor.clone(),
+            scopes: cap.scopes.clone(),
+            capability_token_hash: Some(hash_capability_token(token)),
+        };
+        let reason = cap.reason_or("Multipart capability upload");
+        let description = req
+            .description
+            .unwrap_or_else(|| cap.description.as_str().to_owned());
+
+        let result = self
+            .transfers
+            .init_upload(
+                &caller,
+                MultipartInitInput {
+                    is_secret: false,
+                    document_id: cap.document_id,
+                    filename: req.filename,
+                    description,
+                    declared_mime_type: req.mime_type,
+                    total_size_bytes: req.total_size_bytes,
+                    expected_sha256: req.expected_sha256,
+                    replace_file_id: cap.target.replace_file_id(),
+                    reason,
+                },
+            )
+            .await?;
+        reservation.complete();
+        Ok(result)
     }
 }
 
-impl Drop for UploadLockGuard<'_> {
+impl ReservedUpload<'_> {
+    pub fn cap(&self) -> &UploadCap {
+        &self.cap
+    }
+
+    pub async fn publish(
+        mut self,
+        filename: String,
+        description: Option<String>,
+        mime_type: String,
+        allow_db_mime_autodetect: bool,
+        staged: StagedUpload,
+        default_reason: &'static str,
+    ) -> Result<UploadedFileResult, AppError> {
+        let state = self.state;
+        let cap = &self.cap;
+        let write_ctx = TxContext::read_write(
+            cap.user_id,
+            cap.scopes.clone(),
+            cap.actor.clone(),
+            Some(cap.reason_or(default_reason)),
+            state.pools.file_statement_timeout_ms(),
+        );
+        let result = commit_staged_upload(
+            &state.pools,
+            &write_ctx,
+            CommitUploadParams {
+                is_secret: false,
+                destination: UploadDestination::Existing(cap.document_id),
+                filename,
+                description: description.unwrap_or_else(|| cap.description.as_str().to_owned()),
+                mime_type,
+                allow_db_mime_autodetect,
+                replace_file_id: cap.target.replace_file_id(),
+            },
+            staged,
+        )
+        .await?;
+        tracing::info!(
+            file_id = %result.file_id,
+            document_id = %result.document_id,
+            db_role = %cap.db_role,
+            mime_type = %result.mime_type,
+            size_bytes = result.size_bytes,
+            storage = ?result.storage,
+            "uploaded file"
+        );
+        self.complete();
+        Ok(result)
+    }
+
+    fn complete(&mut self) {
+        self.completed = true;
+        self.state.caps.complete_upload(self.token);
+    }
+}
+
+impl Drop for ReservedUpload<'_> {
     fn drop(&mut self) {
         if !self.completed {
-            self.caps.revert_upload(self.token);
+            self.state.caps.revert_upload(self.token);
         }
     }
 }

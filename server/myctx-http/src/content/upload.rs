@@ -313,8 +313,8 @@ struct ParsedSingleShotUpload {
 }
 
 async fn parse_and_stage_single_shot_multipart(
-    blobs: &Arc<dyn BlobStore>,
-    registry: Option<&Arc<StoreRegistry>>,
+    blobs: &dyn BlobStore,
+    registry: Option<&StoreRegistry>,
     strict_mime_allowlist: bool,
     multipart: Multipart,
     budget: UploadBudget,
@@ -529,8 +529,8 @@ async fn upload_to(
     };
 
     let parsed = match parse_and_stage_single_shot_multipart(
-        &state.blobs,
-        state.transfers.registry(),
+        state.blobs.as_ref(),
+        state.transfers.registry().map(AsRef::as_ref),
         state.config.files.multipart_strict_mime_allowlist,
         multipart,
         budget,

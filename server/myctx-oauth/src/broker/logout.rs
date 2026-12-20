@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use chrono::{DateTime, Duration, Utc};
 use myctx_core::db::IdentityLookupStatus;
 use myctx_core::types::AuthAuditAction;
@@ -19,7 +17,7 @@ pub enum LogoutError {
 
 pub struct Backchannel<'a> {
     state: &'a OAuthState,
-    provider: Arc<OidcProviderRuntime>,
+    provider: &'a OidcProviderRuntime,
 }
 
 impl OAuthState {
@@ -37,7 +35,7 @@ impl OAuthState {
 impl Backchannel<'_> {
     pub async fn logout(self, logout_token: &str) -> Result<(), LogoutError> {
         let Self { state, provider } = self;
-        let discovery = match discover_oidc_provider(state, &provider).await {
+        let discovery = match discover_oidc_provider(state, provider).await {
             Ok(doc) => doc,
             Err(err) => {
                 tracing::warn!(provider_id = %provider.config.id, error = %err, "BCL discovery failed");
@@ -49,7 +47,7 @@ impl Backchannel<'_> {
 
         let claims = match verify_backchannel_logout_token(
             state,
-            &provider,
+            provider,
             &discovery.jwks_uri,
             logout_token,
         )
