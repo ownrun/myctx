@@ -119,6 +119,9 @@ PostgreSQL stores normalized titles, title words, filenames and file
 descriptions when the source is written. It normalizes the incoming
 query at read time. Access to derived terms follows the live source
 permissions. Protected file descriptions stay out of keyword matches.
+Changing the normalization rules requires rebuilding both the document
+search index and the stored name and description terms so existing records
+continue to match new queries.
 
 Space and tag filters can narrow both keyword and semantic search.
 All requested tags must be present. An expiry window, an origin or source
@@ -341,24 +344,42 @@ flowchart TD
     X --> P["Keyword search of saved pages"]
     W -->|Changed text or names| Q["Queue parent by model in the same transaction"]
     X -->|Saved passages| Q
-    Q --> E["After commit, check access and encode missing inputs"]
-    E --> V["Recheck access and source version"]
+    Q --> C["Claim as one eligible writer after commit"]
+    C --> E["Encode missing inputs"]
+    E -->|Budget refused| B["Delay retry and pause this profile"]
+    B --> C
+    E -->|Vectors ready| V["Recheck access, source and claim"]
     V -->|Still current| S["Store vectors for semantic search"]
 ```
 
-Changes to indexed text invalidate affected vectors. PostgreSQL groups
-pending work by document and model profile. The queue stores identifiers
-and scheduling state. A new edit replaces the claim on that document.
-After commit, local workers wake and check for missing inputs as eligible
-writers. Other instances can poll the same queue. An idle poll skips
-document scans. Expired claims can be retried after a crash.
+**What gets queued?** A change invalidates the affected vectors in the
+same transaction. PostgreSQL keeps one pending job per document and
+model profile. Saving many pages together writes that job once per
+document and profile. Each page still has its own passages. The queue
+stores identifiers and scheduling state. Idle workers poll the queue
+without scanning documents.
 
-A new profile, changed extractor or broader enrollment and membership
-changes can trigger a fresh pass over enrolled spaces. Workers reuse
-current vectors and recheck permissions on each job. Before storing results
-they recheck the document version, file identity and checksum, or field
-name. If the source changed, discard the stale work.
-A keyword hit alone does not establish that indexing finished.
+**Whose budget applies?** Each claim uses one enrolled writer, preferring
+one who can index files. The document's account pays for indexing, so
+trying another writer cannot resolve a quota refusal. Defer the job and
+pause that profile's worker even if more writes arrive. This can briefly
+delay other accounts on the same profile. Other profiles run independently.
+
+**What if access or content changes?** A new edit cancels the old claim.
+Before publishing, recheck live permissions and the document version,
+file identity and checksum, or field name. Lock the page before the final
+claim check because extracted text can change under the same checksum.
+If the selected writer changes before completion, let the next writer
+check for missing inputs. Abandoned claims expire after a crash.
+
+**When is a backfill needed?** Enrollment and membership changes revisit
+affected spaces and linked documents. For example, joining a circle can
+grant write access to a document stored in another enrolled circle.
+A new model or change to the extractor or protected input policy can
+require a pass across enrolled spaces. Reuse current vectors. During a
+rolling upgrade, workers with a different input configuration wait for
+the current configuration to go idle before taking over the profile.
+Otherwise competing workers could repeatedly cancel each other's jobs.
 
 ### 2.6 How to keep execution efficient
 

@@ -49,6 +49,68 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     let filtered = rank(env, 8, None, Some(vec!["needle".to_string()])).await?;
     assert_eq!(filtered, serde_json::json!([long[1]]));
     assert_eq!(rank(env, 8, Some(&space), None).await?, long);
+    replacing_page(env).await?;
+    Ok(())
+}
+
+// Hold a replacement open after its invalidation triggers have run. The
+// publishing worker must wait for that transaction and then lose its lease.
+async fn replacing_page(env: &E2eEnv) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    let file: Uuid = sqlx::query_scalar(
+        "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+         SELECT f.id,f.checksum,1,1,'old' FROM vault.files f JOIN context.documents d
+         ON d.id=f.document_id WHERE d.title='Review 1' RETURNING file_id",
+    )
+    .fetch_one(db)
+    .await?;
+    let ticket: Uuid = sqlx::query_scalar(
+        "UPDATE context.embedding_work SET lease=gen_random_uuid()
+         WHERE document_id=(SELECT document_id FROM vault.files WHERE id=$1) RETURNING lease",
+    )
+    .bind(file)
+    .fetch_one(db)
+    .await?;
+    let mut editor = db.begin().await?;
+    sqlx::query("UPDATE vault.file_pages SET body='new' WHERE file_id=$1")
+        .bind(file)
+        .execute(&mut *editor)
+        .await?;
+    let mut worker = env.begin_vault_tx(env.alice_id).await?;
+    worker
+        .execute("SET LOCAL myctx.actor='embedding-worker'")
+        .await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *worker)
+        .await?;
+    let replace = async {
+        while !sqlx::query_scalar::<_, bool>("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))")
+            .bind(pid)
+            .fetch_one(&mut *editor)
+            .await?
+        {
+            tokio::task::yield_now().await;
+        }
+        editor.commit().await
+    };
+    let publish = async {
+        let locked: bool = sqlx::query_scalar("SELECT context.lock_embedding_page($1,$2,1,1)")
+            .bind(ticket)
+            .bind(file)
+            .fetch_one(&mut *worker)
+            .await?;
+        assert!(locked);
+        let active: Option<Uuid> = sqlx::query_scalar("SELECT context.embedding_work_document($1)")
+            .bind(ticket)
+            .fetch_one(&mut *worker)
+            .await?;
+        assert!(active.is_none(), "an old page could be published");
+        worker.rollback().await
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::try_join!(replace, publish)
+    })
+    .await??;
     Ok(())
 }
 
@@ -84,6 +146,28 @@ async fn queue_work(env: &E2eEnv) -> Result<()> {
     .await?;
     tx.execute("RESET ROLE").await?;
     let first: Uuid = sqlx::query_scalar(claim).fetch_one(&mut *tx).await?;
+    // A competing extractor during a rolling upgrade must not cancel
+    // this worker's claim or re-enqueue the other documents.
+    let competing = "SELECT ticket,writers FROM mcp.claim_embedding_work(
+        'default','compatible/v1/3/workload',false,false,ARRAY[3,2])";
+    assert!(
+        sqlx::query(competing)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(outstanding)
+            .fetch_one(&mut *tx)
+            .await?,
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, Uuid>("SELECT lease FROM context.embedding_work")
+            .fetch_one(&mut *tx)
+            .await?,
+        first
+    );
     assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_none());
     tx.execute("UPDATE context.embedding_work SET ready_at='-infinity'")
         .await?;

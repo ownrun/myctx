@@ -198,7 +198,7 @@ async fn encode_parts(
 ) -> Result<Option<Vec<Embedding>>> {
     let bytes = parts.iter().map(|part| part.input.len()).sum();
     if !pools.reserve_embedding_bytes(ctx, Some(id), bytes).await? {
-        // Let another eligible writer try, then defer only this job.
+        // Reservations are billed to the document account, regardless of writer.
         return Ok(None);
     }
     let mut vectors = Vec::with_capacity(parts.len());
@@ -307,9 +307,24 @@ async fn index_target(
                     .await
                 }
                 .map_err(AppError::from_sqlx)?;
+                if live.is_none() {
+                    return Ok(());
+                }
+                if page > 0 && !sqlx::query_scalar::<_, bool>(
+                    "SELECT context.lock_embedding_page($1,$2,$3,$4)",
+                )
+                .bind(ticket)
+                .bind(file)
+                .bind(extractor)
+                .bind(page)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)? {
+                    return Ok(());
+                }
                 // An edit during inference can replace a page with the same
                 // file checksum. Only publish for the still-current lease.
-                if live.is_none() || sqlx::query_scalar::<_, Option<Uuid>>(
+                if sqlx::query_scalar::<_, Option<Uuid>>(
                     "SELECT context.embedding_work_document($1)",
                 )
                 .bind(ticket)
@@ -390,28 +405,35 @@ async fn run_profile(
             _ = shutdown.changed() => return,
             result = process_next(&worker, &pools, protected) => result,
         };
-        let wait = match pass {
-            Ok(Some(Progress::Complete | Progress::Deferred)) => continue,
-            Ok(Some(Progress::Indexed)) => 1,
-            Ok(None) => 15,
-            Err(_) => {
-                tracing::warn!(profile = %worker.name, "embedding worker pass failed");
-                if sqlx::query("SELECT mcp.embedding_worker_failed($1)")
-                    .bind(&worker.model)
-                    .execute(pools.main_pool())
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!(profile = %worker.name, "could not record embedding worker failure");
-                }
-                60
+        if pass.is_err() {
+            tracing::warn!(profile = %worker.name, "embedding worker pass failed");
+            if sqlx::query("SELECT mcp.embedding_worker_failed($1)")
+                .bind(&worker.model)
+                .execute(pools.main_pool())
+                .await
+                .is_err()
+            {
+                tracing::warn!(profile = %worker.name, "could not record embedding worker failure");
             }
-        };
+        }
         tokio::select! {
             _ = shutdown.changed() => return,
-            _ = work.changed(), if wait == 15 => {},
-            _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+            _ = wait_for_next_pass(pass, &mut work) => {}
         }
+    }
+}
+
+async fn wait_for_next_pass(pass: Result<Option<Progress>>, work: &mut watch::Receiver<()>) {
+    let seconds = match pass {
+        Ok(Some(Progress::Complete)) => return,
+        Ok(Some(Progress::Indexed)) => 1,
+        Ok(Some(Progress::Deferred) | None) => 15,
+        Err(_) => 60,
+    };
+    tokio::select! {
+        // New writes may wake an idle poll, never a quota backoff.
+        _ = work.changed(), if matches!(pass, Ok(None)) => {},
+        _ = tokio::time::sleep(Duration::from_secs(seconds)) => {}
     }
 }
 
@@ -458,24 +480,52 @@ async fn process_document(
     ticket: Uuid,
     writers: Vec<Uuid>,
 ) -> Result<Progress> {
-    let mut progress = Progress::Complete;
-    for id in writers {
-        let user = UserId::from_non_nil(id)?;
-        let body = index_one(worker, pools, user, ticket).await?;
-        let target = index_target(worker, pools, user, ticket, protected).await?;
-        if body == Progress::Indexed || target == Progress::Indexed {
-            return Ok(Progress::Indexed);
-        }
-        if body == Progress::Deferred || target == Progress::Deferred {
-            progress = Progress::Deferred;
-        }
-    }
-    Ok(progress)
+    // PostgreSQL chooses the widest eligible writer and checks again
+    // when acknowledging the lease. A second writer has the same quota.
+    let Some(id) = writers.into_iter().next() else {
+        return Ok(Progress::Complete);
+    };
+    let user = UserId::from_non_nil(id)?;
+    let body = index_one(worker, pools, user, ticket).await?;
+    let target = index_target(worker, pools, user, ticket, protected).await?;
+    Ok(match (body, target) {
+        (Progress::Deferred, _) | (_, Progress::Deferred) => Progress::Deferred,
+        (Progress::Indexed, _) | (_, Progress::Indexed) => Progress::Indexed,
+        _ => Progress::Complete,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn quota_denials_bound_claims_even_under_continuous_writes() {
+        let (send, mut work) = watch::channel(());
+        let mut claims = 0;
+        let backlog = async {
+            for _ in 0..256 {
+                claims += 1;
+                send.send_replace(());
+                wait_for_next_pass(Ok(Some(Progress::Deferred)), &mut work).await;
+            }
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_secs(59), backlog)
+                .await
+                .is_err()
+        );
+        assert_eq!(claims, 4);
+        // A genuine idle poll can still be interrupted immediately.
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                wait_for_next_pass(Ok(None), &mut work)
+            )
+            .await
+            .is_ok()
+        );
+    }
 
     #[test]
     fn chunks_overlap_on_character_boundaries() {

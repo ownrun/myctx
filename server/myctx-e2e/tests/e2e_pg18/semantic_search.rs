@@ -570,6 +570,11 @@ async fn exercise(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
         ["Records", "public.txt", "purchase receipt"]
     );
 
+    // Simulate the old deployment going idle before switching the same
+    // profile to a different input policy. Do not sleep for the handover.
+    env.ephemeral_admin_pool
+        .execute("UPDATE context.embedding_queue_state SET last_seen='-infinity'")
+        .await?;
     // Reuse the ordinary index. Drop both workers before changing approvals,
     // so live access is the only thing that can change the results.
     run_until(env, index(trusted), targets, 5).await?;
