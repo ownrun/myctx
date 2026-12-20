@@ -56,7 +56,35 @@ BEGIN
   IF scans<2 OR fetched>32 THEN
     RAISE EXCEPTION 'rare and absent terms used % trigram scans and read % pages',scans,fetched;
   END IF;
+  -- Check the store's keyword window independently of the legacy helper.
+  RESET myctx.keyword_search;
+  SELECT pg_stat_get_xact_numscans('vault.file_pages_body_trgm'::regclass) INTO scans;
+  SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
+       + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
+       + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass) INTO fetched;
   SET LOCAL ROLE myctx_vault;
+  SELECT w.doc_id,context.keyword_evidence(w.doc_id,w.evidence,'needle',1) AS matches INTO STRICT hit
+    FROM context.keyword_window('needle',NULL,NULL,false,10,NULL,true,false,NULL,NULL,true,1,true,'relevance') w;
+  IF hit.doc_id IS DISTINCT FROM doc OR hit.matches->0->>'excerpt' IS DISTINCT FROM 'ExtraNeedle 7'
+     OR EXISTS (SELECT FROM context.keyword_window('unmatched',NULL,NULL,false,10,NULL,true,false,
+                                                   NULL,NULL,true,1,true,'relevance')) THEN
+    RAISE EXCEPTION 'wrong page in keyword window';
+  END IF;
+  RESET ROLE;
+  SELECT pg_stat_get_xact_numscans('vault.file_pages_body_trgm'::regclass)-scans INTO scans;
+  SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
+       + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
+       + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass)-fetched INTO fetched;
+  IF scans<2 OR fetched>32 THEN
+    RAISE EXCEPTION 'keyword window used % trigram scans and read % pages',scans,fetched;
+  END IF;
+  SET LOCAL ROLE myctx_vault;
+  IF (SELECT count(*) FROM context.keyword_window('ordinary',NULL,NULL,false,10,NULL,true,false,
+                                                NULL,NULL,true,1,true,'relevance')
+      WHERE evidence->0->>'page'='1')<>10 THEN
+    RAISE EXCEPTION 'broad probe lost first-page matches';
+  END IF;
+  SET LOCAL myctx.keyword_search = 'on';
   SELECT count(*) INTO hits FROM context.search_targets('ordinary',true,1,NULL) WHERE page=1;
   IF hits<>256 OR vault.keyword_page_candidates('ordinary',1) IS NOT NULL
      OR (SELECT count(*) FROM context.search_targets('ex',true,1,NULL))<>1

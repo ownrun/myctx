@@ -7,14 +7,18 @@ use anyhow::{Context, Result, bail};
 use axum::{Json, Router, routing::post};
 use http::StatusCode;
 use myctx::config::EmbeddingBackend;
+use myctx::db::TxContext;
 use myctx::pdf::Extractor;
+use myctx::store::documents::{DocumentSortOrder, SearchDocumentsQuery, query_search_documents};
 use myctx::store::embeddings::run_indexer;
+use myctx::validated::EffectiveScopes;
 use myctx::{ModelAction, run_models};
 use myctx_blobs::LocalFsBlobStore;
 use serde_json::{Value, json};
 use sqlx::Executor as _;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, watch};
+use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
 use super::harness::{E2eEnv, json_str, json_uuid, pgvector_enabled, run_configured_test};
@@ -496,6 +500,59 @@ async fn exercise_hybrid(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()
         assert_eq!(first["id"], fresh["id"]);
         assert_eq!(first["match_type"], "title+fts");
     }
+    check_search_timing(env).await
+}
+
+// Subscribe only around the store future, without changing the global
+// subscriber or collecting request contents from the rest of the suite.
+async fn check_search_timing(env: &E2eEnv) -> Result<()> {
+    let path = env.blob_dir.join("search-timing.json");
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_env_filter("off,myctx::search=debug")
+        .with_writer(std::fs::File::create(&path)?)
+        .finish();
+    let ctx = TxContext::read_only(
+        env.alice_id,
+        EffectiveScopes::console_full(),
+        "search-test".into(),
+        env.pools.default_statement_timeout_ms(),
+    );
+    let query = SearchDocumentsQuery {
+        query: Some("review repo".into()),
+        space: None,
+        tags: None,
+        include_archived: false,
+        sql_limit: 1,
+        expiring: None,
+        origin: None,
+        source_prefix: None,
+        sort: DocumentSortOrder::Relevance,
+    };
+    let hits = query_search_documents(&env.pools, &ctx, &env.config, query, 0..1)
+        .with_subscriber(subscriber)
+        .await?;
+    assert_eq!(hits.len(), 1);
+    let line = std::fs::read_to_string(path)?;
+    let event: Value = serde_json::from_str(&line)?;
+    let fields = &event["fields"];
+    assert_eq!(fields["semantic"], "ranked");
+    assert_eq!(fields["success"], true);
+    for key in [
+        "keyword_us",
+        "access_us",
+        "readiness_us",
+        "budget_us",
+        "encode_us",
+        "scoring_us",
+        "preview_us",
+        "total_us",
+    ] {
+        assert!(fields[key].is_u64(), "missing timing for {key}");
+    }
+    assert!(!line.to_lowercase().contains("review repo"));
+    assert!(!line.contains(&env.alice_id.to_string()));
+    assert!(!line.contains(&hits[0].id.to_string()));
     Ok(())
 }
 

@@ -273,8 +273,6 @@ async fn passage_search(env: &E2eEnv) -> Result<()> {
     };
     let mut hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
     assert_eq!(hits.len(), 2);
-    // The production preview batch runs after the keyword transaction ends.
-    tx.execute("RESET myctx.keyword_search").await?;
     let mut stale = hits.clone();
     stale[0].version -= 1;
     load_search_previews(&mut tx, &mut stale[..1]).await?;
@@ -304,14 +302,17 @@ async fn passage_search(env: &E2eEnv) -> Result<()> {
     Ok(())
 }
 
-// All titles and filenames match. The scalar access level is only needed
-// for the small result window, even on a cached query plan.
+// All titles and filenames match. One batch ranks every source. Point
+// policies still check the winning documents and files on a generic plan.
 async fn keyword_search(env: &E2eEnv) -> Result<()> {
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     tx.execute("RESET ROLE").await?;
     tx.execute("SET LOCAL track_functions = 'all'").await?;
     tx.execute("SET LOCAL plan_cache_mode = force_generic_plan")
         .await?;
+    let batches = "SELECT coalesce(pg_stat_get_xact_function_calls(
+        'context._search_access()'::regprocedure),0)";
+    let initial: i64 = sqlx::query_scalar(batches).fetch_one(&mut *tx).await?;
     let before = checks(&mut tx).await?;
     tx.execute("SET LOCAL ROLE myctx_vault").await?;
     tx.execute("SET LOCAL myctx.scopes = 'context:read,vault:read'")
@@ -334,6 +335,18 @@ async fn keyword_search(env: &E2eEnv) -> Result<()> {
          'context.search_headline(text,tsquery,regconfig[])'::regprocedure),0)";
     let rendered: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
     assert_eq!(rendered, 0, "ranking must not render headlines");
+
+    tx.execute("RESET ROLE").await?;
+    let ranked = checks(&mut tx).await?;
+    let total: i64 = sqlx::query_scalar(batches).fetch_one(&mut *tx).await?;
+    assert_eq!(
+        total - initial,
+        1,
+        "one document grant batch across all keyword sources"
+    );
+    // One typo-expansion probe, then one document and one file per hit.
+    assert_eq!(ranked.4 - before.4, 2 * i64::from(query.sql_limit) + 1);
+    tx.execute("SET LOCAL ROLE myctx_vault").await?;
 
     // Only the selected page should render, even with a cached plan.
     load_search_previews(&mut tx, &mut hits[3..5]).await?;
@@ -372,11 +385,7 @@ async fn keyword_search(env: &E2eEnv) -> Result<()> {
             Some(&serde_json::json!("review.txt"))
         );
     }
-    let grants = after.4 - before.4;
-    assert!(
-        grants <= 2 * i64::from(query.sql_limit),
-        "{grants} scalar grant lookups"
-    );
+    assert_eq!(after.4 - ranked.4, 2, "check the two current preview rows");
     Ok(())
 }
 

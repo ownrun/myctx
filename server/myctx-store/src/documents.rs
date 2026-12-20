@@ -4,6 +4,7 @@ pub mod relations;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use myctx_core::config::{Config, EmbeddingMode};
@@ -358,43 +359,83 @@ pub async fn query_search_documents(
     }
     let include_secrets = cfg.server.allow_secrets;
     let keywords = q.clone();
-    let lexical = pools.with_user_tx(ctx, move |tx| {
-        Box::pin(async move { query_lexical_in_tx(tx, &keywords, include_secrets, plain).await })
-    });
-    let semantic = crate::embeddings::search(cfg, pools, ctx, q);
-    let mut rows = match mode {
-        EmbeddingMode::Off => lexical.await?,
-        EmbeddingMode::Fallback => {
-            let rows = lexical.await?;
-            if rows.is_empty() {
-                semantic.await
-            } else {
-                rows
-            }
-        }
-        EmbeddingMode::Hybrid => {
-            let (rows, dense) = tokio::join!(lexical, semantic);
-            crate::embeddings::fuse(rows?, dense, limit)
-        }
-    };
-
-    // Preserve the complete candidate list for facets and pagination, but
-    // never render off-page hits or the extra row used to detect more hits.
-    let end = preview_range.end.min(rows.len());
-    let Some(page) = rows.get_mut(preview_range.start..end) else {
-        return Ok(rows);
-    };
-    if page.iter().any(|row| row.preview.is_some()) {
-        return pools
+    let start = Instant::now();
+    let mut semantic_times = crate::embeddings::QueryTimes::default();
+    let mut keyword_us = None;
+    let mut access_us = None;
+    let lexical = async {
+        let started = Instant::now();
+        let result = pools
             .with_user_tx(ctx, move |tx| {
-                Box::pin(async move {
-                    load_search_previews(tx, &mut rows[preview_range.start..end]).await?;
-                    Ok(rows)
-                })
+                Box::pin(
+                    async move { lexical_with_timing(tx, &keywords, include_secrets, plain).await },
+                )
             })
             .await;
+        keyword_us = Some(started.elapsed().as_micros() as u64);
+        let (rows, access) = result?;
+        access_us = access;
+        Ok::<_, AppError>(rows)
+    };
+    let semantic = crate::embeddings::search(cfg, pools, ctx, q, &mut semantic_times);
+    let mut preview_us = None;
+    let result = async {
+        let mut rows = match mode {
+            EmbeddingMode::Off => lexical.await?,
+            EmbeddingMode::Fallback => {
+                let rows = lexical.await?;
+                if rows.is_empty() {
+                    semantic.await
+                } else {
+                    rows
+                }
+            }
+            EmbeddingMode::Hybrid => {
+                let (rows, dense) = tokio::join!(lexical, semantic);
+                crate::embeddings::fuse(rows?, dense, limit)
+            }
+        };
+
+        // Preserve the complete candidate list for facets and pagination, but
+        // never render off-page hits or the extra row used to detect more hits.
+        let end = preview_range.end.min(rows.len());
+        let Some(page) = rows.get_mut(preview_range.start..end) else {
+            return Ok(rows);
+        };
+        if page.iter().any(|row| row.preview.is_some()) {
+            let started = Instant::now();
+            let page = pools
+                .with_user_tx(ctx, move |tx| {
+                    Box::pin(async move {
+                        load_search_previews(tx, &mut rows[preview_range.start..end]).await?;
+                        Ok(rows)
+                    })
+                })
+                .await;
+            preview_us = Some(started.elapsed().as_micros() as u64);
+            return page;
+        }
+        Ok(rows)
     }
-    Ok(rows)
+    .await;
+
+    // Opt-in diagnostics. Never attach the query, IDs, terms or encoder responses.
+    // Hybrid branches overlap. Access time is a subset of keyword time.
+    tracing::debug!(
+        target: "myctx::search",
+        mode = ?mode,
+        success = result.is_ok(),
+        total_us = start.elapsed().as_micros() as u64,
+        keyword_us, access_us,
+        readiness_us = semantic_times.readiness_us,
+        budget_us = semantic_times.budget_us,
+        encode_us = semantic_times.encode_us,
+        scoring_us = semantic_times.scoring_us,
+        semantic = semantic_times.outcome,
+        preview_us,
+        "document search"
+    );
+    result
 }
 
 /// Fetch all document snippets for a selected page in one statement.
@@ -445,11 +486,17 @@ pub async fn query_lexical_in_tx(
     include_secrets: bool,
     plain: bool,
 ) -> Result<Vec<DocumentListRow>, AppError> {
-    sqlx::query("SET LOCAL myctx.keyword_search = 'on'")
-        .execute(&mut **tx)
+    lexical_with_timing(tx, q, include_secrets, plain)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map(|(rows, _)| rows)
+}
 
+async fn lexical_with_timing(
+    tx: &mut Transaction<'_, Postgres>,
+    q: &SearchDocumentsQuery,
+    include_secrets: bool,
+    plain: bool,
+) -> Result<(Vec<DocumentListRow>, Option<i64>), AppError> {
     let (expiring_days, include_overdue, console_window) = match q.expiring {
         None => (None, false, false),
         Some(ExpiringSearchFilter::ConsoleWindow { days }) => (Some(days), true, true),
@@ -459,33 +506,7 @@ pub async fn query_lexical_in_tx(
         }) => (Some(days), include_overdue, false),
     };
 
-    macro_rules! search_sql {
-        ($order:literal) => {
-            concat!(
-                include_str!("search_documents.sql"),
-                " ORDER BY ",
-                $order,
-                " LIMIT $5"
-            )
-        };
-    }
-
-    let sql: &'static str = match q.sort {
-        DocumentSortOrder::Relevance => {
-            search_sql!(
-                "i.exact_title DESC, i.title_rank DESC, least(i.ordinality, i.target_rank), i.target_rank NULLS LAST, i.updated_at DESC, i.id"
-            )
-        }
-        DocumentSortOrder::Updated => search_sql!("i.updated_at DESC, i.id DESC"),
-        DocumentSortOrder::Created => search_sql!("i.created_at DESC, i.id DESC"),
-        DocumentSortOrder::Title => search_sql!("lower(i.title) ASC, i.id ASC"),
-        DocumentSortOrder::Expiring => {
-            search_sql!("i.ends_on ASC NULLS LAST, i.updated_at DESC, i.id DESC")
-        }
-        DocumentSortOrder::Version => search_sql!("i.version DESC, i.updated_at DESC, i.id DESC"),
-    };
-
-    let rows = sqlx::query(sql)
+    let rows = sqlx::query(include_str!("search_documents.sql"))
         .bind(q.query.as_deref())
         .bind(q.space.as_deref())
         .bind(q.tags.as_deref())
@@ -499,12 +520,13 @@ pub async fn query_lexical_in_tx(
         .bind(include_secrets)
         .bind(crate::FILE_EXTRACTOR_VERSION)
         .bind(plain)
-        .bind(q.sort == DocumentSortOrder::Relevance)
+        .bind(q.sort.as_str())
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
 
-    Ok(rows
+    let access_us = rows.first().map(|r| r.get("access_us"));
+    let hits = rows
         .into_iter()
         .map(|r| {
             let terms: Option<String> = r.get("terms");
@@ -517,7 +539,8 @@ pub async fn query_lexical_in_tx(
             };
             row
         })
-        .collect())
+        .collect();
+    Ok((hits, access_us))
 }
 
 /// Execute `context.expiring_soon` (joined with `context.documents` only when snippets or extra filters/sorts are needed).

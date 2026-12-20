@@ -4,7 +4,7 @@ mod provider;
 mod vector;
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
@@ -30,6 +30,16 @@ pub(crate) fn plain_text(query: &str) -> bool {
             .any(|s| s.starts_with('-') || s.eq_ignore_ascii_case("OR"))
 }
 
+/// Durations are absent for stages the request skipped.
+#[derive(Default)]
+pub(crate) struct QueryTimes {
+    pub readiness_us: Option<u64>,
+    pub budget_us: Option<u64>,
+    pub encode_us: Option<u64>,
+    pub scoring_us: Option<u64>,
+    pub outcome: Option<&'static str>,
+}
+
 /// Check enrollment and accessible vectors before sending any query text.
 /// The caller handles fallback using the actual keyword results.
 pub(crate) async fn search(
@@ -37,8 +47,13 @@ pub(crate) async fn search(
     pools: &DbPools,
     ctx: &TxContext,
     q: SearchDocumentsQuery,
+    times: &mut QueryTimes,
 ) -> Vec<DocumentListRow> {
-    try_search(cfg, pools, ctx, q).await.unwrap_or_default()
+    let result = try_search(cfg, pools, ctx, q, times).await;
+    if result.is_some() {
+        times.outcome = Some("ranked");
+    }
+    result.unwrap_or_default()
 }
 
 enum Selection<'a> {
@@ -82,6 +97,7 @@ async fn try_search(
     pools: &DbPools,
     ctx: &TxContext,
     q: SearchDocumentsQuery,
+    times: &mut QueryTimes,
 ) -> Option<Vec<DocumentListRow>> {
     let query = q.query.as_deref()?;
     let profiles = &cfg.secrets.embedding_profiles;
@@ -90,7 +106,9 @@ async fn try_search(
     let trusted = default.is_some_and(|p| p.accepts_protected_inputs());
     let allow_secrets = cfg.server.allow_secrets;
     let filters = q.clone();
-    let (name, model_key, trusted) = pools
+    times.outcome = Some("readiness_error");
+    let started = Instant::now();
+    let ready = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let selection = Selection::Active {
@@ -112,26 +130,37 @@ async fn try_search(
                 Ok(ready.then_some(profile))
             })
         })
-        .await
-        .ok()??;
+        .await;
+    times.readiness_us = Some(started.elapsed().as_micros() as u64);
+    let ready = ready.ok()?;
+    times.outcome = Some("ineligible");
+    let (name, model_key, trusted) = ready?;
+    times.outcome = Some("profile_unavailable");
     let provider = profiles.get(&name)?;
     if provider.model_key() != model_key || provider.accepts_protected_inputs() != trusted {
         return None;
     }
+    times.outcome = Some("busy");
     let permit = QUERY_SLOTS.try_acquire().ok()?;
-    if !pools
-        .reserve_embedding_bytes(ctx, None, query.len())
-        .await
-        .ok()?
-    {
+    times.outcome = Some("budget_error");
+    let started = Instant::now();
+    let reservation = pools.reserve_embedding_bytes(ctx, None, query.len()).await;
+    times.budget_us = Some(started.elapsed().as_micros() as u64);
+    if !reservation.ok()? {
+        times.outcome = Some("quota");
         return None;
     }
-    let mut vectors = tokio::time::timeout(QUERY_TIMEOUT, provider.encode(&[query], QUERY_TIMEOUT))
-        .await
-        .ok()?
-        .ok()?;
+    let started = Instant::now();
+    let encoded =
+        tokio::time::timeout(QUERY_TIMEOUT, provider.encode(&[query], QUERY_TIMEOUT)).await;
+    times.encode_us = Some(started.elapsed().as_micros() as u64);
     drop(permit);
-    let vector = vectors.pop()?;
+    times.outcome = Some("timeout");
+    let encoded = encoded.ok()?;
+    times.outcome = Some("encoder_error");
+    let vector = encoded.ok()?.pop()?;
+    times.outcome = Some("scoring_error");
+    let started = Instant::now();
     let rows = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -151,7 +180,9 @@ async fn try_search(
                     .map_err(AppError::from_sqlx)
             })
         })
-        .await
+        .await;
+    times.scoring_us = Some(started.elapsed().as_micros() as u64);
+    let rows = rows
         .map_err(|_| tracing::warn!("semantic ranking unavailable, using keyword search"))
         .ok()?;
     Some(
