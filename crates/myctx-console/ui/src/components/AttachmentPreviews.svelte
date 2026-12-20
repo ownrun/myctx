@@ -37,6 +37,8 @@
     onFlash?: (kind: 'ok' | 'err', text: string) => void;
     onUploadBusyChange?: (busy: boolean, label: string | null) => void;
     triggerUploadNonce?: number;
+    droppedFile?: File | null;
+    onDroppedFileConsumed?: () => void;
   }
 
   let {
@@ -52,6 +54,8 @@
     onFlash,
     onUploadBusyChange,
     triggerUploadNonce = 0,
+    droppedFile = null,
+    onDroppedFileConsumed,
   }: Props = $props();
 
   let copiedId = $state<string | null>(null);
@@ -115,6 +119,14 @@
     if (triggerUploadNonce > 0 && triggerUploadNonce !== lastUploadNonce) {
       lastUploadNonce = triggerUploadNonce;
       uploaderRef?.openPicker();
+    }
+  });
+
+  $effect(() => {
+    if (droppedFile && uploaderRef) {
+      const next = droppedFile;
+      onDroppedFileConsumed?.();
+      uploaderRef.selectDroppedFile(next);
     }
   });
 
@@ -278,14 +290,23 @@
     />
   {/if}
 
-  {#if dragDepth > 0 && showUploader}
-    <div class="files-drop-overlay" aria-live="polite">
-      <Icon name="upload" size="md" />
-      <span>Drop file to review and attach</span>
+  {#if showUploader && files.length > 0}
+    <button
+      type="button"
+      class="files-inline-drop {dragDepth > 0 ? 'files-inline-drop-active' : ''}"
+      disabled={uploadBusy}
+      onclick={() => uploaderRef?.openPicker()}
+    >
+      <Icon name="upload" size="sm" />
+      <span>
+        {dragDepth > 0
+          ? 'Drop file to review and attach'
+          : 'Drop a file here or click to attach'}
+      </span>
       {#if maxUploadLabel}
-        <span class="hint tabular">Up to {maxUploadLabel} per file</span>
+        <span class="files-inline-drop-limit tabular">Up to {maxUploadLabel}</span>
       {/if}
-    </div>
+    </button>
   {/if}
 
   {#if showFilterBar}
@@ -398,7 +419,7 @@
         {@const sizeLabel = formatBytes(file.size_bytes)}
         {@const typeLabel = formatFileTypeLabel(file)}
         <div class="files-row" id={"attachment-" + file.id}>
-          <div style="min-width: 0">
+          <div class="files-row-main">
             <button
               type="button"
               class="files-row-trigger"
@@ -414,32 +435,65 @@
                 <Icon name={fileIconName(file)} size="sm" />
               </span>
               <span class="files-row-copy">
-                <span class="files-row-name">{middleTruncateFilename(file.filename, 46)}</span>
-                {#if file.is_secret}<strong>Secret file</strong>{/if}
+                <span class="files-row-title-line">
+                  <span class="files-row-name">{middleTruncateFilename(file.filename, 46)}</span>
+                  {#if file.is_secret}
+                    <span class="files-row-secret-pill" title="Protected secret file">
+                      <Icon name="lock" size="sm" />
+                      <span>Secret</span>
+                    </span>
+                  {/if}
+                </span>
                 {#if file.description}
-                  <span class="files-row-desc">{file.description}</span>
+                  <span class="files-row-desc" title={file.description}>{file.description}</span>
                 {:else if file.external_uri && !file.downloadable}
                   <span class="files-row-desc mono-wrap">{file.external_uri}</span>
                 {/if}
               </span>
             </button>
-            {#if (file.revision ?? 1) > 1}
-              <button type="button" class="btn btn-sm" aria-expanded={historyId === file.id}
-                onclick={() => void loadVersions(file)}>History (v{file.revision})</button>
+
+            {#if (file.revision ?? 1) > 1 || (showUploader && file.downloadable) || (onProtect && file.downloadable)}
+              <div class="files-row-subactions">
+                {#if (file.revision ?? 1) > 1}
+                  <button
+                    type="button"
+                    class="files-subaction-btn"
+                    aria-expanded={historyId === file.id}
+                    onclick={() => void loadVersions(file)}
+                  >
+                    History (v{file.revision})
+                  </button>
+                {/if}
+                {#if showUploader && file.downloadable}
+                  <button
+                    type="button"
+                    class="files-subaction-btn"
+                    disabled={uploadBusy}
+                    aria-label={'Replace ' + file.filename}
+                    onclick={() => uploaderRef?.openPicker(file)}
+                  >
+                    Replace
+                  </button>
+                {/if}
+                {#if onProtect && file.downloadable}
+                  <button
+                    type="button"
+                    class="files-subaction-btn"
+                    aria-label={(file.is_secret ? 'Remove protection from ' : 'Make secret ') + file.filename}
+                    onclick={() => onProtect?.(file)}
+                  >
+                    <Icon name="lock" size="sm" />
+                    <span>{file.is_secret ? 'Remove protection' : 'Make secret'}</span>
+                  </button>
+                {/if}
+              </div>
             {/if}
-            {#if showUploader && file.downloadable}
-              <button type="button" class="btn btn-sm" disabled={uploadBusy}
-                aria-label={'Replace ' + file.filename}
-                onclick={() => uploaderRef?.openPicker(file)}>Replace</button>
+
+            {#if file.is_secret}
+              <div class="files-row-shared">
+                {@render sharedAccess({ fileId: file.id })}
+              </div>
             {/if}
-            {#if onProtect && file.downloadable}
-              <button type="button" class="btn btn-sm btn-ghost files-action-btn"
-                aria-label={(file.is_secret ? 'Remove protection from ' : 'Make secret ') + file.filename}
-                onclick={() => onProtect?.(file)}>
-                <Icon name="lock" size="sm" /> {file.is_secret ? 'Remove protection' : 'Make secret'}
-              </button>
-            {/if}
-            {#if file.is_secret}{@render sharedAccess({ fileId: file.id })}{/if}
           </div>
 
           <span class="files-row-added tabular" title={file.created_at}>

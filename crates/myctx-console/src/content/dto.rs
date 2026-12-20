@@ -180,6 +180,20 @@ pub struct ContentDocumentDetailResponse {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct UpdateContentDocumentRequest {
+    pub expected_version: i32,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContentDocumentMutationRequest {
     pub expected_version: i32,
     #[serde(default)]

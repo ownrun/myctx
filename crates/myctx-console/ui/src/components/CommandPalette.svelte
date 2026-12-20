@@ -19,6 +19,7 @@
     overview: ContentOverviewResponse | null;
     recentDocuments: ContentDocumentSummary[];
     sourcesEnabled: boolean;
+    secretsEnabled?: boolean;
     canImport: boolean;
     request: <T>(path: string) => Promise<T>;
     onClose: () => void;
@@ -27,6 +28,9 @@
     onSearchEmail: (query: string) => void;
     onOpenImporter: () => void;
     onSelectAllDocuments: () => void;
+    onSelectFiles?: () => void;
+    onSelectAgents?: () => void;
+    onSelectSecrets?: () => void;
     onSelectExpiring: () => void;
     onSelectArchived: () => void;
     onSelectSpace: (space: string) => void;
@@ -38,6 +42,7 @@
     overview,
     recentDocuments,
     sourcesEnabled,
+    secretsEnabled = false,
     canImport,
     request,
     onClose,
@@ -46,6 +51,9 @@
     onSearchEmail,
     onOpenImporter,
     onSelectAllDocuments,
+    onSelectFiles,
+    onSelectAgents,
+    onSelectSecrets,
     onSelectExpiring,
     onSelectArchived,
     onSelectSpace,
@@ -183,12 +191,42 @@
     }> = [
       {
         key: 'nav:all',
-        label: 'All spaces',
+        label: 'All documents',
         keywords: 'all spaces documents items library home overview',
-        icon: 'layers',
+        icon: 'file-text',
         run: onSelectAllDocuments,
       },
     ];
+
+    if (onSelectFiles && overview?.can_access_vault !== false) {
+      commands.push({
+        key: 'nav:files',
+        label: 'Files',
+        keywords: 'files attachments pdf uploads documents library',
+        icon: 'paperclip',
+        run: onSelectFiles,
+      });
+    }
+
+    if (onSelectAgents) {
+      commands.push({
+        key: 'nav:agents',
+        label: 'Agents',
+        keywords: 'agents ai access mcp clients permissions tokens',
+        icon: 'shield',
+        run: onSelectAgents,
+      });
+    }
+
+    if (onSelectSecrets && secretsEnabled) {
+      commands.push({
+        key: 'nav:secrets',
+        label: 'Secret access',
+        keywords: 'secret access approvals vault pending grants ai',
+        icon: 'key',
+        run: onSelectSecrets,
+      });
+    }
 
     if ((overview?.expiring_soon_count ?? 0) > 0) {
       commands.push({

@@ -289,10 +289,12 @@
       },
     ];
     for (const sp of overview?.spaces ?? []) {
+      const isCircle = circleSet.has(sp.space);
       opts.push({
         value: sp.space,
         label: sp.space,
-        icon: circleSet.has(sp.space) ? 'users' : 'user',
+        detail: isCircle ? 'Circle' : 'Personal',
+        icon: isCircle ? 'users' : 'user',
         checked: selectedSpace === sp.space,
       });
     }
@@ -671,6 +673,22 @@
           </nav>
         </div>
 
+        <div class="canvas-topbar-center">
+          <button
+            type="button"
+            class="topbar-center-search-btn"
+            aria-label="Search everything and jump"
+            title="Search everything & jump (&#x2318;K)"
+            onclick={onOpenCommandPalette}
+          >
+            <span class="topbar-center-search-left">
+              <Icon name="search" size="sm" />
+              <span>Search or jump...</span>
+            </span>
+            <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
+          </button>
+        </div>
+
         <div class="canvas-topbar-right">
           {#if showKeywordInput}
             {@render renderKeywordSearch('topbar-search-wrap topbar-filter-wrap', 'topbar-search-icon', 'topbar-search-input')}
@@ -687,19 +705,6 @@
             active={activeFilterCount > 0}
             onSelect={handleFilterMenuSelect}
           />
-
-          {@render renderSelectToggle('')}
-
-          <button
-            type="button"
-            class="global-search-btn"
-            aria-label="Search everything and jump"
-            title="Search everything & jump (&#x2318;K)"
-            onclick={onOpenCommandPalette}
-          >
-            <Icon name="search" size="sm" />
-            <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
-          </button>
         </div>
       </div>
     </div>
@@ -965,6 +970,22 @@
         </section>
       {/if}
     {:else}
+      {#if !selectMode && hasSelectableDocuments && isDesktopRail}
+        <div class="doc-table-bar">
+          <span class="doc-table-bar-count tabular">
+            {documents.length} {documents.length === 1 ? 'document' : 'documents'}
+          </span>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            disabled={bulkArchiving}
+            onclick={enterOrExitSelectMode}
+          >
+            Select
+          </button>
+        </div>
+      {/if}
+
       <section class="doc-table {selectMode ? 'doc-table-selecting' : ''}" aria-label="Documents">
         <div class="doc-table-head" role="row">
           {#if selectMode}

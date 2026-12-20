@@ -1,6 +1,11 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import {
+    readThemePreference,
+    saveThemePreference,
+    type ThemePreference,
+  } from './lib/theme';
+  import {
     copyValue,
     formatActivitySentence,
     formatRelativeFuture,
@@ -69,6 +74,22 @@
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let selectedLinkProviderId = $state('');
   let activityOpen = $state(false);
+  let themePreference = $state<ThemePreference>(readThemePreference());
+
+  const THEME_OPTIONS: ReadonlyArray<{
+    value: ThemePreference;
+    label: string;
+    icon: 'monitor' | 'sun' | 'moon';
+  }> = [
+    { value: 'system', label: 'System', icon: 'monitor' },
+    { value: 'light', label: 'Light', icon: 'sun' },
+    { value: 'dark', label: 'Dark', icon: 'moon' },
+  ];
+
+  function selectTheme(next: ThemePreference) {
+    themePreference = next;
+    saveThemePreference(next);
+  }
 
   const providerNameById = $derived.by(() => {
     const map = new Map<string, string>();
@@ -163,7 +184,7 @@
 <div class="settings-d2-pane-head">
   <div class="settings-d2-pane-copy">
     <h1>Account</h1>
-    <p class="settings-d2-pane-sub">Profile, MCP endpoint, and active sessions.</p>
+    <p class="settings-d2-pane-sub">Profile, appearance, MCP endpoint, and active sessions.</p>
   </div>
 </div>
 
@@ -197,6 +218,34 @@
         {@render copyButton('mcp_url', data.mcp_url)}
       </div>
     {/if}
+  </div>
+</section>
+
+<section class="section-block" aria-label="Appearance">
+  <div class="section-head">
+    <h2>Appearance</h2>
+  </div>
+  <div class="surface-box">
+    <div class="list-row theme-setting-row">
+      <div class="row-main">
+        <div class="row-title">Theme</div>
+        <div class="row-sub">Choose dark, light, or follow your system setting.</div>
+      </div>
+      <div class="theme-segment" role="radiogroup" aria-label="Color theme">
+        {#each THEME_OPTIONS as opt (opt.value)}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={themePreference === opt.value}
+            class="theme-segment-btn {themePreference === opt.value ? 'theme-segment-btn-active' : ''}"
+            onclick={() => selectTheme(opt.value)}
+          >
+            <Icon name={opt.icon} size="sm" />
+            <span>{opt.label}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
   </div>
 </section>
 

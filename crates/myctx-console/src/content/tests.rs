@@ -2240,3 +2240,330 @@ async fn single_shot_commit_timeout_retains_write_lock_until_inner_commit_comple
 
     Ok(())
 }
+
+#[test]
+fn update_document_request_validation_and_normalization() -> anyhow::Result<()> {
+    // Full edit: trims title, preserves body whitespace/newlines, normalizes/sorts/dedups tags, trims reason.
+    let full_req: UpdateContentDocumentRequest = serde_json::from_str(
+        r###"{
+            "expected_version": 4,
+            "title": "  Family Travel Notes  ",
+            "body": "## Plan\n\n- Pack passports\t(2)\n",
+            "tags": ["Travel", "  ", "Школа", "travel", "Kid1", "школа"],
+            "reason": "  Updated flight dates  "
+        }"###,
+    )?;
+    let validated =
+        validate_update_document_request(&full_req).map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(validated.expected_version, 4);
+    assert_eq!(validated.title.as_deref(), Some("Family Travel Notes"));
+    assert_eq!(
+        validated.body.as_deref(),
+        Some("## Plan\n\n- Pack passports\t(2)\n")
+    );
+    assert_eq!(
+        validated.tags,
+        Some(vec![
+            "kid1".to_string(),
+            "travel".to_string(),
+            "школа".to_string(),
+        ])
+    );
+    assert_eq!(validated.reason, "Updated flight dates");
+
+    // Partial updates: title-only, empty body, empty tags (clears tags), default reason.
+    let title_only = validate_update_document_request(&UpdateContentDocumentRequest {
+        expected_version: 1,
+        title: Some("Renamed".to_string()),
+        body: None,
+        tags: None,
+        reason: None,
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(title_only.title.as_deref(), Some("Renamed"));
+    assert_eq!(title_only.body, None);
+    assert_eq!(title_only.tags, None);
+    assert_eq!(title_only.reason, "Edited in web console");
+
+    let empty_body = validate_update_document_request(&UpdateContentDocumentRequest {
+        expected_version: 2,
+        title: None,
+        body: Some(String::new()),
+        tags: None,
+        reason: Some("   ".to_string()),
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(empty_body.body.as_deref(), Some(""));
+    assert_eq!(empty_body.reason, "Edited in web console");
+
+    let clear_tags = validate_update_document_request(&UpdateContentDocumentRequest {
+        expected_version: 3,
+        title: None,
+        body: None,
+        tags: Some(vec![]),
+        reason: None,
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(clear_tags.tags, Some(vec![]));
+
+    // Unknown JSON fields rejected by deny_unknown_fields.
+    assert!(
+        serde_json::from_str::<UpdateContentDocumentRequest>(
+            r#"{"expected_version": 1, "title": "Ok", "space": "other"}"#
+        )
+        .is_err()
+    );
+
+    // Invalid expected_version (< 1).
+    for bad_ver in [0, -1, i32::MIN] {
+        assert!(
+            validate_update_document_request(&UpdateContentDocumentRequest {
+                expected_version: bad_ver,
+                title: Some("Ok".to_string()),
+                body: None,
+                tags: None,
+                reason: None,
+            })
+            .is_err()
+        );
+    }
+
+    // No editable fields provided.
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: None,
+            body: None,
+            tags: None,
+            reason: Some("Reason without fields".to_string()),
+        })
+        .is_err()
+    );
+
+    // Title bounds and control chars: 1..=300 chars, no control chars.
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: Some("a".repeat(myctx_core::validated::MAX_DOCUMENT_TITLE_CHARS)),
+            body: None,
+            tags: None,
+            reason: None,
+        })
+        .is_ok()
+    );
+    for bad_title in [
+        "".to_string(),
+        "   \t ".to_string(),
+        "a".repeat(myctx_core::validated::MAX_DOCUMENT_TITLE_CHARS + 1),
+        "Line 1\nLine 2".to_string(),
+        "Tab\there".to_string(),
+        "Null\0byte".to_string(),
+    ] {
+        assert!(
+            validate_update_document_request(&UpdateContentDocumentRequest {
+                expected_version: 1,
+                title: Some(bad_title),
+                body: None,
+                tags: None,
+                reason: None,
+            })
+            .is_err()
+        );
+    }
+
+    // Body bounds and NUL byte rejection: 0..=250_000 chars, no NUL bytes.
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: None,
+            body: Some("x".repeat(MAX_DOCUMENT_BODY_CHARS)),
+            tags: None,
+            reason: None,
+        })
+        .is_ok()
+    );
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: None,
+            body: Some("x".repeat(MAX_DOCUMENT_BODY_CHARS + 1)),
+            tags: None,
+            reason: None,
+        })
+        .is_err()
+    );
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: None,
+            body: Some("hello\0world".to_string()),
+            tags: None,
+            reason: None,
+        })
+        .is_err()
+    );
+
+    // Tags bounds: <= 50 tags, each <= 64 chars, no control chars.
+    let fifty_tags: Vec<String> = (0..myctx_core::validated::MAX_DOCUMENT_TAGS)
+        .map(|i| format!("t{i}"))
+        .collect();
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: None,
+            body: None,
+            tags: Some(fifty_tags),
+            reason: None,
+        })
+        .is_ok()
+    );
+    let fifty_one_tags: Vec<String> = (0..=myctx_core::validated::MAX_DOCUMENT_TAGS)
+        .map(|i| format!("t{i}"))
+        .collect();
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: None,
+            body: None,
+            tags: Some(fifty_one_tags),
+            reason: None,
+        })
+        .is_err()
+    );
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: None,
+            body: None,
+            tags: Some(vec!["a".repeat(myctx_core::validated::MAX_TAG_CHARS)]),
+            reason: None,
+        })
+        .is_ok()
+    );
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: None,
+            body: None,
+            tags: Some(vec!["a".repeat(myctx_core::validated::MAX_TAG_CHARS + 1)]),
+            reason: None,
+        })
+        .is_err()
+    );
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: None,
+            body: None,
+            tags: Some(vec!["bad\ntag".to_string()]),
+            reason: None,
+        })
+        .is_err()
+    );
+
+    // Reason bounds and control chars.
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: Some("Ok".to_string()),
+            body: None,
+            tags: None,
+            reason: Some("r".repeat(501)),
+        })
+        .is_err()
+    );
+    assert!(
+        validate_update_document_request(&UpdateContentDocumentRequest {
+            expected_version: 1,
+            title: Some("Ok".to_string()),
+            body: None,
+            tags: None,
+            reason: Some("bad\nreason".to_string()),
+        })
+        .is_err()
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn classify_document_update_miss_maps_status_codes_and_envelopes() -> anyhow::Result<()> {
+    use axum::body::to_bytes;
+    use chrono::Utc;
+
+    let now = Utc::now();
+
+    // 1. Invisible or nonexistent -> 404 not_found.
+    let resp_404 = crate::routes::app_error_response(classify_document_update_miss(3, None));
+    assert_eq!(resp_404.status(), StatusCode::NOT_FOUND);
+    crate::routes::assert_no_store_headers(resp_404.headers());
+    let j404: serde_json::Value =
+        serde_json::from_slice(&to_bytes(resp_404.into_body(), 4096).await?)?;
+    assert_eq!(j404["code"], "not_found");
+    assert_eq!(j404["error"]["code"], "not_found");
+
+    // 2. Read-only access takes priority over archived & version mismatch -> 403 write_access_denied.
+    let resp_403 = crate::routes::app_error_response(classify_document_update_miss(
+        3,
+        Some(DocumentWriteDiag {
+            my_access: 1,
+            archived_at: Some(now),
+            version: 9,
+            updated_by: "alice".to_string(),
+            updated_at: now,
+        }),
+    ));
+    assert_eq!(resp_403.status(), StatusCode::FORBIDDEN);
+    crate::routes::assert_no_store_headers(resp_403.headers());
+    let j403: serde_json::Value =
+        serde_json::from_slice(&to_bytes(resp_403.into_body(), 4096).await?)?;
+    assert_eq!(j403["code"], "write_access_denied");
+    assert_eq!(j403["error"]["code"], "write_access_denied");
+
+    // 3. Writable archived document -> 409 document_archived.
+    let resp_arch = crate::routes::app_error_response(classify_document_update_miss(
+        3,
+        Some(DocumentWriteDiag {
+            my_access: 2,
+            archived_at: Some(now),
+            version: 5,
+            updated_by: "alice".to_string(),
+            updated_at: now,
+        }),
+    ));
+    assert_eq!(resp_arch.status(), StatusCode::CONFLICT);
+    crate::routes::assert_no_store_headers(resp_arch.headers());
+    let j_arch: serde_json::Value =
+        serde_json::from_slice(&to_bytes(resp_arch.into_body(), 4096).await?)?;
+    assert_eq!(j_arch["code"], "document_archived");
+    assert_eq!(j_arch["error"]["code"], "document_archived");
+
+    // 4. Writable active document with version mismatch -> 409 version_conflict + details.
+    let resp_conflict = crate::routes::app_error_response(classify_document_update_miss(
+        3,
+        Some(DocumentWriteDiag {
+            my_access: 3,
+            archived_at: None,
+            version: 5,
+            updated_by: "bob".to_string(),
+            updated_at: now,
+        }),
+    ));
+    assert_eq!(resp_conflict.status(), StatusCode::CONFLICT);
+    crate::routes::assert_no_store_headers(resp_conflict.headers());
+    let j_conf: serde_json::Value =
+        serde_json::from_slice(&to_bytes(resp_conflict.into_body(), 4096).await?)?;
+    assert_eq!(j_conf["code"], "version_conflict");
+    assert_eq!(j_conf["error"]["code"], "version_conflict");
+    assert!(
+        j_conf["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("Reload and try again."))
+    );
+    assert_eq!(j_conf["error"]["details"]["expected_version"], 3);
+    assert_eq!(j_conf["error"]["details"]["current_version"], 5);
+    assert_eq!(j_conf["error"]["details"]["updated_by"], "bob");
+    assert!(j_conf["error"]["details"]["updated_at"].as_str().is_some());
+
+    Ok(())
+}

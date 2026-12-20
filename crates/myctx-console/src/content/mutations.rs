@@ -6,14 +6,20 @@ use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use myctx_core::validated::{AuditReason, LinkRelation, SecretFieldKey, ShortDescription};
+use chrono::{DateTime, Utc};
+use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::validated::{
+    AuditReason, LinkRelation, MAX_DOCUMENT_TAGS, MAX_DOCUMENT_TITLE_CHARS, SecretFieldKey,
+    ShortDescription, Tag,
+};
 use myctx_store::agents;
 use myctx_store::documents as documents_domain;
 use myctx_store::secrets::{
     self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, SecretLookup,
     UpsertSecretParams,
 };
-use myctx_store::{format_opt_ts, format_ts};
+use myctx_store::{VersionConflictDetails, format_opt_ts, format_ts};
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::dto::{
@@ -21,13 +27,247 @@ use super::dto::{
     ContentDocumentMutationRequest, ContentDocumentMutationResponse, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, PutSecretRequest, PutSecretResponse,
     SecretRevealRequest, SecretRevealResponse, SecretVersionSummary, SecretVersionsResponse,
+    UpdateContentDocumentRequest,
 };
 use super::parsing::{no_cache_json, require_secrets_enabled};
+use super::read::load_document_detail_response;
 use crate::circles::{
-    ApiResult, bad_request, parse_document_id, parse_json, require_session, require_write_session,
-    ui_ro_tx, ui_rw_tx,
+    ApiErr, ApiResult, bad_request, parse_document_id, parse_json, require_session,
+    require_write_session, ui_ro_tx, ui_rw_tx,
 };
-use crate::routes::{SourcesState, api_json};
+use crate::routes::{SourcesState, api_error, api_error_with_code, api_json};
+
+pub const MAX_DOCUMENT_BODY_CHARS: usize = 250_000;
+const MAX_DOCUMENT_BODY_CHARS_I32: i32 = 250_000;
+
+// ============================================================================
+// 7. PATCH /api/content/documents/{id} (in-place document edit)
+// ============================================================================
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ValidatedUpdateDocument {
+    pub expected_version: i32,
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentWriteDiag {
+    pub my_access: i16,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub version: i32,
+    pub updated_by: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+pub fn validate_update_document_request(
+    req: &UpdateContentDocumentRequest,
+) -> Result<ValidatedUpdateDocument, String> {
+    if req.expected_version < 1 {
+        return Err("expected_version must be >= 1.".to_string());
+    }
+    if req.title.is_none() && req.body.is_none() && req.tags.is_none() {
+        return Err("Provide at least one of title, body, or tags to update.".to_string());
+    }
+
+    let title = match req.title.as_deref() {
+        None => None,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            let len = trimmed.chars().count();
+            if len == 0 || len > MAX_DOCUMENT_TITLE_CHARS {
+                return Err(format!(
+                    "`title` must be 1..={MAX_DOCUMENT_TITLE_CHARS} non-whitespace characters."
+                ));
+            }
+            if trimmed.chars().any(char::is_control) {
+                return Err("`title` must not contain control characters.".to_string());
+            }
+            Some(trimmed.to_string())
+        }
+    };
+
+    let body = match req.body.as_deref() {
+        None => None,
+        Some(raw) => {
+            if raw.contains('\0') {
+                return Err("`body` must not contain NUL bytes.".to_string());
+            }
+            if raw.chars().count() > MAX_DOCUMENT_BODY_CHARS {
+                return Err(format!(
+                    "`body` exceeds maximum length of {MAX_DOCUMENT_BODY_CHARS} characters."
+                ));
+            }
+            Some(raw.to_string())
+        }
+    };
+
+    let tags = match req.tags.as_deref() {
+        None => None,
+        Some(raw_tags) => {
+            if raw_tags.len() > MAX_DOCUMENT_TAGS {
+                return Err(format!("Too many tags: maximum is {MAX_DOCUMENT_TAGS}."));
+            }
+            let mut out = Vec::with_capacity(raw_tags.len());
+            for raw in raw_tags {
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                let tag = Tag::try_new(raw).map_err(|e| e.to_string())?;
+                out.push(tag.into_inner());
+            }
+            out.sort();
+            out.dedup();
+            Some(out)
+        }
+    };
+
+    let reason = validate_mutation_reason(req.reason.as_deref(), "Edited in web console")?;
+
+    Ok(ValidatedUpdateDocument {
+        expected_version: req.expected_version,
+        title,
+        body,
+        tags,
+        reason,
+    })
+}
+
+pub fn classify_document_update_miss(
+    expected_version: i32,
+    diag: Option<DocumentWriteDiag>,
+) -> AppError {
+    let Some(d) = diag else {
+        return AppError::tool(McpErrorCode::NotFound, "Document not found.");
+    };
+    if d.my_access < 2 {
+        return AppError::tool(
+            McpErrorCode::WriteAccessDenied,
+            "You only have read access to this document and cannot edit it.",
+        );
+    }
+    if d.archived_at.is_some() {
+        return AppError::tool(
+            McpErrorCode::DocumentArchived,
+            "Document is archived and cannot be edited directly.",
+        );
+    }
+    VersionConflictDetails {
+        expected_version,
+        current_version: d.version,
+        updated_by: d.updated_by,
+        updated_at: d.updated_at,
+    }
+    .into_app_error(Some("Reload and try again."))
+}
+
+pub fn parse_patch_json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiErr> {
+    payload.map(|Json(v)| v).map_err(|err| {
+        if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiErr::from(api_error_with_code(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "Request body exceeds maximum allowed size.",
+            ))
+        } else {
+            ApiErr::from(api_error(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid JSON request body: {}", err.body_text()),
+            ))
+        }
+    })
+}
+
+pub fn unprocessable_entity(msg: impl Into<String>) -> ApiErr {
+    ApiErr::from(api_error_with_code(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_input",
+        msg,
+    ))
+}
+
+pub async fn patch_api_content_document(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    headers: HeaderMap,
+    payload: Result<Json<UpdateContentDocumentRequest>, JsonRejection>,
+) -> ApiResult {
+    let session = require_write_session(&state, &headers).await?;
+    let document_id = parse_document_id(&raw_id)?;
+    let req = parse_patch_json(payload)?;
+    let validated = validate_update_document_request(&req).map_err(unprocessable_entity)?;
+    let tx_ctx = ui_rw_tx(&state, session.user_id, validated.reason);
+    let expected_version = validated.expected_version;
+    let title = validated.title;
+    let body = validated.body;
+    let tags = validated.tags;
+
+    state
+        .pools
+        .with_user_tx(&tx_ctx, move |tx| {
+            Box::pin(async move {
+                let updated: Option<Uuid> = sqlx::query_scalar(
+                    "UPDATE context.documents
+                     SET
+                       title = COALESCE($3::text, title),
+                       body  = COALESCE($4::text, body),
+                       tags  = COALESCE($5::text[], tags)
+                     WHERE id = $1::uuid
+                       AND version = $2::integer
+                       AND archived_at IS NULL
+                     RETURNING id",
+                )
+                .bind(document_id)
+                .bind(expected_version)
+                .bind(title.as_deref())
+                .bind(body.as_deref())
+                .bind(tags.as_deref())
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+
+                if updated.is_some() {
+                    return Ok(());
+                }
+
+                let diag_row = sqlx::query(
+                    "SELECT version, archived_at, updated_at, updated_by,
+                            context.my_document_access(id) AS my_access
+                     FROM context.documents
+                     WHERE id = $1::uuid",
+                )
+                .bind(document_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+
+                let diag = diag_row.map(|r| DocumentWriteDiag {
+                    my_access: r.get("my_access"),
+                    archived_at: r.get("archived_at"),
+                    version: r.get("version"),
+                    updated_by: r.get("updated_by"),
+                    updated_at: r.get("updated_at"),
+                });
+                Err(classify_document_update_miss(expected_version, diag))
+            })
+        })
+        .await?;
+
+    let detail = load_document_detail_response(
+        &state,
+        session.user_id,
+        document_id,
+        0,
+        MAX_DOCUMENT_BODY_CHARS_I32,
+        true,
+        None,
+    )
+    .await?;
+
+    Ok(api_json(StatusCode::OK, &detail))
+}
 
 const MAX_BULK_ARCHIVE_IDS: usize = 100;
 const MAX_SECRET_VERSIONS_LIST_LIMIT: i64 = 50;

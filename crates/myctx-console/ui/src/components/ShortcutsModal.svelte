@@ -13,6 +13,7 @@
     { keys: ['/'], desc: 'Filter current table by keyword' },
     { keys: ['['], desc: 'Toggle navigation sidebar' },
     { keys: [']'], desc: 'Toggle document details inspector' },
+    { keys: ['e'], desc: 'Edit current document' },
     { keys: ['1', '2', '3', '4'], desc: 'Switch Document / History / Links / Files' },
     { keys: ['j', 'k'], desc: 'Next / previous email in Email Feed' },
     { keys: ['i', 's', 'u'], desc: 'Import / Skip / Restore in Email Feed' },

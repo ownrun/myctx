@@ -1092,6 +1092,17 @@
           clearPreviewSelection();
         }
       }
+
+      if (isSplitActive && !options.append) {
+        const nextVisible = visibleMessages;
+        const inVisible =
+          selectedKey !== null &&
+          nextVisible.some((m) => hitKey(m) === selectedKey);
+        const firstVisible = nextVisible[0];
+        if (!inVisible && firstVisible) {
+          void selectFeedHit(firstVisible);
+        }
+      }
     } catch (err) {
       if (seq !== feedFetchSeq) return;
       feedError = errorMessage(err, 'Failed to load live email feed.');
@@ -2815,6 +2826,22 @@
         </div>
       </div>
 
+      <div class="canvas-topbar-center">
+        <button
+          type="button"
+          class="topbar-center-search-btn"
+          aria-label="Search everything and jump"
+          title="Search everything & jump (&#x2318;K)"
+          onclick={onOpenCommandPalette}
+        >
+          <span class="topbar-center-search-left">
+            <Icon name="search" size="sm" />
+            <span>Search or jump...</span>
+          </span>
+          <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
+        </button>
+      </div>
+
       <div class="canvas-topbar-right">
         {#if showKeywordInput}
           {@render renderKeywordSearchForm('topbar-search-wrap', 'topbar-search-icon', 'topbar-search-input')}
@@ -2856,17 +2883,6 @@
           onclick={() => fetchFeed({ refresh: true, append: false })}
         >
           <Icon name="refresh" size="sm" />
-        </button>
-
-        <button
-          type="button"
-          class="global-search-btn"
-          aria-label="Search everything and jump"
-          title="Search everything & jump (&#x2318;K)"
-          onclick={onOpenCommandPalette}
-        >
-          <Icon name="search" size="sm" />
-          <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
         </button>
       </div>
     </div>
@@ -3545,7 +3561,7 @@
 
     <div class="feed-split-body">
       <section class="feed-split-list" aria-label="Live emails">
-        {#if feedLoading && allMessages.length === 0}
+        {#if (feedLoading || (!feedLoadedOnce && sources.length > 0)) && allMessages.length === 0}
           <div class="loading-box" role="status">Loading live mailboxes...</div>
         {:else if visibleMessages.length === 0}
           {@render renderFeedEmptyState('feed-split-empty')}
@@ -3640,7 +3656,7 @@
         {:else}
           <div class="feed-split-preview-empty">
             <p class="hint">
-              {feedLoading ? 'Loading live mailboxes...' : 'Select an email from the list to read and import.'}
+              {feedLoading || (!feedLoadedOnce && sources.length > 0) ? 'Loading live mailboxes...' : 'Select an email from the list to read and import.'}
             </p>
           </div>
         {/if}
@@ -3783,7 +3799,7 @@
       {@render renderActiveFilterChips('')}
       {@render renderFeedWarningsAndError()}
 
-      {#if feedLoading && allMessages.length === 0}
+      {#if (feedLoading || (!feedLoadedOnce && sources.length > 0)) && allMessages.length === 0}
         <div class="loading-box" role="status">Loading live mailboxes...</div>
       {:else if visibleMessages.length === 0}
         {@render renderFeedEmptyState('flush-empty-action')}
@@ -3987,21 +4003,26 @@
           {/if}
         </div>
 
-        <div class="canvas-topbar-right">
-          {#if isDesktopRail && selectedHit}
-            {@render renderDesktopTriageActions()}
-          {/if}
-
+        <div class="canvas-topbar-center">
           <button
             type="button"
-            class="global-search-btn"
+            class="topbar-center-search-btn"
             aria-label="Search everything and jump"
             title="Search everything & jump (&#x2318;K)"
             onclick={onOpenCommandPalette}
           >
-            <Icon name="search" size="sm" />
+            <span class="topbar-center-search-left">
+              <Icon name="search" size="sm" />
+              <span>Search or jump...</span>
+            </span>
             <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
           </button>
+        </div>
+
+        <div class="canvas-topbar-right">
+          {#if isDesktopRail && selectedHit}
+            {@render renderDesktopTriageActions()}
+          {/if}
         </div>
       </div>
     </header>

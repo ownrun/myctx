@@ -16,15 +16,18 @@
     has_secret: boolean; files: string[]; circles: string[];
   };
   type Page = { revision: number; circles: string[]; documents: AgentDocument[] };
-  let { request, selected, connection, onRequestConfirm, sourcesEnabled, secretsEnabled, showRailExpand, onExpandRail }: {
+  let { request, selected, connection, onNavigate, onRequestConfirm, sourcesEnabled, secretsEnabled, showRailExpand, onExpandRail, isDesktopRail = true, onOpenCommandPalette }: {
     request: <T>(path: string, options?: { method: 'POST' | 'PUT'; body: unknown }) => Promise<T>;
     selected: string;
     connection: string;
+    onNavigate?: (href: string, replace?: boolean) => void;
     onRequestConfirm: (modal: ConfirmModalState) => void;
     secretsEnabled: boolean;
     sourcesEnabled: boolean;
     showRailExpand: boolean;
     onExpandRail: () => void;
+    isDesktopRail?: boolean;
+    onOpenCommandPalette?: () => void;
   } = $props();
   let agents = $state<Agent[]>([]);
   let approvals = $state<Approval[]>([]);
@@ -66,8 +69,18 @@
   let message = $state('');
   let now = $state(Date.now());
   let seq = 0;
+  let initialized = false;
+  let prevSelected = '';
   const url = '/api/agents';
   const perPage = 50;
+
+  function follow(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
+    if (!onNavigate || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const href = event.currentTarget.getAttribute('href');
+    if (!href || !href.startsWith('/?')) return;
+    event.preventDefault();
+    onNavigate(href);
+  }
   const directory = $derived.by(() => {
     const existing = new Set(agents.map(a => a.id));
     const list = agents.map(a => ({ id: a.id, name: a.name, agent: a as Agent | null }));
@@ -202,6 +215,8 @@
     });
   }
   onMount(() => {
+    prevSelected = selected;
+    initialized = true;
     void refresh();
     const timer = setInterval(() => now = Date.now(), 1000);
     const onFocus = () => {
@@ -213,23 +228,123 @@
       window.removeEventListener('focus', onFocus);
     };
   });
+
+  $effect(() => {
+    const nextSelected = selected;
+    if (!initialized || nextSelected === prevSelected) return;
+    prevSelected = nextSelected;
+    seq++;
+    editing = false;
+    renaming = false;
+    error = '';
+    message = '';
+    q = '';
+    offset = 0;
+    page = null;
+    if (nextSelected) {
+      const target = agents.find((a) => a.id === nextSelected);
+      if (target) {
+        if (connected(target)) {
+          void browse(0);
+        }
+      } else {
+        void refresh();
+      }
+    } else if (!agents.length) {
+      void refresh();
+    }
+  });
 </script>
 
 {#snippet secretList()}
-  <SecretApprovals {request} {onRequestConfirm} bind:rows={approvals}
+  <SecretApprovals {request} {onNavigate} {onRequestConfirm} bind:rows={approvals}
     route={{ directory: 'agents', selected, connection }} />
 {/snippet}
 
+{#if isDesktopRail}
+  <div class="canvas-topbar">
+    <div class="canvas-topbar-inner">
+      <div class="canvas-topbar-left">
+        {#if showRailExpand}
+          <button
+            type="button"
+            class="rail-icon-btn"
+            aria-label="Show navigation sidebar"
+            title="Show sidebar ([)"
+            onclick={onExpandRail}
+          >
+            <Icon name="sidebar" size="sm" />
+          </button>
+        {/if}
+
+        <nav class="topbar-breadcrumbs topbar-breadcrumbs-primary" aria-label="Agents scope">
+          {#if selected}
+            <a class="topbar-crumb-btn" href="/?tab=agents" onclick={follow}>Agents</a>
+            <span class="topbar-crumb-sep" aria-hidden="true">/</span>
+            <span class="topbar-crumb-title">
+              {agent?.name ?? (fallback ? agentLabel(fallback) : 'Agent')}
+            </span>
+          {:else}
+            <span class="topbar-title-crumb">Agents</span>
+          {/if}
+        </nav>
+      </div>
+
+      {#if onOpenCommandPalette}
+        <div class="canvas-topbar-center">
+          <button
+            type="button"
+            class="topbar-center-search-btn"
+            aria-label="Search everything and jump"
+            title="Search or jump (&#x2318;K)"
+            onclick={onOpenCommandPalette}
+          >
+            <span class="topbar-center-search-left">
+              <Icon name="search" size="sm" />
+              <span>Search or jump...</span>
+            </span>
+            <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
+          </button>
+        </div>
+      {/if}
+
+      <div class="canvas-topbar-right">
+        <button
+          type="button"
+          class="rail-icon-btn"
+          aria-label="Refresh agents"
+          title="Refresh"
+          disabled={pending || saving}
+          onclick={() => { message = ''; void refresh(); }}
+        >
+          <Icon name="refresh" size="sm" />
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 <section class="agents">
   <header>
-    {#if showRailExpand}<button class="icon-btn" aria-label="Show navigation sidebar" onclick={onExpandRail}><Icon name="sidebar" size="sm" /></button>{/if}
-    {#if selected}<a href="/?tab=agents">All agents</a>{:else}<h1>Agents</h1>{/if}
-    <button class="icon-btn" aria-label="Refresh" title="Refresh" disabled={pending || saving} onclick={() => { message = ''; void refresh(); }}><Icon name="refresh" /></button>
+    {#if selected}
+      <a href="/?tab=agents" onclick={follow}>All agents</a>
+    {:else}
+      <div class="heading-copy">
+        <h1>Agents</h1>
+        <p class="subtitle">Control which documents, ordinary files, and circles each connected AI assistant can access.</p>
+      </div>
+    {/if}
+    {#if !isDesktopRail}
+      <button class="icon-btn" aria-label="Refresh" title="Refresh" disabled={pending || saving} onclick={() => { message = ''; void refresh(); }}><Icon name="refresh" /></button>
+    {/if}
   </header>
   {#if error}<p role="alert">{error}</p>{:else if message}<p role="status">{message}</p>{/if}
   {#if !selected}
     {#if directory.length}
-      <input type="search" placeholder="Search agents" aria-label="Search agents" bind:value={q} />
+      <label class="agent-filter-box">
+        <Icon name="filter" size="sm" />
+        <input type="search" placeholder="Filter agents..." aria-label="Filter agents" bind:value={q} />
+      </label>
       <table>
         <thead>
           <tr><th>Agent</th><th>Document limit</th>{#if secretsEnabled}<th>Secrets</th>{/if}<th class="wide">Last seen</th></tr>
@@ -241,7 +356,7 @@
             {@const href = accessHref('agents',entry.id)}
             <tr>
               <td>
-                <a {href}><strong><bdi>{entry.name}</bdi></strong></a>
+                <a {href} onclick={follow}><strong><bdi>{entry.name}</bdi></strong></a>
                 {#if a && !connected(a)}<small>Disconnected</small>{/if}
                 {#if a && directory.some(other => other.id !== a.id && other.name === entry.name)}
                   <small>{a.client === 'external-as' ? a.issuer : a.client}</small>
@@ -253,8 +368,8 @@
               <td>{!a ? '-' : a.selected ? a.documents.length || a.circles.length ? 'Selected' : 'None' : 'All documents'}</td>
               {#if secretsEnabled}
                 <td>
-                  {#if group?.pending}<a {href}>{group.pending} pending</a>
-                  {:else if group?.granted}<a {href}>{group.granted} approved</a>
+                  {#if group?.pending}<a {href} onclick={follow}>{group.pending} pending</a>
+                  {:else if group?.granted}<a {href} onclick={follow}>{group.granted} approved</a>
                   {:else}None{/if}
                 </td>
               {/if}
@@ -404,17 +519,23 @@
 </section>
 
 <style>
-  .agents { width: 100%; max-width: 1050px; margin: 0 auto 2rem; padding: 40px 48px; font-size: 0.9rem; line-height: 1.5; overflow-wrap: anywhere; }
+  .agents { width: 100%; max-width: var(--page-max-width, 1160px); margin: 0 auto 2rem; padding: 24px 28px 72px; font-size: 0.9rem; line-height: 1.5; overflow-wrap: anywhere; }
   header, .row { display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; }
+  header { align-items: flex-start; flex-wrap: nowrap; }
   header, .actions, form { margin-bottom: 1.1rem; }
-  header > :last-child { margin-left: auto; }
-  h1 { font-size: 26px; margin: 0 auto 0 0; letter-spacing: -0.035em; }
+  header > :last-child { margin-left: auto; flex-shrink: 0; }
+  .heading-copy { margin: 0 auto 0 0; display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+  h1 { font-size: 26px; margin: 0; letter-spacing: -0.035em; line-height: 1.2; }
+  .subtitle { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
   h2 { margin: 0.6rem auto 0.6rem 0; font-size: 1rem; }
   p, summary, small { color: var(--muted); }
   small { display: block; }
   a, strong { color: var(--fg); text-underline-offset: 0.18em; }
   label, summary { cursor: pointer; }
   input[type="search"], input[type="text"] { min-width: 0; width: min(17rem,100%); border: 1px solid var(--border-input); border-radius: var(--radius); padding: 0.55rem; background: var(--surface); color: var(--fg); }
+  .agent-filter-box { display: inline-flex; align-items: center; gap: 0.45rem; height: 2.1rem; width: min(17rem, 100%); padding: 0 0.65rem; border: 1px solid var(--border-input); border-radius: var(--radius-sm); background: var(--input-bg); color: var(--muted); margin: 0 0 0.6rem; }
+  .agent-filter-box:focus-within { outline: 2px solid var(--focus); }
+  .agent-filter-box input[type="search"] { border: 0; padding: 0; background: transparent; outline: none; width: 100%; font: inherit; font-size: 0.83rem; }
   table { border-collapse: collapse; width: 100%; table-layout: fixed; }
   td, th { text-align: left; padding: 0.8rem 0.4rem; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 500; }

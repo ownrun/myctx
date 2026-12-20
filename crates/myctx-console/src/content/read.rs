@@ -5,7 +5,8 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
-use myctx_core::error::AppError;
+use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::validated::UserId;
 use myctx_files::upload::resolve_file_size;
 use myctx_store::documents::{
     self as documents_domain, BrowseDocumentsQuery, DocumentListRow, DocumentLookup,
@@ -668,33 +669,31 @@ pub async fn get_api_content_files(
 // 3. GET /sources/api/content/documents/{id}?body_offset=0&max_body_chars=50000
 // ============================================================================
 
-pub async fn get_api_content_document(
-    State(state): State<Arc<SourcesState>>,
-    Path(raw_id): Path<String>,
-    query: Result<Query<DocumentDetailQuery>, QueryRejection>,
-    headers: HeaderMap,
-) -> ApiResult {
-    let session = require_session(&state, &headers).await?;
-    let document_id = parse_document_id(&raw_id)?;
-    let query = parse_query(query)?;
-    let params = parse_detail_params(&query).map_err(bad_request)?;
-
-    let tx_ctx = ui_ro_tx(&state, session.user_id);
+pub(super) async fn load_document_detail_response(
+    state: &SourcesState,
+    user_id: UserId,
+    document_id: Uuid,
+    body_offset: i32,
+    max_body_chars: i32,
+    include_archived: bool,
+    focus_file: Option<Uuid>,
+) -> Result<ContentDocumentDetailResponse, ApiErr> {
+    let tx_ctx = ui_ro_tx(state, user_id);
     let raw = match documents_domain::get_document_detail(
         &state.pools,
         &tx_ctx,
         GetDocumentParams {
             lookup: DocumentLookup::ById {
                 id: document_id,
-                include_archived: params.include_archived,
+                include_archived,
             },
-            body_offset: params.body_offset,
-            max_body_chars: params.max_body_chars,
+            body_offset,
+            max_body_chars,
             requested_version: None,
             member_order: MemberOrder::RoleThenUsername,
             include_links: false,
             files_newest_first: false,
-            focus_file: query.focus_file,
+            focus_file,
             include_secret_privileges: true,
         },
     )
@@ -702,7 +701,10 @@ pub async fn get_api_content_document(
     {
         Ok(document) => document,
         // Uniform 404 across nonexistent IDs, archived rows, and other users' private spaces.
-        Err(AppError::Tool { .. }) => {
+        Err(AppError::Tool {
+            code: McpErrorCode::NotFound,
+            ..
+        }) => {
             return Err(ApiErr::from(api_error(
                 StatusCode::NOT_FOUND,
                 "Document not found.",
@@ -726,7 +728,7 @@ pub async fn get_api_content_document(
 
     let returned_chars = raw.body.chars().count();
     let (body_total_chars, body_offset, body_truncated, next_body_offset) =
-        compute_body_pagination(params.body_offset, raw.body_total_chars, returned_chars);
+        compute_body_pagination(body_offset, raw.body_total_chars, returned_chars);
     let has_secret = raw.has_secret.unwrap_or(false);
     let (can_reveal_secret, can_manage_secret) = compute_secret_capabilities(
         state.config.server.allow_secrets,
@@ -738,36 +740,57 @@ pub async fn get_api_content_document(
         raw.archived_at.is_some(),
     );
 
-    Ok(api_json(
-        StatusCode::OK,
-        &ContentDocumentDetailResponse {
-            id: raw.id,
-            space: raw.space,
-            title: raw.title,
-            body: raw.body,
-            body_total_chars,
-            body_offset,
-            body_truncated,
-            next_body_offset,
-            tags: raw.tags,
-            external_key: raw.external_key,
-            starts_on: format_opt_ts(raw.starts_on),
-            ends_on: format_opt_ts(raw.ends_on),
-            days_left: raw.days_left,
-            version: raw.version,
-            created_at: format_ts(raw.created_at),
-            updated_at: format_ts(raw.updated_at),
-            archived_at: format_opt_ts(raw.archived_at),
-            has_secret,
-            secret_version: raw.secret_version,
-            can_reveal_secret,
-            can_manage_secret,
-            my_access: access_level_str(raw.my_access_level),
-            members: raw.members,
-            circles: raw.circles,
-            files,
-        },
-    ))
+    Ok(ContentDocumentDetailResponse {
+        id: raw.id,
+        space: raw.space,
+        title: raw.title,
+        body: raw.body,
+        body_total_chars,
+        body_offset,
+        body_truncated,
+        next_body_offset,
+        tags: raw.tags,
+        external_key: raw.external_key,
+        starts_on: format_opt_ts(raw.starts_on),
+        ends_on: format_opt_ts(raw.ends_on),
+        days_left: raw.days_left,
+        version: raw.version,
+        created_at: format_ts(raw.created_at),
+        updated_at: format_ts(raw.updated_at),
+        archived_at: format_opt_ts(raw.archived_at),
+        has_secret,
+        secret_version: raw.secret_version,
+        can_reveal_secret,
+        can_manage_secret,
+        my_access: access_level_str(raw.my_access_level),
+        members: raw.members,
+        circles: raw.circles,
+        files,
+    })
+}
+
+pub async fn get_api_content_document(
+    State(state): State<Arc<SourcesState>>,
+    Path(raw_id): Path<String>,
+    query: Result<Query<DocumentDetailQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let session = require_session(&state, &headers).await?;
+    let document_id = parse_document_id(&raw_id)?;
+    let query = parse_query(query)?;
+    let params = parse_detail_params(&query).map_err(bad_request)?;
+    let detail = load_document_detail_response(
+        &state,
+        session.user_id,
+        document_id,
+        params.body_offset,
+        params.max_body_chars,
+        params.include_archived,
+        query.focus_file,
+    )
+    .await?;
+
+    Ok(api_json(StatusCode::OK, &detail))
 }
 
 // ============================================================================

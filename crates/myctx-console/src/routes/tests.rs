@@ -1958,3 +1958,224 @@ async fn single_shot_upload_timeout_returns_console_json_error_envelope() -> any
 
     Ok(())
 }
+
+#[tokio::test]
+async fn patch_content_item_route_auth_csrf_same_origin_and_body_limit() -> anyhow::Result<()> {
+    use axum::Json;
+    use axum::body::{Body, to_bytes};
+    use axum::extract::rejection::JsonRejection;
+    use axum::routing::patch;
+    use myctx_core::validated::Username;
+    use sqlx::postgres::PgPoolOptions;
+    use tower::ServiceExt as _;
+
+    myctx_sources::imap::install_default_crypto_provider();
+
+    let cfg = Arc::new(test_config()?);
+    let lazy_pool =
+        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
+    let pools = DbPools::from_pools(lazy_pool.clone(), lazy_pool, 5_000, 30_000);
+    let oauth = Arc::new(OAuthState::new(cfg.clone(), pools.clone())?);
+    let blobs: Arc<dyn BlobStore> = Arc::new(NoopBlobStore);
+    let sem = Arc::new(Semaphore::new(4));
+    let state = Arc::new(SourcesState {
+        config: cfg.clone(),
+        pools: pools.clone(),
+        oauth,
+        sync: None,
+        drafts: None,
+        blobs,
+        transfer_semaphore: sem.clone(),
+        multipart: Arc::new(MultipartUploadService::new(cfg.clone(), pools, None, sem)),
+    });
+
+    // 1. Unauthenticated PATCH /api/content/documents/{id} fails fast with 401 + no-store + JSON envelope
+    //    even with a >64 KiB body (pre-body session middleware).
+    let app = router(state.clone());
+    let document_id = Uuid::now_v7();
+    let large_body = format!(
+        r#"{{"expected_version":1,"body":"{}"}}"#,
+        "a".repeat(80 * 1024)
+    );
+    let unauth_resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .method(axum::http::Method::PATCH)
+                .uri(format!("/api/content/documents/{document_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(large_body))?,
+        )
+        .await?;
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+    assert_no_store_headers(unauth_resp.headers());
+    let unauth_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(unauth_resp.into_body(), 4096).await?)?;
+    assert!(unauth_json["error"]["message"].as_str().is_some());
+
+    // 2. Same-origin + CSRF write guards used by PATCH /api/content/documents/{id}.
+    let now = Utc::now();
+    let fake_session = WebSessionUser {
+        session_id: Uuid::now_v7(),
+        user_id: UserId::from_non_nil(Uuid::now_v7())?,
+        db_role: Username::try_new("alice")?,
+        display_name: "Alice".to_string(),
+        provider_id: Some("rauthy".to_string()),
+        oidc_issuer: "https://id.example.com".to_string(),
+        subject: "sub-alice".to_string(),
+        csrf_token: "csrf-patch-token-456".to_string(),
+        authenticated_at: now,
+        eligibility_checked_at: now,
+        last_seen_at: now,
+        idle_expires_at: now + chrono::Duration::days(7),
+        absolute_expires_at: now + chrono::Duration::days(30),
+    };
+
+    let mut cross_headers = HeaderMap::new();
+    cross_headers.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://evil.example"),
+    );
+    cross_headers.insert(
+        HEADER_CSRF_TOKEN,
+        HeaderValue::from_static("csrf-patch-token-456"),
+    );
+    let Err(cross_resp) = check_api_guards(&state, &cross_headers, &fake_session) else {
+        anyhow::bail!("cross-origin PATCH must be rejected");
+    };
+    assert_eq!(cross_resp.status(), StatusCode::FORBIDDEN);
+
+    let mut bad_csrf_headers = HeaderMap::new();
+    bad_csrf_headers.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://ctx.example.com"),
+    );
+    bad_csrf_headers.insert(HEADER_CSRF_TOKEN, HeaderValue::from_static("wrong-token"));
+    let Err(csrf_resp) = check_api_guards(&state, &bad_csrf_headers, &fake_session) else {
+        anyhow::bail!("wrong CSRF token on PATCH must be rejected");
+    };
+    assert_eq!(csrf_resp.status(), StatusCode::FORBIDDEN);
+
+    let mut ok_headers = HeaderMap::new();
+    ok_headers.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://ctx.example.com"),
+    );
+    ok_headers.insert(
+        HEADER_CSRF_TOKEN,
+        HeaderValue::from_static("csrf-patch-token-456"),
+    );
+    assert!(check_api_guards(&state, &ok_headers, &fake_session).is_ok());
+
+    // 3. Verify route-scoped DefaultBodyLimit override inside a 64 KiB outer router
+    //    (matching auth_api's exact layering), plus 400 / 413 / 422 responses.
+    async fn test_patch_handler(
+        axum::extract::Path(raw_id): axum::extract::Path<String>,
+        payload: Result<Json<content::UpdateContentDocumentRequest>, JsonRejection>,
+    ) -> crate::circles::ApiResult {
+        let _id = crate::circles::parse_document_id(&raw_id)?;
+        let req = content::parse_patch_json(payload)?;
+        let validated = content::validate_update_document_request(&req)
+            .map_err(content::unprocessable_entity)?;
+        Ok(api_json(
+            StatusCode::OK,
+            &serde_json::json!({
+                "body_len": validated.body.as_deref().map(str::len).unwrap_or(0),
+            }),
+        ))
+    }
+
+    let inner_limit = 128 * 1024;
+    let patch_router = Router::new()
+        .route(
+            "/api/content/documents/{id}",
+            patch(test_patch_handler).layer(DefaultBodyLimit::max(inner_limit)),
+        )
+        .layer(DefaultBodyLimit::max(64 * 1024));
+
+    // 3a. 90 KiB payload (> outer 64 KiB, < inner 128 KiB) succeeds.
+    let body_90k = format!(
+        r#"{{"expected_version":1,"body":"{}"}}"#,
+        "b".repeat(90 * 1024)
+    );
+    let ok_resp = patch_router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method(axum::http::Method::PATCH)
+                .uri(format!("/api/content/documents/{document_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body_90k))?,
+        )
+        .await?;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let ok_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(ok_resp.into_body(), 4096).await?)?;
+    assert_eq!(ok_json["body_len"], 90 * 1024);
+
+    // 3b. 140 KiB payload (> inner 128 KiB limit) returns 413 payload_too_large.
+    let body_140k = format!(
+        r#"{{"expected_version":1,"body":"{}"}}"#,
+        "c".repeat(140 * 1024)
+    );
+    let big_resp = patch_router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method(axum::http::Method::PATCH)
+                .uri(format!("/api/content/documents/{document_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body_140k))?,
+        )
+        .await?;
+    assert_eq!(big_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_no_store_headers(big_resp.headers());
+    let big_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(big_resp.into_body(), 4096).await?)?;
+    assert_eq!(big_json["code"], "payload_too_large");
+
+    // 3c. Semantic validation failure returns 422 invalid_input.
+    let bad_val_resp = patch_router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method(axum::http::Method::PATCH)
+                .uri(format!("/api/content/documents/{document_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"expected_version":1,"title":"   "}"#))?,
+        )
+        .await?;
+    assert_eq!(bad_val_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_no_store_headers(bad_val_resp.headers());
+    let bad_val_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(bad_val_resp.into_body(), 4096).await?)?;
+    assert_eq!(bad_val_json["code"], "invalid_input");
+
+    // 3d. Unknown JSON field returns 400 Bad Request.
+    let unknown_resp = patch_router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method(axum::http::Method::PATCH)
+                .uri(format!("/api/content/documents/{document_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"expected_version":1,"title":"Ok","space":"evil"}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(unknown_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 3e. Malformed UUID in path returns 400 Bad Request.
+    let bad_id_resp = patch_router
+        .oneshot(
+            axum::http::Request::builder()
+                .method(axum::http::Method::PATCH)
+                .uri("/api/content/documents/not-a-uuid")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"expected_version":1,"title":"Ok"}"#))?,
+        )
+        .await?;
+    assert_eq!(bad_id_resp.status(), StatusCode::BAD_REQUEST);
+
+    Ok(())
+}

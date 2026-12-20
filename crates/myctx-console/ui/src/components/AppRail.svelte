@@ -27,8 +27,10 @@
     targetSpace: string;
     drawerMode: boolean;
     onSelectFiles: () => void;
+    onSelectAgents: () => void;
     onSelectSecrets: () => void;
     secretsEnabled: boolean;
+    secretPendingCount?: number;
     onSelectAllDocuments: () => void;
     onSelectFeed: () => void;
     onSelectFeedSource: (sourceId: string) => void;
@@ -58,8 +60,10 @@
     targetSpace,
     drawerMode,
     onSelectFiles,
+    onSelectAgents,
     onSelectSecrets,
     secretsEnabled,
+    secretPendingCount = 0,
     onSelectAllDocuments,
     onSelectFeed,
     onSelectFeedSource,
@@ -137,8 +141,9 @@
     </div>
   </div>
 
-  <nav class="rail-nav-scroll" aria-label="Library, spaces and connectors">
+  <nav class="rail-nav-scroll" aria-label="Library, spaces, connectors and AI access">
     <div class="rail-group">
+      <div class="rail-group-label">Library</div>
       <button type="button" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'documents' && !selectedSpace} onclick={onSelectAllDocuments}>
         <span class="rail-nav-left"><Icon name="file-text" size="sm" /><span class="rail-nav-label">All documents</span></span>
       </button>
@@ -146,21 +151,6 @@
         <button type="button" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'files'} aria-current={activeTab === 'files' ? 'page' : undefined} onclick={onSelectFiles}>
           <span class="rail-nav-left"><Icon name="paperclip" size="sm" /><span class="rail-nav-label">Files</span></span>
         </button>
-      {/if}
-      <a href="/?tab=agents" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'agents'}
-        aria-current={activeTab === 'agents' ? 'page' : undefined}>
-        <span class="rail-nav-left"><Icon name="users" size="sm" /><span class="rail-nav-label">Agents</span></span>
-      </a>
-      {#if secretsEnabled}
-        <a href="/?tab=secrets" class="rail-nav-item" class:rail-nav-item-active={activeTab === 'secrets'}
-          aria-current={activeTab === 'secrets' ? 'page' : undefined}
-          onclick={(event) => {
-            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            onSelectSecrets();
-          }}>
-          <span class="rail-nav-left"><Icon name="key" size="sm" /><span class="rail-nav-label">Secrets</span></span>
-        </a>
       {/if}
     </div>
     {#if overview && overview.spaces.length > 0}
@@ -197,6 +187,7 @@
                   <Icon name={circle ? 'users' : 'user'} size="sm" />
                   <span class="rail-nav-label">{sp.space}</span>
                 </span>
+                <span class="rail-space-kind">{circle ? 'Circle' : 'Personal'}</span>
               </button>
             </div>
 
@@ -287,6 +278,49 @@
         </div>
       </div>
     {/if}
+
+    <div class="rail-group rail-group-separated">
+      <div class="rail-group-label">AI access</div>
+      <a
+        href="/?tab=agents"
+        class="rail-nav-item"
+        class:rail-nav-item-active={activeTab === 'agents'}
+        aria-current={activeTab === 'agents' ? 'page' : undefined}
+        title="Connected AI assistants and their document and file limits"
+        onclick={(event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          onSelectAgents();
+        }}
+      >
+        <span class="rail-nav-left">
+          <Icon name="shield" size="sm" />
+          <span class="rail-nav-label">Agents</span>
+        </span>
+      </a>
+      {#if secretsEnabled}
+        <a
+          href="/?tab=secrets"
+          class="rail-nav-item"
+          class:rail-nav-item-active={activeTab === 'secrets'}
+          aria-current={activeTab === 'secrets' ? 'page' : undefined}
+          title="Pending requests and approved agent access to secret fields and secret files"
+          onclick={(event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            onSelectSecrets();
+          }}
+        >
+          <span class="rail-nav-left">
+            <Icon name="key" size="sm" />
+            <span class="rail-nav-label">Secret access</span>
+          </span>
+          {#if secretPendingCount > 0}
+            <span class="rail-badge tabular" aria-label="{secretPendingCount} pending">{secretPendingCount}</span>
+          {/if}
+        </a>
+      {/if}
+    </div>
 
   </nav>
 

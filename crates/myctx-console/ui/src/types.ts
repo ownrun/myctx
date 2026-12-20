@@ -463,6 +463,14 @@ export interface MoveSpaceResponse {
   has_secret: boolean;
 }
 
+export interface UpdateContentDocumentRequest {
+  expected_version: number;
+  title?: string;
+  body?: string;
+  tags?: string[];
+  reason?: string;
+}
+
 export interface ContentDocumentMutationResponse {
   id: string;
   version: number;
@@ -1165,16 +1173,19 @@ export class ApiError extends Error {
   status: number;
   code: string | null;
   reauthUrl: string | null;
+  details: Record<string, unknown> | null;
   constructor(
     message: string,
     status: number,
     code: string | null = null,
     reauthUrl: string | null = null,
+    details: Record<string, unknown> | null = null,
   ) {
     super(message);
     this.status = status;
     this.code = code;
     this.reauthUrl = reauthUrl;
+    this.details = details;
   }
 }
 
@@ -1269,6 +1280,7 @@ export async function apiRequest<T>(
         : `Request failed (${res.status})`;
     let code: string | null = null;
     let reauthUrl: string | null = null;
+    let details: Record<string, unknown> | null = null;
     if (data && typeof data === 'object') {
       if ('code' in data && typeof data.code === 'string') {
         code = data.code;
@@ -1292,8 +1304,19 @@ export async function apiRequest<T>(
       ) {
         reauthUrl = data.error.reauth_url;
       }
+      if (
+        'error' in data &&
+        data.error &&
+        typeof data.error === 'object' &&
+        'details' in data.error &&
+        data.error.details &&
+        typeof data.error.details === 'object' &&
+        !Array.isArray(data.error.details)
+      ) {
+        details = data.error.details as Record<string, unknown>;
+      }
     }
-    throw new ApiError(message, res.status, code, reauthUrl);
+    throw new ApiError(message, res.status, code, reauthUrl, details);
   }
 
   return data as T;

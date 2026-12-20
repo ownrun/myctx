@@ -338,7 +338,11 @@ pub fn router(state: Arc<SourcesState>) -> Router {
         )
         .route(
             "/api/content/documents/{id}",
-            get(content::get_api_content_document),
+            get(content::get_api_content_document)
+                .patch(content::patch_api_content_document)
+                .layer(DefaultBodyLimit::max(
+                    state.config.server.mcp_max_request_body_bytes,
+                )),
         )
         .route(
             "/api/content/documents/{id}/archive",

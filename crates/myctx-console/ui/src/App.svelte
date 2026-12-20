@@ -15,6 +15,7 @@
   import ShortcutsModal from './components/ShortcutsModal.svelte';
   import Icon from './Icon.svelte';
   import SourceEditor from './SourceEditor.svelte';
+  import { applyDetailToSummary } from './lib/documentEditor';
   import {
     buildLoginReturnTo,
     buildPermalink,
@@ -22,6 +23,7 @@
     parsePermalink,
     type PermalinkState,
   } from './lib/permalink';
+  import type { Approval } from './lib/secretAccess';
   import {
     ApiError,
     apiRequest,
@@ -104,6 +106,7 @@
   let targetSpace = $state('');
   let csrfToken = $state('');
   let secretsEnabled = $state(false);
+  let secretPendingCount = $state(0);
   let accessRoute = $state(defaultPermalinkState().access);
   let approvalFocus = $state('');
 
@@ -159,6 +162,8 @@
   let shortcutsOpen = $state(false);
   let lightboxOpen = $state(false);
   let copyMenuOpen = $state(false);
+  let readerEditing = $state(false);
+  let editTriggerNonce = $state(0);
 
   // Live Email Feed state
   let feedSourceId = $state<string | null>(null);
@@ -198,6 +203,7 @@
   let contentLoaded = $state(false);
   let contentQuery = $state('');
   let contentSpace = $state('');
+  let loadedContentSpace = $state('');
   let contentTags = $state<string[]>([]);
   let contentOrigin = $state<ContentOriginFilter>('');
   let contentSourcePrefix = $state('');
@@ -300,8 +306,8 @@
   });
 
   const scopedUrgentDocuments = $derived.by(() =>
-    contentSpace
-      ? urgentExpiringDocuments.filter((document) => document.space === contentSpace)
+    loadedContentSpace
+      ? urgentExpiringDocuments.filter((document) => document.space === loadedContentSpace)
       : urgentExpiringDocuments,
   );
 
@@ -393,12 +399,14 @@
     traversalStack = [];
     lightboxOpen = false;
     copyMenuOpen = false;
+    readerEditing = false;
   }
 
   function applyPermalinkState(
     st: PermalinkState,
     options: { preserveTraversal?: boolean } = {},
-  ) {
+  ): Promise<void> {
+    const pending: Promise<unknown>[] = [];
     applyingPopstate = true;
     try {
       const targetTab: ConsoleTab =
@@ -425,8 +433,8 @@
         traversalStack = [];
         clearActiveDocumentState();
         fileFilters = { q: st.q, kind: st.fileKind, space: st.space };
-        if (!contentOverview) void loadContentOverview('', []);
-        return;
+        if (!contentOverview) pending.push(loadContentOverview('', []));
+        return Promise.allSettled(pending).then(() => {});
       }
       if (targetTab !== 'feed') {
         contentQuery = st.q;
@@ -464,12 +472,12 @@
         feedQuery = st.q;
         if (st.link) {
           if (!feedLinkTarget || feedLinkTarget.id !== st.link) {
-            void hydrateFeedLinkTarget(st.link);
+            pending.push(hydrateFeedLinkTarget(st.link));
           }
         } else {
           feedLinkTarget = null;
         }
-        if (!contentOverview) void loadContentOverview('', []);
+        if (!contentOverview) pending.push(loadContentOverview('', []));
       } else if (targetTab === 'documents') {
         drawerMode = null;
         drawerSourceId = null;
@@ -486,22 +494,20 @@
 
         if (st.document) {
           if (st.document !== activeDocumentId || !activeDocument) {
-            void openContentDocument(st.document);
+            pending.push(openContentDocument(st.document));
           }
           if (!contentOverview) {
-            void loadContentOverview('', []);
+            pending.push(loadContentOverview('', []));
           }
         } else {
           if (activeDocumentId !== null) {
             clearActiveDocumentState();
           }
           if (!contentLoaded || prevFiltersKey !== nextFiltersKey) {
-            void Promise.all([
-              loadContentOverview(contentSpace, contentTags),
-              loadContentDocuments(true),
-            ]);
+            pending.push(loadContentOverview(contentSpace, contentTags));
+            pending.push(loadContentDocuments(true));
           } else if (!contentOverview) {
-            void loadContentOverview(contentSpace, contentTags);
+            pending.push(loadContentOverview(contentSpace, contentTags));
           }
         }
       } else if (targetTab === 'circles') {
@@ -511,13 +517,13 @@
         feedLinkTarget = null;
         selectedCircleSlug = st.circle;
         clearActiveDocumentState();
-        if (!contentOverview) void loadContentOverview('', []);
-        void loadCircles(circlesIncludeArchived);
+        if (!contentOverview) pending.push(loadContentOverview('', []));
+        pending.push(loadCircles(circlesIncludeArchived));
       } else if (targetTab === 'sources') {
         mobileSettingsRoot = false;
         selectedCircleSlug = null;
         clearActiveDocumentState();
-        if (!contentOverview) void loadContentOverview('', []);
+        if (!contentOverview) pending.push(loadContentOverview('', []));
         if (st.source === 'new') {
           drawerMode = 'pick';
           drawerSourceId = null;
@@ -547,16 +553,17 @@
         mobileSettingsRoot = false;
         selectedCircleSlug = null;
         clearActiveDocumentState();
-        if (!contentOverview) void loadContentOverview('', []);
+        if (!contentOverview) pending.push(loadContentOverview('', []));
         drawerMode = null;
         drawerSourceId = null;
         if (targetTab === 'auth' && !authData && !authLoading) {
-          void loadAuth();
+          pending.push(loadAuth());
         }
       }
     } finally {
       applyingPopstate = false;
     }
+    return Promise.allSettled(pending).then(() => {});
   }
 
   $effect(() => {
@@ -643,7 +650,7 @@
   const mobileBarTitle = $derived.by(() => {
     if (activeTab === 'files') return 'Files';
     if (activeTab === 'agents') return 'Agents';
-    if (activeTab === 'secrets') return 'Secrets';
+    if (activeTab === 'secrets') return 'Secret access';
     if (isSettingsTab) return 'Settings';
     if (contentSpace) return contentSpace;
     if (contentExpiring) return 'Expiring soon';
@@ -680,6 +687,7 @@
     targetSpace = '';
     csrfToken = '';
     secretsEnabled = false;
+    secretPendingCount = 0;
     accessRoute = defaultPermalinkState().access;
     sources = [];
     discoveredBySource = {};
@@ -709,6 +717,7 @@
     contentLoaded = false;
     contentQuery = '';
     contentSpace = '';
+    loadedContentSpace = '';
     contentTags = [];
     contentOrigin = '';
     contentSourcePrefix = '';
@@ -908,6 +917,7 @@
       if (seq !== contentFetchSeq) return;
       contentMode = res.mode;
       contentDocuments = reset ? res.documents : [...contentDocuments, ...res.documents];
+      loadedContentSpace = contentSpace;
       contentRelatedTags = res.related_tags ?? [];
       contentHasMore = res.has_more;
       contentNextOffset = res.next_offset;
@@ -956,7 +966,6 @@
     if (cached) {
       activeDocument = cached;
       activeDocumentLoading = false;
-      if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
     } else {
       activeDocumentLoading = true;
       documentSlowTimer = setTimeout(() => {
@@ -975,9 +984,6 @@
       if (seq !== documentFetchSeq) return;
       if (!focusFile) cacheDocumentDetail(detail);
       activeDocument = detail;
-      if (!cached && typeof window !== 'undefined') {
-        window.scrollTo({ top: 0 });
-      }
     } catch (err) {
       if (seq !== documentFetchSeq) return;
       if (!cached || (err instanceof ApiError && err.status === 404)) {
@@ -1130,11 +1136,16 @@
     syncUrl('push');
   }
 
-  function handleNavigatePermalink(href: string) {
-    const qIdx = href.indexOf('?');
+  function handleNavigatePermalink(href: string, replace = false) {
+    const hashIdx = href.indexOf('#');
+    const hash = hashIdx >= 0 ? href.slice(hashIdx) : '';
+    const beforeHash = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
+    const qIdx = beforeHash.indexOf('?');
     if (qIdx === -1) return;
-    const next = parsePermalink(href.slice(qIdx));
+    const next = parsePermalink(beforeHash.slice(qIdx));
     next.draft = null;
+    const nextApproval = /^#approval-([0-9a-f-]{36})$/.exec(hash)?.[1] ?? '';
+    approvalFocus = nextApproval;
     const preserveTraversal =
       next.tab === 'documents' &&
       next.document !== null &&
@@ -1150,8 +1161,72 @@
           ? stack.slice(stack.length - MAX_TRAVERSAL_DEPTH)
           : stack;
     }
-    applyPermalinkState(next, { preserveTraversal });
-    syncUrl('push');
+    void applyPermalinkState(next, { preserveTraversal });
+    const targetUrl = `${buildPermalink(currentPermalinkState())}${nextApproval ? `#approval-${nextApproval}` : ''}`;
+    if (typeof window !== 'undefined') {
+      const current = window.location.pathname + window.location.search + window.location.hash;
+      if (targetUrl !== current) {
+        if (replace) window.history.replaceState(null, '', targetUrl);
+        else window.history.pushState(null, '', targetUrl);
+        initialSearchForLogin = window.location.search;
+      }
+    }
+  }
+
+  function handleDocumentFullBodyLoaded(full: ContentDocumentDetail) {
+    cacheDocumentDetail(full);
+    if (activeDocument && activeDocument.id === full.id) {
+      activeDocument = full;
+    }
+  }
+
+  function handleDocumentSaved(
+    updated: ContentDocumentDetail,
+    options: { refreshRelations?: boolean; refreshOverview?: boolean } = {},
+  ) {
+    cacheDocumentDetail(updated);
+    if (activeDocument && activeDocument.id === updated.id) {
+      activeDocument = updated;
+    }
+    if (contentLoaded) {
+      contentDocuments = contentDocuments.map((row) => applyDetailToSummary(row, updated));
+    }
+    if (options.refreshOverview !== false) {
+      spaceTagsBySpace = {};
+      void loadContentOverview(contentSpace, contentTags);
+    }
+    if (options.refreshRelations !== false) {
+      relationsReloadNonce++;
+    }
+  }
+
+  async function handleReloadActiveDocument(): Promise<ContentDocumentDetail | null> {
+    const id = activeDocumentId;
+    if (!id) return null;
+    documentDetailCache.delete(id);
+    const detail = await request<ContentDocumentDetail>(
+      `/api/content/documents/${encodeURIComponent(id)}?body_offset=0&max_body_chars=50000&include_archived=true`,
+    );
+    if (activeDocumentId !== id) return null;
+    cacheDocumentDetail(detail);
+    activeDocument = detail;
+    if (contentLoaded) {
+      contentDocuments = contentDocuments.map((row) => applyDetailToSummary(row, detail));
+    }
+    relationsReloadNonce++;
+    return detail;
+  }
+
+  async function refreshSecretPendingCount() {
+    if (!secretsEnabled || !authenticated) return;
+    const epoch = sessionEpoch;
+    try {
+      const rows = await request<Approval[]>('/api/secret-approvals');
+      if (epoch !== sessionEpoch || !authenticated) return;
+      secretPendingCount = rows.filter((r) => r.decision === 'pending').length;
+    } catch {
+      // Non-fatal; badge simply stays hidden on failure.
+    }
   }
 
   function handlePopTraversal() {
@@ -1657,7 +1732,7 @@
         };
         sources = data.sources ?? [];
         document.title = `myctx - ${data.user}`;
-        void loadUrgentExpiring();
+        const urgentPromise = loadUrgentExpiring();
 
         if (pendingDraftToken) {
           const tok = pendingDraftToken;
@@ -1666,15 +1741,30 @@
           } else {
             pendingDraftToken = null;
             showFlash('err', 'Sources are not enabled on this server.');
-            applyPermalinkState(defaultPermalinkState());
+            const fallbackReady = applyPermalinkState(defaultPermalinkState());
             syncUrl('replace');
+            await Promise.race([
+              Promise.allSettled([fallbackReady, urgentPromise]),
+              new Promise<void>((resolve) => setTimeout(resolve, 600)),
+            ]);
           }
         } else {
-          applyPermalinkState(initialPermalink);
+          const routeReady = applyPermalinkState(initialPermalink);
           syncUrl('replace');
           if (activeTab === 'secrets' && approvalFocus && !window.location.hash) {
             window.history.replaceState(null, '', window.location.search + '#approval-' + approvalFocus);
           }
+          const initialPromises: Promise<unknown>[] = [routeReady];
+          if (activeTab === 'documents' && activeDocumentId === null) {
+            initialPromises.push(urgentPromise);
+          }
+          await Promise.race([
+            Promise.allSettled(initialPromises),
+            new Promise<void>((resolve) => setTimeout(resolve, 600)),
+          ]);
+        }
+        if (secretsEnabled) {
+          void refreshSecretPendingCount();
         }
       } else {
         oidcDisplayName = data.oidc_display_name ?? 'SSO';
@@ -1749,7 +1839,7 @@
     mobileSettingsRoot = !isDesktopRail;
     selectedCircleSlug = null;
     syncUrl('push');
-    if (!authData && !authLoading) void loadAuth(true);
+    if (!authData && !authLoading) void loadAuth(false);
     if (!circlesLoaded && !circlesLoading) void loadCircles(circlesIncludeArchived);
   }
 
@@ -2413,7 +2503,7 @@
       } else if (shortcutsOpen) {
         event.preventDefault();
         shortcutsOpen = false;
-      } else if (lightboxOpen || copyMenuOpen) {
+      } else if (lightboxOpen || copyMenuOpen || readerEditing) {
         return;
       } else if (mobileDrawerOpen) {
         event.preventDefault();
@@ -2510,6 +2600,12 @@
         inspectorToggleNonce += 1;
         return;
       }
+      if (event.key === 'e' && !readerEditing) {
+        event.preventDefault();
+        editTriggerNonce += 1;
+        return;
+      }
+      if (readerEditing) return;
       if (event.key === '1') {
         event.preventDefault();
         handleReaderSubTabChange('read');
@@ -2614,17 +2710,6 @@
               <Icon name="arrow-left" size="sm" />
               <span>Back</span>
             </button>
-            <div class="rail-brand-actions">
-              <button
-                type="button"
-                class="rail-icon-btn"
-                aria-label="Search everything and jump"
-                title="Search everything & jump (&#x2318;K)"
-                onclick={openCommandPalette}
-              >
-                <Icon name="search" size="sm" />
-              </button>
-            </div>
           </div>
 
           <nav class="rail-nav-scroll" aria-label="Settings sections">
@@ -2736,26 +2821,35 @@
 
         {#if activeTab === 'agents'}
           <main class="canvas-pane" aria-label="Agents">
-            {#key accessRoute.selected}
-              <AgentAccess {request} {sourcesEnabled} {secretsEnabled} selected={accessRoute.selected}
-                connection={accessRoute.connection} onRequestConfirm={(modal) => (confirmModal = modal)}
-                showRailExpand={isDesktopRail && railCollapsed}
-                onExpandRail={() => (railCollapsed = false)} />
-            {/key}
+            <AgentAccess
+              {request}
+              {sourcesEnabled}
+              {secretsEnabled}
+              {isDesktopRail}
+              selected={accessRoute.selected}
+              connection={accessRoute.connection}
+              onNavigate={(href, replace) => handleNavigatePermalink(href, replace)}
+              onRequestConfirm={(modal) => (confirmModal = modal)}
+              showRailExpand={isDesktopRail && railCollapsed}
+              onExpandRail={() => (railCollapsed = false)}
+              onOpenCommandPalette={openCommandPalette}
+            />
           </main>
         {:else if activeTab === 'secrets'}
-          <main class="canvas-pane" aria-label="Secrets">
+          <main class="canvas-pane" aria-label="Secret access">
             {#if secretsEnabled}
-              {#key approvalFocus}
-                <SecretApprovals {request} focusId={approvalFocus} route={accessRoute}
-                  onNavigate={(href, replace) => {
-                    accessRoute = parsePermalink(href.slice(1)).access;
-                    syncUrl(replace ? 'replace' : 'push');
-                  }}
-                  showRailExpand={isDesktopRail && railCollapsed}
-                  onExpandRail={() => (railCollapsed = false)}
-                  onRequestConfirm={(modal) => (confirmModal = modal)} />
-              {/key}
+              <SecretApprovals
+                {request}
+                {isDesktopRail}
+                focusId={approvalFocus}
+                route={accessRoute}
+                onNavigate={(href, replace) => handleNavigatePermalink(href, replace)}
+                onPendingCountChange={(count) => (secretPendingCount = count)}
+                showRailExpand={isDesktopRail && railCollapsed}
+                onExpandRail={() => (railCollapsed = false)}
+                onOpenCommandPalette={openCommandPalette}
+                onRequestConfirm={(modal) => (confirmModal = modal)}
+              />
             {:else}
               <p>Secret access is disabled on this server.</p>
             {/if}
@@ -2774,8 +2868,10 @@
               onFlash={showFlash}
               onUploaded={handleFileUploaded}
               onLightboxChange={(open) => (lightboxOpen = open)}
+              {isDesktopRail}
               showRailExpand={isDesktopRail && railCollapsed}
               onExpandRail={() => (railCollapsed = false)}
+              onOpenCommandPalette={openCommandPalette}
             />
           </main>
         {:else if activeTab === 'feed'}
@@ -2826,6 +2922,7 @@
                 showRailExpand={isDesktopRail && railCollapsed}
                 mobileNavOpen={mobileDrawerOpen}
                 {inspectorToggleNonce}
+                {editTriggerNonce}
                 {traversalStack}
                 subTab={readerSubTab}
                 {historyMode}
@@ -2867,6 +2964,10 @@
                 onClearMutationError={() => (activeDocumentMutationError = null)}
                 onLightboxChange={(open) => (lightboxOpen = open)}
                 onCopyMenuChange={(open) => (copyMenuOpen = open)}
+                onEditModeChange={(editing) => (readerEditing = editing)}
+                onDocumentFullBodyLoaded={handleDocumentFullBodyLoaded}
+                onDocumentSaved={handleDocumentSaved}
+                onReloadDocument={handleReloadActiveDocument}
                 {csrfToken}
                 canAccessVault={contentOverview?.can_access_vault ?? true}
                 {uploadCapabilities}
@@ -2991,18 +3092,6 @@
                       <span class="topbar-crumb-sep" aria-hidden="true">/</span>
                       <span class="topbar-crumb-title">{settingsSectionTitle}</span>
                     {/if}
-                  </div>
-                  <div class="canvas-topbar-right">
-                    <button
-                      type="button"
-                      class="global-search-btn"
-                      aria-label="Search everything and jump"
-                      title="Search everything & jump (&#x2318;K)"
-                      onclick={openCommandPalette}
-                    >
-                      <Icon name="search" size="sm" />
-                      <kbd class="global-search-kbd" aria-hidden="true">&#x2318;K</kbd>
-                    </button>
                   </div>
                 </div>
               </header>
@@ -3478,6 +3567,7 @@
       overview={contentOverview}
       recentDocuments={paletteRecentDocuments}
       {sourcesEnabled}
+      {secretsEnabled}
       canImport={canImportFromEmail}
       {request}
       onClose={() => (commandPaletteOpen = false)}
@@ -3486,6 +3576,24 @@
       onSearchEmail={(q) => openEmailFeed({ query: q, status: 'all' })}
       onOpenImporter={() => openEmailFeed()}
       onSelectAllDocuments={handleRailAllDocuments}
+      onSelectFiles={() => {
+        approvalFocus = '';
+        if (window.location.hash) window.history.replaceState(null, '', window.location.search || '/');
+        void applyPermalinkState({ ...defaultPermalinkState(), tab: 'files' });
+        syncUrl('push');
+      }}
+      onSelectAgents={() => {
+        approvalFocus = '';
+        if (window.location.hash) window.history.replaceState(null, '', window.location.search || '/');
+        void applyPermalinkState({ ...defaultPermalinkState(), tab: 'agents' });
+        syncUrl('push');
+      }}
+      onSelectSecrets={() => {
+        approvalFocus = '';
+        if (window.location.hash) window.history.replaceState(null, '', window.location.search || '/');
+        void applyPermalinkState({ ...defaultPermalinkState(), tab: 'secrets' });
+        syncUrl('push');
+      }}
       onSelectExpiring={handleRailExpiring}
       onSelectArchived={handleRailArchived}
       onSelectSpace={handleRailSpace}
@@ -3551,16 +3659,24 @@
     {drawerMode}
     onSelectAllDocuments={handleRailAllDocuments}
     {secretsEnabled}
+    {secretPendingCount}
+    onSelectAgents={() => {
+      mobileDrawerOpen = false;
+      approvalFocus = '';
+      if (window.location.hash) window.history.replaceState(null, '', window.location.search || '/');
+      void applyPermalinkState({ ...defaultPermalinkState(), tab: 'agents' });
+      syncUrl('push');
+    }}
     onSelectSecrets={() => {
       mobileDrawerOpen = false;
       approvalFocus = '';
       if (window.location.hash) window.history.replaceState(null, '', window.location.search || '/');
-      applyPermalinkState({ ...defaultPermalinkState(), tab: 'secrets' });
+      void applyPermalinkState({ ...defaultPermalinkState(), tab: 'secrets' });
       syncUrl('push');
     }}
     onSelectFiles={() => {
       mobileDrawerOpen = false;
-      applyPermalinkState({ ...defaultPermalinkState(), tab: 'files' });
+      void applyPermalinkState({ ...defaultPermalinkState(), tab: 'files' });
       syncUrl('push');
     }}
     onSelectFeed={() => openEmailFeed()}
