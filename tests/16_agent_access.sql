@@ -71,6 +71,10 @@ BEGIN
      RAISE EXCEPTION 'record or circle outside selection'; END IF;
   -- The batch must match document RLS for direct and circle selections.
   -- A link on a readable document cannot expose an unselected circle.
+  IF (SELECT array_agg(id ORDER BY id) FROM context.search_readable_documents() d(id))
+     IS DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM context.documents) THEN
+    RAISE EXCEPTION 'keyword search and document visibility disagree';
+  END IF;
   IF (SELECT array_agg(id ORDER BY id) FROM context.embedding_search_documents(false) d(id))
      IS DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM context.documents) THEN
     RAISE EXCEPTION 'agent search and document visibility disagree';
@@ -135,7 +139,8 @@ BEGIN
   PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
   IF (SELECT count(*) FROM context.documents) <> 1 OR context.my_document_access(shared) < 1
      OR EXISTS(SELECT FROM vault.files) THEN RAISE EXCEPTION 'dynamic circle selection'; END IF;
-  IF (SELECT array_agg(id) FROM context.embedding_search_documents(true) d(id)) IS DISTINCT FROM ARRAY[shared] THEN
+  IF (SELECT array_agg(id) FROM context.embedding_search_documents(true) d(id)) IS DISTINCT FROM ARRAY[shared]
+     OR (SELECT array_agg(id) FROM context.search_readable_documents() d(id)) IS DISTINCT FROM ARRAY[shared] THEN
     RAISE EXCEPTION 'search retained a revoked direct grant';
   END IF;
   -- Files are enabled here, so the vault guard passes and only the sharing scope stops the move.

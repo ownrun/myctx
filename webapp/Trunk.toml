@@ -1,0 +1,22 @@
+[build]
+target = "index.html"
+dist = "dist"
+public_url = "/"
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 4175
+open = false
+
+# For authenticated local development with mutations and OIDC login, set
+# `[server] public_base_url = "http://127.0.0.1:4175"` and register
+# `http://127.0.0.1:4175/oauth/callback` as the OIDC redirect URI so
+# same-origin checks and cookies match the browser-facing origin.
+[[proxy]]
+backend = "http://127.0.0.1:8090/api/"
+
+[[proxy]]
+backend = "http://127.0.0.1:8090/login"
+
+[[proxy]]
+backend = "http://127.0.0.1:8090/oauth/"
