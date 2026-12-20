@@ -16,15 +16,27 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
 jobs:
-  lint:
+  checks:
     runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
-      backend: ${{ steps.changes.outputs.backend }}
-      ui: ${{ steps.changes.outputs.ui }}
+      rust: ${{ steps.changes.outputs.rust }}
+      dependencies: ${{ steps.changes.outputs.dependencies }}
+      webapp: ${{ steps.changes.outputs.webapp }}
+      console: ${{ steps.changes.outputs.console }}
+      sql: ${{ steps.changes.outputs.sql }}
+      e2e: ${{ steps.changes.outputs.e2e }}
       package: ${{ steps.changes.outputs.package }}
       demo: ${{ steps.changes.outputs.demo }}
-      providers: ${{ steps.changes.outputs.providers }}
+      pdf: ${{ steps.changes.outputs.pdf }}
+      candidate: ${{ steps.changes.outputs.candidate }}
 
     steps:
       - name: Checkout
@@ -43,27 +55,14 @@ jobs:
         run: python3 -B tests/verify_ci.py
 
       - name: Check workflows and packaging scripts
-        if: steps.changes.outputs.package == 'true' || steps.changes.outputs.demo == 'true' || steps.changes.outputs.providers == 'true'
         run: |
           curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/docker/*.sh tests/verify_compose.sh
-
-      - name: Setup Rust toolchain
-        if: steps.changes.outputs.backend == 'true' || github.event_name == 'schedule'
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-          components: rustfmt
-
-      - name: Check Rust formatting and alphabetical import order
-        if: steps.changes.outputs.backend == 'true'
-        run: cargo fmt --all -- --check
+          shellcheck .github/docker/*.sh tests/verify_{cli,compose,migrations}.sh
 
       - name: Check top-level import grouping (std -> external -> crate)
-        if: steps.changes.outputs.backend == 'true'
         run: python3 tests/verify_imports.py
 
       - name: Check documentation structure and links
@@ -73,15 +72,27 @@ jobs:
         run: python3 tests/verify_characters.py
 
       - name: Check migration up/down pairing
-        if: steps.changes.outputs.backend == 'true' || github.event_name == 'schedule'
         run: python3 tests/verify_migration_pairs.py
 
+  dependencies:
+    needs: checks
+    if: needs.checks.outputs.dependencies == 'true'
+    runs-on: blacksmith-2vcpu-ubuntu-2604
+    steps:
+      - name: Checkout
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
       - name: Check UI npm licenses (anti-GPL/AGPL)
-        if: steps.changes.outputs.backend == 'true' || github.event_name == 'schedule'
         run: python3 tests/verify_npm_licenses.py
 
       - name: Check forbidden transitive dependencies (types, wire, config, blobs)
-        if: steps.changes.outputs.backend == 'true'
         run: |
           set -euo pipefail
           check_forbidden() {
@@ -102,34 +113,28 @@ jobs:
           echo "Forbidden transitive dependency checks passed."
 
       - name: Install cargo-machete and cargo-deny
-        if: steps.changes.outputs.backend == 'true' || github.event_name == 'schedule'
         uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-machete@0.10.1, cargo-deny@0.22.3
 
       - name: Check for unused crate dependencies
-        if: steps.changes.outputs.backend == 'true'
         run: cargo machete --with-metadata
 
       - name: Check crate licenses, sources, and RustSec advisories
-        if: steps.changes.outputs.backend == 'true' || github.event_name == 'schedule'
         run: cargo deny check licenses sources advisories
 
       - name: Check UI dependencies for known vulnerabilities
-        if: steps.changes.outputs.backend == 'true' || github.event_name == 'schedule'
         working-directory: server/myctx-console/ui
         run: npm audit --package-lock-only --include=dev --audit-level=high
 
-  ui:
-    needs: [lint]
-    if: needs.lint.outputs.ui == 'true'
+  console:
+    needs: checks
+    if: needs.checks.outputs.console == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2604
-
     steps:
       - name: Checkout
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
-          fetch-depth: 1
           persist-credentials: false
 
       - name: Setup Node.js
@@ -160,31 +165,93 @@ jobs:
             exit 1
           fi
 
-  backend:
-    name: ${{ matrix.suite }}
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [clippy, sql-and-cli, rust-tests, postgres-e2e]
-        include:
-          - suite: sql-and-cli
-            postgres_image: postgres:18
-          - suite: postgres-e2e
-            postgres_image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
-    needs: [lint]
-    if: needs.lint.outputs.backend == 'true'
+  rust:
+    needs: checks
+    if: needs.checks.outputs.rust == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2604
+    steps:
+      - name: Checkout
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
-      CARGO_TERM_COLOR: always
-      RUST_BACKTRACE: 1
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
 
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-debug-${{ github.job }}
+          cache-on-failure: true
+
+      - name: Check Rust formatting and alphabetical import order
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: |
+          set -euo pipefail
+          cargo clippy --workspace --exclude myctx-webapp --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-config --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-types --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo clippy -p myctx-wire --target wasm32-unknown-unknown --locked -- -D warnings
+
+      - name: Run Rust workspace and no-default-features tests
+        run: |
+          set -euo pipefail
+          cargo test --workspace --exclude myctx-webapp --exclude myctx-e2e --locked -- --nocapture
+          cargo test -p myctx-types --no-default-features --locked
+
+  webapp:
+    needs: checks
+    if: needs.checks.outputs.webapp == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    steps:
+      - name: Checkout
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-debug-${{ github.job }}
+          cache-on-failure: true
+
+      - name: Check Wasm and run host tests
+        run: |
+          cargo fmt -p myctx-webapp -- --check
+          cargo clippy -p myctx-webapp --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo clippy -p myctx-webapp --tests --locked -- -D warnings
+          cargo test -p myctx-webapp --locked
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: trunk@0.22.2
+      - name: Build the deployable web app
+        working-directory: webapp
+        run: trunk build --locked --release
+
+  postgres:
+    name: PostgreSQL
+    needs: checks
+    if: needs.checks.outputs.sql == 'true' || needs.checks.outputs.e2e == 'true'
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     services:
       postgres:
-        image: ${{ matrix.postgres_image || '' }}
+        image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -199,155 +266,120 @@ jobs:
       - name: Checkout
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
-          fetch-depth: 1
           persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-          components: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-debug-${{ matrix.suite }}
+          shared-key: ci-debug-${{ github.job }}
           cache-on-failure: true
 
-      - name: Run Clippy
-        if: matrix.suite == 'clippy'
+      # Run in sequence. The live tests use separate databases but change cluster roles.
+      - name: Build the CLI and check migration status, roles and identity
+        if: needs.checks.outputs.sql == 'true'
         run: |
-          set -euo pipefail
-          cargo clippy --workspace --exclude myctx-webapp --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-config --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
-          rustup target add wasm32-unknown-unknown
-          cargo clippy -p myctx-types --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
-          cargo clippy -p myctx-wire --target wasm32-unknown-unknown --locked -- -D warnings
-          cargo clippy -p myctx-webapp --target wasm32-unknown-unknown --locked -- -D warnings
-          cargo clippy -p myctx-webapp --tests --locked -- -D warnings
-
-      - name: Run Rust workspace and no-default-features tests
-        if: matrix.suite == 'rust-tests'
-        run: |
-          set -euo pipefail
-          cargo test --workspace --exclude myctx-webapp --exclude myctx-e2e --locked -- --nocapture
-          cargo test -p myctx-webapp --locked -- --nocapture
-          cargo test -p myctx-types --no-default-features --locked
-
-      - name: Run PostgreSQL 18 end-to-end tests
-        if: matrix.suite == 'postgres-e2e'
-        env:
-          MYCTX_TEST_PGVECTOR: "1"
-          MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
-        run: |
-          set -euo pipefail
-          test -n "${MYCTX_TEST_ADMIN_URL}"
-          cargo test -p myctx-e2e --test e2e_pg18 --locked -- --nocapture
-
-      - name: Build CLI for migration checks
-        if: matrix.suite == 'sql-and-cli'
-        run: cargo build --locked -p myctx --bin myctx
-
-      - name: Bootstrap database and built-in extensions
-        if: matrix.suite == 'sql-and-cli'
-        env:
-          PGPASSWORD: postgres
-        run: |
-          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 <<'SQL'
-          CREATE ROLE context LOGIN PASSWORD 'context';
-          CREATE DATABASE context OWNER context;
-          \c context
-          CREATE EXTENSION pg_trgm;
-          CREATE EXTENSION unaccent;
-          SQL
-
-      - name: Apply sqlx migrations and verify roles-sql
-        if: matrix.suite == 'sql-and-cli'
-        env:
-          PGPASSWORD: postgres
-          DATABASE_URL: postgresql://context:context@127.0.0.1:5432/context
-        run: |
-          set -euo pipefail
-          ./target/debug/myctx migrate
-          STATUS_OUT=$(./target/debug/myctx status)
-          echo "$STATUS_OUT"
-          migrations=(migrations/*.up.sql)
-          APPLIED_COUNT=$(printf '%s\n' "$STATUS_OUT" | grep -c '^applied ')
-          test "$APPLIED_COUNT" -eq "${#migrations[@]}"
-          ./target/debug/myctx check
-          {
-            echo "BEGIN;"
-            ./target/debug/myctx roles-sql
-            echo "ROLLBACK;"
-          } | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
-          ./target/debug/myctx roles-sql | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
-          ./target/debug/myctx roles-sql | psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1
-
-      - name: Verify revert guardrails and up -> down -> up reversibility
-        if: matrix.suite == 'sql-and-cli'
-        env:
-          PGPASSWORD: postgres
-          DATABASE_URL: postgresql://context:context@127.0.0.1:5432/context
+          cargo build --locked -p myctx --bin myctx
+          bash tests/verify_cli.sh
+      - name: Verify revert guardrails and migration reversibility
+        if: needs.checks.outputs.sql == 'true'
         run: ./tests/verify_migrations.sh
-
-      - name: Run SQL test suites
-        if: matrix.suite == 'sql-and-cli'
+      - name: Run transactional SQL suites without the vector extension
+        if: needs.checks.outputs.sql == 'true'
         env:
           PGPASSWORD: postgres
         run: |
           for f in tests/*.sql; do
             echo "=== Running $f ==="
-            psql -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < "$f"
+            psql -X -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < "$f"
           done
+      - name: Run live PostgreSQL 18 integration tests including pgvector
+        if: needs.checks.outputs.e2e == 'true'
+        env:
+          MYCTX_TEST_PGVECTOR: "1"
+          MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/e2e.log"
+          cargo test -p myctx-e2e --test e2e_pg18 --locked -- --nocapture 2>&1 | tee "$log"
+          if grep -F 'SKIPPED ' "$log"; then
+            echo "::error::Live database tests were skipped"
+            exit 1
+          fi
 
   package:
-    needs: lint
-    if: needs.lint.outputs.package == 'true'
+    needs: checks
+    if: needs.checks.outputs.package == 'true'
     uses: ./.github/workflows/package.yml
     with:
-      # Only bundles accompanied by the full application checks can be promoted.
-      candidate: ${{ github.ref == 'refs/heads/main' && github.event_name != 'schedule' && needs.lint.outputs.backend == 'true' && needs.lint.outputs.ui == 'true' }}
+      candidate: ${{ needs.checks.outputs.candidate == 'true' }}
 
   demo:
-    needs: lint
-    if: needs.lint.outputs.demo == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    needs: checks
+    if: needs.checks.outputs.demo == 'true'
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - name: Checkout
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
       - name: Validate demo Compose stacks
         run: |
           docker compose -f examples/demo/compose.yaml config -q
-          docker buildx build --check -f examples/demo/Dockerfile .
           docker compose -f examples/integrations/rauthy-external-as/docker-compose.yml config -q
+      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
+        with:
+          cache-key: myctx/demo
+      - name: Build and start the agent demo with PostgreSQL and Rauthy
+        working-directory: examples/integrations/rauthy-external-as
+        run: |
+          trap 'docker compose down -v' EXIT
+          docker compose up -d --build --wait --wait-timeout 120
+          curl -fsS http://127.0.0.1:8090/healthz
+      - name: Verify the browser demo with its bundled encoder
+        working-directory: examples/demo
+        run: |
+          trap 'docker compose down -v' EXIT
+          docker compose up -d --build --wait --wait-timeout 120
+          curl -fsS http://127.0.0.1:8091/healthz
       - name: Render the offline demo unless packaging already covers it
-        if: needs.lint.outputs.package != 'true'
+        if: needs.checks.outputs.package != 'true'
         run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'pull_request' && needs.lint.outputs.package != 'true'
+        if: github.event_name == 'pull_request' && needs.checks.outputs.package != 'true'
         with:
           name: myctx-demo
           path: ${{ runner.temp }}/myctx-demo.html
           if-no-files-found: error
           retention-days: 3
 
-  providers:
-    needs: lint
-    if: needs.lint.outputs.providers == 'true'
+  pdf:
+    needs: checks
+    if: needs.checks.outputs.pdf == 'true'
     runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - name: Checkout
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-grype
-      - run: bash .github/docker/scan-providers.sh
+
+      - name: Build the PDF service and extract the example document
+        run: |
+          set -o pipefail
+          docker build -t myctx-pdf:ci examples/integrations/pdf
+          container=$(docker run -d --read-only --tmpfs /tmp -p 127.0.0.1:8092:8092 myctx-pdf:ci)
+          trap 'docker rm -f "$container"' EXIT
+          curl --retry 5 --retry-connrefused -fsS -H 'Content-Type: application/pdf' \
+            --data-binary @examples/demo/home-policy.pdf http://127.0.0.1:8092/extract |
+            jq -e 'type == "array" and any(.[]; type == "string" and length > 0)'
 
   ci:
-    needs: [lint, ui, backend, package, demo, providers]
+    needs: [checks, dependencies, console, rust, webapp, postgres, package, demo, pdf]
     if: always()
     runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:

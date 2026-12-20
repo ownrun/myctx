@@ -6,79 +6,56 @@ on:
         required: true
         type: boolean
 
-env:
-  BUNDLE: ${{ inputs.candidate && 'release' || 'check' }}-${{ github.sha }}
-
 permissions:
   contents: read
 
 jobs:
-  binary:
-    runs-on: blacksmith-8vcpu-ubuntu-2604
+  linux:
+    name: Linux ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
-            asset: myctx-linux-x86_64
-            rust_target: x86_64-unknown-linux-gnu
-            zig_target: x86_64-unknown-linux-gnu.2.36
+            runner: blacksmith-8vcpu-ubuntu-2604
           - arch: arm64
-            asset: myctx-linux-arm64
-            rust_target: aarch64-unknown-linux-gnu
-            zig_target: aarch64-unknown-linux-gnu.2.36
-
+            runner: blacksmith-8vcpu-ubuntu-2604-arm
+    runs-on: ${{ matrix.runner }}
     steps:
-      - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
-          fetch-depth: 1
           persist-credentials: false
-
-      - name: Build release binary
-        uses: ./.github/actions/build-release-binary
+      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
         with:
-          arch: ${{ matrix.arch }}
-          asset: ${{ matrix.asset }}
-          rust_target: ${{ matrix.rust_target }}
-          zig_target: ${{ matrix.zig_target }}
-
-      - name: Upload binary
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          cache-key: myctx/runtime-${{ matrix.arch }}-${{ inputs.candidate && 'release' || 'check' }}
+      - run: echo "TAG=$(python3 .github/release.py version)" >> "$GITHUB_ENV"
+      - name: Build the production Dockerfile
+        run: bash .github/docker/package.sh "${{ matrix.arch }}" "$TAG"
+      - name: Test the archive and extract the standalone download
+        run: bash .github/docker/smoke.sh "${{ matrix.arch }}" "$TAG"
+      - name: Verify production Compose installation, storage and restart
+        run: bash tests/verify_compose.sh "myctx:$TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: binary-${{ matrix.arch }}
-          path: dist/${{ matrix.asset }}
+          name: linux-${{ matrix.arch }}
+          path: dist/
           if-no-files-found: error
+          compression-level: 0
           overwrite: true
-          retention-days: 7
+          retention-days: 3
 
-  package:
-    needs: binary
+  bundle:
+    needs: linux
     runs-on: blacksmith-4vcpu-ubuntu-2604
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: binary-*
+          pattern: linux-*
           merge-multiple: true
           path: dist
-      - id: version
-        run: |
-          tag=$(python3 .github/release.py version)
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
-        with:
-          cache-key: myctx/runtime-${{ inputs.candidate && 'release' || 'check' }}
-      - name: Validate the source build
-        run: docker buildx build --check -f examples/integrations/docker/Dockerfile .
-      - name: Package the Linux images
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: bash .github/docker/package.sh "$TAG"
       - uses: ./.github/actions/setup-grype
       - name: Scan both release archives
         run: bash .github/docker/scan.sh
@@ -86,39 +63,13 @@ jobs:
         run: |
           bash examples/demo/preview/render.sh > dist/myctx-demo.html
           cd dist
-          sha256sum myctx-linux-* myctx-image-*.tar.gz myctx-demo.html > SHA256SUMS
+          sha256sum myctx-linux-x86_64 myctx-linux-arm64 myctx-image-linux-{amd64,arm64}.tar.gz myctx-demo.html > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.candidate
         with:
-          name: ${{ env.BUNDLE }}
+          name: release-${{ github.sha }}
           path: dist/
           if-no-files-found: error
+          compression-level: 0
           overwrite: true
-          retention-days: ${{ inputs.candidate && 14 || 3 }}
-
-  smoke:
-    needs: package
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: blacksmith-4vcpu-ubuntu-2604
-          - arch: arm64
-            runner: blacksmith-4vcpu-ubuntu-2604-arm
-    runs-on: ${{ matrix.runner }}
-    env:
-      TAG: ${{ needs.package.outputs.tag }}
-    steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ env.BUNDLE }}
-          path: dist
-      - name: Run the packaged image natively
-        run: |
-          (cd dist && sha256sum --check SHA256SUMS)
-          bash .github/docker/smoke.sh "${{ matrix.arch }}" "$TAG"
-      - name: Verify the production Compose install and restart
-        run: bash tests/verify_compose.sh "myctx:$TAG"
+          retention-days: 14

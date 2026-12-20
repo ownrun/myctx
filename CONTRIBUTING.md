@@ -50,6 +50,6 @@ Open a focused pull request against `main`. Include regression tests and updated
 
 Merge the workspace version bump, lockfile and matching `## vX.Y.Z` section in [the changelog](CHANGELOG.md). Wait for [CI](.github/workflows/ci.yml) on `main`, then run [Release](.github/workflows/release.yml) on that commit from GitHub Actions. Release creates the tag. Prereleases leave `latest` unchanged.
 
-[Package](.github/workflows/package.yml) builds and tests the downloads in CI. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
+[Package](.github/workflows/package.yml) builds the production Dockerfile natively and extracts the Linux downloads from the tested images. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
 
 Restrict the GitHub `release` environment to `main`. On the first public release, check the GHCR package visibility after staging. If anonymous pulls fail, make the package public and rerun the failed release job. Reuse the original run for retries. The workflow checks existing asset digests and refuses to replace conflicting versions.

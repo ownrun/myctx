@@ -71,6 +71,8 @@ CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D wa
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-webapp --exclude myctx-e2e --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-webapp --locked
+(cd webapp && trunk build --locked --release)
+# Set MYCTX_TEST_ADMIN_URL to a disposable PostgreSQL 18 cluster and MYCTX_TEST_PGVECTOR=1.
 CARGO_INCREMENTAL=0 cargo test -p myctx-e2e --test e2e_pg18 --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
 cargo deny check licenses sources advisories

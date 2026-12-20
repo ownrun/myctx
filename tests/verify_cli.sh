@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Only for a fresh, disposable CI service. Creating the owner must succeed first.
+set -euo pipefail
+export PGHOST=127.0.0.1 PGUSER=postgres PGPASSWORD=postgres PGPORT=5432
+export DATABASE_URL=postgresql://context:context@127.0.0.1:5432/context
+cli=./target/debug/myctx
+admin() {
+  psql -X -v ON_ERROR_STOP=1 -d context "$@"
+}
+expect_failure() {
+  local output
+  if output=$("$cli" check 2>&1); then
+    echo "Expected myctx check to fail with $1" >&2
+    exit 1
+  fi
+  grep -F "$1" <<< "$output" || { echo "$output" >&2; exit 1; }
+  grep -qF 'Database check failed' <<< "$output"
+}
+
+psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+CREATE ROLE context LOGIN PASSWORD 'context';
+CREATE DATABASE context OWNER context;
+SQL
+admin <<'SQL'
+CREATE EXTENSION pg_trgm;
+CREATE EXTENSION unaccent;
+SQL
+
+expect_failure 'missing table context.users'
+"$cli" migrate
+status=$("$cli" status)
+echo "$status"
+migrations=(migrations/*.up.sql)
+test "$(grep -c '^applied ' <<< "$status")" -eq "${#migrations[@]}"
+
+# Verify migration before role bootstrap, rollback, and bootstrap idempotence.
+{ echo 'BEGIN;'; "$cli" roles-sql; echo 'ROLLBACK;'; } | admin
+expect_failure 'Roles:    MISSING'
+"$cli" roles-sql | admin
+"$cli" roles-sql | admin
+"$cli" check
+
+admin -c 'ALTER VIEW mcp.users_ro RENAME TO missing_users_ro'
+expect_failure 'missing view mcp.users_ro'
+admin -c 'ALTER VIEW mcp.missing_users_ro RENAME TO users_ro'
+"$cli" check

@@ -17,37 +17,74 @@ import release
 
 class Routing(unittest.TestCase):
     def test_paths(self):
+        server = ci_changes.SERVER
         for path, expected in [
             ("docs/setup.md", set()),
-            ("server/myctx/assets/icon.svg", {"backend"}),
-            ("server/myctx-console/ui/src/App.svelte", {"backend", "ui"}),
-            ("examples/demo/compose.yaml", {"demo", "providers"}),
-            ("examples/integrations/rauthy-external-as/Dockerfile.rauthy", {"demo", "providers"}),
+            ("server/myctx/assets/icon.svg", server),
+            ("server/myctx-console/ui/src/App.svelte", {"console"}),
+            ("server/myctx-console/ui/dist/index.html", server | {"console"}),
+            ("server/myctx-console/ui/package-lock.json", {"console", "dependencies", "package"}),
+            ("examples/demo/compose.yaml", {"demo"}),
+            ("examples/demo/demo.toml", {"demo", "rust"}),
+            ("examples/integrations/rauthy-external-as/myctx.toml", {"demo", "rust"}),
+            ("examples/integrations/rauthy-external-as/bootstrap/scopes.json", {"demo", "rust"}),
+            ("examples/integrations/pdf/extract.py", {"pdf"}),
             (".github/workflows/demo.yml", {"demo"}),
-            (".dockerignore", {"package"}),
+            (".dockerignore", ci_changes.SUITES),
             ("examples/integrations/docker/Dockerfile", {"package"}),
             ("examples/integrations/docker/init-db.sh", {"package"}),
             ("examples/demo/Dockerfile", {"demo"}),
-            ("migrations/new.up.sql", {"backend", "demo"}),
-            ("Cargo.toml", {"backend", "ui", "package"}),
-            ("server/myctx/Cargo.toml", {"backend", "package"}),
-            ("webapp/Cargo.toml", {"backend", "package"}),
+            ("migrations/new.up.sql", server | {"demo", "package"}),
+            ("tests/permissions.sql", {"sql"}),
+            ("server/myctx-e2e/tests/e2e_pg18.rs", {"rust", "e2e"}),
+            ("tests/verify_migrations.sh", {"sql"}),
+            ("webapp/style.css", {"webapp"}),
+            ("webapp/Trunk.toml", {"webapp"}),
+            ("domain/myctx-types/src/lib.rs", server | {"webapp"}),
+            ("Cargo.toml", ci_changes.SUITES),
+            ("webapp/Cargo.toml", server | {"dependencies", "package", "webapp"}),
         ]:
             with self.subTest(path=path):
                 self.assertEqual(ci_changes.classify([path]), expected)
 
     def test_fallback_and_rename(self):
-        self.assertEqual(ci_changes.classify([]), ci_changes.JOBS)
-        self.assertEqual(ci_changes.plan("workflow_dispatch"), ci_changes.JOBS)
-        self.assertEqual(ci_changes.classify(["server/old.rs", "docs/new.md"]), {"backend"})
+        self.assertEqual(ci_changes.classify([]), ci_changes.SUITES)
+        self.assertEqual(ci_changes.plan("workflow_dispatch"), ci_changes.SUITES)
+        self.assertEqual(ci_changes.classify(["server/old.rs", "docs/new.md"]), ci_changes.SERVER)
+
+    @patch("release.notes")
+    @patch("release.version", return_value="v1.0.0")
+    @patch("subprocess.check_output", return_value=b"")
+    @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx")
+    def test_only_full_untagged_main_builds_are_candidates(self, tags, _version, _notes):
+        main = "refs/heads/main"
+        for event in ("push", "workflow_dispatch"):
+            self.assertTrue(ci_changes.candidate(event, main, ci_changes.SUITES))
+            self.assertFalse(ci_changes.candidate(event, main, {"package"}))
+            self.assertFalse(ci_changes.candidate(event, "refs/heads/other", ci_changes.SUITES))
+        for event in ("schedule", "pull_request"):
+            self.assertFalse(ci_changes.candidate(event, main, ci_changes.SUITES))
+        tags.return_value = b"v1.0.0"
+        self.assertFalse(ci_changes.candidate("push", main, ci_changes.SUITES))
 
     @patch("builtins.print")
+    @patch.dict(os.environ, GITHUB_STEP_SUMMARY=os.devnull)
     def test_skipped_required_job(self, _print):
-        flags = {job: "false" for job in ci_changes.JOBS}
-        needs = {job: {"result": "skipped"} for job in flags}
-        needs["lint"] = {"result": "success", "outputs": flags}
+        flags = {suite: "false" for suite in ci_changes.SUITES | {"candidate"}}
+        needs = {job: {"result": "skipped"} for job in ci_changes.JOBS}
+        needs["checks"] = {"result": "success", "outputs": flags}
         ci_changes.check(needs)
-        flags["package"] = "true"
+        for suite in ci_changes.SUITES:
+            with self.subTest(suite=suite):
+                flags[suite] = "true"
+                job = "postgres" if suite in ("sql", "e2e") else suite
+                with self.assertRaises(SystemExit):
+                    ci_changes.check(needs)
+                needs[job]["result"] = "success"
+                ci_changes.check(needs)
+                needs[job]["result"] = "skipped"
+                flags[suite] = "false"
+        flags["candidate"] = "true"
         with self.assertRaises(SystemExit):
             ci_changes.check(needs)
 
@@ -56,28 +93,23 @@ class Packaging(unittest.TestCase):
     def test_one_build_per_platform(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "dist").mkdir()
-            for suffix in ("x86_64", "arm64"):
-                (root / "dist" / f"myctx-linux-{suffix}").write_text(suffix)
             docker = root / "docker"
             docker.write_text("""#!/usr/bin/env bash
 set -eu
 test "$1 $2" = "buildx build"
 test "$3" = "--platform"
 echo "$4" >> builds
-for arg in "$@"; do
-  case "$arg" in
-    type=docker,dest=*) touch "${arg#*=docker,dest=}" ;;
-  esac
-done
+echo "$4"
 """)
             docker.chmod(0o755)
             env = dict(os.environ, PATH=f"{root}:" + os.environ["PATH"],
                        GITHUB_SHA="revision", GITHUB_REPOSITORY="example/myctx")
-            subprocess.run(["bash", ROOT / ".github/docker/package.sh", "test"], cwd=root,
-                           env=env, check=True)
-            self.assertCountEqual((root / "builds").read_text().splitlines(), ["linux/amd64", "linux/arm64"])
-
+            for arch in ("amd64", "arm64"):
+                subprocess.run(["bash", ROOT / ".github/docker/package.sh", arch, "test"], cwd=root,
+                               env=env, check=True)
+                archive = root / "dist" / f"myctx-image-linux-{arch}.tar.gz"
+                self.assertEqual(gzip.decompress(archive.read_bytes()).strip(), f"linux/{arch}".encode())
+            self.assertEqual((root / "builds").read_text().splitlines(), ["linux/amd64", "linux/arm64"])
 
     def test_both_archives_scanned_even_after_a_failure(self):
         with tempfile.TemporaryDirectory() as directory:
