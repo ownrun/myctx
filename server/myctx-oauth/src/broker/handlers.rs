@@ -14,7 +14,7 @@ use myctx_core::config::{Config, ProviderRegistrationMode};
 use myctx_core::db::{IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams};
 use myctx_core::http_util::{add_no_store_headers, escape_html, extract_cookie};
 use myctx_core::types::{AuthAuditAction, AuthTransactionPurpose, AuthTransactionRecord};
-use myctx_core::validated::UserId;
+use myctx_core::validated::{OidcEmail, UserId};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
@@ -25,8 +25,8 @@ use super::oidc::{
     AccessTokenVerifyError, JWT_CLOCK_SKEW_SECS, OidcDiscoveryDoc, OidcIdTokenClaims,
     OidcProviderRuntime, OidcTokenResponse, apply_oidc_token_client_auth, build_oidc_request,
     derive_jit_username_and_display, discover_oidc_provider, extract_groups_from_claims,
-    read_bounded_json, verify_access_token_detailed, verify_backchannel_logout_token,
-    verify_oidc_id_token,
+    read_bounded_json, verified_email, verify_access_token_detailed,
+    verify_backchannel_logout_token, verify_oidc_id_token,
 };
 use super::session::{
     AUTH_TX_TOKEN_PREFIX, WEB_SESSION_TOKEN_PREFIX, begin_oidc_browser_tx,
@@ -242,8 +242,7 @@ struct VerifiedCallbackId {
     oidc_kid: String,
     authenticated_at: DateTime<Utc>,
     now: DateTime<Utc>,
-    email_verified: bool,
-    truncated_email: String,
+    email: Option<OidcEmail>,
 }
 
 async fn oauth_callback(
@@ -551,27 +550,24 @@ async fn exchange_callback_code_for_claims(
             .unwrap_or(now)
     };
 
-    let email_verified = id_claims.email_verified_bool() == Some(true);
-    let truncated_email: String = if email_verified {
-        id_claims
-            .email
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .chars()
-            .take(320)
-            .collect()
-    } else {
-        String::new()
-    };
+    let email = verified_email(
+        id_claims.email.as_deref(),
+        id_claims.email_verified.as_ref(),
+    )
+    .map_err(|err| {
+        error_html_response(
+            StatusCode::BAD_REQUEST,
+            "Invalid verified email",
+            &err.to_string(),
+        )
+    })?;
 
     Ok(VerifiedCallbackId {
         claims: id_claims,
         oidc_kid,
         authenticated_at,
         now,
-        email_verified,
-        truncated_email,
+        email,
     })
 }
 
@@ -595,8 +591,8 @@ async fn complete_identity_link_callback(
             link_user_id,
             canonical_issuer,
             &verified.claims.sub,
-            &verified.truncated_email,
-            verified.email_verified,
+            verified.email.as_ref().map_or("", OidcEmail::as_str),
+            verified.email.is_some(),
         )
         .await
     {
@@ -664,8 +660,8 @@ async fn resolve_callback_user(
                 &invite_hash,
                 canonical_issuer,
                 &verified.claims.sub,
-                &verified.truncated_email,
-                verified.email_verified,
+                verified.email.as_ref().map_or("", OidcEmail::as_str),
+                verified.email.is_some(),
             )
             .await
         {
@@ -731,7 +727,7 @@ async fn resolve_callback_user(
                 canonical_issuer,
                 &verified.claims.sub,
                 verified.claims.preferred_username.as_deref(),
-                (!verified.truncated_email.is_empty()).then_some(verified.truncated_email.as_str()),
+                verified.email.as_ref().map(OidcEmail::as_str),
                 verified.claims.name.as_deref(),
             )
             .map_err(|err| {
@@ -746,8 +742,8 @@ async fn resolve_callback_user(
                 subject: &verified.claims.sub,
                 preferred_username: &preferred,
                 display_name: &display,
-                email: &verified.truncated_email,
-                email_verified: verified.email_verified,
+                email: verified.email.as_ref().map_or("", OidcEmail::as_str),
+                email_verified: verified.email.is_some(),
                 starter_circles: &[],
             };
             match state.repo.provision_oidc_user(&params).await {

@@ -622,6 +622,20 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
   SET LOCAL SESSION AUTHORIZATION myctx_mcp;
 
+  -- Reject invalid metadata before consuming the invite. The valid redemption below must still work.
+  BEGIN
+    PERFORM * FROM mcp.redeem_invite(v_tok_pinned, 'https://pinned.example.com', 'sub-pin',
+      repeat('x', 309) || '@example.com', TRUE);
+    RAISE EXCEPTION 'FAIL: accepted oversized email';
+  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
+  BEGIN
+    PERFORM * FROM mcp.redeem_invite(v_tok_pinned, 'https://pinned.example.com', 'sub-pin',
+      E'bad\nname@example.com', TRUE);
+    RAISE EXCEPTION 'FAIL: accepted multiline email';
+  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
+
   -- Revoked and expired invites fail with 23514/invite_invalid_or_expired
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
@@ -718,10 +732,10 @@ BEGIN
     RAISE EXCEPTION 'FAIL: unexpected redeem_invite result for u7_vaulted';
   END IF;
 
-  -- Redeem v_tok_1 for u7_newbie with oversized (>320 char) verified email -> truncated to 320,
+  -- Redeem v_tok_1 with a verified address exactly at the character limit,
   -- starter circles applied without downgrading existing owner, and myctx.user_id reset
   SELECT user_id, username INTO v_redeem_uid, v_redeem_user
-  FROM mcp.redeem_invite(v_tok_1, 'https://id.example.com', 'sub-newbie', repeat('a', 350), TRUE);
+  FROM mcp.redeem_invite(v_tok_1, 'https://id.example.com', 'sub-newbie', repeat('a', 308) || '@example.com', TRUE);
   IF v_redeem_uid <> v_newbie_uid OR v_redeem_user <> 'u7_newbie' THEN
     RAISE EXCEPTION 'FAIL: expected u7_newbie, got (%, %)', v_redeem_uid, v_redeem_user;
   END IF;
@@ -730,8 +744,8 @@ BEGIN
   END IF;
   SELECT email, email_verified INTO v_email, v_email_verified
   FROM mcp.user_identities WHERE issuer = 'https://id.example.com' AND subject = 'sub-newbie';
-  IF char_length(v_email) <> 320 OR NOT v_email_verified THEN
-    RAISE EXCEPTION 'FAIL: expected truncated 320-char verified email, got len=% verified=%', char_length(v_email), v_email_verified;
+  IF v_email IS DISTINCT FROM (repeat('a', 308) || '@example.com') OR NOT v_email_verified THEN
+    RAISE EXCEPTION 'FAIL: expected intact 320-char verified email, got len=% verified=%', char_length(v_email), v_email_verified;
   END IF;
 
   -- Single-use atomicity
