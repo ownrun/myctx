@@ -374,8 +374,10 @@ delay other accounts on the same profile. Other profiles run independently.
 Before publishing, recheck live permissions and the document version,
 file identity and checksum, or field name. Lock the page before the final
 claim check because extracted text can change under the same checksum.
-If the selected writer changes before completion, let the next writer
-check for missing inputs. Abandoned claims expire after a crash.
+[Lock the current claim through commit](0007-stateless-server.md#23-how-does-indexing-recover)
+so a late worker cannot publish after another takes over. If the selected
+writer changes before completion, let the next writer check for missing
+inputs. Abandoned claims expire after a crash.
 
 **When is a backfill needed?** Enrollment and membership changes revisit
 affected spaces and linked documents. For example, joining a circle can

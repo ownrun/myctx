@@ -139,3 +139,12 @@ async fn e2e_filtered_search() -> Result<()> {
     )
     .await
 }
+
+#[tokio::test]
+async fn e2e_embedding_publication() -> Result<()> {
+    run_e2e_test(
+        "e2e_embedding_publication",
+        suite::embedding_lease::publication,
+    )
+    .await
+}

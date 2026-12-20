@@ -3,6 +3,7 @@ pub mod circles_and_links;
 pub mod console_circles_api;
 pub mod core_flows;
 pub mod email_and_archive;
+pub mod embedding_lease;
 pub mod harness;
 pub mod local_encrypted;
 pub mod mocks;
