@@ -17,7 +17,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && !github.event.repository.private
     runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
-      - uses: useblacksmith/checkout@v1 # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
       - name: Render only the fictional snapshot

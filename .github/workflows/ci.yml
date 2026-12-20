@@ -25,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@v1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -280,11 +280,11 @@ jobs:
   ui:
     needs: [lint]
     if: needs.lint.outputs.ui_changed == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: blacksmith-4vcpu-ubuntu-2604
 
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@v1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -330,7 +330,7 @@ jobs:
             postgres_image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
     needs: [lint]
     if: needs.lint.outputs.build_needed == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: blacksmith-8vcpu-ubuntu-2604
 
     env:
       CARGO_INCREMENTAL: 0
@@ -354,7 +354,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@v1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -468,7 +468,7 @@ jobs:
   release-binary:
     needs: [lint]
     if: needs.lint.outputs.release_check_needed == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     strategy:
       fail-fast: false
       matrix:
@@ -484,7 +484,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@v1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -508,11 +508,11 @@ jobs:
   release-docker-smoke:
     needs: [lint, release-binary]
     if: needs.lint.outputs.release_check_needed == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: blacksmith-4vcpu-ubuntu-2604
 
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@v1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -539,7 +539,7 @@ jobs:
           file dist/arm64/myctx | grep -q "ARM aarch64"
 
       - name: Setup Blacksmith Builder
-        uses: useblacksmith/setup-docker-builder@v1
+        uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1
 
       - name: Export and smoke-test the container downloads
         run: |

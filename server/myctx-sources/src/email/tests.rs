@@ -856,10 +856,7 @@ fn normalize_thread_subject_strips_reply_forward_and_list_prefixes() {
         short_sender_name("Dr. Elena Rossi <elena@clinic.example>"),
         "Dr. Elena Rossi"
     );
-    assert_eq!(
-        short_sender_name("\"Yuri K.\" <yuri@example.com>"),
-        "Yuri K."
-    );
+    assert_eq!(short_sender_name("\"Lee M.\" <lee@example.com>"), "Lee M.");
     assert_eq!(
         short_sender_name("<alice@example.com>"),
         "alice@example.com"
@@ -927,7 +924,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         "summary.pdf",
     )?;
     let m2 = make_msg(
-        "Yuri <yuri@example.com>",
+        "Lee <lee@example.com>",
         "Re: Annual Pediatric Well-Visit",
         "Fri, 11 Dec 2026 11:30:00 +0000",
         "reply-1@example.com",
@@ -950,7 +947,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
     let prepared = prepare_email_thread_document_for_import(
         src_id,
         "Personal Gmail",
-        "yuri@example.com",
+        "lee@example.com",
         &cfg,
         vec![
             ("INBOX".to_string(), 101, m1),
@@ -981,7 +978,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
 
     // Chronological sections + crisp summary header + roundtrip Message-Keys parsing
     assert!(prepared.document.body.starts_with(
-        "Email thread (3 messages) between Dr. Elena Rossi, Yuri - Annual Pediatric Well-Visit"
+        "Email thread (3 messages) between Dr. Elena Rossi, Lee - Annual Pediatric Well-Visit"
     ));
     let idx_m1 = prepared
         .document
@@ -991,7 +988,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
     let idx_m2 = prepared
         .document
         .body
-        .find("## Yuri (2026-12-11 11:30 UTC)")
+        .find("## Lee (2026-12-11 11:30 UTC)")
         .context("missing m2 section")?;
     let idx_m3 = prepared
         .document
@@ -1040,7 +1037,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
     let capped = prepare_email_thread_document_for_import(
         src_id,
         "Personal Gmail",
-        "yuri@example.com",
+        "lee@example.com",
         &cfg,
         many_msgs,
         None,

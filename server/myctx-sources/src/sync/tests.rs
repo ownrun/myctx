@@ -842,7 +842,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "Gmail A",
         20,
         "2026-12-11T11:30:00Z",
-        "Yuri <yuri@example.com>",
+        "Lee <lee@example.com>",
         "Re: Well-Visit Summary",
         Some("reply-1@example.com"),
         Some("root@clinic.example"),
@@ -1039,7 +1039,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
     assert_eq!(well_visit.uid, 30, "lead row must use latest message UID");
     assert_eq!(
         well_visit.thread_participants,
-        vec!["Dr. Elena Rossi", "Yuri"]
+        vec!["Dr. Elena Rossi", "Lee"]
     );
     let member_uids: Vec<u32> = well_visit.thread_messages.iter().map(|m| m.uid).collect();
     assert_eq!(
@@ -1125,7 +1125,7 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
         "Gmail",
         2,
         "2026-12-11T10:00:00Z",
-        "Yuri <yuri@example.com>",
+        "Lee <lee@example.com>",
         "Re: Annual Pediatric Well-Visit (allergy question)",
         Some("visit-2@example.com"),
         Some("visit-1@clinic.example"),
@@ -1176,7 +1176,7 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
         uidvalidity: 9001,
         hit: ImapSearchHit {
             uid: 2,
-            from: "Yuri <yuri@example.com>".to_string(),
+            from: "Lee <lee@example.com>".to_string(),
             to: "elena@clinic.example".to_string(),
             subject: "Re: Annual Pediatric Well-Visit".to_string(),
             date: Some(DateTime::parse_from_rfc3339("2026-12-11T10:00:00Z")?.with_timezone(&Utc)),
@@ -1197,7 +1197,7 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
             hit: ImapSearchHit {
                 uid: 1,
                 from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
-                to: "yuri@example.com".to_string(),
+                to: "lee@example.com".to_string(),
                 subject: "Annual Pediatric Well-Visit".to_string(),
                 date: Some(
                     DateTime::parse_from_rfc3339("2026-12-10T09:00:00Z")?.with_timezone(&Utc),
@@ -1218,7 +1218,7 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
             hit: ImapSearchHit {
                 uid: 3,
                 from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
-                to: "yuri@example.com".to_string(),
+                to: "lee@example.com".to_string(),
                 subject: "Re: Annual Pediatric Well-Visit".to_string(),
                 date: Some(
                     DateTime::parse_from_rfc3339("2026-12-12T11:00:00Z")?.with_timezone(&Utc),

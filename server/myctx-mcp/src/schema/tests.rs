@@ -605,7 +605,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
             src_id.simple()
         )),
         thread_count: Some(2),
-        thread_participants: vec!["Dr. Elena Rossi".to_string(), "Yuri".to_string()],
+        thread_participants: vec!["Dr. Elena Rossi".to_string(), "Lee".to_string()],
         thread_messages: vec![
             EmailSearchThreadMember {
                 uid: 9,
@@ -628,7 +628,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                 uid: 10,
                 uidvalidity: 9001,
                 folder: "INBOX".to_string(),
-                from: "Yuri <yuri@example.com>".to_string(),
+                from: "Lee <lee@example.com>".to_string(),
                 subject: "Re: Well-Visit".to_string(),
                 date: Some("2026-12-12T10:00:00Z".to_string()),
                 has_attachments: false,
