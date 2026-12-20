@@ -6,15 +6,19 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use axum::{Json, Router, routing::post};
 use http::StatusCode;
-use myctx::config::EmbeddingBackend;
+use myctx::config::{EmbeddingBackend, EmbeddingMode};
+use myctx::db::{DbPools, TxContext};
 use myctx::pdf::Extractor;
+use myctx::store::documents::{DocumentSortOrder, SearchDocumentsQuery, query_search_documents};
 use myctx::store::embeddings::run_indexer;
+use myctx::validated::EffectiveScopes;
 use myctx::{ModelAction, run_models};
 use myctx_blobs::LocalFsBlobStore;
 use serde_json::{Value, json};
 use sqlx::Executor as _;
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, Notify, watch};
+use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
 use super::harness::{E2eEnv, json_str, json_uuid, pgvector_enabled, run_configured_test};
@@ -174,6 +178,12 @@ fn vector(text: &str) -> [i32; 4] {
     }
 }
 
+#[derive(Default)]
+struct EncoderGate {
+    started: Notify,
+    resume: Notify,
+}
+
 pub async fn run(hybrid: bool) -> Result<()> {
     let name = if hybrid {
         "e2e_hybrid_search"
@@ -205,15 +215,25 @@ pub async fn run(hybrid: bool) -> Result<()> {
     }
     let inputs = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = inputs.clone();
+    let gate = Arc::new(EncoderGate::default());
+    let encoder_gate = gate.clone();
     let app = Router::new().route(
         "/embeddings",
         post(move |Json(body): Json<Value>| {
             let seen = seen.clone();
+            let gate = encoder_gate.clone();
             async move {
                 let texts: Vec<String> = serde_json::from_value(body["input"].clone())
                     .map_err(|_| StatusCode::BAD_REQUEST)?;
                 if texts == ["repo changes"] {
                     return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                if texts == ["changes repo"] {
+                    return std::future::pending().await;
+                }
+                if texts == ["eclipse"] {
+                    gate.started.notify_one();
+                    gate.resume.notified().await;
                 }
                 let green = body["model"] == "green";
                 let data: Vec<_> = texts
@@ -248,7 +268,7 @@ pub async fn run(hybrid: bool) -> Result<()> {
         [("default".into(), backend), ("green".into(), candidate)].into(),
         async |env| {
             if hybrid {
-                exercise_hybrid(env, &inputs).await
+                exercise_hybrid(env, &inputs, &gate).await
             } else {
                 exercise(env, &inputs).await
             }
@@ -319,7 +339,11 @@ async fn check_parallel_search(env: &E2eEnv, jwt: &str) -> Result<()> {
     Ok(())
 }
 
-async fn exercise_hybrid(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
+async fn exercise_hybrid(
+    env: &E2eEnv,
+    inputs: &Mutex<Vec<String>>,
+    gate: &EncoderGate,
+) -> Result<()> {
     enroll(env).await?;
     let jwt = env.alice_jwt()?;
     // Pause the first queue check. A save during initialization must
@@ -496,6 +520,163 @@ async fn exercise_hybrid(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()
         assert_eq!(first["id"], fresh["id"]);
         assert_eq!(first["match_type"], "title+fts");
     }
+    check_revocation(env, gate, article).await?;
+    // Other tests can hit the same tracing callsite on unsubscribed
+    // threads. Register both interests so tracing checks the current
+    // subscriber instead of caching whichever thread gets there first.
+    let _unobserved = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+    check_search_timing(env, &env.pools, "review repo", "ranked").await?;
+    check_search_timing(env, &env.pools, "repo changes", "encoder_error").await?;
+    // The test server never replies. Bound the test even if a future change
+    // removes the query deadline entirely.
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        check_search_timing(env, &env.pools, "changes repo", "timeout"),
+    )
+    .await
+    .context("search never fell back from a stalled encoder")??;
+
+    let mut limited = (*env.config).clone();
+    limited.quotas.server.embedding_bytes = Some(0);
+    let pools = DbPools::connect(&limited).await?;
+    take_inputs(inputs).await;
+    check_search_timing(env, &pools, "review repo", "quota").await?;
+    pools.close().await;
+    assert!(
+        inputs.lock().await.is_empty(),
+        "quota must prevent encoding"
+    );
+    Ok(())
+}
+
+fn search_query(text: &str, limit: i32) -> SearchDocumentsQuery {
+    SearchDocumentsQuery {
+        query: Some(text.into()),
+        space: None,
+        tags: None,
+        include_archived: false,
+        sql_limit: limit,
+        expiring: None,
+        origin: None,
+        source_prefix: None,
+        sort: DocumentSortOrder::Relevance,
+    }
+}
+
+// Both queries encode to the same vector and have no lexical matches.
+// Remove the stronger hit while the second query is inside the encoder.
+// The remaining semantic hit also rules out passing by timing out.
+async fn check_revocation(env: &E2eEnv, gate: &EncoderGate, article: Uuid) -> Result<()> {
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let retained: Uuid =
+        sqlx::query_scalar("SELECT id FROM context.documents WHERE title='Message 40'")
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.execute("SET LOCAL myctx.scopes='context:read'").await?;
+    let agent: String = sqlx::query_scalar(
+        r#"SELECT id FROM context.observe_agent(
+            '{"client_id":"search","issuer":"https://example.test","subject":"reader"}',
+            extract(epoch FROM now())::bigint+600)"#,
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let ctx = TxContext::read_only(
+        env.alice_id,
+        EffectiveScopes::from_external_scope_str("context:read")?.with_agent(Some(agent.clone())),
+        "search-test".into(),
+        env.pools.default_statement_timeout_ms(),
+    );
+    let search = |text: &str| {
+        query_search_documents(&env.pools, &ctx, &env.config, search_query(text, 2), 0..2)
+    };
+    let before = search("nebula").await?;
+    assert_eq!(
+        before.iter().map(|r| r.id).collect::<Vec<_>>(),
+        [article, retained]
+    );
+
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let revoke = async {
+        tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+            .await
+            .context("query did not reach the encoder")?;
+        let changed: bool = sqlx::query_scalar(
+            "SELECT vault.set_agent_access($1,0,true,false,ARRAY[$2::uuid],'{}')",
+        )
+        .bind(agent)
+        .bind(retained)
+        .fetch_one(&mut *tx)
+        .await?;
+        assert!(changed);
+        tx.commit().await?;
+        gate.resume.notify_one();
+        Ok::<_, anyhow::Error>(())
+    };
+    let (after, ()) = tokio::try_join!(
+        async { Ok::<_, anyhow::Error>(search("eclipse").await?) },
+        revoke
+    )?;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, retained);
+    assert_eq!(after[0].match_type.as_deref(), Some("semantic"));
+    Ok(())
+}
+
+// Subscribe only around the store future, without changing the global
+// subscriber or collecting request contents from the rest of the suite.
+async fn check_search_timing(
+    env: &E2eEnv,
+    pools: &DbPools,
+    text: &str,
+    outcome: &str,
+) -> Result<()> {
+    let path = env.blob_dir.join("search-timing.json");
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_env_filter("off,myctx::search=debug")
+        .with_writer(std::fs::File::create(&path)?)
+        .finish();
+    let ctx = TxContext::read_only(
+        env.alice_id,
+        EffectiveScopes::console_full(),
+        "search-test".into(),
+        pools.default_statement_timeout_ms(),
+    );
+    let hits = query_search_documents(pools, &ctx, &env.config, search_query(text, 1), 0..1)
+        .with_subscriber(subscriber)
+        .await?;
+    assert_eq!(hits.len(), 1);
+    let line = std::fs::read_to_string(path)?;
+    let event: Value = serde_json::from_str(&line)
+        .with_context(|| format!("expected one search timing event for {outcome}"))?;
+    let fields = &event["fields"];
+    assert_eq!(fields["semantic"], outcome);
+    assert_eq!(fields["success"], true);
+    if outcome != "ranked" {
+        let mut keywords = (*env.config).clone();
+        keywords.embeddings.mode = EmbeddingMode::Off;
+        let expected =
+            query_search_documents(pools, &ctx, &keywords, search_query(text, 1), 0..1).await?;
+        assert_eq!(hits[0].id, expected[0].id, "{outcome}");
+        assert_eq!(hits[0].match_type, expected[0].match_type, "{outcome}");
+        assert_eq!(hits[0].snippet, expected[0].snippet, "{outcome}");
+    }
+    for key in [
+        "keyword_us",
+        "access_us",
+        "readiness_us",
+        "budget_us",
+        "preview_us",
+        "total_us",
+    ] {
+        assert!(fields[key].is_u64(), "missing timing for {key}");
+    }
+    assert_eq!(fields["encode_us"].is_u64(), outcome != "quota");
+    assert_eq!(fields["scoring_us"].is_u64(), outcome == "ranked");
+    assert!(!line.to_lowercase().contains(text));
+    assert!(!line.contains(&env.alice_id.to_string()));
+    assert!(!line.contains(&hits[0].id.to_string()));
     Ok(())
 }
 
@@ -794,11 +975,17 @@ pub async fn filtered_search(env: &E2eEnv) -> Result<()> {
         FROM generate_series(1,160) n",
     )
     .await?;
+    tx.commit().await?;
+
+    // All hits have version 1. Give the newest hit the lowest ID so version
+    // sorting must use updated_at before cutting the candidate window.
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents(space,title,body,external_key,ends_on)
-        VALUES(context.acting_user(),'Archive','repo review '||repeat('garden ',300),
+        "INSERT INTO context.documents(id,space,title,body,external_key,ends_on)
+        VALUES($1,context.acting_user(),'Archive','repo review '||repeat('garden ',300),
             'email:abcdef12:1',now()+interval '1 day') RETURNING id",
     )
+    .bind(Uuid::from_u128(1))
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -808,6 +995,7 @@ pub async fn filtered_search(env: &E2eEnv) -> Result<()> {
         "source_prefix=abcdef12",
         "expiring_days=3",
         "sort=title",
+        "sort=version",
     ] {
         let page = web
             .get_json(&format!(
@@ -826,5 +1014,69 @@ pub async fn filtered_search(env: &E2eEnv) -> Result<()> {
         .tool_ok(&env.bob_jwt()?, "search_documents", args)
         .await?;
     assert_eq!(hidden["documents"], json!([]));
+    sorted_pages(env).await
+}
+
+// Equal scores, case-folded titles, timestamps, versions and expiry dates
+// straddle page boundaries. Creation order differs from last edit order.
+async fn sorted_pages(env: &E2eEnv) -> Result<()> {
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query(
+        "INSERT INTO context.documents(id,space,title,body,ends_on) VALUES
+         ($1,context.acting_user(),'Draft','quartz',NULL),
+         ($2,context.acting_user(),'Twin','quartz',now()+interval '1 day'),
+         ($3,context.acting_user(),'twin','quartz',now()+interval '1 day')",
+    )
+    .bind(Uuid::from_u128(11))
+    .bind(Uuid::from_u128(12))
+    .bind(Uuid::from_u128(13))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query("UPDATE context.documents SET title='Zulu' WHERE id=$1")
+        .bind(Uuid::from_u128(11))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query(
+        "INSERT INTO context.documents(id,space,title,body,ends_on)
+         VALUES($1,context.acting_user(),'Beta','quartz',now()+interval '2 days')",
+    )
+    .bind(Uuid::from_u128(10))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let web = env.alice_web().await?;
+    for (sort, order) in [
+        ("relevance", [10, 11, 12, 13]),
+        ("created", [10, 13, 12, 11]),
+        ("updated", [10, 11, 13, 12]),
+        ("version", [11, 10, 13, 12]),
+        ("title", [10, 12, 13, 11]),
+        ("expiring", [13, 12, 10, 11]),
+    ] {
+        for (offset, expected) in order.into_iter().enumerate() {
+            let page = web
+                .get_json(&format!(
+                    "/api/content/documents?q=quartz&sort={sort}&limit=1&offset={offset}"
+                ))
+                .await?;
+            let hits = page["documents"].as_array().context("page")?;
+            assert_eq!(hits.len(), 1, "{sort} offset {offset}");
+            assert_eq!(
+                json_uuid(&hits[0], "id")?,
+                Uuid::from_u128(expected),
+                "{sort} offset {offset}"
+            );
+            let more = offset + 1 < order.len();
+            assert_eq!(page["has_more"], more);
+            assert_eq!(page["next_offset"], json!(more.then_some(offset + 1)));
+        }
+    }
     Ok(())
 }
