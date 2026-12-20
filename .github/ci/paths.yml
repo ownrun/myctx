@@ -1,0 +1,89 @@
+# Used with paths-filter's some-with-excludes. A negative glob vetoes a match.
+# Keep the catch-all so empty diffs and checks-only edits remain distinct.
+changed: '**'
+full:
+  - Cargo.toml
+  - Cargo.lock
+  - .dockerignore
+  - .github/actionlint.yaml
+  - .github/workflows/ci.yml
+  - .github/ci/{changes.py,paths.yml}
+  - scripts/check.py
+
+# Unknown paths retain backend coverage. Narrower rules below are additive.
+server:
+  - '**'
+  - '!**/*.[mM][dD]'
+  - '!docs/assets/**'
+  - '!{LICENSE,deny.toml,rustfmt.toml,server.json}'
+  - '!scripts/{fmt.sh,docs.py}'
+  - '!.github/{ci,docker,actions}/**'
+  - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'
+  - '!.github/release.py'
+  - '!examples/{demo,integrations/{docker,caddy,pdf,rauthy-external-as}}/**'
+  - '!server/myctx-console/ui/**'
+  - '!server/myctx-e2e/**'
+  - '!tests/**/*.sql'
+  - '!tests/verify_*.sh'
+  - '!webapp/**'
+manifest: '**/Cargo.toml'
+format:
+  - '**/*.rs'
+  - rustfmt.toml
+  - scripts/fmt.sh
+dependencies:
+  - deny.toml
+  - .github/ci/dependencies.sh
+  - &npm 'server/myctx-console/ui/package{,-lock}.json'
+console: 'server/myctx-console/ui/**'
+embedded: 'server/myctx-console/ui/dist/**'
+webapp:
+  - 'webapp/**'
+  - 'domain/**'
+  - '!**/*.[mM][dD]'
+rust:
+  - examples/demo/demo.toml
+  - 'examples/integrations/rauthy-external-as/{myctx.toml,bootstrap/**}'
+sql:
+  - 'tests/**/*.sql'
+  - 'tests/verify_{cli,migrations}.sh'
+e2e:
+  - 'server/myctx-e2e/**'
+  - '!**/*.[mM][dD]'
+mcp:
+  - server.json
+  - CHANGELOG.md
+  - .github/release.py
+  - .github/actions/validate-mcp/**
+  - '.github/workflows/{publish-mcp,release}.yml'
+package:
+  - *npm
+  - server.json
+  - .github/release.py
+  - '.github/workflows/{package,release}.yml'
+  - .github/actions/setup-grype/**
+  - .github/docker/**
+  - '!.github/docker/scan-providers.sh'
+  - tests/verify_compose.sh
+  - 'examples/integrations/{docker,caddy}/**'
+  - &config examples/config/config.toml
+  - &database ['migrations/**', 'server/myctx/sql/roles.sql']
+  - '!**/*.[mM][dD]'
+demo:
+  - *database
+  - *config
+  - examples/demo/**
+  - examples/integrations/rauthy-external-as/**
+  - '!examples/demo/preview/**'
+  - '!examples/demo/run.sh'
+  - '!**/*.[mM][dD]'
+preview:
+  - *database
+  - .github/workflows/demo.yml
+  - examples/demo/preview/**
+  - 'examples/demo/{run.sh,stories.sql,approval.sql,home-policy.pdf}'
+  - '!**/*.[mM][dD]'
+pdf:
+  - examples/demo/home-policy.pdf
+  - examples/integrations/pdf/**
+  - '!**/*.[mM][dD]'

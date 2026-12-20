@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
-use super::harness::{E2eEnv, json_str, json_uuid, run_configured_test};
+use super::harness::{E2eEnv, json_str, json_uuid, pgvector_enabled, run_configured_test};
 
 pub async fn wakeups(env: &E2eEnv) -> Result<()> {
     let jwt = env.alice_jwt()?;
@@ -173,8 +173,7 @@ pub async fn run(hybrid: bool) -> Result<()> {
     } else {
         "e2e_semantic_search"
     };
-    if std::env::var("MYCTX_TEST_PGVECTOR").as_deref() != Ok("1") {
-        eprintln!("SKIPPED {name}: set MYCTX_TEST_PGVECTOR=1 with pgvector installed.");
+    if !pgvector_enabled(name)? {
         return Ok(());
     }
     let listener = TcpListener::bind("127.0.0.1:0").await?;

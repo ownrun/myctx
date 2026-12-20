@@ -26,12 +26,12 @@ use uuid::Uuid;
 
 use super::harness::{
     E2eEnv, ROLE_BOOTSTRAP_LOCK, ROLES_SQL, drop_ephemeral_db, ensure_context_role,
-    extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid, replace_db_and_creds,
-    test_admin_url,
+    extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid, pgvector_enabled,
+    replace_db_and_creds, test_admin_url,
 };
 
 pub async fn run_migrator_and_revert_e2e() -> Result<()> {
-    let Some(admin_url) = test_admin_url("e2e_migrator_and_revert") else {
+    let Some(admin_url) = test_admin_url("e2e_migrator_and_revert")? else {
         return Ok(());
     };
 
@@ -157,7 +157,7 @@ pub async fn run_migrator_and_revert_e2e() -> Result<()> {
         let ctx_pool = myctx::connect(&ctx_url).await?;
         verify_approval_migration(&ctx_pool).await?;
         verify_document_rename(&ctx_pool, &eph_admin).await?;
-        if std::env::var("MYCTX_TEST_PGVECTOR").as_deref() == Ok("1") {
+        if pgvector_enabled("native embedding migrations")? {
             verify_native_embeddings(&ctx_pool, &eph_admin).await?;
         }
         eph_admin.close().await;

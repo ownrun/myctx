@@ -76,6 +76,7 @@ CARGO_INCREMENTAL=0 cargo test -p myctx-webapp --locked
 # Set MYCTX_TEST_ADMIN_URL to a disposable PostgreSQL 18 cluster and MYCTX_TEST_PGVECTOR=1.
 CARGO_INCREMENTAL=0 cargo test -p myctx-e2e --test e2e_pg18 --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
+bash .github/ci/dependencies.sh
 cargo deny check licenses sources advisories
 
 # Repository checks (Python 3.11+ and lychee, see CI for the pinned version):

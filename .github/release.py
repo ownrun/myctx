@@ -14,11 +14,11 @@ ASSETS = {
 }
 
 
-def version():
+def version(manifest=None):
     import tomllib
 
-    with open("Cargo.toml", "rb") as f:
-        tag = "v" + tomllib.load(f)["workspace"]["package"]["version"]
+    manifest = manifest if manifest is not None else Path("Cargo.toml").read_text()
+    tag = "v" + tomllib.loads(manifest)["workspace"]["package"]["version"]
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", tag) or len(tag) > 128:
         raise SystemExit(f"Invalid release image tag {tag}")
     return tag
@@ -38,6 +38,34 @@ def notes(tag, repo, changelog):
             f"[Offline demo]({root}/releases/download/{tag}/myctx-demo.html)\n")
 
 
+def registry_metadata(tag):
+    data = json.loads(Path("server.json").read_text())
+    data["version"] = tag.removeprefix("v")
+    return data
+
+
+def validate_release(tag, repo, sha, tags):
+    guard_tags(tag, sha, tags)
+    notes(tag, repo, Path("CHANGELOG.md").read_text())
+
+
+def ci_preflight(event, ref, full):
+    # A PR checks release inputs, but only a complete main run can produce a bundle.
+    if not full:
+        return False
+    tag = version()
+    tags = subprocess.check_output(["git", "tag"], text=True).splitlines()
+    if event == "pull_request":
+        base = os.environ["BASE_SHA"]
+        previous = version(subprocess.check_output(["git", "show", f"{base}:Cargo.toml"], text=True))
+        if tag == previous and tag in tags:
+            return False
+    elif event not in ("push", "workflow_dispatch") or ref != "refs/heads/main" or tag in tags:
+        return False
+    validate_release(tag, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"], tags)
+    return event != "pull_request"
+
+
 def api(path):
     return json.loads(subprocess.check_output(["gh", "api", "repos/{owner}/{repo}/" + path]))
 
@@ -55,7 +83,7 @@ def select_run(runs, repo, sha):
 def preflight(tag, repo, sha):
     if os.environ["GITHUB_REF"] != "refs/heads/main" or api("branches/main")["commit"]["sha"] != sha:
         raise SystemExit("Dispatch Release on the current main commit")
-    notes(tag, repo, Path("CHANGELOG.md").read_text())
+    validate_release(tag, repo, sha, subprocess.check_output(["git", "tag"], text=True).splitlines())
     runs = api(f"actions/workflows/ci.yml/runs?branch=main&head_sha={sha}")["workflow_runs"]
     run_id = select_run(runs, repo, sha)
     artifacts = api(f"actions/runs/{run_id}/artifacts")["artifacts"]
@@ -138,11 +166,14 @@ def main(command):
     if command == "version":
         print(tag)
         return
+    if command == "metadata":
+        print(json.dumps(registry_metadata(tag), indent=2))
+        return
     repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
-    guard_tags(tag, sha, subprocess.check_output(["git", "tag"], text=True).splitlines())
     if command == "preflight":
         preflight(tag, repo, sha)
         return
+    guard_tags(tag, sha, subprocess.check_output(["git", "tag"], text=True).splitlines())
     dist = Path("dist")
     if {p.name for p in dist.iterdir()} != ASSETS:
         raise SystemExit("Unexpected release bundle contents")

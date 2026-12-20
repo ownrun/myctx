@@ -4,7 +4,9 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY domain ./domain
 COPY server ./server
-COPY webapp ./webapp
+# Cargo needs the workspace member and its target, but never builds the webapp here.
+COPY webapp/Cargo.toml ./webapp/
+COPY webapp/src/main.rs ./webapp/src/
 COPY migrations ./migrations
 ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
