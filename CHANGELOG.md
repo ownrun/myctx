@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.1.2
+
+Added `MYCTX_CONFIG_TOML` inline configuration support and zero-checkout deployment guides in `one-click-deploy/README.md`, built on the `myctx db` bootstrap CLI.
+
+Fixed filtered search, precomputed searchable names, shared document grants across keyword ranking, and moved embedding updates onto a PostgreSQL queue with worker lease protection against stale publication.
 
 File links and connector setup drafts now survive a server restart and work across [replicas](docs/architecture.md#where-data-lives). Drain old instances before switching traffic. Links and drafts issued by the previous version lived in memory and must be reissued after shutdown.
 
