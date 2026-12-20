@@ -1098,6 +1098,133 @@ pub async fn run_flow_13_on_demand_email(
         "import_source_email must auto-delete matching ingest.email_triage row on Existing"
     );
 
+    // 13.9 Thread merge only when every reader of the record can read the destination
+    let thread_id = json_str(&imp_thread, "item_id")?.to_string();
+    let thread_msgs = |uids: &[u32]| -> Value {
+        uids.iter()
+            .map(|uid| json!({ "folder": "INBOX", "uid": uid, "uidvalidity": 9001 }))
+            .collect()
+    };
+    let thread_body = |jwt: &str| {
+        let jwt = jwt.to_string();
+        let id = thread_id.clone();
+        async move {
+            let got = env.tool_ok(&jwt, "get_item", json!({ "id": id })).await?;
+            Ok::<_, anyhow::Error>((json_str(&got, "body")?.to_string(), got["version"].clone()))
+        }
+    };
+
+    let merged = env
+        .tool_ok(
+            alice_jwt,
+            "import_source_item",
+            json!({
+                "source_id": manual_source_id,
+                "thread_messages": thread_msgs(&[202, 203, 204]),
+                "reason": "merge a reply into a private thread"
+            }),
+        )
+        .await?;
+    assert_eq!(merged["outcome"], "existing");
+    assert_eq!(merged["item_id"], thread_id);
+    assert!(thread_body(alice_jwt).await?.0.contains("REPLY-204"));
+
+    env.tool_ok(
+        alice_jwt,
+        "manage_item_access",
+        json!({
+            "id": thread_id,
+            "action": "add_member",
+            "member": env.bob_role,
+            "role": "read",
+            "reason": "share the thread with bob"
+        }),
+    )
+    .await?;
+    let (_, version_before) = thread_body(alice_jwt).await?;
+    let refused = env
+        .tool_err(
+            alice_jwt,
+            "import_source_item",
+            json!({
+                "source_id": manual_source_id,
+                "thread_messages": thread_msgs(&[202, 203, 204, 205]),
+                "reason": "bob could read a reply meant for the personal space"
+            }),
+            "EXTERNAL_KEY_CONFLICT",
+        )
+        .await?;
+    assert!(json_str(&refused["error"], "message")?.contains("Confirm with the user"));
+    let (bob_body, version_after) = thread_body(bob_jwt).await?;
+    assert!(!bob_body.contains("PRIVATE-REPLY-205"));
+    assert_eq!(version_after, version_before);
+
+    env.tool_ok(
+        alice_jwt,
+        "manage_item_access",
+        json!({
+            "id": thread_id,
+            "action": "remove_member",
+            "member": env.bob_role,
+            "reason": "share the thread through the family circle only"
+        }),
+    )
+    .await?;
+    let (_, version_unshared) = thread_body(alice_jwt).await?;
+    env.tool_ok(
+        alice_jwt,
+        "manage_item",
+        json!({
+            "action": "move_space",
+            "id": thread_id,
+            "expected_version": version_unshared,
+            "target_space": "family",
+            "reason": "keep the thread in the family circle"
+        }),
+    )
+    .await?;
+    // The family circle link is a reader outside the personal space, so the default destination is refused.
+    env.tool_err(
+        alice_jwt,
+        "import_source_item",
+        json!({
+            "source_id": manual_source_id,
+            "thread_messages": thread_msgs(&[202, 203, 204, 205]),
+            "reason": "family could read a reply meant for the personal space"
+        }),
+        "EXTERNAL_KEY_CONFLICT",
+    )
+    .await?;
+    let merged_family = env
+        .tool_ok(
+            alice_jwt,
+            "import_source_item",
+            json!({
+                "source_id": manual_source_id,
+                "thread_messages": thread_msgs(&[202, 203, 204, 205]),
+                "space": "family",
+                "reason": "merge a reply into the family thread"
+            }),
+        )
+        .await?;
+    assert_eq!(merged_family["outcome"], "existing");
+    let (bob_body, version_family) = thread_body(bob_jwt).await?;
+    assert!(bob_body.contains("PRIVATE-REPLY-205"));
+
+    // Restore the thread to Alice's space for later flows.
+    env.tool_ok(
+        alice_jwt,
+        "manage_item",
+        json!({
+            "action": "move_space",
+            "id": thread_id,
+            "expected_version": version_family,
+            "target_space": env.alice_space,
+            "reason": "restore the thread for later flows"
+        }),
+    )
+    .await?;
+
     Ok(())
 }
 

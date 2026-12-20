@@ -178,6 +178,7 @@ Use any HTTPS reverse proxy that supports streaming, such as nginx, Traefik, HAP
 ### 4.1 Reverse proxy requirements
 
 - Serve myctx at the domain root. Forward requests to `http://127.0.0.1:8090` from the same host. A proxy in another container or on another host needs a private route to myctx. Its own loopback points back to the proxy.
+- Let only the proxy reach the myctx port. myctx serves HTTP/1.1 and has no connection-level header, keep-alive or write timeout and no connection limit of its own, so make sure the proxy has header-read and idle timeouts. Caddy has both by default.
 - Block `/readyz` and `/readyz/*` at the public edge. Forward the rest, including `/.well-known/`, `/oauth/` and `/mcp`, preserving the host, method, path and query string.
 - Pass through `Authorization`, `Origin`, cookies, MCP headers and response headers including `Set-Cookie` and `WWW-Authenticate`. Let clients receive the original 401 challenge. Disable shared caching.
 - For `/mcp`, allow GET, POST and DELETE. Disable response buffering and allow long-lived event streams. For uploads, allow the configured file size plus multipart overhead. The [example proxy rules](../examples/integrations/caddy/Caddyfile) show which routes need larger limits.

@@ -258,6 +258,28 @@ impl ImapTransport for MockImapTransport {
                     "\r\n",
                     "Confirming receipt saved to family records.\r\n"
                 ),
+                204 => concat!(
+                    "From: Lee <lee@law.example>\r\n",
+                    "To: Alice <alice@gmail.com>\r\n",
+                    "Subject: Re: I-485 Receipt Notice\r\n",
+                    "Date: Sun, 13 Dec 2026 09:00:00 +0000\r\n",
+                    "Message-ID: <reply-204@law.example>\r\n",
+                    "References: <uscis-receipt-202@uscis.dhs.gov>\r\n",
+                    "Content-Type: text/plain; charset=utf-8\r\n",
+                    "\r\n",
+                    "REPLY-204\r\n"
+                ),
+                205 => concat!(
+                    "From: Lee <lee@law.example>\r\n",
+                    "To: Alice <alice@gmail.com>\r\n",
+                    "Subject: Re: I-485 Receipt Notice\r\n",
+                    "Date: Mon, 14 Dec 2026 09:00:00 +0000\r\n",
+                    "Message-ID: <reply-205@law.example>\r\n",
+                    "References: <uscis-receipt-202@uscis.dhs.gov>\r\n",
+                    "Content-Type: text/plain; charset=utf-8\r\n",
+                    "\r\n",
+                    "PRIVATE-REPLY-205\r\n"
+                ),
                 _ => return Err(AppError::NotFound(format!("Message UID {uid} not found."))),
             };
             let raw_bytes = raw.as_bytes().to_vec();

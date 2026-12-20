@@ -632,6 +632,31 @@ blob_dir = "{}"
         Ok(())
     }
 
+    // axum::serve offers cleartext HTTP/2 as soon as any dependency enables hyper-util's
+    // `http2` feature; this fails if a dependency change brings it back.
+    #[tokio::test]
+    async fn listener_does_not_answer_cleartext_http2() -> anyhow::Result<()> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move { axum::serve(listener, Router::new()).await });
+
+        let mut sock = tokio::net::TcpStream::connect(addr).await?;
+        sock.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await?;
+        let mut reply = [0u8; 64];
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut reply))
+            .await?
+            .unwrap_or(0);
+        // An HTTP/2 server answers with a SETTINGS frame (frame type byte 0x04 at offset 3).
+        assert!(
+            n < 9 || reply[3] != 0x04,
+            "listener answered an HTTP/2 preface"
+        );
+        server.abort();
+        Ok(())
+    }
+
     #[tokio::test]
     async fn healthz_readyz_proxy_guard_and_mcp_401_work() -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

@@ -4,6 +4,8 @@
 
 **Unified search.** Apply the migrations before starting the server. Existing embedding enrollments stay notes-only until an operator [upgrades them](docs/operations/search.md#manage-enrollment). Review [file indexing and plaintext storage](docs/operations/search.md#index-pdf-text-and-scans) and [encoder settings](docs/setup.md#embeddings-and-semantic-search) before upgrading. New Paperless imports keep OCR with the file when the importer has file access. New email imports list attachment counts in the note. Older imports may contain OCR and filenames in the note and its history. Review their sharing before relying on file protection. The upgrade preserves existing notes.
 
+**HTTP/1.1 only.** The listener no longer accepts cleartext HTTP/2, and outbound requests use HTTP/1.1. A proxy configured to reach myctx with `h2c` must use `http`.
+
 **Moving a record needs the sharing scope.** `manage_item` with `move_space` now requires `sharing:write`, as the [sharing guide](docs/sharing.md) describes. Before, `context:write` was enough, and an agent limited to selected documents could move a selected record into a circle outside its selection. Agents that move records need a sign-in that includes `sharing:write`. The Console is unaffected.
 
 **Import keys are reserved.** Only the owner of a mail or Paperless source can set an `external_key` in the form that source's imports use: `email:`, `thread:` or `paperless:` followed by the source ID. Before, another user could set such a key on a record, and an on-demand import then wrote the owner's mail thread into that record. Other writers can still edit an imported record by ID.
@@ -25,6 +27,8 @@ WHERE a.table_name = 'context.items'
   AND a.changed_by NOT IN ('postgres', 'context')
 ORDER BY a.changed_at;
 ```
+
+**Thread replies stay with their audience.** An on-demand import adds new replies to an already imported thread only when everyone who can read that record can also read the destination you chose. Otherwise the import stops with a message that names the record. Before, a sender could reference an older thread so that a new conversation was written into a record shared with them. Private threads are unaffected.
 
 **Signing in after a sign-out.** A Console sign-in no longer fails after **Sign out all**, `myctx users revoke-sessions` or an identity provider logout when the provider reuses its own session. A sign-in that was already in progress when the sign-out happened is refused once with a message. [Revoking sessions](docs/operations.md) does not end the session at the identity provider.
 

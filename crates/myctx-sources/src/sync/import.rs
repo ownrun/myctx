@@ -570,6 +570,16 @@ pub async fn preflight_import(
                                     "You have read-only access to the existing imported email thread and cannot update it with new replies.",
                                 ));
                             }
+                            // A sender can steer a new conversation onto an old thread key, so
+                            // only merge when every reader of the record can read the destination.
+                            if item_has_readers_outside_space_in_tx(tx, existing.id, &pf_space)
+                                .await?
+                            {
+                                return Err(AppError::Conflict(format!(
+                                    "This thread is already saved as \"{}\" in `{}`, and people who cannot read `{pf_space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import the new messages one at a time.",
+                                    existing.title, existing.space
+                                )));
+                            }
                             let can_access_vault = if check_vault {
                                 check_vault_files_insert_privilege_in_tx(tx).await?
                             } else {
@@ -956,6 +966,35 @@ async fn query_existing_item_in_tx(
         my_access: r.get("my_access"),
         thread_header: r.get("thread_header"),
     }))
+}
+
+/// True when someone who cannot read `target_space` can read the item: a link to another
+/// circle, or a direct grant to a user other than the caller who is not in `target_space`.
+/// (auto_co_own adds circle owners as direct members, hence the circle_members exclusion.)
+async fn item_has_readers_outside_space_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    item_id: Uuid,
+    target_space: &str,
+) -> Result<bool, AppError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+           SELECT 1 FROM context.item_circles ic
+           WHERE ic.item_id = $1 AND ic.circle <> $2
+         ) OR EXISTS (
+           SELECT 1 FROM context.item_members im
+           WHERE im.item_id = $1
+             AND im.user_id <> context.acting_user_id()
+             AND NOT EXISTS (
+               SELECT 1 FROM context.circle_members cm
+               WHERE cm.circle = $2 AND cm.user_id = im.user_id
+             )
+         )",
+    )
+    .bind(item_id)
+    .bind(target_space)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)
 }
 
 async fn verify_link_target_exists_in_tx(

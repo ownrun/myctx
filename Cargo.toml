@@ -63,7 +63,7 @@ nutype = { version = "0.8", features = ["serde"] }
 percent-encoding = "2"
 quick-xml = { version = "0.42", features = ["serialize", "overlapped-lists"] }
 rand = "0.10"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "stream"] }
 rmcp = { version = "3.13", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
 rstest = "0.29"
 rustix = { version = "1", features = ["fs"] }
