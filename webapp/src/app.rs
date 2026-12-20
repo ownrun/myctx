@@ -1161,6 +1161,7 @@ fn DocumentReaderView(
         });
         match res {
             Ok(()) => {
+                load_gen.bump();
                 set_tag_input.set(String::new());
                 set_tag_error.set(None);
                 schedule_autosave();
@@ -1564,6 +1565,7 @@ fn DocumentReaderView(
                                     prop:value=move || editor.get().map(|ed| ed.draft_title).unwrap_or_default()
                                     on:input=move |ev| {
                                         let val = event_target_value(&ev);
+                                        load_gen.bump();
                                         set_editor.update(|slot| {
                                             if let Some(ed) = slot.as_mut() {
                                                 ed.set_title(val);
@@ -1601,6 +1603,7 @@ fn DocumentReaderView(
                                                         type="button"
                                                         style="border:none;background:none;color:inherit;cursor:pointer;padding:0 2px;"
                                                         on:click=move |_| {
+                                                            load_gen.bump();
                                                             set_editor.update(|slot| {
                                                                 if let Some(ed) = slot.as_mut() {
                                                                     ed.remove_tag(&tag);
@@ -1636,6 +1639,7 @@ fn DocumentReaderView(
                                     prop:value=move || editor.get().map(|ed| ed.draft_body).unwrap_or_default()
                                     on:input=move |ev| {
                                         let val = event_target_value(&ev);
+                                        load_gen.bump();
                                         set_editor.update(|slot| {
                                             if let Some(ed) = slot.as_mut() {
                                                 ed.set_body(val);

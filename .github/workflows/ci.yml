@@ -399,7 +399,8 @@ jobs:
           cargo clippy -p myctx-wire --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p myctx-webapp --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p myctx-webapp --tests --locked -- -D warnings
-          if cargo tree -p myctx-webapp --target wasm32-unknown-unknown --locked -e normal,build | grep -Eq '(^| )(axum|sqlx|tokio|myctx-core|myctx-store|myctx-sources|myctx-console|myctx-mcp|myctx-oauth|myctx-files|myctx-blobs|myctx-config)(-| )'; then
+          wasm_tree="$(cargo tree -p myctx-webapp --target wasm32-unknown-unknown --locked -e normal,build)"
+          if printf '%s\n' "$wasm_tree" | grep -Eq '(^| )(axum|sqlx|tokio|myctx-core|myctx-store|myctx-sources|myctx-console|myctx-mcp|myctx-oauth|myctx-files|myctx-blobs|myctx-config)(-| )'; then
             echo "::error::myctx-webapp (wasm32-unknown-unknown) pulled a forbidden server dependency"
             exit 1
           fi

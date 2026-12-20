@@ -550,9 +550,13 @@ impl ConsoleApi {
     pub async fn file_versions(
         &self,
         file_id: Uuid,
+        before: Option<i32>,
     ) -> Result<FileVersionsResponse, ApiClientError> {
-        self.get_json(&format!("/api/content/files/{file_id}/versions"))
-            .await
+        let path = match before {
+            Some(rev) => format!("/api/content/files/{file_id}/versions?before={rev}"),
+            None => format!("/api/content/files/{file_id}/versions"),
+        };
+        self.get_json(&path).await
     }
 
     pub async fn restore_file_version(

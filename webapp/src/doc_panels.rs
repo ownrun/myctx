@@ -417,6 +417,7 @@ enum HistoryMode {
 #[derive(Debug, Clone)]
 enum BaseVersionState {
     Initial,
+    HiddenEarlier,
     Loaded(Box<ContentVersionDetailResponse>),
     Failed { version: i32, message: String },
 }
@@ -488,15 +489,18 @@ pub fn HistoryPanel(
         let Some((req_gen, gen_arc)) = ver_gen.next_token() else {
             return;
         };
-        let prev_ver = versions_res
+        let (prev_ver, hidden_earlier) = versions_res
             .get_untracked()
             .and_then(Result::ok)
-            .and_then(|list| {
-                list.versions
+            .map(|list| {
+                let pv = list
+                    .versions
                     .iter()
                     .find(|v| v.version < ver)
-                    .map(|v| v.version)
-            });
+                    .map(|v| v.version);
+                (pv, list.hidden_earlier_versions)
+            })
+            .unwrap_or((None, false));
 
         set_loading_ver.set(true);
         set_expanded_chunks.set(BTreeSet::new());
@@ -526,6 +530,7 @@ pub fn HistoryPanel(
                                 }
                             }
                         },
+                        None if hidden_earlier || ver > 1 => BaseVersionState::HiddenEarlier,
                         None => BaseVersionState::Initial,
                     };
                     if !alive_tok.load(Ordering::Acquire)
@@ -625,6 +630,11 @@ pub fn HistoryPanel(
                                             BaseVersionState::Failed { version: pv, message } => view! {
                                                 <div class="banner banner-err">
                                                     <span>{format!("Could not load previous revision v{pv} for diff: {message}. Switch to Snapshot view to inspect v{}.", detail.version)}</span>
+                                                </div>
+                                            }.into_any(),
+                                            BaseVersionState::HiddenEarlier => view! {
+                                                <div class="banner banner-warn">
+                                                    <span>{format!("Earlier revisions before v{} are hidden, so no diff is available. Switch to Snapshot view to inspect v{}.", detail.version, detail.version)}</span>
                                                 </div>
                                             }.into_any(),
                                             BaseVersionState::Initial | BaseVersionState::Loaded(_) => {
@@ -826,6 +836,7 @@ pub fn AttachmentsPanel(
     let (open_history_file, set_open_history_file) = signal(Option::<Uuid>::None);
     let (file_history, set_file_history) =
         signal(Option::<Result<FileVersionsResponse, ApiClientError>>::None);
+    let (loading_more_hist, set_loading_more_hist) = signal(false);
 
     let do_upload = move |file_list: web_sys::FileList, replace_target: Option<(Uuid, bool)>| {
         if !can_write {
@@ -905,13 +916,7 @@ pub fn AttachmentsPanel(
         });
     };
 
-    let toggle_history = move |file_id: Uuid| {
-        if open_history_file.get_untracked() == Some(file_id) {
-            hist_gen.bump();
-            set_open_history_file.set(None);
-            set_file_history.set(None);
-            return;
-        }
+    let load_file_history = move |file_id: Uuid, before: Option<i32>, append: bool| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -921,26 +926,54 @@ pub fn AttachmentsPanel(
         let Some((req_gen, gen_arc)) = hist_gen.next_token() else {
             return;
         };
-        set_open_history_file.set(Some(file_id));
-        set_file_history.set(None);
+        if append {
+            set_loading_more_hist.set(true);
+        } else {
+            set_open_history_file.set(Some(file_id));
+            set_file_history.set(None);
+        }
         spawn_local(async move {
-            let res = client.file_versions(file_id).await;
+            let res = client.file_versions(file_id, before).await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
             match res {
-                Ok(resp) => {
-                    let _ = set_file_history.try_set(Some(Ok(resp)));
+                Ok(mut resp) => {
+                    if append {
+                        let _ = set_file_history.try_update(|slot| {
+                            if let Some(Ok(existing)) = slot.as_mut() {
+                                existing.versions.append(&mut resp.versions);
+                                existing.more = resp.more;
+                            } else {
+                                *slot = Some(Ok(resp));
+                            }
+                        });
+                    } else {
+                        let _ = set_file_history.try_set(Some(Ok(resp)));
+                    }
                 }
                 Err(err) => {
                     if err.is_unauthorized() || err.reauth_url.is_some() {
                         let _ = on_auth_err.try_run(err);
+                    } else if append {
+                        let _ = on_flash.try_run(err.message);
                     } else {
                         let _ = set_file_history.try_set(Some(Err(err)));
                     }
                 }
             }
+            let _ = set_loading_more_hist.try_set(false);
         });
+    };
+
+    let toggle_history = move |file_id: Uuid| {
+        if open_history_file.get_untracked() == Some(file_id) {
+            hist_gen.bump();
+            set_open_history_file.set(None);
+            set_file_history.set(None);
+            return;
+        }
+        load_file_history(file_id, None, false);
     };
 
     view! {
@@ -1180,74 +1213,92 @@ pub fn AttachmentsPanel(
                     {move || match file_history.get() {
                         None => view! { <p class="muted">"Loading versions..."</p> }.into_any(),
                         Some(Err(err)) => view! { <div class="banner banner-err"><span>{err.message}</span></div> }.into_any(),
-                        Some(Ok(resp)) => view! {
-                            <div class="table-card">
-                                <table>
-                                    <thead>
-                                        <tr>
-                                            <th>"Revision"</th>
-                                            <th>"Filename"</th>
-                                            <th>"Added"</th>
-                                            <th>"Actions"</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {resp.versions.into_iter().map(|v| {
-                                            let src_id = v.id;
-                                            let dl = build_file_download_url(src_id, false, Some(root_fid));
-                                            view! {
+                        Some(Ok(resp)) => {
+                            let has_more = resp.more;
+                            let oldest_rev = resp.versions.last().map(|v| v.revision);
+                            view! {
+                                <div>
+                                    <div class="table-card">
+                                        <table>
+                                            <thead>
                                                 <tr>
-                                                    <td class="mono">{format!("rev {}", v.revision)}</td>
-                                                    <td>{v.filename.clone()}</td>
-                                                    <td class="muted">{v.created_at}</td>
-                                                    <td>
-                                                        <div class="pill-group">
-                                                            <a href=dl download=v.filename class="btn btn-sm">"Download"</a>
-                                                            {(can_write && src_id != root_fid).then(|| view! {
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-sm"
-                                                                    on:click=move |_| {
-                                                                        let Some(client) = api_store.try_get_value() else {
-                                                                            return;
-                                                                        };
-                                                                        let Some(alive_tok) = alive.token() else {
-                                                                            return;
-                                                                        };
-                                                                        spawn_local(async move {
-                                                                            let res = client.restore_file_version(root_fid, src_id).await;
-                                                                            if !alive_tok.load(Ordering::Acquire) {
-                                                                                return;
-                                                                            }
-                                                                            match res {
-                                                                                Ok(_) => {
-                                                                                    let _ = on_flash.try_run("Restored file revision.".to_string());
-                                                                                    let _ = set_open_history_file.try_set(None);
-                                                                                    let _ = on_reload_doc.try_run(());
-                                                                                }
-                                                                                Err(err) => {
-                                                                                    if err.is_unauthorized() || err.reauth_url.is_some() {
-                                                                                        let _ = on_auth_err.try_run(err);
-                                                                                    } else {
-                                                                                        let _ = on_flash.try_run(err.message);
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                        });
-                                                                    }
-                                                                >
-                                                                    "Restore"
-                                                                </button>
-                                                            })}
-                                                        </div>
-                                                    </td>
+                                                    <th>"Revision"</th>
+                                                    <th>"Filename"</th>
+                                                    <th>"Added"</th>
+                                                    <th>"Actions"</th>
                                                 </tr>
-                                            }
-                                        }).collect_view()}
-                                    </tbody>
-                                </table>
-                            </div>
-                        }.into_any(),
+                                            </thead>
+                                            <tbody>
+                                                {resp.versions.into_iter().map(|v| {
+                                                    let src_id = v.id;
+                                                    let dl = build_file_download_url(src_id, false, Some(root_fid));
+                                                    view! {
+                                                        <tr>
+                                                            <td class="mono">{format!("rev {}", v.revision)}</td>
+                                                            <td>{v.filename.clone()}</td>
+                                                            <td class="muted">{v.created_at}</td>
+                                                            <td>
+                                                                <div class="pill-group">
+                                                                    <a href=dl download=v.filename class="btn btn-sm">"Download"</a>
+                                                                    {(can_write && src_id != root_fid).then(|| view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            class="btn btn-sm"
+                                                                            on:click=move |_| {
+                                                                                let Some(client) = api_store.try_get_value() else {
+                                                                                    return;
+                                                                                };
+                                                                                let Some(alive_tok) = alive.token() else {
+                                                                                    return;
+                                                                                };
+                                                                                spawn_local(async move {
+                                                                                    let res = client.restore_file_version(root_fid, src_id).await;
+                                                                                    if !alive_tok.load(Ordering::Acquire) {
+                                                                                        return;
+                                                                                    }
+                                                                                    match res {
+                                                                                        Ok(_) => {
+                                                                                            let _ = on_flash.try_run("Restored file revision.".to_string());
+                                                                                            let _ = set_open_history_file.try_set(None);
+                                                                                            let _ = on_reload_doc.try_run(());
+                                                                                        }
+                                                                                        Err(err) => {
+                                                                                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                                                                                                let _ = on_auth_err.try_run(err);
+                                                                                            } else {
+                                                                                                let _ = on_flash.try_run(err.message);
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                });
+                                                                            }
+                                                                        >
+                                                                            "Restore"
+                                                                        </button>
+                                                                    })}
+                                                                </div>
+                                                            </td>
+                                                        </tr>
+                                                    }
+                                                }).collect_view()}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                    {(has_more && oldest_rev.is_some()).then(|| view! {
+                                        <div style="margin-top:8px;text-align:center;">
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                disabled=move || loading_more_hist.get()
+                                                on:click=move |_| load_file_history(root_fid, oldest_rev, true)
+                                            >
+                                                {move || if loading_more_hist.get() { "Loading..." } else { "Load older revisions" }}
+                                            </button>
+                                        </div>
+                                    })}
+                                </div>
+                            }.into_any()
+                        }
                     }}
                 </div>
             })}
@@ -1804,11 +1855,15 @@ pub fn AccessPanel(
                                         <td><strong>{m.member}</strong></td>
                                         <td>
                                             {if owner {
+                                                let prev_role = cur_role.clone();
                                                 view! {
                                                     <select
                                                         class="text-input"
                                                         prop:value=cur_role
                                                         on:change=move |ev| {
+                                                            let select_el = ev
+                                                                .target()
+                                                                .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok());
                                                             let Some(client) = api_store.try_get_value() else {
                                                                 return;
                                                             };
@@ -1817,6 +1872,7 @@ pub fn AccessPanel(
                                                             };
                                                             let new_role = event_target_value(&ev);
                                                             let member = name_role.clone();
+                                                            let revert_to = prev_role.clone();
                                                             spawn_local(async move {
                                                                 let res = client.set_document_member_role(
                                                                     doc_id,
@@ -1832,6 +1888,9 @@ pub fn AccessPanel(
                                                                         let _ = on_reload_doc.try_run(());
                                                                     }
                                                                     Err(err) => {
+                                                                        if let Some(el) = select_el {
+                                                                            el.set_value(&revert_to);
+                                                                        }
                                                                         if err.is_unauthorized() || err.reauth_url.is_some() {
                                                                             let _ = on_auth_err.try_run(err);
                                                                         } else {
@@ -1950,11 +2009,15 @@ pub fn AccessPanel(
                                         <td><strong>{c.circle}</strong></td>
                                         <td>
                                             {if owner {
+                                                let prev_acc = cur_acc.clone();
                                                 view! {
                                                     <select
                                                         class="text-input"
                                                         prop:value=cur_acc
                                                         on:change=move |ev| {
+                                                            let select_el = ev
+                                                                .target()
+                                                                .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok());
                                                             let Some(client) = api_store.try_get_value() else {
                                                                 return;
                                                             };
@@ -1963,6 +2026,7 @@ pub fn AccessPanel(
                                                             };
                                                             let new_acc = event_target_value(&ev);
                                                             let circle = cname_acc.clone();
+                                                            let revert_to = prev_acc.clone();
                                                             spawn_local(async move {
                                                                 let res = client.set_document_circle_access(
                                                                     doc_id,
@@ -1978,6 +2042,9 @@ pub fn AccessPanel(
                                                                         let _ = on_reload_doc.try_run(());
                                                                     }
                                                                     Err(err) => {
+                                                                        if let Some(el) = select_el {
+                                                                            el.set_value(&revert_to);
+                                                                        }
                                                                         if err.is_unauthorized() || err.reauth_url.is_some() {
                                                                             let _ = on_auth_err.try_run(err);
                                                                         } else {
@@ -2065,6 +2132,7 @@ pub fn SecretPanel(
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
+    let reveal_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
     let (revealed, set_revealed) = signal(Option::<SecretRevealResponse>::None);
     let (versions, set_versions) = signal(Option::<SecretVersionsResponse>::None);
@@ -2080,6 +2148,9 @@ pub fn SecretPanel(
         let Some(alive_tok) = alive.token() else {
             return;
         };
+        let Some((req_gen, gen_arc)) = reveal_gen.next_token() else {
+            return;
+        };
         let doc_id = doc.get_untracked().id;
         set_busy.set(true);
         spawn_local(async move {
@@ -2092,7 +2163,7 @@ pub fn SecretPanel(
                     },
                 )
                 .await;
-            if !alive_tok.load(Ordering::Acquire) {
+            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
             match res {
@@ -2171,6 +2242,7 @@ pub fn SecretPanel(
             }
             match res {
                 Ok(resp) => {
+                    reveal_gen.bump();
                     let _ = set_reason.try_set(String::new());
                     let _ = set_revealed.try_set(None);
                     let _ = set_draft_json.try_set(EMPTY_SECRET_TEMPLATE.to_string());
@@ -2285,6 +2357,8 @@ pub fn SecretPanel(
                                     type="button"
                                     class="btn btn-sm"
                                     on:click=move |_| {
+                                        reveal_gen.bump();
+                                        set_busy.set(false);
                                         set_revealed.set(None);
                                         if draft_from_reveal.get_untracked() {
                                             set_draft_json.set(EMPTY_SECRET_TEMPLATE.to_string());
