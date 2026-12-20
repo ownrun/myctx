@@ -33,7 +33,6 @@ jobs:
       webapp: ${{ steps.changes.outputs.webapp }}
       console: ${{ steps.changes.outputs.console }}
       sql: ${{ steps.changes.outputs.sql }}
-      upgrade: ${{ steps.changes.outputs.upgrade }}
       e2e: ${{ steps.changes.outputs.e2e }}
       package: ${{ steps.changes.outputs.package }}
       mcp: ${{ steps.changes.outputs.mcp }}
@@ -97,7 +96,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/ci/*.sh .github/docker/*.sh scripts/fmt.sh tests/verify_*.sh
+          shellcheck .github/ci/*.sh .github/docker/*.sh scripts/fmt.sh tests/*.sh
 
       - name: Check printable characters
         run: python3 scripts/check.py
@@ -329,11 +328,6 @@ jobs:
             echo "=== Running $f ==="
             psql -X -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < "$f"
           done
-      - name: Upgrade a populated database from the stable release
-        if: needs.checks.outputs.upgrade == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash tests/verify_upgrade.sh
       - name: Run live PostgreSQL 18 integration tests including pgvector
         if: needs.checks.outputs.e2e == 'true'
         env:

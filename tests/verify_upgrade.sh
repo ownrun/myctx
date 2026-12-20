@@ -1,27 +1,89 @@
 #!/usr/bin/env bash
-# Use the published executable so the old database has the real SQLx ledger.
+# Test the release downloads without Compose, the source tree or host services.
 set -euo pipefail
-release=$(python3 -B .github/release.py upgrade)
-read -r tag binary digest <<< "$release"
+image=${1:?local image required}
+downloads=(dist/myctx-linux-*)
+[[ ${#downloads[@]} == 1 && -x "${downloads[0]}" ]]
+binary=${downloads[0]##*/}
+bookworm=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-gh release download "$tag" --pattern "$binary" --dir "$scratch"
-unset GH_TOKEN
-echo "${digest#sha256:}  $scratch/$binary" | sha256sum -c -
-chmod 700 "$scratch/$binary"
 
-export PGHOST=127.0.0.1 PGUSER=postgres PGPASSWORD=postgres PGPORT=5432
-export PGDATABASE="upgrade_$$"
-export DATABASE_URL="postgresql://context:context@127.0.0.1:5432/$PGDATABASE"
-createdb -O context "$PGDATABASE"
-trap 'dropdb --force "$PGDATABASE"; rm -rf "$scratch"' EXIT
-admin=(psql -X -v ON_ERROR_STOP=1)
-"${admin[@]}" -c 'CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent'
-"$scratch/$binary" roles-sql | "${admin[@]}"
-"$scratch/$binary" migrate
-"$scratch/$binary" check
-"${admin[@]}" -v seed=true -f tests/fixtures/persistence.sql
-target/debug/myctx roles-sql | "${admin[@]}"
-target/debug/myctx migrate
-target/debug/myctx check
-"${admin[@]}" -v seed=false -f tests/fixtures/persistence.sql
+# Each baseline gets a separate cluster. Only loopback is available to the
+# database and applications. No caller credentials enter the containers.
+verify_installation() (
+  local previous=$1 config=$2 pg server=
+  pg=$(docker run -d --network none -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=installed \
+    postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579)
+  trap '
+    if [[ -n "$server" ]]; then
+      docker logs "$server" >&2
+      docker rm -f "$server" >/dev/null
+    fi
+    docker rm -fv "$pg" >/dev/null
+  ' EXIT
+  for _ in {1..45}; do
+    if docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres; then break; fi
+    sleep 1
+  done
+  sql() { docker exec -i "$pg" psql -X -U postgres -v ON_ERROR_STOP=1 -d "$@"; }
+  local common=(--network "container:$pg" --user 65532:65532 --read-only)
+  local old=(docker run --rm "${common[@]}" -v "$previous:/myctx:ro"
+    -e DATABASE_URL=postgresql://context:context@127.0.0.1/installed "$bookworm" /myctx)
+  "${old[@]}" roles-sql | sql installed
+  sql installed <<'SQL'
+ALTER DATABASE installed OWNER TO context;
+ALTER ROLE context PASSWORD 'context';
+ALTER ROLE myctx_mcp PASSWORD 'runtime';
+CREATE EXTENSION pg_trgm;
+CREATE EXTENSION unaccent;
+CREATE DATABASE recovered OWNER context;
+SQL
+  "${old[@]}" migrate
+  "${old[@]}" check
+  sql installed -v seed=true < tests/fixtures/persistence.sql
+  sql recovered -c 'CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent'
+  bash tests/restore_pg.sh "$pg" installed recovered
+
+  # Upgrade the original with the standalone binary at the glibc floor.
+  # Independently migrate the restored backup using the production image.
+  for db in installed recovered; do
+    local app=(--pull never "$image")
+    if [[ "$db" == installed ]]; then
+      app=(-v "$PWD/dist/$binary:/usr/local/bin/myctx:ro" "$bookworm" /usr/local/bin/myctx)
+    fi
+    local admin=(docker run --rm "${common[@]}" -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$db" "${app[@]}")
+    "${admin[@]}" roles-sql | sql "$db"
+    "${admin[@]}" migrate
+    "${admin[@]}" check
+    sql "$db" -v seed=false < tests/fixtures/persistence.sql
+
+    server=$(docker run -d "${common[@]}" --tmpfs /var/lib/myctx:uid=65532,gid=65532,mode=0700 \
+      -v "$config:/settings.toml:ro" -e MYCTX_CONFIG=/settings.toml \
+      -e "MYCTX_DB_URL=postgresql://myctx_mcp:runtime@127.0.0.1/$db" "${app[@]}" serve)
+    for _ in {1..30}; do
+      if docker exec "$server" /usr/local/bin/myctx healthcheck 2>/dev/null; then break; fi
+      [[ $(docker inspect -f '{{.State.Running}}' "$server") == true ]]
+      sleep 1
+    done
+    docker exec "$server" /usr/local/bin/myctx healthcheck
+    docker rm -f "$server" >/dev/null
+    server=
+  done
+)
+
+python3 -B .github/release.py upgrade "$binary" > "$scratch/releases"
+if [[ ! -s "$scratch/releases" ]]; then
+  echo "No stable release yet. Testing a fresh installation and same-version restore."
+  verify_installation "$PWD/dist/$binary" "$PWD/examples/config/config.toml"
+fi
+while read -r tag digest <&3; do
+  echo "Checking $binary with data and configuration from $tag"
+  gh release download "$tag" --pattern "$binary" --dir "$scratch" --clobber
+  echo "${digest#sha256:}  $scratch/$binary" | sha256sum -c -
+  gh api "repos/{owner}/{repo}/contents/examples/config/config.toml?ref=$tag" \
+    -H 'Accept: application/vnd.github.raw+json' > "$scratch/config.toml"
+  chmod 755 "$scratch/$binary"
+  chmod 644 "$scratch/config.toml"
+  verify_installation "$scratch/$binary" "$scratch/config.toml"
+done 3< "$scratch/releases"

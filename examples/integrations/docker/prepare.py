@@ -74,7 +74,7 @@ def main():
     ), 0o600)
     write_new(Path("config.toml"), config, 0o644)
     write_new(Path("Caddyfile"), proxy.replace("ctx.example.com", args.host), 0o644)
-    print(f"Prepared https://{args.host}. Run docker compose config -q to check the stack.")
+    print(f"Prepared https://{args.host}. Set MYCTX_IMAGE in .env, then run docker compose config -q.")
 
 
 if __name__ == "__main__":

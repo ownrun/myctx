@@ -96,22 +96,38 @@ def preflight(tag, repo, sha):
     print(f"tag={tag}")
 
 
-def stable_tag(tags):
+def stable_tags(tags):
     versions = [tag for tag in tags if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)]
-    return max(versions, key=lambda tag: tuple(map(int, tag[1:].split("."))), default="")
+    return sorted(versions, key=lambda tag: tuple(map(int, tag[1:].split("."))), reverse=True)
 
 
-def upgrade_asset():
-    # A Git tag may exist before the corresponding release is published.
-    published = api("releases/latest")
-    tag = published["tag_name"]
-    if published["draft"] or published["prerelease"] or not stable_tag([tag]):
+def stable_tag(tags):
+    return next(iter(stable_tags(tags)), "")
+
+
+def releases():
+    pages = json.loads(subprocess.check_output([
+        "gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100"
+    ]))
+    return [r for page in pages for r in page]
+
+
+def upgrade_assets(binary):
+    # Exercise a direct upgrade and a skipped release, when available.
+    published = {r["tag_name"]: r for r in releases() if not r["draft"] and not r["prerelease"]}
+    versions = stable_tags(published)
+    if not versions:
+        return []
+    latest = api("releases/latest")["tag_name"]
+    if latest not in versions:
         raise SystemExit("Expected a published stable release")
-    binary = "myctx-linux-x86_64"
-    digest = next((a.get("digest") for a in published["assets"] if a["name"] == binary), None)
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
-        raise SystemExit(f"Missing {binary} or invalid digest for {tag}")
-    return tag, binary, digest
+    assets = []
+    for tag in versions[versions.index(latest):][:2]:
+        digest = next((a.get("digest") for a in published[tag]["assets"] if a["name"] == binary), None)
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
+            raise SystemExit(f"Missing {binary} or invalid digest for {tag}")
+        assets.append((tag, digest))
+    return assets
 
 
 def guard_tags(tag, sha, tags):
@@ -126,10 +142,7 @@ def guard_tags(tag, sha, tags):
 
 
 def release_state(tag, sha):
-    pages = json.loads(subprocess.check_output([
-        "gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100"
-    ]))
-    matches = [r for page in pages for r in page if r["tag_name"] == tag]
+    matches = [r for r in releases() if r["tag_name"] == tag]
     if len(matches) > 1 or (matches and matches[0]["target_commitish"] != sha):
         raise SystemExit(f"Conflicting release for {tag}")
     return matches[0] if matches else None
@@ -180,7 +193,8 @@ def publish(tag, repo, sha, digests):
 
 def main(command):
     if command == "upgrade":
-        print(*upgrade_asset())
+        for tag, digest in upgrade_assets(sys.argv[2]):
+            print(tag, digest)
         return
     tag = version()
     if command == "version":

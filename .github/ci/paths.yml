@@ -25,6 +25,7 @@ server:
   - '!server/myctx-e2e/**'
   - '!tests/**/*.sql'
   - '!tests/verify_*.sh'
+  - '!tests/restore_pg.sh'
   - '!webapp/**'
 manifest: '**/Cargo.toml'
 format:
@@ -52,17 +53,11 @@ rust:
   - examples/demo/demo.toml
   - 'examples/integrations/rauthy-external-as/{myctx.toml,bootstrap/**}'
 sql:
-  - 'tests/**/*.sql'
+  - 'tests/*.sql'
   - 'tests/verify_{cli,migrations}.sh'
-upgrade:
-  - .github/release.py
-  - 'migrations/**'
-  - 'server/myctx/src/admin_cli/**'
-  - server/myctx/sql/roles.sql
-  - tests/verify_upgrade.sh
-  - tests/fixtures/persistence.sql
 e2e:
   - tests/verify_restore.sh
+  - tests/restore_pg.sh
   - 'server/myctx-e2e/**'
   - '!**/*.[mM][dD]'
 mcp:
@@ -80,6 +75,10 @@ package:
   - .github/docker/**
   - '!.github/docker/scan-providers.sh'
   - server/myctx/src/pdf.rs
+  - 'server/myctx/src/admin_cli/**'
+  - 'server/myctx-config/src/**'
+  - tests/verify_upgrade.sh
+  - tests/restore_pg.sh
   - tests/verify_compose.sh
   - tests/verify_registry.sh
   - tests/fixtures/persistence.sql

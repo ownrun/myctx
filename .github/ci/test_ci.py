@@ -56,15 +56,18 @@ def path_cases():
         ("examples/integrations/docker/Dockerfile", {"package"}),
         ("examples/integrations/docker/init-db.sh", {"package"}),
         ("examples/demo/Dockerfile", {"demo", "agent"}),
-        ("migrations/new.up.sql", server | {"demo", "agent", "preview", "package", "upgrade"}),
-        ("tests/verify_upgrade.sh", {"upgrade", "sql"}),
+        ("migrations/new.up.sql", server | {"demo", "agent", "preview", "package"}),
+        ("tests/verify_upgrade.sh", {"package"}),
+        ("server/myctx/src/admin_cli/mod.rs", server | {"format", "package"}),
+        ("server/myctx-config/src/files.rs", server | {"format", "package"}),
+        ("tests/restore_pg.sh", {"rust", "e2e", "package"}),
         ("tests/verify_restore.sh", {"rust", "e2e"}),
-        (".github/release.py", {"mcp", "package", "upgrade", "sql"}),
+        (".github/release.py", {"mcp", "package"}),
         ("server/myctx/src/pdf.rs", server | {"format", "package"}),
         (".github/actions/browser/action.yml", {"console", "demo", "webapp"}),
         ("server/myctx-console/ui/tests/browser.mjs", {"console", "demo", "webapp"}),
         ("tests/verify_registry.sh", {"package"}),
-        ("tests/fixtures/persistence.sql", {"upgrade", "sql", "package"}),
+        ("tests/fixtures/persistence.sql", {"package"}),
         ("examples/demo/records.sql", {"preview"}),
         ("server/myctx-console/ui/tests/demo.browser.mjs", {"demo"}),
         ("server/myctx-console/ui/tests/wasm.browser.mjs", {"webapp"}),
@@ -163,7 +166,7 @@ class Routing(unittest.TestCase):
         for suite in changes.SUITES:
             with self.subTest(suite=suite):
                 flags[suite] = "true"
-                job = {"sql": "postgres", "upgrade": "postgres", "e2e": "postgres",
+                job = {"sql": "postgres", "e2e": "postgres",
                        "preview": "demo", "agent": "demo"}.get(suite, suite)
                 with self.assertRaises(SystemExit):
                     changes.check(needs)
@@ -181,19 +184,26 @@ class RepositoryChecks(unittest.TestCase):
         tags = ["v1.9.0", "v1.10.0", "v2.0.0-rc.1", "unrelated"]
         self.assertEqual(release.stable_tag(tags), "v1.10.0")
 
+    @patch("release.releases")
     @patch("release.api")
-    def test_upgrade_uses_published_binary(self, api):
-        binary, digest = "myctx-linux-x86_64", "sha256:" + "1" * 64
-        published = dict(tag_name="v1.2.3", draft=False, prerelease=False,
-                         assets=[dict(name=binary, digest=digest)])
-        api.return_value = published
-        self.assertEqual(release.upgrade_asset(), ("v1.2.3", binary, digest))
+    def test_upgrade_uses_latest_and_one_older_published_binary(self, api, releases):
+        binary, digest = "myctx-linux-arm64", "sha256:" + "1" * 64
+        latest = dict(tag_name="v1.10.0", draft=False, prerelease=False,
+                      assets=[dict(name=binary, digest=digest)])
+        releases.return_value = [dict(latest, draft=True), dict(latest, prerelease=True)]
+        self.assertEqual(release.upgrade_assets(binary), [])
+        api.assert_not_called()
+        api.return_value = latest
+        releases.return_value = [latest]
+        self.assertEqual(release.upgrade_assets(binary), [("v1.10.0", digest)])
         api.assert_called_once_with("releases/latest")
-        for invalid in [dict(draft=True), dict(prerelease=True), dict(tag_name="v2.0.0-rc"),
-                        dict(assets=[]), dict(assets=[dict(name=binary, digest=None)])]:
-            with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
-                api.return_value = published | invalid
-                release.upgrade_asset()
+        releases.return_value += [dict(latest, tag_name=tag) for tag in
+                                  ("v1.2.0", "v1.9.0", "v1.11.0-rc", "v2.0.0")]
+        self.assertEqual(release.upgrade_assets(binary), [("v1.10.0", digest), ("v1.9.0", digest)])
+        for assets in [[], [dict(name=binary, digest=None)], [dict(name=binary, digest="sha256:bad")]]:
+            with self.subTest(assets=assets), self.assertRaises(SystemExit):
+                releases.return_value = [latest, dict(latest, tag_name="v1.9.0", assets=assets)]
+                release.upgrade_assets(binary)
 
     def test_applied_migrations_are_append_only(self):
         old = {"migrations/2_original.up.sql": "first"}

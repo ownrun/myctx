@@ -107,7 +107,7 @@ tag=$(git describe --tags --exact-match) &&
   echo "MYCTX_IMAGE=ghcr.io/ownrun/myctx:$tag" >> .env
 ```
 
-If this fails, choose an alternative below before starting the stack. Without `MYCTX_IMAGE`, Compose falls back to `latest`.
+Compose requires `MYCTX_IMAGE` for both the server and the administration commands. If the pull fails, choose an alternative below before starting the stack. For an existing installation that relied on the old `latest` fallback, set `MYCTX_IMAGE` to the version you are running before updating the Compose file.
 
 <details>
 <summary>Load an image archive or build from source</summary>

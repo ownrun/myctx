@@ -14,6 +14,12 @@ tar cf - "$stack"/{docker-compose.yml,init-db.sh,prepare.py,compose.*yaml} \
 fixture="$PWD/tests/fixtures/persistence.sql"
 cd "$scratch/$stack"
 python3 prepare.py ctx.example.com https://id.example.com myctx-console
+# A missing selection must never pull a newer release over an existing database.
+if MYCTX_IMAGE="" docker compose config -q 2>"$scratch/unset-image"; then
+  echo "Compose accepted an empty MYCTX_IMAGE" >&2
+  exit 1
+fi
+grep -q MYCTX_IMAGE "$scratch/unset-image"
 MYCTX_EMBEDDING_URL=https://encoder.example.com MYCTX_EMBEDDING_MODEL=demo MYCTX_EMBEDDING_DIMENSIONS=384 \
   docker compose -f docker-compose.yml -f compose.embeddings.yaml -f compose.pdf.yaml -f compose.s3.yaml config -q
 
