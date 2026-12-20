@@ -3,7 +3,7 @@
 [Operations hub](../operations.md) | [Architecture](../architecture.md#search-and-version-history) | [Trust boundaries](../architecture.md#trust-boundaries)
 
 <!-- contents -->
-**Contents** &nbsp; [1. Choose search languages](#1-choose-search-languages) | [2. Add multilingual search terms](#2-add-multilingual-search-terms) | [3. Index PDF text and scans](#3-index-pdf-text-and-scans) | [4. Optional semantic search](#4-optional-semantic-search)
+**Contents** &nbsp; [1. Choose search languages](#1-choose-search-languages) | [2. Add multilingual search terms](#2-add-multilingual-search-terms) | [3. Index PDF text and scans](#3-index-pdf-text-and-scans) | [4. Optional semantic search](#4-optional-semantic-search) | [5. Measure search latency](#5-measure-search-latency)
 <!-- /contents -->
 
 <a name="choose-search-languages"></a>
@@ -182,3 +182,31 @@ ORDER BY model;
 ```
 
 If a model is missing, check `SELECT to_regtype('public.vector');`, provider variables, enrollments, writer permissions, and worker logs (`doctor` does not call the encoder). Test `fallback` with a paraphrase sharing no words or aliases with a document.
+
+<a name="measure-search-latency"></a>
+
+## 5. Measure search latency
+
+Add `myctx::search=debug` to the server's `RUST_LOG` filter and restart
+the service. Run representative document searches and look for the
+`document search` event. Restore the previous filter after sampling.
+The event reports mode, success and durations in microseconds. It omits
+query text, document IDs, results and encoder responses.
+
+| Field | What it measures |
+| --- | --- |
+| `total_us` | Time inside document search, including fusion and previews. Client transport and response serialization are outside this interval. |
+| `keyword_us` | Keyword transaction, including grants, ranking and reading matching files. |
+| `access_us` | Initial document grant lookup inside keyword time. Returned only with keyword hits. |
+| `readiness_us` | Checking the active model and whether the caller can search any indexed content. |
+| `budget_us` | Reserving the query's encoding budget. |
+| `encode_us` | Waiting for the encoder to turn this query into a vector. |
+| `scoring_us` | Rechecking access and ranking eligible vectors in PostgreSQL. |
+| `preview_us` | Fetching document snippets for the requested page. |
+
+Hybrid searches run keyword and semantic work concurrently. Adding the
+durations double counts overlapping work. Skipped stages have no duration.
+Check `semantic` for the outcome when the semantic branch ran. For example,
+`timeout` means the encoder missed its deadline and keyword results can
+still succeed. Compare repeated runs with the same account, agent, filters
+and page size. See [how search runs](../decisions/0006-search-execution.md).

@@ -388,23 +388,28 @@ Otherwise competing workers could repeatedly cancel each other's jobs.
 
 ### 2.6 How to keep execution efficient
 
-Keyword and semantic search each resolve readable documents in batches.
-Access can change while a query is being encoded, so the check before
-encoding cannot replace the check before scoring. The final preview
-read checks only the selected documents. Protected keyword search checks
-content approval per file and bypasses the ordinary file probe. Reducing
-the page size saves preview work but still requires ranking candidates.
+**One grant lookup for keyword ranking.** PostgreSQL combines direct
+and active circle grants in one batch, keeps the strongest role for
+each document and applies the requesting agent's selection. Title,
+body, file and field matches share that result within one statement.
+Filters can only narrow it. An empty set stops the search. The caller
+cannot supply the grant list or reuse it on a later request.
 
-**Long-term goal for authorization.** Where practical, resolve readable
-documents once per caller and database snapshot. Derive separate sets of
-permitted names and passages from those documents and reuse them during
-retrieval and ranking. Never carry those sets into a new snapshot. After
-the encoder returns, resolve access again so a revocation during encoding
-takes effect before scoring.
+The database still checks which typo suggestions are visible and
+whether the agent has approval to search each protected file's text.
+Ordinary file matches require the vault role and file read scope.
+After ranking, row-level security (RLS) checks the selected document
+rows and ordinary files before returning metadata and excerpts.
+Protected file hits never include excerpts.
 
-PostgreSQL row-level security (RLS) enforces access. Selecting a search
-plan or filter grants no access. Helpers running with owner privileges
-(`SECURITY DEFINER`) must enforce their own access checks even when called
+**Semantic search uses separate snapshots.** Readiness and scoring
+each resolve readable documents in batches. Access can change while the
+encoder runs, so scoring checks again after encoding. The final preview
+read checks access and versions for the selected page. A smaller page
+saves preview work but still requires ranking candidates.
+
+Selecting a search plan or filter grants no access. Helpers running
+with owner privileges (`SECURITY DEFINER`) must enforce their own access checks even when called
 directly.
 
 **Ordinary file text.** For a narrow document filter or a query without a
@@ -428,14 +433,14 @@ flowchart TD
 ```
 
 **The budget counts matching pages.** Each readable matching page
-contributes a file ID before document filters apply. A single long PDF
+in the filtered set contributes a file ID. A single long PDF
 can exhaust the budget. In that case, discard the partial list and
 check all eligible files so later matches survive. An empty list still
 allows a match by filename or description.
 
 The ordered lookup checks the current checksum and supported extractors.
-It builds the excerpt from the first matching page. Imported OCR can
-supply text without a physical page number.
+It records the first matching page so only winning files need excerpts.
+Imported OCR can supply text without a physical page number.
 
 **Index access.** A direct `LIKE` filter under page RLS did not use the
 index in our tests. PostgreSQL restricts moving `LIKE` ahead of
@@ -485,6 +490,11 @@ updates them when the indexed body prefix changes and rebuilds them
 when search languages change. Deleting the parent removes its map.
 The parent ID suffices for lookup because ranking already selected the
 documents. There is no separate full-text search across passage maps.
+
+The keyword statement holds document IDs and roles in memory. Its
+memory use grows with the readable collection even for a short page.
+[Search timings](../operations/search.md#measure-search-latency) separate
+the grant lookup from encoding and scoring.
 
 Exact similarity work grows with the number of eligible vectors, even
 for a short result list. Revisit exact search if scoring dominates
