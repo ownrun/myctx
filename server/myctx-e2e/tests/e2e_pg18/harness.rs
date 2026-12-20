@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::AsyncFnOnce;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -92,20 +92,20 @@ pub async fn run_e2e_test<F>(test_name: &str, run: F) -> Result<()>
 where
     F: AsyncFnOnce(&E2eEnv) -> Result<()>,
 {
-    run_configured_test(test_name, "", None, run).await
+    run_configured_test(test_name, "", Default::default(), run).await
 }
 
 pub async fn run_configured_test<F>(
     test_name: &str,
     config: &str,
-    backend: Option<EmbeddingBackend>,
+    profiles: BTreeMap<String, EmbeddingBackend>,
     run: F,
 ) -> Result<()>
 where
     F: AsyncFnOnce(&E2eEnv) -> Result<()>,
 {
     with_test_database(test_name, async |db| {
-        let env = Box::pin(E2eEnv::setup(db, config, backend)).await?;
+        let env = Box::pin(E2eEnv::setup(db, config, profiles)).await?;
         let outcome = AssertUnwindSafe(Box::pin(run(&env))).catch_unwind().await;
         env.teardown().await;
         outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -435,7 +435,7 @@ impl E2eEnv {
     async fn setup(
         db: &TestDatabase,
         extra_config: &str,
-        backend: Option<EmbeddingBackend>,
+        profiles: BTreeMap<String, EmbeddingBackend>,
     ) -> Result<Self> {
         let db_name = db.name.clone();
         let suffix = &db_name[db_name.len() - 12..];
@@ -577,7 +577,7 @@ max_initial_messages = 25
         let sources_key_hex = "a5".repeat(32);
         let mut secrets = RuntimeSecrets::empty_for_db_url(proxy_url.clone());
         secrets.sources_key = Some(SecretString::from(sources_key_hex));
-        secrets.embedding_backend = backend;
+        secrets.embedding_profiles = profiles;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&config).await?;

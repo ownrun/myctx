@@ -14,6 +14,7 @@ use tokio::sync::Semaphore;
 
 pub use self::index::run_indexer;
 use self::provider::EmbeddingProvider;
+pub use self::provider::model_identity;
 use crate::documents::{
     DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row,
 };
@@ -40,26 +41,40 @@ pub(crate) async fn search(
     try_search(cfg, pools, ctx, q).await.unwrap_or_default()
 }
 
+enum Selection<'a> {
+    Active {
+        default: Option<&'a str>,
+        trusted: bool,
+    },
+    Pinned {
+        key: &'a str,
+        trusted: bool,
+    },
+}
+
 async fn set_search_scope(
     conn: &mut sqlx::PgConnection,
-    model: &str,
-    space: Option<&str>,
-    tags: Option<&[String]>,
-    archived: bool,
-    protected: bool,
-) -> Result<(), AppError> {
-    sqlx::query(include_str!("scope.sql"))
-        .bind(model)
-        .bind(space)
-        .bind(tags)
+    selection: Selection<'_>,
+    q: &SearchDocumentsQuery,
+    allow_secrets: bool,
+) -> Result<Option<(String, String, bool)>, AppError> {
+    let (key, trusted, resolve) = match selection {
+        Selection::Active { default, trusted } => (default, trusted, true),
+        Selection::Pinned { key, trusted } => (Some(key), trusted, false),
+    };
+    sqlx::query_as(include_str!("scope.sql"))
+        .bind(key)
+        .bind(&q.space)
+        .bind(&q.tags)
         .bind(crate::FILE_EXTRACTOR_VERSION)
         .bind(myctx_core::types::IMPORTED_OCR_VERSION)
-        .bind(archived)
-        .bind(protected)
-        .execute(conn)
+        .bind(q.include_archived)
+        .bind(trusted)
+        .bind(resolve)
+        .bind(allow_secrets)
+        .fetch_optional(conn)
         .await
-        .map_err(AppError::from_sqlx)?;
-    Ok(())
+        .map_err(AppError::from_sqlx)
 }
 
 async fn try_search(
@@ -69,37 +84,38 @@ async fn try_search(
     q: SearchDocumentsQuery,
 ) -> Option<Vec<DocumentListRow>> {
     let query = q.query.as_deref()?;
-    let provider = cfg.secrets.embedding_backend.as_ref()?;
-    let model_key = provider.model_key();
-    let search_key = model_key.clone();
-    let space = q.space.clone();
-    let tags = q.tags.clone();
-    let include_archived = q.include_archived;
-    let protected = provider.accepts_protected_inputs() && cfg.server.allow_secrets;
-    let ready = pools
+    let profiles = &cfg.secrets.embedding_profiles;
+    let default = profiles.get("default");
+    let default_key = default.map(EmbeddingProvider::model_key);
+    let trusted = default.is_some_and(|p| p.accepts_protected_inputs());
+    let allow_secrets = cfg.server.allow_secrets;
+    let filters = q.clone();
+    let (name, model_key, trusted) = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                set_search_scope(
-                    tx,
-                    &search_key,
-                    space.as_deref(),
-                    tags.as_deref(),
-                    include_archived,
-                    protected,
-                )
-                .await?;
-                sqlx::query_scalar::<_, bool>(include_str!("ready.sql"))
-                    .bind(search_key)
+                let selection = Selection::Active {
+                    default: default_key.as_deref(),
+                    trusted,
+                };
+                let Some(profile) =
+                    set_search_scope(tx, selection, &filters, allow_secrets).await?
+                else {
+                    return Ok(None);
+                };
+                let ready = sqlx::query_scalar::<_, bool>(include_str!("ready.sql"))
+                    .bind(&profile.1)
                     .bind(crate::FILE_EXTRACTOR_VERSION)
                     .bind(myctx_core::types::IMPORTED_OCR_VERSION)
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)
+                    .map_err(AppError::from_sqlx)?;
+                Ok(ready.then_some(profile))
             })
         })
         .await
-        .ok()?;
-    if !ready {
+        .ok()??;
+    let provider = profiles.get(&name)?;
+    if provider.model_key() != model_key || provider.accepts_protected_inputs() != trusted {
         return None;
     }
     let permit = QUERY_SLOTS.try_acquire().ok()?;
@@ -119,15 +135,11 @@ async fn try_search(
     let rows = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                set_search_scope(
-                    tx,
-                    &model_key,
-                    q.space.as_deref(),
-                    q.tags.as_deref(),
-                    include_archived,
-                    protected,
-                )
-                .await?;
+                let selection = Selection::Pinned {
+                    key: &model_key,
+                    trusted,
+                };
+                set_search_scope(tx, selection, &q, allow_secrets).await?;
                 sqlx::query(include_str!("rank.sql"))
                     .bind(vector.as_slice())
                     .bind(model_key)

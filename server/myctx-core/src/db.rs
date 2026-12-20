@@ -346,9 +346,10 @@ impl DbPools {
         }
     }
 
-    /// Signal after commit. Each worker has one waiter, so notify_one retains
-    /// a single wake-up across bursts and scans. Pending work lives in Postgres.
+    /// Wake every waiting profile after commit and retain one permit for
+    /// a worker between scans. Pending work lives in Postgres.
     pub fn wake_embeddings(&self) {
+        self.embedding_work.notify_waiters();
         self.embedding_work.notify_one();
     }
 

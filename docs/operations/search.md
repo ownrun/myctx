@@ -63,9 +63,40 @@ For a new installation, follow [embeddings and semantic search](../setup.md#embe
 
 <a name="choose-one-provider"></a>
 
-### 4.1 Choose one provider
+<a name="manage-embedding-models"></a>
 
-Use the same [provider settings](../setup.md#embeddings-and-semantic-search) for the service and `doctor`. Restart after changes. Switching providers reindexes enrolled content at the new destination. Change `MYCTX_EMBEDDING_MODEL` when weights or preprocessing change.
+### 4.1 Manage embedding models
+
+An installation with a single [provider](../setup.md#embeddings-and-semantic-search) can keep running without registration. Its profile is called `default`. Register it before switching models so existing vectors remain searchable during backfill.
+
+**Prepare a second encoder.** Review the destination before sending enrolled content to it. Each maintained model consumes storage and shares the embedding budget. Use a new served model identifier when weights or preprocessing change, even if the vector width stays the same. Keep the old profile intact for rollback.
+
+Follow the [profile example](../../examples/config/config.toml) for `green`. Use a comma-separated list of lowercase profile names, starting with a letter and containing only letters, digits and underscores. For each profile, replace the `MYCTX_` prefix in its provider settings with `MYCTX_PROFILE_GREEN_` or the corresponding uppercase name. Specify tokens and local trust separately for each. Use the same profile settings and server configuration for every service replica, `doctor` and the owner commands. Restart all replicas before registration. In Compose, pass the settings explicitly to the service and admin containers.
+
+**Backfill and switch.** Run as the database owner with pgvector enabled.
+
+```sh
+myctx embeddings models add default
+myctx embeddings models add green
+myctx embeddings models status
+```
+
+The first command adopts the existing model as active. The second starts indexing. A deployment using only named profiles starts with an indexing model and keyword search until activation. Check pending sources, failed worker passes and vector bytes. Bytes exclude indexes and table overhead. Coverage counts each eligible source once, regardless of passage count. Protected sources count only for trusted local profiles when secrets are enabled. Moving to an ordinary encoder therefore removes protected semantic matches. Verify the intended coverage before switching.
+
+```sh
+myctx embeddings models activate green
+```
+
+Activation rejects missing sources. Test with a paraphrase. The former active model stays updated on standby. To roll back, run `myctx embeddings models activate default`. If an edit is pending, wait for indexing and retry. A missing or changed active profile leaves searches on keywords until the matching configuration returns.
+
+**Finish the transition.** After the rollback window, retire the inactive model. Purging deletes its stored vectors permanently. Keep the registration so delayed workers cannot restore deleted vectors.
+
+```sh
+myctx embeddings models retire default
+myctx embeddings models purge default --yes
+```
+
+Remove the retired provider settings from all services. You can register the same identity again to resume indexing. Use a new profile name for a different identity.
 
 <a name="compose-with-semantic-search"></a>
 

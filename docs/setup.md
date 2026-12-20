@@ -331,11 +331,11 @@ Then [enable HTTPS](#enable-https) and [sign in](#first-sign-in).
 
 ### 7.1 Embeddings and semantic search
 
-Semantic search needs pgvector, one embedding provider and explicit enrollment. The Compose overlay supplies pgvector only.
+Semantic search needs pgvector, an embedding provider and explicit enrollment. Start with one provider. For a staged switch, see [managing models](operations/search.md#manage-embedding-models). The Compose overlay supplies pgvector only.
 
 In the [configuration](../examples/config/config.toml), uncomment both `[embeddings]` and `mode = "fallback"`. This calls the encoder for queries when keyword search misses. Use `"hybrid"` to combine both kinds of results. Leave the section commented for keyword search alone.
 
-**Choose one provider.** For an OpenAI-compatible encoder, set the full endpoint, the served model name and its exact output width. The server must accept batches and return indexed floating-point vectors. Replace these example values with yours.
+**Configure the initial provider.** For an OpenAI-compatible encoder, set the full endpoint, the served model name and its exact output width. The server must accept batches and return indexed floating-point vectors. Replace these example values with yours.
 
 ```sh
 MYCTX_EMBEDDING_URL=https://encoder.example.com/v1/embeddings

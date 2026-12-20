@@ -201,7 +201,7 @@ client. The worker's permissions never transfer to the caller.
    passages independently. Checking only the winners would let hidden
    matches displace readable ones.
 
-#### Changing the embedding model
+#### 2.3.1 Changing the embedding model
 
 Each model defines its own coordinate system. Two vectors of the same
 length can mean different things. PostgreSQL keeps vectors for several
