@@ -1,30 +1,25 @@
-# The demo needs CPU embeddings and a local health check. Keep FFmpeg out of
-# both the runtime and the build by fetching the upstream CPU release directly.
-FROM docker.io/library/debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS runtime
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl libgomp1 libstdc++6 && \
-    rm -rf /var/lib/apt/lists/*
+# TEI publishes separate CPU images. Bundle the matching MiniLM ONNX weights
+# at build time so the demo needs neither a model cache nor network access at startup.
+ARG TARGETARCH
+ARG MODEL=https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41
 
-FROM runtime AS encoder
-# Keep all CPU variants so llama.cpp can select instructions on the user's host.
-RUN set -eu; \
-    case "$(dpkg --print-architecture)" in \
-      amd64) arch=x64; sha=20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83 ;; \
-      arm64) arch=arm64; sha=d8d87879ea308f4f3e6bfcd2ed2b913e39da20d1da890958607be6aa51494580 ;; \
-      *) echo "Expected amd64 or arm64" >&2; exit 1 ;; \
-    esac; \
-    curl -fsSL --retry 3 -o /tmp/llama.tar.gz \
-      "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-$arch.tar.gz"; \
-    echo "$sha  /tmp/llama.tar.gz" | sha256sum -c -; \
-    mkdir /app; \
-    tar -xzf /tmp/llama.tar.gz -C /app --strip-components=1 --wildcards \
-      --exclude='*/libggml-rpc.so' '*/llama-server' '*/lib*.so*' '*/LICENSE'
+FROM ghcr.io/huggingface/text-embeddings-inference:cpu-1.10@sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f AS tei-amd64
+ARG MODEL
+ADD --chmod=0444 --checksum=sha256:b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21 \
+    ${MODEL}/onnx/model_quint8_avx2.onnx /model/onnx/model.onnx
 
-FROM runtime
-COPY --from=encoder /app /app
-ADD --chmod=0444 --checksum=sha256:263215c3cadd6e16740741a7624ab4cbb6c8e777688bd5331ecfbf5681c2f8ed \
-    https://huggingface.co/second-state/All-MiniLM-L6-v2-Embedding-GGUF/resolve/544f204f2eaa2d71361ffc74d6df7170285b286a/all-MiniLM-L6-v2-Q8_0.gguf /model.gguf
-ENV LLAMA_ARG_PORT=8080 LD_LIBRARY_PATH=/app
-WORKDIR /app
+FROM ghcr.io/huggingface/text-embeddings-inference:cpu-arm64-1.10@sha256:87deff984691099dd5339bfb9dea0da0cd70536915fd4b7369cc6fdf01163f81 AS tei-arm64
+ARG MODEL
+ADD --chmod=0444 --checksum=sha256:4278337fd0ff3c68bfb6291042cad8ab363e1d9fbc43dcb499fe91c871902474 \
+    ${MODEL}/onnx/model_qint8_arm64.onnx /model/onnx/model.onnx
+
+FROM tei-${TARGETARCH}
+ARG MODEL
+ADD --chmod=0444 --checksum=sha256:953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41 \
+    ${MODEL}/config.json /model/config.json
+ADD --chmod=0444 --checksum=sha256:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037 \
+    ${MODEL}/tokenizer.json /model/tokenizer.json
+ADD --chmod=0444 --checksum=sha256:fc1993fde0a95c24ec6c022539d41cf6e2f7c9721e5415d6fb6897472a9cd4b7 \
+    ${MODEL}/sentence_bert_config.json /model/sentence_bert_config.json
+ENV HF_HUB_OFFLINE=1
 USER 65532:65532
-ENTRYPOINT ["/app/llama-server"]

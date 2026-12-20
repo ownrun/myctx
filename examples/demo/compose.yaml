@@ -35,11 +35,9 @@ services:
     build:
       context: .
       dockerfile: encoder.Dockerfile
-    environment:
-      LLAMA_ARG_HOST: 127.0.0.1
     command: >-
-      --model /model.gguf --alias all-MiniLM-L6-v2
-      --embedding --pooling mean --batch-size 512
+      --model-id /model --served-model-name all-MiniLM-L6-v2
+      --hostname 127.0.0.1 --port 8080 --pooling mean --auto-truncate
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
       interval: 2s

@@ -41,7 +41,9 @@ cd myctx
 docker compose -f examples/demo/compose.yaml up --build --wait
 ```
 
-First run downloads a ~25 MB model (`all-MiniLM-L6-v2`). Open [http://127.0.0.1:8091](http://127.0.0.1:8091), click **Continue to Dex (demo)**, and pick from the [demo accounts](accounts.html). **Fictional data only:** anyone reaching localhost can pick any account. Compare accounts in private windows.
+The [encoder image](encoder.Dockerfile) bundles MiniLM with [Hugging Face Text Embeddings Inference](https://github.com/huggingface/text-embeddings-inference). The build downloads the model once. Searches run locally on the CPU.
+
+Open [http://127.0.0.1:8091](http://127.0.0.1:8091), click **Continue to Dex (demo)**, and pick from the [demo accounts](accounts.html). **Fictional data only:** anyone reaching localhost can pick any account. Compare accounts in private windows.
 
 As **Dad**, press **Ctrl+K** or **Cmd+K**, search for `insurance` and open **Home insurance**. Check the October 1 renewal date. As **Lee** in a private window, repeat the search. Lee should see no policy.
 
