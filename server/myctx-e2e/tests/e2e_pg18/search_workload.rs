@@ -6,6 +6,7 @@ use myctx::store::documents::{
 use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use serde_json::Value;
 use sqlx::Executor as _;
+use uuid::Uuid;
 
 use super::harness::{E2eEnv, pgvector_enabled};
 use super::semantic_search::enroll;
@@ -39,6 +40,7 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
         return Ok(());
     }
     enroll(env).await?;
+    queue_work(env).await?;
 
     // Same documents, files and top hits, with eight times as many chunks.
     let short = rank(env, 1, None, None).await?;
@@ -47,6 +49,200 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     let filtered = rank(env, 8, None, Some(vec!["needle".to_string()])).await?;
     assert_eq!(filtered, serde_json::json!([long[1]]));
     assert_eq!(rank(env, 8, Some(&space), None).await?, long);
+    replacing_page(env).await?;
+    Ok(())
+}
+
+// Hold a replacement open after its invalidation triggers have run. The
+// publishing worker must wait for that transaction and then lose its lease.
+async fn replacing_page(env: &E2eEnv) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    let file: Uuid = sqlx::query_scalar(
+        "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+         SELECT f.id,f.checksum,1,1,'old' FROM vault.files f JOIN context.documents d
+         ON d.id=f.document_id WHERE d.title='Review 1' RETURNING file_id",
+    )
+    .fetch_one(db)
+    .await?;
+    let ticket: Uuid = sqlx::query_scalar(
+        "UPDATE context.embedding_work SET lease=gen_random_uuid()
+         WHERE document_id=(SELECT document_id FROM vault.files WHERE id=$1) RETURNING lease",
+    )
+    .bind(file)
+    .fetch_one(db)
+    .await?;
+    let mut editor = db.begin().await?;
+    sqlx::query("UPDATE vault.file_pages SET body='new' WHERE file_id=$1")
+        .bind(file)
+        .execute(&mut *editor)
+        .await?;
+    let mut worker = env.begin_vault_tx(env.alice_id).await?;
+    worker
+        .execute("SET LOCAL myctx.actor='embedding-worker'")
+        .await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *worker)
+        .await?;
+    let replace = async {
+        while !sqlx::query_scalar::<_, bool>("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))")
+            .bind(pid)
+            .fetch_one(&mut *editor)
+            .await?
+        {
+            tokio::task::yield_now().await;
+        }
+        editor.commit().await
+    };
+    let publish = async {
+        let locked: bool = sqlx::query_scalar("SELECT context.lock_embedding_page($1,$2,1,1)")
+            .bind(ticket)
+            .bind(file)
+            .fetch_one(&mut *worker)
+            .await?;
+        assert!(locked);
+        let active: Option<Uuid> = sqlx::query_scalar("SELECT context.embedding_work_document($1)")
+            .bind(ticket)
+            .fetch_one(&mut *worker)
+            .await?;
+        assert!(active.is_none(), "an old page could be published");
+        worker.rollback().await
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::try_join!(replace, publish)
+    })
+    .await??;
+    Ok(())
+}
+
+// Simulate two workers and an editor without relying on scheduling or timers.
+async fn queue_work(env: &E2eEnv) -> Result<()> {
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    tx.execute("RESET ROLE; SET LOCAL track_functions='all'")
+        .await?;
+    let claim = "SELECT ticket,writers FROM mcp.claim_embedding_work(
+        'default','compatible/v1/3/workload',false,false,ARRAY[1,2])";
+    let outstanding = "SELECT count(*) FROM context.embedding_work";
+    let (_, writers): (Uuid, Vec<Uuid>) = sqlx::query_as(claim).fetch_one(&mut *tx).await?;
+    assert_eq!(writers, vec![env.alice_id.as_uuid()]);
+    let count: i64 = sqlx::query_scalar(outstanding).fetch_one(&mut *tx).await?;
+    assert_eq!(count, i64::from(DOCUMENTS));
+    tx.execute("DELETE FROM context.embedding_work").await?;
+    let calls = "SELECT coalesce(pg_stat_get_xact_function_calls(
+        'context._account_document_access(uuid,uuid)'::regprocedure),0)";
+    let before: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_none());
+    let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    assert_eq!(before, after, "idle polls should skip document permissions");
+
+    tx.execute(
+        "SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes='console:full';
+        SET LOCAL myctx.actor='embedding-worker'",
+    )
+    .await?;
+    let doc: Uuid = sqlx::query_scalar(
+        "UPDATE context.documents SET body='edit' WHERE title='Review 1' RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.execute("RESET ROLE").await?;
+    let first: Uuid = sqlx::query_scalar(claim).fetch_one(&mut *tx).await?;
+    // A competing extractor during a rolling upgrade must not cancel
+    // this worker's claim or re-enqueue the other documents.
+    let competing = "SELECT ticket,writers FROM mcp.claim_embedding_work(
+        'default','compatible/v1/3/workload',false,false,ARRAY[3,2])";
+    assert!(
+        sqlx::query(competing)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(outstanding)
+            .fetch_one(&mut *tx)
+            .await?,
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, Uuid>("SELECT lease FROM context.embedding_work")
+            .fetch_one(&mut *tx)
+            .await?,
+        first
+    );
+    assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_none());
+    tx.execute("UPDATE context.embedding_work SET ready_at='-infinity'")
+        .await?;
+    let second: Uuid = sqlx::query_scalar(claim).fetch_one(&mut *tx).await?;
+    assert_ne!(first, second, "a crashed worker's lease is replaced");
+    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    let parent = "SELECT context.embedding_work_document($1)";
+    let active: Option<Uuid> = sqlx::query_scalar(parent)
+        .bind(second)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(active, Some(doc));
+    check_target_lookup(&mut tx, second).await?;
+    sqlx::query("UPDATE vault.files SET filename='changed.txt' WHERE document_id=$1")
+        .bind(doc)
+        .execute(&mut *tx)
+        .await?;
+    let stale: Option<Uuid> = sqlx::query_scalar(parent)
+        .bind(second)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(stale, None);
+    tx.execute("RESET ROLE").await?;
+    let finish = "SELECT mcp.finish_embedding_work($1,NULL)";
+    for ticket in [first, second] {
+        sqlx::query(finish).bind(ticket).execute(&mut *tx).await?;
+    }
+    let current: Uuid = sqlx::query_scalar(claim).fetch_one(&mut *tx).await?;
+    sqlx::query(finish).bind(current).execute(&mut *tx).await?;
+    assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_none());
+    tx.execute("UPDATE context.embedding_users SET include_files=false")
+        .await?;
+    assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_some());
+    tx.rollback().await?;
+    Ok(())
+}
+
+// Use the worker query against a fully indexed collection. Count rows read
+// both by the outer query and by the visibility policy in the same transaction.
+async fn check_target_lookup(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ticket: Uuid,
+) -> Result<()> {
+    tx.execute("RESET ROLE;
+        INSERT INTO context.target_embeddings
+            (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+         SELECT document_id,'compatible/v1/3/workload',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
+         FROM vault.files;
+         ANALYZE context.target_embeddings;
+         SET LOCAL plan_cache_mode=force_generic_plan;
+         SET LOCAL ROLE myctx_vault").await?;
+    sqlx::query("SELECT set_config('myctx.embedding_ticket',$1,true)")
+        .bind(ticket.to_string())
+        .execute(&mut **tx)
+        .await?;
+    let reads = "SELECT pg_stat_get_xact_tuples_returned('context.target_embeddings'::regclass)
+        + pg_stat_get_xact_tuples_fetched('context.target_embeddings'::regclass)";
+    let before: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
+    let next = sqlx::query(include_str!(
+        "../../../myctx-store/src/embeddings/next_target.sql"
+    ))
+    .bind(false)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(MODEL)
+    .bind(ticket)
+    .bind(IMPORTED_OCR_VERSION)
+    .fetch_optional(&mut **tx)
+    .await?;
+    assert!(next.is_none(), "the leased file is already indexed");
+    let after: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
+    assert!(
+        after - before < 20,
+        "one lease read {} target rows",
+        after - before
+    );
     Ok(())
 }
 
@@ -156,6 +352,16 @@ async fn keyword_search(env: &E2eEnv) -> Result<()> {
     let rendered: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
     assert_eq!(rendered, 2, "render one headline per visible page row");
     tx.execute("RESET ROLE").await?;
+    let normalizations: i64 = sqlx::query_scalar(
+        "SELECT coalesce(pg_stat_get_xact_function_calls(
+        'context.search_norm(text)'::regprocedure),0)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    assert!(
+        normalizations < 20,
+        "normalized stored text {normalizations} times"
+    );
     let after = checks(&mut tx).await?;
     tx.rollback().await?;
     for hit in &hits {

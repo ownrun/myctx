@@ -29,7 +29,8 @@ pub fn DocumentsView(
     let (loading_more, set_loading_more) = signal(false);
     let (error, set_error) = signal(Option::<String>::None);
     let (next_offset, set_next_offset) = signal(Option::<i64>::None);
-    let (sort, set_sort) = signal("updated".to_string());
+    let searching = query.as_deref().is_some_and(|q| !q.trim().is_empty());
+    let (sort, set_sort) = signal(if searching { "relevance" } else { "updated" }.to_string());
     let (origin, set_origin) = signal("all".to_string());
     let (include_archived, set_include_archived) = signal(false);
     let (selected, set_selected) = signal(BTreeSet::<Uuid>::new());
@@ -169,6 +170,7 @@ pub fn DocumentsView(
                     prop:value=move || sort.get()
                     on:change=move |ev| set_sort.set(event_target_value(&ev))
                 >
+                    {searching.then(|| view! { <option value="relevance">"Relevance"</option> })}
                     <option value="updated">"Recently updated"</option>
                     <option value="created">"Recently created"</option>
                     <option value="title">"Title A-Z"</option>

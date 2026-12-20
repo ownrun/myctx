@@ -19,5 +19,8 @@ tokio = { workspace = true, features = ["time", "sync"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true
