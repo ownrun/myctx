@@ -3,13 +3,26 @@ import os
 from pathlib import Path
 import subprocess
 
-from ci import release
+from release import release
 
 
-def migrations(ref):
-    tree = subprocess.check_output(["git", "ls-tree", "-r", ref, "--", "migrations"], text=True)
-    return {line.split("\t")[1]: line.split("\t")[0].split()[2]
-            for line in tree.splitlines() if line.endswith(".up.sql")}
+def migrations(ref, *, allow_legacy=False):
+    tree = subprocess.check_output(
+        ["git", "ls-tree", "-r", ref, "--", "postgres/migrations", "migrations"], text=True
+    )
+    files = {}
+    for line in tree.splitlines():
+        entry, path = line.split("\t", 1)
+        # Earlier tags and base commits stored the same files at the repository root.
+        if path.startswith("migrations/"):
+            if not allow_legacy:
+                raise SystemExit(f"Move {path} to postgres/migrations/")
+            path = "postgres/" + path
+        if path.endswith(".up.sql"):
+            if path in files:
+                raise SystemExit(f"Duplicate migration path: {path}")
+            files[path] = entry.split()[2]
+    return files
 
 
 def check_history(old, current):
@@ -27,4 +40,4 @@ if __name__ == "__main__":
     current = migrations("HEAD")
     for ref in dict.fromkeys((os.environ.get("BASE_SHA"), os.environ.get("CI_BASE_SHA"), tag)):
         if ref and ref != "0" * 40:
-            check_history(migrations(ref), current)
+            check_history(migrations(ref, allow_legacy=True), current)

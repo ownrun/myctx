@@ -7,8 +7,8 @@ full:
   - .dockerignore
   - .github/actionlint.yaml
   - .github/workflows/ci.yml
-  - ci/{changes.py,paths.yml,history.py}
-  - scripts/check.py
+  - ci/{changes.py,paths.yml,check.py}
+  - postgres/history.py
 
 # Unknown paths retain backend coverage. Narrower rules below are additive.
 server:
@@ -16,7 +16,10 @@ server:
   - '!**/*.[mM][dD]'
   - '!docs/assets/**'
   - '!{LICENSE,deny.toml,rustfmt.toml,server.json}'
-  - '!scripts/{fmt.sh,docs.py}'
+  - '!docs/check.py'
+  - '!release/**'
+  - '!postgres/{tests,benchmarks}/**'
+  - '!postgres/*.sh'
   - '!.github/actions/**'
   - '!ci/**'
   - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'
@@ -28,7 +31,7 @@ format:
   - &manifest '**/Cargo.toml'
   - '**/*.rs'
   - rustfmt.toml
-  - scripts/fmt.sh
+  - ci/fmt.sh
 dependencies:
   - *manifest
   - deny.toml
@@ -49,12 +52,11 @@ webapp:
   - '!**/*.[mM][dD]'
 sql:
   - &backend [*manifest, 'server/myctx-http/ui/dist/**']
-  - 'ci/sql/*.sql'
-  - 'ci/verify/{cli,migrations}.sh'
+  - 'postgres/tests/*.sql'
+  - 'postgres/{cli,migrations}.sh'
 e2e: &e2e
   - *backend
-  - ci/verify/restore.sh
-  - ci/verify/restore_pg.sh
+  - postgres/restore_pg.sh
   - 'server/myctx-e2e/**'
   - '!**/*.[mM][dD]'
 rust:
@@ -64,30 +66,27 @@ rust:
 mcp:
   - server.json
   - CHANGELOG.md
-  - ci/release.py
+  - release/release.py
   - .github/actions/validate-mcp/**
   - '.github/workflows/{publish-mcp,release}.yml'
 package:
   - *manifest
   - *npm
   - server.json
-  - ci/release.py
+  - release/release.py
   - '.github/workflows/{package,release}.yml'
   - .github/actions/setup-grype/**
-  - ci/docker/**
-  - '!ci/docker/scan-providers.sh'
+  - release/docker/**
+  - '!release/docker/scan-providers.sh'
   - server/myctx/src/pdf.rs
   - 'server/myctx/src/admin_cli/**'
   - 'server/myctx-config/src/**'
-  - ci/verify/bootstrap.sh
-  - ci/verify/upgrade.sh
-  - ci/verify/restore_pg.sh
-  - ci/verify/compose.sh
-  - ci/verify/registry.sh
-  - ci/fixtures/persistence.sql
+  - 'release/tests/*.sh'
+  - 'release/tests/fixtures/**'
+  - postgres/restore_pg.sh
   - 'examples/integrations/{docker,caddy}/**'
   - &config examples/config/config.toml
-  - &database ['migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']
+  - &database ['postgres/migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']
   - '!**/*.[mM][dD]'
 browser:
   - *browser_action

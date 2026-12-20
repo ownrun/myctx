@@ -75,7 +75,7 @@ def main():
             if args.write:
                 path.write_text(updated, encoding="utf-8")
             else:
-                errors.append(f"{path}: run python3 scripts/docs.py --write")
+                errors.append(f"{path}: run python3 docs/check.py --write")
         body = FENCE.sub("", updated)
         ids = [slug(h) for h in re.findall(r"^#+ (.+)$", body, re.MULTILINE)]
         ids.extend(re.findall(r'<a name="([^"]+)">', body))

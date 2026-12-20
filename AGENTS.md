@@ -13,21 +13,20 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and HTTP API layer with embedded Svelte Web Console (`server/myctx-http/ui/`).
 - `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-http-client` (typed `/api/*` fetch/upload client), `myctx-ui` (reusable Leptos widgets and hooks), and `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`).
-- `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
-- `ci/` - workflow routing, packaging and release automation. Keep automation tests in `ci/tests/` and integration checks in `ci/verify/`.
-- `ci/sql/` - transactional PostgreSQL suites. Run the benchmarks in `ci/sql/benchmarks/` separately.
-- `scripts/` - repository conventions and guide maintenance.
+- `postgres/` - run paired SQLx migrations in `postgres/migrations/` as the database owner `context`. Keep transactional suites in `postgres/tests/` and standalone benchmarks in `postgres/benchmarks/`.
+- `release/` - release automation, Docker tooling and verification of the shipped images and downloads.
+- `ci/` - workflow routing, repository checks, formatting and their regression tests.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
 - `examples/` - CI-validated `config/config.toml` and integration templates.
 
 ## Hard Rules
 
 - **Rust lints:** `unsafe_code = "forbid"`, `unwrap_used = "deny"`, `expect_used = "deny"` in non-test code.
-- **Formatting & imports:** Run `./scripts/fmt.sh` to apply the pinned nightly formatter. Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
+- **Formatting & imports:** Run `./ci/fmt.sh` to apply the pinned nightly formatter. Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
 - **Printable characters:** Only printable ASCII (`0x20..=0x7E`), `\t`, `\r`, `\n`, and Unicode letters are allowed in git-tracked non-`dist` files (no em-dashes, smart quotes, or Unicode arrows).
 - **No personal context leaks:** Never put real names, handles, personal domains/hosts, IPs, account IDs, keys, or live `myctx` records into code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Use fictional names (`Mom`, `Dad`, `Lee`, `Harvey`, `alice`, `bob`) and reserved domains (`example.com`, `*.example`) per [`CONTRIBUTING.md`](CONTRIBUTING.md#send-the-change).
 - **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates or npm packages.
-- **SQL & RLS invariants:** All `migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass CI `up -> down -> up` (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `myctx_user` / `myctx_vault` via `with_user_tx` (never app-only checks, never grant `myctx_mcp` `USAGE` on `context` or `vault`).
+- **SQL & RLS invariants:** All `postgres/migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass CI `up -> down -> up` (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `myctx_user` / `myctx_vault` via `with_user_tx` (never app-only checks, never grant `myctx_mcp` `USAGE` on `context` or `vault`).
 - **Standalone blob engine:** Keep `myctx-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`server/myctx-blobs/src/lib.rs`](server/myctx-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
 - **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the owning file or `--help` instead.
 - **Web Console UI:** Whenever editing `server/myctx-http/ui/src/`, run `npm run check && npm run build` and commit the updated `server/myctx-http/ui/dist/`.
@@ -46,7 +45,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 | CLI subcommands and flags | `myctx --help` | Show only commands a runbook executes; avoid subcommand catalogues |
 | MCP tools, schemas, and limits | `server/myctx-mcp/src/` and `server/myctx-config/src/` | Link schemas and config; never hardcode configurable limits in prose or tool strings |
 | Config defaults and env var names | `examples/config/config.toml` and `server/myctx-config/` | Link template instead of duplicating env blocks in prose |
-| PostgreSQL roles and SQL schemas | `server/myctx/sql/roles.sql` and `migrations/` | Explain conceptual boundaries; avoid full role or table inventories |
+| PostgreSQL roles and SQL schemas | `server/myctx/sql/roles.sql` and `postgres/migrations/` | Explain conceptual boundaries; avoid full role or table inventories |
 | Demo cast and seed records | `examples/demo/dex.yaml` and `examples/demo/stories.sql` | Reuse `Mom`, `Dad`, `Lee`, and `Harvey` across examples |
 | CI and contributor verification gates | `.github/workflows/ci.yml` and `AGENTS.md` | `CONTRIBUTING.md` links here instead of duplicating commands |
 
@@ -61,7 +60,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 ## Verification Commands
 
 ```bash
-./scripts/fmt.sh --check
+./ci/fmt.sh --check
 CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
@@ -83,12 +82,12 @@ bash ci/dependencies.sh
 cargo deny check licenses sources advisories
 
 # Repository checks (Python 3.11+ and lychee, see CI for the pinned version):
-python3 scripts/check.py
-python3 scripts/check.py --npm
-python3 scripts/docs.py
-bash ci/verify/migrations.sh --pairs-only
-BASE_SHA=origin/main python3 -B -m ci.history
-python3 -B -m unittest discover -s ci/tests
+python3 ci/check.py
+python3 ci/check.py --npm
+python3 docs/check.py
+bash postgres/migrations.sh --pairs-only
+BASE_SHA=origin/main python3 -B -m postgres.history
+python3 -B -m unittest ci/tests/test_*.py release/tests/test_*.py
 
 # When UI source changes (the browser suite uses Google Chrome):
 (cd server/myctx-http/ui && npm run check && npm test && npm run build && npm run test:browser)
@@ -99,5 +98,5 @@ node --test server/myctx-http/ui/tests/demo.browser.mjs
 node --test server/myctx-http/ui/tests/wasm.browser.mjs
 
 # SQL suites (PostgreSQL 18 with roles and migrations applied per CONTRIBUTING.md):
-for f in ci/sql/*.sql; do psql -U postgres -d context -v ON_ERROR_STOP=1 < "$f"; done
+for f in postgres/tests/*.sql; do psql -U postgres -d context -v ON_ERROR_STOP=1 < "$f"; done
 ```

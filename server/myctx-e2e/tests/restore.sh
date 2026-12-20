@@ -10,7 +10,7 @@ umask 077
 # tar strips leading slashes so the restored tree is independent of the original.
 tar -cf store.tar --null -T paths
 
-bash "$(dirname "$0")/restore_pg.sh" "${MYCTX_TEST_POSTGRES_CONTAINER:?}" "$source_db" "$target_db"
+bash "$(dirname "$0")/../../../postgres/restore_pg.sh" "${MYCTX_TEST_POSTGRES_CONTAINER:?}" "$source_db" "$target_db"
 mkdir restored
 tar -C restored -xf store.tar
 mkdir -m 700 "restored$store/.tmp"

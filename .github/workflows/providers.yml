@@ -12,7 +12,7 @@ on:
       - examples/demo/compose.sh
       - examples/integrations/rauthy-external-as/Dockerfile.rauthy
       - .github/actions/setup-grype/**
-      - ci/docker/scan-providers.sh
+      - release/docker/scan-providers.sh
       - .github/workflows/providers.yml
 
 permissions:
@@ -26,4 +26,4 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-grype
-      - run: bash ci/docker/scan-providers.sh
+      - run: bash release/docker/scan-providers.sh

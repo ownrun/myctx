@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 
-from ci import release
+from release import release
 
 SINGLE = {"format", "rust", "dependencies", "webapp", "console", "mcp", "package", "pdf"}
 GROUPS = {"postgres": {"sql", "e2e"}, "demo": {"agent", "browser", "preview"}}

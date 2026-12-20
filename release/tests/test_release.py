@@ -3,11 +3,11 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from ci import release
+from release import release
 
 
 class Release(unittest.TestCase):
-    @patch("ci.release.version", return_value="v1.0.0")
+    @patch("release.release.version", return_value="v1.0.0")
     @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx", GITHUB_SHA="abc", BASE_SHA="base")
     def test_release_inputs(self, version):
         main = "refs/heads/main"
@@ -26,7 +26,7 @@ class Release(unittest.TestCase):
     @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx", GITHUB_SHA="abc", BASE_SHA="base")
     def test_version_bump_cannot_merge_without_notes(self):
         for log in ("## Unreleased", "## v1.1.0\n\n## v1.0.0\n\nEarlier"):
-            with self.subTest(log=log), patch("ci.release.version", side_effect=["v1.1.0", "v1.0.0"]), \
+            with self.subTest(log=log), patch("release.release.version", side_effect=["v1.1.0", "v1.0.0"]), \
                     patch("subprocess.check_output", return_value=""), patch.object(Path, "read_text", return_value=log):
                 with self.assertRaisesRegex(SystemExit, "CHANGELOG"):
                     release.ci_preflight("pull_request", "refs/pull/1/merge", True)
@@ -39,8 +39,8 @@ class Release(unittest.TestCase):
         tags = ["v1.9.0", "v1.10.0", "v2.0.0-rc.1", "unrelated"]
         self.assertEqual(release.stable_tag(tags), "v1.10.0")
 
-    @patch("ci.release.releases")
-    @patch("ci.release.api")
+    @patch("release.release.releases")
+    @patch("release.release.api")
     def test_upgrade_uses_latest_and_one_older_published_binary(self, api, releases):
         binary, digest = "myctx-linux-arm64", "sha256:" + "1" * 64
         latest = dict(tag_name="v1.10.0", draft=False, prerelease=False,
@@ -70,9 +70,9 @@ class Release(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(SystemExit):
                 release.select_run([dict(run, **change)], "example/myctx", "abc")
 
-    @patch("ci.release.api")
+    @patch("release.release.api")
     @patch.dict(os.environ, GITHUB_REF="refs/heads/main")
-    @patch("ci.release.subprocess.check_output", return_value="")
+    @patch("release.release.subprocess.check_output", return_value="")
     def test_missing_or_expired_bundle_blocks_release(self, _tags, api):
         run = dict(event="push", head_branch="main", head_sha="abc", id=7,
                    head_repository={"full_name": "example/myctx"}, conclusion="success")
@@ -93,7 +93,7 @@ class Release(unittest.TestCase):
         release.guard_tags("v1.10.0", "abc", ["v1.9.0"])
         with self.assertRaises(SystemExit):
             release.guard_tags("v1.9.0", "abc", ["v1.10.0"])
-        with patch("ci.release.subprocess.check_output", return_value="other"), self.assertRaises(SystemExit):
+        with patch("release.release.subprocess.check_output", return_value="other"), self.assertRaises(SystemExit):
             release.guard_tags("v1.0.0", "abc", ["v1.0.0"])
 
     def test_resume_only_matching_draft(self):
@@ -105,8 +105,8 @@ class Release(unittest.TestCase):
         with self.assertRaises(SystemExit):
             release.missing_assets(dict(draft, draft=False), digests)
 
-    @patch("ci.release.subprocess.run")
-    @patch("ci.release.release_state")
+    @patch("release.release.subprocess.run")
+    @patch("release.release.release_state")
     def test_prerelease_and_publish_retry(self, state, run):
         state.return_value = dict(draft=True, assets=[])
         with patch.dict(os.environ, IMAGE="example", DIGEST="abc"), patch.object(
@@ -119,9 +119,9 @@ class Release(unittest.TestCase):
             release.publish("v1.0.0-rc.1", "example/myctx", "abc", {})
             self.assertEqual(run.call_count, 1)
 
-    @patch("ci.release.time.sleep")
-    @patch("ci.release.subprocess.run")
-    @patch("ci.release.release_state")
+    @patch("release.release.time.sleep")
+    @patch("release.release.subprocess.run")
+    @patch("release.release.release_state")
     def test_stage_retries_eventual_consistency(self, state, run, _sleep):
         digests = {"one": "sha256:1"}
         draft_empty = dict(draft=True, assets=[])

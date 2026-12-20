@@ -11,7 +11,7 @@ stack=examples/integrations/docker
 tar cf - examples/compose.postgres.yaml "$stack"/{docker-compose.yml,init-db.sh,prepare.py,compose.*yaml,enable-vector.sql} \
   examples/config/config.toml examples/integrations/caddy/Caddyfile server/myctx/sql/roles.sql |
   tar xf - -C "$scratch"
-fixture="$PWD/ci/fixtures/persistence.sql"
+fixture="$PWD/release/tests/fixtures/persistence.sql"
 cd "$scratch/$stack"
 python3 prepare.py ctx.example.com https://id.example.com myctx-console
 # A missing selection must never pull a newer release over an existing database.

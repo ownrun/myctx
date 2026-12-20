@@ -33,7 +33,7 @@ status=$("$cli" db status)
 # Compare the old top-level spelling with the grouped command against the same database.
 test "$status" = "$("$cli" status)"
 echo "$status"
-migrations=(migrations/*.up.sql)
+migrations=(postgres/migrations/*.up.sql)
 test "$(grep -c '^applied ' <<< "$status")" -eq "${#migrations[@]}"
 
 # Verify migration before role bootstrap, rollback, and bootstrap idempotence.

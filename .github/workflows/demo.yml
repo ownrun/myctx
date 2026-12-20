@@ -12,7 +12,7 @@ on:
       - 'examples/demo/approval.sql'
       - 'examples/demo/home-policy.pdf'
       - 'server/myctx/sql/roles.sql'
-      - 'migrations/*.up.sql'
+      - 'postgres/migrations/*.up.sql'
       - '!examples/demo/**/*.md'
       - '!examples/demo/**/*.MD'
       - '.github/workflows/demo.yml'

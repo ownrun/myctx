@@ -4,19 +4,19 @@ set -euo pipefail
 # Verify sqlx revert guardrails, automatic up -> down -> up reversibility for
 # every contiguous reversible migration run, and fail-closed ERRCODE 0A000
 # barriers for irreversible migrations. Discovers all migrations dynamically
-# from migrations/*.up.sql with zero hardcoded migration versions or stems.
+# from postgres/migrations/*.up.sql with zero hardcoded migration versions or stems.
 
 # Use the same validated, sorted list for the quick CI check and live replay.
 export LC_ALL=C
 shopt -s nullglob dotglob
 STEMS=()
-for file in migrations/*; do
-  if [[ ! -f "$file" || ! "$file" =~ ^migrations/([0-9]+_[a-z0-9_]+)\.(up|down)\.sql$ ]]; then
+for file in postgres/migrations/*; do
+  if [[ ! -f "$file" || ! "$file" =~ ^postgres/migrations/([0-9]+_[a-z0-9_]+)\.(up|down)\.sql$ ]]; then
     echo "Invalid migration filename: $file" >&2
     exit 1
   fi
   stem=${BASH_REMATCH[1]}
-  if [[ ! -f "migrations/$stem.up.sql" || ! -f "migrations/$stem.down.sql" ]]; then
+  if [[ ! -f "postgres/migrations/$stem.up.sql" || ! -f "postgres/migrations/$stem.down.sql" ]]; then
     echo "Missing migration pair for $file" >&2
     exit 1
   fi
@@ -68,7 +68,7 @@ if "$MYCTX_BIN" db revert --steps 1 >/dev/null 2>&1; then
 fi
 
 is_irreversible() {
-  local down_file="migrations/${1}.down.sql"
+  local down_file="postgres/migrations/${1}.down.sql"
   grep -Eq "ERRCODE[[:space:]]*=[[:space:]]*'0A000'" "$down_file"
 }
 
@@ -122,10 +122,10 @@ exercise_reversible_run() {
   fi
   echo "=== Exercising reversible down -> up run (${run[0]} .. ${run[$((count - 1))]}) ==="
   for ((i = count - 1; i >= 0; i--)); do
-    psql_owner -d "$SCRATCH_DB" -f "migrations/${run[$i]}.down.sql" >/dev/null
+    psql_owner -d "$SCRATCH_DB" -f "postgres/migrations/${run[$i]}.down.sql" >/dev/null
   done
   for run_stem in "${run[@]}"; do
-    psql_owner -d "$SCRATCH_DB" -f "migrations/${run_stem}.up.sql" >/dev/null
+    psql_owner -d "$SCRATCH_DB" -f "postgres/migrations/${run_stem}.up.sql" >/dev/null
   done
 }
 
@@ -134,15 +134,15 @@ verify_barrier_fails_closed() {
   local err_out
   echo "=== Verifying irreversible barrier ${stem}.down.sql fails closed with 0A000 ==="
   set +e
-  err_out="$(psql_owner -d "$SCRATCH_DB" -v VERBOSITY=verbose -f "migrations/${stem}.down.sql" 2>&1 >/dev/null)"
+  err_out="$(psql_owner -d "$SCRATCH_DB" -v VERBOSITY=verbose -f "postgres/migrations/${stem}.down.sql" 2>&1 >/dev/null)"
   local rc=$?
   set -e
   if [[ "$rc" -eq 0 ]]; then
-    echo "FAIL: irreversible barrier migrations/${stem}.down.sql unexpectedly succeeded" >&2
+    echo "FAIL: irreversible barrier postgres/migrations/${stem}.down.sql unexpectedly succeeded" >&2
     exit 1
   fi
   if ! grep -q "0A000" <<< "$err_out"; then
-    echo "FAIL: irreversible barrier migrations/${stem}.down.sql failed without SQLSTATE 0A000:" >&2
+    echo "FAIL: irreversible barrier postgres/migrations/${stem}.down.sql failed without SQLSTATE 0A000:" >&2
     echo "$err_out" >&2
     exit 1
   fi
@@ -155,10 +155,10 @@ for stem in "${STEMS[@]}"; do
       exercise_reversible_run "${RUN_STEMS[@]}"
       RUN_STEMS=()
     fi
-    psql_owner -d "$SCRATCH_DB" -f "migrations/${stem}.up.sql" >/dev/null
+    psql_owner -d "$SCRATCH_DB" -f "postgres/migrations/${stem}.up.sql" >/dev/null
     verify_barrier_fails_closed "$stem"
   else
-    psql_owner -d "$SCRATCH_DB" -f "migrations/${stem}.up.sql" >/dev/null
+    psql_owner -d "$SCRATCH_DB" -f "postgres/migrations/${stem}.up.sql" >/dev/null
     RUN_STEMS+=("$stem")
   fi
 done

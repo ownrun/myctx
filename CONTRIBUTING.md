@@ -17,7 +17,7 @@ For substantial changes, outline the problem, alternatives, trade-offs and open 
 <a name="rust"></a>
 <a name="21-rust"></a>
 
-Build with stable Rust. The console assets are included. For formatting, run `./scripts/fmt.sh`. It installs the pinned nightly formatter through rustup on first use and leaves the default toolchain unchanged.
+Build with stable Rust. The console assets are included. For formatting, run `./ci/fmt.sh`. It installs the pinned nightly formatter through rustup on first use and leaves the default toolchain unchanged.
 
 ```sh
 cargo build --locked -p myctx
@@ -31,12 +31,12 @@ Follow the [project rules](AGENTS.md#hard-rules) and run the [verification comma
 <a name="web-console"></a>
 <a name="23-web-console"></a>
 
-- **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `python3 scripts/docs.py --write` before checking links.
+- **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `python3 docs/check.py --write` before checking links.
 - **Dependencies** - Run `cargo machete --with-metadata`.
 - **Console** - Use the Node.js version in [CI](.github/workflows/ci.yml), run `npm ci` in `server/myctx-http/ui` and commit the rebuilt assets.
 - **Database** - [Prepare a disposable PostgreSQL cluster](docs/setup.md#prepare-postgresql). Tests create databases and change cluster roles. Run SQL tests as a cluster administrator.
 - **End-to-end tests** - Set `MYCTX_TEST_ADMIN_URL` to the cluster's TCP administrator URL and append `-- --nocapture` to the test command. Set `MYCTX_TEST_PGVECTOR=1` on a cluster with pgvector installed to include the semantic search test. Confirm no tests were skipped.
-- **Migrations** - Check [migration reversibility](ci/verify/migrations.sh). Test both allowed and denied access.
+- **Migrations** - Check [migration reversibility](postgres/migrations.sh). Test both allowed and denied access.
 
 <a name="send-the-change"></a>
 

@@ -28,7 +28,7 @@ jobs:
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 ci/release.py preflight >> "$GITHUB_OUTPUT"
+        run: python3 release/release.py preflight >> "$GITHUB_OUTPUT"
 
       - name: Validate MCP metadata before any publication
         if: ${{ !contains(steps.candidate.outputs.tag, '-') && !github.event.repository.private }}
@@ -66,14 +66,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd dist && sha256sum --check SHA256SUMS)
-          python3 ci/release.py stage
+          python3 release/release.py stage
       - name: Attest downloads
         if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
       - name: Ensure archive copy support
-        run: bash ci/docker/setup-skopeo.sh
+        run: bash release/docker/setup-skopeo.sh
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -81,7 +81,7 @@ jobs:
           password: ${{ github.token }}
       - name: Stage the scanned images and check both platform digests
         id: stage
-        run: bash ci/docker/publish.sh
+        run: bash release/docker/publish.sh
       - name: Attest the multi-platform index
         if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -108,10 +108,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ steps.stage.outputs.digest }}
         run: |
-          bash ci/docker/promote.sh "$TAG"
-          python3 ci/release.py publish
+          bash release/docker/promote.sh "$TAG"
+          python3 release/release.py publish
           if [[ "$TAG" != *-* ]]; then
-            bash ci/docker/promote.sh latest
+            bash release/docker/promote.sh latest
           fi
           echo "Released $TAG from $GITHUB_SHA with $IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
 

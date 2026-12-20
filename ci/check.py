@@ -57,7 +57,7 @@ if __name__ == "__main__":
     elif not sys.argv[1:]:
         errors = check_sources()
     else:
-        sys.exit("Usage: python3 scripts/check.py [--npm]")
+        sys.exit("Usage: python3 ci/check.py [--npm]")
     if errors:
         sys.exit("\n".join(errors[:100]))
     print("npm license checks passed." if sys.argv[1:] else "Printable characters OK.")

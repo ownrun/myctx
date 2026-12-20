@@ -8,7 +8,7 @@ server/myctx-e2e/tests
 server/myctx-http/ui/*
 !server/myctx-http/ui/dist
 webapp/myctx-web/dist
-!migrations
+!postgres/migrations
 **/node_modules
 **/.env
 !examples/integrations/rauthy-external-as/myctx.toml

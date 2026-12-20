@@ -500,7 +500,7 @@ and narrower scopes on a reused query plan. Count page reads and highlights
 to detect unnecessary work. Revisit the strategy if a few large files
 routinely exhaust the budget or rare searches start reading unrelated pages.
 
-The [search migration](../../migrations/20261220000030_search_execution.up.sql)
+The [search migration](../../postgres/migrations/20261220000030_search_execution.up.sql)
 installs the attachment index and builds passage maps in one transaction.
 Both operations can block writes until commit. The
 [preview benchmarks](../research/search-previews.md) measure the read
