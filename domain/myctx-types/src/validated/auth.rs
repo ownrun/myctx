@@ -515,6 +515,29 @@ pub enum AllowedEmailError {
     InvalidFormat,
 }
 
+/// A complete OIDC address. Preserve the provider's spelling and support local providers.
+#[nutype(
+    sanitize(trim),
+    validate(with = OidcEmail::validate, error = AllowedEmailError),
+    derive(Debug, Clone, PartialEq, Eq, AsRef, TryFrom, Serialize, Deserialize)
+)]
+pub struct OidcEmail(String);
+
+impl OidcEmail {
+    fn validate(s: &str) -> Result<(), AllowedEmailError> {
+        let domain = AllowedEmail::checked_domain(s)?;
+        if domain.eq_ignore_ascii_case("localhost") {
+            return Ok(());
+        }
+        EmailDomain::validate(&domain.to_ascii_lowercase())
+            .map_err(|_| AllowedEmailError::InvalidFormat)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
 /// Validated lowercase email address (`local@domain`, `<= 320` chars, single `@`, no whitespace/control chars).
 #[nutype(
     sanitize(trim, lowercase),
@@ -542,6 +565,11 @@ impl AllowedEmail {
     const MAX_CHARS: usize = 320;
 
     fn validate(s: &str) -> Result<(), AllowedEmailError> {
+        let domain = Self::checked_domain(s)?;
+        EmailDomain::validate(domain).map_err(|_| AllowedEmailError::InvalidFormat)
+    }
+
+    fn checked_domain(s: &str) -> Result<&str, AllowedEmailError> {
         if s.is_empty() {
             return Err(AllowedEmailError::Empty);
         }
@@ -564,10 +592,7 @@ impl AllowedEmail {
         if local.is_empty() || domain.contains('@') {
             return Err(AllowedEmailError::InvalidFormat);
         }
-        if EmailDomain::validate(domain).is_err() {
-            return Err(AllowedEmailError::InvalidFormat);
-        }
-        Ok(())
+        Ok(domain)
     }
 
     pub fn as_str(&self) -> &str {

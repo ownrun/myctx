@@ -12,7 +12,7 @@ use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
 use myctx_core::http_util::apply_json_security_headers;
-use myctx_core::validated::ShortDescription;
+use myctx_core::validated::{ShortDescription, UploadFilename};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
@@ -21,8 +21,8 @@ use super::{
     upload_error_response,
 };
 use crate::security::{
-    decode_header_filename, enforce_mime_extension, escape_html, extract_and_validate_filename,
-    format_bytes, normalize_and_validate_mime_type, resolve_upload_mime, verify_same_origin,
+    decode_header_filename, escape_html, extract_and_validate_filename, format_bytes,
+    normalize_and_validate_mime_type, resolve_upload_mime, verify_same_origin,
 };
 use crate::upload::{
     CommitUploadParams, MAX_DESCRIPTION_BYTES, MAX_INLINE_BYTEA_BYTES, MultipartUploadOpts,
@@ -429,9 +429,10 @@ pub async fn put_upload_raw(
         None => None,
     };
 
-    let (resolved_mime, staged) = match stage_raw_body_stream(
+    let (filename, resolved_mime, staged) = match stage_raw_body_stream(
         &state.blobs,
         body,
+        &filename,
         explicit_mime.as_deref(),
         inline_threshold,
         budget.file_limit(maximum),
@@ -452,7 +453,6 @@ pub async fn put_upload_raw(
         Some(reason),
         state.pools.file_statement_timeout_ms(),
     );
-    let filename = enforce_mime_extension(&filename, &resolved_mime);
     let result = match commit_staged_upload(
         &state.pools,
         &write_ctx,
@@ -514,10 +514,11 @@ fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> AppError {
 pub async fn stage_raw_body_stream(
     blobs: &Arc<dyn BlobStore>,
     body: Body,
+    filename: &str,
     explicit_mime: Option<&str>,
     inline_threshold: u64,
     max_bytes: u64,
-) -> Result<(String, StagedUpload), AppError> {
+) -> Result<(String, String, StagedUpload), AppError> {
     let mut stream = body.into_data_stream();
 
     // Read >= 12 bytes first to reject 0-byte uploads and sniff magic bytes cleanly.
@@ -549,12 +550,14 @@ pub async fn stage_raw_body_stream(
     }
 
     let resolved_mime = resolve_upload_mime(explicit_mime, &prefix, false)?;
+    let filename = UploadFilename::try_with_mime(filename, &resolved_mime)?.into_inner();
 
     // Fast inline path if enabled and prefix is still within inline_threshold
     if inline_threshold > 0 && (prefix.len() as u64) <= inline_threshold {
         if hit_eof {
             let size_bytes = prefix.len() as u64;
             return Ok((
+                filename,
                 resolved_mime,
                 StagedUpload::Inline {
                     bytes: prefix,
@@ -587,7 +590,7 @@ pub async fn stage_raw_body_stream(
                             max_bytes,
                         )
                         .await?;
-                        return Ok((resolved_mime, staged));
+                        return Ok((filename, resolved_mime, staged));
                     }
                 }
                 Some(Err(err)) => {
@@ -596,6 +599,7 @@ pub async fn stage_raw_body_stream(
                 None => {
                     let size_bytes = prefix.len() as u64;
                     return Ok((
+                        filename,
                         resolved_mime,
                         StagedUpload::Inline {
                             bytes: prefix,
@@ -612,6 +616,7 @@ pub async fn stage_raw_body_stream(
             .put(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
             .await?;
         return Ok((
+            filename,
             resolved_mime,
             StagedUpload::Blob {
                 blob_ref: put.blob_ref,
@@ -622,7 +627,7 @@ pub async fn stage_raw_body_stream(
     }
 
     let staged = spill_raw_stream_to_blob_store(blobs, prefix, None, stream, max_bytes).await?;
-    Ok((resolved_mime, staged))
+    Ok((filename, resolved_mime, staged))
 }
 
 async fn spill_raw_stream_to_blob_store(

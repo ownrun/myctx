@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::html::clean_single_line;
 use super::parse::{
-    EmailAttachment, MAX_TITLE_CHARS, ParsedEmail, PreparedEmailDocument,
+    EmailAttachment, KEY_SUBJECT_CHARS, ParsedEmail, PreparedEmailDocument,
     append_address_meta_lines, append_attachments_line, append_source_meta_lines,
     compute_external_key, matching_rules, merge_email_tags,
 };
@@ -74,7 +74,7 @@ where
 /// `[N]`/`(N)` counters) and `[tag]` list prefixes while preserving original casing.
 /// Returns `(stripped_subject, had_reply_or_forward_prefix)`.
 fn strip_subject_prefixes_preserve_case(subject: &str) -> (String, bool) {
-    let cleaned = clean_single_line(subject, MAX_TITLE_CHARS);
+    let cleaned = clean_single_line(subject, DocumentTitle::MAX_CHARS);
     let mut rest = cleaned.as_str();
     let mut had_reply_or_fwd = false;
 
@@ -223,7 +223,7 @@ pub fn compute_thread_id_for_sorted_members(
         .unwrap_or_else(|| {
             let first = members_oldest_first.first();
             let subj = first
-                .map(|m| normalize_thread_subject(m.subject))
+                .map(|m| normalize_thread_subject(&clean_single_line(m.subject, KEY_SUBJECT_CHARS)))
                 .unwrap_or_default();
             let uid = first.map(|m| m.uid).unwrap_or(0);
             format!("fallback:{subj}:{uid}")
@@ -317,9 +317,11 @@ pub fn prepare_email_thread_document_for_import(
         })
         .unwrap_or_else(|| "(No subject)".to_string());
 
-    let title = title_override
-        .map(DocumentTitle::into_inner)
-        .unwrap_or(default_title);
+    let title = match title_override {
+        Some(title) => title,
+        None => DocumentTitle::try_truncated(default_title)?,
+    }
+    .into_inner();
 
     // Deduplicate safe attachments across replies by SHA-256 checksum, capped at <= 20 total.
     let mut deduped_attachments = Vec::new();
