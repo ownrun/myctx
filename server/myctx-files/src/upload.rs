@@ -15,7 +15,7 @@ use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext, UploadBudget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileLinkInfo, FileStorageKind};
-use myctx_core::validated::{MAX_AUDIT_REASON_CHARS, ShortDescription};
+use myctx_core::validated::{AuditReason, ShortDescription};
 use serde::Serialize;
 use sqlx::Row;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -587,11 +587,7 @@ async fn store_direct_upload_inner(
     let mime_type = resolve_upload_mime(req.mime_type.as_deref(), &req.bytes, req.is_text)?;
     let filename = enforce_mime_extension(&filename, &mime_type);
     let description = ShortDescription::truncate(&req.description);
-    let reason = if req.reason.trim().is_empty() {
-        "MCP file upload".to_string()
-    } else {
-        req.reason.trim().to_string()
-    };
+    let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
     // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
     let preflight_ctx = TxContext::read_only(
@@ -654,7 +650,7 @@ async fn store_direct_upload_inner(
         auth.user_id,
         auth.scopes.clone(),
         auth.actor.clone(),
-        Some(reason),
+        Some(reason.into_inner()),
         pools.file_statement_timeout_ms(),
     )
     .with_credential_id(auth.credential_id.clone());
@@ -1039,7 +1035,7 @@ async fn read_unique_text_field(
     slot: &mut Option<String>,
     field: Field<'_>,
     field_name: &str,
-    normalize: fn(&str) -> String,
+    normalize: fn(&str) -> Result<String, AppError>,
     max_body_bytes: u64,
 ) -> Result<(), AppError> {
     if slot.is_some() {
@@ -1050,7 +1046,7 @@ async fn read_unique_text_field(
     let text =
         read_bounded_multipart_text_field(field, field_name, MAX_DESCRIPTION_BYTES, max_body_bytes)
             .await?;
-    *slot = Some(normalize(&text));
+    *slot = Some(normalize(&text)?);
     Ok(())
 }
 
@@ -1133,7 +1129,7 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut description,
                         next_field,
                         "description",
-                        ShortDescription::truncate,
+                        |text| Ok(ShortDescription::truncate(text)),
                         max_bytes,
                     )
                     .await?;
@@ -1143,7 +1139,11 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut reason,
                         next_field,
                         "reason",
-                        |text| text.trim().chars().take(MAX_AUDIT_REASON_CHARS).collect(),
+                        |text| {
+                            Ok(AuditReason::parse_optional(Some(text))?
+                                .map(AuditReason::into_inner)
+                                .unwrap_or_default())
+                        },
                         max_bytes,
                     )
                     .await?;
@@ -1428,6 +1428,25 @@ max_direct_upload_bytes = 1024
         .err()
         .context("invalid mime_type must fail")?;
         assert!(matches!(err, AppError::BadRequest(_)));
+
+        let result = store_direct_upload(
+            &pools,
+            &blobs,
+            &cfg,
+            &auth,
+            DirectUploadRequest {
+                document_id: Uuid::now_v7(),
+                filename: "note.txt".into(),
+                bytes: b"hello".to_vec(),
+                mime_type: None,
+                is_text: true,
+                description: String::new(),
+                replace_file_id: None,
+                reason: "two\nlines".into(),
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(AppError::Validation(_))));
 
         // Confirm zero blobs were written to disk
         assert!(local_blobs.list_all_local().await?.is_empty());

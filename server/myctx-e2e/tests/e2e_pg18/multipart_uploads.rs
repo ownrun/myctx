@@ -16,7 +16,7 @@ use myctx::files::{
 use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
 use myctx::types::{BlobRef, CapabilityStore, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
-use myctx::validated::{EffectiveScopes, StoreName};
+use myctx::validated::{EffectiveScopes, MAX_AUDIT_REASON_CHARS, StoreName};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
 use secrecy::SecretString;
@@ -456,28 +456,45 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let payload_12m = make_pdf_payload(12 * MIB, 0x11);
     let sha_12m = sha256_hex(&payload_12m);
 
-    let init_12m_resp = env
-        .http
-        .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/init",
-            srv.base_url
-        ))
-        .header(header::COOKIE, &alice_cookie)
-        .header(header::ORIGIN, &srv.base_url)
-        .header("x-csrf-token", &alice_csrf)
-        .json(&json!({
-            "filename": "archive-12m.pdf",
-            "is_secret": true,
-            "total_size_bytes": payload_12m.len(),
-            "mime_type": "application/pdf",
-            "expected_sha256": sha_12m,
-            "description": "12 MiB 3-part R2 upload"
-        }))
-        .send()
-        .await?;
+    let init_request = |reason: &str| {
+        env.http
+            .post(format!(
+                "{}/api/content/documents/{document_a}/files/multipart/init",
+                srv.base_url
+            ))
+            .header(header::COOKIE, &alice_cookie)
+            .header(header::ORIGIN, &srv.base_url)
+            .header("x-csrf-token", &alice_csrf)
+            .json(&json!({
+                "filename": "archive-12m.pdf",
+                "is_secret": true,
+                "total_size_bytes": payload_12m.len(),
+                "mime_type": "application/pdf",
+                "expected_sha256": sha_12m,
+                "description": "12 MiB 3-part R2 upload",
+                "reason": reason,
+            }))
+    };
+    let full_reason = "界".repeat(MAX_AUDIT_REASON_CHARS);
+    for invalid in [format!("{full_reason}x"), "bad\nreason".to_string()] {
+        let response = init_request(&invalid).send().await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let created: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp.blob_uploads WHERE document_id=$1)")
+            .bind(document_a)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert!(!created, "invalid reason created an upload session");
+    let init_12m_resp = init_request(&format!("  {full_reason}  ")).send().await?;
     assert_eq!(init_12m_resp.status(), StatusCode::CREATED);
     let init_12m: Value = init_12m_resp.json().await?;
     let up_12m = Uuid::parse_str(init_12m["upload_id"].as_str().context("upload_id")?)?;
+    let stored: String = sqlx::query_scalar("SELECT reason FROM mcp.blob_uploads WHERE id=$1")
+        .bind(up_12m)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(stored, full_reason);
     assert_eq!(init_12m["part_size_bytes"], PART_PLAINTEXT_BYTES as u64);
     assert_eq!(init_12m["total_parts"], 3);
     assert_eq!(init_12m["chunks_per_part"], PART_CHUNKS);

@@ -1297,6 +1297,19 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
 }
 
 #[test]
+fn imported_titles_clean_before_limiting_and_leave_overrides_strict() {
+    let full = "界".repeat(MAX_DOCUMENT_TITLE_CHARS);
+    let raw = format!("{}a\n{full}", " ".repeat(MAX_DOCUMENT_TITLE_CHARS));
+    let expected = format!("a{}", "界".repeat(MAX_DOCUMENT_TITLE_CHARS - 1));
+    assert_eq!(
+        DocumentTitle::from_import(&raw).map(DocumentTitle::into_inner),
+        Some(expected)
+    );
+    assert_eq!(DocumentTitle::from_import(" \t\n "), None);
+    assert!(DocumentTitle::try_new(raw).is_err());
+}
+
+#[test]
 fn document_titles_trim_edges_and_count_characters() -> Result<(), DocumentTitleError> {
     let title = "Я".repeat(MAX_DOCUMENT_TITLE_CHARS);
     let parsed = DocumentTitle::try_new(format!("\t{title} \n"))?;

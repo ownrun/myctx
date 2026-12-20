@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+File uploads now reject overlong or multiline audit reasons. Blank reasons still use the upload method's default. Rust callers can use the optional validated reason on `UploadCap` or call `reason_or` to supply a default.
+
 Rust callers of `myctx-console` should use `ConsoleState` in place of `SourcesState`. Pass optional source services through `Option<SourcesHandle>` in both the console and `ServerComponents`.
 
 Use `FilesState::with_registry` to build file services and pass `files.transfers.clone()` to `ConsoleState`. The shared `FileTransfers` replaces the separate multipart service and transfer semaphore. Raw uploads return HTTP 503 when no transfer slot becomes available within the shared wait limit.

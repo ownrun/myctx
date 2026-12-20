@@ -14,7 +14,7 @@ pub use myctx_types::blob::{
 
 use crate::config::DbRole;
 use crate::error::AppError;
-use crate::validated::{EffectiveScopes, UserId, Username};
+use crate::validated::{AuditReason, EffectiveScopes, UserId, Username};
 
 /// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
 #[derive(Debug, Clone)]
@@ -281,9 +281,19 @@ pub struct UploadCap {
     pub issued_at: DateTime<Utc>,
     pub description: String,
     pub target: UploadTarget,
-    pub reason: String,
+    pub reason: Option<AuditReason>,
     pub state: UploadState,
     pub expires_at: DateTime<Utc>,
+}
+
+impl UploadCap {
+    /// The gateway chooses a default only when the link was minted without a reason.
+    pub fn reason_or(&self, default: &'static str) -> String {
+        self.reason
+            .as_ref()
+            .map_or(default, AuditReason::as_str)
+            .to_owned()
+    }
 }
 
 /// Bounded in-memory CSPRNG capability store for `/f/<tok>` and `/u/<tok>`.

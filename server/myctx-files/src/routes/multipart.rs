@@ -106,11 +106,7 @@ pub async fn post_cap_multipart_init(
         capability_token_hash: Some(hash_capability_token(&tok)),
     };
     let description = req.description.unwrap_or_else(|| cap.description.clone());
-    let reason = if cap.reason.trim().is_empty() {
-        "Multipart capability upload".to_string()
-    } else {
-        cap.reason.clone()
-    };
+    let reason = cap.reason_or("Multipart capability upload");
 
     match state
         .transfers

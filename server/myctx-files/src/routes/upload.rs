@@ -178,11 +178,7 @@ pub async fn post_upload_file(
     };
 
     let final_description = description_override.unwrap_or_else(|| cap.description.clone());
-    let reason = if cap.reason.trim().is_empty() {
-        "Mobile file upload".to_string()
-    } else {
-        cap.reason.clone()
-    };
+    let reason = cap.reason_or("Mobile file upload");
 
     let write_ctx = TxContext::read_write(
         cap.user_id,
@@ -445,11 +441,7 @@ pub async fn put_upload_raw(
 
     let final_description =
         ShortDescription::truncate(description_override.unwrap_or(&cap.description));
-    let reason = if cap.reason.trim().is_empty() {
-        "Programmatic file upload".to_string()
-    } else {
-        cap.reason.clone()
-    };
+    let reason = cap.reason_or("Programmatic file upload");
 
     let write_ctx = TxContext::read_write(
         cap.user_id,

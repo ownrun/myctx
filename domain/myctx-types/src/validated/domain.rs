@@ -282,15 +282,19 @@ impl AuditReason {
         self.as_ref()
     }
 
-    /// Parse an optional user-supplied reason, falling back to `default` when absent or blank.
+    /// Treat omitted and blank reasons alike. Validate supplied text without truncating it.
+    pub fn parse_optional(raw: Option<&str>) -> Result<Option<Self>, AuditReasonError> {
+        raw.filter(|s| !s.trim().is_empty())
+            .map(Self::try_new)
+            .transpose()
+    }
+
+    /// Parse an optional user-supplied reason, falling back to the operation's default.
     pub fn parse_or_default(
         raw: Option<&str>,
         default: &'static str,
     ) -> Result<Self, AuditReasonError> {
-        match raw.map(str::trim) {
-            None | Some("") => Self::try_new(default),
-            Some(trimmed) => Self::try_new(trimmed),
-        }
+        Self::parse_optional(raw)?.map_or_else(|| Self::try_new(default), Ok)
     }
 }
 
@@ -663,6 +667,18 @@ single_line_validator!(
 pub struct DocumentTitle(String);
 
 impl DocumentTitle {
+    /// Clean a title supplied by an external source. Callers choose a fallback
+    /// for empty titles. Explicit user overrides always use strict validation.
+    pub fn from_import(raw: &str) -> Option<Self> {
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| !c.is_control())
+            .skip_while(|c| c.is_whitespace())
+            .take(MAX_DOCUMENT_TITLE_CHARS)
+            .collect();
+        Self::try_new(cleaned).ok()
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }

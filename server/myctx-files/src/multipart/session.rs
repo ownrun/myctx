@@ -10,7 +10,7 @@ use myctx_core::types::{
     lcb2_ciphertext_len,
 };
 use myctx_core::validated::{
-    AuthScope, BlobId, EffectiveScopes, ShortDescription, StoreId, StoreName, UserId,
+    AuditReason, AuthScope, BlobId, EffectiveScopes, ShortDescription, StoreId, StoreName, UserId,
 };
 use rand::Rng as _;
 use sqlx::Row as _;
@@ -278,7 +278,7 @@ impl FileTransfers {
         } else {
             caller.actor.trim().to_string()
         };
-        let reason = input.reason.trim().to_string();
+        let reason = AuditReason::parse_or_default(Some(&input.reason), "Multipart file upload")?;
 
         let framing = compute_multipart_framing(
             input.total_size_bytes,
@@ -429,7 +429,7 @@ impl FileTransfers {
         .bind(&filename)
         .bind(&description)
         .bind(declared_mime_type.as_deref())
-        .bind(&reason)
+        .bind(reason.as_str())
         .bind(total_size_i64)
         .bind(part_size_i64)
         .bind(total_parts_i32)
