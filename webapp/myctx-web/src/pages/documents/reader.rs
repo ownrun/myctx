@@ -7,6 +7,7 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{DocumentTitle, SpaceName, Tag};
 use myctx_ui::{AliveGuard, FilePreviewModal, GenCounter, MarkdownBodyView, PreviewTarget};
+use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
     ContentDocumentDetailResponse, ContentDocumentMutationRequest, DocumentDetailQuery,
     UpdateContentDocumentRequest,
@@ -37,6 +38,7 @@ pub fn DocumentReaderView(
     api: ConsoleApi,
     id: Uuid,
     secrets_enabled: bool,
+    uploads: UploadCapabilitiesView,
     allowed_spaces: Signal<Vec<String>>,
     on_navigate: Callback<ConsoleRoute>,
     on_back: impl Fn(Option<SpaceName>) + Copy + Send + Sync + 'static,
@@ -58,6 +60,7 @@ pub fn DocumentReaderView(
     let (lifecycle_busy, set_lifecycle_busy) = signal(false);
 
     let api_store = StoredValue::new(api);
+    let uploads_store = StoredValue::new(uploads);
     let debounce_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
 
     let on_navigate_href = Callback::new(move |href: String| {
@@ -913,6 +916,7 @@ pub fn DocumentReaderView(
                                     can_write=can_write
                                     is_owner=is_owner
                                     secrets_enabled=secrets_enabled
+                                    uploads=uploads_store.get_value()
                                     on_preview=Callback::new(move |t| set_preview_target.set(Some(t)))
                                     on_reload_doc=Callback::new(move |()| load_document())
                                     on_flash=Callback::new(on_flash)

@@ -346,6 +346,65 @@ tbody tr.clickable:hover { background: var(--surface-alt); }
   background: var(--accent-soft);
 }
 
+.upload-panel {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--surface-alt);
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.upload-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.upload-panel-file {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.upload-meta {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.upload-progress-bar {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent);
+}
+.upload-status-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+.upload-error-note {
+  font-size: 12px;
+  color: var(--err);
+}
+.upload-resume-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.upload-resume-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-alt);
+  font-size: 12px;
+}
+
 .banner {
   padding: 10px 14px;
   border-radius: 8px;

@@ -182,6 +182,7 @@ pub fn App() -> impl IntoView {
                 display_name,
                 csrf_token,
                 allow_secrets,
+                uploads,
                 ..
             })) => {
                 let api = ConsoleApi::new(csrf_token.clone());
@@ -361,6 +362,7 @@ pub fn App() -> impl IntoView {
                                                 api=api
                                                 id=id
                                                 secrets_enabled=allow_secrets
+                                                uploads=uploads.clone()
                                                 allowed_spaces=allowed_spaces
                                                 on_navigate=Callback::new(navigate)
                                                 on_back=move |space| navigate(ConsoleRoute::Documents { space, query: None })
@@ -379,6 +381,7 @@ pub fn App() -> impl IntoView {
                                                     space=space
                                                     query=query
                                                     secrets_enabled=allow_secrets
+                                                    uploads=uploads.clone()
                                                     on_kind=Callback::new(move |k| navigate(ConsoleRoute::Files {
                                                         kind: k,
                                                         space: sp_for_kind.clone(),

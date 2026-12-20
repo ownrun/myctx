@@ -1,14 +1,273 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_http_client::upload::{
+    AttachmentUploadMode, MAX_PART_RETRIES, SINGLE_SHOT_CANCEL_WARNING, StatusFailureAction,
+    StoredMultipartSession, calculate_upload_progress, classify_status_failure,
+    compute_retry_delay_ms, find_stored_session_for_file, is_lease_retry_code,
+    is_retryable_http_status, is_terminal_upload_http_status, list_stored_sessions_for_document,
+    remove_stored_session, resolve_attachment_upload_mode, save_stored_session,
+    should_use_chunked_multipart, slice_part_range,
+};
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::UploadFilename;
 use myctx_ui::{AliveGuard, GenCounter, PreviewTarget, format_bytes};
-use myctx_wire::content::{ContentFileView, FileVersionsResponse};
+use myctx_wire::auth::UploadCapabilitiesView;
+use myctx_wire::content::{ContentFileView, FileVersionsResponse, MultipartInitRequest};
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen_futures::JsFuture;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UploadPhase {
+    Idle,
+    Initializing,
+    Uploading,
+    Completing,
+    Paused,
+    Error,
+}
+
+impl UploadPhase {
+    fn is_busy(self) -> bool {
+        matches!(
+            self,
+            Self::Initializing | Self::Uploading | Self::Completing
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveUploadKind {
+    SingleShot,
+    Multipart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UploadAbortReason {
+    Pause,
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingChoiceMeta {
+    filename: String,
+    size_bytes: u64,
+    replace_file_id: Option<Uuid>,
+    replace_filename: Option<String>,
+    is_secret: bool,
+    description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveFileMeta {
+    filename: String,
+    size_bytes: u64,
+    last_modified: i64,
+    mime_type: String,
+    replace_file_id: Option<Uuid>,
+    is_secret: bool,
+    description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UploadUiState {
+    phase: UploadPhase,
+    active_file: Option<ActiveFileMeta>,
+    active_session: Option<StoredMultipartSession>,
+    uploaded_bytes: u64,
+    next_part_number: u32,
+    status_note: Option<String>,
+    error_text: Option<String>,
+    saved_sessions: Vec<StoredMultipartSession>,
+}
+
+impl UploadUiState {
+    fn idle(saved_sessions: Vec<StoredMultipartSession>) -> Self {
+        Self {
+            phase: UploadPhase::Idle,
+            active_file: None,
+            active_session: None,
+            uploaded_bytes: 0,
+            next_part_number: 1,
+            status_note: None,
+            error_text: None,
+            saved_sessions,
+        }
+    }
+}
+
+struct ActiveRun {
+    seq: u64,
+    kind: ActiveUploadKind,
+    controller: web_sys::AbortController,
+    abort_reason: Rc<RefCell<Option<UploadAbortReason>>>,
+}
+
+#[derive(Default)]
+struct RunTrackerInner {
+    seq: u64,
+    active: Option<ActiveRun>,
+}
+
+#[derive(Clone)]
+struct UploadRunHandle {
+    seq: u64,
+    signal: web_sys::AbortSignal,
+    abort_reason: Rc<RefCell<Option<UploadAbortReason>>>,
+    tracker: Rc<RefCell<RunTrackerInner>>,
+}
+
+impl UploadRunHandle {
+    fn is_current(&self) -> bool {
+        self.tracker.borrow().seq == self.seq
+    }
+
+    fn abort_reason(&self) -> Option<UploadAbortReason> {
+        *self.abort_reason.borrow()
+    }
+
+    fn finish(&self) {
+        let mut inner = self.tracker.borrow_mut();
+        if inner.active.as_ref().is_some_and(|a| a.seq == self.seq) {
+            inner.active = None;
+        }
+    }
+}
+
+fn start_run(
+    tracker: &Rc<RefCell<RunTrackerInner>>,
+    kind: ActiveUploadKind,
+) -> Option<UploadRunHandle> {
+    let controller = web_sys::AbortController::new().ok()?;
+    let signal = controller.signal();
+    let abort_reason = Rc::new(RefCell::new(None));
+    let mut inner = tracker.borrow_mut();
+    inner.seq = inner.seq.saturating_add(1);
+    let seq = inner.seq;
+    if let Some(prev) = inner.active.take() {
+        *prev.abort_reason.borrow_mut() = Some(UploadAbortReason::Cancel);
+        prev.controller.abort();
+    }
+    inner.active = Some(ActiveRun {
+        seq,
+        kind,
+        controller,
+        abort_reason: Rc::clone(&abort_reason),
+    });
+    Some(UploadRunHandle {
+        seq,
+        signal,
+        abort_reason,
+        tracker: Rc::clone(tracker),
+    })
+}
+
+/// Abort the active upload run. Returns `true` when an in-flight single-shot upload was cancelled.
+fn abort_run(tracker: &Rc<RefCell<RunTrackerInner>>, reason: UploadAbortReason) -> bool {
+    let mut inner = tracker.borrow_mut();
+    let was_single_shot = reason == UploadAbortReason::Cancel
+        && inner
+            .active
+            .as_ref()
+            .is_some_and(|a| a.kind == ActiveUploadKind::SingleShot);
+    if reason == UploadAbortReason::Cancel {
+        inner.seq = inner.seq.saturating_add(1);
+    }
+    if let Some(prev) = inner.active.take() {
+        *prev.abort_reason.borrow_mut() = Some(reason);
+        prev.controller.abort();
+    }
+    was_single_shot
+}
+
+type AbortCallbackSlot = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
+
+async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> bool {
+    if signal.aborted() {
+        return false;
+    }
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        let sig_for_timer = signal.clone();
+        let sig_for_abort = signal.clone();
+        let abort_cb_slot: AbortCallbackSlot = Rc::new(RefCell::new(None));
+        let timer_slot: Rc<RefCell<Option<TimeoutHandle>>> = Rc::new(RefCell::new(None));
+
+        let resolve_timer = resolve.clone();
+        let abort_cb_for_timer = Rc::clone(&abort_cb_slot);
+        let timer_slot_for_timer = Rc::clone(&timer_slot);
+        if let Ok(handle) = set_timeout_with_handle(
+            move || {
+                *timer_slot_for_timer.borrow_mut() = None;
+                if let Some(cb) = abort_cb_for_timer.borrow_mut().take() {
+                    let _ = sig_for_timer
+                        .remove_event_listener_with_callback("abort", cb.as_ref().unchecked_ref());
+                }
+                let _ = resolve_timer.call0(&wasm_bindgen::JsValue::NULL);
+            },
+            Duration::from_millis(u64::from(ms)),
+        ) {
+            *timer_slot.borrow_mut() = Some(handle);
+        }
+
+        let abort_cb_for_abort = Rc::clone(&abort_cb_slot);
+        let timer_slot_for_abort = Rc::clone(&timer_slot);
+        let on_abort = Closure::once(move || {
+            if let Some(handle) = timer_slot_for_abort.borrow_mut().take() {
+                handle.clear();
+            }
+            if let Some(cb) = abort_cb_for_abort.borrow_mut().take() {
+                let _ = sig_for_abort
+                    .remove_event_listener_with_callback("abort", cb.as_ref().unchecked_ref());
+            }
+            let _ = resolve.call0(&wasm_bindgen::JsValue::NULL);
+        });
+        let _ = signal.add_event_listener_with_callback("abort", on_abort.as_ref().unchecked_ref());
+        *abort_cb_slot.borrow_mut() = Some(on_abort);
+    });
+    let _ = JsFuture::from(promise).await;
+    !signal.aborted()
+}
+
+async fn poll_status_until_idle(
+    client: &ConsoleApi,
+    document_id: Uuid,
+    upload_id: Uuid,
+    run: &UploadRunHandle,
+    set_upload: WriteSignal<UploadUiState>,
+) -> Option<myctx_wire::content::MultipartStatusResponse> {
+    for poll in 0..6u32 {
+        if !run.is_current() || run.abort_reason().is_some() {
+            return None;
+        }
+        let Ok(st) = client
+            .multipart_status(document_id, upload_id, Some(&run.signal))
+            .await
+        else {
+            return None;
+        };
+        if !run.is_current() || run.abort_reason().is_some() {
+            return None;
+        }
+        if st.in_flight_part.is_none() {
+            return Some(st);
+        }
+        let _ = set_upload.try_update(|s| {
+            s.status_note = Some("Waiting for previous part attempt to finish...".to_string());
+        });
+        let delay = compute_retry_delay_ms(poll, None, js_sys::Math::random());
+        if !sleep_abortable(delay, &run.signal).await {
+            return None;
+        }
+    }
+    None
+}
 
 #[component]
 pub fn AttachmentsPanel(
@@ -18,6 +277,7 @@ pub fn AttachmentsPanel(
     can_write: bool,
     is_owner: bool,
     secrets_enabled: bool,
+    uploads: UploadCapabilitiesView,
     on_preview: Callback<PreviewTarget>,
     on_reload_doc: Callback<()>,
     on_flash: Callback<String>,
@@ -26,92 +286,817 @@ pub fn AttachmentsPanel(
     let alive = AliveGuard::new();
     let hist_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
-    let (uploading, set_uploading) = signal(false);
+    let uploads_store = StoredValue::new(uploads.clone());
+    let upload_mode = resolve_attachment_upload_mode(Some(&uploads));
+    let can_upload = can_write && upload_mode != AttachmentUploadMode::None;
+
+    let initial_saved = if upload_mode == AttachmentUploadMode::Multipart {
+        list_stored_sessions_for_document(document_id)
+    } else {
+        Vec::new()
+    };
+
+    let (upload_state, set_upload_state) = signal(UploadUiState::idle(initial_saved));
+    let (pending_choice, set_pending_choice) = signal(Option::<PendingChoiceMeta>::None);
+    let pending_file_handle = StoredValue::new_local(Option::<web_sys::File>::None);
+    let active_file_handle = StoredValue::new_local(Option::<web_sys::File>::None);
+    let run_tracker = StoredValue::new_local(Rc::new(RefCell::new(RunTrackerInner::default())));
+
     let (drag_over, set_drag_over) = signal(false);
-    let (upload_secret, set_upload_secret) = signal(false);
-    let (upload_desc, set_upload_desc) = signal(String::new());
     let (busy_file, set_busy_file) = signal(Option::<Uuid>::None);
     let (open_history_file, set_open_history_file) = signal(Option::<Uuid>::None);
     let (file_history, set_file_history) =
         signal(Option::<Result<FileVersionsResponse, ApiClientError>>::None);
     let (loading_more_hist, set_loading_more_hist) = signal(false);
 
-    let do_upload = move |file_list: web_sys::FileList, replace_target: Option<(Uuid, bool)>| {
-        if !can_write {
+    on_cleanup(move || {
+        let was_single_shot = run_tracker
+            .try_get_value()
+            .is_some_and(|t| abort_run(&t, UploadAbortReason::Cancel));
+        if was_single_shot {
+            let _ = on_flash.try_run(SINGLE_SHOT_CANCEL_WARNING.to_string());
+        }
+    });
+
+    let refresh_saved_sessions = move || {
+        let saved = if upload_mode == AttachmentUploadMode::Multipart {
+            list_stored_sessions_for_document(document_id)
+        } else {
+            Vec::new()
+        };
+        let _ = set_upload_state.try_update(|s| s.saved_sessions = saved);
+    };
+
+    let stage_choice = move |file: web_sys::File, replace_target: Option<(Uuid, String, bool)>| {
+        if !can_upload || upload_state.get_untracked().phase.is_busy() {
             return;
         }
-        let mut files_to_send = Vec::new();
-        for idx in 0..file_list.length() {
-            if let Some(f) = file_list.get(idx) {
-                if let Err(err) = UploadFilename::try_new(f.name()) {
-                    let _ = on_flash.try_run(format!("Rejected filename '{}': {err}", f.name()));
-                    continue;
-                }
-                files_to_send.push(f);
+        let filename = file.name();
+        if let Err(err) = UploadFilename::try_new(filename.clone()) {
+            let _ = on_flash.try_run(format!("Rejected filename '{filename}': {err}"));
+            return;
+        }
+        let size_bytes = file.size() as u64;
+        let max_bytes = uploads_store
+            .try_get_value()
+            .map_or(0, |u| u.max_blob_bytes);
+        if size_bytes == 0 {
+            set_upload_state.update(|s| {
+                s.phase = UploadPhase::Error;
+                s.error_text = Some("Cannot upload an empty file.".to_string());
+                s.status_note = None;
+            });
+            return;
+        }
+        if max_bytes > 0 && size_bytes > max_bytes {
+            set_upload_state.update(|s| {
+                s.phase = UploadPhase::Error;
+                s.error_text = Some(format!(
+                    "File exceeds maximum allowed size of {}.",
+                    format_bytes(max_bytes)
+                ));
+                s.status_note = None;
+            });
+            return;
+        }
+        let (replace_file_id, replace_filename, is_secret) = match replace_target {
+            Some((rid, rname, secret)) => (Some(rid), Some(rname), secret),
+            None => (None, None, false),
+        };
+        pending_file_handle.set_value(Some(file));
+        set_pending_choice.set(Some(PendingChoiceMeta {
+            filename,
+            size_bytes,
+            replace_file_id,
+            replace_filename,
+            is_secret,
+            description: String::new(),
+        }));
+        set_upload_state.update(|s| {
+            if s.phase == UploadPhase::Error {
+                s.phase = UploadPhase::Idle;
+                s.error_text = None;
+                s.status_note = None;
             }
-        }
-        if files_to_send.is_empty() {
-            return;
-        }
+        });
+    };
+
+    let run_single_shot = move |file: web_sys::File, meta: ActiveFileMeta| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let default_secret = upload_secret.get_untracked();
-        let desc = upload_desc.get_untracked();
-        set_uploading.set(true);
+        let Some(tracker) = run_tracker.try_get_value() else {
+            return;
+        };
+        let Some(run) = start_run(&tracker, ActiveUploadKind::SingleShot) else {
+            let _ = on_flash.try_run("Failed to initialize upload controller.".to_string());
+            return;
+        };
+
+        active_file_handle.set_value(Some(file.clone()));
+        set_upload_state.update(|s| {
+            s.phase = UploadPhase::Uploading;
+            s.active_file = Some(meta.clone());
+            s.active_session = None;
+            s.uploaded_bytes = 0;
+            s.next_part_number = 1;
+            s.error_text = None;
+            s.status_note = Some(
+                "Uploading file... Cancelling an in-flight upload may not roll back an already-committed server write."
+                    .to_string(),
+            );
+        });
+
         spawn_local(async move {
-            let mut uploaded_count = 0usize;
-            for (i, file) in files_to_send.into_iter().enumerate() {
-                let (target_replace, is_secret) = if i == 0 {
-                    match replace_target {
-                        Some((rid, existing_secret)) => (Some(rid), existing_secret),
-                        None => (None, default_secret),
-                    }
-                } else {
-                    (None, default_secret)
-                };
-                let res = client
-                    .upload_document_file(
-                        document_id,
-                        &file,
-                        if desc.trim().is_empty() {
-                            None
-                        } else {
-                            Some(desc.as_str())
-                        },
-                        is_secret,
-                        target_replace,
-                    )
-                    .await;
-                if !alive_tok.load(Ordering::Acquire) {
-                    return;
-                }
-                match res {
-                    Ok(_) => uploaded_count += 1,
-                    Err(err) => {
-                        if err.is_unauthorized() || err.reauth_url.is_some() {
-                            let _ = on_auth_err.try_run(err);
-                            let _ = set_uploading.try_set(false);
-                            return;
-                        }
-                        let _ = on_flash.try_run(format!(
-                            "Upload failed for '{}': {}",
-                            file.name(),
-                            err.message
-                        ));
-                    }
-                }
+            let desc = meta.description.trim();
+            let res = client
+                .upload_document_file_with_signal(
+                    document_id,
+                    &file,
+                    (!desc.is_empty()).then_some(desc),
+                    meta.is_secret,
+                    meta.replace_file_id,
+                    Some(&run.signal),
+                )
+                .await;
+            let current = run.is_current();
+            run.finish();
+            if !alive_tok.load(Ordering::Acquire) || !current {
+                return;
             }
-            let _ = set_uploading.try_set(false);
-            if uploaded_count > 0 {
-                let _ = set_upload_desc.try_set(String::new());
-                let _ = on_flash.try_run(format!("Uploaded {uploaded_count} file(s)."));
-                let _ = on_reload_doc.try_run(());
+            match res {
+                Ok(completed) => {
+                    active_file_handle.set_value(None);
+                    let _ = set_upload_state.try_update(|s| {
+                        let saved = s.saved_sessions.clone();
+                        *s = UploadUiState::idle(saved);
+                    });
+                    let _ = on_flash.try_run(format!("Attached {}.", completed.filename));
+                    let _ = on_reload_doc.try_run(());
+                }
+                Err(err) => {
+                    if err.aborted {
+                        return;
+                    }
+                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                        let _ = on_auth_err.try_run(err);
+                        return;
+                    }
+                    let note = err.ambiguous.then(|| {
+                        "Upload completion could not be confirmed. Reload attachments before retrying to avoid duplicates."
+                            .to_string()
+                    });
+                    let _ = set_upload_state.try_update(|s| {
+                        s.phase = UploadPhase::Error;
+                        s.error_text = Some(err.message);
+                        s.status_note = note;
+                    });
+                }
             }
         });
+    };
+
+    let run_multipart =
+        move |file: web_sys::File,
+              meta: ActiveFileMeta,
+              manual_resume_session: Option<StoredMultipartSession>| {
+            let Some(client) = api_store.try_get_value() else {
+                return;
+            };
+            let Some(caps) = uploads_store.try_get_value() else {
+                return;
+            };
+            let Some(alive_tok) = alive.token() else {
+                return;
+            };
+            let Some(tracker) = run_tracker.try_get_value() else {
+                return;
+            };
+            let Some(run) = start_run(&tracker, ActiveUploadKind::Multipart) else {
+                let _ = on_flash.try_run("Failed to initialize upload controller.".to_string());
+                return;
+            };
+
+            active_file_handle.set_value(Some(file.clone()));
+            set_upload_state.update(|s| {
+                s.phase = UploadPhase::Initializing;
+                s.active_file = Some(meta.clone());
+                s.error_text = None;
+                s.status_note = None;
+            });
+
+            spawn_local(async move {
+                let enter_paused = |note: &str, err_text: Option<String>| {
+                    let _ = set_upload_state.try_update(|s| {
+                        s.phase = UploadPhase::Paused;
+                        s.status_note = Some(note.to_string());
+                        if err_text.is_some() {
+                            s.error_text = err_text;
+                        }
+                    });
+                };
+                let fail_terminal = |msg: String, clear_session: Option<Uuid>| {
+                    if let Some(uid) = clear_session {
+                        remove_stored_session(uid);
+                    }
+                    let saved = list_stored_sessions_for_document(document_id);
+                    let _ = set_upload_state.try_update(|s| {
+                        s.phase = UploadPhase::Error;
+                        s.active_session = None;
+                        s.status_note = None;
+                        s.error_text = Some(msg);
+                        s.saved_sessions = saved;
+                    });
+                };
+
+                let is_chunked = should_use_chunked_multipart(Some(&caps), meta.size_bytes);
+                let mut session = manual_resume_session.or_else(|| {
+                    find_stored_session_for_file(
+                        document_id,
+                        &meta.filename,
+                        meta.size_bytes,
+                        meta.last_modified,
+                        meta.replace_file_id,
+                        meta.is_secret,
+                    )
+                });
+                if session.as_ref().is_some_and(|s| {
+                    s.is_secret != meta.is_secret || s.replace_file_id != meta.replace_file_id
+                }) {
+                    session = None;
+                }
+
+                let mut next_part_number: u32 = 1;
+
+                if let Some(mut existing) = session.take() {
+                    let _ = set_upload_state.try_update(|s| {
+                        s.status_note = Some("Checking previous upload progress...".to_string());
+                    });
+                    match client
+                        .multipart_status(document_id, existing.upload_id, Some(&run.signal))
+                        .await
+                    {
+                        Ok(st) => {
+                            if !alive_tok.load(Ordering::Acquire) || !run.is_current() {
+                                run.finish();
+                                return;
+                            }
+                            if st.status == "published" {
+                                run.finish();
+                                remove_stored_session(existing.upload_id);
+                                active_file_handle.set_value(None);
+                                let saved = list_stored_sessions_for_document(document_id);
+                                let _ = set_upload_state.try_set(UploadUiState::idle(saved));
+                                let _ = on_flash.try_run(format!("Uploaded {}.", meta.filename));
+                                let _ = on_reload_doc.try_run(());
+                                return;
+                            }
+                            if matches!(
+                                st.status.as_str(),
+                                "open" | "completing" | "object_committed"
+                            ) {
+                                existing.part_size_bytes = st.part_size_bytes;
+                                existing.total_parts = st.total_parts;
+                                save_stored_session(existing.clone());
+                                next_part_number = st.next_part_number;
+                                let saved = list_stored_sessions_for_document(document_id);
+                                let resume_note = (next_part_number > 1).then(|| {
+                                    format!(
+                                        "Resuming from part {} / {}",
+                                        next_part_number.min(existing.total_parts),
+                                        existing.total_parts
+                                    )
+                                });
+                                let _ = set_upload_state.try_update(|s| {
+                                    s.active_session = Some(existing.clone());
+                                    s.next_part_number = next_part_number;
+                                    s.uploaded_bytes = st.uploaded_bytes;
+                                    s.status_note = resume_note;
+                                    s.saved_sessions = saved;
+                                });
+                                session = Some(existing);
+                            } else {
+                                remove_stored_session(existing.upload_id);
+                                refresh_saved_sessions();
+                            }
+                        }
+                        Err(err) => {
+                            if err.aborted
+                                || !alive_tok.load(Ordering::Acquire)
+                                || !run.is_current()
+                            {
+                                if run.abort_reason() == Some(UploadAbortReason::Pause)
+                                    && run.is_current()
+                                {
+                                    enter_paused("Upload paused. Click Resume to continue.", None);
+                                }
+                                run.finish();
+                                return;
+                            }
+                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                                run.finish();
+                                let _ = on_auth_err.try_run(err);
+                                return;
+                            }
+                            if err.status > 0
+                                && classify_status_failure(err.status)
+                                    == StatusFailureAction::Discard
+                            {
+                                remove_stored_session(existing.upload_id);
+                                refresh_saved_sessions();
+                            } else {
+                                let _ = set_upload_state.try_update(|s| {
+                                    s.active_session = Some(existing);
+                                });
+                                let note = if err.status == 0 {
+                                    "Unable to verify upload status. Click Resume to retry."
+                                } else {
+                                    "Server temporarily busy checking upload status. Click Resume to retry."
+                                };
+                                enter_paused(note, Some(err.message));
+                                run.finish();
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                let active_session = match session {
+                    Some(s) => s,
+                    None => {
+                        let _ = set_upload_state.try_update(|s| {
+                            s.status_note = Some(if is_chunked {
+                                "Initializing resumable multipart upload...".to_string()
+                            } else {
+                                "Starting encrypted upload...".to_string()
+                            });
+                        });
+                        let desc = meta.description.trim();
+                        let init_req = MultipartInitRequest {
+                            is_secret: meta.is_secret,
+                            filename: meta.filename.clone(),
+                            total_size_bytes: meta.size_bytes,
+                            description: (!desc.is_empty()).then(|| desc.to_string()),
+                            mime_type: (!meta.mime_type.is_empty()).then(|| meta.mime_type.clone()),
+                            expected_sha256: None,
+                            replace_file_id: meta.replace_file_id,
+                            reason: None,
+                        };
+                        match client
+                            .multipart_init(document_id, &init_req, Some(&run.signal))
+                            .await
+                        {
+                            Ok(init_resp) => {
+                                if !alive_tok.load(Ordering::Acquire) || !run.is_current() {
+                                    run.finish();
+                                    return;
+                                }
+                                if init_resp.part_size_bytes == 0 || init_resp.total_parts == 0 {
+                                    fail_terminal(
+                                    "Unexpected malformed response from upload initialization endpoint."
+                                        .to_string(),
+                                    None,
+                                );
+                                    run.finish();
+                                    return;
+                                }
+                                let stored = StoredMultipartSession {
+                                    replace_file_id: meta.replace_file_id,
+                                    is_secret: meta.is_secret,
+                                    upload_id: init_resp.upload_id,
+                                    document_id,
+                                    filename: meta.filename.clone(),
+                                    size: meta.size_bytes,
+                                    last_modified: meta.last_modified,
+                                    part_size_bytes: init_resp.part_size_bytes,
+                                    total_parts: init_resp.total_parts,
+                                };
+                                save_stored_session(stored.clone());
+                                let saved = list_stored_sessions_for_document(document_id);
+                                next_part_number = 1;
+                                let _ = set_upload_state.try_update(|s| {
+                                    s.active_session = Some(stored.clone());
+                                    s.next_part_number = 1;
+                                    s.uploaded_bytes = 0;
+                                    s.saved_sessions = saved;
+                                });
+                                stored
+                            }
+                            Err(err) => {
+                                if err.aborted
+                                    || !alive_tok.load(Ordering::Acquire)
+                                    || !run.is_current()
+                                {
+                                    if run.abort_reason() == Some(UploadAbortReason::Pause)
+                                        && run.is_current()
+                                    {
+                                        enter_paused(
+                                            "Upload paused. Click Resume to continue.",
+                                            None,
+                                        );
+                                    }
+                                    run.finish();
+                                    return;
+                                }
+                                if err.is_unauthorized() || err.reauth_url.is_some() {
+                                    run.finish();
+                                    let _ = on_auth_err.try_run(err);
+                                    return;
+                                }
+                                fail_terminal(err.message, None);
+                                run.finish();
+                                return;
+                            }
+                        }
+                    }
+                };
+
+                if run.abort_reason() == Some(UploadAbortReason::Pause) {
+                    enter_paused("Upload paused. Click Resume to continue.", None);
+                    run.finish();
+                    return;
+                }
+
+                let _ = set_upload_state.try_update(|s| {
+                    s.phase = UploadPhase::Uploading;
+                    s.status_note = None;
+                });
+
+                while next_part_number <= active_session.total_parts {
+                    if !alive_tok.load(Ordering::Acquire) || !run.is_current() {
+                        run.finish();
+                        return;
+                    }
+                    if run.abort_reason() == Some(UploadAbortReason::Pause) {
+                        enter_paused("Upload paused. Click Resume to continue.", None);
+                        run.finish();
+                        return;
+                    }
+
+                    let part_num = next_part_number;
+                    let (start, end) =
+                        slice_part_range(meta.size_bytes, part_num, active_session.part_size_bytes);
+                    let Ok(chunk) = file.slice_with_f64_and_f64(start as f64, end as f64) else {
+                        fail_terminal(
+                            "Failed slicing file part for upload.".to_string(),
+                            Some(active_session.upload_id),
+                        );
+                        run.finish();
+                        return;
+                    };
+
+                    let mut attempt: u32 = 0;
+                    loop {
+                        if !alive_tok.load(Ordering::Acquire) || !run.is_current() {
+                            run.finish();
+                            return;
+                        }
+                        if run.abort_reason() == Some(UploadAbortReason::Pause) {
+                            enter_paused("Upload paused. Click Resume to continue.", None);
+                            run.finish();
+                            return;
+                        }
+
+                        match client
+                            .multipart_part(
+                                document_id,
+                                active_session.upload_id,
+                                part_num,
+                                &chunk,
+                                Some(&run.signal),
+                            )
+                            .await
+                        {
+                            Ok(part_resp) => {
+                                if !alive_tok.load(Ordering::Acquire) || !run.is_current() {
+                                    run.finish();
+                                    return;
+                                }
+                                next_part_number = part_resp.next_part_number;
+                                let _ = set_upload_state.try_update(|s| {
+                                    s.next_part_number = next_part_number;
+                                    s.uploaded_bytes = part_resp.uploaded_bytes;
+                                    s.status_note = None;
+                                });
+                                break;
+                            }
+                            Err(err) => {
+                                if err.aborted
+                                    || !alive_tok.load(Ordering::Acquire)
+                                    || !run.is_current()
+                                {
+                                    if run.abort_reason() == Some(UploadAbortReason::Pause)
+                                        && run.is_current()
+                                    {
+                                        enter_paused(
+                                            "Upload paused. Click Resume to continue.",
+                                            None,
+                                        );
+                                    }
+                                    run.finish();
+                                    return;
+                                }
+                                if err.is_unauthorized() || err.reauth_url.is_some() {
+                                    run.finish();
+                                    let _ = on_auth_err.try_run(err);
+                                    return;
+                                }
+                                if err.status == 409
+                                    && err.code.as_deref() == Some("PART_ALREADY_UPLOADED")
+                                    && let Some(server_next) = err.next_part_number()
+                                {
+                                    next_part_number = server_next;
+                                    let next_uploaded = u64::from(server_next.saturating_sub(1))
+                                        .saturating_mul(active_session.part_size_bytes)
+                                        .min(meta.size_bytes);
+                                    let _ = set_upload_state.try_update(|s| {
+                                        s.next_part_number = next_part_number;
+                                        s.uploaded_bytes = next_uploaded;
+                                        s.status_note = None;
+                                    });
+                                    break;
+                                }
+
+                                let lease_retry =
+                                    is_lease_retry_code(err.status, err.code.as_deref());
+                                let retryable = err.status == 0
+                                    || is_retryable_http_status(err.status)
+                                    || lease_retry;
+
+                                if retryable && attempt < MAX_PART_RETRIES {
+                                    let delay = compute_retry_delay_ms(
+                                        attempt,
+                                        err.retry_after.as_deref(),
+                                        js_sys::Math::random(),
+                                    );
+                                    attempt += 1;
+                                    let secs = delay.div_ceil(1000);
+                                    let kind_label = if err.status == 0 {
+                                        "Network error"
+                                    } else {
+                                        "Transient error"
+                                    };
+                                    let _ = set_upload_state.try_update(|s| {
+                                    s.status_note = Some(format!(
+                                        "{kind_label} on part {part_num} / {}; retrying in {secs}s (attempt {attempt}/{MAX_PART_RETRIES})...",
+                                        active_session.total_parts
+                                    ));
+                                });
+                                    if !sleep_abortable(delay, &run.signal).await {
+                                        if run.abort_reason() == Some(UploadAbortReason::Pause)
+                                            && run.is_current()
+                                        {
+                                            enter_paused(
+                                                "Upload paused. Click Resume to continue.",
+                                                None,
+                                            );
+                                        }
+                                        run.finish();
+                                        return;
+                                    }
+                                    if lease_retry
+                                        && let Some(synced) = poll_status_until_idle(
+                                            &client,
+                                            document_id,
+                                            active_session.upload_id,
+                                            &run,
+                                            set_upload_state,
+                                        )
+                                        .await
+                                        && synced.next_part_number > part_num
+                                    {
+                                        next_part_number = synced.next_part_number;
+                                        let _ = set_upload_state.try_update(|s| {
+                                            s.next_part_number = next_part_number;
+                                            s.uploaded_bytes = synced.uploaded_bytes;
+                                        });
+                                        break;
+                                    }
+                                    continue;
+                                }
+
+                                if is_terminal_upload_http_status(err.status, err.code.as_deref())
+                                    || matches!(
+                                        err.code.as_deref(),
+                                        Some("GENERATION_REVOKED" | "UPLOAD_ABORTED")
+                                    )
+                                {
+                                    fail_terminal(err.message, Some(active_session.upload_id));
+                                    run.finish();
+                                    return;
+                                }
+
+                                enter_paused(
+                                    "Paused after error. Click Resume to retry.",
+                                    Some(err.message),
+                                );
+                                run.finish();
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                let _ = set_upload_state.try_update(|s| {
+                    s.phase = UploadPhase::Completing;
+                    s.status_note = Some("Finalizing encrypted attachment...".to_string());
+                });
+
+                let mut complete_attempt: u32 = 0;
+                loop {
+                    if !alive_tok.load(Ordering::Acquire) || !run.is_current() {
+                        run.finish();
+                        return;
+                    }
+                    if run.abort_reason() == Some(UploadAbortReason::Pause) {
+                        enter_paused("Upload paused. Click Resume to finish.", None);
+                        run.finish();
+                        return;
+                    }
+
+                    match client
+                        .multipart_complete(
+                            document_id,
+                            active_session.upload_id,
+                            Some(&run.signal),
+                        )
+                        .await
+                    {
+                        Ok(completed) => {
+                            run.finish();
+                            if !alive_tok.load(Ordering::Acquire) {
+                                return;
+                            }
+                            remove_stored_session(active_session.upload_id);
+                            active_file_handle.set_value(None);
+                            let saved = list_stored_sessions_for_document(document_id);
+                            let _ = set_upload_state.try_set(UploadUiState::idle(saved));
+                            let _ = on_flash.try_run(format!("Attached {}.", completed.filename));
+                            let _ = on_reload_doc.try_run(());
+                            return;
+                        }
+                        Err(err) => {
+                            if err.aborted
+                                || !alive_tok.load(Ordering::Acquire)
+                                || !run.is_current()
+                            {
+                                if run.abort_reason() == Some(UploadAbortReason::Pause)
+                                    && run.is_current()
+                                {
+                                    enter_paused("Upload paused. Click Resume to finish.", None);
+                                }
+                                run.finish();
+                                return;
+                            }
+                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                                run.finish();
+                                let _ = on_auth_err.try_run(err);
+                                return;
+                            }
+                            let retryable = err.status == 0
+                                || is_retryable_http_status(err.status)
+                                || is_lease_retry_code(err.status, err.code.as_deref());
+                            if retryable && complete_attempt < MAX_PART_RETRIES {
+                                let delay = compute_retry_delay_ms(
+                                    complete_attempt,
+                                    err.retry_after.as_deref(),
+                                    js_sys::Math::random(),
+                                );
+                                complete_attempt += 1;
+                                let secs = delay.div_ceil(1000);
+                                let _ = set_upload_state.try_update(|s| {
+                                    s.status_note = Some(format!(
+                                        "Finalizing temporarily busy; retrying in {secs}s..."
+                                    ));
+                                });
+                                if !sleep_abortable(delay, &run.signal).await {
+                                    if run.abort_reason() == Some(UploadAbortReason::Pause)
+                                        && run.is_current()
+                                    {
+                                        enter_paused(
+                                            "Upload paused. Click Resume to finish.",
+                                            None,
+                                        );
+                                    }
+                                    run.finish();
+                                    return;
+                                }
+                                continue;
+                            }
+
+                            if is_terminal_upload_http_status(err.status, err.code.as_deref())
+                                || matches!(
+                                    err.code.as_deref(),
+                                    Some("GENERATION_REVOKED" | "UPLOAD_ABORTED")
+                                )
+                            {
+                                fail_terminal(err.message, Some(active_session.upload_id));
+                                run.finish();
+                                return;
+                            }
+
+                            enter_paused(
+                                "Finalization interrupted. Click Resume to retry completion.",
+                                Some(err.message),
+                            );
+                            run.finish();
+                            return;
+                        }
+                    }
+                }
+            });
+        };
+
+    let confirm_choice = move |_| {
+        let Some(choice) = pending_choice.get_untracked() else {
+            return;
+        };
+        if upload_state.get_untracked().phase.is_busy() {
+            return;
+        }
+        let Some(file) = pending_file_handle.try_get_value().flatten() else {
+            set_pending_choice.set(None);
+            return;
+        };
+        pending_file_handle.set_value(None);
+        set_pending_choice.set(None);
+
+        let meta = ActiveFileMeta {
+            filename: choice.filename,
+            size_bytes: choice.size_bytes,
+            last_modified: file.last_modified() as i64,
+            mime_type: file.type_(),
+            replace_file_id: choice.replace_file_id,
+            is_secret: choice.is_secret,
+            description: choice.description,
+        };
+        match upload_mode {
+            AttachmentUploadMode::Multipart => run_multipart(file, meta, None),
+            AttachmentUploadMode::SingleShot => run_single_shot(file, meta),
+            AttachmentUploadMode::None => {
+                set_upload_state.update(|s| {
+                    s.phase = UploadPhase::Error;
+                    s.error_text = Some("Attachment uploads are currently disabled.".to_string());
+                });
+            }
+        }
+    };
+
+    let pause_upload = move |_| {
+        if !upload_state.get_untracked().phase.is_busy() {
+            return;
+        }
+        if let Some(tracker) = run_tracker.try_get_value() {
+            abort_run(&tracker, UploadAbortReason::Pause);
+        }
+        set_upload_state.update(|s| {
+            s.phase = UploadPhase::Paused;
+            s.status_note = Some("Upload paused. Click Resume to continue.".to_string());
+        });
+    };
+
+    let resume_upload = move |_| {
+        let state = upload_state.get_untracked();
+        let Some(meta) = state.active_file else {
+            return;
+        };
+        let Some(file) = active_file_handle.try_get_value().flatten() else {
+            return;
+        };
+        run_multipart(file, meta, state.active_session);
+    };
+
+    let cancel_upload = move |_| {
+        let was_single_shot = run_tracker
+            .try_get_value()
+            .is_some_and(|t| abort_run(&t, UploadAbortReason::Cancel));
+        let session_to_abort = upload_state.get_untracked().active_session;
+        active_file_handle.set_value(None);
+
+        if let Some(session) = session_to_abort {
+            remove_stored_session(session.upload_id);
+            let saved = list_stored_sessions_for_document(document_id);
+            set_upload_state.set(UploadUiState::idle(saved));
+            if let Some(client) = api_store.try_get_value() {
+                spawn_local(async move {
+                    let _ = client.multipart_abort(document_id, session.upload_id).await;
+                });
+            }
+            return;
+        }
+
+        let saved = if upload_mode == AttachmentUploadMode::Multipart {
+            list_stored_sessions_for_document(document_id)
+        } else {
+            Vec::new()
+        };
+        set_upload_state.set(UploadUiState::idle(saved));
+        if was_single_shot {
+            let _ = on_flash.try_run(SINGLE_SHOT_CANCEL_WARNING.to_string());
+        }
     };
 
     let load_file_history = move |file_id: Uuid, before: Option<i32>, append: bool| {
@@ -174,13 +1159,15 @@ pub fn AttachmentsPanel(
         load_file_history(file_id, None, false);
     };
 
+    let is_single_shot = upload_mode == AttachmentUploadMode::SingleShot;
+
     view! {
         <div class="panel-box">
             <div class="sheet-header" style="margin-bottom:12px;">
                 <h3 style="margin:0;">"Attached files"</h3>
             </div>
 
-            {can_write.then(|| view! {
+            {can_upload.then(|| view! {
                 <div
                     class="dropzone"
                     class:over=move || drag_over.get()
@@ -194,48 +1181,45 @@ pub fn AttachmentsPanel(
                         set_drag_over.set(false);
                         if let Some(dt) = ev.data_transfer()
                             && let Some(list) = dt.files()
+                            && let Some(file) = list.get(0)
                         {
-                            do_upload(list, None);
+                            stage_choice(file, None);
                         }
                     }
                 >
                     <div style="display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;margin-bottom:8px;">
-                        <input
-                            type="text"
-                            placeholder="Optional file description..."
-                            class="text-input"
-                            prop:value=move || upload_desc.get()
-                            on:input=move |ev| set_upload_desc.set(event_target_value(&ev))
-                        />
-                        {secrets_enabled.then(|| view! {
-                            <label class="checkbox-label">
-                                <input
-                                    type="checkbox"
-                                    prop:checked=move || upload_secret.get()
-                                    on:change=move |ev| {
-                                        if let Some(target) = ev.target()
-                                            && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                        {
-                                            set_upload_secret.set(input.checked());
-                                        }
-                                    }
-                                />
-                                <span>"Secret file"</span>
-                            </label>
-                        })}
                         <label class="btn btn-primary btn-sm">
-                            <span>{move || if uploading.get() { "Uploading..." } else { "Upload file" }}</span>
+                            <span>
+                                {move || {
+                                    let st = upload_state.get();
+                                    if !st.phase.is_busy() {
+                                        "Attach file".to_string()
+                                    } else if let (Some(sess), Some(f)) =
+                                        (&st.active_session, &st.active_file)
+                                    {
+                                        let p = calculate_upload_progress(
+                                            st.uploaded_bytes,
+                                            f.size_bytes,
+                                            st.next_part_number,
+                                            sess.total_parts,
+                                        );
+                                        format!("Uploading {}%...", p.percent)
+                                    } else {
+                                        "Uploading...".to_string()
+                                    }
+                                }}
+                            </span>
                             <input
                                 type="file"
-                                multiple=true
-                                disabled=move || uploading.get()
+                                disabled=move || upload_state.get().phase.is_busy()
                                 style="display:none;"
                                 on:change=move |ev: ev::Event| {
                                     if let Some(target) = ev.target()
                                         && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
                                         && let Some(list) = input.files()
+                                        && let Some(file) = list.get(0)
                                     {
-                                        do_upload(list, None);
+                                        stage_choice(file, None);
                                         input.set_value("");
                                     }
                                 }
@@ -243,10 +1227,255 @@ pub fn AttachmentsPanel(
                         </label>
                     </div>
                     <div class="muted" style="font-size:12px;">
-                        "Drop files here or choose from disk to attach directly to this document."
+                        {if is_single_shot {
+                            "Drop a file here or choose from disk to attach directly to this document."
+                        } else {
+                            "Drop a file here or choose from disk. Large files upload in resumable encrypted parts."
+                        }}
                     </div>
                 </div>
             })}
+
+            {move || {
+                if let Some(choice) = pending_choice.get() {
+                    let is_replace = choice.replace_file_id.is_some();
+                    let is_secret = choice.is_secret;
+                    let confirm_label = if is_replace {
+                        "Replace file"
+                    } else if is_secret {
+                        "Upload secret file"
+                    } else {
+                        "Confirm upload"
+                    };
+                    return view! {
+                        <section class="upload-panel" aria-label="Review upload">
+                            {if let Some(old_name) = choice.replace_filename.clone() {
+                                view! {
+                                    <div>
+                                        <strong class="mono">
+                                            {format!("Replace {old_name} with {}?", choice.filename)}
+                                        </strong>
+                                        <div class="muted" style="margin-top:4px;">
+                                            {if is_secret {
+                                                "This file stays secret. Agents will need fresh approval."
+                                            } else {
+                                                "This file stays ordinary. Agents with file access can download it without asking."
+                                            }}
+                                        </div>
+                                    </div>
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <div>
+                                        <strong class="mono">{choice.filename.clone()}</strong>
+                                        <span class="muted" style="margin-left:8px;">
+                                            {format_bytes(choice.size_bytes)}
+                                        </span>
+                                        <div class="inline-form" style="margin-top:8px;margin-bottom:0;">
+                                            <input
+                                                type="text"
+                                                placeholder="Optional file description..."
+                                                class="text-input"
+                                                style="min-width:240px;"
+                                                prop:value=choice.description.clone()
+                                                on:input=move |ev| {
+                                                    let val = event_target_value(&ev);
+                                                    set_pending_choice.update(|slot| {
+                                                        if let Some(c) = slot.as_mut() {
+                                                            c.description = val;
+                                                        }
+                                                    });
+                                                }
+                                            />
+                                            {secrets_enabled.then(|| view! {
+                                                <label class="checkbox-label">
+                                                    <input
+                                                        type="checkbox"
+                                                        prop:checked=is_secret
+                                                        on:change=move |ev| {
+                                                            if let Some(target) = ev.target()
+                                                                && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
+                                                            {
+                                                                let checked = input.checked();
+                                                                set_pending_choice.update(|slot| {
+                                                                    if let Some(c) = slot.as_mut() {
+                                                                        c.is_secret = checked;
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
+                                                    />
+                                                    <span>"Secret file"</span>
+                                                </label>
+                                            })}
+                                        </div>
+                                    </div>
+                                }.into_any()
+                            }}
+                            <div class="pill-group">
+                                <button
+                                    type="button"
+                                    class="btn btn-primary btn-sm"
+                                    on:click=confirm_choice
+                                >
+                                    {confirm_label}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    on:click=move |_| {
+                                        pending_file_handle.set_value(None);
+                                        set_pending_choice.set(None);
+                                    }
+                                >
+                                    "Cancel"
+                                </button>
+                            </div>
+                        </section>
+                    }.into_any();
+                }
+
+                let st = upload_state.get();
+                if !is_single_shot && st.phase == UploadPhase::Idle && !st.saved_sessions.is_empty() {
+                    return view! {
+                        <div class="upload-resume-list">
+                            {st.saved_sessions.into_iter().map(|saved| {
+                                let uid = saved.upload_id;
+                                view! {
+                                    <div class="upload-resume-hint">
+                                        <span>
+                                            "Unfinished upload: "
+                                            <strong class="mono">{saved.filename}</strong>
+                                            {format!(" ({}). Re-select the same file to resume.", format_bytes(saved.size))}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            on:click=move |_| {
+                                                remove_stored_session(uid);
+                                                refresh_saved_sessions();
+                                            }
+                                        >
+                                            "Dismiss"
+                                        </button>
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </div>
+                    }.into_any();
+                }
+
+                view! { <span></span> }.into_any()
+            }}
+
+            {move || {
+                let st = upload_state.get();
+                if st.phase == UploadPhase::Idle {
+                    return view! { <span></span> }.into_any();
+                }
+                let progress = match (&st.active_session, &st.active_file) {
+                    (Some(sess), Some(f)) => Some(calculate_upload_progress(
+                        st.uploaded_bytes,
+                        f.size_bytes,
+                        st.next_part_number,
+                        sess.total_parts,
+                    )),
+                    _ => None,
+                };
+                let title = st
+                    .active_file
+                    .as_ref()
+                    .map(|f| f.filename.clone())
+                    .or_else(|| st.active_session.as_ref().map(|s| s.filename.clone()))
+                    .unwrap_or_else(|| "Upload".to_string());
+                let size_only = st.active_file.as_ref().map(|f| format_bytes(f.size_bytes));
+                let can_pause = !is_single_shot
+                    && st.phase.is_busy()
+                    && st.phase != UploadPhase::Completing;
+                let can_resume = !is_single_shot
+                    && st.phase == UploadPhase::Paused
+                    && st.active_file.is_some();
+                let cancel_label = if st.phase == UploadPhase::Error {
+                    "Dismiss"
+                } else {
+                    "Cancel"
+                };
+
+                view! {
+                    <div class="upload-panel" role="status" aria-live="polite">
+                        <div class="upload-panel-head">
+                            <div class="upload-panel-file">
+                                <strong class="mono">{title}</strong>
+                                {if let Some(p) = progress {
+                                    view! {
+                                        <span class="upload-meta">
+                                            {format!(
+                                                "{}% - {} / {} - Part {} / {}",
+                                                p.percent,
+                                                format_bytes(p.uploaded_bytes),
+                                                format_bytes(p.total_bytes),
+                                                p.current_part,
+                                                p.total_parts
+                                            )}
+                                        </span>
+                                    }.into_any()
+                                } else if let Some(sz) = size_only {
+                                    view! { <span class="upload-meta">{sz}</span> }.into_any()
+                                } else {
+                                    view! { <span></span> }.into_any()
+                                }}
+                            </div>
+
+                            <div class="pill-group">
+                                {can_pause.then(|| view! {
+                                    <button type="button" class="btn btn-sm" on:click=pause_upload>
+                                        "Pause"
+                                    </button>
+                                })}
+                                {can_resume.then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="btn btn-primary btn-sm"
+                                        on:click=resume_upload
+                                    >
+                                        "Resume"
+                                    </button>
+                                })}
+                                <button type="button" class="btn btn-sm" on:click=cancel_upload>
+                                    {cancel_label}
+                                </button>
+                            </div>
+                        </div>
+
+                        {if let Some(p) = progress {
+                            view! {
+                                <progress
+                                    class="upload-progress-bar"
+                                    value=p.percent.to_string()
+                                    max="100"
+                                    aria-label="File upload progress"
+                                ></progress>
+                            }.into_any()
+                        } else if is_single_shot && st.phase == UploadPhase::Uploading {
+                            view! {
+                                <progress
+                                    class="upload-progress-bar"
+                                    aria-label="File upload in progress"
+                                ></progress>
+                            }.into_any()
+                        } else {
+                            view! { <span></span> }.into_any()
+                        }}
+
+                        {st.status_note.map(|note| view! {
+                            <div class="upload-status-note">{note}</div>
+                        })}
+                        {st.error_text.map(|err| view! {
+                            <div class="upload-error-note">{err}</div>
+                        })}
+                    </div>
+                }.into_any()
+            }}
 
             {move || {
                 let list = files.get();
@@ -269,6 +1498,7 @@ pub fn AttachmentsPanel(
                                     let fid = file.id;
                                     let is_secret = file.is_secret;
                                     let rev = file.revision;
+                                    let fname_for_replace = file.filename.clone();
                                     let size = file.size_bytes.map_or_else(|| "-".to_string(), format_bytes);
                                     let dl_url = build_file_download_url(fid, false, None);
                                     let preview_file = file.clone();
@@ -354,23 +1584,31 @@ pub fn AttachmentsPanel(
                                                             {if is_secret { "Unprotect" } else { "Make secret" }}
                                                         </button>
                                                     })}
-                                                    {can_write.then(|| view! {
-                                                        <label class="btn btn-sm">
-                                                            <span>"Replace"</span>
-                                                            <input
-                                                                type="file"
-                                                                style="display:none;"
-                                                                on:change=move |ev: ev::Event| {
-                                                                    if let Some(target) = ev.target()
-                                                                        && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                                                        && let Some(list) = input.files()
-                                                                    {
-                                                                        do_upload(list, Some((fid, is_secret)));
-                                                                        input.set_value("");
+                                                    {can_upload.then(|| {
+                                                        let old_name = fname_for_replace.clone();
+                                                        view! {
+                                                            <label class="btn btn-sm">
+                                                                <span>"Replace"</span>
+                                                                <input
+                                                                    type="file"
+                                                                    disabled=move || upload_state.get().phase.is_busy()
+                                                                    style="display:none;"
+                                                                    on:change=move |ev: ev::Event| {
+                                                                        if let Some(target) = ev.target()
+                                                                            && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
+                                                                            && let Some(list) = input.files()
+                                                                            && let Some(file) = list.get(0)
+                                                                        {
+                                                                            stage_choice(
+                                                                                file,
+                                                                                Some((fid, old_name.clone(), is_secret)),
+                                                                            );
+                                                                            input.set_value("");
+                                                                        }
                                                                     }
-                                                                }
-                                                            />
-                                                        </label>
+                                                                />
+                                                            </label>
+                                                        }
                                                     })}
                                                     {(rev > 1).then(|| view! {
                                                         <button
