@@ -26,6 +26,8 @@ VALUES (:'doc', 'poles.txt', 'text/plain', 'blob:sha256/' || :'blob', :'blob', o
 \endif
 SET LOCAL ROLE myctx_vault;
 DO $$
+DECLARE
+    blob_hash text := current_setting('fixture.blob', true);
 BEGIN
     IF NOT EXISTS (
         SELECT FROM context.documents d JOIN vault.files f ON f.document_id = d.id
@@ -34,11 +36,11 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'Owner lost the document or attachment';
     END IF;
-    IF current_setting('fixture.blob', true) IS NOT NULL AND NOT EXISTS (
+    IF blob_hash IS NOT NULL AND NOT EXISTS (
         SELECT FROM context.documents d JOIN vault.files f ON f.document_id = d.id
         WHERE d.space = 'ci_alice' AND f.filename = 'poles.txt'
-          AND f.external_uri = 'blob:sha256/' || current_setting('fixture.blob')
-          AND f.checksum = current_setting('fixture.blob')
+          AND f.external_uri = 'blob:sha256/' || blob_hash
+          AND f.checksum = blob_hash
     ) THEN
         RAISE EXCEPTION 'Missing external attachment reference';
     END IF;
