@@ -13,6 +13,7 @@ members = [
   "server/myctx-oauth",
   "server/myctx-sources",
   "server/myctx-store",
+  "webapp",
 ]
 default-members = ["server/myctx"]
 resolver = "3"
@@ -123,3 +124,10 @@ uninlined_format_args = "warn"
 unnested_or_patterns = "warn"
 unwrap_used = "deny"
 unused_async = "warn"
+
+[profile.web-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

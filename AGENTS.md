@@ -12,6 +12,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `server/myctx-{oauth,blobs,files,sources,store,console}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and embedded Svelte Web Console (`server/myctx-console/ui/`).
+- `webapp/` - Leptos CSR WebAssembly frontend (`myctx-webapp`, built with `trunk` for `wasm32-unknown-unknown` using `domain/myctx-types` and `domain/myctx-wire`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
 - `tests/` - transactional SQL suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
@@ -59,14 +60,17 @@ Repo conventions and verification gates for contributors and coding agents worki
 
 ```bash
 CARGO_INCREMENTAL=0 cargo fmt --all -- --check
-CARGO_INCREMENTAL=0 cargo clippy --workspace --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-webapp --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --target wasm32-unknown-unknown --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-webapp --target wasm32-unknown-unknown --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-webapp --tests --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-e2e --locked
+CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-webapp --exclude myctx-e2e --locked
+CARGO_INCREMENTAL=0 cargo test -p myctx-webapp --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-e2e --test e2e_pg18 --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
 cargo deny check licenses sources advisories
