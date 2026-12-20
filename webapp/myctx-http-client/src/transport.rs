@@ -5,7 +5,7 @@ use std::time::Duration;
 use gloo_net::http::Request;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{AbortController, AbortSignal, FormData, RequestCredentials};
+use web_sys::{AbortController, AbortSignal, FormData, RequestCredentials, RequestMode};
 
 use crate::error::{ApiClientError, End, parse_api_error_for_effect};
 use crate::request::{
@@ -41,14 +41,11 @@ fn record_and_abort(
 }
 
 fn duration_to_timer_ms(duration: Duration) -> Result<i32, ApiClientError> {
-    let millis = duration.as_millis();
-    if millis == 0 {
-        // Non-zero sub-millisecond duration rounds up to 1ms (Duration::ZERO is rejected pre-dispatch).
-        Ok(1i32)
-    } else {
-        i32::try_from(millis)
-            .map_err(|_| ApiClientError::local("Request timeout exceeds browser timer limit."))
-    }
+    // Round fractional milliseconds upward consistently so sub-millisecond and fractional
+    // deadlines (e.g. 0.25ms -> 1ms, 1.5ms -> 2ms) never fire early.
+    let millis = duration.as_nanos().div_ceil(1_000_000);
+    i32::try_from(millis)
+        .map_err(|_| ApiClientError::local("Request timeout exceeds browser timer limit."))
 }
 
 struct BrowserTimer {
@@ -214,6 +211,19 @@ impl Drop for Deadline {
     }
 }
 
+fn validate_same_origin_path(path: &str) -> Result<(), ApiClientError> {
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+    {
+        return Err(ApiClientError::local(
+            "Console API requests must target a same-origin relative path starting with '/'.",
+        ));
+    }
+    Ok(())
+}
+
 fn build_gloo_request(
     csrf_token: &str,
     method: HttpMethod,
@@ -229,6 +239,7 @@ fn build_gloo_request(
         HttpMethod::Patch => Request::patch(path),
         HttpMethod::Delete => Request::delete(path),
     }
+    .mode(RequestMode::SameOrigin)
     .credentials(RequestCredentials::SameOrigin)
     .abort_signal(Some(signal));
 
@@ -285,6 +296,7 @@ pub(crate) async fn execute<T>(
     timeout_override: Timeout,
     caller_signal: Option<&AbortSignal>,
 ) -> Result<T, ApiClientError> {
+    validate_same_origin_path(&req.path)?;
     let deadline = policy.resolve(req.route_group, req.effect, timeout_override);
     let mut guard = Deadline::new(caller_signal, deadline)?;
     let signal = guard.signal();
@@ -357,6 +369,7 @@ mod tests {
     fn timer_ms_conversion_handles_sub_ms_bounds_and_overflow() {
         assert_eq!(duration_to_timer_ms(Duration::from_micros(250)), Ok(1));
         assert_eq!(duration_to_timer_ms(Duration::from_millis(1)), Ok(1));
+        assert_eq!(duration_to_timer_ms(Duration::from_micros(1_500)), Ok(2));
         assert_eq!(duration_to_timer_ms(Duration::from_secs(40)), Ok(40_000));
         assert_eq!(
             duration_to_timer_ms(Duration::from_millis(u64::from(i32::MAX as u32))),
@@ -388,5 +401,16 @@ mod tests {
             End::Network
         );
         assert_eq!(classify_end(None, End::BodyRead), End::BodyRead);
+    }
+
+    #[test]
+    fn same_origin_path_validation_rejects_cross_origin_and_malformed_urls() {
+        assert!(validate_same_origin_path("/api/circles").is_ok());
+        assert!(validate_same_origin_path("/api/content/documents?q=test").is_ok());
+        assert!(validate_same_origin_path("https://evil.example/api/circles").is_err());
+        assert!(validate_same_origin_path("//evil.example/api/circles").is_err());
+        assert!(validate_same_origin_path("/\\evil.example/api").is_err());
+        assert!(validate_same_origin_path("api/circles").is_err());
+        assert!(validate_same_origin_path("/api/circles\r\nX-Injected: 1").is_err());
     }
 }

@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 use web_sys::Blob;
 
-use crate::error::{ApiClientError, Effect, parse_and_validate_uploaded_file};
+use crate::error::{ApiClientError, Effect, parse_and_validate_uploaded_file_for_effect};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
@@ -157,7 +157,8 @@ impl<T> ResponseDecoder<T> {
                 allowed_statuses,
                 expected_document_id,
                 map,
-            } => parse_and_validate_uploaded_file(
+            } => parse_and_validate_uploaded_file_for_effect(
+                effect,
                 status,
                 body,
                 allowed_statuses,

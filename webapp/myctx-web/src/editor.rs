@@ -50,6 +50,7 @@ pub struct EditorState {
     pub acked_rev: u64,
     pub in_flight_rev: Option<u64>,
     pub pending_close: bool,
+    pub unresolved_ambiguous: bool,
     pub banner: SaveBanner,
 }
 
@@ -70,6 +71,7 @@ impl EditorState {
             acked_rev: 0,
             in_flight_rev: None,
             pending_close: false,
+            unresolved_ambiguous: false,
             banner: SaveBanner::Idle,
         }
     }
@@ -89,11 +91,13 @@ impl EditorState {
         self.acked_rev = 0;
         self.in_flight_rev = None;
         self.pending_close = false;
+        self.unresolved_ambiguous = false;
         self.banner = SaveBanner::Idle;
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.draft_rev > self.acked_rev
+        self.unresolved_ambiguous
+            || self.draft_rev > self.acked_rev
             || self.draft_title.trim() != self.acked_title
             || (self.body_editable && self.draft_body != self.acked_body)
             || (self.tags_modified && !same_tag_set(&self.draft_tags, &self.acked_tags))
@@ -204,6 +208,14 @@ impl EditorState {
                 Some((rev, req))
             }
             Ok(None) => {
+                if self.unresolved_ambiguous {
+                    self.pending_close = false;
+                    self.banner = SaveBanner::Error {
+                        message: "Previous save outcome is uncertain. Reload the latest version before closing or saving.".to_string(),
+                        ambiguous: true,
+                    };
+                    return None;
+                }
                 self.acked_rev = self.draft_rev;
                 self.banner = SaveBanner::Saved;
                 if self.pending_close {
@@ -241,6 +253,7 @@ impl EditorState {
         updated: &ContentDocumentDetailResponse,
     ) -> Option<(u64, UpdateContentDocumentRequest)> {
         self.in_flight_rev = None;
+        self.unresolved_ambiguous = false;
         self.acked_version = updated.version;
         self.acked_title = updated.title.clone();
         if !updated.body_truncated {
@@ -269,6 +282,9 @@ impl EditorState {
     pub fn on_save_err(&mut self, is_conflict: bool, message: String, ambiguous: bool) {
         self.in_flight_rev = None;
         self.pending_close = false;
+        if ambiguous {
+            self.unresolved_ambiguous = true;
+        }
         self.banner = if is_conflict {
             SaveBanner::Conflict { message }
         } else {
@@ -430,5 +446,41 @@ mod tests {
             assert_eq!(req.title.as_deref(), Some("New title"));
             assert_eq!(req.tags, None);
         }
+    }
+
+    #[test]
+    fn ambiguous_save_followed_by_reverting_draft_blocks_silent_close() {
+        let doc = sample_doc(3, false);
+        let mut ed = EditorState::from_document(&doc);
+        ed.enter_edit(&doc);
+
+        // Edit A -> B and start PATCH, which times out ambiguously while user reverts draft to A.
+        ed.set_body("Body B".to_string());
+        assert!(ed.begin_save().is_some());
+        ed.set_body(doc.body.clone());
+        ed.on_save_err(false, "Request timed out".to_string(), true);
+
+        assert!(ed.unresolved_ambiguous);
+        assert!(ed.is_dirty());
+
+        // Done / Retry must NOT declare Saved or close edit mode as a no-op.
+        assert!(ed.request_done().is_none());
+        assert!(ed.editing);
+        assert!(matches!(
+            ed.banner,
+            SaveBanner::Error {
+                ambiguous: true,
+                ..
+            }
+        ));
+
+        // Reloading authoritative server state clears the unresolved ambiguous flag.
+        let mut server_doc = doc.clone();
+        server_doc.version = 4;
+        server_doc.body = "Body B".to_string();
+        ed.reload_from_document(&server_doc);
+        assert!(!ed.unresolved_ambiguous);
+        assert!(!ed.is_dirty());
+        assert_eq!(ed.draft_body, "Body B");
     }
 }

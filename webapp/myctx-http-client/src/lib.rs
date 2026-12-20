@@ -109,20 +109,52 @@ impl<T: 'static> IntoFuture for ApiCall<T> {
     }
 }
 
+/// Target metadata for a document attachment upload (supports replacing an existing file).
+pub struct DocumentUpload {
+    document_id: Uuid,
+    replace_file_id: Option<Uuid>,
+}
+
+/// Target marker for a private file upload (replacement is not supported by the server).
+pub struct PrivateUpload;
+
+#[doc(hidden)]
+pub trait UploadTarget {
+    fn upload_target(&self) -> (Option<Uuid>, Option<Uuid>);
+}
+
+impl UploadTarget for DocumentUpload {
+    fn upload_target(&self) -> (Option<Uuid>, Option<Uuid>) {
+        (Some(self.document_id), self.replace_file_id)
+    }
+}
+
+impl UploadTarget for PrivateUpload {
+    fn upload_target(&self) -> (Option<Uuid>, Option<Uuid>) {
+        (None, None)
+    }
+}
+
 /// Owned fluent builder for single-shot multipart file uploads (document attachment or private file).
 #[must_use = "upload calls do nothing unless awaited"]
-pub struct UploadCall {
+pub struct UploadCall<K = DocumentUpload> {
     client: ConsoleApi,
-    document_id: Option<Uuid>,
+    target: K,
     file: web_sys::File,
     description: Option<String>,
     is_secret: bool,
-    replace_file_id: Option<Uuid>,
     timeout: Timeout,
     signal: Option<AbortSignal>,
 }
 
-impl UploadCall {
+impl UploadCall<DocumentUpload> {
+    pub fn replace(mut self, replace_file_id: Option<Uuid>) -> Self {
+        self.target.replace_file_id = replace_file_id;
+        self
+    }
+}
+
+impl<K: UploadTarget> UploadCall<K> {
     pub fn description(mut self, description: Option<&str>) -> Self {
         self.description = description
             .map(str::trim)
@@ -133,11 +165,6 @@ impl UploadCall {
 
     pub fn secret(mut self, is_secret: bool) -> Self {
         self.is_secret = is_secret;
-        self
-    }
-
-    pub fn replace(mut self, replace_file_id: Option<Uuid>) -> Self {
-        self.replace_file_id = replace_file_id;
         self
     }
 
@@ -162,12 +189,12 @@ impl UploadCall {
     }
 
     pub fn into_call(self) -> ApiCall<UploadedFileView> {
-        let path =
-            build_single_shot_upload_path(self.document_id, self.is_secret, self.replace_file_id);
+        let (document_id, replace_file_id) = self.target.upload_target();
+        let path = build_single_shot_upload_path(document_id, self.is_secret, replace_file_id);
         let req = ApiRequest::post(path)
             .multipart_file(&self.file, self.description.as_deref())
             .route_group(RouteGroup::File)
-            .expect_uploaded_file(&[201], self.document_id);
+            .expect_uploaded_file(&[201], document_id);
         ApiCall {
             client: self.client,
             request: req,
@@ -177,7 +204,7 @@ impl UploadCall {
     }
 }
 
-impl IntoFuture for UploadCall {
+impl<K: UploadTarget> IntoFuture for UploadCall<K> {
     type Output = Result<UploadedFileView, ApiClientError>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output>>>;
 
@@ -616,27 +643,32 @@ impl ConsoleApi {
         )
     }
 
-    pub fn upload_document_file(&self, document_id: Uuid, file: &web_sys::File) -> UploadCall {
+    pub fn upload_document_file(
+        &self,
+        document_id: Uuid,
+        file: &web_sys::File,
+    ) -> UploadCall<DocumentUpload> {
         UploadCall {
             client: self.clone(),
-            document_id: Some(document_id),
+            target: DocumentUpload {
+                document_id,
+                replace_file_id: None,
+            },
             file: file.clone(),
             description: None,
             is_secret: false,
-            replace_file_id: None,
             timeout: Timeout::Default,
             signal: None,
         }
     }
 
-    pub fn upload_private_file(&self, file: &web_sys::File) -> UploadCall {
+    pub fn upload_private_file(&self, file: &web_sys::File) -> UploadCall<PrivateUpload> {
         UploadCall {
             client: self.clone(),
-            document_id: None,
+            target: PrivateUpload,
             file: file.clone(),
             description: None,
             is_secret: false,
-            replace_file_id: None,
             timeout: Timeout::Default,
             signal: None,
         }
@@ -661,9 +693,12 @@ impl ConsoleApi {
         document_id: Uuid,
         upload_id: Uuid,
     ) -> ApiCall<MultipartStatusResponse> {
-        self.call(ApiRequest::get(format!(
-            "/api/content/documents/{document_id}/files/multipart/{upload_id}/status"
-        )))
+        self.call(
+            ApiRequest::get(format!(
+                "/api/content/documents/{document_id}/files/multipart/{upload_id}/status"
+            ))
+            .route_group(RouteGroup::File),
+        )
     }
 
     pub fn multipart_part(
@@ -1068,7 +1103,7 @@ mod tests {
         assert!(archive_call.request().requires_csrf());
 
         let status_call = api.multipart_status(doc_id, upload_id);
-        assert_eq!(status_call.request().group(), RouteGroup::Api);
+        assert_eq!(status_call.request().group(), RouteGroup::File);
         assert_eq!(status_call.request().effect_kind(), Effect::Read);
 
         let complete_call = api.multipart_complete(doc_id, upload_id);

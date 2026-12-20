@@ -23,6 +23,7 @@ web-sys = { workspace = true, features = [
   "File",
   "FormData",
   "RequestCredentials",
+  "RequestMode",
   "Storage",
   "Window",
 ] }

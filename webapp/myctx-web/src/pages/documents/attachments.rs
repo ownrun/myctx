@@ -733,10 +733,42 @@ pub fn AttachmentsPanel(
                                 remove_stored_session(existing.upload_id);
                                 refresh_saved_sessions();
                             } else {
+                                if run.take_deferred_init_action() == PendingInitAction::Cancel {
+                                    match client
+                                        .multipart_abort(document_id, existing.upload_id)
+                                        .await
+                                    {
+                                        Ok(()) => {
+                                            remove_stored_session(existing.upload_id);
+                                            active_file_handle.set_value(None);
+                                            let saved = list_stored_sessions_for_document(
+                                                &current_uid,
+                                                document_id,
+                                            );
+                                            let _ = set_upload_state
+                                                .try_set(UploadUiState::idle(saved));
+                                            run.finish();
+                                            return;
+                                        }
+                                        Err(abort_err) => {
+                                            let _ = set_upload_state.try_update(|s| {
+                                                s.active_session = Some(existing);
+                                            });
+                                            enter_paused(
+                                                "Could not confirm upload cancellation on server. Click Cancel again to retry.",
+                                                Some(abort_err.message),
+                                            );
+                                            run.finish();
+                                            return;
+                                        }
+                                    }
+                                }
                                 let _ = set_upload_state.try_update(|s| {
                                     s.active_session = Some(existing);
                                 });
-                                let note = if err.status == 0 {
+                                let note = if err.timed_out {
+                                    "Timed out checking upload status. Click Resume to retry."
+                                } else if err.status == 0 {
                                     "Unable to verify upload status. Click Resume to retry."
                                 } else {
                                     "Server temporarily busy checking upload status. Click Resume to retry."
@@ -1004,6 +1036,17 @@ pub fn AttachmentsPanel(
                                     break;
                                 }
 
+                                if is_terminal_upload_http_status(err.status, err.code.as_deref())
+                                    || matches!(
+                                        err.code.as_deref(),
+                                        Some("GENERATION_REVOKED" | "UPLOAD_ABORTED")
+                                    )
+                                {
+                                    fail_terminal(err.message, Some(active_session.upload_id));
+                                    run.finish();
+                                    return;
+                                }
+
                                 let lease_retry =
                                     is_lease_retry_code(err.status, err.code.as_deref())
                                         || err.timed_out
@@ -1109,17 +1152,6 @@ pub fn AttachmentsPanel(
                                         }
                                     }
                                     continue;
-                                }
-
-                                if is_terminal_upload_http_status(err.status, err.code.as_deref())
-                                    || matches!(
-                                        err.code.as_deref(),
-                                        Some("GENERATION_REVOKED" | "UPLOAD_ABORTED")
-                                    )
-                                {
-                                    fail_terminal(err.message, Some(active_session.upload_id));
-                                    run.finish();
-                                    return;
                                 }
 
                                 enter_paused(

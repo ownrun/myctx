@@ -36,6 +36,10 @@ pub struct ApiClientError {
     pub ambiguous: bool,
 }
 
+fn is_definitive_client_rejection(status: u16) -> bool {
+    (400..500).contains(&status) && status != 408 && status != 429
+}
+
 impl ApiClientError {
     pub fn local(message: impl Into<String>) -> Self {
         Self {
@@ -102,10 +106,12 @@ impl ApiClientError {
     ) -> Self {
         let status = status_seen.unwrap_or(0);
         let is_mutation = matches!(effect, Effect::Mutation);
+        let definitive_rejection = status_seen.is_some_and(is_definitive_client_rejection);
+        let ambiguous = is_mutation && !definitive_rejection;
         let (aborted, timed_out, message) = match end {
             End::Caller => (true, false, "Request aborted.".to_string()),
             End::Timeout => {
-                let msg = if is_mutation {
+                let msg = if ambiguous {
                     "Request timed out (server outcome uncertain).".to_string()
                 } else {
                     "Request timed out.".to_string()
@@ -113,7 +119,7 @@ impl ApiClientError {
                 (false, true, msg)
             }
             End::Network => {
-                let msg = if is_mutation {
+                let msg = if ambiguous {
                     format!("Network error (outcome uncertain): {detail}")
                 } else {
                     format!("Network error: {detail}")
@@ -135,7 +141,7 @@ impl ApiClientError {
             retry_after: retry_after.map(String::into_boxed_str),
             aborted,
             timed_out,
-            ambiguous: is_mutation,
+            ambiguous,
         }
     }
 
@@ -257,9 +263,27 @@ pub fn parse_and_validate_uploaded_file(
     expected_document_id: Option<Uuid>,
     retry_after: Option<String>,
 ) -> Result<UploadedFileView, ApiClientError> {
+    parse_and_validate_uploaded_file_for_effect(
+        Effect::Mutation,
+        status,
+        body,
+        allowed_statuses,
+        expected_document_id,
+        retry_after,
+    )
+}
+
+pub fn parse_and_validate_uploaded_file_for_effect(
+    effect: Effect,
+    status: u16,
+    body: &str,
+    allowed_statuses: &[u16],
+    expected_document_id: Option<Uuid>,
+    retry_after: Option<String>,
+) -> Result<UploadedFileView, ApiClientError> {
     if !allowed_statuses.contains(&status) {
         return Err(ApiClientError::decode(
-            Effect::Mutation,
+            effect,
             status,
             retry_after,
             format!("Unexpected HTTP status ({status}) from upload endpoint."),
@@ -267,7 +291,7 @@ pub fn parse_and_validate_uploaded_file(
     }
     let parsed = serde_json::from_str::<UploadedFileView>(body).map_err(|err| {
         ApiClientError::decode(
-            Effect::Mutation,
+            effect,
             status,
             retry_after.clone(),
             format!("Unexpected malformed response from upload endpoint ({status}): {err}"),
@@ -275,7 +299,7 @@ pub fn parse_and_validate_uploaded_file(
     })?;
     if let Err(reason) = parsed.validate(expected_document_id) {
         return Err(ApiClientError::decode(
-            Effect::Mutation,
+            effect,
             status,
             retry_after,
             reason.to_string(),
@@ -356,6 +380,22 @@ mod tests {
         assert!(!parse_api_error_for_effect(Effect::Mutation, 409, "Conflict", None).ambiguous);
         assert!(!parse_api_error_for_effect(Effect::Mutation, 403, "Forbidden", None).ambiguous);
         assert!(ApiClientError::decode(Effect::Mutation, 200, None, "bad json").ambiguous);
+
+        // Definitive 4xx status headers (e.g. 413/400/403) remain non-ambiguous even if reading
+        // the error body fails or times out, while 408/429/5xx/2xx stay ambiguous for mutations.
+        let mut_413_body =
+            ApiClientError::transport(Effect::Mutation, End::BodyRead, Some(413), None, "eof");
+        assert_eq!(mut_413_body.status, 413);
+        assert!(!mut_413_body.ambiguous);
+
+        let mut_400_timeout =
+            ApiClientError::transport(Effect::Mutation, End::Timeout, Some(400), None, "");
+        assert!(mut_400_timeout.timed_out);
+        assert!(!mut_400_timeout.ambiguous);
+
+        let mut_500_body =
+            ApiClientError::transport(Effect::Mutation, End::BodyRead, Some(500), None, "eof");
+        assert!(mut_500_body.ambiguous);
     }
 
     #[test]

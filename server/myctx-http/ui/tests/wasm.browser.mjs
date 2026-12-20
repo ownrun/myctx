@@ -150,10 +150,6 @@ test('stalled circle mutation times out into reconciliation lock and unlocks aft
   const reconcileGetGate = new Promise((resolve) => {
     releaseReconcileGet = resolve;
   });
-  let reconcileGetArrived;
-  const waitForReconcileGet = new Promise((resolve) => {
-    reconcileGetArrived = resolve;
-  });
   t.after(() => {
     releaseStalledPut?.();
     releaseReconcileGet?.();
@@ -193,14 +189,13 @@ test('stalled circle mutation times out into reconciliation lock and unlocks aft
         },
       });
     }
-    reconcileGetArrived?.();
     await reconcileGetGate;
     return route.fulfill({
       json: {
         circles: [
           {
             name: 'family',
-            description: 'Updated',
+            description: 'Server authoritative description',
             auto_co_own: false,
             my_role: 'owner',
             document_count: 1,
@@ -222,11 +217,14 @@ test('stalled circle mutation times out into reconciliation lock and unlocks aft
   assert.equal(await descInput.inputValue(), 'Initial');
 
   await descInput.fill('Updated');
+  const reconcileReq = page.waitForRequest(
+    (req) => req.url().endsWith('/api/circles') && req.method() === 'GET',
+  );
   await page.getByRole('button', { name: 'Save' }).click();
 
   // Advance past the default 40s api_mutation timeout.
   await page.clock.runFor(41_000);
-  await waitForReconcileGet;
+  await reconcileReq;
 
   // Circle must stay locked with an uncertain-outcome banner until reconciliation GET completes.
   const reconcileBanner = page.locator('.sheet').getByText(/Verifying authoritative circle state/);
@@ -237,5 +235,5 @@ test('stalled circle mutation times out into reconciliation lock and unlocks aft
   releaseReconcileGet();
   await reconcileBanner.waitFor({ state: 'detached' });
   assert.equal(await descInput.isDisabled(), false);
-  assert.equal(await descInput.inputValue(), 'Updated');
+  assert.equal(await descInput.inputValue(), 'Server authoritative description');
 });
