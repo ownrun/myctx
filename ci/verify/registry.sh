@@ -11,13 +11,13 @@ curl -fsS --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 "http://$ad
 export IMAGE="$address/myctx"
 output=$(mktemp)
 export GITHUB_OUTPUT="$output"
-bash .github/docker/publish.sh
+bash ci/docker/publish.sh
 DIGEST=$(sed -n 's/^digest=//p' "$GITHUB_OUTPUT")
 [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
 export DIGEST
-bash .github/docker/promote.sh v0.0.0
-bash .github/docker/promote.sh v0.0.0
-bash .github/docker/promote.sh latest
+bash ci/docker/promote.sh v0.0.0
+bash ci/docker/promote.sh v0.0.0
+bash ci/docker/promote.sh latest
 for arch in amd64 arm64; do
   docker pull --platform "linux/$arch" "$IMAGE:latest"
 done

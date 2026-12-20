@@ -22,7 +22,7 @@ jobs:
 
       - name: Require a stable workspace version
         run: |
-          tag=$(python3 .github/release.py version)
+          tag=$(python3 ci/release.py version)
           if [[ "$tag" == *-* ]]; then
             echo "::error::Refusing to publish a prerelease to the MCP Registry"
             exit 1

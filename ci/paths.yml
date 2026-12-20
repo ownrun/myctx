@@ -7,7 +7,7 @@ full:
   - .dockerignore
   - .github/actionlint.yaml
   - .github/workflows/ci.yml
-  - .github/ci/{changes.py,paths.yml,history.py}
+  - ci/{changes.py,paths.yml,history.py}
   - scripts/check.py
 
 # Unknown paths retain backend coverage. Narrower rules below are additive.
@@ -17,15 +17,12 @@ server:
   - '!docs/assets/**'
   - '!{LICENSE,deny.toml,rustfmt.toml,server.json}'
   - '!scripts/{fmt.sh,docs.py}'
-  - '!.github/{ci,docker,actions}/**'
+  - '!.github/actions/**'
+  - '!ci/**'
   - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'
-  - '!.github/release.py'
   - '!examples/{demo,integrations/{docker,caddy,pdf,rauthy-external-as}}/**'
   - '!server/myctx-http/ui/**'
   - '!server/myctx-e2e/**'
-  - '!tests/**/*.sql'
-  - '!tests/verify_*.sh'
-  - '!tests/restore_pg.sh'
   - '!webapp/**'
 format:
   - &manifest '**/Cargo.toml'
@@ -35,7 +32,7 @@ format:
 dependencies:
   - *manifest
   - deny.toml
-  - .github/ci/dependencies.sh
+  - ci/dependencies.sh
   - &npm 'server/myctx-http/ui/package{,-lock}.json'
 console:
   - &browser_action .github/actions/browser/**
@@ -52,12 +49,12 @@ webapp:
   - '!**/*.[mM][dD]'
 sql:
   - &backend [*manifest, 'server/myctx-http/ui/dist/**']
-  - 'tests/*.sql'
-  - 'tests/verify_{cli,migrations}.sh'
+  - 'ci/sql/*.sql'
+  - 'ci/verify/{cli,migrations}.sh'
 e2e: &e2e
   - *backend
-  - tests/verify_restore.sh
-  - tests/restore_pg.sh
+  - ci/verify/restore.sh
+  - ci/verify/restore_pg.sh
   - 'server/myctx-e2e/**'
   - '!**/*.[mM][dD]'
 rust:
@@ -67,27 +64,27 @@ rust:
 mcp:
   - server.json
   - CHANGELOG.md
-  - .github/release.py
+  - ci/release.py
   - .github/actions/validate-mcp/**
   - '.github/workflows/{publish-mcp,release}.yml'
 package:
   - *manifest
   - *npm
   - server.json
-  - .github/release.py
+  - ci/release.py
   - '.github/workflows/{package,release}.yml'
   - .github/actions/setup-grype/**
-  - .github/docker/**
-  - '!.github/docker/scan-providers.sh'
+  - ci/docker/**
+  - '!ci/docker/scan-providers.sh'
   - server/myctx/src/pdf.rs
   - 'server/myctx/src/admin_cli/**'
   - 'server/myctx-config/src/**'
-  - tests/verify_bootstrap.sh
-  - tests/verify_upgrade.sh
-  - tests/restore_pg.sh
-  - tests/verify_compose.sh
-  - tests/verify_registry.sh
-  - tests/fixtures/persistence.sql
+  - ci/verify/bootstrap.sh
+  - ci/verify/upgrade.sh
+  - ci/verify/restore_pg.sh
+  - ci/verify/compose.sh
+  - ci/verify/registry.sh
+  - ci/fixtures/persistence.sql
   - 'examples/integrations/{docker,caddy}/**'
   - &config examples/config/config.toml
   - &database ['migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']

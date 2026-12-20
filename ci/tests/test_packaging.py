@@ -26,7 +26,7 @@ echo "$4"
             env = dict(os.environ, PATH=f"{root}:" + os.environ["PATH"],
                        GITHUB_SHA="revision", GITHUB_REPOSITORY="example/myctx")
             for arch in ("amd64", "arm64"):
-                subprocess.run(["bash", ROOT / ".github/docker/package.sh", arch, "test"], cwd=root,
+                subprocess.run(["bash", ROOT / "ci/docker/package.sh", arch, "test"], cwd=root,
                                env=env, check=True)
                 archive = root / "dist" / f"myctx-image-linux-{arch}.tar.gz"
                 self.assertEqual(gzip.decompress(archive.read_bytes()).strip(), f"linux/{arch}".encode())
@@ -46,7 +46,7 @@ echo "$arch" >> scanned
 test "$arch" != amd64
 """)
             grype.chmod(0o755)
-            result = subprocess.run(["bash", ROOT / ".github/docker/scan.sh"], cwd=root,
+            result = subprocess.run(["bash", ROOT / "ci/docker/scan.sh"], cwd=root,
                                     env=dict(os.environ, GRYPE=str(grype)), capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual((root / "scanned").read_text().splitlines(), ["amd64", "arm64"])
@@ -79,7 +79,7 @@ esac
             def promote(tag, digest="first", error="manifest unknown"):
                 env = dict(os.environ, PATH=f"{root}:" + os.environ["PATH"],
                            IMAGE="registry.example/myctx", DIGEST=digest, ERROR=error)
-                return subprocess.run(["bash", ROOT / ".github/docker/promote.sh", tag],
+                return subprocess.run(["bash", ROOT / "ci/docker/promote.sh", tag],
                                       cwd=root, env=env, capture_output=True).returncode
 
             self.assertNotEqual(promote("v1", error="service unavailable"), 0)

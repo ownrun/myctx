@@ -1,14 +1,12 @@
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
-import history
+from ci import history
+from scripts import check
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
-from scripts import check
 
 
 class RepositoryChecks(unittest.TestCase):
@@ -27,7 +25,7 @@ class RepositoryChecks(unittest.TestCase):
             migration.mkdir()
 
             def verify():
-                return subprocess.run(["bash", ROOT / "tests/verify_migrations.sh", "--pairs-only"],
+                return subprocess.run(["bash", ROOT / "ci/verify/migrations.sh", "--pairs-only"],
                                       cwd=directory, capture_output=True).returncode
 
             self.assertNotEqual(verify(), 0)

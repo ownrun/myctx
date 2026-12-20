@@ -4,8 +4,7 @@ import os
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import release
+from ci import release
 
 SINGLE = {"format", "rust", "dependencies", "webapp", "console", "mcp", "package", "pdf"}
 GROUPS = {"postgres": {"sql", "e2e"}, "demo": {"agent", "browser", "preview"}}

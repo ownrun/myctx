@@ -30,20 +30,20 @@ jobs:
           cache-key: myctx/runtime-${{ matrix.arch }}-${{ inputs.candidate && 'release' || 'check' }}
       - name: Read the workspace version
         run: |
-          tag=$(python3 .github/release.py version)
+          tag=$(python3 ci/release.py version)
           echo "TAG=$tag" >> "$GITHUB_ENV"
       - name: Build the production Dockerfile
-        run: bash .github/docker/package.sh "${{ matrix.arch }}" "$TAG"
+        run: bash ci/docker/package.sh "${{ matrix.arch }}" "$TAG"
       - name: Test the archive and extract the standalone download
-        run: bash .github/docker/smoke.sh "${{ matrix.arch }}" "$TAG"
+        run: bash ci/docker/smoke.sh "${{ matrix.arch }}" "$TAG"
       - name: Bootstrap a disposable PostgreSQL cluster and resume interrupted setup
-        run: bash tests/verify_bootstrap.sh dist/myctx-linux-*
+        run: bash ci/verify/bootstrap.sh dist/myctx-linux-*
       - name: Upgrade and restore with the standalone download and the image
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tests/verify_upgrade.sh "myctx:$TAG"
+        run: bash ci/verify/upgrade.sh "myctx:$TAG"
       - name: Verify production Compose installation, storage and restart
-        run: bash tests/verify_compose.sh "myctx:$TAG"
+        run: bash ci/verify/compose.sh "myctx:$TAG"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}
@@ -67,11 +67,11 @@ jobs:
           path: dist
       - uses: ./.github/actions/setup-grype
       - name: Scan both release archives
-        run: bash .github/docker/scan.sh
+        run: bash ci/docker/scan.sh
       - name: Ensure archive copy support
-        run: bash .github/docker/setup-skopeo.sh
+        run: bash ci/docker/setup-skopeo.sh
       - name: Rehearse publishing both platforms to a disposable registry
-        run: bash tests/verify_registry.sh
+        run: bash ci/verify/registry.sh
       - name: Render demo and checksum the release
         run: |
           bash examples/demo/preview/render.sh > dist/myctx-demo.html

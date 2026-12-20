@@ -14,8 +14,9 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and HTTP API layer with embedded Svelte Web Console (`server/myctx-http/ui/`).
 - `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-http-client` (typed `/api/*` fetch/upload client), `myctx-ui` (reusable Leptos widgets and hooks), and `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
-- `tests/` - transactional SQL suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
-- `scripts/` - repository conventions and guide maintenance. CI routing and regression tests live in `.github/ci/`.
+- `ci/` - workflow routing, packaging and release automation. Keep automation tests in `ci/tests/` and integration checks in `ci/verify/`.
+- `ci/sql/` - transactional PostgreSQL suites. Run the benchmarks in `ci/sql/benchmarks/` separately.
+- `scripts/` - repository conventions and guide maintenance.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
 - `examples/` - CI-validated `config/config.toml` and integration templates.
 
@@ -78,16 +79,16 @@ CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p
 # For the encrypted restore drill also set MYCTX_TEST_POSTGRES_CONTAINER to that disposable service's container ID.
 CARGO_INCREMENTAL=0 cargo test -p myctx-e2e --test e2e_pg18 --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
-bash .github/ci/dependencies.sh
+bash ci/dependencies.sh
 cargo deny check licenses sources advisories
 
 # Repository checks (Python 3.11+ and lychee, see CI for the pinned version):
 python3 scripts/check.py
 python3 scripts/check.py --npm
 python3 scripts/docs.py
-bash tests/verify_migrations.sh --pairs-only
-BASE_SHA=origin/main python3 .github/ci/history.py
-python3 -B -m unittest discover -s .github/ci
+bash ci/verify/migrations.sh --pairs-only
+BASE_SHA=origin/main python3 -B -m ci.history
+python3 -B -m unittest discover -s ci/tests
 
 # When UI source changes (the browser suite uses Google Chrome):
 (cd server/myctx-http/ui && npm run check && npm test && npm run build && npm run test:browser)
@@ -98,5 +99,5 @@ node --test server/myctx-http/ui/tests/demo.browser.mjs
 node --test server/myctx-http/ui/tests/wasm.browser.mjs
 
 # SQL suites (PostgreSQL 18 with roles and migrations applied per CONTRIBUTING.md):
-for f in tests/*.sql; do psql -U postgres -d context -v ON_ERROR_STOP=1 < "$f"; done
+for f in ci/sql/*.sql; do psql -U postgres -d context -v ON_ERROR_STOP=1 < "$f"; done
 ```

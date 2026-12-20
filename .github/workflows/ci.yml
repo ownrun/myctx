@@ -64,14 +64,14 @@ jobs:
           base: ${{ github.base_ref || steps.baseline.outputs.base }}
           ref: ${{ github.event_name == 'push' && github.sha || '' }}
           predicate-quantifier: some-with-excludes
-          filters: .github/ci/paths.yml
+          filters: ci/paths.yml
 
       - name: Select suites and check release eligibility
         id: changes
         env:
           MATCHED_FILTERS: ${{ steps.diff.outputs.changes }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 -B .github/ci/changes.py >> "$GITHUB_OUTPUT"
+        run: python3 -B -m ci.changes >> "$GITHUB_OUTPUT"
 
       - name: Resolve the PostgreSQL image
         id: database
@@ -83,10 +83,10 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           CI_BASE_SHA: ${{ steps.diff.outcome == 'success' && steps.baseline.outputs.base || '' }}
-        run: python3 -B .github/ci/history.py
+        run: python3 -B -m ci.history
 
       - name: Prepare an isolated Git diff for routing tests
-        run: python3 -B .github/ci/test_ci.py --fixtures "$RUNNER_TEMP/path-tests"
+        run: python3 -B -m ci.tests.test_routing --fixtures "$RUNNER_TEMP/path-tests"
 
       - name: Exercise the real path filters on test files
         id: fixtures
@@ -96,13 +96,13 @@ jobs:
           base: HEAD
           working-directory: ${{ runner.temp }}/path-tests
           predicate-quantifier: some-with-excludes
-          filters: ${{ github.workspace }}/.github/ci/paths.yml
+          filters: ${{ github.workspace }}/ci/paths.yml
           list-files: json
 
       - name: Test workflow decisions and release guardrails
         env:
           FILTER_RESULTS: ${{ toJSON(steps.fixtures.outputs) }}
-        run: python3 -B -m unittest discover -s .github/ci
+        run: python3 -B -m unittest discover -s ci/tests
 
       - name: Check workflows and packaging scripts
         run: |
@@ -110,7 +110,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh tests/*.sh
+          shellcheck ci/*.sh ci/docker/*.sh examples/demo/compose.sh scripts/fmt.sh ci/verify/*.sh
 
       - name: Check printable characters
         run: python3 scripts/check.py
@@ -123,7 +123,7 @@ jobs:
           PATH="$RUNNER_TEMP:$PATH" python3 scripts/docs.py
 
       - name: Check migration up/down pairing
-        run: bash tests/verify_migrations.sh --pairs-only
+        run: bash ci/verify/migrations.sh --pairs-only
 
   dependencies:
     needs: checks
@@ -144,7 +144,7 @@ jobs:
         run: python3 scripts/check.py --npm
 
       - name: Check portable crate and webapp dependency boundaries
-        run: bash .github/ci/dependencies.sh
+        run: bash ci/dependencies.sh
 
       - name: Install cargo-machete and cargo-deny
         uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
@@ -329,16 +329,16 @@ jobs:
         if: fromJSON(needs.checks.outputs.run).sql
         run: |
           cargo build --locked -p myctx --bin myctx
-          bash tests/verify_cli.sh
+          bash ci/verify/cli.sh
       - name: Verify revert guardrails and migration reversibility
         if: fromJSON(needs.checks.outputs.run).sql
-        run: ./tests/verify_migrations.sh
+        run: ./ci/verify/migrations.sh
       - name: Run transactional SQL suites without the vector extension
         if: fromJSON(needs.checks.outputs.run).sql
         env:
           PGPASSWORD: postgres
         run: |
-          for f in tests/*.sql; do
+          for f in ci/sql/*.sql; do
             echo "=== Running $f ==="
             psql -X -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < "$f"
           done
@@ -361,7 +361,7 @@ jobs:
       # The publisher sends the metadata to the public registry for validation.
       - name: Prepare metadata locally for private repositories
         if: github.event.repository.private
-        run: python3 .github/release.py metadata > /dev/null
+        run: python3 ci/release.py metadata > /dev/null
       - uses: ./.github/actions/validate-mcp
         if: ${{ !github.event.repository.private }}
 
@@ -457,4 +457,4 @@ jobs:
       - name: Verify requested jobs ran successfully
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 -B .github/ci/changes.py --check
+        run: python3 -B -m ci.changes --check

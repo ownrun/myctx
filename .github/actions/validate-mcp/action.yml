@@ -12,7 +12,7 @@ runs:
         set -euo pipefail
         dir="$RUNNER_TEMP/mcp-registry"
         mkdir -p "$dir"
-        python3 .github/release.py metadata > "$dir/server.json"
+        python3 ci/release.py metadata > "$dir/server.json"
         cd "$dir"
         archive=mcp-publisher_linux_amd64.tar.gz
         curl -fsSL --retry 3 "https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION/$archive" -o "$archive"
