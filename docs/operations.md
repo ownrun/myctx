@@ -95,7 +95,7 @@ More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../example
 
 ## 3. Upgrade
 
-Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ykhrustalev/myctx/releases) for migration notes first.
+Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun/myctx/releases) for migration notes first.
 
 1. [Back up](operations/backup-and-restore.md#back-up-the-instance); record the current tag and checksum or image digest.
 2. Stop `myctx` (not PostgreSQL); install the [verified binary](../SECURITY.md#verify-a-linux-binary) or update `MYCTX_IMAGE` in `.env`.

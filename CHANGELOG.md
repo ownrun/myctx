@@ -72,7 +72,7 @@ The Console reports automatic cleanup of pending and one-time approvals as syste
 
 ### Moving from v0.1.0-rc.1
 
-**Use a fresh database.** The PostgreSQL roles, encrypted store format and connector credential binding changed. RC1 keeps its original migration and binaries in [its release](https://github.com/ykhrustalev/myctx/releases/tag/v0.1.0-rc.1). Keep them for recovery. For a disposable demo, start with new volumes.
+**Use a fresh database.** The PostgreSQL roles, encrypted store format and connector credential binding changed. RC1 keeps its original migration and binaries in [its release](https://github.com/ownrun/myctx/releases/tag/v0.1.0-rc.1). Keep them for recovery. For a disposable demo, start with new volumes.
 
 1. Finish or abort uploads, stop writes and [back up](docs/operations/backup-and-restore.md). Work on an isolated RC1 restore. Keep the original database, stores and keys intact for rollback.
 2. For encrypted files, use the RC1 binary to run `myctx migrate-blobs --from OLD --to local --verify` for each encrypted store. The temporary local store holds plaintext. Use an encrypted, access-restricted staging volume and keep the service offline.

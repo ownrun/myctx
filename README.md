@@ -39,7 +39,7 @@ Give this to a coding agent with access to your server.
 
 ```text
 Install myctx for ongoing use on my server. Follow
-https://github.com/ykhrustalev/myctx/blob/main/docs/setup.md
+https://github.com/ownrun/myctx/blob/main/docs/setup.md
 Check my sign-in provider first. Help me choose a hostname, configure
 HTTPS and set up backups. Ask before spending money or going public.
 Connect my agent and verify my permissions.

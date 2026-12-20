@@ -4,7 +4,7 @@
 
 ## 1. Report a vulnerability privately
 
-[Submit a private report on GitHub](https://github.com/ykhrustalev/myctx/security/advisories/new). If the form is unavailable, open an issue asking only for a private contact. Keep details out of public posts and CI logs.
+[Submit a private report on GitHub](https://github.com/ownrun/myctx/security/advisories/new). If the form is unavailable, open an issue asking only for a private contact. Keep details out of public posts and CI logs.
 
 Include the version, environment, access required, steps to reproduce and impact. Remove personal data, credentials and private links.
 
@@ -14,7 +14,7 @@ We aim to acknowledge reports within a few days. There is no bug bounty.
 
 ## 2. Supported releases
 
-Fixes land on `main` and ship in the next [myctx release](https://github.com/ykhrustalev/myctx/releases). Older versions receive no backports. See the [upgrade guide](docs/operations.md#upgrade).
+Fixes land on `main` and ship in the next [myctx release](https://github.com/ownrun/myctx/releases). Older versions receive no backports. See the [upgrade guide](docs/operations.md#upgrade).
 
 [CI](.github/workflows/ci.yml) checks Rust and npm advisories on build changes and on a schedule. The [image scan](.github/docker/scan.sh) checks both release archives for high and critical findings with available fixes. Findings in the third-party sign-in examples appear separately in the job summary. Review those images before using them outside a local demo.
 
@@ -27,7 +27,7 @@ Download the binary and `SHA256SUMS` from the same release. Keep the original fi
 ```sh
 binary=myctx-linux-x86_64
 grep -F "  $binary" SHA256SUMS | sha256sum --check -
-gh attestation verify "$binary" --repo ykhrustalev/myctx
+gh attestation verify "$binary" --repo ownrun/myctx
 ```
 
 If either check fails, do not install the binary. A checksum alone cannot authenticate it. If the [release workflow](.github/workflows/release.yml) skipped attestation, [build from reviewed source](CONTRIBUTING.md#build-and-test).

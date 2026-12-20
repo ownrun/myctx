@@ -1,5 +1,5 @@
 # See docs/setup.md for DNS, sign-in, prepare.py and first startup.
-x-image: &image ${MYCTX_IMAGE:-ghcr.io/ykhrustalev/myctx:latest}
+x-image: &image ${MYCTX_IMAGE:-ghcr.io/ownrun/myctx:latest}
 
 services:
   postgres:

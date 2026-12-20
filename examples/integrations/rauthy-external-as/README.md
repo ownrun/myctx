@@ -13,7 +13,7 @@ This local demo uses HTTP and public [test accounts](bootstrap/users.json). Use 
 Run this on the same computer as your coding agent. The first build can take several minutes.
 
 ```sh
-git clone https://github.com/ykhrustalev/myctx.git
+git clone https://github.com/ownrun/myctx.git
 cd myctx/examples/integrations/rauthy-external-as
 docker compose up -d --build --wait
 ```

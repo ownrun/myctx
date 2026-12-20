@@ -26,10 +26,10 @@ Choose a hostname and use it everywhere this guide says `ctx.example.com`, inclu
 
 For direct HTTPS, check the addresses with `getent ahosts ctx.example.com`. Allow inbound TCP **443** at the proxy and **80** for HTTP redirects or certificate issuance. [Caddy](https://caddyserver.com/docs/automatic-https) handles certificates automatically. Keep myctx and PostgreSQL private in every setup.
 
-Install Git, [Docker Engine with Compose](https://docs.docker.com/engine/install/), Python 3 and curl on the server. Replace `vX.Y.Z` with the exact [release tag](https://github.com/ykhrustalev/myctx/releases), including any prerelease suffix.
+Install Git, [Docker Engine with Compose](https://docs.docker.com/engine/install/), Python 3 and curl on the server. Replace `vX.Y.Z` with the exact [release tag](https://github.com/ownrun/myctx/releases), including any prerelease suffix.
 
 ```sh
-git clone --branch vX.Y.Z --depth 1 https://github.com/ykhrustalev/myctx.git
+git clone --branch vX.Y.Z --depth 1 https://github.com/ownrun/myctx.git
 cd myctx
 ```
 
@@ -103,8 +103,8 @@ Pin the [Compose stack](../examples/integrations/docker/docker-compose.yml) to y
 
 ```sh
 tag=$(git describe --tags --exact-match) &&
-  docker pull "ghcr.io/ykhrustalev/myctx:$tag" &&
-  echo "MYCTX_IMAGE=ghcr.io/ykhrustalev/myctx:$tag" >> .env
+  docker pull "ghcr.io/ownrun/myctx:$tag" &&
+  echo "MYCTX_IMAGE=ghcr.io/ownrun/myctx:$tag" >> .env
 ```
 
 If this fails, choose an alternative below before starting the stack. Without `MYCTX_IMAGE`, Compose falls back to `latest`.
@@ -118,8 +118,8 @@ To load a [verified](../SECURITY.md#verify-a-linux-binary) release archive, set 
 arch=amd64
 archive="myctx-image-linux-$arch.tar.gz"
 tag=$(git describe --tags --exact-match) &&
-  curl -fLO "https://github.com/ykhrustalev/myctx/releases/download/$tag/$archive" &&
-  gh attestation verify "$archive" --repo ykhrustalev/myctx &&
+  curl -fLO "https://github.com/ownrun/myctx/releases/download/$tag/$archive" &&
+  gh attestation verify "$archive" --repo ownrun/myctx &&
   docker load --input "$archive" &&
   echo "MYCTX_IMAGE=myctx:$tag" >> .env
 ```

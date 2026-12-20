@@ -5,7 +5,7 @@ title: ""
 labels: bug
 ---
 
-[Report vulnerabilities privately](https://github.com/ykhrustalev/myctx/security/advisories/new).
+[Report vulnerabilities privately](https://github.com/ownrun/myctx/security/advisories/new).
 Remove personal data, credentials and private links from logs and screenshots.
 
 ## Steps to reproduce
